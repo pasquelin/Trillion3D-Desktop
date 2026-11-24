@@ -65,6 +65,9 @@ codes! {
     /// Internal: a handler reached files on a thread of a frame; the call goes on as a job.
     /// Never in an envelope.
     FILES_IN_JOB = "command.files_in_job";
+    /// The preparation of a prepared command answered `pending` alone: a preparation answers
+    /// for good (`done`, `unchanged`) or starts a job, never leaves its call without an answer.
+    PREPARED_ANSWER_INVALID = "command.prepared_answer_invalid";
     /// A command of global scope sent by a system.
     NOT_SENDABLE_FROM_SYSTEM = "command.not_sendable_from_system";
     /// A defect of the engine.

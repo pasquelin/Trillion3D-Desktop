@@ -1,0 +1,1854 @@
+//! The resolution of a document (docs/design/scene.md §3.9, §3.10, §3.12 step 5): one walk
+//! in depth, parents first, of the document, its inclusions and the compositions of its
+//! instances, each source read where it is open, never copied. The walk is iterative: no
+//! depth of hierarchy or of nesting can overflow the stack of the thread. An override is
+//! aimed, as it is met, at the final identity of its target; each object takes the
+//! overrides aimed at it in one lookup. What does not apply is kept and said.
+
+use core::cmp::Reverse;
+use core::fmt::Write as _;
+
+use t3dd_base::{ErrorCode, StableId};
+use t3dd_collections::{FastMap, FastSet};
+use t3dd_ecs::{ComponentKey, FrozenTypes};
+
+use crate::compose::ComposeError;
+use crate::compose::codes;
+use crate::compose::keys::{has_settings, includes, is_projected_occurrence, variant_overrides};
+use crate::compose::links::LinkKind;
+use crate::compose::overrides::{
+    DecodeSink, FieldProbe, Followed, NONE, OrphanReason, OverrideEntry, OverrideKind,
+    OverrideState, Span, TupleText, field_path, migrated_field, read_override, target_id,
+    write_decode_item, written_field,
+};
+use crate::compose::resolution::{
+    AddedEntry, CompositionSources, Decoded, HeldPlace, MissingEntry, NumberedIds, ObjectEntry,
+    Resolution, final_id, push_decimal,
+};
+use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
+use crate::format::syntax::read::{VERSION_SEPARATOR, component_key};
+use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
+use crate::format::{ReadContext, ReadReport, RecordReader, SourceSpot};
+use crate::index::codes as index_codes;
+use crate::migrate::MigrationRegistry;
+
+/// The bounds of a resolution, from the settings of the scene.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct ResolveLimits {
+    /// The deepest nesting of instances (`scene.composition.max_depth`).
+    pub max_depth: u32,
+    /// How many texts of overrides no resolution uses any more the decoded values keep per
+    /// text used before they are compacted (`scene.composition.decoded_keep_ratio`, default
+    /// 1, from 1 to 16; amendment 16 point 2).
+    pub decoded_keep_ratio: u32,
+}
+
+/// What a resolution reads.
+#[derive(Clone, Copy)]
+pub struct ResolveContext<'a> {
+    /// The open documents: the one resolved, its sources and its inclusions.
+    pub sources: &'a dyn CompositionSources,
+    /// The component types of the build, frozen.
+    pub types: &'a FrozenTypes,
+    /// The migration steps of the present modules: the value of an override carries the
+    /// version of its type, and is brought up by them.
+    pub migrations: &'a MigrationRegistry,
+    /// The bounds.
+    pub limits: ResolveLimits,
+    /// The deferred objects to resolve all the same, by final identity: those projected on
+    /// demand.
+    pub expanded: &'a [StableId],
+}
+
+/// A document walked under a chain of instances.
+#[derive(Clone, Copy, Debug)]
+struct Scope {
+    document: u32,
+    chain: (u32, u32),
+    /// The parent of its roots in the resolution: its instance, or the parent of the roots
+    /// of the document that includes it.
+    root_parent: u32,
+    /// The scope it was opened from, `NONE` for the document resolved: what a cycle is looked
+    /// for along (amendment 15 point 1).
+    parent: u32,
+    /// The scopes of its inclusions, made with it: a range of the scopes (amendment 16
+    /// point 3).
+    includes: (u32, u32),
+}
+
+/// Where an override is met: its instance, the document it is written in, the chain the
+/// composition is seen through, whether a variant gives it, whether its source is open.
+#[derive(Clone, Copy, Debug)]
+struct OverridePlace {
+    owner: u32,
+    document: u32,
+    chain: (u32, u32),
+    variant: bool,
+    source_missing: bool,
+}
+
+/// A step of the walk.
+#[derive(Clone, Copy, Debug)]
+enum Frame {
+    /// Begins a scope: its roots, then its inclusions.
+    Scope(u32),
+    /// The rest of a list of siblings: the next one, under a parent of the resolution.
+    Siblings {
+        scope: u32,
+        next: ObjectSlot,
+        parent: u32,
+    },
+    /// One object, without its siblings: an object of a document added under an object of a
+    /// composition, once that object is met (`added`), or left a root when it never is.
+    Object {
+        scope: u32,
+        slot: ObjectSlot,
+        parent: u32,
+        added: bool,
+    },
+    /// The composition of an instance, the object at `object` of the resolution.
+    Instance {
+        scope: u32,
+        object: u32,
+        slot: ObjectSlot,
+    },
+}
+
+/// An object waiting for its parent, an object of a composition.
+#[derive(Clone, Copy, Debug)]
+struct Waiting {
+    scope: u32,
+    slot: ObjectSlot,
+    /// The length of the chain of its scope.
+    depth: u32,
+    /// The next waiting for the same identity.
+    next: u32,
+    /// Whether it no longer waits: placed, or held with its parent.
+    done: bool,
+}
+
+/// An object left out of the resolution with everything under it, removed by an override or
+/// deferred: what the objects still waiting at the end are looked for under.
+#[derive(Clone, Copy, Debug)]
+struct Hidden {
+    scope: u32,
+    slot: ObjectSlot,
+    /// The rank of its parent in the resolution, `NONE` for a root.
+    parent: u32,
+    /// The final identity of the object first left out, which it is under or is.
+    root: StableId,
+}
+
+/// An object of a subtree left out, walked to find what waits under it: its document, a rank
+/// among the documents of the walk, the object, and its chain, a range of
+/// `Resolver::hidden_chains`.
+#[derive(Clone, Copy, Debug)]
+struct HiddenStep {
+    document: u32,
+    /// The object; `None`: the roots of the document and those of its inclusions.
+    slot: Option<ObjectSlot>,
+    chain: (u32, u32),
+}
+
+/// What becomes of the objects waiting for an object met.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Release {
+    /// Under it, at its rank in the resolution: it is projected.
+    Place(u32),
+    /// With it: removed by an override, or deferred; the rank of the parent of the object
+    /// first left out, and its final identity.
+    Hold(u32, StableId),
+}
+
+/// The resolver: its buffers keep their capacity from one resolution to the next.
+#[derive(Default)]
+pub struct Resolver {
+    frames: Vec<Frame>,
+    scopes: Vec<Scope>,
+    /// The first override aimed at each final identity not yet met.
+    pending: FastMap<StableId, u32>,
+    gathered: Vec<u32>,
+    ids: Vec<StableId>,
+    included: FastSet<StableId>,
+    said_settings: FastSet<u32>,
+    text: String,
+    reader: RecordReader,
+    report: ReadReport,
+    keys: Vec<(ComponentKey, bool)>,
+    /// The overrides whose texts are not decoded yet, by rank.
+    misses: Vec<u32>,
+    /// By override, the entry of the decoded values kept for its text, `NONE` for none.
+    slots: Vec<u32>,
+    /// The overrides not applied decoded for a detachment's plan, each with its state.
+    unapplied: Vec<(u32, OverrideState)>,
+    /// A field as a block writes it (`written_field`), and the text of one through a tuple
+    /// of several fields; for one of an older version, its value and its type at the
+    /// version of the build.
+    written: String,
+    tuple: TupleText,
+    found: String,
+    current: String,
+    /// What follows a field through the migration steps, and the name it gives.
+    probe: FieldProbe,
+    field: String,
+    /// The chain of the last refusal.
+    chain: Vec<DocumentKey>,
+    /// The objects added under an object of a composition, each waiting for it: by the
+    /// identity they wait for, seen from their scope, the first of a list in
+    /// `waiting_list`.
+    waiting: FastMap<StableId, u32>,
+    waiting_list: Vec<Waiting>,
+    /// How many objects wait, by the length of the chain of their scope: an object met is
+    /// looked for only at the lengths where one waits.
+    waiting_depths: Vec<u32>,
+    /// The deferred objects to resolve all the same, from the context, for one lookup each.
+    expanded: FastSet<StableId>,
+    /// The objects an override removed, by final identity.
+    removed: FastSet<StableId>,
+    /// The objects left out, removed or deferred, in the order met; the first `hidden_walked`
+    /// were looked under already.
+    hidden: Vec<Hidden>,
+    hidden_walked: usize,
+    /// The chains of the objects of the subtrees left out, being walked, the steps of that
+    /// walk, and a buffer of its documents kept empty between two walks.
+    hidden_chains: Vec<StableId>,
+    hidden_stack: Vec<HiddenStep>,
+    spare_hidden: Vec<&'static ()>,
+    /// The documents walked under each chain of the walk of what is left out, by rank and
+    /// chain: an inclusion met twice is walked once.
+    hidden_seen: FastSet<(u32, u32)>,
+    /// The scopes whose inclusions are being made.
+    scope_work: Vec<u32>,
+    /// By document of the resolution: whether its roots hold objects added under objects of
+    /// compositions, `None` until learnt, once per resolution.
+    document_waits: Vec<Option<bool>>,
+    /// The buffer of the documents met, kept empty between two resolutions.
+    spare_documents: Vec<&'static ()>,
+}
+
+impl Resolver {
+    /// A resolver with empty buffers.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The chain of the last refusal of `resolve`: the documents of a cycle, the one met
+    /// again at both ends; or those of a nesting too deep, from the document resolved down to
+    /// the source past the bound.
+    pub fn chain(&self) -> &[DocumentKey] {
+        &self.chain
+    }
+
+    /// Resolves the document `root` into `out` (emptied first). A source that is not open
+    /// leaves its instance empty, said; a composition that contains itself, or nested deeper
+    /// than the bound, is refused, its chain kept (`chain`).
+    pub fn resolve(
+        &mut self,
+        root: DocumentKey,
+        context: &ResolveContext<'_>,
+        out: &mut Resolution,
+    ) -> Result<(), ComposeError> {
+        out.clear();
+        self.frames.clear();
+        self.scopes.clear();
+        self.pending.clear();
+        self.included.clear();
+        self.said_settings.clear();
+        self.chain.clear();
+        self.waiting.clear();
+        self.waiting_list.clear();
+        self.waiting_depths.clear();
+        self.removed.clear();
+        self.hidden.clear();
+        self.hidden_walked = 0;
+        self.document_waits.clear();
+        self.expanded.clear();
+        self.expanded.extend(context.expanded.iter().copied());
+        let document = context
+            .sources
+            .document(root)
+            .ok_or(ComposeError::DocumentNotFound(root))?;
+        let mut documents = lend_documents(&mut self.spare_documents);
+        documents.push(document);
+        register(out, root);
+        self.included.insert(root.0);
+        self.scopes.push(Scope {
+            document: 0,
+            chain: (0, 0),
+            root_parent: NONE,
+            parent: NONE,
+            includes: (0, 0),
+        });
+        self.frames.push(Frame::Scope(0));
+        let mut walk = Walk {
+            resolver: self,
+            context,
+            documents: &mut documents,
+            out,
+        };
+        let walked = walk.run();
+        if walked.is_ok() {
+            self.decode(context, out);
+            self.settle(context, &documents, out);
+        } else {
+            // Nothing half resolved is left.
+            out.clear();
+        }
+        self.spare_documents = give_room_back(documents);
+        walked
+    }
+
+    /// Gives each override that applies its decoded value: the one kept for its text, or,
+    /// for the texts not decoded yet, in one reading through the reader of the format, each
+    /// in an object of its own, its type at the version it carries (amendment 15 point 10).
+    /// Nothing is read again, nor allocated, while the texts stay the same.
+    fn decode(&mut self, context: &ResolveContext<'_>, out: &mut Resolution) {
+        // The types and the steps known by their stamps: others, and every value is read
+        // again (amendment 16 point 1).
+        out.type_marks.know(context.types);
+        let made_with = (context.types.stamp(), context.migrations.stamp());
+        if out.decoded.made_with != Some(made_with) {
+            // Other types: their columns too go (amendment 16 point 12), and so does the
+            // reader, which keeps a value per rank of type.
+            out.forget_decoded_types();
+            self.reader = RecordReader::new();
+            out.decoded.made_with = Some(made_with);
+        }
+        out.decoded.epoch = out.decoded.epoch.wrapping_add(1);
+
+        // First the texts are looked for and counted; then, compacted if need be, their
+        // values given: no override keeps the row of a value moved since.
+        if self.mark_decoded(out, context.types, context.limits.decoded_keep_ratio) {
+            // The texts no override uses any more outnumber those used, by the ratio kept:
+            // the values used copied apart, the others gone, nothing read again.
+            if out.compact_decoded() {
+                for slot in &mut self.slots {
+                    if *slot != NONE {
+                        *slot = out
+                            .decoded
+                            .renumber
+                            .get(*slot as usize)
+                            .copied()
+                            .unwrap_or(NONE);
+                    }
+                }
+            } else {
+                out.forget_decoded();
+                self.mark_decoded(out, context.types, context.limits.decoded_keep_ratio);
+            }
+        }
+        self.give_decoded(out);
+        let mut read_whole = true;
+        if !self.misses.is_empty() {
+            out.decoded.reads += u64::try_from(self.misses.len()).unwrap_or(u64::MAX);
+            self.text.clear();
+            self.text.push_str("format = \"");
+            DocumentFormat::current(DocumentClass::Scene).write_text(&mut self.text);
+            self.text.push_str("\"\nobject = [\n");
+            for &rank in &self.misses {
+                let Some(entry) = out.overrides.get(rank as usize) else {
+                    continue;
+                };
+                // A field through a tuple: written as the format writes it — a tuple of one
+                // field as that field, one of several whole, its other ranks at their
+                // default (amendment 16 points 13 and 14).
+                let mut component = out.text(entry.component);
+                let mut field = out.text(entry.field);
+                let mut value = out.text(entry.value);
+                let found = component_key(component).and_then(|(name, version)| {
+                    let key = context.types.type_by_name(name).ok()?;
+                    Some((context.types.decl(key).ok()?.desc, version))
+                });
+                if entry.kind == OverrideKind::Field
+                    && let Some((desc, version)) = found
+                {
+                    if desc.version == version {
+                        if let Some(first) = self.tuple.make(desc, field, value) {
+                            field = first;
+                            value = &self.tuple.value;
+                        } else if written_field(desc, field, &mut self.written) {
+                            field = &self.written;
+                        }
+                    } else if version < desc.version
+                        && migrated_field(
+                            context.migrations,
+                            desc.stable_name,
+                            (version, desc.version),
+                            (field, value),
+                            &mut self.probe,
+                            &mut self.field,
+                        ) == Followed::Found
+                    {
+                        // Through a tuple of several fields, written at an older version: the
+                        // steps give its name and value at the version of the build, where
+                        // it is written whole (amendment 16 point 15).
+                        self.probe.write_found(&mut self.found);
+                        // A tuple of one field the same: as that field alone.
+                        let current =
+                            if let Some(first) = self.tuple.make(desc, &self.field, &self.found) {
+                                field = first;
+                                value = &self.tuple.value;
+                                true
+                            } else if written_field(desc, &self.field, &mut self.written) {
+                                field = &self.written;
+                                value = &self.found;
+                                true
+                            } else {
+                                false
+                            };
+                        if current {
+                            self.current.clear();
+                            self.current.push_str(desc.stable_name);
+                            self.current.push(VERSION_SEPARATOR);
+                            push_decimal(desc.version as usize, &mut self.current);
+                            component = &self.current;
+                        }
+                    }
+                }
+                write_decode_item(
+                    rank as usize,
+                    entry.kind,
+                    component,
+                    field,
+                    value,
+                    &mut self.text,
+                );
+            }
+            self.text.push_str("]\n");
+            let Resolution {
+                overrides,
+                values,
+                value_refs,
+                value_ref_numbers,
+                ..
+            } = out;
+            let mut refs = NumberedIds {
+                ids: value_refs,
+                numbers: value_ref_numbers,
+            };
+            let mut read = ReadContext {
+                types: context.types,
+                migrations: context.migrations,
+                entities: &mut refs,
+            };
+            let mut sink = DecodeSink {
+                overrides,
+                values,
+                types: context.types,
+                current: None,
+            };
+            self.report.clear();
+            // A text that cannot be read at all leaves every value undecoded, said below,
+            // and nothing kept: it is read again next time.
+            read_whole = self
+                .reader
+                .read(&self.text, &mut read, &mut sink, &mut self.report)
+                .is_ok();
+        }
+        // The texts decoded now: their paths, then kept.
+        for rank in 0..self.misses.len() {
+            let Some(&at) = self.misses.get(rank) else {
+                continue;
+            };
+            self.settle_decoded(context, out, at as usize);
+            let Some(entry) = out.overrides.get(at as usize).copied() else {
+                continue;
+            };
+            let waiting = self
+                .unapplied
+                .binary_search_by_key(&at, |&(rank, _)| rank)
+                .is_ok();
+            out.key_decoded(&entry, waiting);
+            if !read_whole || out.decoded.find().is_some() {
+                // The same text twice in this resolution: kept once.
+                continue;
+            }
+            let epoch = out.decoded.epoch;
+            out.decoded.insert(Decoded {
+                key: entry.key,
+                row: entry.row,
+                path: entry.path,
+                state: entry.state,
+                epoch,
+            });
+        }
+        // The overrides not applied, decoded for a plan: their states given back, their
+        // values kept only when read whole.
+        for &(at, state) in &self.unapplied {
+            if let Some(found) = out.overrides.get_mut(at as usize) {
+                if found.state != OverrideState::Applied {
+                    found.key = None;
+                }
+                found.state = state;
+            }
+        }
+        // What names a type without a value: a component removed.
+        for at in 0..out.overrides.len() {
+            let Some(entry) = out.overrides.get(at).copied() else {
+                continue;
+            };
+            if entry.state != OverrideState::Applied || entry.kind != OverrideKind::RemoveComponent
+            {
+                continue;
+            }
+            let name = type_name(out.text(entry.component));
+            let key = context.types.type_by_name(name).ok();
+            if let Some(found) = out.overrides.get_mut(at) {
+                match key {
+                    Some(key) => found.key = Some(key),
+                    None => found.state = OverrideState::Unreadable,
+                }
+            }
+        }
+    }
+
+    /// Gives the overrides that apply the decoded values kept for their texts; those not
+    /// decoded yet, into `misses`. Whether the texts kept that no override uses outnumber
+    /// those used times `ratio`, while some are to decode.
+    fn mark_decoded(&mut self, out: &mut Resolution, types: &FrozenTypes, ratio: u32) -> bool {
+        // A second marking, after a compaction refused: the waiting overrides marked before
+        // are waiting again.
+        for &(at, state) in &self.unapplied {
+            if let Some(found) = out.overrides.get_mut(at as usize) {
+                found.state = state;
+            }
+        }
+        self.unapplied.clear();
+        self.misses.clear();
+        self.slots.clear();
+        self.slots.resize(out.overrides.len(), NONE);
+        let mut used = 0_usize;
+        let epoch = out.decoded.epoch;
+        for at in 0..out.overrides.len() {
+            let Some(entry) = out.overrides.get(at).copied() else {
+                continue;
+            };
+            let decodable = matches!(entry.kind, OverrideKind::Field | OverrideKind::AddComponent);
+            let waiting = waits_for_plan(out, &entry);
+            if !decodable || (entry.state != OverrideState::Applied && !waiting) {
+                continue;
+            }
+            // One key per override and per resolution (amendment 16 point 17).
+            out.key_decoded(&entry, waiting);
+            let found = out.decoded.find().filter(|&slot| {
+                out.decoded
+                    .entries
+                    .get_mut(slot as usize)
+                    .is_some_and(|kept| {
+                        used += usize::from(kept.epoch != epoch);
+                        kept.epoch = epoch;
+                        true
+                    })
+            });
+            if waiting {
+                // A waiting override is decoded for a detachment's plan only when its type
+                // can hold a reference; the answer « nothing to keep » is kept too, so its
+                // type is looked for by its name once (amendment 16 points 15 and 17).
+                let kept = found
+                    .and_then(|slot| out.decoded.entries.get(slot as usize))
+                    .map(|kept| kept.key);
+                match kept {
+                    Some(None) => continue,
+                    Some(Some(_)) => {}
+                    None => {
+                        let key = types
+                            .type_by_name(type_name(out.text(entry.component)))
+                            .ok()
+                            .filter(|key| {
+                                out.type_marks.holds(usize::from(key.raw())) == Some(true)
+                            });
+                        if key.is_none() {
+                            out.decoded.insert(Decoded {
+                                key: None,
+                                row: NONE,
+                                path: t3dd_base::FieldPath::EMPTY,
+                                state: OverrideState::Unsupported,
+                                epoch,
+                            });
+                            continue;
+                        }
+                    }
+                }
+                self.unapplied.push((to_index(at), entry.state));
+                if let Some(marked) = out.overrides.get_mut(at) {
+                    marked.state = OverrideState::Applied;
+                }
+            }
+            match (found, self.slots.get_mut(at)) {
+                (Some(found), Some(slot)) => *slot = found,
+                _ => self.misses.push(u32::try_from(at).unwrap_or(NONE)),
+            }
+        }
+        let unused = out.decoded.entries.len().saturating_sub(used);
+        let ratio = usize::try_from(ratio.max(1)).unwrap_or(usize::MAX);
+        !self.misses.is_empty() && unused > used.saturating_mul(ratio)
+    }
+
+    /// Gives each override found by `mark_decoded` the decoded value kept for its text.
+    fn give_decoded(&mut self, out: &mut Resolution) {
+        for (at, &slot) in self.slots.iter().enumerate() {
+            let Some(kept) = out.decoded.entries.get(slot as usize).copied() else {
+                continue;
+            };
+            if let Some(entry) = out.overrides.get_mut(at) {
+                entry.key = kept.key;
+                entry.row = kept.row;
+                entry.path = kept.path;
+                entry.state = kept.state;
+            }
+        }
+    }
+
+    /// Gives the override at `at`, decoded now, the path of its field in the version of its
+    /// type the build has: a field written with an older version is followed through the
+    /// migration steps of its type (amendment 15 point 9); a field the type lacks orphans it,
+    /// and a value not read leaves it unreadable.
+    fn settle_decoded(&mut self, context: &ResolveContext<'_>, out: &mut Resolution, at: usize) {
+        let Some(entry) = out.overrides.get(at).copied() else {
+            return;
+        };
+        if entry.state != OverrideState::Applied {
+            return;
+        }
+        let Some(key) = entry.key else {
+            if let Some(found) = out.overrides.get_mut(at) {
+                found.state = OverrideState::Unreadable;
+            }
+            return;
+        };
+        if entry.kind != OverrideKind::Field {
+            return;
+        }
+        let Ok(decl) = context.types.decl(key) else {
+            return;
+        };
+        let desc = decl.desc;
+        let mut field = out.text(entry.field);
+        let written = component_key(out.text(entry.component)).map(|(_, version)| version);
+        let mut gone = false;
+        if let Some(version) = written.filter(|&version| version < desc.version) {
+            match migrated_field(
+                context.migrations,
+                desc.stable_name,
+                (version, desc.version),
+                (field, out.text(entry.value)),
+                &mut self.probe,
+                &mut self.field,
+            ) {
+                Followed::Found => field = &self.field,
+                Followed::Gone => gone = true,
+                Followed::Unknown => {}
+            }
+        }
+        let path = if gone { None } else { field_path(desc, field) };
+        if let Some(found) = out.overrides.get_mut(at) {
+            match path {
+                Some(path) => found.path = path,
+                None => found.state = OverrideState::Orphaned(OrphanReason::FieldMissing),
+            }
+        }
+    }
+
+    /// Says, on each object, which overrides find no component to apply to, and which a
+    /// stronger addition or removal of their component replaced; which overrides wait for a
+    /// deferred object or went with a removed one; then what the resolution leaves: overrides
+    /// orphaned or not applied, sources missing.
+    fn settle(
+        &mut self,
+        context: &ResolveContext<'_>,
+        documents: &[&Document],
+        out: &mut Resolution,
+    ) {
+        for index in 0..out.objects.len() {
+            let Some(entry) = out.objects.get(index).copied() else {
+                continue;
+            };
+            if entry.applied.0 == entry.applied.1 {
+                continue;
+            }
+            let Some(&document) = documents.get(entry.document as usize) else {
+                continue;
+            };
+            self.keys.clear();
+            self.keys
+                .extend(document.component_keys(entry.origin).map(|key| (key, true)));
+            for rank in entry.applied.0..entry.applied.1 {
+                let Some(&at) = out.applied.get(rank as usize) else {
+                    continue;
+                };
+                let Some(found) = out.overrides.get(at as usize).copied() else {
+                    continue;
+                };
+                let (Some(key), OverrideState::Applied) = (found.key, found.state) else {
+                    continue;
+                };
+                let present = self
+                    .keys
+                    .iter()
+                    .find(|(known, _)| *known == key)
+                    .is_some_and(|&(_, present)| present);
+                let now = match found.kind {
+                    OverrideKind::AddComponent => true,
+                    OverrideKind::RemoveComponent | OverrideKind::Field if !present => {
+                        if let Some(found) = out.overrides.get_mut(at as usize) {
+                            found.state = OverrideState::Orphaned(OrphanReason::ComponentMissing);
+                        }
+                        continue;
+                    }
+                    OverrideKind::RemoveComponent => false,
+                    _ => continue,
+                };
+                // A whole component added or removed replaces the fields set before it.
+                for earlier in entry.applied.0..rank {
+                    let Some(&weaker) = out.applied.get(earlier as usize) else {
+                        continue;
+                    };
+                    if let Some(weaker) = out.overrides.get_mut(weaker as usize)
+                        && weaker.kind == OverrideKind::Field
+                        && weaker.key == Some(key)
+                        && weaker.state == OverrideState::Applied
+                    {
+                        weaker.state = OverrideState::Superseded;
+                    }
+                }
+                match self.keys.iter_mut().find(|(known, _)| *known == key) {
+                    Some(slot) => slot.1 = now,
+                    None => self.keys.push((key, now)),
+                }
+            }
+        }
+        // An override still waiting for its target: under a deferred object, it waits with
+        // it; under a removed one, it went with it.
+        for at in 0..out.overrides.len() {
+            let Some(found) = out.overrides.get(at).copied() else {
+                continue;
+            };
+            if found.state != OverrideState::Orphaned(OrphanReason::TargetMissing) {
+                continue;
+            }
+            if let Some(state) = self.classify(context, documents, out, &found)
+                && let Some(entry) = out.overrides.get_mut(at)
+            {
+                entry.state = state;
+            }
+        }
+        // One remark per instance whose overrides are orphaned, one per instance whose
+        // overrides are kept without applying.
+        let mut at = 0;
+        while let Some(first) = out.overrides.get(at).copied() {
+            let mut orphaned = 0_u32;
+            let mut unread = 0_u32;
+            let mut end = at;
+            while let Some(entry) = out.overrides.get(end) {
+                if entry.owner != first.owner {
+                    break;
+                }
+                orphaned += u32::from(matches!(entry.state, OverrideState::Orphaned(_)));
+                unread += u32::from(matches!(
+                    entry.state,
+                    OverrideState::Unreadable | OverrideState::Unsupported
+                ));
+                end += 1;
+            }
+            if let Some(owner) = out.objects.get(first.owner as usize).map(|owner| owner.id) {
+                for (count, code) in [
+                    (orphaned, codes::OVERRIDES_ORPHANED),
+                    (unread, codes::OVERRIDES_NOT_APPLIED),
+                ] {
+                    if count > 0 {
+                        self.text.clear();
+                        let _ = write!(self.text, "{owner}: {count}");
+                        out.remarks.add(code, spot(Some(owner)), &self.text);
+                    }
+                }
+            }
+            at = end;
+        }
+        for rank in 0..out.missing.len() {
+            let Some(missing) = out.missing.get(rank).copied() else {
+                continue;
+            };
+            self.text.clear();
+            let _ = write!(self.text, "{}", missing.document.0);
+            if let Some(hint) = missing.hint {
+                let _ = write!(self.text, " ({})", out.text(hint));
+            }
+            out.remarks.add(
+                index_codes::DOCUMENT_NOT_FOUND,
+                spot(missing.instance),
+                &self.text,
+            );
+        }
+    }
+
+    /// What an override whose target was never met waits for: its target, or an object
+    /// above it, deferred (`Deferred`), or removed by an override (`TargetRemoved`); `None`
+    /// when its target is not in its source. Its path is walked from its instance, document
+    /// by document: rare, and its length only.
+    fn classify(
+        &mut self,
+        context: &ResolveContext<'_>,
+        documents: &[&Document],
+        out: &Resolution,
+        found: &OverrideEntry,
+    ) -> Option<OverrideState> {
+        let owner = out.objects.get(found.owner as usize)?;
+        let owner_document = documents.get(owner.document as usize)?;
+        let link = owner_document.instance_of(owner.origin)?;
+        let mut document = context.sources.document(link.document)?;
+        self.ids.clear();
+        self.ids.extend_from_slice(out.chain(owner.chain));
+        self.ids.push(owner.origin_id);
+        let target = out.text(found.target);
+        let mut parts = target.split('/').peekable();
+        while let Some(part) = parts.next() {
+            let id = StableId::parse(part).ok()?;
+            let slot = document.find(id)?;
+            let mut above = Some(slot);
+            while let Some(object) = above {
+                let seen = final_id(&self.ids, document.id(object)?);
+                if self.removed.contains(&seen) {
+                    return Some(OverrideState::Orphaned(OrphanReason::TargetRemoved));
+                }
+                if document.load(object) == LoadMode::Deferred && !self.expanded.contains(&seen) {
+                    return Some(OverrideState::Deferred);
+                }
+                above = document.parent(object);
+            }
+            if parts.peek().is_some() {
+                let link = document.instance_of(slot)?;
+                self.ids.push(id);
+                document = context.sources.document(link.document)?;
+            }
+        }
+        None
+    }
+}
+
+/// A walk of a resolution: the resolver, what it reads, the documents met, the output.
+struct Walk<'w, 'a> {
+    resolver: &'w mut Resolver,
+    context: &'w ResolveContext<'a>,
+    documents: &'w mut Vec<&'a Document>,
+    out: &'w mut Resolution,
+}
+
+impl<'a> Walk<'_, 'a> {
+    fn run(&mut self) -> Result<(), ComposeError> {
+        loop {
+            while let Some(frame) = self.resolver.frames.pop() {
+                self.step(frame)?;
+            }
+            if self.resolver.waiting.is_empty() {
+                return Ok(());
+            }
+            // Some objects still wait: those under an object left out follow it. Looked for
+            // only now, and only under what was left out since: nothing is walked for
+            // nothing.
+            if self.resolver.hidden_walked < self.resolver.hidden.len() {
+                self.walk_hidden();
+                continue;
+            }
+            // The objects whose parent never came: roots of their scope, as a document
+            // projects an object whose parent it does not hold.
+            let Resolver {
+                waiting,
+                waiting_list,
+                waiting_depths,
+                frames,
+                scopes,
+                ..
+            } = &mut *self.resolver;
+            for left in waiting_list.iter_mut().rev() {
+                if left.done {
+                    continue;
+                }
+                left.done = true;
+                let parent = scopes
+                    .get(left.scope as usize)
+                    .map_or(NONE, |scope| scope.root_parent);
+                frames.push(Frame::Object {
+                    scope: left.scope,
+                    slot: left.slot,
+                    parent,
+                    added: false,
+                });
+            }
+            waiting.clear();
+            waiting_depths.clear();
+        }
+    }
+
+    /// Walks the subtrees left out since the last time, the compositions of their instances
+    /// included: what waits for an object there is held with it.
+    fn walk_hidden(&mut self) {
+        let mut chains = core::mem::take(&mut self.resolver.hidden_chains);
+        chains.clear();
+        let mut stack = core::mem::take(&mut self.resolver.hidden_stack);
+        let mut documents: Vec<&'a Document> = lend_documents(&mut self.resolver.spare_hidden);
+        while let Some(hidden) = self
+            .resolver
+            .hidden
+            .get(self.resolver.hidden_walked)
+            .copied()
+        {
+            self.resolver.hidden_walked += 1;
+            let (Some(scope), Some(document)) =
+                (self.scope(hidden.scope), self.document_of(hidden.scope))
+            else {
+                continue;
+            };
+            let start = to_index(chains.len());
+            chains.extend_from_slice(self.out.chain(scope.chain));
+            stack.push(HiddenStep {
+                document: rank_of(&mut documents, document),
+                slot: Some(hidden.slot),
+                chain: (start, to_index(chains.len())),
+            });
+            self.resolver.hidden_seen.clear();
+            while let Some(at) = stack.pop() {
+                if self.resolver.waiting.is_empty() {
+                    break;
+                }
+                let Some(document) = documents.get(at.document as usize).copied() else {
+                    continue;
+                };
+                let Some(slot) = at.slot else {
+                    // The roots of a composition, then those of its inclusions, under the
+                    // same chain (amendment 16 point 4).
+                    if !self.resolver.hidden_seen.insert((at.document, at.chain.0)) {
+                        continue;
+                    }
+                    for root in document.children(None) {
+                        stack.push(HiddenStep {
+                            slot: Some(root),
+                            ..at
+                        });
+                    }
+                    for (key, _) in includes(document.head()) {
+                        if let Some(included) = self.context.sources.document(key) {
+                            stack.push(HiddenStep {
+                                document: rank_of(&mut documents, included),
+                                slot: None,
+                                chain: at.chain,
+                            });
+                        }
+                    }
+                    continue;
+                };
+                let Some(origin) = document.id(slot) else {
+                    continue;
+                };
+                let chain = chains
+                    .get(at.chain.0 as usize..at.chain.1 as usize)
+                    .unwrap_or_default();
+                let length = chain.len();
+                // Its final identity, made only when an object waits at some depth.
+                let mut id = None;
+                for depth in 0..=length {
+                    if self.waits_at(depth) {
+                        let id = *id.get_or_insert_with(|| final_id(chain, origin));
+                        let key = waiting_key(chain, depth, origin, id);
+                        let held = Release::Hold(hidden.parent, hidden.root);
+                        self.take_waiting(key, held, length);
+                    }
+                }
+                for child in document.children(Some(slot)) {
+                    stack.push(HiddenStep {
+                        slot: Some(child),
+                        ..at
+                    });
+                }
+                // The composition of an instance, under the bound of nesting.
+                let source = document
+                    .instance_of(slot)
+                    .and_then(|link| self.context.sources.document(link.document));
+                if let Some(source) = source
+                    && length < self.context.limits.max_depth as usize
+                {
+                    let start = to_index(chains.len());
+                    chains.extend_from_within(at.chain.0 as usize..at.chain.1 as usize);
+                    chains.push(origin);
+                    stack.push(HiddenStep {
+                        document: rank_of(&mut documents, source),
+                        slot: None,
+                        chain: (start, to_index(chains.len())),
+                    });
+                }
+            }
+            stack.clear();
+        }
+        self.resolver.spare_hidden = give_room_back(documents);
+        self.resolver.hidden_stack = stack;
+        self.resolver.hidden_chains = chains;
+    }
+
+    fn step(&mut self, frame: Frame) -> Result<(), ComposeError> {
+        match frame {
+            Frame::Scope(scope) => self.begin_scope(scope)?,
+            Frame::Siblings {
+                scope,
+                next,
+                parent,
+            } => {
+                let document = self.document_of(scope);
+                if let Some(following) = document.and_then(|document| document.sibling_after(next))
+                {
+                    self.resolver.frames.push(Frame::Siblings {
+                        scope,
+                        next: following,
+                        parent,
+                    });
+                }
+                // An object added under an object of a composition waits for it: it was
+                // listed when its scope began.
+                if !document.is_some_and(|document| waits(document, next)) {
+                    self.visit(scope, next, parent, false);
+                }
+            }
+            Frame::Object {
+                scope,
+                slot,
+                parent,
+                added,
+            } => self.visit(scope, slot, parent, added),
+            Frame::Instance {
+                scope,
+                object,
+                slot,
+            } => self.instance(scope, object, slot)?,
+        }
+        Ok(())
+    }
+
+    fn scope(&self, scope: u32) -> Option<Scope> {
+        self.resolver.scopes.get(scope as usize).copied()
+    }
+
+    fn document_of(&self, scope: u32) -> Option<&'a Document> {
+        let scope = self.scope(scope)?;
+        self.documents.get(scope.document as usize).copied()
+    }
+
+    /// The roots of the document of `scope`, then its inclusions; settings of a document
+    /// other than the one resolved are said, once. The scope of the document resolved, or of
+    /// a composition, makes first the scopes of all its inclusions, and lists what they all
+    /// add under objects of compositions, to wait for them wherever they are met: before any
+    /// root is walked (amendment 16 point 3).
+    fn begin_scope(&mut self, at: u32) -> Result<(), ComposeError> {
+        let Some(scope) = self.scope(at) else {
+            return Ok(());
+        };
+        let Some(document) = self.document_of(at) else {
+            return Ok(());
+        };
+        if scope.document != 0
+            && has_settings(document.head())
+            && self.resolver.said_settings.insert(scope.document)
+        {
+            self.say_document(codes::SETTINGS_IGNORED, document);
+        }
+        let head = scope.parent == NONE
+            || self
+                .scope(scope.parent)
+                .is_some_and(|parent| parent.chain != scope.chain);
+        if head {
+            self.make_inclusions(at)?;
+        }
+        let Some(scope) = self.scope(at) else {
+            return Ok(());
+        };
+        for included in (scope.includes.0..scope.includes.1).rev() {
+            self.resolver.frames.push(Frame::Scope(included));
+        }
+        if let Some(first) = document.children(None).next() {
+            self.resolver.frames.push(Frame::Siblings {
+                scope: at,
+                next: first,
+                parent: scope.root_parent,
+            });
+        }
+        Ok(())
+    }
+
+    /// Makes the scopes of the inclusions of the scope `at`, and of theirs, each document
+    /// included once under one chain; lists what each of these documents waits for.
+    fn make_inclusions(&mut self, at: u32) -> Result<(), ComposeError> {
+        let mut work = core::mem::take(&mut self.resolver.scope_work);
+        work.clear();
+        work.push(at);
+        let mut made = Ok(());
+        'work: while let Some(from) = work.pop() {
+            let (Some(scope), Some(document)) = (self.scope(from), self.document_of(from)) else {
+                continue;
+            };
+            self.list_waiting(from, scope, document);
+            let start = to_index(self.resolver.scopes.len());
+            for (key, _) in includes(document.head()) {
+                if let Err(error) = self.include(from, key) {
+                    made = Err(error);
+                    break 'work;
+                }
+            }
+            let end = to_index(self.resolver.scopes.len());
+            if let Some(scope) = self.resolver.scopes.get_mut(from as usize) {
+                scope.includes = (start, end);
+            }
+            work.extend((start..end).rev());
+        }
+        self.resolver.scope_work = work;
+        made
+    }
+
+    /// Says `code` of `document`, its identity as the subject.
+    fn say_document(&mut self, code: ErrorCode, document: &Document) {
+        self.resolver.text.clear();
+        if let Some(key) = document.key() {
+            let _ = write!(self.resolver.text, "{}", key.0);
+        }
+        self.out
+            .remarks
+            .add(code, SourceSpot::default(), &self.resolver.text);
+    }
+
+    /// Lists the roots of the document of `scope` whose parent is not in it: objects added
+    /// under objects of compositions (amendment 14 point 4), each waiting for the identity
+    /// its parent has seen from this scope (amendment 15 point 3); one whose parent is met
+    /// already goes under it at once.
+    fn list_waiting(&mut self, at: u32, scope: Scope, document: &Document) {
+        // Most documents add nothing under compositions: learnt once per resolution.
+        let known = self.resolver.document_waits.get(scope.document as usize);
+        if known == Some(&Some(false)) {
+            return;
+        }
+        let mut any = false;
+        let depth = scope.chain.1 - scope.chain.0;
+        let mut next = document.children(None).next();
+        while let Some(slot) = next {
+            next = document.sibling_after(slot);
+            if !waits(document, slot) || !is_projected_occurrence(document, slot) {
+                continue;
+            }
+            any = true;
+            let Some(parent) = document.written_parent(slot) else {
+                continue;
+            };
+            let key = final_id(self.out.chain(scope.chain), parent);
+            let rank = u32::try_from(self.resolver.waiting_list.len()).unwrap_or(NONE);
+            let previous = self.resolver.waiting.insert(key, rank).unwrap_or(NONE);
+            self.resolver.waiting_list.push(Waiting {
+                scope: at,
+                slot,
+                depth,
+                next: previous,
+                done: false,
+            });
+            let depths = &mut self.resolver.waiting_depths;
+            if depths.len() <= depth as usize {
+                depths.resize(depth as usize + 1, 0);
+            }
+            if let Some(count) = depths.get_mut(depth as usize) {
+                *count += 1;
+            }
+            // Its parent met already: an object of a document walked before this one.
+            if let Some(&index) = self.out.by_id.get(&key) {
+                let length = self
+                    .out
+                    .objects
+                    .get(index as usize)
+                    .map_or(0, |parent| (parent.chain.1 - parent.chain.0) as usize);
+                self.take_waiting(key, Release::Place(index), length);
+            }
+        }
+        let waits = &mut self.resolver.document_waits;
+        if waits.len() <= scope.document as usize {
+            waits.resize(scope.document as usize + 1, None);
+        }
+        if let Some(known) = waits.get_mut(scope.document as usize) {
+            *known = Some(any);
+        }
+    }
+
+    /// Whether an object waits whose scope has a chain of length `depth`.
+    fn waits_at(&self, depth: usize) -> bool {
+        self.resolver
+            .waiting_depths
+            .get(depth)
+            .is_some_and(|&count| count > 0)
+    }
+
+    /// The objects waiting for the object `origin` seen through `chain`, of final identity
+    /// `id`: under it (`Place`), or held with it (`Hold`). Looked for only at the lengths of
+    /// chain where an object waits: the identity of the object, seen from each.
+    fn release(&mut self, chain: (u32, u32), (origin, id): (StableId, StableId), into: Release) {
+        if self.resolver.waiting.is_empty() {
+            return;
+        }
+        let length = (chain.1 - chain.0) as usize;
+        for depth in 0..=length {
+            if self.waits_at(depth) {
+                let key = waiting_key(self.out.chain(chain), depth, origin, id);
+                self.take_waiting(key, into, length);
+            }
+        }
+    }
+
+    /// Takes the objects waiting for `key`, an object whose chain has the length `length`:
+    /// under it, or held with it. Pushed the newest first, they are walked in the order they
+    /// came.
+    fn take_waiting(&mut self, key: StableId, into: Release, length: usize) {
+        let Some(first) = self.resolver.waiting.remove(&key) else {
+            return;
+        };
+        let mut next = first;
+        while let Some(waiting) = self.resolver.waiting_list.get_mut(next as usize) {
+            waiting.done = true;
+            let waiting = *waiting;
+            next = waiting.next;
+            if let Some(count) = self.resolver.waiting_depths.get_mut(waiting.depth as usize) {
+                *count = count.saturating_sub(1);
+            }
+            match into {
+                Release::Place(index) => {
+                    // An object of the document resolved under an object of a composition:
+                    // the document's own, which a detachment moves.
+                    let own = (waiting.depth as usize) < length
+                        && self
+                            .scope(waiting.scope)
+                            .is_some_and(|scope| scope.document == 0);
+                    self.resolver.frames.push(Frame::Object {
+                        scope: waiting.scope,
+                        slot: waiting.slot,
+                        parent: index,
+                        added: own,
+                    });
+                }
+                Release::Hold(parent, root) => {
+                    let outer = self
+                        .scope(waiting.scope)
+                        .and_then(|scope| self.out.chain(scope.chain).first().copied());
+                    self.out.held_places.push(HeldPlace {
+                        parent,
+                        outer,
+                        root,
+                    });
+                    let id = self.waiting_id(waiting);
+                    self.out.held.push(id);
+                    // What waits under it is held with it (amendment 16 point 4).
+                    self.resolver.hidden.push(Hidden {
+                        scope: waiting.scope,
+                        slot: waiting.slot,
+                        parent,
+                        root,
+                    });
+                }
+            }
+        }
+    }
+
+    /// The final identity of an object waiting.
+    fn waiting_id(&self, waiting: Waiting) -> StableId {
+        let scope = self.scope(waiting.scope);
+        let id = self
+            .document_of(waiting.scope)
+            .and_then(|document| document.id(waiting.slot))
+            .unwrap_or(StableId::from_bits(0));
+        scope.map_or(id, |scope| final_id(self.out.chain(scope.chain), id))
+    }
+
+    /// Puts the object `slot` of the document of `scope` in the resolution, under `parent`,
+    /// with the overrides aimed at it; then its children, after the composition of an
+    /// instance, then the objects added under it. `added`: it is itself one of these.
+    fn visit(&mut self, at: u32, slot: ObjectSlot, parent: u32, added: bool) {
+        let (Some(scope), Some(document)) = (self.scope(at), self.document_of(at)) else {
+            return;
+        };
+        let Some(origin_id) = document.id(slot) else {
+            return;
+        };
+        if !is_projected_occurrence(document, slot) {
+            return;
+        }
+        let id = final_id(self.out.chain(scope.chain), origin_id);
+        if document.load(slot) == LoadMode::Deferred && !self.resolver.expanded.contains(&id) {
+            if added {
+                // The document's own, deferred: a detachment moves it without loading it.
+                self.out.added.push(AddedEntry {
+                    id,
+                    parent,
+                    rank: NONE,
+                });
+            }
+            self.out.deferred.push(id);
+            self.out.deferred_parents.push(parent);
+            self.resolver.hidden.push(Hidden {
+                scope: at,
+                slot,
+                parent,
+                root: id,
+            });
+            return;
+        }
+        if self.gather(id) {
+            self.resolver.removed.insert(id);
+            self.resolver.hidden.push(Hidden {
+                scope: at,
+                slot,
+                parent,
+                root: id,
+            });
+            return;
+        }
+        let index = u32::try_from(self.out.objects.len()).unwrap_or(NONE);
+        let start = u32::try_from(self.out.applied.len()).unwrap_or(NONE);
+        for &found in &self.resolver.gathered {
+            if let Some(entry) = self.out.overrides.get_mut(found as usize) {
+                entry.state = OverrideState::Applied;
+            }
+        }
+        self.out.applied.extend_from_slice(&self.resolver.gathered);
+        let end = u32::try_from(self.out.applied.len()).unwrap_or(NONE);
+        let next_same_origin = self
+            .out
+            .by_origin
+            .insert((scope.document, origin_id), index)
+            .unwrap_or(NONE);
+        let instance = document.instance_of(slot).is_some();
+        self.out.objects.push(ObjectEntry {
+            id,
+            origin_id,
+            origin: slot,
+            parent,
+            document: scope.document,
+            chain: scope.chain,
+            applied: (start, end),
+            next_same_origin,
+            instance,
+        });
+        if added {
+            self.out.added.push(AddedEntry {
+                id,
+                parent,
+                rank: index,
+            });
+        }
+        if *self.out.by_id.entry(id).or_insert(index) != index {
+            self.out.collisions += 1;
+        }
+        // Pushed first, walked last: the objects added under it, in the order they came.
+        self.release(scope.chain, (origin_id, id), Release::Place(index));
+        if let Some(first) = document.children(Some(slot)).next() {
+            self.resolver.frames.push(Frame::Siblings {
+                scope: at,
+                next: first,
+                parent: index,
+            });
+        }
+        if instance {
+            self.resolver.frames.push(Frame::Instance {
+                scope: at,
+                object: index,
+                slot,
+            });
+        }
+    }
+
+    /// Takes the overrides aimed at `id`, the weakest first, into `gathered`; whether one of
+    /// them removes the object, which is then left out with everything under it.
+    fn gather(&mut self, id: StableId) -> bool {
+        let gathered = &mut self.resolver.gathered;
+        gathered.clear();
+        // Most objects are reached by no override: no lookup once none is left.
+        if self.resolver.pending.is_empty() {
+            return false;
+        }
+        let mut next = self.resolver.pending.remove(&id).unwrap_or(NONE);
+        while let Some(entry) = self.out.overrides.get(next as usize) {
+            gathered.push(next);
+            next = entry.next;
+        }
+        let overrides = &self.out.overrides;
+        // The deeper instance is the weaker; a variant is weaker than its instance; then in
+        // the order met.
+        gathered.sort_unstable_by_key(|&at| {
+            overrides
+                .get(at as usize)
+                .map_or((Reverse(0), false, at), |entry| {
+                    (Reverse(entry.level), !entry.variant, at)
+                })
+        });
+        let removed = gathered.iter().any(|&at| {
+            overrides
+                .get(at as usize)
+                .is_some_and(|entry| entry.kind == OverrideKind::RemoveObject)
+        });
+        if removed {
+            for &at in gathered.iter() {
+                if let Some(entry) = self.out.overrides.get_mut(at as usize) {
+                    entry.state = if entry.kind == OverrideKind::RemoveObject {
+                        OverrideState::Applied
+                    } else {
+                        OverrideState::Orphaned(OrphanReason::TargetRemoved)
+                    };
+                }
+            }
+        }
+        removed
+    }
+
+    /// Makes the scope of an inclusion: the same chain, its roots beside the roots of the
+    /// document that includes it. A document included twice under one chain is walked once.
+    /// Walked when the scope that includes it is.
+    fn include(&mut self, at: u32, key: DocumentKey) -> Result<(), ComposeError> {
+        let Some(scope) = self.scope(at) else {
+            return Ok(());
+        };
+        let mark = final_id(self.out.chain(scope.chain), key.0);
+        self.refuse_cycle(at, key)?;
+        if !self.resolver.included.insert(mark) {
+            return Ok(());
+        }
+        let Some(document) = self.context.sources.document(key) else {
+            let hint = self
+                .document_of(at)
+                .and_then(|document| {
+                    includes(document.head())
+                        .find(|&(found, _)| found == key)
+                        .and_then(|(_, hint)| hint)
+                })
+                .map(|hint| self.out.store(hint));
+            self.out.missing.push(MissingEntry {
+                kind: LinkKind::Include,
+                document: key,
+                hint,
+                instance: None,
+                parent: scope.root_parent,
+            });
+            return Ok(());
+        };
+        let index = self.document_index(key, document);
+        if scope.chain.0 == scope.chain.1 {
+            // Included by the document resolved, or by one of its inclusions: what a
+            // detachment's plan looks at, walked or not (amendment 16 point 13).
+            self.out.included.push(key);
+        }
+        self.resolver.scopes.push(Scope {
+            document: index,
+            parent: at,
+            includes: (0, 0),
+            ..scope
+        });
+        Ok(())
+    }
+
+    /// Opens the scope of the composition of the instance at `object`, after its overrides
+    /// and those of the variant it chooses are aimed at their targets.
+    fn instance(&mut self, at: u32, object: u32, slot: ObjectSlot) -> Result<(), ComposeError> {
+        let (Some(scope), Some(document)) = (self.scope(at), self.document_of(at)) else {
+            return Ok(());
+        };
+        let Some(link) = document.instance_of(slot) else {
+            return Ok(());
+        };
+        let source = link.document;
+        let Some(origin_id) = document.id(slot) else {
+            return Ok(());
+        };
+        // A cycle first: a composition that contains itself is no nesting too deep.
+        self.refuse_cycle(at, source)?;
+        // The chain of the composition: the instance's, then the instance itself.
+        let start = u32::try_from(self.out.chains.len()).unwrap_or(NONE);
+        self.out
+            .chains
+            .extend_from_within(scope.chain.0 as usize..scope.chain.1 as usize);
+        self.out.chains.push(origin_id);
+        let chain = (start, u32::try_from(self.out.chains.len()).unwrap_or(NONE));
+        let depth = chain.1 - chain.0;
+        if depth > self.context.limits.max_depth {
+            self.keep_chain(at, NONE, source);
+            return Err(ComposeError::DepthExceeded {
+                document: source,
+                max_depth: self.context.limits.max_depth,
+            });
+        }
+        let found = self.context.sources.document(source);
+        let source_index = found.map(|found| self.document_index(source, found));
+        let place = OverridePlace {
+            owner: object,
+            document: scope.document,
+            chain,
+            variant: false,
+            source_missing: found.is_none(),
+        };
+        for (index, table) in document.overrides(slot).enumerate() {
+            self.add_override(table, to_index(index), place);
+        }
+        match (found, source_index) {
+            (Some(found), Some(source_index)) => {
+                if let Some(name) = document.variant(slot) {
+                    match variant_overrides(found.head(), name) {
+                        Some(tables) => {
+                            let place = OverridePlace {
+                                document: source_index,
+                                variant: true,
+                                ..place
+                            };
+                            for (index, table) in tables.enumerate() {
+                                self.add_override(table, to_index(index), place);
+                            }
+                        }
+                        None => {
+                            let id = self.out.objects.get(object as usize).map(|entry| entry.id);
+                            self.resolver.text.clear();
+                            let _ = write!(self.resolver.text, "{name}");
+                            self.out.remarks.add(
+                                codes::VARIANT_UNKNOWN,
+                                spot(id),
+                                &self.resolver.text,
+                            );
+                        }
+                    }
+                }
+                self.push_scope(Scope {
+                    document: source_index,
+                    chain,
+                    root_parent: object,
+                    parent: at,
+                    includes: (0, 0),
+                });
+            }
+            _ => {
+                let hint = link.hint.map(|hint| self.out.store(hint));
+                let instance = self.out.objects.get(object as usize).map(|entry| entry.id);
+                self.out.missing.push(MissingEntry {
+                    kind: LinkKind::Instance,
+                    document: source,
+                    hint,
+                    instance,
+                    parent: object,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Records the override `table`, at `place`: aimed at its target, or kept as it cannot
+    /// apply.
+    fn add_override(&mut self, table: OverrideTable<'_>, index: u32, place: OverridePlace) {
+        let OverridePlace {
+            owner,
+            document,
+            chain,
+            variant,
+            source_missing,
+        } = place;
+        let texts = read_override(table);
+        let target = texts
+            .target
+            .and_then(|target| target_id(self.out.chain(chain), target, &mut self.resolver.ids));
+        let state = match (texts.kind, target) {
+            (None, _) | (_, None) => OverrideState::Unreadable,
+            (Some(OverrideKind::Parent), _) => OverrideState::Unsupported,
+            (Some(_), Some(_)) if source_missing => OverrideState::SourceMissing,
+            (Some(_), Some(_)) => OverrideState::Orphaned(OrphanReason::TargetMissing),
+        };
+        let at = u32::try_from(self.out.overrides.len()).unwrap_or(NONE);
+        let mut next = NONE;
+        let target_id = target.unwrap_or(StableId::from_bits(0));
+        if state == OverrideState::Orphaned(OrphanReason::TargetMissing) {
+            next = self.resolver.pending.insert(target_id, at).unwrap_or(NONE);
+        }
+        let entry = OverrideEntry {
+            owner,
+            document,
+            level: chain.1 - chain.0,
+            variant,
+            target_id,
+            target: self.store_option(texts.target),
+            component: self.store_option(texts.component),
+            field: self.store_option(texts.field),
+            value: self.store_option(texts.value),
+            kind: texts.kind.unwrap_or(OverrideKind::Field),
+            state,
+            key: None,
+            row: 0,
+            path: t3dd_base::FieldPath::EMPTY,
+            next,
+            table: index,
+        };
+        self.out.overrides.push(entry);
+    }
+
+    fn store_option(&mut self, text: Option<&str>) -> Span {
+        text.map_or(Span::default(), |text| self.out.store(text))
+    }
+
+    fn push_scope(&mut self, scope: Scope) {
+        let at = u32::try_from(self.resolver.scopes.len()).unwrap_or(NONE);
+        self.resolver.scopes.push(scope);
+        self.resolver.frames.push(Frame::Scope(at));
+    }
+
+    /// The rank of the document `key` in the resolution, added when new.
+    fn document_index(&mut self, key: DocumentKey, document: &'a Document) -> u32 {
+        let next = u32::try_from(self.out.documents.len()).unwrap_or(NONE);
+        let at = register(self.out, key);
+        if at == next {
+            self.documents.push(document);
+        }
+        at
+    }
+
+    /// Refuses `key` when the scope `at`, or one it was opened from, walks its document: a
+    /// composition that would contain itself. Only the scopes this one comes from count,
+    /// never those the walk has open beside it (amendment 15 point 1).
+    fn refuse_cycle(&mut self, at: u32, key: DocumentKey) -> Result<(), ComposeError> {
+        let Some(&document) = self.out.document_index.get(&key.0) else {
+            return Ok(());
+        };
+        let mut up = at;
+        while let Some(scope) = self.scope(up) {
+            if scope.document == document {
+                self.keep_chain(at, up, key);
+                return Err(ComposeError::Cycle {
+                    document: key,
+                    length: u32::try_from(self.resolver.chain.len()).unwrap_or(NONE),
+                });
+            }
+            up = scope.parent;
+        }
+        Ok(())
+    }
+
+    /// Keeps, as the chain of a refusal, the documents of the scopes from `top` (`NONE`: the
+    /// document resolved) down to `at`, then `last`.
+    fn keep_chain(&mut self, at: u32, top: u32, last: DocumentKey) {
+        self.resolver.chain.clear();
+        let mut up = at;
+        while let Some(scope) = self.scope(up) {
+            if let Some(&key) = self.out.documents.get(scope.document as usize) {
+                self.resolver.chain.push(key);
+            }
+            if up == top {
+                break;
+            }
+            up = scope.parent;
+        }
+        self.resolver.chain.reverse();
+        self.resolver.chain.push(last);
+    }
+}
+
+/// The identity the objects waiting in a scope whose chain is the first `depth` of `chain`
+/// wait for, for the object `origin` seen through `chain`: the object as the document of
+/// that scope names it, seen through its chain.
+fn waiting_key(chain: &[StableId], depth: usize, origin: StableId, id: StableId) -> StableId {
+    // At the ends, the final identity itself: no hash made again (amendment 16 point 9).
+    if depth == 0 || depth >= chain.len() {
+        return id;
+    }
+    let (prefix, rest) = chain.split_at(depth);
+    final_id(prefix, final_id(rest, origin))
+}
+
+/// Whether `entry` is an override of the document resolved or of its inclusions, not of a
+/// variant, that does not apply yet — its target missing or removed, its source missing —
+/// and that a detachment's plan decodes when its type can hold a reference (amendment 16
+/// point 13).
+fn waits_for_plan(out: &Resolution, entry: &OverrideEntry) -> bool {
+    let waiting = matches!(
+        entry.state,
+        OverrideState::Orphaned(OrphanReason::TargetMissing | OrphanReason::TargetRemoved)
+            | OverrideState::SourceMissing
+    );
+    waiting
+        && !entry.variant
+        && out
+            .objects
+            .get(entry.owner as usize)
+            .is_some_and(|owner| owner.chain.0 == owner.chain.1)
+}
+
+/// A list of documents in the room of `spare`, a buffer kept empty between two walks: the
+/// same room, no allocation once it has grown. It counts on `collect` taking the room of an
+/// emptied vector of items of the same size and alignment in place, which the standard
+/// library does without promising it: the tests of allocation of a warm resolution watch it.
+fn lend_documents<'a>(spare: &mut Vec<&'static ()>) -> Vec<&'a Document> {
+    core::mem::take(spare)
+        .into_iter()
+        .filter_map(|_| None)
+        .collect()
+}
+
+/// The room of `documents`, emptied, kept for the next walk (`lend_documents`).
+fn give_room_back(documents: Vec<&Document>) -> Vec<&'static ()> {
+    documents.into_iter().filter_map(|_| None).collect()
+}
+
+/// The rank of `document` among `documents`, added when new.
+fn rank_of<'a>(documents: &mut Vec<&'a Document>, document: &'a Document) -> u32 {
+    let at = documents
+        .iter()
+        .position(|&known| core::ptr::eq(known, document))
+        .unwrap_or_else(|| {
+            documents.push(document);
+            documents.len() - 1
+        });
+    to_index(at)
+}
+
+/// A length as an index of the buffers, which a resolution keeps under `u32`.
+fn to_index(length: usize) -> u32 {
+    u32::try_from(length).unwrap_or(NONE)
+}
+
+/// Whether the root `slot` of `document` is an object added under an object the document does
+/// not hold: a root whose file writes a parent absent from it.
+fn waits(document: &Document, slot: ObjectSlot) -> bool {
+    document.parent(slot).is_none()
+        && document
+            .written_parent(slot)
+            .is_some_and(|parent| document.find(parent).is_none())
+}
+
+/// The rank of the document `key` in `out`, added when new.
+fn register(out: &mut Resolution, key: DocumentKey) -> u32 {
+    let next = u32::try_from(out.documents.len()).unwrap_or(NONE);
+    let at = *out.document_index.entry(key.0).or_insert(next);
+    if at == next {
+        out.documents.push(key);
+    }
+    at
+}
+
+/// The stable name of a type written `<name>@<version>`.
+fn type_name(component: &str) -> &str {
+    component
+        .rsplit_once(VERSION_SEPARATOR)
+        .map_or(component, |(name, _)| name)
+}
+
+/// A spot that names an object only, when there is one.
+fn spot(object: Option<StableId>) -> SourceSpot {
+    SourceSpot {
+        object,
+        ..SourceSpot::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_ecs::TypeRegistry;
+
+    use super::*;
+    use crate::document::{DocumentLimits, DocumentRead};
+    use crate::identity::derived_id;
+
+    /// The documents of a test, open.
+    struct Shelf(Vec<Document>);
+
+    impl CompositionSources for Shelf {
+        fn document(&self, key: DocumentKey) -> Option<&Document> {
+            self.0.iter().find(|document| document.key() == Some(key))
+        }
+    }
+
+    fn open(
+        text: &str,
+        types: &FrozenTypes,
+        migrations: &MigrationRegistry,
+    ) -> Result<Document, Box<dyn std::error::Error>> {
+        let context = DocumentRead {
+            types,
+            migrations,
+            limits: DocumentLimits {
+                source_key_max_bytes: 256,
+            },
+        };
+        let mut document = Document::new();
+        document.read(
+            text,
+            &context,
+            &mut RecordReader::new(),
+            &mut ReadReport::new(),
+        )?;
+        Ok(document)
+    }
+
+    /// A change of a source reaches the objects that see the object changed, one per
+    /// instance, and walks nothing else: not the other objects of the source, not those of
+    /// the document resolved.
+    #[test]
+    fn base_edit_reprojects_only_touched() -> Result<(), Box<dyn std::error::Error>> {
+        let types = TypeRegistry::new().freeze()?;
+        let migrations = MigrationRegistry::new();
+        let mut source = String::from(
+            "format = \"t3dd.scene.v1\"\nid = \"00000000000000aa-0000000000000001\"\n",
+        );
+        for rank in 0..200 {
+            write!(
+                source,
+                "\n[[object]]\nid = \"00000000000000aa-{:016x}\"\norder = \"a{rank:03}\"\n",
+                rank + 16
+            )?;
+        }
+        let mut level = String::from(
+            "format = \"t3dd.scene.v1\"\nid = \"00000000000000bb-0000000000000001\"\n",
+        );
+        for rank in 0..3 {
+            write!(
+                level,
+                "\n[[object]]\nid = \"00000000000000bb-{:016x}\"\norder = \"a{rank}\"\ninstance_of = {{ document = \"00000000000000aa-0000000000000001\" }}\n",
+                rank + 16
+            )?;
+        }
+        for rank in 0..500 {
+            write!(
+                level,
+                "\n[[object]]\nid = \"00000000000000bb-{:016x}\"\norder = \"b{rank:03}\"\n",
+                rank + 64
+            )?;
+        }
+        let shelf = Shelf(vec![
+            open(&source, &types, &migrations)?,
+            open(&level, &types, &migrations)?,
+        ]);
+        let source_key = DocumentKey(StableId::from_parts(0xaa, 1));
+        let level_key = DocumentKey(StableId::from_parts(0xbb, 1));
+        let context = ResolveContext {
+            sources: &shelf,
+            types: &types,
+            migrations: &migrations,
+            limits: ResolveLimits {
+                max_depth: 32,
+                decoded_keep_ratio: 1,
+            },
+            expanded: &[],
+        };
+        let mut out = Resolution::new();
+        Resolver::new().resolve(level_key, &context, &mut out)?;
+        assert_eq!(out.len(), 3 + 3 * 200 + 500);
+        let touched = StableId::from_parts(0xaa, 16 + 123);
+        out.steps.set(0);
+        let affected: Vec<u32> = out.affected(source_key, touched).collect();
+        assert_eq!(affected.len(), 3, "one per instance");
+        assert_eq!(out.steps.get(), 3, "nothing else walked");
+        for index in affected {
+            let object = out.object(index).ok_or("an object")?;
+            assert_eq!(object.origin_id(), touched);
+            assert_eq!(object.chain().len(), 1);
+            assert_eq!(
+                object.id(),
+                derived_id(object.chain(), touched),
+                "seen through its instance"
+            );
+        }
+        // An object of the document resolved is its own origin.
+        let own = StableId::from_parts(0xbb, 64 + 7);
+        out.steps.set(0);
+        assert_eq!(out.affected(level_key, own).count(), 1);
+        assert_eq!(out.steps.get(), 1);
+        assert_eq!(out.affected(source_key, own).count(), 0);
+        Ok(())
+    }
+}

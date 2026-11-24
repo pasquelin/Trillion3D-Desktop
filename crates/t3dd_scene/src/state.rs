@@ -5,3 +5,23 @@
 //!
 //! Created empty by the lot scene-L0. The first lot that uses a state declares it here, and
 //! each lot adds the fields whose type it writes (DEC-234).
+
+use crate::compose::{CatalogLimits, DocumentCatalog};
+
+/// The global state of the module, outside any world: lent to the node S2 of the service
+/// batch of the main track only (docs/design/scene.md §3.15, §4): one writer, no other
+/// reader. Its room is reserved when the module is switched on.
+pub struct SceneCatalog {
+    /// The open documents, the sources of the compositions included (lot scene-L3).
+    pub documents: DocumentCatalog,
+}
+
+impl SceneCatalog {
+    /// The state of a module switched on: its catalog of documents with the room `limits`
+    /// reserve (`scene.documents.capacity`, `scene.documents.limit`).
+    pub fn new(limits: CatalogLimits) -> Self {
+        Self {
+            documents: DocumentCatalog::new(limits),
+        }
+    }
+}

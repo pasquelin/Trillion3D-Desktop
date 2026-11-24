@@ -543,10 +543,15 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       `l2_threads::a_keeper_costs_no_wake_for_a_task` a compté 2 réveils au lieu de 1 une fois,
       sous une charge de 30 à 47, puis 14 passages verts ;
       `l3_no_allocation::every_queue_full_during_a_run_allocates_nothing` a vu 158 octets une
-      fois, sous charge, puis 15 passages verts ; `ordonnanceur-L4` part ;
-    - `commandes-L11` (état prêté et catalogue figé, lectures et essais à blanc à S2, commandes
-      préparées ; `commandes.md` amendement 25) : première moitié faite, seconde en écriture
-      après le point 14 ; `reglages-L4a` en écriture ; `reglages-L4b` attend les deux ;
+      fois, sous charge, puis 15 passages verts ;
+      `t3dd_journal::the_file_of_the_journal_receives_each_record` a échoué une fois, trois
+      contrôles complets tournant ensemble, puis 3 passages verts ; `ordonnanceur-L4` part ;
+    - `commandes-L11` (état publié et catalogue figé, lectures et essais à blanc à S2,
+      commandes préparées, relevé global des appels, réveil du conducteur, échéance de S2) :
+      **fusionné** (`f5087db3`) après trois tours, cinq lectures de conformité et une dernière
+      correction relue par l'agent qui conduit ; `commandes.md` amendement 25 points 13 à 21 ;
+      `reglages-L4b` part ; à suivre : l'export d'un script fusionnera l'anneau global avec
+      celui de la piste principale (point 19) ;
     - `core-LT3` (commandes `dev.*` d'`xtask` par la macro, `cargo xtask catalog|call|help` avec
       `--arg`, `dev.check.run` et son shell déclaré, `dev.target.check` par cible,
       `dev.math_api.check` et `dev.math_usage.measure` sur les listes du mainteneur, mesure du
@@ -557,7 +562,12 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       `dev.target.check` à voir à la CI ;
     - `ordonnanceur-L4` : arrêté avant le code (branchement sur L2 et L3, `JobRunner` vers
       `Registry::step_job` sans cycle, réglages, codes, état d'énergie) ; amendement 21 en écriture ;
-      `scene-L3` : corrections du tour 1 (`scene.md` amendement 15) en cours ; DEC-235 : les lots
+      `scene-L3` (compositions : instances, surcharges, inclusions, résolution avec réserve
+      des valeurs décodées, détachement « tout ou refus ») : **fusionné** (`71c7b5c4`) après
+      trois tours, quatre lectures de conformité et une dernière correction relue par l'agent
+      qui conduit ; `scene.md` amendements 15 et 16 (points 1 à 18), `ecs.md` amendement 19
+      point 3 (`FrozenTypes::stamp`) ; limite écrite (point 18) : une surcharge de champ se
+      réécrit par tout son composant ; DEC-235 : les lots
       de bancs passent après tous les lots du moteur, seuls `ecs-L9` et `frame-L8` avant la porte ;
     - `ordonnanceur-L2` (noyau d'exécution) : **fusionné** (`c11bfd30`) après trois tours et huit
       passages de conformité ; protocole de recherche et de sommeil écrit une fois

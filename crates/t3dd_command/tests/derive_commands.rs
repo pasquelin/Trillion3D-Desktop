@@ -176,6 +176,78 @@ mod quiet {
     type NameChanged = NoResult;
 }
 
+/// A set of prepared commands: a global `persist` whose preparation answers alone or starts
+/// its job, and a global background job of class `control` that reads a file, then poses it
+/// at node S2, giving back what its preparation took.
+#[command_set(module = "files")]
+mod files {
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, EditCtx, JobCtx, JobStep, NoArgs, NoResult, ObserveCtx,
+        PersistCtx, Plan, Prepared,
+    };
+
+    /// Save the files of the module.
+    #[command(name = "files.state.save", effect = persist, scope = global,
+              prepared_at_boundary = save_prepare, example(args = "{}"))]
+    fn save(_args: &NoArgs, ctx: &mut PersistCtx<'_>) -> Result<NoResult, CommandError> {
+        let _copied = ctx.handed();
+        Ok(NoResult::default())
+    }
+
+    /// What `files.state.save` would change.
+    #[plan]
+    fn save_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
+    fn save_prepare(
+        _args: &NoArgs,
+        _result: &mut NoResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        if ctx.site().dry_run() {
+            return Ok(Prepared::Answered(Applied::Unchanged));
+        }
+        Ok(Prepared::Job(Box::new(0_u32)))
+    }
+
+    /// Read a file of the module, then pose it.
+    #[command(name = "files.text.read", effect = control, phase = background, scope = global,
+              prepared_at_boundary = read_prepare, applied_at_boundary = read_apply,
+              example(args = "{}"))]
+    fn read(
+        _args: &NoArgs,
+        _result: &mut NoResult,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        let _held = ctx.handed();
+        Ok(JobStep::Done)
+    }
+
+    /// What `files.text.read` would change.
+    #[plan]
+    fn read_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
+    fn read_prepare(
+        _args: &NoArgs,
+        _result: &mut NoResult,
+        _ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        Ok(Prepared::Later)
+    }
+
+    fn read_apply(
+        _args: &NoArgs,
+        _result: &mut NoResult,
+        ctx: &mut EditCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        let _given_back = (ctx.take_handed(), ctx.job_outcome(), ctx.dry_run());
+        Ok(JobStep::Done)
+    }
+}
+
 /// The directory of the modules of the tests.
 static DIRECTORY: &[KnownModule] = &[
     KnownModule {
@@ -188,7 +260,42 @@ static DIRECTORY: &[KnownModule] = &[
         extra_domains: &[],
         hosts: HostSet::of(&HostKind::ALL),
     },
+    KnownModule {
+        name: ModuleName("files"),
+        extra_domains: &[],
+        hosts: HostSet::of(&HostKind::ALL),
+    },
 ];
+
+#[test]
+fn prepared_commands_enter_the_registry() -> Outcome {
+    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, host());
+    builder.add_set(&files::SET)?;
+    let registry = builder.freeze()?;
+    let save = registry
+        .decl(
+            registry
+                .find("files.state.save")
+                .ok_or("files.state.save")?,
+        )
+        .ok_or("decl")?;
+    assert!(matches!(save.entry, Entry::Persist(_)));
+    assert_eq!(save.scope, Scope::Global);
+    assert!(save.prepare.is_some() && save.apply.is_none());
+    let read = registry
+        .decl(registry.find("files.text.read").ok_or("files.text.read")?)
+        .ok_or("decl")?;
+    assert!(matches!(
+        read.entry,
+        Entry::Background {
+            effect: Effect::Control,
+            ..
+        }
+    ));
+    assert!(read.prepare.is_some() && read.apply.is_some());
+    Ok(())
+}
 
 #[test]
 fn private_set_enters_the_registry() -> Outcome {
