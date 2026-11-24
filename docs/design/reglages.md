@@ -3253,6 +3253,7 @@ le bloc « Validation » ne changent pas.
 | 9 | codes : un argument de ligne de commande mal formé reçoit `setting.argument_invalid` (neuf, dans la table des codes) ; un réglage d'un module absent reçoit `command.module_absent`, comme au registre | §3.11, §9 |
 | 10 | la marque et le suffixe d'une copie mise de côté refusent `/` comme `:` ; le message d'une clé trop longue se forme depuis `NAME_KEY_MAX_BYTES` | §3.11 |
 | 11 | à la fusion à trois voies, une section retirée par nous où les leurs ont ajouté une entrée fait un conflit (symétrique de la règle des leurs), jamais un retour silencieux de leur seule entrée | §3.11 |
+| 12 | ce que les corrections ont précisé : `meta` porte `format_version` (entier) et `game_version`, puis les autres membres du `meta` lu, gardés tels quels (`KeptEntries::meta()` rend ces membres ; un `meta` qui n'est pas un objet est gardé comme `values`) ; `write_player_file(index, source, kept, game_version, out)` ; une entrée gardée n'est sautée à l'écriture que pour « nom inconnu » et « module absent » quand la source tient ce nom, une clé écrite deux fois reste réécrite (rien ne se perd sans le dire) ; `migrate_settings_file` (appelée par `setting.file.migrate`, L4) entre aussi au §4 | §3.11, §4 |
 
 ## 16. Validation
 
