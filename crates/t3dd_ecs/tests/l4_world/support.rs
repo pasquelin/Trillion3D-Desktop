@@ -5,7 +5,7 @@ use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentKey,
     ComponentSet, EcsError, EcsRules, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl,
-    RelationTargets, Role, Storage, Tracking, TypeRegistry, World,
+    RelationTargets, Role, Storage, StorageShare, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -181,6 +181,12 @@ pub fn types() -> Result<FrozenTypes, EcsError> {
     registry.declare(&MOVE_TYPES);
     registry.declare(&GAUGE_TYPES);
     registry.freeze()
+}
+
+/// A share of the storage of `world`, its binding given back at once: the share stays, as a
+/// node keeps it from one step to the next.
+pub fn share_of(world: &World) -> Result<StorageShare, EcsError> {
+    Ok(world.storage_binding()?.share())
 }
 
 /// A world of the modules `move` and `gauge`, its chunks of `target_bytes` bytes.

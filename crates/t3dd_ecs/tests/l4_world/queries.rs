@@ -11,8 +11,8 @@ use t3dd_ecs::{ComponentKey, EcsError, EntityHandle, World};
 
 use crate::support::{
     Bundle, Cell, Frozen, Gauge0, Gauge1, Gauge2, Gauge3, Gauge4, Gauge5, Gauge6, Gauge7, Gauge8,
-    Heading, Mood, Moving, Outcome, Position, STRIDE, Velocity, executed, in_node, step, types,
-    world,
+    Heading, Mood, Moving, Outcome, Position, STRIDE, Velocity, executed, in_node, share_of, step,
+    types, world,
 };
 
 /// Eight reads of a position: a tuple of the most a tuple holds.
@@ -417,9 +417,7 @@ fn a_run_out_of_its_step_is_refused() -> Outcome {
     let first = world.create_now(&mut Bundle::at(0.0))?;
     let place = world.place(first)?;
     let mut state = QueryState::<&mut Position>::new(world.types())?;
-    let mut binding = world.storage_binding()?;
-    let share = binding.share();
-    drop(binding);
+    let share = share_of(&world)?;
     let blocks = state.plan(&share)?.blocks;
     let run = |version, since| QueryRun {
         version: WorldVersion(version),
@@ -528,10 +526,7 @@ fn groups_match_the_filter(target_bytes: u32) -> Outcome {
         .map(|group| (group.key, group.rows))
         .collect();
     assert_eq!(groups.len(), 307);
-    assert!(groups.windows(2).all(|pair| match pair {
-        [before, after] => before.0 < after.0,
-        _ => true,
-    }));
+    assert!(groups.is_sorted_by(|before, after| before.0 < after.0));
     assert_eq!(groups.iter().map(|(_, rows)| rows).sum::<u32>(), 6000);
     for (key, rows) in groups {
         let mut by_filter = Vec::new();

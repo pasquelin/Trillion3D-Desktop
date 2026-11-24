@@ -10,7 +10,9 @@ use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{EcsError, EntityHandle, World};
 use t3dd_tasks::NodeRank;
 
-use crate::support::{Bundle, NODES, Outcome, Position, STRIDE, executed, in_node, step, world};
+use crate::support::{
+    Bundle, NODES, Outcome, Position, STRIDE, executed, in_node, share_of, step, world,
+};
 
 /// The versions of the step of base `base`, of `NODES` nodes.
 fn nodes(base: u64) -> VersionRange {
@@ -194,9 +196,7 @@ fn written_in_cases() -> Outcome {
     // A second declaration of a rank replaces the first.
     world.declare_node_writes(NodeRank(3), &[position])?;
     world.declare_node_writes(NodeRank(3), &[])?;
-    let mut binding = world.storage_binding()?;
-    let share = binding.share();
-    drop(binding);
+    let share = share_of(&world)?;
     let mut writer = QueryState::<&mut Position>::new(world.types())?;
     let mut base = 10;
 
@@ -386,9 +386,7 @@ fn a_record_the_log_could_not_take_is_a_gap() -> Outcome {
     in_node(&mut world, 10, 3)?;
     world.create_now(&mut Bundle::at(0.0))?;
     world.written_in(nodes(10), &executed(&[3]));
-    let mut binding = world.storage_binding()?;
-    let share = binding.share();
-    drop(binding);
+    let share = share_of(&world)?;
     // At the boundary, a command creates while a service reads the log on its share.
     let mut made = Ok(EntityHandle::DANGLING);
     share.log_since(WorldVersion(12), &mut |_, _| {
@@ -422,32 +420,25 @@ fn trim_leaves_a_log_read_elsewhere_and_counts_what_it_gives() -> Outcome {
     // A creation at the boundary, the version past the last step: a record to read.
     let boundary = world.version();
     world.create_now(&mut Bundle::at(0.0))?;
-    let mut binding = world.storage_binding()?;
-    let share = binding.share();
-    drop(binding);
+    let share = share_of(&world)?;
     // A trim while a service reads the log: the log is left as it is, the rest is given.
     let mut trimmed = Vec::new();
     let mut report = TrimReport::new();
     share.log_since(WorldVersion(boundary.0 - 1), &mut |_, _| {
         trimmed.push(world.trim(TrimScope::All, &mut report));
     })?;
-    assert_eq!(trimmed, [Ok(())]);
-    assert!(
-        !report
-            .given_back()
-            .iter()
-            .any(|(owner, bytes)| *owner == "ecs.log" && *bytes > 0)
-    );
-    // Alone, the log gives back the room of the steps gone, counted in its own account.
-    let mut report = TrimReport::new();
-    world.trim(TrimScope::All, &mut report)?;
-    assert!(
+    // Whether a trim gave back room of the log, in its own account.
+    let log_given = |report: &TrimReport| {
         report
             .given_back()
             .iter()
-            .any(|(owner, bytes)| *owner == "ecs.log" && *bytes > 0),
-        "{:?}",
-        report.given_back()
-    );
+            .any(|(owner, bytes)| *owner == "ecs.log" && *bytes > 0)
+    };
+    assert_eq!(trimmed, [Ok(())]);
+    assert!(!log_given(&report));
+    // Alone, the log gives back the room of the steps gone, counted in its own account.
+    let mut report = TrimReport::new();
+    world.trim(TrimScope::All, &mut report)?;
+    assert!(log_given(&report), "{:?}", report.given_back());
     Ok(())
 }

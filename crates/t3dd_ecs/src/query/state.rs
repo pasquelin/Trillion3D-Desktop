@@ -211,6 +211,22 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         self.tests.get(group.tests.clone()).unwrap_or_default()
     }
 
+    /// Whether a row may pass the tests of changes: each group of tests of changes has a test
+    /// `moved` says changed, and, when the walk keeps changed rows only (`data_since`), a type
+    /// read (by its rank) that `data_moved` says changed after it.
+    pub(crate) fn changes_may_pass(
+        &self,
+        data_since: Option<u64>,
+        moved: impl Fn(&Test) -> bool,
+        data_moved: impl Fn(usize, u64) -> bool,
+    ) -> bool {
+        self.groups
+            .iter()
+            .filter(|group| group.changes_only)
+            .all(|group| self.tests_of(group).iter().any(&moved))
+            && data_since.is_none_or(|since| (0..self.data.len()).any(|at| data_moved(at, since)))
+    }
+
     /// The stores the query borrows, with how, each type once: what the system that holds it
     /// declares. A filter by presence (`With<T>`, `Without<T>`) borrows nothing and declares
     /// nothing; a type a filter tests without the query reading it is read.

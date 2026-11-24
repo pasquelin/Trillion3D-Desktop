@@ -286,12 +286,13 @@ impl StructureLog {
 
     /// The versions of the records, the newest first.
     fn versions_newest_first(&self) -> impl Iterator<Item = u64> + '_ {
-        let mut end = self.records.len();
+        let mut next = self.records.len();
         self.segments.iter().rev().flat_map(move |segment| {
+            let end = next;
             let start = end.saturating_sub(segment.len);
-            end = start;
+            next = start;
             self.records
-                .range(start..start.saturating_add(segment.len).min(self.records.len()))
+                .range(start..end)
                 .rev()
                 .map(move |record| segment.version_of(record))
         })

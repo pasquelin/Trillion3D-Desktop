@@ -290,21 +290,12 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 .type_version(key)
                 .is_ok_and(|version| version > since)
         };
-        let state = self.state;
-        let groups = state
-            .groups
-            .iter()
-            .filter(|group| group.changes_only)
-            .all(|group| {
-                state
-                    .tests_of(group)
-                    .iter()
-                    .any(|test| after(test.key, self.since))
-            });
-        groups
-            && walk
-                .data_since
-                .is_none_or(|since| state.data.iter().any(|wanted| after(wanted.key, since)))
+        let data = &self.state.data;
+        self.state.changes_may_pass(
+            walk.data_since,
+            |test| after(test.key, self.since),
+            |at, since| data.get(at).is_some_and(|wanted| after(wanted.key, since)),
+        )
     }
 
     /// Walks the chunks of the range of the task, those `walk` keeps, calling `visit` with
@@ -438,21 +429,11 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
     /// Whether the archetype can hold a row the walk keeps: each group of tests of changes has
     /// a column that changed, and so has a type read when the walk keeps changed rows only.
     fn archetype_kept(&self, archetype: ArchetypeId) -> bool {
-        let state = self.state;
-        let groups = state
-            .groups
-            .iter()
-            .filter(|group| group.changes_only)
-            .all(|group| {
-                state.tests_of(group).iter().any(|test| {
-                    Self::column_changed(self.store_of(test.source), archetype, self.since)
-                })
-            });
-        groups
-            && self.walk.data_since.is_none_or(|since| {
-                (0..state.data.len())
-                    .any(|at| Self::column_changed(D::store(self.stores, at), archetype, since))
-            })
+        self.state.changes_may_pass(
+            self.walk.data_since,
+            |test| Self::column_changed(self.store_of(test.source), archetype, self.since),
+            |at, since| Self::column_changed(D::store(self.stores, at), archetype, since),
+        )
     }
 
     /// Walks the chunk `at` of `rows` rows: its chunks borrowed, the tests that read them
@@ -475,7 +456,8 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
         let mut metas: [Option<MetaShared<'_>>; FILTER_STORES_MAX] = Default::default();
         let mut chunks = D::chunks(self.stores, at)?;
         let mut kept = self.kept(&chunks, &metas, len, Pass::Data);
-        if kept != Kept::None && self.state.groups.iter().any(|group| !group.data_only) {
+        // A group reads a store of the filter exactly when the filter has one of its own.
+        if kept != Kept::None && !self.state.own.is_empty() {
             for (meta, store) in metas.iter_mut().zip(self.own.iter()) {
                 if let Some(store) = store {
                     *meta = match store.meta(at) {
