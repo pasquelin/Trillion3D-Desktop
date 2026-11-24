@@ -716,8 +716,9 @@ fn a_creation_of_the_same_game_running_is_refused() -> Outcome {
         .err()
         .ok_or("another creation is running")?;
     assert_eq!(refused.code, codes::CREATION_RUNNING);
-    // The other creation ends as a creation ends: its lock file removed, then let go. The
-    // copy still locks the file removed, never the place.
+    // The other creation ends as a creation ends on Unix: its lock file removed, then let go.
+    // The copy still locks the file removed, never the place. On Windows the order does not
+    // matter here: `held` shares its removal.
     std::fs::remove_file(&lock)?;
     drop(held);
     // A copy left by a creation that stopped short is removed; its lock file, which the

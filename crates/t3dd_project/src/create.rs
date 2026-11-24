@@ -62,117 +62,10 @@ const APART_NAME_HASH_BYTES: usize = 8;
 /// each time means that another creation of the same game ended meanwhile, so that running
 /// out of tries means creations of that game keep starting and ending. On Windows, it also
 /// bounds the openings denied (an access denied): when every one was, the place counts as
-/// one that cannot be written, and the copy goes apart.
+/// one that cannot be written, and the copy goes apart. Kept fixed, not a setting, by
+/// docs/design/core.md amendment 23 point 1 and §9: eight creations of one game ending in a
+/// row, each between an opening and its check, are not seen in practice.
 const LOCK_REOPEN_TRIES: u32 = 8;
-
-/// The bit of a Windows sharing mode that lets other handles read (`FILE_SHARE_READ`).
-#[cfg(windows)]
-const SHARE_READING: u32 = 0x1;
-
-/// The bit of a Windows sharing mode that lets other handles write (`FILE_SHARE_WRITE`).
-#[cfg(windows)]
-const SHARE_WRITING: u32 = 0x2;
-
-/// How a lock file is shared on Windows: reading and writing, never removal (the bit
-/// `FILE_SHARE_DELETE` is left out), so that it cannot be removed while a creation holds it
-/// open.
-#[cfg(windows)]
-const LOCK_FILE_SHARING: u32 = SHARE_READING | SHARE_WRITING;
-
-/// The Windows error of an opening that the sharing of another handle refuses
-/// (`ERROR_SHARING_VIOLATION`): on a lock file, a creation that ends is removing it.
-#[cfg(windows)]
-const SHARING_VIOLATION: i32 = 32;
-
-/// The Windows error of an opening refused (`ERROR_ACCESS_DENIED`): a lock file waiting to be
-/// removed, on a volume that keeps its name until then, or a place that cannot be written.
-#[cfg(windows)]
-const ACCESS_DENIED: i32 = 5;
-
-/// The system's errors of an opening of a lock file that a creation which ends is removing.
-#[cfg(windows)]
-const REMOVAL_REFUSALS: &[i32] = &[SHARING_VIOLATION];
-
-/// The system's errors of an opening of a lock file that a creation which ends is removing:
-/// none where a removal frees the name at once and an open file never refuses it.
-#[cfg(not(windows))]
-const REMOVAL_REFUSALS: &[i32] = &[];
-
-/// The system's errors of an opening of a lock file that a creation which ends may be
-/// removing, or that the place refuses: the opening is tried again, and the place cannot
-/// be written when every opening is so refused.
-#[cfg(windows)]
-const REMOVAL_DENIALS: &[i32] = &[ACCESS_DENIED];
-
-/// The system's errors of an opening of a lock file that a creation which ends may be
-/// removing, or that the place refuses: none where a removal frees the name at once.
-#[cfg(not(windows))]
-const REMOVAL_DENIALS: &[i32] = &[];
-
-/// The Windows error of a call that a file system does not carry out
-/// (`ERROR_INVALID_FUNCTION`): a lock that a network share refuses.
-#[cfg(windows)]
-const INVALID_FUNCTION: i32 = 1;
-
-/// The Windows error of a request that a file system does not support
-/// (`ERROR_NOT_SUPPORTED`).
-#[cfg(windows)]
-const NOT_SUPPORTED: i32 = 50;
-
-/// `ENOLCK`, "no locks available", on Linux and Android: a file system that keeps no lock,
-/// such as a network share whose lock service does not answer.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const NO_LOCKS_AVAILABLE: i32 = 37;
-
-/// `ENOLCK`, "no locks available", on Apple's systems and the BSDs.
-#[cfg(any(
-    target_vendor = "apple",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly"
-))]
-const NO_LOCKS_AVAILABLE: i32 = 77;
-
-/// `ENOLCK`, "no locks available", on illumos and Solaris.
-#[cfg(any(target_os = "illumos", target_os = "solaris"))]
-const NO_LOCKS_AVAILABLE: i32 = 46;
-
-/// The system's errors of a lock that the file system does not keep, beside those the
-/// standard library names unsupported.
-#[cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_vendor = "apple",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-    target_os = "illumos",
-    target_os = "solaris"
-))]
-const NO_LOCK_ERRORS: &[i32] = &[NO_LOCKS_AVAILABLE];
-
-/// The system's errors of a lock that the file system does not keep, beside those the
-/// standard library names unsupported.
-#[cfg(windows)]
-const NO_LOCK_ERRORS: &[i32] = &[INVALID_FUNCTION, NOT_SUPPORTED];
-
-/// The system's errors of a lock that the file system does not keep, beside those the
-/// standard library names unsupported: none known on this system.
-#[cfg(not(any(
-    windows,
-    target_os = "linux",
-    target_os = "android",
-    target_vendor = "apple",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly",
-    target_os = "illumos",
-    target_os = "solaris"
-)))]
-const NO_LOCK_ERRORS: &[i32] = &[];
 
 /// What makes a manifest a workspace of its own, so that Cargo looks for none around it.
 const OWN_WORKSPACE: &str = "\n[workspace]\n";
@@ -357,11 +250,7 @@ enum Opening {
 fn open_lock_file(lock_path: &Path) -> Result<Opening, ClaimError> {
     let mut options = File::options();
     options.create(true).write(true).truncate(false);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(LOCK_FILE_SHARING);
-    }
+    share_lock_file(&mut options);
     match options.open(lock_path) {
         Ok(file) => Ok(Opening::Open(file)),
         Err(error) => {
@@ -379,50 +268,250 @@ fn open_lock_file(lock_path: &Path) -> Result<Opening, ClaimError> {
     }
 }
 
-/// Whether `lock_path` still names `opened`: the same device and the same file number. A
-/// creation that ends removes its lock file before letting it go, so that the lock a
-/// creation took, or was refused, on a file opened just before is not the place's.
-#[cfg(unix)]
-fn still_named(opened: &File, lock_path: &Path) -> Result<bool, EngineError> {
-    use std::os::unix::fs::MetadataExt;
+/// What a lock file asks of each system, isolated here by system: the errors it reads, how it
+/// is shared, how it is let go, and whether a path still names an open file.
+mod lock_system {
+    /// A lock file on Unix: removed while it may be open, its identity read from its device
+    /// and its file number.
+    #[cfg(unix)]
+    pub(super) mod on_unix {
+        use std::fs::{File, OpenOptions};
+        use std::path::Path;
 
-    let mine = opened
-        .metadata()
-        .map_err(|error| io_failed("read", lock_path, &error))?;
-    match std::fs::metadata(lock_path) {
-        Ok(named) => Ok(named.dev() == mine.dev() && named.ino() == mine.ino()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(io_failed("read", lock_path, &error)),
+        use t3dd_base::EngineError;
+
+        use crate::error::io_failed;
+
+        /// `ENOLCK`, "no locks available", on Linux and Android: a file system that keeps
+        /// no lock, such as a network share whose lock service does not answer.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        const NO_LOCKS_AVAILABLE: i32 = 37;
+
+        /// `ENOLCK`, "no locks available", on Apple's systems and the BSDs.
+        #[cfg(any(
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly"
+        ))]
+        const NO_LOCKS_AVAILABLE: i32 = 77;
+
+        /// `ENOLCK`, "no locks available", on illumos and Solaris.
+        #[cfg(any(target_os = "illumos", target_os = "solaris"))]
+        const NO_LOCKS_AVAILABLE: i32 = 46;
+
+        /// The system's errors of a lock that the file system does not keep, beside those
+        /// the standard library names unsupported.
+        #[cfg(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly",
+            target_os = "illumos",
+            target_os = "solaris"
+        ))]
+        pub(in crate::create) const NO_LOCK_ERRORS: &[i32] = &[NO_LOCKS_AVAILABLE];
+
+        /// The system's errors of a lock that the file system does not keep, beside those
+        /// the standard library names unsupported: none known on this system.
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "android",
+            target_vendor = "apple",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly",
+            target_os = "illumos",
+            target_os = "solaris"
+        )))]
+        pub(in crate::create) const NO_LOCK_ERRORS: &[i32] = &[];
+
+        /// The system's errors of an opening of a lock file that a creation which ends is
+        /// removing: none, a removal frees the name at once and an open file never refuses
+        /// it.
+        pub(in crate::create) const REMOVAL_REFUSALS: &[i32] = &[];
+
+        /// The system's errors of an opening of a lock file that a creation which ends may
+        /// be removing, or that the place refuses: none, a removal frees the name at once.
+        pub(in crate::create) const REMOVAL_DENIALS: &[i32] = &[];
+
+        /// Whether a lock file cannot be removed while another creation holds it open: on
+        /// Unix it can.
+        pub(in crate::create) const REMOVAL_WAITS_FOR_HOLDERS: bool = false;
+
+        /// Sets how a lock file is shared when opened: as every file is, on Unix.
+        pub(in crate::create) fn share_lock_file(_options: &mut OpenOptions) {}
+
+        /// Whether `lock_path` still names `opened`: the same device and the same file
+        /// number. A creation that ends removes its lock file before letting it go, so that
+        /// the lock a creation took, or was refused, on a file opened just before is not the
+        /// place's.
+        pub(in crate::create) fn still_named(
+            opened: &File,
+            lock_path: &Path,
+        ) -> Result<bool, EngineError> {
+            use std::os::unix::fs::MetadataExt;
+
+            let mine = opened
+                .metadata()
+                .map_err(|error| io_failed("read", lock_path, &error))?;
+            match std::fs::metadata(lock_path) {
+                Ok(named) => Ok(named.dev() == mine.dev() && named.ino() == mine.ino()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(io_failed("read", lock_path, &error)),
+            }
+        }
+
+        /// Lets go of the lock file `lock` at `lock_path`. It is removed first, so that a
+        /// creation that opens it next meets a new file, never the lock that a passing copy
+        /// of this one, held by a child process started at that moment, may still keep.
+        pub(in crate::create) fn let_go(lock: File, lock_path: &Path) {
+            // A lock file left behind is the worst that happens; the next creation takes it.
+            let _ = std::fs::remove_file(lock_path);
+            drop(lock);
+        }
     }
+
+    /// A lock file on Windows: opened without letting it be removed, so that it is never
+    /// removed while a creation holds it open.
+    #[cfg(windows)]
+    pub(super) mod on_windows {
+        use std::fs::{File, OpenOptions};
+        use std::path::Path;
+
+        use t3dd_base::EngineError;
+
+        /// The bit of a sharing mode that lets other handles read (`FILE_SHARE_READ`).
+        pub(in crate::create) const SHARE_READING: u32 = 0x1;
+
+        /// The bit of a sharing mode that lets other handles write (`FILE_SHARE_WRITE`).
+        pub(in crate::create) const SHARE_WRITING: u32 = 0x2;
+
+        /// How a lock file is shared: reading and writing, never removal (the bit
+        /// `FILE_SHARE_DELETE` is left out), so that it cannot be removed while a creation
+        /// holds it open.
+        const LOCK_FILE_SHARING: u32 = SHARE_READING | SHARE_WRITING;
+
+        /// The error of an opening that the sharing of another handle refuses
+        /// (`ERROR_SHARING_VIOLATION`): on a lock file, a creation that ends is removing it.
+        const SHARING_VIOLATION: i32 = 32;
+
+        /// The error of an opening refused (`ERROR_ACCESS_DENIED`): a lock file waiting to
+        /// be removed, on a volume that keeps its name until then, or a place that cannot be
+        /// written.
+        const ACCESS_DENIED: i32 = 5;
+
+        /// The error of a call that a file system does not carry out
+        /// (`ERROR_INVALID_FUNCTION`): a lock that a network share refuses.
+        const INVALID_FUNCTION: i32 = 1;
+
+        /// The error of a request that a file system does not support
+        /// (`ERROR_NOT_SUPPORTED`).
+        const NOT_SUPPORTED: i32 = 50;
+
+        /// The system's errors of a lock that the file system does not keep, beside those
+        /// the standard library names unsupported.
+        pub(in crate::create) const NO_LOCK_ERRORS: &[i32] = &[INVALID_FUNCTION, NOT_SUPPORTED];
+
+        /// The system's errors of an opening of a lock file that a creation which ends is
+        /// removing.
+        pub(in crate::create) const REMOVAL_REFUSALS: &[i32] = &[SHARING_VIOLATION];
+
+        /// The system's errors of an opening of a lock file that a creation which ends may
+        /// be removing, or that the place refuses: the opening is tried again, and the place
+        /// cannot be written when every opening is so refused.
+        pub(in crate::create) const REMOVAL_DENIALS: &[i32] = &[ACCESS_DENIED];
+
+        /// Whether a lock file cannot be removed while another creation holds it open: on
+        /// Windows it cannot, the sharing of its opening refuses it.
+        pub(in crate::create) const REMOVAL_WAITS_FOR_HOLDERS: bool = true;
+
+        /// Sets how a lock file is shared when opened: never its removal.
+        pub(in crate::create) fn share_lock_file(options: &mut OpenOptions) {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(LOCK_FILE_SHARING);
+        }
+
+        /// Whether `lock_path` still names `opened`: always, a lock file cannot be removed
+        /// while it is open.
+        pub(in crate::create) fn still_named(
+            _opened: &File,
+            _lock_path: &Path,
+        ) -> Result<bool, EngineError> {
+            Ok(true)
+        }
+
+        /// Lets go of the lock file `lock` at `lock_path`, then removes it: no handle lets it
+        /// be removed while open, this one's included. The removal is refused while another
+        /// creation holds it open: it stays, theirs.
+        pub(in crate::create) fn let_go(lock: File, lock_path: &Path) {
+            drop(lock);
+            let _ = std::fs::remove_file(lock_path);
+        }
+    }
+
+    /// A lock file on a system with neither Unix files nor Windows ones, which takes no lock
+    /// on a file: the lock answers that it is not supported, the copy goes apart, where the
+    /// lock fails the same way and the creation with it.
+    #[cfg(not(any(unix, windows)))]
+    pub(super) mod elsewhere {
+        use std::fs::{File, OpenOptions};
+        use std::path::Path;
+
+        use t3dd_base::EngineError;
+
+        /// The system's errors of a lock that the file system does not keep, beside those
+        /// the standard library names unsupported: none known.
+        pub(in crate::create) const NO_LOCK_ERRORS: &[i32] = &[];
+
+        /// The system's errors of an opening of a lock file that a creation which ends is
+        /// removing: none known.
+        pub(in crate::create) const REMOVAL_REFUSALS: &[i32] = &[];
+
+        /// The system's errors of an opening of a lock file that a creation which ends may
+        /// be removing: none known.
+        pub(in crate::create) const REMOVAL_DENIALS: &[i32] = &[];
+
+        /// Whether a lock file cannot be removed while another creation holds it open: no
+        /// creation holds one here.
+        pub(in crate::create) const REMOVAL_WAITS_FOR_HOLDERS: bool = false;
+
+        /// Sets how a lock file is shared when opened: as every file is.
+        pub(in crate::create) fn share_lock_file(_options: &mut OpenOptions) {}
+
+        /// Whether `lock_path` still names `opened`: always, no creation holds a lock here.
+        pub(in crate::create) fn still_named(
+            _opened: &File,
+            _lock_path: &Path,
+        ) -> Result<bool, EngineError> {
+            Ok(true)
+        }
+
+        /// Lets go of the lock file `lock` at `lock_path`, removed first.
+        pub(in crate::create) fn let_go(lock: File, lock_path: &Path) {
+            // A lock file left behind is the worst that happens; the next creation takes it.
+            let _ = std::fs::remove_file(lock_path);
+            drop(lock);
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub(super) use elsewhere::*;
+    #[cfg(unix)]
+    pub(super) use on_unix::*;
+    #[cfg(windows)]
+    pub(super) use on_windows::*;
 }
 
-/// Whether `lock_path` still names `opened`: always on Windows, where a lock file cannot be
-/// removed while it is open. A system with neither Unix files nor Windows ones takes no lock
-/// on a file: [`lock_answer`] has already sent the copy apart, where the lock fails the
-/// same way and the creation with it.
-#[cfg(not(unix))]
-fn still_named(_opened: &File, _lock_path: &Path) -> Result<bool, EngineError> {
-    Ok(true)
-}
-
-/// Lets go of the lock file `lock` at `lock_path`. It is removed first, so that a creation
-/// that opens it next meets a new file, never the lock that a passing copy of this one,
-/// held by a child process started at that moment, may still keep.
-#[cfg(not(windows))]
-fn let_go(lock: File, lock_path: &Path) {
-    // A lock file left behind is the worst that happens; the next creation takes it.
-    let _ = std::fs::remove_file(lock_path);
-    drop(lock);
-}
-
-/// Lets go of the lock file `lock` at `lock_path`, then removes it: no handle on Windows
-/// lets it be removed while open, this one's included. The removal is refused while another
-/// creation holds it open: it stays, theirs.
-#[cfg(windows)]
-fn let_go(lock: File, lock_path: &Path) {
-    drop(lock);
-    let _ = std::fs::remove_file(lock_path);
-}
+use lock_system::{
+    NO_LOCK_ERRORS, REMOVAL_DENIALS, REMOVAL_REFUSALS, REMOVAL_WAITS_FOR_HOLDERS, let_go,
+    share_lock_file, still_named,
+};
 
 /// The refusal of a creation of the copy at `path` while another one runs.
 fn creation_running(path: &Path) -> EngineError {
@@ -490,7 +579,7 @@ fn hold_place(
         // Removed when no other creation can hold it: on a system that never keeps a lock,
         // or on Windows, which refuses to remove a file another one holds open. A failure
         // that may pass (`ENOLCK` on a network share) says nothing of the others.
-        let removable = cfg!(windows)
+        let removable = REMOVAL_WAITS_FOR_HOLDERS
             || matches!(
                 &answer,
                 Err(TryLockError::Error(error)) if error.kind() == std::io::ErrorKind::Unsupported
@@ -999,11 +1088,47 @@ mod tests {
             }
             Ok(opened)
         };
+        let tries = std::cell::Cell::new(0);
+        let try_lock = |file: &File| {
+            tries.set(tries.get() + 1);
+            file.try_lock()
+        };
         let held =
-            hold_place(&copy, &lock, &mut open, &File::try_lock).map_err(ClaimError::into_error)?;
+            hold_place(&copy, &lock, &mut open, &try_lock).map_err(ClaimError::into_error)?;
         assert_eq!(openings, LOCK_REOPEN_TRIES + 1);
+        assert_eq!(tries.get(), LOCK_REOPEN_TRIES + 1);
         let named = std::fs::File::open(&lock)?;
         assert_eq!(identity(&held)?, identity(&named)?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_moved_at_every_opening_stops_the_creation() -> Outcome {
+        let (_place, copy, lock) = Place::new("moved")?;
+        // Every opening, the last included, meets a lock file that a creation which ends
+        // removes before the lock is taken.
+        let mut openings = 0;
+        let mut open = |at: &Path| -> Result<Opening, ClaimError> {
+            openings += 1;
+            let opened = open_lock_file(at)?;
+            let _ = std::fs::remove_file(at);
+            Ok(opened)
+        };
+        let tries = std::cell::Cell::new(0);
+        let try_lock = |file: &File| {
+            tries.set(tries.get() + 1);
+            file.try_lock()
+        };
+        let refused = hold_place(&copy, &lock, &mut open, &try_lock)
+            .err()
+            .ok_or("creations of the game keep ending")?;
+        assert_eq!(openings, LOCK_REOPEN_TRIES + 1);
+        assert_eq!(tries.get(), LOCK_REOPEN_TRIES + 1);
+        match refused {
+            ClaimError::Stopped(error) => assert_eq!(error.code, codes::CREATION_RUNNING),
+            ClaimError::Unwritable(error) => return Err(Box::new(error)),
+        }
         Ok(())
     }
 
@@ -1115,7 +1240,7 @@ mod tests {
         const SHARE_REMOVAL: u32 = 0x4;
         File::options()
             .access_mode(REMOVAL_RIGHT)
-            .share_mode(SHARE_READING | SHARE_WRITING | SHARE_REMOVAL)
+            .share_mode(lock_system::SHARE_READING | lock_system::SHARE_WRITING | SHARE_REMOVAL)
             .open(lock)
     }
 
