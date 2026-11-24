@@ -47,6 +47,16 @@ fn call(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
         .map_err(|message| Error::Failed { message })
 }
 
+/// The envelope of a dry run of `name` with `args` on `tool`: the plan, nothing run.
+fn dry_run(tool: &Tool, name: &str, args: &str) -> Result<Box<Envelope>> {
+    tool.registry
+        .call(&mut call_source(), CallRequest::json(name, args).dry_run())
+        .ready()
+        .ok_or_else(|| Error::Failed {
+            message: "a dry run answers at once".to_owned(),
+        })
+}
+
 /// A text of a test, read as JSON.
 fn json(text: &str) -> Result<Value> {
     crate::document::Shape::of("an answer of the tool").parse(text)
@@ -312,18 +322,7 @@ fn a_call_answers_its_envelope_and_its_status() -> Result<()> {
             .is_some_and(|files| files > 0)
     );
     // A dry run answers the plan of a command that changes something, and runs nothing.
-    let plan = tool()?;
-    let mut source = call_source();
-    let planned = plan
-        .registry
-        .call(
-            &mut source,
-            CallRequest::json("dev.build_time.measure", r#"{"mode": "cold"}"#).dry_run(),
-        )
-        .ready()
-        .ok_or_else(|| Error::Failed {
-            message: "a dry run answers at once".to_owned(),
-        })?;
+    let planned = dry_run(&tool()?, "dev.build_time.measure", r#"{"mode": "cold"}"#)?;
     assert_eq!(planned.status, Status::Done);
     Ok(())
 }
@@ -430,19 +429,12 @@ fn the_events_of_a_call_go_to_the_given_error_stream() -> Result<()> {
 #[test]
 fn the_dry_run_refuses_what_the_call_refuses() -> Result<()> {
     let tool = tool()?;
-    let mut source = call_source();
     for word in ["help", "--help"] {
-        let planned = tool
-            .registry
-            .call(
-                &mut source,
-                CallRequest::json("dev.check.run", &format!(r#"{{"steps": ["{word}"]}}"#))
-                    .dry_run(),
-            )
-            .ready()
-            .ok_or_else(|| Error::Failed {
-                message: "a dry run answers at once".to_owned(),
-            })?;
+        let planned = dry_run(
+            &tool,
+            "dev.check.run",
+            &format!(r#"{{"steps": ["{word}"]}}"#),
+        )?;
         assert_eq!(exit_status(&planned), EXIT_USAGE, "{word}");
     }
     Ok(())
@@ -586,17 +578,7 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
     );
     // The plan of the dry run says every option the gate read: those of the measure replayed.
     let plan = tool()?;
-    let mut source = call_source();
-    let planned = plan
-        .registry
-        .call(
-            &mut source,
-            CallRequest::json("dev.build_time.measure", &words[5]).dry_run(),
-        )
-        .ready()
-        .ok_or_else(|| Error::Failed {
-            message: "a dry run answers at once".to_owned(),
-        })?;
+    let planned = dry_run(&plan, "dev.build_time.measure", &words[5])?;
     assert_eq!(planned.status, Status::Done);
     let planned = json(&planned.to_json(&plan.registry))?;
     assert_eq!(

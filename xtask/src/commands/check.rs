@@ -48,6 +48,10 @@ const SHELL_PROGRAM: &str = "bash";
 /// it runs the script in another system, never the bash of Git. Compared without case.
 const WINDOWS_SYSTEM_FOLDER: &str = "system32";
 
+/// What ends the name of a program on Windows: the launcher is looked for under this name on
+/// every system, a path written for Windows being read the same everywhere.
+const WINDOWS_EXECUTABLE: &str = ".exe";
+
 /// What starts the line of the script that lists its default steps, between quotes.
 const DEFAULT_STEPS_LINE: &str = "default_steps=\"";
 
@@ -332,10 +336,6 @@ fn is_subsystem_launcher(program: &Path) -> bool {
         WINDOWS_SYSTEM_FOLDER,
     )
 }
-
-/// What ends the name of a program on Windows: the launcher is looked for under this name on
-/// every system, a path written for Windows being read the same everywhere.
-const WINDOWS_EXECUTABLE: &str = ".exe";
 
 /// Runs the steps `steps` of the script of the repository at `root`, through `shell`
 /// ([`script_shell`]).
@@ -688,15 +688,13 @@ mod tests {
             script_shell(SHELL_AUTO, Some(&path))?,
             tree.path().join("tools").join(&name)
         );
-        let none =
-            std::env::join_paths([tree.path().join("empty")]).map_err(|error| Error::Failed {
-                message: error.to_string(),
-            })?;
+        // A `PATH` of one folder is that folder.
+        let none = tree.path().join("empty");
         assert!(
-            matches!(script_shell(SHELL_AUTO, Some(&none)), Err(Error::Failed { message }) if message.contains("Git Bash"))
+            matches!(script_shell(SHELL_AUTO, Some(none.as_os_str())), Err(Error::Failed { message }) if message.contains("Git Bash"))
         );
         assert_eq!(
-            script_shell("/opt/bash", Some(&none))?,
+            script_shell("/opt/bash", Some(none.as_os_str()))?,
             Path::new("/opt/bash")
         );
         assert!(matches!(
@@ -712,20 +710,15 @@ mod tests {
     fn refuses_the_launcher_of_the_linux_subsystem() -> Result<()> {
         let tree = crate::test_support::TemporaryDirectory::create("check-wsl")?;
         tree.write("Windows/System32/bash.exe", "")?;
-        let path = std::env::join_paths([tree.path().join("Windows").join("System32")]).map_err(
-            |error| Error::Failed {
-                message: error.to_string(),
-            },
-        )?;
+        // A `PATH` of one folder is that folder.
+        let path = tree.path().join("Windows").join("System32");
+        let found = path.join("bash.exe");
         assert_eq!(
-            program_on_path(&path, "bash.exe"),
-            Some(tree.path().join("Windows/System32/bash.exe"))
+            program_on_path(path.as_os_str(), "bash.exe"),
+            Some(found.clone())
         );
-        for launcher in [
-            tree.path().join("Windows/System32/bash.exe"),
-            PathBuf::from("C:/WINDOWS/system32/BASH.EXE"),
-        ] {
-            let refused = script_shell(&launcher.to_string_lossy(), Some(&path));
+        for launcher in [found, PathBuf::from("C:/WINDOWS/system32/BASH.EXE")] {
+            let refused = script_shell(&launcher.to_string_lossy(), Some(path.as_os_str()));
             assert!(
                 matches!(&refused, Err(Error::Failed { message }) if message.contains("Git Bash") && message.contains("dev.check.shell")),
                 "{refused:?}"
