@@ -1,0 +1,248 @@
+# Changing the structure of the world: deferred changes, batches, resources and events
+
+While the systems of a step run, none of them changes the structure of the world: no entity
+is created or destroyed, no component is added or removed, no link is made in place. Each
+system records what it wants in a **deferred writer**, and the world applies every record at
+the next **point of application**, in an order that depends only on what was recorded. The
+same records give the same world on one worker or sixty-four, with any cutting of the work,
+any size of chunk and any order in which the tasks happen to run.
+
+This page shows the deferred writer, the creation batches that load many entities under a
+budget, the passage of entities from one world to another, and the resources, the random
+draws and the events of a world.
+
+## The deferred writer
+
+A task of a system receives a `DeferredWriter` for the block it works on. Everything it
+records waits in the lane of its worker; nothing is shared while the systems run.
+
+```rust
+share.write_deferred(writer, participant, block, &mut |deferred| {
+    for (row, entity) in rows.iter().enumerate() {
+        deferred.at_row(row as u32);
+        deferred.insert(*entity, Burning { left: 3.0 });
+        let spark = deferred.create(&mut Spark::at(position));
+        deferred.relate(spark, *entity, PartOf);
+    }
+})?;
+```
+
+What a writer records:
+
+| Call | It records |
+|------|------------|
+| `create(&mut bundle)` | an entity of those components; returns a `PendingEntity` |
+| `create_n(&mut template, n)` | `n` entities, each a copy of the template, in one record |
+| `destroy(entity)` | a destruction, with the cascade its links ask for |
+| `insert(target, value)` | a component given (or replaced); the target may be pending |
+| `remove(entity, key)` | a component taken away |
+| `set_ref(entity, key, field, pending)` | a field of an existing entity pointed at a pending one |
+| `relate(source, target, payload)` / `unrelate::<R>(source, target)` | a link made or undone |
+| `destroy_matching(&FILTER)` | every entity a filter matches, destroyed |
+| `insert_matching(&FILTER, value)` / `remove_matching(&FILTER, key)` | a component given to, or taken from, every entity of a filter |
+| `regroup(entity, key)` | the row moved to another group of its archetype |
+| `send::<C>(args)` | a command of the track, run at the start of the next step |
+| `emit(event)` | an event, ranged in the queue of the step |
+
+`at_row` tells the writer which row of the block the task is at. The order of application
+is: the rank of the system in the step, then the rank of the block, then the row, then the
+order of the calls for that row. A task may visit its rows in any order; the world sorts
+them.
+
+### Pending entities
+
+`create` returns a `PendingEntity`, not a handle: the handle is given when the creation is
+applied. Within the same block, a pending entity can be the target of `insert`, `relate` or
+`set_ref`; the world replaces it with the real handle. A pending entity used in another block
+is refused and counted.
+
+### When changes are visible
+
+Changes recorded during a step are applied by three nodes the world adds to the graph of the
+step (`apply_nodes`): a node that plans every record, one node per store of components that
+moves its rows in parallel with the others, and a node that writes the structure log and
+calls the observers. Every node after them sees the changes. Outside a scheduler (a tool, a
+test, a system run alone), `World::write_queued_now` plays the same three nodes on the
+calling thread and returns what was done:
+
+```rust
+let report = world.write_queued_now()?;
+println!("{} created, {} destroyed, {} refused", report.created, report.destroyed, report.refused);
+```
+
+A change that cannot apply (a destroyed entity, a value refused, a link to an entity gone)
+is skipped and counted in `refused`, and in `world.status().deferred_refused`.
+
+## Operations on many entities
+
+`destroy_matching`, `insert_matching` and `remove_matching` take a filter declared once, as a
+static:
+
+```rust
+static EXPIRED: QueryFilter = QueryFilter::new(&[Expired::DECL], &[Protected::DECL]);
+
+deferred.destroy_matching(&EXPIRED);
+```
+
+One record stands for every matching entity. The world unfolds it in the order a query walks
+its rows, so the result is the same as the same operations entity by entity, and faster:
+
+- a whole archetype destroyed is emptied at once, without moving a single row;
+- a marker (a component without data) given to, or taken from, a whole archetype whose
+  destination is empty relabels its columns without copying a row.
+
+## Links
+
+A link between two entities is a component declared as a relation. What happens to its
+source when its target is destroyed is part of its declaration:
+
+| Rule | When the target is destroyed |
+|------|------------------------------|
+| `Remove` | the link goes |
+| `KeepDangling` | the link stays, pointing at nothing |
+| `DestroySource` | the source is destroyed too; a cycle destroys each entity once |
+
+An ordered link (`with_ordered_relation`) keeps the sources of a target sorted by a key of
+order read in the payload: changing the key moves the source among its siblings.
+
+## Creation batches
+
+A loader fills a `CreationBatch` off the frame: sections of entities that share the same
+components, each component in a detached column, and groups of rows that must arrive
+together. The world applies it in an exclusive node, a few groups per step, never cutting a
+group:
+
+```rust
+let mut batch = CreationBatch::new(world.types());
+let section = batch.section(&[position_key, health_key])?;
+for (x, life) in loaded {
+    batch.column(section, position_key)?.push_reflected(&Position { x, y: 0.0 })?;
+    batch.column(section, health_key)?.push_reflected(&Health(life))?;
+}
+batch.group(&[(section, 0, count)])?;
+
+while !world.apply_creation_batch(&mut batch, BatchOrigin::World)?.done() {
+    // next step
+}
+```
+
+Where the batch comes from decides how it is cut:
+
+| Origin | Cut | Settings |
+|--------|-----|----------|
+| `BatchOrigin::World` (a batch of the game) | by counts: rows and bytes per step, the smaller | `ecs.apply.world_batch_rows_per_step`, `ecs.apply.world_batch_bytes_per_step` |
+| `BatchOrigin::Cell { cell, version }` (the content of a cell) | by counts, as above | the same |
+| `BatchOrigin::Service { owner }` (a service such as the scene) | by the clock: a fraction of the step | `ecs.apply.batch_budget_fraction` |
+
+A batch cut by counts is cut at the same steps on every machine. Its duration is still
+watched: past its part of the step it is counted (`world.status().world_batch_over_budget`)
+and logged, so that you can lower the bounds; the cut itself never changes. A group larger
+than the bound is applied alone, whole, and counted (`oversized_groups`).
+
+Rows of a batch may point at each other: `local_reference(section, row)` gives the handle to
+write in a field, and `link(relation, source, target, payload)` makes a link between two
+rows. Both are replaced by the real handles when the rows are created. A row whose stable
+identity the world already holds is refused and counted.
+
+The observers of structure receive, for each application of a batch, its origin and the
+range of its births (`AppliedFrom::Batch`); an ordinary point of application is
+`AppliedFrom::StepPoint`.
+
+## Moving entities to another world
+
+`World::extract` takes entities out of a world in the form a batch takes in, for another
+world (another channel of a server, another zone):
+
+```rust
+let mut batch = CreationBatch::new(destination.types());
+let report = source.extract(
+    &ExtractSelection::entities(&[ship], &[part_of_key]),
+    ExtractMode::Move,
+    &mut batch,
+)?;
+while !destination.apply_creation_batch(&mut batch, BatchOrigin::World)?.done() {}
+```
+
+- The selection is a list of entities or a filter, closed by the links you name: here the
+  ship leaves with every entity that is `PartOf` it.
+- References and links inside the selection are kept; those to entities left behind become
+  dangling, and are counted in `dangling_refs`.
+- A component the destination does not know is left out and named in
+  `batch.types_absent()`, never dropped in silence.
+- `Move` destroys the entities in the source; `Copy` leaves them.
+
+## Resources
+
+A resource is one value per type in a world: a clock, a score, a table of players. A module
+inserts its resources when it starts; systems read and write them through the world or a
+share of it.
+
+```rust
+world.insert_resource(Score { points: 0 })?;
+world.resource_mut::<Score>()?.points += 10;
+let points = world.resource::<Score>()?.points;
+```
+
+Each resource has a version: the version of the node that last wrote it. A borrow to write
+that writes nothing raises nothing. A resource declared `every_step` (a clock) is not taken
+into account when the world asks whether a step wrote anything: a step where only the clock
+moved lets the track sleep.
+
+The world reads its settings as resources too: when a new version of the settings arrives,
+the changed fields are written into their copies at the start of the step, without
+allocation, and the systems that read them wake up.
+
+### Random draws
+
+`world.random()` (or `share.random()` in a task) gives the generator of the world. It has no
+state: a draw is a function of the seed of the world and of three numbers you give, a key (an
+entity's identity, say), the step and a rank:
+
+```rust
+let words = share.random().draw(entity_key, tick, 0);
+```
+
+The same seed gives the same draws on every machine, in any order, in a replay. Set the
+seed with `world.set_world_seed(WorldSeed([low, high]))`.
+
+## Events
+
+An event is a value a system emits and other systems read later. It is emitted through the
+deferred writer, so it keeps the order of the records:
+
+```rust
+EventOutbox::<Hit>::new(deferred).send(Hit { damage: 4 });
+```
+
+A reader, added out of a step, keeps a cursor and sees each event once:
+
+```rust
+let reader = world.add_event_reader::<Hit>("combat.damage")?;
+// later
+world.event_inbox::<Hit>(reader)?.for_each(|hit| total += hit.damage);
+```
+
+Events are kept for `ecs.events.retention_steps` steps (2: the step of the event and the
+next). A reader that waits longer loses the older ones; `inbox.lost()` says how many, and so
+does `world.status().events_lost`.
+
+## Commands sent by systems
+
+A system may send a command of its track (`send::<C>(args)`): its arguments wait in the lane,
+and the command runs on the world at the start of the next step, in the order of the records,
+without being serialized. A command of scope `global` (a setting, a file) cannot be sent by a
+system: the build refuses it.
+
+## Worlds that do not own every entity
+
+In a game over the network, a world may hold entities whose authority is another machine.
+`world.set_authority_check(AuthorityCheck::Remote)` makes the world refuse every deferred
+change aimed at such an entity, unless it is predicted here; each refusal is counted
+(`world.status().authority_refused`) and logged. With `AuthorityCheck::Off`, the default,
+nothing is checked and nothing is paid.
+
+## Summing floats the same everywhere
+
+`ReduceInOrder` sums floating-point values written by many tasks so that the result does not
+depend on how the work was cut: each block writes its partial sum, and the sums are added in
+the order of the blocks.
