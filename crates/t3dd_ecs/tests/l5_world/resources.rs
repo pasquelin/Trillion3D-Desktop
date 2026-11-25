@@ -165,6 +165,14 @@ fn the_key_of_the_draws_follows_the_seed() -> Outcome {
         set.resource_mut::<WorldSeed>().err(),
         Some(EcsError::WrongType)
     );
+    // Nor by a task of a node.
+    let share = set.storage_binding()?.share();
+    set.open_step(step(10))?;
+    assert_eq!(
+        share.resource_write::<WorldSeed>(WorldVersion(11)).err(),
+        Some(EcsError::WrongType)
+    );
+    set.written_in(step(10), &ran());
     Ok(())
 }
 

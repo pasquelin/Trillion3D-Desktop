@@ -189,6 +189,8 @@ impl ResourceKey {
 #[derive(Clone, Default, Debug)]
 pub struct FrozenResources {
     table: FrozenTable<ResourceDecl>,
+    /// The key of `WorldSeed`, found once: each write of a resource compares its key to it.
+    seed: Option<ResourceKey>,
 }
 
 impl Declared for ResourceDecl {
@@ -207,9 +209,19 @@ impl FrozenResources {
     pub(crate) fn new(
         entries: Vec<(&'static ResourceDecl, &'static str)>,
     ) -> Result<Self, EcsError> {
-        Ok(Self {
-            table: FrozenTable::new(entries)?,
-        })
+        let table = FrozenTable::new(entries)?;
+        let seed = table.rank_of(TypeId::of::<WorldSeed>()).map(ResourceKey);
+        Ok(Self { table, seed })
+    }
+
+    /// Whether `key` is the key of `WorldSeed`.
+    fn is_seed(&self, key: ResourceKey) -> bool {
+        self.seed == Some(key)
+    }
+
+    /// The key of `T`, or `UnknownType`.
+    fn key_or_unknown<T: Resource>(&self) -> Result<ResourceKey, EcsError> {
+        self.key_of::<T>().ok_or(EcsError::UnknownType)
     }
 
     /// The count of types of resources.
@@ -361,21 +373,16 @@ impl WorldCells {
     /// The key of the generator follows the resource `WorldSeed` after each write of `key`
     /// (amendment 23 point 8): the seed of the world zero when it has none.
     pub(crate) fn follow_seed(&self, key: ResourceKey) {
-        if self.types.resources().key_of::<WorldSeed>() != Some(key) {
+        if !self.types.resources().is_seed(key) {
             return;
         }
-        let seed = self.read_resource::<WorldSeed>().ok().map(|seed| *seed);
+        let seed = self.read_resource::<WorldSeed>(key).ok().map(|seed| *seed);
         let draw_key = seed.map_or_else(first_draw_key, |seed| draw::key_from_seed(seed.bits()));
         self.draw_key.store(draw_key, Ordering::Release);
     }
 
-    /// The resource `T`, borrowed in shared mode, without waiting.
-    fn read_resource<T: Resource>(&self) -> Result<AtomicRef<'_, T>, EcsError> {
-        let key = self
-            .types
-            .resources()
-            .key_of::<T>()
-            .ok_or(EcsError::UnknownType)?;
+    /// The resource `T` of the key `key`, borrowed in shared mode, without waiting.
+    fn read_resource<T: Resource>(&self, key: ResourceKey) -> Result<AtomicRef<'_, T>, EcsError> {
         let value = self
             .resources
             .slot(key)?
@@ -386,13 +393,12 @@ impl WorldCells {
             .ok_or(EcsError::NoComponent)
     }
 
-    /// The resource `T`, borrowed in exclusive mode, without waiting, and its version.
-    fn write_resource<T: Resource>(&self) -> Result<(AtomicRefMut<'_, T>, &AtomicU64), EcsError> {
-        let key = self
-            .types
-            .resources()
-            .key_of::<T>()
-            .ok_or(EcsError::UnknownType)?;
+    /// The resource `T` of the key `key`, borrowed in exclusive mode, without waiting, and its
+    /// version.
+    fn write_resource<T: Resource>(
+        &self,
+        key: ResourceKey,
+    ) -> Result<(AtomicRefMut<'_, T>, &AtomicU64), EcsError> {
         let slot = self.resources.slot(key)?;
         let value = slot.value.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let value =
@@ -451,8 +457,9 @@ impl StorageShare {
     /// The resource `T`, to read: `Busy` while it is written, `NoComponent` when the world
     /// has none now.
     pub fn resource_read<T: Resource>(&self) -> Result<ResourceRead<'_, T>, EcsError> {
+        let key = self.cells.types.resources().key_or_unknown::<T>()?;
         Ok(ResourceRead {
-            value: self.cells.read_resource::<T>()?,
+            value: self.cells.read_resource::<T>(key)?,
         })
     }
 
@@ -463,7 +470,14 @@ impl StorageShare {
         version: WorldVersion,
     ) -> Result<ResourceWrite<'_, T>, EcsError> {
         self.cells.run_versions.check(version, version)?;
-        let (value, version_cell) = self.cells.write_resource::<T>()?;
+        let resources = self.cells.types.resources();
+        let key = resources.key_or_unknown::<T>()?;
+        // The seed is written by `set_world_seed` and `insert_resource` only, so that the key
+        // of the generator follows it (amendment 23 point 8).
+        if resources.is_seed(key) {
+            return Err(EcsError::WrongType);
+        }
+        let (value, version_cell) = self.cells.write_resource::<T>(key)?;
         Ok(ResourceWrite {
             value,
             version_cell,
@@ -538,8 +552,9 @@ impl World {
 
     /// The resource `T`, to read.
     pub fn resource<T: Resource>(&self) -> Result<ResourceRead<'_, T>, EcsError> {
+        let key = self.cells.types.resources().key_or_unknown::<T>()?;
         Ok(ResourceRead {
-            value: self.cells.read_resource::<T>()?,
+            value: self.cells.read_resource::<T>(key)?,
         })
     }
 
@@ -549,13 +564,13 @@ impl World {
     /// follows it.
     pub fn resource_mut<T: Resource>(&mut self) -> Result<ResourceWrite<'_, T>, EcsError> {
         let resources = self.cells.types.resources();
-        let key = resources.key_of::<T>().ok_or(EcsError::UnknownType)?;
-        if resources.key_of::<WorldSeed>() == Some(key) {
+        let key = resources.key_or_unknown::<T>()?;
+        if resources.is_seed(key) {
             return Err(EcsError::WrongType);
         }
         let every_step = resources.changes_every_step(key);
         let version = self.version;
-        let (value, version_cell) = self.cells.write_resource::<T>()?;
+        let (value, version_cell) = self.cells.write_resource::<T>(key)?;
         Ok(ResourceWrite {
             value,
             version_cell,
