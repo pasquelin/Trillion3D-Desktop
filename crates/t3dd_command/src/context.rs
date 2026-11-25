@@ -123,7 +123,7 @@ fn say_settled(
     settled: &Settled<'_>,
     registry: &Registry,
     call: &SettledCall,
-    warn: &mut dyn FnMut(t3dd_base::ErrorCode),
+    warn: &mut dyn FnMut(ErrorCode),
 ) {
     if !settled.resumed.is_empty() {
         warn(codes::WRITE_INTERRUPTED);
@@ -146,7 +146,7 @@ struct Settled<'w> {
     /// The resume records that could not be read.
     unreadable_records: &'w [String],
     /// The old kept copies left.
-    copies_left: &'w [crate::persist::StoragePath],
+    copies_left: &'w [StoragePath],
 }
 
 impl<'w> Settled<'w> {
@@ -479,7 +479,7 @@ impl<'a> PersistCtx<'a> {
     /// The case of one file.
     pub fn replace_file(
         &mut self,
-        path: &crate::persist::StoragePath,
+        path: &StoragePath,
         bytes: &[u8],
     ) -> Result<WrittenFiles, CommandError> {
         self.replace_files(&[FileWrite { path, bytes }])

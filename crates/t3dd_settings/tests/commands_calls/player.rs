@@ -234,7 +234,11 @@ fn a_migration_of_a_profile_with_a_change_due_takes_the_file() -> Outcome {
         &format!(r#"{{"path":"{}"}}"#, path.to_text()),
     );
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
-    assert_ne!(host.file(&path).ok_or("the file")?, text, "the migration rewrites it");
+    assert_ne!(
+        host.file(&path).ok_or("the file")?,
+        text,
+        "the migration rewrites it"
+    );
     assert_eq!(guest_follows(&mut host)?, held);
     Ok(())
 }

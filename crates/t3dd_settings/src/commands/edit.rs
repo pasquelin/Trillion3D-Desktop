@@ -566,10 +566,8 @@ fn run_work(
         // edited it; otherwise every setting of both is taken as changed.
         // A file of the player with a change not written yet never is: the registry holds
         // more than it says.
-        let against_read = held.is_some()
-            && held == file.held
-            && (text.is_some() || edited)
-            && !file.pending;
+        let against_read =
+            held.is_some() && held == file.held && (text.is_some() || edited) && !file.pending;
         // Edited to the very text the registry holds: read once, nothing changed but the
         // settings the registry does not hold (`beyond_held`).
         let same_text = against_read && text.is_none();
