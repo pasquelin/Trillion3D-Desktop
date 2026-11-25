@@ -19,13 +19,12 @@
 reprise le 2026-11-25 à la demande du mainteneur (« je t'ai pas demandé de t'arrêter ») : les
 agents arrêtés ont été repris par un message. **`ecs-L4` est fusionné** (`647f2d12`), après trois
 tours de relecture et deux passages de conformité (le second sur un trou du journal qui pouvait
-disparaître). Les autres lots :
+disparaître). **`commandes-L10` est fusionné** (`a20ce17b`) : 366 paires, la table livrée est vraiment le défaut ; ce que sa conformité a laissé va à `commandes-L10b` (amendement 29). Les autres lots :
 
 | Lot | Où il en est | Suite |
 |-----|--------------|-------|
 | `frame-L2` | trois tours de relecture ; amendement 9 points 27 et 28 codés (`11cf1af1`) ; contrôles en échec seulement par des tests de temps sur une machine saturée | conformité en cours, puis contrôles sur une machine calme, fusion |
 | `commandes-L4` | trois tours de relecture ; corrections du tour 3 en cours (amendement 30 points 8 et 9) | conformité, fusion |
-| `commandes-L10` | trois tours de relecture (amendements 29 et 31) ; corrections committées (`7f854a0d`) | conformité en cours, fusion |
 | `reglages-L4b` | amendement 17 écrit (`6cf9c62e`), sauf le retrait avec copie gardée, à faire avec les corrections ; relecture complète prête en cinq zones (`fr-r4b/zone-*.diff`) | lancer la relecture |
 | `scene-L8` | écrit (`70ab9597`), écarts consignés (`scene.md` amendement 17) | relecture complète en cours (trois zones) |
 
