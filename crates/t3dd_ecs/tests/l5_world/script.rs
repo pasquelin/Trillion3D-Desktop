@@ -173,7 +173,10 @@ pub fn act(mix_of: Mix, step: u64, item: u32, known: &[EntityHandle], drawn: u32
             _ => Act::Destroy(m),
         },
         Mix::Steady => {
-            let distinct = known[(item as usize / 4 + step as usize) % len];
+            // A distinct entity per item and per system (the system is the millions of the
+            // item): a destruction, a speed and a move never aim at the same one.
+            let (system, at) = ((item / 1_000_000) as usize, (item % 1_000_000) as usize);
+            let distinct = known[(at * 2 + system + step as usize * 3) % len];
             match item % 4 {
                 0 => Act::Create(bundle(r, None)),
                 1 => Act::Destroy(distinct),
@@ -281,56 +284,68 @@ pub fn apply_now(
 /// structure: what a script picks from.
 #[derive(Clone, Default)]
 pub struct Census {
-    live: Arc<RwLock<Vec<EntityHandle>>>,
+    lists: Arc<RwLock<Lists>>,
+}
+
+/// The entities live, and the room to note those destroyed by one application.
+#[derive(Default)]
+struct Lists {
+    live: Vec<EntityHandle>,
+    gone: Vec<EntityHandle>,
 }
 
 impl Census {
     /// A census, and its observer, to register with a world.
     pub fn new() -> (Self, Box<dyn StructureObserver>) {
         let census = Self::default();
-        (census.clone(), Box::new(census.clone()))
+        let observer = Box::new(census.clone());
+        (census, observer)
+    }
+
+    /// The lists, read; a lock left poisoned by a failed test fails the next.
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, Lists> {
+        self.lists
+            .read()
+            .unwrap_or_else(|_| panic!("the census is poisoned"))
     }
 
     /// The entities live now.
     pub fn live(&self) -> Vec<EntityHandle> {
-        self.live
-            .read()
-            .map(|live| live.clone())
-            .unwrap_or_default()
+        self.read().live.clone()
     }
 
     /// Calls `f` with the entities live now, without a copy.
     pub fn with_live<R>(&self, f: impl FnOnce(&[EntityHandle]) -> R) -> R {
-        match self.live.read() {
-            Ok(live) => f(&live),
-            Err(_) => f(&[]),
-        }
+        f(&self.read().live)
     }
 
     /// Copies the entities live now into `out`, its room kept.
     pub fn live_into(&self, out: &mut Vec<EntityHandle>) {
         out.clear();
-        if let Ok(live) = self.live.read() {
-            out.extend_from_slice(&live);
-        }
+        out.extend_from_slice(&self.read().live);
     }
 }
 
 impl StructureObserver for Census {
     fn applied(&mut self, _world: &mut World, records: &[StructureRecord], _from: &AppliedFrom) {
-        let Ok(mut live) = self.live.write() else {
-            return;
-        };
+        let mut lists = self
+            .lists
+            .write()
+            .unwrap_or_else(|_| panic!("the census is poisoned"));
+        let Lists { live, gone } = &mut *lists;
+        gone.clear();
         for record in records {
             match record.kind() {
                 StructureKind::Create => live.push(record.entity()),
-                StructureKind::Destroy => {
-                    if let Some(at) = live.iter().position(|entity| *entity == record.entity()) {
-                        live.remove(at);
-                    }
-                }
+                StructureKind::Destroy => gone.push(record.entity()),
                 _ => {}
             }
+        }
+        // The destroyed taken out in one pass, the order of the others kept: never a search
+        // per destruction.
+        if !gone.is_empty() {
+            gone.sort_unstable();
+            live.retain(|entity| gone.binary_search(entity).is_err());
         }
     }
 }

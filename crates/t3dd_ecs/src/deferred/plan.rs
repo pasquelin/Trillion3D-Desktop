@@ -1065,6 +1065,8 @@ impl Planner<'_> {
                 let id = Self::identity_value(cx, item.key, item.index)?;
                 match id {
                     Some(id) if self.index.find(id).is_some() => {
+                        // The entity is born without it: the change refused is the identity.
+                        self.refused();
                         self.st.counters.identities_refused =
                             self.st.counters.identities_refused.saturating_add(1);
                         t3dd_journal::journal!(
@@ -1286,10 +1288,10 @@ impl Planner<'_> {
             if !has_store {
                 return Ok(());
             }
-            if let Some(id) = identity
-                && let Some(previous) = self.identity_at(location)?
-            {
-                self.index.remove(previous, target);
+            if let Some(id) = identity {
+                if let Some(previous) = self.identity_at(location)? {
+                    self.index.remove(previous, target);
+                }
                 self.index.insert(id, target)?;
             }
             if decl.group_key {

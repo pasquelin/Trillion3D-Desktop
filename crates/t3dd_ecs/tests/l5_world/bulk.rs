@@ -183,7 +183,6 @@ fn heavy_and_light(heavy: u32, light: u32) -> Result<(World, Census, WriterId), 
 #[test]
 fn bulk_destroy_whole_archetype_moves_no_row() -> Outcome {
     let (mut world, census, writer) = heavy_and_light(1_000, 10)?;
-    let before = world.status()?;
     record_bulk(&mut world, writer, Bulk::Destroy(&HEAVY))?;
     let report = world.write_queued_now()?;
     assert_eq!(report.destroyed, 1_000);
@@ -194,19 +193,19 @@ fn bulk_destroy_whole_archetype_moves_no_row() -> Outcome {
     for entity in census.live() {
         world.place(entity)?;
     }
-    // The chunks went to the reserve: no row was copied.
-    assert!(world.status()?.chunks <= before.chunks);
-    // One by one, the same destruction moves rows.
+    // One by one, in the order of creation, the same destruction moves rows: the last row
+    // fills each hole.
     let (mut each, each_census, each_writer) = heavy_and_light(1_000, 10)?;
-    let mut entities = each_census.live();
-    entities.reverse();
+    let entities = each_census.live();
     each.begin_writes(each_writer, 1)?;
     each.write_deferred(each_writer, 0, 0, &mut |deferred| {
-        for &entity in entities.iter().skip(10) {
+        for &entity in entities.iter().take(1_000) {
             deferred.destroy(entity);
         }
     })?;
-    assert_eq!(each.write_queued_now()?.destroyed, 1_000);
+    let one_by_one = each.write_queued_now()?;
+    assert_eq!(one_by_one.destroyed, 1_000);
+    assert!(one_by_one.row_moves > 0);
     assert_eq!(layout(&each)?, layout(&world)?);
     Ok(())
 }

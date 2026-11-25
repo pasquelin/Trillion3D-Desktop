@@ -144,3 +144,27 @@ fn create_many_of_a_value_that_does_not_copy_is_refused() -> Outcome {
     whole(&world, &census)?;
     Ok(())
 }
+
+#[test]
+fn an_identity_held_already_is_refused_and_counted() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 1, 1)?;
+    let held = t3dd_ecs::StableIdentity(t3dd_base::StableId::from_parts(3, 3));
+    world.create_now(&mut Bundle {
+        identity: Some(held),
+        ..Bundle::default()
+    })?;
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.create(&mut Bundle {
+            identity: Some(held),
+            ..Bundle::at(1.0)
+        });
+    })?;
+    let report = world.write_queued_now()?;
+    // Born without the identity; the identity refused, counted in the report too.
+    assert_eq!((report.created, report.refused), (1, 1));
+    assert_eq!(world.status()?.identities_refused, 1);
+    let born = *census.live().last().ok_or("born")?;
+    assert_eq!(world.stable_id_of(born)?, None);
+    Ok(())
+}

@@ -238,7 +238,7 @@ fn events_keep_the_order_of_the_key_and_count_their_losses() -> Outcome {
             numbered.push((number, ping.value));
         }
     })?;
-    assert_eq!(numbered.len(), 5);
+    assert_eq!(numbered, [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)]);
     world.written_in(step(10), &ran());
     // A reader that waits past the retention of the queues (2 steps: the step of the event
     // and the next) loses the older ones, counted: read after the step 25, it keeps the

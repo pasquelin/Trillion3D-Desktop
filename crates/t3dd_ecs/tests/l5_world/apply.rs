@@ -297,6 +297,7 @@ fn a_stale_entity_is_refused_and_counted() -> Outcome {
     let report = world.write_queued_now()?;
     assert_eq!(report.refused, 1);
     assert_eq!(report.destroyed, 0);
+    assert_eq!(world.status()?.deferred_refused, 1);
     Ok(())
 }
 
