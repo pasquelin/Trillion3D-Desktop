@@ -374,7 +374,7 @@ impl World {
     /// What the last call of `write_queued_now` applied, the applications it ended included:
     /// also after a call that ended in an error (a plan stopped on its way), whose report is
     /// otherwise lost.
-    pub fn last_apply_report(&self) -> ApplyReport {
-        self.apply.last
+    pub fn last_apply_report(&self) -> &ApplyReport {
+        &self.apply.last
     }
 }

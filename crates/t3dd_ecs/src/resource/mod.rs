@@ -10,7 +10,8 @@
 //! The foundation makes three with each world:
 //! - `WorldSeed`, the seed of the world: the one key of the generator of the world (`Random`)
 //!   is computed from it at each write of the seed by the world (`set_world_seed`,
-//!   `insert_resource`, `remove_resource`, a command); never by a task (`resource_write`);
+//!   `insert_resource`, `remove_resource`, the write of a command, the restoration of a
+//!   rollback); never by a task (`resource_write`) nor by `resource_mut`;
 //! - `PlayerTable`, the players of the world, and `BoundaryReads`, the table of the reads of
 //!   the boundary: resources by themselves (amendment 23 point 10), placed by the conductor of
 //!   the track, sized by the settings of the commands it reads.
@@ -476,8 +477,9 @@ impl StorageShare {
         self.cells.run_versions.check(version, version)?;
         let resources = self.cells.types.resources();
         let key = resources.key_or_unknown::<T>()?;
-        // The seed is written by `set_world_seed` and `insert_resource` only, so that the key
-        // of the generator follows it (amendment 23 point 8).
+        // The seed is written by the world only (`set_world_seed`, `insert_resource`,
+        // `remove_resource`, the write of a command, the restoration of a rollback), so that
+        // the key of the generator follows it (amendment 23 point 8).
         if resources.is_seed(key) {
             return Err(EcsError::WrongType);
         }
@@ -554,7 +556,8 @@ impl World {
 
     /// The resource `T`, to write at the current version (an exclusive node, a command): its
     /// write is seen by `written_in` whatever node makes it. `WrongType` for `WorldSeed`,
-    /// which `set_world_seed` and `insert_resource` write, so that the key of the generator
+    /// which the world writes by `set_world_seed`, `insert_resource`, `remove_resource`, the
+    /// write of a command and the restoration of a rollback, so that the key of the generator
     /// follows it.
     pub fn resource_mut<T: Resource>(&mut self) -> Result<ResourceWrite<'_, T>, EcsError> {
         let resources = self.cells.types.resources();
