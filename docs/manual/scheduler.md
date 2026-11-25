@@ -26,6 +26,7 @@ thread, and never slow a frame down.
 | `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the cost learnt per row, the batches that overran their budget, whether the node is suspended |
 | `task.lane.list`, `task.timer.list` | the ordered lanes and the timers armed |
 | `task.probe.status` | whether the probe of allocations per task is built into this program |
+| `task.topology.simulate` | what the rule of the workers would give on another machine you describe: its levels, their cores, a quota; nothing is read nor changed |
 
 From a terminal:
 
@@ -44,17 +45,28 @@ change and changes nothing:
 |---------|--------|
 | `task.system.resume` | runs again, from the next step, a system that was suspended after a panic; `slot` limits it to one graph. In a shipped game, it needs the scope `admin`. |
 | `task.counter.clear` | sets every counter back to zero |
+| `task.topology.reread` | asks the engine to read the machine again now; the dry run reads it on the spot and says what would change |
+
+The scheduler also tells what changes, as topics you subscribe to with `event.subscribe`:
+`task.system_suspended` and `task.system_resumed`, `task.thread.class_refused` (the system
+did not give a thread the class asked; `task.thread.list` shows why, and the class taken
+instead), `task.topology.changed`, `task.workers.changed`, `task.graph.installed`,
+`task.run.failed`, and, at most once per `task.overflow_report_interval_ms` each,
+`task.batch_overran`, `task.step_overran` and `task.overflowed`. An event carries numbers
+only; the commands above give the names.
 
 ## When a system panics
 
 In a shipped game, a panic inside one of your systems does not stop the game. The system's
 batch stops, the other systems of the step run as usual, and from the next step the faulty
 system is **suspended**: it plans nothing, as if its module were off. `task.status` lists it
-with its module and the step it failed at; the journal has the message and the stack.
+with its module and the step it failed at; the journal has the message.
 
 Fix the cause, then call `task.system.resume` with the system's name: the topic
 `task.system_resumed` tells the subscribers. A system of the engine itself (not one of
-yours) that panics stops the engine in order instead. To fail at the first panic — for a
+yours) that panics stops the engine in order instead. With
+`task.panic.capture_backtrace` (on by default), the journal also has the stack where the
+panic happened. To fail at the first panic — for a
 continuous integration — set `task.panic.on_system = "stop"`.
 
 ## Is the machine slowing the game down?

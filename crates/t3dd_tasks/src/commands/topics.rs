@@ -4,18 +4,26 @@
 //! changes, by `ThrottleEvents`, which the facade calls at its service point with the reading
 //! it takes there for the fact (no reading of more).
 //!
+//! The topics of the state of the scheduler (`task.system_suspended`,
+//! `task.thread.class_refused`, `task.topology.changed`, `task.workers.changed`,
+//! `task.batch_overran`, `task.run.failed`, `task.graph.installed`, `task.overflowed`,
+//! `task.step_overran`) by `TaskEvents`, the pump the facade calls at its service point
+//! (amendment 25 point 5).
+//!
 //! An event carries fixed words (`t3dd_command::EVENT_PAYLOAD_WORDS`), never a text nor a
 //! heap: a name travels as the first bytes of the hash of its text; the client reads the rest
 //! by a command (`task.status`, `task.topology.get`).
 
-use t3dd_base::{TickIndex, TrackId};
+use t3dd_base::{Nanos, TickIndex, TrackId};
 use t3dd_collections::ContentHash;
 use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry, TopicId};
 
 use super::declared::{SYSTEM_RESUMED, THROTTLED, UNTHROTTLED};
 
+use crate::diagnostics::{Signal, word_pair};
 use crate::graph::SuspendedSystem;
-use crate::participant::ThrottleReading;
+use crate::job::JobStatus;
+use crate::participant::{Scheduler, ThrottleReading};
 
 /// The words of an event of the domain, as the reader of events gives them: for
 /// `task.system_resumed`, `{slot, generation, node, name, module}`, the name and the module by
@@ -131,5 +139,241 @@ impl ThrottleEvents {
                 throttle_words(reading),
             )
         })
+    }
+}
+
+/// A topic of the state of the scheduler the pump emits (§9, amendment 25 point 5), in the
+/// order of its places.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StateTopic {
+    /// A signal of the scheduler.
+    Signal(Signal),
+    /// The tokens a full shelf refused (`task.overflowed`): the counter of the jobs.
+    Overflowed,
+    /// A step of a job past its budget (`task.step_overran`): the counter of the jobs.
+    StepOverran,
+}
+
+/// The topics of the pump, with their names.
+const STATE_TOPICS: [(StateTopic, &str); 9] = [
+    (
+        StateTopic::Signal(Signal::SystemSuspended),
+        "task.system_suspended",
+    ),
+    (
+        StateTopic::Signal(Signal::ClassRefused),
+        "task.thread.class_refused",
+    ),
+    (
+        StateTopic::Signal(Signal::TopologyChanged),
+        "task.topology.changed",
+    ),
+    (
+        StateTopic::Signal(Signal::WorkersChanged),
+        "task.workers.changed",
+    ),
+    (
+        StateTopic::Signal(Signal::BatchOverran),
+        "task.batch_overran",
+    ),
+    (StateTopic::Signal(Signal::RunFailed), "task.run.failed"),
+    (
+        StateTopic::Signal(Signal::GraphInstalled),
+        "task.graph.installed",
+    ),
+    (StateTopic::Overflowed, "task.overflowed"),
+    (StateTopic::StepOverran, "task.step_overran"),
+];
+
+impl StateTopic {
+    /// Whether its events are spaced by `task.overflow_report_interval_ms`: overflows and
+    /// overruns, which may come at every image.
+    const fn spaced(self) -> bool {
+        matches!(
+            self,
+            Self::Overflowed | Self::StepOverran | Self::Signal(Signal::BatchOverran)
+        )
+    }
+}
+
+/// The pump of the topics of the state of the scheduler (amendment 25 point 5): the facade
+/// makes it once, after the freeze of the registry, and calls `observe` at each of its service
+/// points. For each topic it compares a counter of generations with the last one it saw: one
+/// atomic read per topic when nothing changed, no lock, no allocation. Changes that come
+/// together are told once, with the last one's words; the overflows and the overruns at most
+/// once per `task.overflow_report_interval_ms` each.
+pub struct TaskEvents {
+    topics: [Option<TopicId>; STATE_TOPICS.len()],
+    seen: [u64; STATE_TOPICS.len()],
+    told_at: [Option<Nanos>; STATE_TOPICS.len()],
+}
+
+impl TaskEvents {
+    /// The topics of `registry`; what `scheduler` already did is not told.
+    pub fn new(registry: &Registry, scheduler: &Scheduler) -> Self {
+        let mut events = Self {
+            topics: STATE_TOPICS.map(|(_, name)| registry.topic(name)),
+            seen: [0; STATE_TOPICS.len()],
+            told_at: [None; STATE_TOPICS.len()],
+        };
+        let jobs = scheduler.shared.jobs.status();
+        for (at, (topic, _)) in STATE_TOPICS.iter().enumerate() {
+            events.seen[at] = generation(scheduler, *topic, &jobs).0;
+        }
+        events
+    }
+
+    /// Emits what changed since the last call. The events emitted.
+    pub fn observe(&mut self, registry: &Registry, scheduler: &Scheduler) -> u32 {
+        let shared = &scheduler.shared;
+        let jobs = shared.jobs.status();
+        let now = shared.clock.now();
+        let interval = shared.signals.report_interval();
+        let mut emitted = 0;
+        for (at, (topic, _)) in STATE_TOPICS.iter().enumerate() {
+            let (count, word) = generation(scheduler, *topic, &jobs);
+            if count == self.seen[at] {
+                continue;
+            }
+            if topic.spaced()
+                && self.told_at[at].is_some_and(|told| now.saturating_since(told).0 < interval.0)
+            {
+                // Told within the interval: the change waits, counted, for the next one.
+                continue;
+            }
+            self.seen[at] = count;
+            self.told_at[at] = Some(now);
+            let Some(id) = self.topics[at] else {
+                continue;
+            };
+            if registry.subscribers(id) == 0 {
+                continue;
+            }
+            let words = state_words(scheduler, *topic, count, word, &jobs);
+            if registry.emit(
+                id,
+                t3dd_command::MAIN_TRACK,
+                TickIndex(0),
+                InvocationId::NONE,
+                words,
+            ) {
+                emitted += 1;
+            }
+        }
+        emitted
+    }
+}
+
+/// The counter of generations of `topic`, and the word of its last change.
+fn generation(scheduler: &Scheduler, topic: StateTopic, jobs: &JobStatus) -> (u64, u64) {
+    match topic {
+        StateTopic::Signal(signal) => scheduler.shared.signals.read(signal),
+        StateTopic::Overflowed => (jobs.overflowed, 0),
+        StateTopic::StepOverran => (jobs.step_overruns, 0),
+    }
+}
+
+/// The node `node` of the graph of slot `index`, when its body is not held by an
+/// installation: its name, its module, its step of suspension and its longest batch.
+fn node_words(scheduler: &Scheduler, index: u32, node: u32) -> (u64, [u64; 4]) {
+    let Some(state) = scheduler.shared.graphs.slot(index) else {
+        return (0, [0; 4]);
+    };
+    let generation = state
+        .reservation
+        .load(core::sync::atomic::Ordering::Acquire);
+    let Ok(body) = state.body.try_borrow() else {
+        return (generation, [0; 4]);
+    };
+    let Some(body) = body.as_ref() else {
+        return (generation, [0; 4]);
+    };
+    let at = usize::try_from(node).unwrap_or(usize::MAX);
+    let (Some(spec), Some(node_state)) = (body.nodes.get(at), body.state.get(at)) else {
+        return (generation, [0; 4]);
+    };
+    let relaxed = core::sync::atomic::Ordering::Relaxed;
+    (
+        generation,
+        [
+            name_head(spec.name),
+            name_head(spec.module.0),
+            node_state.suspended_step.load(relaxed),
+            node_state.longest_ns.load(relaxed),
+        ],
+    )
+}
+
+/// The words of `topic`, at its generation `count`, its last change `word`.
+fn state_words(
+    scheduler: &Scheduler,
+    topic: StateTopic,
+    count: u64,
+    word: u64,
+    jobs: &JobStatus,
+) -> Words {
+    match topic {
+        StateTopic::Signal(Signal::SystemSuspended | Signal::BatchOverran | Signal::RunFailed) => {
+            // `{slot, generation, node, name, module, step or longest batch}`.
+            let (slot, node) = word_pair(word);
+            let (generation, [name, module, step, longest]) = node_words(scheduler, slot, node);
+            let last = if topic == StateTopic::Signal(Signal::SystemSuspended) {
+                step
+            } else {
+                longest
+            };
+            [
+                u64::from(slot),
+                generation,
+                u64::from(node),
+                name,
+                module,
+                last,
+            ]
+        }
+        StateTopic::Signal(Signal::ClassRefused) => {
+            // `{thread, class asked, refusals}`: the thread by its place in `task.thread.list`.
+            let (place, class) = word_pair(word);
+            [u64::from(place), u64::from(class), count, 0, 0, 0]
+        }
+        StateTopic::Signal(Signal::WorkersChanged) => {
+            // `{frame, service, blocking allowed, changes}`.
+            let (frame, service) = word_pair(word);
+            let blocking = scheduler.worker_counts().blocking_allowed;
+            [
+                u64::from(frame),
+                u64::from(service),
+                u64::from(blocking),
+                count,
+                0,
+                0,
+            ]
+        }
+        StateTopic::Signal(Signal::GraphInstalled) => {
+            // `{slot, generation, version}`.
+            let version = scheduler
+                .shared
+                .graphs
+                .slot(u32::try_from(word).unwrap_or(u32::MAX))
+                .map_or((0, 0), |state| {
+                    (
+                        state
+                            .reservation
+                            .load(core::sync::atomic::Ordering::Acquire),
+                        state.version.load(core::sync::atomic::Ordering::Acquire),
+                    )
+                });
+            [word, version.0, version.1, 0, 0, 0]
+        }
+        StateTopic::Signal(Signal::TopologyChanged) => [count, 0, 0, 0, 0, 0],
+        StateTopic::Overflowed => [jobs.overflowed, 0, 0, 0, 0, 0],
+        StateTopic::StepOverran => [
+            jobs.step_overruns,
+            jobs.last_overran.map_or(0, name_head),
+            0,
+            0,
+            0,
+            0,
+        ],
     }
 }

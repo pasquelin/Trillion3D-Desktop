@@ -46,6 +46,9 @@ t3dd_journal = { path = "../t3dd_journal" }
 # set a reflected value of t3dd_reflect.
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
+# Lot L5 (amendment 25 point 3): a zone of the profiler per task, nothing without its
+# instrumentation.
+t3dd_profiling = { path = "../t3dd_profiling" }
 t3dd_topology = { path = "../t3dd_topology" }
 atomic_refcell = { workspace = true }
 

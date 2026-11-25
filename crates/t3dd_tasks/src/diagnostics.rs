@@ -7,14 +7,19 @@
 //! their answer and may take the ordinary locks of the scheduler that serve off the frame (the
 //! list of the threads, the topology), never a lock of the path of a frame.
 
-use std::sync::{Arc, Weak};
+use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::backtrace::Backtrace;
+use std::sync::{Arc, OnceLock, Weak};
 
-use t3dd_base::{HasErrorCode, ModuleName};
+use t3dd_alloc::CacheAligned;
+
+use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_topology::{
     BLOCKING_SHARE, COUNT_HARDWARE_THREADS, FAST_LEVEL_MIN_CAPACITY, FRAME_MIN_SHARE,
-    HARDWARE_THREADS_NOT_TOLD, LevelRatioReading, ReadBack, SERVICE_MIN_SHARE, Share, ThreadClass,
-    TopologySource,
+    HARDWARE_THREADS_NOT_TOLD, ReadBack, SERVICE_MIN_SHARE, Share, ThreadClass, TopologyError,
+    TopologySource, WorkerPlan, WorkerRules, plan_workers, read_topology,
 };
 
 use crate::counters::Counter;
@@ -24,7 +29,7 @@ use crate::graph::{
 };
 use crate::lane::LaneReading;
 use crate::participant::{
-    AttachedRole, Family, Occupant, ParticipantSlot, Scheduler, ThrottleReading, lock,
+    AttachedRole, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, lock,
 };
 use crate::queue::Band;
 use crate::threads::{
@@ -63,6 +68,188 @@ impl SchedulerHandle {
             )
         })
     }
+}
+
+// ----- what the sites of the scheduler tell the commands and the topics -------------------
+
+/// A state change the scheduler tells by a topic (§9, amendment 25 point 5): each has a
+/// counter of generations, moved where the change is born, which the pump of the topics
+/// compares at each service point of the facade.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Signal {
+    /// A system was suspended after a panic: its slot and node.
+    SystemSuspended,
+    /// The system did not take the class asked for a thread: its place and the class.
+    ClassRefused,
+    /// A reading of the topology changed what the process may use.
+    TopologyChanged,
+    /// The numbers of workers applied changed: frame and service.
+    WorkersChanged,
+    /// A batch of a node passed its budget: its slot and node.
+    BatchOverran,
+    /// A run ended in failure: its slot and node.
+    RunFailed,
+    /// A graph was installed: its slot.
+    GraphInstalled,
+}
+
+impl Signal {
+    /// Every signal, in the order of their places.
+    pub(crate) const ALL: [Signal; 7] = [
+        Self::SystemSuspended,
+        Self::ClassRefused,
+        Self::TopologyChanged,
+        Self::WorkersChanged,
+        Self::BatchOverran,
+        Self::RunFailed,
+        Self::GraphInstalled,
+    ];
+
+    /// Its place.
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The counters of generations of the signals, and the word of the last change of each:
+/// written where the change is born, never on the path of a task in steady state (a panic, an
+/// overrun, a failure, an installation, a change of settings or of topology), read by the
+/// pump without a lock. And the request of a rereading of the topology, which the facade
+/// serves (`task.topology.reread`, amendment 25 point 2).
+pub(crate) struct TaskSignals {
+    generations: [CacheAligned<AtomicU64>; Signal::ALL.len()],
+    last: [AtomicU64; Signal::ALL.len()],
+    /// `task.overflow_report_interval_ms`, in nanoseconds.
+    report_interval_ns: AtomicU64,
+    /// A rereading of the topology is asked.
+    reread_asked: AtomicBool,
+}
+
+impl TaskSignals {
+    /// No change yet.
+    pub(crate) fn new(config: &SchedulerConfig) -> Self {
+        let signals = Self {
+            generations: core::array::from_fn(|_| CacheAligned(AtomicU64::new(0))),
+            last: core::array::from_fn(|_| AtomicU64::new(0)),
+            report_interval_ns: AtomicU64::new(0),
+            reread_asked: AtomicBool::new(false),
+        };
+        signals.configure(config);
+        signals
+    }
+
+    /// Takes the settings that change at once.
+    pub(crate) fn configure(&self, config: &SchedulerConfig) {
+        self.report_interval_ns
+            .store(config.overflow_report_interval.0, Ordering::Relaxed);
+    }
+
+    /// `signal` happened, with `word`: the word first, then the generation, which publishes
+    /// it.
+    pub(crate) fn raise(&self, signal: Signal, word: u64) {
+        let at = signal.index();
+        self.last[at].store(word, Ordering::Relaxed);
+        self.generations[at].fetch_add(1, Ordering::Release);
+    }
+
+    /// The generation of `signal`, and the word of its last change.
+    pub(crate) fn read(&self, signal: Signal) -> (u64, u64) {
+        let at = signal.index();
+        let generation = self.generations[at].load(Ordering::Acquire);
+        (generation, self.last[at].load(Ordering::Relaxed))
+    }
+
+    /// The interval of the reports of overflows and overruns.
+    pub(crate) fn report_interval(&self) -> NanoDuration {
+        NanoDuration(self.report_interval_ns.load(Ordering::Relaxed))
+    }
+}
+
+/// Two numbers of 32 bits in one word: `high` above `low`.
+pub(crate) fn pair_word(high: u32, low: u32) -> u64 {
+    (u64::from(high) << u32::BITS) | u64::from(low)
+}
+
+/// The two numbers of `word`, `(high, low)`.
+pub(crate) fn word_pair(word: u64) -> (u32, u32) {
+    let low = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    let high = u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX);
+    (high, low)
+}
+
+impl Scheduler {
+    /// Whether `task.topology.reread` asked a rereading of the topology since the last call,
+    /// and forgets the request: the facade, which holds the reader of the topology and the
+    /// registry of the settings, calls it at its service point, rereads, pushes the facts
+    /// changed and applies them (amendment 25 point 2).
+    pub fn take_reread_request(&self) -> bool {
+        self.shared
+            .signals
+            .reread_asked
+            .swap(false, Ordering::AcqRel)
+    }
+}
+
+/// Asks a rereading of the topology, which the facade serves at its service point.
+pub(crate) fn ask_reread(scheduler: &Scheduler) {
+    scheduler
+        .shared
+        .signals
+        .reread_asked
+        .store(true, Ordering::Release);
+}
+
+// ----- the stack of a panic -----------------------------------------------------------------
+
+/// Whether the stack of a panic is captured (`task.panic.capture_backtrace`): one value for the
+/// process, as the hook of panics is.
+static CAPTURE_BACKTRACE: AtomicBool = AtomicBool::new(false);
+
+/// The hook of panics is installed once, chained to the one before it.
+static PANIC_HOOK: OnceLock<()> = OnceLock::new();
+
+thread_local! {
+    /// The stack of the last panic of this thread, captured by the hook and taken by the one
+    /// who reports the panic.
+    static CAUGHT_STACK: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
+}
+
+/// `task.panic.capture_backtrace` (§3.24 point 1, question 5): on, the hook of panics captures
+/// the stack where the panic happens, without resolving it, for the report of the system
+/// that panicked; the hook that was there before still runs after. Off, the hook does
+/// nothing more. Off the frame (start, change of settings).
+pub(crate) fn set_backtrace_capture(on: bool) {
+    CAPTURE_BACKTRACE.store(on, Ordering::Relaxed);
+    if on {
+        PANIC_HOOK.get_or_init(|| {
+            let before = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                if CAPTURE_BACKTRACE.load(Ordering::Relaxed) {
+                    let stack = Backtrace::force_capture();
+                    // A thread that ends has no slot left: its stack is not kept.
+                    let _ = CAUGHT_STACK.try_with(|caught| {
+                        if let Ok(mut caught) = caught.try_borrow_mut() {
+                            *caught = Some(stack);
+                        }
+                    });
+                }
+                before(info);
+            }));
+        });
+    }
+}
+
+/// The stack of the last panic of this thread, when it was captured.
+pub(crate) fn take_panic_stack() -> Option<Backtrace> {
+    CAUGHT_STACK
+        .try_with(|caught| {
+            caught
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut caught| caught.take())
+        })
+        .ok()
+        .flatten()
 }
 
 /// The scheduler the facade published with `registry`.
@@ -410,6 +597,78 @@ pub struct WorkerRuleEntry {
     pub oversubscribed: bool,
 }
 
+/// The rule of the workers, its constants and what it gives in `plan`.
+pub(crate) fn rule_entry(plan: &WorkerPlan) -> WorkerRuleEntry {
+    WorkerRuleEntry {
+        frame_min_share: share_text(FRAME_MIN_SHARE),
+        service_min_share: share_text(SERVICE_MIN_SHARE),
+        fast_level_min_capacity: f64::from(FAST_LEVEL_MIN_CAPACITY),
+        blocking_share: share_text(BLOCKING_SHARE),
+        count_hardware_threads: COUNT_HARDWARE_THREADS,
+        units: plan.units,
+        fast_units: plan.fast_units,
+        frame: plan.frame,
+        service: plan.service,
+        blocking: plan.blocking,
+        oversubscribed: plan.oversubscribed,
+    }
+}
+
+/// What a rereading of the topology would change (the dry run of `task.topology.reread`).
+pub(crate) struct RereadPreview {
+    /// Whether the machine read differs from the topology the scheduler follows.
+    pub(crate) changed: bool,
+    /// What changes, one line each.
+    pub(crate) changes: Vec<String>,
+}
+
+/// Reads the machine now, on the caller's thread, off the frame, and says what would change
+/// against the topology the scheduler follows: the levels, and the numbers the rule gives.
+///
+/// # Errors
+///
+/// `task.topology_invalid` when what the system gives cannot describe a machine.
+pub(crate) fn reread_preview(scheduler: &Scheduler) -> Result<RereadPreview, TopologyError> {
+    let shared = &scheduler.shared;
+    let current = lock(&shared.topology).clone();
+    let read = read_topology(current.line_bytes(), current.page_bytes())?;
+    let occupying = shared.threads.occupying();
+    let rules = WorkerRules::default();
+    let before = plan_workers(&current, occupying, &rules);
+    let after = plan_workers(&read, occupying, &rules);
+    let mut changes = Vec::new();
+    let mut compare = |what: &str, old: u32, new: u32| {
+        if old != new {
+            changes.push(format!("{what}: {old} -> {new}"));
+        }
+    };
+    compare(
+        "levels in use",
+        current.levels_in_use(),
+        read.levels_in_use(),
+    );
+    compare("units counted by the rule", before.units, after.units);
+    compare(
+        "workers of the frame by the rule",
+        before.frame,
+        after.frame,
+    );
+    compare(
+        "workers of the service by the rule",
+        before.service,
+        after.service,
+    );
+    compare(
+        "blocking tasks allowed by the rule",
+        before.blocking,
+        after.blocking,
+    );
+    Ok(RereadPreview {
+        changed: read != current,
+        changes,
+    })
+}
+
 /// A share, as a command writes it.
 fn share_text(share: Share) -> String {
     format!("{}/{}", share.numerator, share.denominator)
@@ -479,6 +738,9 @@ pub struct LevelMeasureEntry {
     /// when the topology does not tell hardware threads from cores; empty otherwise.
     #[reflect(trusted)]
     pub participants: String,
+    /// The bytes reserved for the durations of a measure: participants × place × a duration;
+    /// none before the loop of the probe is calibrated.
+    pub room_bytes: Option<u64>,
 }
 
 /// What `task.topology.get` answers.
@@ -557,22 +819,6 @@ fn probe_limits(main_attached: bool) -> Vec<String> {
     limits
 }
 
-/// Where the ratio of the levels in force comes from.
-fn level_ratio_source(
-    levels_in_use: u32,
-    capacities_given: bool,
-    reading: &ThrottleReading,
-    last: Option<&LevelRatioReading>,
-) -> &'static str {
-    match reading.level_ratio {
-        None => "unmeasured",
-        Some(_) if levels_in_use <= 1 => "one_level",
-        Some(_) if capacities_given => "capacity",
-        Some(ratio) if last.and_then(|last| last.ratio) == Some(ratio) => "measured",
-        Some(_) => "project",
-    }
-}
-
 /// `task.topology.get`, read off the frame.
 pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
     let shared = &scheduler.shared;
@@ -635,19 +881,7 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
                 reason: absent.reason.to_owned(),
             })
             .collect(),
-        rule: WorkerRuleEntry {
-            frame_min_share: share_text(FRAME_MIN_SHARE),
-            service_min_share: share_text(SERVICE_MIN_SHARE),
-            fast_level_min_capacity: f64::from(FAST_LEVEL_MIN_CAPACITY),
-            blocking_share: share_text(BLOCKING_SHARE),
-            count_hardware_threads: COUNT_HARDWARE_THREADS,
-            units: plan.units,
-            fast_units: plan.fast_units,
-            frame: plan.frame,
-            service: plan.service,
-            blocking: plan.blocking,
-            oversubscribed: plan.oversubscribed,
-        },
+        rule: rule_entry(&plan),
         frame_workers: status.counts.frame,
         service_workers: status.counts.service,
         blocking_allowed: status.counts.blocking_allowed,
@@ -662,13 +896,7 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
                 .to_owned(),
             slowdown_factor: reading.slowdown_factor,
             level_ratio: reading.level_ratio,
-            level_ratio_source: level_ratio_source(
-                levels_in_use,
-                topology.capacities_given(),
-                &reading,
-                level.last.as_ref(),
-            )
-            .to_owned(),
+            level_ratio_source: reading.level_ratio_source.name().to_owned(),
             main_thread_reread: if main_attached {
                 "available"
             } else {
@@ -702,6 +930,7 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
             } else {
                 HARDWARE_THREADS_NOT_TOLD.to_owned()
             },
+            room_bytes: reading.measure_room_bytes,
         },
     }
 }
@@ -779,6 +1008,13 @@ pub struct ThreadEntry {
     pub pinned: String,
     /// Whether the timer slack asked for it was refused.
     pub slack_refused: bool,
+    /// Why the system refused the class asked (`unavailable_on_platform`, `not_permitted`,
+    /// `system_failed`); empty when it took it or did not say.
+    #[reflect(trusted)]
+    pub refusal: String,
+    /// The class taken instead of a real-time class of sound refused; empty for none.
+    #[reflect(trusted)]
+    pub fallback: String,
 }
 
 impl ThreadEntry {
@@ -803,6 +1039,12 @@ impl ThreadEntry {
             participant: record.participant.map(|place| wide(place.0)),
             pinned: pin_name(record.pinned),
             slack_refused: record.slack_refused,
+            refusal: record
+                .refusal
+                .map(|refusal| refusal.name())
+                .unwrap_or_default()
+                .to_owned(),
+            fallback: record.fallback.map(class_name).unwrap_or_default(),
         }
     }
 }
@@ -943,6 +1185,9 @@ pub struct GraphEntry {
     /// The slot, `<index>v<generation>`: what `task.graph.get` takes.
     #[reflect(trusted)]
     pub slot: String,
+    /// The name of the graph.
+    #[reflect(trusted)]
+    pub name: String,
     /// The version of the body installed.
     pub version: u64,
     /// Its nodes.
@@ -977,6 +1222,7 @@ pub(crate) fn graphs_of(scheduler: &Scheduler) -> GraphList {
                 index,
                 generation: state.reservation.load(Ordering::Acquire),
             }),
+            name: body.name.to_owned(),
             version: state.version.load(Ordering::Acquire),
             nodes: u32::try_from(body.nodes.len()).unwrap_or(u32::MAX),
             run_in_flight: state.run.busy.load(Ordering::Acquire),
@@ -1200,5 +1446,33 @@ pub(crate) fn timers_of(scheduler: &Scheduler) -> TimerList {
                 tolerance_ns: timer.tolerance.0,
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_leaves_its_stack_when_capture_is_on() {
+        set_backtrace_capture(true);
+        let caught = std::panic::catch_unwind(|| panic!("a panic of the test"));
+        assert!(caught.is_err());
+        assert!(
+            take_panic_stack().is_some(),
+            "the stack of the panic is kept"
+        );
+        assert!(take_panic_stack().is_none(), "taken once");
+        set_backtrace_capture(false);
+        let caught = std::panic::catch_unwind(|| panic!("a panic of the test"));
+        assert!(caught.is_err());
+        assert!(take_panic_stack().is_none(), "nothing captured when off");
+        set_backtrace_capture(true);
+    }
+
+    #[test]
+    fn a_word_holds_two_numbers() {
+        assert_eq!(word_pair(pair_word(7, 9)), (7, 9));
+        assert_eq!(word_pair(pair_word(u32::MAX, 0)), (u32::MAX, 0));
     }
 }

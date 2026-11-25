@@ -3,7 +3,7 @@
 //! (`SchedulerHandle`). Two change the state of the session: `task.system.resume` and
 //! `task.counter.clear`, each with its plan.
 
-pub use set::{SET, SYSTEM_RESUMED, THROTTLED, UNTHROTTLED};
+pub use set::{SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED};
 
 #[t3dd_command::command_set]
 mod set {
@@ -13,10 +13,16 @@ mod set {
     };
 
     use crate::commands::topics::{TaskEventWords, system_resumed};
+    use t3dd_topology::codes::TOPOLOGY_INVALID;
+    use t3dd_topology::{
+        CpuQuota, CpuTopology, LevelDescription, TopologyDescription, WorkerRules, plan_workers,
+    };
+
     use crate::diagnostics::{
         GraphList, GraphReport, LaneList, StatusReport, SuspendedEntry, ThreadList, TimerList,
-        TopologyReport, WorkerList, graph_error, graph_of, graphs_of, lanes_of, parse_slot,
-        scheduler_of, status_of, threads_of, timers_of, topology_of, workers_of,
+        TopologyReport, WorkerList, WorkerRuleEntry, ask_reread, graph_error, graph_of, graphs_of,
+        lanes_of, parse_slot, reread_preview, rule_entry, scheduler_of, status_of, threads_of,
+        timers_of, topology_of, workers_of,
     };
     use crate::graph::codes::{GRAPH_BUSY, SYSTEM_NOT_SUSPENDED, UNKNOWN_GRAPH};
     use crate::participant::Family;
@@ -67,6 +73,179 @@ mod set {
     ) -> Result<TopologyReport, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(topology_of(&scheduler))
+    }
+
+    /// A level of cores of a machine to simulate.
+    #[t3dd_command::command_args]
+    #[reflect(name = "task.simulated_level", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct SimulatedLevel {
+        /// Its name.
+        #[reflect(length(1..=32))]
+        pub label: String,
+        /// The cores the process may use on it.
+        #[reflect(range(0..=4096), unit = "count(cores)")]
+        pub cores: u32,
+        /// The most cores it may ever have; its cores when 0.
+        #[reflect(range(0..=4096), unit = "count(cores)")]
+        pub cores_max: u32,
+        /// The hardware threads of each core; 1 when 0.
+        #[reflect(range(0..=8), unit = "count(threads)")]
+        pub threads_per_core: u32,
+        /// Its capacity, in any positive unit shared by the levels; unknown when absent.
+        #[reflect(range(0.0..=1000000.0), unit = "none")]
+        pub capacity: Option<f32>,
+    }
+
+    /// The arguments of `task.topology.simulate`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "task.topology_simulate_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct SimulateArgs {
+        /// The levels, from the fastest.
+        #[reflect(length(1..=16))]
+        pub levels: Vec<SimulatedLevel>,
+        /// A count of units the system bounds the process to; none when absent.
+        #[reflect(range(1..=65536), unit = "count(units)")]
+        pub units_bound: Option<u32>,
+        /// The share of processor time given to the process, in processors; none when absent.
+        #[reflect(range(0.01..=65536.0), unit = "none")]
+        pub quota_processors: Option<f64>,
+        /// The units engine threads occupy during the frame.
+        #[reflect(range(0..=4096), unit = "count(units)")]
+        pub occupying: u32,
+    }
+
+    /// What the rule of the workers gives on a machine described, without reading this one.
+    ///
+    /// For an author or an agent who wants to see in advance how the game behaves on another
+    /// machine: the numbers of workers of the frame and of the service, the blocking tasks,
+    /// the units counted. A pure function: it changes nothing.
+    #[command(
+        name = "task.topology.simulate",
+        effect = observe,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(TOPOLOGY_INVALID),
+        example(
+            args = "{\"levels\":[{\"label\":\"performance\",\"cores\":8},{\"label\":\"efficiency\",\"cores\":4}]}"
+        ),
+    )]
+    fn task_topology_simulate(
+        args: &SimulateArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<WorkerRuleEntry, CommandError> {
+        let levels = args
+            .levels
+            .iter()
+            .map(|level| {
+                let cores = u16::try_from(level.cores).unwrap_or(u16::MAX);
+                let mut described = LevelDescription::cores(&level.label, cores);
+                if level.cores_max > 0 {
+                    described.cores_max = u16::try_from(level.cores_max).unwrap_or(u16::MAX);
+                }
+                described.threads_per_core =
+                    u8::try_from(level.threads_per_core.max(1)).unwrap_or(u8::MAX);
+                described.capacity = level.capacity;
+                described
+            })
+            .collect();
+        // The line and the page are not read by the rule: zero says « not given ».
+        let mut description = TopologyDescription::of_levels(levels, 0, 0);
+        description.units_bound = args.units_bound;
+        description.quota = args.quota_processors.map(quota_of);
+        let topology = CpuTopology::from_description(&description).map_err(|error| {
+            CommandError::new(
+                error.code(),
+                t3dd_base::message!(
+                    "this machine cannot be: {reason}",
+                    reason = error.to_string()
+                ),
+            )
+        })?;
+        Ok(rule_entry(&plan_workers(
+            &topology,
+            args.occupying,
+            &WorkerRules::default(),
+        )))
+    }
+
+    /// The period a share of processor time is written in, in microseconds: the rule reads
+    /// only the quotient.
+    const QUOTA_PERIOD_US: u64 = 1_000_000;
+
+    /// A share of `processors` processors.
+    fn quota_of(processors: f64) -> CpuQuota {
+        CpuQuota {
+            runtime_us: crate::participant::fraction_of(
+                t3dd_base::NanoDuration(QUOTA_PERIOD_US),
+                processors,
+            )
+            .max(1),
+            period_us: QUOTA_PERIOD_US,
+        }
+    }
+
+    /// What `task.topology.reread` asked.
+    #[t3dd_command::command_result]
+    #[reflect(name = "task.topology_reread_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct RereadReport {
+        /// Whether the rereading is asked: the facade serves it at its next service point.
+        pub asked: bool,
+    }
+
+    /// Ask the topology to be read again now: the numbers of workers may change.
+    ///
+    /// The facade, which holds the reader of the topology, rereads at its next service point,
+    /// pushes the facts that changed to the settings and applies them; `task.topology.changed`
+    /// and `task.workers.changed` tell what changed. A dry run reads the machine on the
+    /// caller's thread and says what would change, changing nothing.
+    #[command(
+        name = "task.topology.reread",
+        effect = control,
+        phase = immediate,
+        scope = global,
+        idempotent,
+        errors(STOPPING, TOPOLOGY_INVALID),
+        example(args = "{}"),
+    )]
+    fn task_topology_reread(
+        _args: &NoArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<RereadReport, CommandError> {
+        let scheduler = scheduler_of(ctx.registry())?;
+        ask_reread(&scheduler);
+        Ok(RereadReport { asked: true })
+    }
+
+    /// What `task.topology.reread` would change: the machine read now against the topology
+    /// the scheduler follows, and the numbers the rule would give.
+    #[plan]
+    fn task_topology_reread_plan(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let scheduler = scheduler_of(ctx.registry())?;
+        let preview = reread_preview(&scheduler).map_err(|error| {
+            CommandError::new(
+                error.code(),
+                t3dd_base::message!(
+                    "the machine could not be read: {reason}",
+                    reason = error.to_string()
+                ),
+            )
+        })?;
+        Ok(Plan {
+            summary: if preview.changed {
+                "the topology changed: the numbers of workers would follow".to_owned()
+            } else {
+                "the topology is unchanged: nothing would change".to_owned()
+            },
+            changes: preview.changes,
+            ..Plan::default()
+        })
     }
 
     /// The arguments of `task.worker.list`.
@@ -381,4 +560,62 @@ mod set {
     /// The words of `task.throttled`.
     #[event_topic(name = "task.unthrottled")]
     pub type Unthrottled = TaskEventWords;
+
+    /// A system was suspended after a panic: it plans nothing from the next step.
+    ///
+    /// Its slot, generation and node, the heads of the hashes of its name and module, and the
+    /// mark of its step; `task.status` lists it, `task.system.resume` relaunches it.
+    #[event_topic(name = "task.system_suspended")]
+    pub type SystemSuspended = TaskEventWords;
+
+    /// The system did not take the class asked for a thread of the scheduler.
+    ///
+    /// The place of the thread in `task.thread.list`, the rank of the class asked, and the
+    /// refusals so far.
+    #[event_topic(name = "task.thread.class_refused")]
+    pub type ClassRefused = TaskEventWords;
+
+    /// A reading of the topology changed what the process may use.
+    ///
+    /// The changes so far; `task.topology.get` reads the new topology.
+    #[event_topic(name = "task.topology.changed")]
+    pub type TopologyChanged = TaskEventWords;
+
+    /// The numbers of workers applied changed.
+    ///
+    /// The workers of the frame and of the service, the blocking tasks allowed, the changes.
+    #[event_topic(name = "task.workers.changed")]
+    pub type WorkersChanged = TaskEventWords;
+
+    /// A batch of a node passed its budget.
+    ///
+    /// Its slot, generation and node, the heads of its name and module, its longest batch in
+    /// nanoseconds; at most one per `task.overflow_report_interval_ms`.
+    #[event_topic(name = "task.batch_overran")]
+    pub type BatchOverran = TaskEventWords;
+
+    /// A run of a graph ended in failure.
+    ///
+    /// Its slot, generation and failing node, the heads of its name and module.
+    #[event_topic(name = "task.run.failed")]
+    pub type RunFailed = TaskEventWords;
+
+    /// A graph was installed in its slot.
+    ///
+    /// Its slot, generation and version.
+    #[event_topic(name = "task.graph.installed")]
+    pub type GraphInstalled = TaskEventWords;
+
+    /// A full shelf refused a token of a job, kept for later.
+    ///
+    /// The tokens refused so far; at most one per `task.overflow_report_interval_ms`.
+    #[event_topic(name = "task.overflowed")]
+    pub type Overflowed = TaskEventWords;
+
+    /// A step of a job passed its budget.
+    ///
+    /// The overruns so far and the head of the hash of the last job's name; at most one per
+    /// `task.overflow_report_interval_ms`.
+    #[event_topic(name = "task.step_overran")]
+    pub type StepOverran = TaskEventWords;
 }

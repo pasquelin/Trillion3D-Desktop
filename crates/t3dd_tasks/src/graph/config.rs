@@ -45,6 +45,9 @@ pub struct GraphConfig {
     pub node_timing: bool,
     /// `task.panic.on_system`.
     pub panic_on_system: PanicPolicy,
+    /// `task.panic.capture_backtrace` (§3.24 point 1, question 5; amendment 25 point 6): the
+    /// stack of a panic captured, unresolved, and written to the journal with its message.
+    pub capture_backtrace: bool,
     /// `task.test.shuffle_seed`: the order of the nodes ready together and of the halves of a
     /// range, mixed by this seed (development and tests only).
     pub shuffle_seed: Option<u64>,
@@ -67,6 +70,7 @@ impl Default for GraphConfig {
             // `by_host(development = true, shipped = false)`: the facade sets it by host.
             node_timing: true,
             panic_on_system: PanicPolicy::Suspend,
+            capture_backtrace: true,
             shuffle_seed: None,
         }
     }
@@ -138,6 +142,7 @@ impl GraphTunables {
         self.node_timing.store(config.node_timing, relaxed);
         self.panic_stop
             .store(config.panic_on_system == PanicPolicy::Stop, relaxed);
+        crate::diagnostics::set_backtrace_capture(config.capture_backtrace);
         self.shuffle_seed
             .store(config.shuffle_seed.unwrap_or(0), relaxed);
         self.shuffle_on

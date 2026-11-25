@@ -881,6 +881,10 @@ impl<'a> Exec<'a> {
             .is_ok()
         {
             self.shared.graphs.set_failure_code(self.index, code);
+            self.shared.signals.raise(
+                crate::diagnostics::Signal::RunFailed,
+                crate::diagnostics::pair_word(self.index, node),
+            );
         }
     }
 
@@ -1359,7 +1363,11 @@ impl<'a> Exec<'a> {
             )
         };
         let began = timed.then(|| shared.clock.now());
+        // A zone per batch, named after its node (§3.17): nothing without instrumentation.
+        let zone = t3dd_profiling::cpu_zone!("task.batch");
+        zone.attach_text(spec.name);
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, start..end)));
+        drop(zone);
         if let Some(state) = self.body.state.get(node as usize) {
             state.batches.fetch_add(1, Ordering::Relaxed);
             if let Some(began) = began {
@@ -1392,6 +1400,10 @@ impl<'a> Exec<'a> {
             state.overruns.fetch_add(1, Ordering::Relaxed);
             state.overruns_run.fetch_add(1, Ordering::Relaxed);
             state.longest_ns.fetch_max(took.0, Ordering::Relaxed);
+            self.shared.signals.raise(
+                crate::diagnostics::Signal::BatchOverran,
+                crate::diagnostics::pair_word(self.index, node),
+            );
         }
         let rows = state.rows.load(Ordering::Relaxed);
         let total = state.blocks.load(Ordering::Relaxed);
@@ -1444,6 +1456,10 @@ impl<'a> Exec<'a> {
             });
             state.suspended_step.store(step, Ordering::Relaxed);
             state.suspended.store(true, Ordering::Release);
+            self.shared.signals.raise(
+                crate::diagnostics::Signal::SystemSuspended,
+                crate::diagnostics::pair_word(self.index, node),
+            );
         }
         first
     }
@@ -1454,14 +1470,28 @@ impl<'a> Exec<'a> {
         let Some(spec) = self.body.nodes.get(node as usize) else {
             return;
         };
-        t3dd_journal::journal!(
-            error,
-            "task",
-            "the node `{}` of the module `{}` panicked: {}",
-            spec.name,
-            spec.module,
-            message
-        );
+        match crate::diagnostics::take_panic_stack() {
+            // `task.panic.capture_backtrace`: the stack where the panic happened, captured by
+            // the hook of panics (§3.24 point 1, question 5); the standard library resolves
+            // its symbols only here, at its writing, on this path of a panic.
+            Some(stack) => t3dd_journal::journal!(
+                error,
+                "task",
+                "the node `{}` of the module `{}` panicked: {}\n{}",
+                spec.name,
+                spec.module,
+                message,
+                stack.to_string()
+            ),
+            None => t3dd_journal::journal!(
+                error,
+                "task",
+                "the node `{}` of the module `{}` panicked: {}",
+                spec.name,
+                spec.module,
+                message
+            ),
+        }
     }
 
     /// Exclusive node `node`: the input borrowed in `&mut`, under the catch of a panic; then
@@ -1476,6 +1506,9 @@ impl<'a> Exec<'a> {
             return None;
         };
         let ctx = self.node_context(node, spec.band, place, scratch);
+        // A zone per exclusive node, named after it (§3.17): nothing without instrumentation.
+        let zone = t3dd_profiling::cpu_zone!("task.exclusive");
+        zone.attach_text(spec.name);
         let has_input = self.state.run.port.load(Ordering::Relaxed) != NO_PORT;
         let result = if has_input {
             // One take and one return: the input comes back whatever the node did.
@@ -1828,6 +1861,7 @@ mod tests {
             )
         };
         let Ok(compiled) = scheduler.compile_graph(GraphSpec {
+            name: "test",
             nodes: vec![node("first"), node("second")],
         }) else {
             panic!("not compiled");
@@ -1950,7 +1984,10 @@ mod tests {
             t3dd_base::ModuleName("test"),
             NodeKind::Milestone,
         ));
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec { nodes }) else {
+        let Ok(compiled) = scheduler.compile_graph(GraphSpec {
+            name: "test",
+            nodes,
+        }) else {
             panic!("not compiled");
         };
         let Ok(bound) = compiled.bind(&mut ()) else {
@@ -2244,6 +2281,7 @@ mod tests {
     fn an_armed_start_refused_names_its_cause() {
         let (scheduler, mut me, first) = with_milestone(16);
         let Ok(compiled) = scheduler.compile_graph(GraphSpec {
+            name: "test",
             nodes: vec![NodeSpec::new(
                 "after",
                 t3dd_base::ModuleName("test"),
@@ -2335,6 +2373,7 @@ mod tests {
         let (scheduler, _me, slot) = with_config(config, Vec::new());
         let graph = || {
             let Ok(compiled) = scheduler.compile_graph(GraphSpec {
+                name: "test",
                 nodes: vec![NodeSpec::new(
                     "again",
                     t3dd_base::ModuleName("test"),

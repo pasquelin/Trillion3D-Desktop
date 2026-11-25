@@ -1434,6 +1434,10 @@ impl TaskSettingSets {
         config.dedicated_class = self.dedicated_class.link.class();
         config.peripheral_class = self.dedicated_class.peripheral.class();
         config.peripheral_clock_class = self.dedicated_class.peripheral_clock.class();
+        config.realtime_audio_fallback_class = match task.realtime_audio_fallback_class {
+            AudioFallback::Critical => ThreadClass::Critical,
+            AudioFallback::FixedRealtime => ThreadClass::FixedRealtime,
+        };
         config.service_helps_frame = if authored("task.service_helps_frame") {
             match task.service_helps_frame {
                 ServiceHelps::Steal => Choice::On,
@@ -1471,6 +1475,8 @@ impl TaskSettingSets {
             FrameHelps::BetweenRuns => FrameHelpsBackground::BetweenRuns,
         };
         config.counters = task.counters;
+        config.overflow_report_interval =
+            NanoDuration(u64::from(task.overflow_report_interval_ms) * MS);
         config.stack_bytes_frame = bytes(self.stack.frame);
         config.stack_bytes_service = bytes(self.stack.service);
         config.stack_bytes_dedicated = bytes(self.dedicated_stack.link);
@@ -1537,6 +1543,7 @@ impl TaskSettingSets {
         graph.cost_learning_weight = task.cost_learning_weight;
         graph.cost_sample_period = task.cost_sample_period;
         graph.node_timing = task.node_timing;
+        graph.capture_backtrace = self.panic.capture_backtrace;
         graph.panic_on_system = match self.panic.on_system {
             OnPanic::Suspend => PanicPolicy::Suspend,
             OnPanic::Stop => PanicPolicy::Stop,

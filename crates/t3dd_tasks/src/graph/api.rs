@@ -116,7 +116,12 @@ impl Scheduler {
             .map_err(|(error, body)| InstallRefused {
                 error,
                 graph: BoundGraph { body },
-            })
+            })?;
+        self.shared.signals.raise(
+            crate::diagnostics::Signal::GraphInstalled,
+            u64::from(slot.index),
+        );
+        Ok(())
     }
 
     /// Registers a port of end (§3.8): once, off the frame; each run carries only its id.
@@ -405,6 +410,7 @@ mod tests {
             panic!("not attached");
         };
         let spec = GraphSpec {
+            name: "test",
             nodes: vec![NodeSpec::new(
                 "finishes",
                 t3dd_base::ModuleName("test"),
@@ -507,6 +513,7 @@ mod tests {
     /// A graph of parallel blocks, then a node that finishes.
     fn blocks_then_finish() -> GraphSpec {
         GraphSpec {
+            name: "test",
             nodes: vec![
                 NodeSpec::new(
                     "blocks",
@@ -525,6 +532,7 @@ mod tests {
     /// A graph of one node that finishes.
     fn finishes() -> GraphSpec {
         GraphSpec {
+            name: "test",
             nodes: vec![NodeSpec::new(
                 "finishes",
                 t3dd_base::ModuleName("test"),

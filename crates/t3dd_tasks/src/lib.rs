@@ -42,13 +42,13 @@ mod wake_model;
 pub use commands::{
     AudioFallback, AutoOff, AutoOnOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
     FrameHelps, GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, RangeAffinity,
-    SYSTEM_RESUMED, ServiceClass, ServiceHelps, TASK_MODULE, TASK_SET, THROTTLED,
-    TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
-    TaskEditorSettings, TaskEventWords, TaskPanicSettings, TaskPerfHintSettings, TaskPortsSettings,
-    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
-    TaskSpinRatioSettings, TaskStackSettings, TaskStealSettings, TaskTestSettings,
-    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, ThrottleEvents, UNTHROTTLED,
-    WakeChoice, declare_sets, service_class_rule, task_codes,
+    SYSTEM_RESUMED, ServiceClass, ServiceHelps, SimulateArgs, SimulatedLevel, TASK_MODULE,
+    TASK_SET, THROTTLED, TaskBackgroundSettings, TaskDedicatedClassSettings,
+    TaskDedicatedStackSettings, TaskEditorSettings, TaskEventWords, TaskEvents, TaskPanicSettings,
+    TaskPerfHintSettings, TaskPortsSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
+    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskStackSettings, TaskStealSettings,
+    TaskTestSettings, TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings,
+    ThrottleEvents, UNTHROTTLED, WakeChoice, declare_sets, service_class_rule, task_codes,
 };
 pub use counters::Counter;
 pub use diagnostics::{
@@ -78,11 +78,12 @@ pub use participant::{
     ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, Choice, Count,
     DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL, FIXED_TASKS_MIN,
     FIXED_TASKS_PER_PARTICIPANT, Family, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
-    GLOBAL_SLOTS_PER_PARTICIPANT, Hysteresis, LevelMeasureReport, NoPerfHint, NodeRank, OsThreadId,
-    PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN, PROBE_AGE_INTERVALS, ParticipantIndex,
-    PerfHintSink, PerfHintState, PumpReport, RunWait, Scheduler, SchedulerConfig, SchedulerStatus,
-    SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
-    ThrottleReading, WaitReport, WakePolicy, WorkerCounts, codes,
+    GLOBAL_SLOTS_PER_PARTICIPANT, Hysteresis, LevelMeasureReport, LevelRatioSource, NoPerfHint,
+    NodeRank, OsThreadId, PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN,
+    PROBE_AGE_INTERVALS, ParticipantIndex, PerfHintSink, PerfHintState, PumpReport, RunWait,
+    Scheduler, SchedulerConfig, SchedulerStatus, SpinCalibration, StopReport, TaskContext,
+    TaskError, TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy, WorkerCounts,
+    codes,
 };
 pub use probe::ProbeStatus;
 pub use queue::Band;

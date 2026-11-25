@@ -130,6 +130,8 @@ pub(crate) fn attach(
         participant: None,
         pinned: PinState::NotAsked,
         slack_refused: false,
+        refusal: None,
+        fallback: None,
     })?;
     let read_back = match class {
         Some(class) => take_class(shared, enlisted.at, class),

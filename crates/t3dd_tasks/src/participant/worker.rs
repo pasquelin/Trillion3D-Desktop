@@ -60,8 +60,13 @@ pub(crate) fn run_pooled(
         node,
         job: None,
     };
+    // A zone per task, named after its kind (§3.17): nothing without instrumentation.
+    let zone = t3dd_profiling::cpu_zone!("task.run");
     let run = move || match task {
-        PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
+        PooledTask::Fixed { kind, payload } => {
+            zone.attach_text(kind.name);
+            (kind.run)(&ctx, payload);
+        }
         PooledTask::Boxed(body) => body(&ctx),
     };
     let panicked = if node.is_some() {
@@ -224,6 +229,8 @@ pub(crate) fn spawn_worker(
         participant: Some(super::ParticipantIndex(place)),
         pinned: PinState::NotAsked,
         slack_refused: false,
+        refusal: None,
+        fallback: None,
     })?;
     let slot = &shared.slots[place];
     let occupant = match family {
@@ -272,6 +279,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // record would make it.
     let _ = t3dd_journal::register_current_thread();
     let mut family = start.family;
+    // The profiler shows the thread by its family and place (§3.17); nothing made without
+    // instrumentation.
+    if t3dd_profiling::INSTRUMENTED {
+        t3dd_profiling::name_current_thread(&format!("t3dd {} worker {place}", family.name()));
+    }
     take_class(shared, start.thread_place, shared.tunables.class_of(family));
     if family == Family::Service {
         take_timer_slack(shared, start.thread_place);

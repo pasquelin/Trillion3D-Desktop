@@ -215,18 +215,6 @@ fn service_helps_rule(topology: &CpuTopology) -> bool {
             })
 }
 
-/// The class of the service family (`service_class_rule`, TM-1): with slower levels, `idle`
-/// under macOS, where the measure read it, `economy` elsewhere; `standard` on one level.
-fn service_class_rule(topology: &CpuTopology) -> ThreadClass {
-    if topology.levels_in_use() <= 1 {
-        ThreadClass::Standard
-    } else if SystemKind::current() == SystemKind::MacOs {
-        ThreadClass::Idle
-    } else {
-        ThreadClass::Economy
-    }
-}
-
 /// A choice: `Auto` gives `rule`.
 fn choose(choice: Choice, rule: bool) -> bool {
     match choice {
@@ -283,9 +271,13 @@ fn resolve_all(
             service,
             blocking_allowed: blocking,
         },
-        service_class: config
-            .service_class
-            .unwrap_or_else(|| service_class_rule(topology)),
+        service_class: config.service_class.unwrap_or_else(|| {
+            // One rule, written once with the settings (amendment 25 point 6).
+            crate::commands::service_class_rule(
+                SystemKind::current(),
+                usize::try_from(topology.levels_in_use()).unwrap_or(usize::MAX),
+            )
+        }),
         spin_ratio_service: config
             .spin_ratio_service
             .unwrap_or(if topology.levels_in_use() >= 2 {
@@ -402,6 +394,7 @@ fn creation_rules(config: &SchedulerConfig) -> CreationRules {
         dedicated: config.dedicated_class,
         peripheral: config.peripheral_class,
         peripheral_clock: config.peripheral_clock_class,
+        audio_fallback: config.realtime_audio_fallback_class,
         stack_bytes_dedicated: config.stack_bytes_dedicated,
         stack_bytes: [config.stack_bytes_frame, config.stack_bytes_service],
         inbox_slots: config.attached_inbox_slots,
@@ -640,6 +633,7 @@ impl Scheduler {
             lanes,
             timers: crate::timer::TimerTable::new(&config.timers),
             jobs: crate::job::JobTable::new(&config.jobs, places, lane_cases),
+            signals: crate::diagnostics::TaskSignals::new(config),
         });
         tune(&shared.tunables, config, &resolved);
         refresh_budgets(&shared);
@@ -868,6 +862,7 @@ impl Scheduler {
                 .fetch_add(1, Ordering::AcqRel);
         }
         refresh_budgets(shared);
+        shared.signals.configure(config);
         shared.throttle.configure(shared, config.throttle);
         shared.graphs.tunables.apply(&config.graph);
         shared.timers.apply(&config.timers);
@@ -903,7 +898,16 @@ impl Scheduler {
                 notify(shared, family, 0);
             }
         }
+        if after != before {
+            shared.signals.raise(
+                crate::diagnostics::Signal::WorkersChanged,
+                crate::diagnostics::pair_word(after.frame, after.service),
+            );
+        }
         if topology_changed {
+            shared
+                .signals
+                .raise(crate::diagnostics::Signal::TopologyChanged, 0);
             shared.throttle.ask_measure(shared);
             for family in Family::ALL {
                 prewake(shared, family, 1);

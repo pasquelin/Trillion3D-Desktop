@@ -1050,6 +1050,7 @@ mod tests {
                 panic!("no slot");
             };
             let Ok(compiled) = scheduler.compile_graph(GraphSpec {
+                name: "test",
                 nodes: vec![NodeSpec::new(
                     "finishes",
                     t3dd_base::ModuleName("test"),

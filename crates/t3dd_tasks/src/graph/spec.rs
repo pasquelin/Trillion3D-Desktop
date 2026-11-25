@@ -322,9 +322,12 @@ impl NodeSpec {
     }
 }
 
-/// The nodes of a graph, in their order of declaration.
+/// The nodes of a graph, in their order of declaration, and its name.
 #[derive(Default)]
 pub struct GraphSpec {
+    /// The name of the graph, as `task.graph.list` shows it (amendment 25 point 7): the step
+    /// of a track, its service lot, an image.
+    pub name: &'static str,
     /// The nodes.
     pub nodes: Vec<NodeSpec>,
 }

@@ -16,11 +16,12 @@ use t3dd_command::{
     codes as command_codes,
 };
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, GraphList, GraphReport, GraphSpec, LaneList,
-    LaneSpec, NodeKind, NodeSpec, PlanInput, RunOutcome, RunWait, Scheduler, SchedulerConfig,
-    SchedulerHandle, StatusReport, TASK_SET, TaskContext, TaskFault, TaskKind, TaskPayload,
-    TaskSettingSets, ThreadList, ThrottleConfig, ThrottleEvents, ThrottleReading, TimerList,
-    TimerSpec, TopologyReport, VersionBase, WorkPlan, WorkerList, graph_codes, task_codes,
+    AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, GraphList, GraphReport,
+    GraphSpec, LaneList, LaneSpec, LevelRatioSource, NodeKind, NodeSpec, PlanInput, RunOutcome,
+    RunWait, Scheduler, SchedulerConfig, SchedulerHandle, StatusReport, TASK_SET, TaskContext,
+    TaskEvents, TaskFault, TaskKind, TaskPayload, TaskSettingSets, ThreadList, ThrottleConfig,
+    ThrottleEvents, ThrottleReading, TimerList, TimerSpec, TopologyReport, VersionBase, WorkPlan,
+    WorkerList, WorkerRuleEntry, graph_codes, task_codes,
 };
 use t3dd_topology::{
     AbsentFact, CpuTopology, LevelDescription, ThreadClass, TopologyDescription, TopologyFact,
@@ -193,6 +194,8 @@ fn task_commands_enter_the_registry() {
         ("task.timer.list", false),
         ("task.counter.clear", true),
         ("task.probe.status", false),
+        ("task.topology.simulate", false),
+        ("task.topology.reread", true),
     ] {
         let decl = registry
             .find(name)
@@ -201,7 +204,20 @@ fn task_commands_enter_the_registry() {
         assert_eq!(decl.plan.is_some(), has_plan, "{name}: its plan");
         assert!(!decl.examples.is_empty(), "{name}: an example");
     }
-    for topic in ["task.system_resumed", "task.throttled", "task.unthrottled"] {
+    for topic in [
+        "task.system_resumed",
+        "task.throttled",
+        "task.unthrottled",
+        "task.system_suspended",
+        "task.thread.class_refused",
+        "task.topology.changed",
+        "task.workers.changed",
+        "task.batch_overran",
+        "task.run.failed",
+        "task.graph.installed",
+        "task.overflowed",
+        "task.step_overran",
+    ] {
         assert!(registry.topic(topic).is_some(), "{topic} is declared");
     }
 }
@@ -338,6 +354,13 @@ fn topology_get_reports_probe_age() {
         // One level: the ratio is 1, and said so.
         assert_eq!(probe.level_ratio, Some(1.0));
         assert_eq!(probe.level_ratio_source, "one_level");
+        // The probe calibrated: the room of a measure of the ratio is said.
+        assert!(
+            topology
+                .level_measure
+                .room_bytes
+                .is_some_and(|bytes| bytes > 0)
+        );
         assert!(probe.slowdown_factor.is_some());
     });
 }
@@ -414,6 +437,7 @@ fn suspended_system_listed_and_resumed() {
             Err(error) => panic!("{error}"),
         };
         let compiled = match scheduler.compile_graph(GraphSpec {
+            name: "test.systems",
             nodes: vec![NodeSpec::new(
                 "test.failing",
                 MODULE,
@@ -450,7 +474,12 @@ fn suspended_system_listed_and_resumed() {
             ("test.failing", "test")
         );
         let graphs: GraphList = result(&registry, "task.graph.list", "{}");
-        assert!(graphs.graphs.iter().any(|graph| graph.slot == listed.slot));
+        assert!(
+            graphs
+                .graphs
+                .iter()
+                .any(|graph| graph.slot == listed.slot && graph.name == "test.systems")
+        );
         let args = format!("{{\"slot\":\"{}\"}}", listed.slot);
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         assert!(graph.nodes[0].suspended);
@@ -559,6 +588,8 @@ fn reading(throttled: Option<bool>) -> ThrottleReading {
         slowdown_factor: Some(1.7),
         level_ratio: Some(1.36),
         main_thread_rereads: 0,
+        level_ratio_source: LevelRatioSource::Measured,
+        measure_room_bytes: None,
     }
 }
 
@@ -661,4 +692,177 @@ fn task_codes_are_one_closed_list() {
     ] {
         assert!(codes.contains(&needed), "{needed}");
     }
+}
+
+#[test]
+fn topology_simulate_plays_the_rule() {
+    let registry = registry(None);
+    let simulated: WorkerRuleEntry = result(
+        &registry,
+        "task.topology.simulate",
+        r#"{"levels":[{"label":"performance","cores":8},{"label":"efficiency","cores":4}]}"#,
+    );
+    let topology = given(TopologyDescription::of_levels(
+        vec![
+            LevelDescription::cores("performance", 8),
+            LevelDescription::cores("efficiency", 4),
+        ],
+        0,
+        0,
+    ));
+    let plan = t3dd_topology::plan_workers(&topology, 0, &t3dd_topology::WorkerRules::default());
+    assert_eq!(
+        (simulated.frame, simulated.service, simulated.blocking),
+        (plan.frame, plan.service, plan.blocking)
+    );
+    // A machine that cannot be is refused, named.
+    let refused = call(
+        &registry,
+        CallRequest::json(
+            "task.topology.simulate",
+            r#"{"levels":[{"label":"none","cores":0}]}"#,
+        ),
+    );
+    assert_eq!(
+        refused.error_code().map(|code| code.as_str()),
+        Some("task.topology_invalid")
+    );
+}
+
+#[test]
+fn topology_reread_asks_the_facade() {
+    within(|| {
+        let scheduler = start(&quiet(), &one_level(2));
+        let registry = registry(Some(&scheduler));
+        // A dry run reads the machine here and asks nothing.
+        let plan = call(
+            &registry,
+            CallRequest::json("task.topology.reread", "{}").dry_run(),
+        );
+        assert!(plan.result_as::<Plan>().is_some(), "{:?}", plan.error);
+        assert!(!scheduler.take_reread_request());
+        // The call asks; the facade takes the request once.
+        let asked = call(&registry, CallRequest::json("task.topology.reread", "{}"));
+        assert_eq!(asked.status, Status::Done, "{:?}", asked.error);
+        assert!(scheduler.take_reread_request());
+        assert!(!scheduler.take_reread_request());
+    });
+}
+
+#[test]
+fn realtime_audio_refusal_is_visible() {
+    within(|| {
+        let scheduler = start(&quiet(), &one_level(2));
+        let registry = registry(Some(&scheduler));
+        let topic = registry
+            .topic("task.thread.class_refused")
+            .unwrap_or_else(|| panic!("declared"));
+        assert!(registry.subscribe(SourceId::live(9), &[topic]).is_some());
+        let mut events = TaskEvents::new(&registry, &scheduler);
+        let thread = match scheduler.spawn_dedicated(
+            DedicatedSpec {
+                name: "test-sound",
+                role: DedicatedRole::Peripheral { clock: false },
+                class: Some(ThreadClass::RealtimeAudio),
+                stack_bytes: None,
+                occupancy: CoreOccupancy::DuringFrame,
+            },
+            Box::new(|context| {
+                while !context.should_stop() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }),
+        ) {
+            Ok(thread) => thread,
+            Err(error) => panic!("{error}"),
+        };
+        // The refusal, its reason and the fallback posed, read by `task.thread.list`.
+        let sound = || -> Option<t3dd_tasks::ThreadEntry> {
+            let threads: ThreadList = result(&registry, "task.thread.list", "{}");
+            threads
+                .threads
+                .into_iter()
+                .find(|thread| thread.name == "test-sound" && thread.state == "refused")
+        };
+        assert!(until(|| sound().is_some()));
+        let Some(entry) = sound() else {
+            panic!("listed");
+        };
+        assert_eq!(entry.requested, "realtime_audio");
+        assert_eq!(entry.refusal, "unavailable_on_platform");
+        assert_eq!(entry.fallback, "critical");
+        assert!(!entry.read_back.is_empty());
+        // The topic tells it.
+        assert_eq!(events.observe(&registry, &scheduler), 1);
+        assert_eq!(events.observe(&registry, &scheduler), 0, "told once");
+        thread.request_stop();
+        assert!(until(|| thread.is_finished()));
+    });
+}
+
+#[test]
+fn state_topics_follow_the_scheduler() {
+    within(|| {
+        let mut config = quiet();
+        let scheduler = start(&config, &one_level(4));
+        let registry = registry(Some(&scheduler));
+        let topics: Vec<_> = [
+            "task.workers.changed",
+            "task.graph.installed",
+            "task.system_suspended",
+        ]
+        .iter()
+        .filter_map(|name| registry.topic(name))
+        .collect();
+        assert_eq!(topics.len(), 3);
+        assert!(registry.subscribe(SourceId::live(11), &topics).is_some());
+        let mut events = TaskEvents::new(&registry, &scheduler);
+        assert_eq!(events.observe(&registry, &scheduler), 0, "nothing changed");
+        // One worker less: `task.workers.changed`.
+        config.frame_workers = Count::Set(1);
+        if let Err(error) = scheduler.apply(&config, &one_level(4)) {
+            panic!("{error}");
+        }
+        assert_eq!(events.observe(&registry, &scheduler), 1);
+        // A graph installed, then a system that panics: two more topics.
+        let slot = match scheduler.reserve_graph_slot() {
+            Ok(slot) => slot,
+            Err(error) => panic!("{error}"),
+        };
+        let compiled = match scheduler.compile_graph(GraphSpec {
+            name: "test.panics",
+            nodes: vec![NodeSpec::new(
+                "test.failing",
+                MODULE,
+                NodeKind::Parallel(Box::new(Panics)),
+            )],
+        }) {
+            Ok(compiled) => compiled,
+            Err(error) => panic!("{error}"),
+        };
+        let bound = match compiled.bind(&mut ()) {
+            Ok(bound) => bound,
+            Err(refused) => panic!("{}", refused.node),
+        };
+        if let Err(refused) = scheduler.install_graph(slot, bound) {
+            panic!("{}", refused.error);
+        }
+        assert_eq!(events.observe(&registry, &scheduler), 1, "installed");
+        let mut me = match scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        {
+            Ok(me) => me,
+            Err(error) => panic!("{error}"),
+        };
+        let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
+            Ok(ticket) => ticket,
+            Err(error) => panic!("{error}"),
+        };
+        assert!(matches!(
+            me.wait(ticket),
+            Ok(RunWait::Finished(RunOutcome::Done))
+        ));
+        assert_eq!(events.observe(&registry, &scheduler), 1, "suspended");
+        drop(me);
+    });
 }

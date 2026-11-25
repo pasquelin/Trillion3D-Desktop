@@ -109,6 +109,40 @@ pub struct ThrottleReading {
     pub level_ratio: Option<f64>,
     /// The rereads of the class of the main thread done.
     pub main_thread_rereads: u64,
+    /// Where the ratio of the levels in force comes from (amendment 25 point 7).
+    pub level_ratio_source: LevelRatioSource,
+    /// The bytes reserved for the durations of a measure of the ratio of the levels: the
+    /// participants times the place of each times a duration; `None` before the loop of the
+    /// probe is calibrated (amendment 25 point 7).
+    pub measure_room_bytes: Option<u64>,
+}
+
+/// Where the ratio of the levels in force comes from (`task.topology.get`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum LevelRatioSource {
+    /// Posed by the project (`task.throttle.level_ratio`).
+    Project,
+    /// One level in use: 1.
+    OneLevel,
+    /// The capacities the system gives.
+    Capacity,
+    /// Measured at start, or at the last measure that read one.
+    Measured,
+    /// None: the probe is blocked (`level_ratio_unmeasured`).
+    Unmeasured,
+}
+
+impl LevelRatioSource {
+    /// Its name, as `task.topology.get` gives it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::OneLevel => "one_level",
+            Self::Capacity => "capacity",
+            Self::Measured => "measured",
+            Self::Unmeasured => "unmeasured",
+        }
+    }
 }
 
 /// What the probe keeps between two runs.
@@ -499,7 +533,33 @@ impl Throttle {
             let state = lock(&self.state);
             (state.blocked, state.last_ratio, state.factor)
         };
-        let level_ratio = self.level_ratio(shared, &self.settings());
+        let config = self.settings();
+        let level_ratio = self.level_ratio(shared, &config);
+        let level_ratio_source = if config.level_ratio.is_some() {
+            LevelRatioSource::Project
+        } else {
+            let topology = lock(&shared.topology);
+            if topology.levels_in_use() <= 1 {
+                LevelRatioSource::OneLevel
+            } else if topology.capacities_given() {
+                LevelRatioSource::Capacity
+            } else if level_ratio.is_some() {
+                LevelRatioSource::Measured
+            } else {
+                LevelRatioSource::Unmeasured
+            }
+        };
+        let measure_room_bytes = self.reference().map(|length| {
+            let room = level_ratio_room(
+                config.level_least_durations,
+                config.level_calibration,
+                length.reference,
+            );
+            let participants = u64::try_from(self.level.places.len()).unwrap_or(u64::MAX);
+            let duration_bytes = u64::try_from(size_of::<NanoDuration>()).unwrap_or(u64::MAX);
+            room.saturating_mul(participants)
+                .saturating_mul(duration_bytes)
+        });
         let last = self.last_probe.load(Ordering::Acquire);
         let age = last
             .checked_sub(1)
@@ -517,6 +577,8 @@ impl Throttle {
             slowdown_factor: factor,
             level_ratio,
             main_thread_rereads: self.main_rereads.load(Ordering::Relaxed),
+            level_ratio_source,
+            measure_room_bytes,
         }
     }
 

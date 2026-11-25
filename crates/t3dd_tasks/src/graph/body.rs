@@ -398,6 +398,8 @@ impl NodeState {
 
 /// A compiled graph.
 pub(crate) struct GraphBody {
+    /// The name of the graph (amendment 25 point 7).
+    pub(crate) name: &'static str,
     /// The nodes, by rank.
     pub(crate) nodes: Box<[NodeBody]>,
     /// Their counters, by rank.
@@ -434,6 +436,7 @@ impl GraphBody {
             .map(|(rank, _)| rank)
             .collect();
         Self {
+            name: "",
             nodes: nodes.into_boxed_slice(),
             state,
             succ_start: succ_start.into_boxed_slice(),

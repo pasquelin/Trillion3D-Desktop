@@ -40,6 +40,7 @@ pub fn held_run(
     release: &Arc<AtomicBool>,
 ) -> RunTicket {
     let spec = GraphSpec {
+        name: "test",
         nodes: vec![NodeSpec::new(
             "test.held_open",
             MODULE,

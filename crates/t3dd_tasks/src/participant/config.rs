@@ -173,6 +173,9 @@ pub struct SchedulerConfig {
     pub peripheral_class: ThreadClass,
     /// `task.dedicated_class.peripheral_clock`.
     pub peripheral_clock_class: ThreadClass,
+    /// `task.realtime_audio_fallback_class` (amendment 25 point 4): the class a thread asked
+    /// in `RealtimeAudio` takes when the system refuses it; taken when the thread is made.
+    pub realtime_audio_fallback_class: ThreadClass,
     /// `task.service_helps_frame`.
     pub service_helps_frame: Choice,
     /// `task.tail_fast_only`.
@@ -207,6 +210,9 @@ pub struct SchedulerConfig {
     pub frame_helps_background: FrameHelpsBackground,
     /// `task.counters`.
     pub counters: bool,
+    /// `task.overflow_report_interval_ms` (amendment 25 point 6): at most one event of an
+    /// overflow or an overrun per topic in this interval.
+    pub overflow_report_interval: NanoDuration,
     /// `task.stack_bytes.frame`.
     pub stack_bytes_frame: usize,
     /// `task.stack_bytes.service`.
@@ -265,6 +271,7 @@ impl Default for SchedulerConfig {
             dedicated_class: ThreadClass::Economy,
             peripheral_class: ThreadClass::Prompt,
             peripheral_clock_class: ThreadClass::Critical,
+            realtime_audio_fallback_class: ThreadClass::Critical,
             service_helps_frame: Choice::Auto,
             tail_fast_only: Choice::Auto,
             steal_domain_first: Choice::Auto,
@@ -282,6 +289,7 @@ impl Default for SchedulerConfig {
             background_step_budget_fraction: 1.0 / 16.0,
             frame_helps_background: FrameHelpsBackground::BetweenRuns,
             counters: true,
+            overflow_report_interval: NanoDuration(1_000 * MS),
             stack_bytes_frame: 2 * MIB,
             stack_bytes_service: MIB,
             stack_bytes_dedicated: 256 * KIB,

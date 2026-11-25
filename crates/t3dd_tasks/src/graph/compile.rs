@@ -258,7 +258,7 @@ fn edges_of(nodes: &[NodeSpec]) -> Result<Vec<Vec<usize>>, GraphError> {
 
 /// Time 1 (§3.7): the same spec always gives the same graph. Off the frame: it allocates.
 pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
-    let nodes = spec.nodes;
+    let GraphSpec { name, nodes } = spec;
     let count = nodes.len();
     if count > MOST_NODES as usize {
         return Err(GraphError::TooLarge);
@@ -306,8 +306,10 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
             .collect();
     }
     check_bands(&nodes, &reach)?;
+    let mut body = build(nodes, &order, &rank, &kept);
+    body.name = name;
     Ok(CompiledGraph {
-        body: Arc::new(build(nodes, &order, &rank, &kept)),
+        body: Arc::new(body),
     })
 }
 

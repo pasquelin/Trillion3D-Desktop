@@ -8,7 +8,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use t3dd_topology::{PinRefusal, ReadBack, ThreadClass};
+use t3dd_topology::{ClassRefusal, PinRefusal, ReadBack, ThreadClass};
 
 use crate::participant::{AttachedRole, Family, ParticipantIndex, Shared, TaskError, lock};
 
@@ -205,6 +205,11 @@ pub struct ThreadRecord {
     /// The timer slack asked for it was refused (amendment 23 point 6): kept apart from the
     /// state of its class, which a later change of class never clears.
     pub slack_refused: bool,
+    /// Why the system refused the class asked, when it said (amendment 25 point 4).
+    pub refusal: Option<ClassRefusal>,
+    /// The class taken instead of a real-time class of sound refused
+    /// (`task.realtime_audio_fallback_class`).
+    pub fallback: Option<ThreadClass>,
 }
 
 /// A place of the list, and the generation it was taken at.
@@ -397,6 +402,8 @@ pub(crate) fn spawn_dedicated(
         participant: None,
         pinned: PinState::NotAsked,
         slack_refused: false,
+        refusal: None,
+        fallback: None,
     })?;
     let place = enlisted.at;
     let context = DedicatedContext {

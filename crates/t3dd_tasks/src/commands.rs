@@ -8,7 +8,9 @@ mod declared;
 mod settings;
 mod topics;
 
-pub use declared::{SET as TASK_SET, SYSTEM_RESUMED, THROTTLED, UNTHROTTLED};
+pub use declared::{
+    SET as TASK_SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED,
+};
 pub use settings::{
     AudioFallback, AutoOff, AutoOnOff, DedicatedClass, EditorClass, FrameClass, FrameHelps,
     GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, RangeAffinity, ServiceClass,
@@ -19,7 +21,7 @@ pub use settings::{
     TaskTestSettings, TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, WakeChoice,
     declare_sets, service_class_rule,
 };
-pub use topics::{TaskEventWords, ThrottleEvents};
+pub use topics::{TaskEventWords, TaskEvents, ThrottleEvents};
 
 use t3dd_base::ErrorCode;
 

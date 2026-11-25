@@ -8,7 +8,11 @@ use t3dd_command::{
     Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,
     SourceId,
 };
-use t3dd_tasks::{TASK_SET, ThrottleEvents, ThrottleReading};
+use t3dd_tasks::{
+    Count, LevelRatioSource, Scheduler, SchedulerConfig, TASK_SET, TaskEvents, ThrottleEvents,
+    ThrottleReading,
+};
+use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
 /// A registry with the commands `task.*`.
 fn registry() -> Registry {
@@ -47,6 +51,8 @@ fn reading(throttled: Option<bool>) -> ThrottleReading {
         slowdown_factor: Some(1.25),
         level_ratio: Some(1.0),
         main_thread_rereads: 1,
+        level_ratio_source: LevelRatioSource::OneLevel,
+        measure_room_bytes: None,
     }
 }
 
@@ -76,4 +82,50 @@ fn throttle_events_allocate_nothing() {
     });
     assert_eq!(info.count_total, 0, "allocations at the service point");
     assert!(emitted > 0, "events were emitted");
+}
+
+#[test]
+fn state_topics_pump_allocates_nothing() {
+    let mut config = SchedulerConfig {
+        frame_workers: Count::Set(2),
+        service_workers: Count::Set(1),
+        ..SchedulerConfig::default()
+    };
+    config.throttle.probe = false;
+    let topology = match CpuTopology::from_description(&TopologyDescription::of_levels(
+        vec![LevelDescription::cores("performance", 4)],
+        128,
+        16_384,
+    )) {
+        Ok(topology) => topology,
+        Err(error) => panic!("{error}"),
+    };
+    let scheduler = match Scheduler::start(&config, &topology) {
+        Ok(scheduler) => scheduler,
+        Err(error) => panic!("{error}"),
+    };
+    let registry = registry();
+    let topics: Vec<_> = [
+        "task.workers.changed",
+        "task.overflowed",
+        "task.system_suspended",
+    ]
+    .iter()
+    .filter_map(|name| registry.topic(name))
+    .collect();
+    assert!(registry.subscribe(SourceId::live(2), &topics).is_some());
+    let mut events = TaskEvents::new(&registry, &scheduler);
+    // A change made before the count: the pump tells it inside the count.
+    config.frame_workers = Count::Set(1);
+    if let Err(error) = scheduler.apply(&config, &topology) {
+        panic!("{error}");
+    }
+    let mut emitted = 0_u32;
+    let info = allocation_counter::measure(|| {
+        for _ in 0..1_000 {
+            emitted += events.observe(&registry, &scheduler);
+        }
+    });
+    assert_eq!(info.count_total, 0, "allocations of the pump");
+    assert_eq!(emitted, 1, "the change told once");
 }

@@ -22,7 +22,7 @@ use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
-    ClassReport, CpuTopology, Placement, ReadBack, ThreadClass, WorkerPlan,
+    ClassReport, CpuTopology, Placement, ReadBack, ThreadClass, TopologyError, WorkerPlan,
     apply_class_to_current_thread, current_thread_class,
 };
 
@@ -40,7 +40,7 @@ pub use scheduler::{
     ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerStatus,
     SpinCalibration, StopReport, TaskHandle, WorkerCounts,
 };
-pub use throttle::{Hysteresis, ThrottleReading};
+pub use throttle::{Hysteresis, LevelRatioSource, ThrottleReading};
 
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use post::{Inboxed, Poster, Route, notify_shelf, post, post_ref, push_to_inbox};
@@ -250,6 +250,8 @@ pub(crate) struct CreationRules {
     pub(crate) peripheral: ThreadClass,
     /// `task.dedicated_class.peripheral_clock`.
     pub(crate) peripheral_clock: ThreadClass,
+    /// `task.realtime_audio_fallback_class` (amendment 25 point 4).
+    pub(crate) audio_fallback: ThreadClass,
     /// `task.stack_bytes.dedicated.<role>`.
     pub(crate) stack_bytes_dedicated: usize,
     /// `task.stack_bytes.frame` and `.service`.
@@ -535,6 +537,9 @@ pub(crate) struct Shared {
     pub(crate) timers: crate::timer::TimerTable,
     /// The background jobs (lot L4).
     pub(crate) jobs: crate::job::JobTable,
+    /// The changes the topics tell, and the request of a rereading (lot L5, amendment 25
+    /// points 2 and 5).
+    pub(crate) signals: crate::diagnostics::TaskSignals,
 }
 
 impl Shared {
@@ -597,9 +602,26 @@ impl Shared {
 /// the system took in place `place` of the list of threads; a class refused or taken lower
 /// marks the thread `refused` and is written to the journal, never silently. The read back.
 pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> ReadBack {
-    let (read_back, refused) = match apply_class_to_current_thread(class) {
-        Ok(ClassReport { read_back, .. }) => (read_back, matches!(read_back, ReadBack::Differs(_))),
-        Err(_) => (current_thread_class(), true),
+    let (read_back, refused, refusal) = match apply_class_to_current_thread(class) {
+        Ok(ClassReport { read_back, .. }) => {
+            (read_back, matches!(read_back, ReadBack::Differs(_)), None)
+        }
+        Err(TopologyError::ClassRefused { refusal, .. }) => {
+            (current_thread_class(), true, Some(refusal))
+        }
+        Err(_) => (current_thread_class(), true, None),
+    };
+    // A real-time class of sound refused takes its fallback (amendment 25 point 4): the
+    // highest class that stays among the classes of the system, unless the author chose
+    // otherwise; posed and read back, and both kept in the record of the thread.
+    let fallback = (class == ThreadClass::RealtimeAudio && refused)
+        .then(|| lock(&shared.creation).audio_fallback);
+    let read_back = match fallback {
+        Some(fallback) => match apply_class_to_current_thread(fallback) {
+            Ok(ClassReport { read_back, .. }) => read_back,
+            Err(_) => current_thread_class(),
+        },
+        None => read_back,
     };
     shared.threads.update(place, |record| {
         record.requested = class;
@@ -609,8 +631,17 @@ pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> R
         } else {
             ThreadState::Ok
         };
+        record.refusal = refusal;
+        record.fallback = fallback;
     });
     if refused {
+        shared.signals.raise(
+            crate::diagnostics::Signal::ClassRefused,
+            crate::diagnostics::pair_word(
+                u32::try_from(place).unwrap_or(u32::MAX),
+                u32::from(class_index(class)),
+            ),
+        );
         t3dd_journal::journal!(
             warn,
             "task",
