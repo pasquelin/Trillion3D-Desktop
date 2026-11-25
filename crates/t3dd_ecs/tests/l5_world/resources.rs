@@ -475,3 +475,103 @@ fn the_room_of_lanes_and_events_is_counted_and_given_back() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn events_allocate_nothing() -> Outcome {
+    let mut world = world(4096)?;
+    world.set_lanes(2)?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    let reader = world.add_event_reader::<Ping>("test.reader")?;
+    let ping = world.types().events().key_of::<Ping>().ok_or("ping")?;
+    let ran = ran();
+    // A step that emits 64 events on two lanes and one at node 1, ranges them, reads them.
+    let play = |world: &mut World, base: u64| -> Result<u32, EcsError> {
+        world.open_step(step(base))?;
+        world.enter_node(WorldVersion(base + 1))?;
+        world.add_event(ping, &Ping { value: 0 })?;
+        world.begin_writes(writer, 2)?;
+        for block in 0..2_u32 {
+            world.write_deferred(writer, block, block, &mut |deferred| {
+                let mut outbox = EventOutbox::<Ping>::new(deferred);
+                for value in 0..32 {
+                    outbox.send(Ping { value });
+                }
+            })?;
+        }
+        world.enter_node(WorldVersion(base + 2))?;
+        world.write_queued_now()?;
+        let read = world.event_inbox::<Ping>(reader)?.for_each(|_| {});
+        world.written_in(step(base), &ran);
+        Ok(read)
+    };
+    // Warm up: the lanes, the queues of the steps and the rings reach their size.
+    let mut base = 10;
+    for _ in 0..20 {
+        assert_eq!(play(&mut world, base)?, 65);
+        base += 5;
+    }
+    let mut outcome = Ok(0);
+    let allocations = allocation_counter::measure(|| outcome = play(&mut world, base)).count_total;
+    assert_eq!(outcome?, 65);
+    assert_eq!(allocations, 0);
+    Ok(())
+}
+
+#[test]
+fn settings_copies_allocate_nothing() -> Outcome {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+    builder.add_set(ModuleName("game"), GameSettings::DECL)?;
+    builder.add_set(ModuleName("game"), ViewSettings::DECL)?;
+    let (mut registry, _) = builder.freeze()?;
+    let track = TrackId::from_raw(0);
+    let mut world = world(4096)?;
+    world.install_settings(registry.track_born(track, None, None))?;
+    // A version of the settings for the track: made by the registry, off the world.
+    let mut delta_of = |lanes: u64| -> Result<_, Box<dyn std::error::Error>> {
+        let mut batch = SettingsBatch::new();
+        let mut out = VersionOut::new();
+        batch.push(
+            1,
+            SettingsEntry::Write(WriteRequest {
+                target: SettingTarget::Ref(
+                    SettingRef {
+                        set: GameSettings::DECL,
+                        field: FieldIndex(0),
+                    },
+                    Address::Track(TrackName::Id(track)),
+                ),
+                value: EntryValue::Value(SettingValue::Unsigned(lanes)),
+                source: Source::Session,
+                dry_run: false,
+            }),
+        );
+        let mut version = registry
+            .apply_batch(&mut batch, &mut out)
+            .ok_or("no version")?;
+        Ok(version
+            .take_delta(PublishTarget::Track(track))
+            .ok_or("no delta")?)
+    };
+    let mut base = 10;
+    // Warm up, then the copy at step 1c, measured.
+    for lanes in [5, 6, 7] {
+        let mut delta = delta_of(lanes)?;
+        world.open_step(step(base))?;
+        world.enter_node(WorldVersion(base + 1))?;
+        world.apply_delta(&mut delta);
+        world.written_in(step(base), &ran());
+        base += 5;
+    }
+    let mut delta = delta_of(3)?;
+    world.open_step(step(base))?;
+    world.enter_node(WorldVersion(base + 1))?;
+    let allocations = allocation_counter::measure(|| world.apply_delta(&mut delta)).count_total;
+    world.written_in(step(base), &ran());
+    assert_eq!(allocations, 0);
+    let mut lanes = SettingValue::Unsigned(0);
+    world.with_settings(GameSettings::DECL, &mut |copy, _| {
+        lanes = copy.read(FieldIndex(0));
+    })?;
+    assert_eq!(lanes, SettingValue::Unsigned(3));
+    Ok(())
+}
