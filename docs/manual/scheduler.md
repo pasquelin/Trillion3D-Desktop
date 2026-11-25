@@ -1,0 +1,100 @@
+# The scheduler: workers, graphs, and what you can see of them
+
+The engine runs all its processor work on one scheduler. It reads the machine at start —
+how many cores the process may use, of which kinds, in which caches — and from that picks
+how many threads work on the images of the game (the **frame** workers) and how many on
+everything else (the **service** workers: loading, saving, timers, background jobs). It
+follows the machine while the game runs: when the system takes cores away (a low power
+mode, a container that shrinks), workers leave; when it gives them back, workers come back,
+without a restart.
+
+You rarely need to tune it. This page shows how to look at it from a terminal or an agent,
+what you can change, and what the numbers mean.
+
+## Looking at it
+
+Every reading is a command of the domain `task`. They answer at once, on the caller's
+thread, and never slow a frame down.
+
+| Command | What it tells |
+|---------|---------------|
+| `task.status` | the workers of each family, asleep or searching; the counters (tasks run per band, steals, sleeps, wakes, overflows, blocking waits); the reserves in use; the background jobs paused for energy and why; the timers; the systems suspended after a panic |
+| `task.topology.get` | the levels of cores, the domains of cache, the facts the system did not give and why; the rule that picks the numbers of workers, its constants, and what it gives on this machine; the speed probe |
+| `task.worker.list` | one line per worker or attached thread: its role, its state, its class asked and read back, where it is placed, the memory of its queues, its own counters; `family` keeps one family |
+| `task.thread.list` | every thread the scheduler made or attached, with its class; a class the system refused shows as `refused`, with the class it took |
+| `task.graph.list` | the graphs installed, by slot, and whether a run is in flight |
+| `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the cost learnt per row, the batches that overran their budget, whether the node is suspended |
+| `task.lane.list`, `task.timer.list` | the ordered lanes and the timers armed |
+| `task.probe.status` | whether the probe of allocations per task is built into this program |
+
+From a terminal:
+
+```sh
+t3dd task status
+t3dd task worker list --family frame
+t3dd call task.graph.get --args '{"slot":"0v1"}'
+```
+
+A slot of graph is written `<index>v<generation>`, as `task.graph.list` gives it.
+
+Two commands change the state of the session. Both take a dry run, which says what would
+change and changes nothing:
+
+| Command | Effect |
+|---------|--------|
+| `task.system.resume` | runs again, from the next step, a system that was suspended after a panic; `slot` limits it to one graph. In a shipped game, it needs the scope `admin`. |
+| `task.counter.clear` | sets every counter back to zero |
+
+## When a system panics
+
+In a shipped game, a panic inside one of your systems does not stop the game. The system's
+batch stops, the other systems of the step run as usual, and from the next step the faulty
+system is **suspended**: it plans nothing, as if its module were off. `task.status` lists it
+with its module and the step it failed at; the journal has the message and the stack.
+
+Fix the cause, then call `task.system.resume` with the system's name: the topic
+`task.system_resumed` tells the subscribers. A system of the engine itself (not one of
+yours) that panics stops the engine in order instead. To fail at the first panic — for a
+continuous integration — set `task.panic.on_system = "stop"`.
+
+## Is the machine slowing the game down?
+
+Some systems slow a process down without saying so: a laptop on battery, a hot phone, a
+process launched in the background. The scheduler checks it with a **speed probe**: a short
+loop run by a frame worker about to sleep, never during a frame, compared with the best
+time it ever took. The result is the fact `cpu.throttled`, which your settings and your game
+can read, and the topics `task.throttled` and `task.unthrottled`.
+
+`task.topology.get` shows the probe: its last ratio, its age, the factor it judges with, and
+why it does not run when it does not (`clock_too_coarse` in a browser,
+`level_ratio_unmeasured` when the speed between the kinds of cores is not known). On
+machines whose system does not give the speed of each kind of core, the scheduler measures
+it at start; you can give it yourself in the settings file of a platform,
+`task.throttle.level_ratio`. The answer also lists the limits of the probe on this system:
+for instance, on Apple systems, a process kept on the slow cores from its launch looks like
+a healthy one.
+
+The probe costs nothing when it is off: `task.throttle.probe = "off"`.
+
+## What you can change
+
+Every value is a setting of the domain `task`, read and written with `setting.get` and
+`setting.set`, or in your settings files. The ones you may want:
+
+| Setting | Default | When to change it |
+|---------|---------|-------------------|
+| `task.frame_workers`, `task.service_workers` | the rule of the machine | to leave cores to another program, or to test the game on fewer cores; `auto` gives back the rule |
+| `task.frame_class` | `critical` | `fixed_realtime` gives the frame workers a fixed real-time priority: faster under foreign load on some machines, but the system no longer spares them for energy or heat |
+| `task.service_class` | the rule of the machine | the class of the service workers |
+| `task.node_timing` | on in development, off in a shipped game | times every batch of every node, for `task.graph.get` |
+| `task.background.respect_energy`, `task.background.pause_at_thermal` | on, `hot` | background jobs of priority `background` pause in low power mode or when the machine is hot |
+| `task.panic.on_system` | `suspend` | `stop` to fail at the first panic of a system |
+| `task.editor.class_while_playing` | `standard` | in the editor, the class of its own workers while your game runs in its own window |
+
+A setting whose default depends on the machine has a rule, not a number: `setting.get`
+shows the rule and the facts it reads. The scheduler applies the same rules on the
+topology it reads itself; it takes a value of yours only when you set one.
+
+The full list of the settings and of the commands, with their bounds and units, is generated
+from the engine's registries: see the reference of the settings and the reference of the
+commands.
