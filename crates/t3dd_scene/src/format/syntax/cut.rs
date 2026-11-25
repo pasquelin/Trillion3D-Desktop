@@ -75,15 +75,19 @@ pub(crate) fn cut_header(text: &str) -> usize {
 /// The start of the last block of `text` — the last object, or the header when it has none —
 /// as `cut_blocks` would cut it, without keeping the others: where the tables that end a file
 /// lie (written by the lot scene-L8, docs/design/scene.md amendment 18 point 9).
+/// It searches from the end, so that it costs the last block, not the whole file.
 #[cfg(feature = "engine")]
 pub(crate) fn last_block_start(text: &str) -> usize {
     let (_, header_start) = schema_line(text);
-    let mut last = header_start;
-    each_block_start(text.as_bytes(), header_start, |start| {
-        last = start;
-        true
-    });
-    last
+    let bytes = text.as_bytes();
+    let finder = memmem::FinderRev::new(OBJECT_SEARCH);
+    finder
+        .rfind_iter(bytes.get(header_start..).unwrap_or_default())
+        .map(|found| header_start + found + 1)
+        .find(|&line| line_ends_after_object(bytes, line))
+        // No line of an object after the first: the last block starts with the header, or
+        // with the object the file opens with, which `each_block_start` starts there too.
+        .map_or(header_start, |line| comments_above(bytes, line, header_start))
 }
 
 /// The schema directive of `text`, its line break excluded, when it has one; and where the
@@ -196,6 +200,10 @@ mod tests {
             "#:schema s.json\nformat = \"t3dd.scene.v1\"\n",
             "[[object]]\nid = \"x\"\n",
             "a = 1\n[[object]]x\n[[objects]]\n",
+            // The last `\n[[object]]` is no line of an object: the block before it is last.
+            "a = 1\n\n# a crate\n[[object]]\nid = \"x\"\n[[object]]x\n",
+            "[[object]]\nid = \"x\"\n\n# b\n[[object]]\nid = \"y\"\n[[object]]y = 1\n",
+            "[[object]]\nid = \"x\"\n[[object]]x\n",
             "",
         ] {
             let mut blocks = Blocks::new();

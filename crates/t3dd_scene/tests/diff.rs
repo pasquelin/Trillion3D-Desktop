@@ -1308,10 +1308,25 @@ kind = "linear"
             "{added:#?}"
         );
         let (removed, _) = compare(WITH_TRACK_AND_VARIANT, BARE)?;
-        let kinds: Vec<_> = removed.iter().map(|entry| entry.kind).collect();
         assert_eq!(
-            kinds,
-            [DiffEntryKind::HeaderChanged, DiffEntryKind::TrackRemoved]
+            named(&removed),
+            [
+                (
+                    DiffEntryKind::HeaderChanged,
+                    None,
+                    some("variant"),
+                    some("loaded"),
+                    None
+                ),
+                (
+                    DiffEntryKind::TrackRemoved,
+                    object(0x2a),
+                    some("test.placement@1"),
+                    None,
+                    some("position")
+                ),
+            ],
+            "{removed:#?}"
         );
         Ok(())
     }
@@ -1814,6 +1829,52 @@ object = "1f2c4a1b7e3d5f60-000000000000002a"
         DocumentWriter::new().write_tree(&document, &mut built)?;
         let report = diff.diff(&tree_of(&text)?, &built, DiffWindow::ALL, &mut |_| {});
         assert!(report.total > 0, "the round trip is needed");
+        Ok(())
+    }
+
+    /// A chaser: its prey is a field the simulation keeps, never saved.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.chaser")]
+    struct Chaser {
+        speed: f32,
+        #[reflect(saved = false)]
+        prey: Option<t3dd_base::RawHandle>,
+    }
+
+    /// Identities that count how often they are asked, and know no entity.
+    #[derive(Default)]
+    struct Counted(core::cell::Cell<u32>);
+
+    impl t3dd_scene::format::EntityIds for Counted {
+        fn handle_of(&mut self, _id: StableId) -> Option<t3dd_base::RawHandle> {
+            None
+        }
+
+        fn id_of(&self, _handle: t3dd_base::RawHandle) -> Option<StableId> {
+            self.0.set(self.0.get() + 1);
+            None
+        }
+    }
+
+    #[test]
+    fn a_field_never_saved_resolves_no_reference() -> Outcome {
+        let prey = t3dd_base::RawHandle::new(7, core::num::NonZeroU32::MIN);
+        let chaser = Chaser {
+            speed: 2.0,
+            prey: Some(prey),
+        };
+        let counted = Counted::default();
+        let mut tree = SourceTree::new();
+        tree.begin_object(id(0x2a));
+        t3dd_scene::format::ComponentWriter::new().write_component(&chaser, &counted, &mut tree)?;
+        tree.end_object();
+        assert_eq!(counted.0.get(), 0, "a field never saved is never resolved");
+        let mut text = String::new();
+        write_source_tree(&tree, &mut text);
+        assert!(
+            text.contains("speed = 2.0") && !text.contains("prey"),
+            "{text}"
+        );
         Ok(())
     }
 }
