@@ -341,9 +341,9 @@ pub(crate) fn platform_clear(
 fn condition(registry: &SettingsRegistry, given: &ConditionArg) -> Result<FileEdit, CommandError> {
     let known = crate::fact::known_fact(&given.fact).is_some()
         || registry
-        .derived_facts
-        .iter()
-        .any(|(name, _)| *name == given.fact);
+            .derived_facts
+            .iter()
+            .any(|(name, _)| *name == given.fact);
     if !known {
         return Err(failure(
             codes::FACT_UNKNOWN,

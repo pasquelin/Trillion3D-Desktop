@@ -415,8 +415,9 @@ pub(crate) fn pending_list(service: &SettingsService) -> PendingResult {
 /// Every profile definition of the files of the author, with its file: the project's first.
 /// The files are borrowed: only the rows answered copy theirs.
 fn profile_defs(registry: &SettingsRegistry) -> Vec<(&ProfileDef, &str)> {
-    let file_of =
-        |snapshot: &SourceSnapshot| snapshot.origin.as_ref().map_or("", |origin| &*origin.path);
+    fn file_of(snapshot: &SourceSnapshot) -> &str {
+        snapshot.origin.as_ref().map_or("", |origin| &origin.path)
+    }
     let mut defs: Vec<(&ProfileDef, &str)> = registry
         .project
         .profiles
