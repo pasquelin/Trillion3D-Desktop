@@ -3,8 +3,6 @@
 //! it is applied by the world in the order of the key; applied at once, item after item, it is
 //! the naive model the deferred application must match.
 
-use std::sync::{Arc, RwLock};
-
 use t3dd_base::{FieldPath, StableId, TickIndex};
 use t3dd_ecs::{
     AppliedFrom, ComponentKey, DeferredWriter, EcsError, EntityHandle, Random, StableIdentity,
@@ -12,7 +10,7 @@ use t3dd_ecs::{
 };
 
 use crate::support::{
-    Aims, Bundle, Cell, Heavy, Holds, Mood, PartOf, Remembers, Velocity, key, mix,
+    Aims, Bundle, Cell, Heavy, Holds, Mood, PartOf, Recorder, Remembers, Velocity, key, mix,
 };
 
 /// The keys and the path a script needs.
@@ -281,33 +279,16 @@ pub fn apply_now(
 
 /// The entities live in a world, in the order of their creation, kept by an observer of its
 /// structure: what a script picks from.
-#[derive(Clone, Default)]
-pub struct Census {
-    lists: Arc<RwLock<Lists>>,
-}
+pub type Census = Recorder<Lists>;
 
 /// The entities live, and the room to note those destroyed by one application.
 #[derive(Default)]
-struct Lists {
+pub struct Lists {
     live: Vec<EntityHandle>,
     gone: Vec<EntityHandle>,
 }
 
 impl Census {
-    /// A census, and its observer, to register with a world.
-    pub fn new() -> (Self, Box<dyn StructureObserver>) {
-        let census = Self::default();
-        let observer = Box::new(census.clone());
-        (census, observer)
-    }
-
-    /// The lists, read; a lock left poisoned by a failed test fails the next.
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, Lists> {
-        self.lists
-            .read()
-            .unwrap_or_else(|_| panic!("the census is poisoned"))
-    }
-
     /// The entities live now.
     pub fn live(&self) -> Vec<EntityHandle> {
         self.read().live.clone()
@@ -327,10 +308,7 @@ impl Census {
 
 impl StructureObserver for Census {
     fn applied(&mut self, _world: &mut World, records: &[StructureRecord], _from: &AppliedFrom) {
-        let mut lists = self
-            .lists
-            .write()
-            .unwrap_or_else(|_| panic!("the census is poisoned"));
+        let mut lists = self.write();
         let Lists { live, gone } = &mut *lists;
         gone.clear();
         for record in records {

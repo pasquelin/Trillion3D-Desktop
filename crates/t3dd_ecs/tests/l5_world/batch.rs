@@ -2,8 +2,6 @@
 //! content of a cell cut by counts, the same on any machine, never inside a group; a batch of a
 //! service by the clock; the origin and the births given to the observers.
 
-use std::sync::{Arc, RwLock};
-
 use t3dd_base::{ModuleName, StableId};
 use t3dd_collections::ContentHash;
 use t3dd_ecs::deferred::SectionId;
@@ -15,28 +13,17 @@ use t3dd_ecs::{
 
 use crate::machine;
 use crate::support::{
-    Aims, CHUNK_SIZES, Health, Heavy, Outcome, PartOf, Position, Velocity, key, layout, read, types,
+    Aims, CHUNK_SIZES, Health, Heavy, Outcome, PartOf, Position, Recorder, Velocity, key, layout,
+    read, types,
 };
 
 /// What the observers of a world received: the origin of each application and its creations.
-#[derive(Clone, Default)]
-pub struct Seen {
-    applied: Arc<RwLock<Vec<(AppliedFrom, u32)>>>,
-}
+pub type Seen = Recorder<Vec<(AppliedFrom, u32)>>;
 
 impl Seen {
-    /// The applications seen, and an observer to register.
-    pub fn new() -> (Self, Box<dyn StructureObserver>) {
-        let seen = Self::default();
-        (seen.clone(), Box::new(seen.clone()))
-    }
-
     /// What was seen so far.
     pub fn applied(&self) -> Vec<(AppliedFrom, u32)> {
-        self.applied
-            .read()
-            .map(|applied| applied.clone())
-            .unwrap_or_default()
+        self.read().clone()
     }
 }
 
@@ -46,9 +33,8 @@ impl StructureObserver for Seen {
             .iter()
             .filter(|record| record.kind() == StructureKind::Create)
             .count();
-        if let Ok(mut applied) = self.applied.write() {
-            applied.push((*from, u32::try_from(created).unwrap_or(u32::MAX)));
-        }
+        self.write()
+            .push((*from, u32::try_from(created).unwrap_or(u32::MAX)));
     }
 }
 
@@ -257,7 +243,8 @@ fn creation_batch_never_cuts_groups() -> Outcome {
     assert_eq!(world.status()?.oversized_groups, 1);
     // The births of each call follow each other, each call one application.
     let mut next = 0;
-    for ((from, created), call) in seen.applied().iter().zip(&calls) {
+    let applied = seen.applied();
+    for ((from, created), call) in applied.iter().zip(&calls) {
         let AppliedFrom::Batch { origin, births } = from else {
             return Err(format!("{from:?}").into());
         };
@@ -267,7 +254,7 @@ fn creation_batch_never_cuts_groups() -> Outcome {
         assert_eq!(*created, call.rows_applied);
         next = births.1;
     }
-    assert_eq!(seen.applied().len(), calls.len());
+    assert_eq!(applied.len(), calls.len());
     Ok(())
 }
 

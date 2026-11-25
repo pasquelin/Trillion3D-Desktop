@@ -6,12 +6,12 @@
 use t3dd_base::StableId;
 use t3dd_ecs::{
     BatchOrigin, Component, ComponentSet, CreationBatch, EcsError, EntityHandle, ExtractMode,
-    ExtractSelection, FingerprintForm, FrozenTypes, StableIdentity, TypeRegistry, World,
+    ExtractSelection, FingerprintForm, StableIdentity, World,
 };
 
 use crate::support::{
     Aims, Bundle, ChildOf, Health, Heavy, Holds, Mood, Outcome, PartOf, Position, Remembers,
-    Velocity, key, read, rules,
+    Velocity, key, read, rules, types_of,
 };
 
 /// The module `game` without the mood and without the link `Remembers`.
@@ -32,14 +32,6 @@ static GAME_WITHOUT_MOOD: ComponentSet = ComponentSet {
 };
 
 /// The types of the modules `sets`, in that order.
-fn types_of(sets: &[&'static ComponentSet]) -> Result<FrozenTypes, EcsError> {
-    let mut registry = TypeRegistry::new();
-    for set in sets {
-        registry.declare(set);
-    }
-    registry.freeze()
-}
-
 /// A world of the modules `sets`.
 fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
     World::new(&types_of(sets)?, &rules(4096))

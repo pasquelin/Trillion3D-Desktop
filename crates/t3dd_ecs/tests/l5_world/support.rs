@@ -353,3 +353,55 @@ pub fn mix(value: u64) -> u32 {
     x ^= x >> 32;
     u32::try_from(x & u64::from(u32::MAX)).unwrap_or(0)
 }
+
+/// What an observer of the structure keeps, shared with the test that reads it: a value
+/// behind a lock. A lock left poisoned by a failed test fails the next.
+pub struct Recorder<T> {
+    kept: std::sync::Arc<std::sync::RwLock<T>>,
+}
+
+impl<T> Clone for Recorder<T> {
+    fn clone(&self) -> Self {
+        Self {
+            kept: std::sync::Arc::clone(&self.kept),
+        }
+    }
+}
+
+impl<T: Default + 'static> Recorder<T>
+where
+    Self: t3dd_ecs::StructureObserver,
+{
+    /// A recorder, and its observer, to register with a world.
+    pub fn new() -> (Self, Box<dyn t3dd_ecs::StructureObserver>) {
+        let recorder = Self {
+            kept: std::sync::Arc::default(),
+        };
+        (recorder.clone(), Box::new(recorder))
+    }
+}
+
+impl<T> Recorder<T> {
+    /// What was kept, read.
+    pub fn read(&self) -> std::sync::RwLockReadGuard<'_, T> {
+        self.kept
+            .read()
+            .unwrap_or_else(|_| panic!("the recorder is poisoned"))
+    }
+
+    /// What was kept, to write.
+    pub fn write(&self) -> std::sync::RwLockWriteGuard<'_, T> {
+        self.kept
+            .write()
+            .unwrap_or_else(|_| panic!("the recorder is poisoned"))
+    }
+}
+
+/// The types of the modules `sets`, in this order.
+pub fn types_of(sets: &[&'static ComponentSet]) -> Result<FrozenTypes, EcsError> {
+    let mut registry = TypeRegistry::new();
+    for set in sets {
+        registry.declare(set);
+    }
+    registry.freeze()
+}

@@ -36,6 +36,18 @@ enum Bulk {
     Remove(&'static QueryFilter, ComponentKey),
 }
 
+impl Bulk {
+    /// The filter of the entities it aims at.
+    fn filter(self) -> &'static QueryFilter {
+        match self {
+            Self::Destroy(filter)
+            | Self::Health(filter, _)
+            | Self::Freeze(filter)
+            | Self::Remove(filter, _) => filter,
+        }
+    }
+}
+
 /// The keys of the types of `filter`.
 fn keys_of(world: &World, decls: &[&'static t3dd_ecs::ComponentDecl]) -> Vec<ComponentKey> {
     decls
@@ -89,13 +101,7 @@ fn record_each(
     census: &Census,
     bulk: Bulk,
 ) -> Result<(), EcsError> {
-    let filter = match bulk {
-        Bulk::Destroy(filter)
-        | Bulk::Health(filter, _)
-        | Bulk::Freeze(filter)
-        | Bulk::Remove(filter, _) => filter,
-    };
-    let entities = matching(world, census, filter)?;
+    let entities = matching(world, census, bulk.filter())?;
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
         for &entity in &entities {
