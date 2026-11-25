@@ -8,6 +8,7 @@
 
 use core::sync::atomic::Ordering;
 
+use t3dd_collections::FastMap;
 use t3dd_settings::{
     FieldBits, PublishedCopies, SettingSetDecl, SettingSetValue, SettingsPublisher, TrackDelta,
 };
@@ -23,6 +24,21 @@ pub(crate) struct SettingsCopies {
     sets: Vec<Option<Box<dyn SettingSetValue>>>,
     changed: Vec<FieldBits>,
     versions: Vec<u64>,
+    /// The rank of each copy by the address of its declaration: a reader finds its copy
+    /// without a search, made once when the copies are installed.
+    ranks: FastMap<usize, usize>,
+}
+
+impl SettingsCopies {
+    /// The rank of the copy of `set`, if the world reads it.
+    fn rank_of(&self, set: &'static SettingSetDecl) -> Option<usize> {
+        self.ranks.get(&declaration_address(set)).copied()
+    }
+}
+
+/// The address of a declaration of a set: what tells two sets apart.
+fn declaration_address(set: &'static SettingSetDecl) -> usize {
+    core::ptr::from_ref(set).addr()
 }
 
 impl SettingsPublisher for World {
@@ -38,6 +54,7 @@ impl SettingsPublisher for World {
             sets,
             changed,
             versions,
+            ..
         } = &mut *copies;
         for bits in changed.iter_mut() {
             bits.clear();
@@ -90,6 +107,14 @@ impl World {
                 FieldBits::for_fields(set.as_ref().map_or(0, |set| set.decl().settings.len()))
             })
             .collect();
+        let ranks = sets
+            .iter()
+            .enumerate()
+            .filter_map(|(at, set)| {
+                set.as_ref()
+                    .map(|set| (declaration_address(set.decl()), at))
+            })
+            .collect();
         *self
             .cells
             .settings
@@ -98,6 +123,7 @@ impl World {
             versions: vec![self.version; sets.len()],
             sets,
             changed,
+            ranks,
         };
         self.cells
             .settings_version
@@ -117,14 +143,9 @@ impl World {
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
         Ok(copies
-            .sets
-            .iter()
-            .zip(copies.versions.iter())
-            .find(|(copy, _)| {
-                copy.as_ref()
-                    .is_some_and(|copy| core::ptr::eq(copy.decl(), set))
-            })
-            .map(|(_, &version)| crate::change::WorldVersion(version)))
+            .rank_of(set)
+            .and_then(|at| copies.versions.get(at))
+            .map(|&version| crate::change::WorldVersion(version)))
     }
 
     /// Calls `f` with the copy of the settings of `set` and the fields the last version
@@ -139,14 +160,16 @@ impl World {
             .settings
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
-        for (copy, bits) in copies.sets.iter().zip(copies.changed.iter()) {
-            if let Some(copy) = copy
-                && core::ptr::eq(copy.decl(), set)
-            {
-                f(&**copy, bits);
-                return Ok(true);
+        let found = copies.rank_of(set).and_then(|at| {
+            let copy = copies.sets.get(at)?.as_deref()?;
+            Some((copy, copies.changed.get(at)?))
+        });
+        match found {
+            Some((copy, bits)) => {
+                f(copy, bits);
+                Ok(true)
             }
+            None => Ok(false),
         }
-        Ok(false)
     }
 }
