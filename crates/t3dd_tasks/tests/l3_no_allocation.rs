@@ -63,9 +63,9 @@ fn a_graph_in_steady_state_allocates_nothing() {
             Arc::clone(&output),
         );
         let (add, reduce) = (Arc::clone(&local), Arc::clone(&local));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 excl("begin", move |_, _| {
                     let _ = begin.begin(BLOCKS);
                     ExclusiveOutcome::Continue
@@ -104,7 +104,7 @@ fn a_graph_in_steady_state_allocates_nothing() {
                 }),
                 step_end("end"),
             ],
-        });
+        ));
         let mut input: Option<Box<dyn t3dd_tasks::RunInput>> = Some(Box::new(Track::default()));
         let mut base = VersionBase(0);
         let mut lots = |count: u32, input: &mut Option<Box<dyn t3dd_tasks::RunInput>>| {
@@ -193,10 +193,7 @@ fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
     );
     end.origin = origin;
     nodes.push(end);
-    GraphSpec {
-        name: "test",
-        nodes,
-    }
+    GraphSpec::new("test", nodes)
 }
 
 /// A generator of the lengths of the rafales (xorshift: its shifts are its definition).
@@ -309,10 +306,10 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
         let mut config = config(FRAME);
         config.service_helps_frame = t3dd_tasks::Choice::Off;
         let mut harness = Harness::new(&config, &one_level(4));
-        let small = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![par("small", BLOCKS, |_, _| {}), step_end("end")],
-        });
+        let small = harness.install(GraphSpec::new(
+            "test",
+            vec![par("small", BLOCKS, |_, _| {}), step_end("end")],
+        ));
         let mut input: Option<Box<dyn t3dd_tasks::RunInput>> = Some(Box::new(Track::default()));
         let mut lot = |harness: &mut Harness, slot| {
             let Some(mut taken) = input.take() else {
@@ -347,10 +344,7 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
             })
             .collect();
         nodes.push(step_end("end"));
-        let wide = harness.install(GraphSpec {
-            name: "test",
-            nodes,
-        });
+        let wide = harness.install(GraphSpec::new("test", nodes));
         // The participants rest between the lots of the other graph: their caches make a place
         // for the new slot there, at rest, never during the first run of the new graph.
         for _ in 0..20 {
@@ -374,16 +368,13 @@ fn every_queue_full_during_a_run_allocates_nothing() {
         // A narrow graph warms the participant — its arena, its cache, the port — with room in
         // its queues; then the first run of a wide one, whose forty nodes released at once
         // find every queue full: all but one wait in the list of the participant.
-        let narrow = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![par("narrow", 1, |_, _| {}), step_end("end")],
-        });
+        let narrow = harness.install(GraphSpec::new(
+            "test",
+            vec![par("narrow", 1, |_, _| {}), step_end("end")],
+        ));
         let mut nodes: Vec<NodeSpec> = (0..40).map(|_| par("wide", 4, |_, _| {})).collect();
         nodes.push(step_end("end"));
-        let wide = harness.install(GraphSpec {
-            name: "test",
-            nodes,
-        });
+        let wide = harness.install(GraphSpec::new("test", nodes));
         let mut input: Option<Box<dyn t3dd_tasks::RunInput>> = Some(Box::new(Track::default()));
         let mut run = |harness: &mut Harness, slot, window: bool| {
             let Some(mut taken) = input.take() else {

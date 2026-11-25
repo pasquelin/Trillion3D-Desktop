@@ -798,23 +798,26 @@ impl Scheduler {
     ) -> Result<ApplyReport, TaskError> {
         let shared = &self.shared;
         let before = self.worker_counts();
-        // Under the lock: a worker that reads the topology at the same moment never loses
-        // the new one.
-        let topology_changed = {
-            let mut current = lock(&shared.topology);
-            let changed = *current != *topology;
-            if changed {
-                *current = topology.clone();
-            }
-            changed
-        };
         let resolved = resolve_all(
             config,
             topology,
             shared.threads.occupying(),
             shared.provider.max_threads(),
         );
-        *lock(&shared.plan) = resolved.plan.clone();
+        // The topology and its plan written together, under their two locks taken in the
+        // order of every reader (the plan, then the topology): a worker that reads the
+        // topology at the same moment never loses the new one, and a reader of both never
+        // sees the topology of one call with the plan of another.
+        let topology_changed = {
+            let mut plan = lock(&shared.plan);
+            let mut current = lock(&shared.topology);
+            let changed = *current != *topology;
+            if changed {
+                *current = topology.clone();
+            }
+            *plan = resolved.plan.clone();
+            changed
+        };
         // Each setting at its moment (§9, amendment 6 point 6): what a thread is made with,
         // at its creation; the classes and the placement at the next rest of each thread;
         // `max_dedicated` and the rest at once.
@@ -825,7 +828,13 @@ impl Scheduler {
         // the fast family helping the background).
         let work_before = Family::ALL.map(|family| sleeper_work(shared, family));
         let perf_hint_before = shared.tunables.perf_hint.load(Ordering::Acquire);
+        let class_epoch_before = shared.tunables.class_epoch.load(Ordering::Acquire);
         tune(&shared.tunables, config, &resolved);
+        if shared.tunables.class_epoch.load(Ordering::Acquire) != class_epoch_before {
+            // A class changed: every worker asleep is woken to pose it at its rest, rather
+            // than keep the old one, shown by `task.thread.list`, until work comes to it.
+            crate::sleep::wake_all(shared);
+        }
         if perf_hint_before != config.perf_hint {
             // `task.perf_hint` at once (amendment 7 point 3): off closes the session, on
             // reopens it, by its owner, woken for it.
@@ -875,10 +884,13 @@ impl Scheduler {
                 notify(shared, family, 0);
             }
         }
-        if after != before {
+        // The numbers that run, not those asked: a growth that failed part way tells what
+        // it reached.
+        let applied = self.worker_counts();
+        if applied != before {
             shared.signals.raise(
                 crate::diagnostics::Signal::WorkersChanged,
-                crate::diagnostics::pair_word(after.frame, after.service),
+                crate::diagnostics::pair_word(applied.frame, applied.service),
             );
         }
         if topology_changed {

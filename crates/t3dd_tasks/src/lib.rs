@@ -76,14 +76,15 @@ pub use local::WorkerLocal;
 pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{
     ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, Choice, Count,
-    DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL, FIXED_TASKS_MIN,
+    DEFAULT_FACTOR_MARGIN, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION,
+    DEFAULT_REREAD_INTERVAL, DEFAULT_REREAD_INTERVAL_MS, FIXED_TASKS_MIN,
     FIXED_TASKS_PER_PARTICIPANT, Family, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
-    GLOBAL_SLOTS_PER_PARTICIPANT, Hysteresis, LevelMeasureReport, LevelRatioSource, NoPerfHint,
-    NodeRank, OsThreadId, PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN,
-    PROBE_AGE_INTERVALS, ParticipantIndex, PerfHintSink, PerfHintState, PumpReport, RunWait,
-    Scheduler, SchedulerConfig, SchedulerStatus, SpinCalibration, StopReport, TaskContext,
+    GLOBAL_SLOTS_PER_PARTICIPANT, Hysteresis, LevelMeasureReport, NoPerfHint, NodeRank, OsThreadId,
+    PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN, PROBE_AGE_INTERVALS, PROBE_AGE_LEAST_MS,
+    PROBE_AGE_MOST_MS, ParticipantIndex, PerfHintSink, PerfHintState, ProbeValue, PumpReport,
+    RunWait, Scheduler, SchedulerConfig, SchedulerStatus, SpinCalibration, StopReport, TaskContext,
     TaskError, TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy, WorkerCounts,
-    codes,
+    codes, probe_age_rule_ms,
 };
 #[cfg(feature = "allocation-probe")]
 pub use probe::install_allocation_probe;

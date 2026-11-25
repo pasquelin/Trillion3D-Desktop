@@ -331,3 +331,10 @@ pub struct GraphSpec {
     /// The nodes.
     pub nodes: Vec<NodeSpec>,
 }
+
+impl GraphSpec {
+    /// The graph `name` of `nodes`, in their order of declaration.
+    pub fn new(name: &'static str, nodes: Vec<NodeSpec>) -> Self {
+        Self { name, nodes }
+    }
+}

@@ -18,14 +18,16 @@ use core::sync::atomic::Ordering;
 
 use t3dd_base::{Nanos, TickIndex};
 use t3dd_collections::ContentHash;
-use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry, TopicId};
+use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry, TopicDecl, TopicId};
 
-use super::declared::{SYSTEM_RESUMED, THROTTLED, UNTHROTTLED};
+use super::declared::{
+    BATCH_OVERRAN, CLASS_REFUSED, GRAPH_INSTALLED, OVERFLOWED, RUN_FAILED, STEP_OVERRAN,
+    SYSTEM_RESUMED, SYSTEM_SUSPENDED, THROTTLED, TOPOLOGY_CHANGED, UNTHROTTLED, WORKERS_CHANGED,
+};
 
-use crate::diagnostics::{Signal, word_pair};
+use crate::diagnostics::{Signal, version_bits, word_node, word_pair};
 use crate::graph::SuspendedSystem;
-use crate::job::JobStatus;
-use crate::participant::{Scheduler, ThrottleReading};
+use crate::participant::{Scheduler, ThrottleReading, put_cell};
 
 /// The words of an event of the domain, as the reader of events gives them: for
 /// `task.system_resumed`, `{slot, generation, node, name, module}`, the name and the module by
@@ -98,13 +100,13 @@ pub(crate) fn throttle_words(reading: &ThrottleReading) -> Words {
 }
 
 /// What the facade keeps to emit `task.throttled` and `task.unthrottled`: the topics, found
-/// once, and the last value of the fact. It reads nothing itself: the facade gives it the
-/// reading it takes at its service point for the fact `cpu.throttled` (§3.25 point 3), so
+/// once, and the last known value of the fact. It reads nothing itself: the facade gives it
+/// the reading it takes at its service point for the fact `cpu.throttled` (§3.25 point 3), so
 /// the topics cost one comparison when nothing changes, and allocate nothing.
 pub struct ThrottleEvents {
     throttled: Option<TopicId>,
     unthrottled: Option<TopicId>,
-    last: Option<bool>,
+    known: Option<bool>,
 }
 
 impl ThrottleEvents {
@@ -113,22 +115,23 @@ impl ThrottleEvents {
         Self {
             throttled: registry.topic(THROTTLED.name),
             unthrottled: registry.topic(UNTHROTTLED.name),
-            last: None,
+            known: None,
         }
     }
 
     /// Takes the reading of the probe: emits `task.throttled` when the fact turns true,
-    /// `task.unthrottled` when it turns false after being true; an absent fact emits nothing
-    /// and is remembered absent. Whether an event was emitted.
+    /// `task.unthrottled` when it turns false after being true. An absent fact (the probe
+    /// blocked or silent for a while) emits nothing and forgets nothing: the next value read
+    /// is compared with the last one known. Whether an event was emitted.
     pub fn observe(&mut self, registry: &Registry, reading: &ThrottleReading) -> bool {
-        let now = reading.throttled;
-        let before = core::mem::replace(&mut self.last, now);
+        let Some(now) = reading.throttled else {
+            return false;
+        };
+        let before = self.known.replace(now);
         let topic = match (before, now) {
-            (Some(true), Some(true)) | (_, None) | (None | Some(false), Some(false)) => {
-                return false;
-            }
-            (None | Some(false), Some(true)) => self.throttled,
-            (Some(true), Some(false)) => self.unthrottled,
+            (Some(true), true) | (None | Some(false), false) => return false,
+            (None | Some(false), true) => self.throttled,
+            (Some(true), false) => self.unthrottled,
         };
         topic.is_some_and(|topic| {
             registry.emit(
@@ -154,40 +157,29 @@ enum StateTopic {
     StepOverran,
 }
 
-/// The topics of the pump, with their names.
-const STATE_TOPICS: [(StateTopic, &str); 9] = [
+/// The topics of the pump, with their declarations: a topic renamed is renamed here too.
+static STATE_TOPICS: [(StateTopic, &TopicDecl); 9] = [
     (
         StateTopic::Signal(Signal::SystemSuspended),
-        "task.system_suspended",
+        &SYSTEM_SUSPENDED,
     ),
-    (
-        StateTopic::Signal(Signal::ClassRefused),
-        "task.thread.class_refused",
-    ),
+    (StateTopic::Signal(Signal::ClassRefused), &CLASS_REFUSED),
     (
         StateTopic::Signal(Signal::TopologyChanged),
-        "task.topology.changed",
+        &TOPOLOGY_CHANGED,
     ),
-    (
-        StateTopic::Signal(Signal::WorkersChanged),
-        "task.workers.changed",
-    ),
-    (
-        StateTopic::Signal(Signal::BatchOverran),
-        "task.batch_overran",
-    ),
-    (StateTopic::Signal(Signal::RunFailed), "task.run.failed"),
-    (
-        StateTopic::Signal(Signal::GraphInstalled),
-        "task.graph.installed",
-    ),
-    (StateTopic::Overflowed, "task.overflowed"),
-    (StateTopic::StepOverran, "task.step_overran"),
+    (StateTopic::Signal(Signal::WorkersChanged), &WORKERS_CHANGED),
+    (StateTopic::Signal(Signal::BatchOverran), &BATCH_OVERRAN),
+    (StateTopic::Signal(Signal::RunFailed), &RUN_FAILED),
+    (StateTopic::Signal(Signal::GraphInstalled), &GRAPH_INSTALLED),
+    (StateTopic::Overflowed, &OVERFLOWED),
+    (StateTopic::StepOverran, &STEP_OVERRAN),
 ];
 
 impl StateTopic {
     /// Whether its events are spaced by `task.overflow_report_interval_ms`: overflows and
-    /// overruns, which may come at every image.
+    /// overruns, which may come at every image. Spaced per topic, not per name: a table per
+    /// name would allocate (amendment 25 point 13).
     const fn spaced(self) -> bool {
         matches!(
             self,
@@ -201,38 +193,48 @@ impl StateTopic {
 /// points. For each topic it compares a counter of generations with the last one it saw: one
 /// atomic read per topic when nothing changed, no lock, no allocation. Changes that come
 /// together are told once, with the last one's words; the overflows and the overruns at most
-/// once per `task.overflow_report_interval_ms` each.
+/// once per `task.overflow_report_interval_ms` each. It also writes to the journal the stacks
+/// of the panics captured since its last call, their symbols resolved here, off the frame
+/// (amendment 25 point 13).
 pub struct TaskEvents {
     topics: [Option<TopicId>; STATE_TOPICS.len()],
     seen: [u64; STATE_TOPICS.len()],
     told_at: [Option<Nanos>; STATE_TOPICS.len()],
+    stacks_seen: u64,
 }
 
 impl TaskEvents {
     /// The topics of `registry`; what `scheduler` already did is not told.
     pub fn new(registry: &Registry, scheduler: &Scheduler) -> Self {
         let mut events = Self {
-            topics: STATE_TOPICS.map(|(_, name)| registry.topic(name)),
+            topics: STATE_TOPICS.map(|(_, decl)| registry.topic(decl.name)),
             seen: [0; STATE_TOPICS.len()],
             told_at: [None; STATE_TOPICS.len()],
+            stacks_seen: 0,
         };
-        let jobs = scheduler.shared.jobs.status();
+        let counts = scheduler.shared.jobs.overflow_counts();
         for (at, (topic, _)) in STATE_TOPICS.iter().enumerate() {
-            events.seen[at] = generation(scheduler, *topic, &jobs).0;
+            events.seen[at] = generation(scheduler, *topic, counts).0;
         }
         events
     }
 
-    /// Emits what changed since the last call. The events emitted.
+    /// Emits what changed since the last call, and writes the stacks captured. The events
+    /// emitted.
     pub fn observe(&mut self, registry: &Registry, scheduler: &Scheduler) -> u32 {
         let shared = &scheduler.shared;
-        let jobs = shared.jobs.status();
+        let kept = shared.signals.stacks_kept();
+        if kept != self.stacks_seen {
+            self.stacks_seen = kept;
+            write_panic_stacks(scheduler);
+        }
+        let counts = shared.jobs.overflow_counts();
         let interval = shared.signals.report_interval();
         // The clock is read only when a spaced topic changed.
         let mut now = None;
         let mut emitted = 0;
         for (at, (topic, _)) in STATE_TOPICS.iter().enumerate() {
-            let (count, word) = generation(scheduler, *topic, &jobs);
+            let (count, word) = generation(scheduler, *topic, counts);
             if count == self.seen[at] {
                 continue;
             }
@@ -251,7 +253,7 @@ impl TaskEvents {
             if registry.subscribers(id) == 0 {
                 continue;
             }
-            let words = state_words(scheduler, *topic, count, word, &jobs);
+            let words = state_words(scheduler, *topic, count, word);
             if registry.emit(
                 id,
                 t3dd_command::MAIN_TRACK,
@@ -266,56 +268,71 @@ impl TaskEvents {
     }
 }
 
-/// The counter of generations of `topic`, and the word of its last change.
-fn generation(scheduler: &Scheduler, topic: StateTopic, jobs: &JobStatus) -> (u64, u64) {
+/// Writes to the journal the stacks of panics the nodes keep, and lets them go: each line of
+/// a stack a record, after the line of its panic. The symbols are resolved here, at the
+/// service point, off the frame; only when a stack was kept since the last call.
+fn write_panic_stacks(scheduler: &Scheduler) {
+    scheduler.shared.graphs.each_body(|_, _, body| {
+        for (spec, state) in body.nodes.iter().zip(body.state.iter()) {
+            let Some(stack) = put_cell(&state.stack, None) else {
+                continue;
+            };
+            for line in stack.to_string().lines() {
+                t3dd_journal::journal!(
+                    error,
+                    "task",
+                    "the stack of the panic of the node `{}`: {}",
+                    spec.name,
+                    line
+                );
+            }
+        }
+    });
+}
+
+/// The counter of generations of `topic`, and the word of its last change; `counts`, the
+/// counters of the jobs.
+fn generation(scheduler: &Scheduler, topic: StateTopic, counts: (u64, u64)) -> (u64, u64) {
     match topic {
         StateTopic::Signal(signal) => scheduler.shared.signals.read(signal),
-        StateTopic::Overflowed => (jobs.overflowed, 0),
-        StateTopic::StepOverran => (jobs.step_overruns, 0),
+        StateTopic::Overflowed => (counts.0, 0),
+        StateTopic::StepOverran => (counts.1, 0),
     }
 }
 
-/// The node `node` of the graph of slot `index`, when its body is not held by an
-/// installation: its name, its module, its step of suspension and its longest batch.
-fn node_words(scheduler: &Scheduler, index: u32, node: u32) -> (u64, [u64; 4]) {
-    let Some(state) = scheduler.shared.graphs.slot(index) else {
-        return (0, [0; 4]);
-    };
-    let generation = state.reservation.load(Ordering::Acquire);
-    let Ok(body) = state.body.try_borrow() else {
-        return (generation, [0; 4]);
-    };
-    let Some(body) = body.as_ref() else {
-        return (generation, [0; 4]);
-    };
-    let at = usize::try_from(node).unwrap_or(usize::MAX);
-    let (Some(spec), Some(node_state)) = (body.nodes.get(at), body.state.get(at)) else {
-        return (generation, [0; 4]);
-    };
-    (
-        generation,
+/// The node of `word`, while the body it names is the one installed and not held by an
+/// installation: the generation of its slot, its name, its module, its step of suspension and
+/// its longest batch. `None` once another body took the slot: the event then names no node.
+fn node_words(scheduler: &Scheduler, word: u64) -> Option<(u64, [u64; 4])> {
+    let (index, version, node) = word_node(word);
+    let state = scheduler.shared.graphs.slot(index)?;
+    let body = state.body.try_borrow().ok()?;
+    let body = body.as_ref()?;
+    if version_bits(state.version.load(Ordering::Acquire)) != version {
+        return None;
+    }
+    let at = usize::try_from(node).ok()?;
+    let (spec, node_state) = (body.nodes.get(at)?, body.state.get(at)?);
+    Some((
+        state.reservation.load(Ordering::Acquire),
         [
             name_head(spec.name),
             name_head(spec.module.0),
             node_state.suspended_step.load(Ordering::Relaxed),
             node_state.longest_ns.load(Ordering::Relaxed),
         ],
-    )
+    ))
 }
 
 /// The words of `topic`, at its generation `count`, its last change `word`.
-fn state_words(
-    scheduler: &Scheduler,
-    topic: StateTopic,
-    count: u64,
-    word: u64,
-    jobs: &JobStatus,
-) -> Words {
+fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) -> Words {
     match topic {
         StateTopic::Signal(Signal::SystemSuspended | Signal::BatchOverran | Signal::RunFailed) => {
-            // `{slot, generation, node, name, module, step or longest batch}`.
-            let (slot, node) = word_pair(word);
-            let (generation, [name, module, step, longest]) = node_words(scheduler, slot, node);
+            // `{slot, generation, node, name, module, step or longest batch}`; the generation,
+            // the name, the module and the last word 0 once the graph was replaced.
+            let (slot, _, node) = word_node(word);
+            let (generation, [name, module, step, longest]) =
+                node_words(scheduler, word).unwrap_or((0, [0; 4]));
             let last = if topic == StateTopic::Signal(Signal::SystemSuspended) {
                 step
             } else {
@@ -331,7 +348,8 @@ fn state_words(
             ]
         }
         StateTopic::Signal(Signal::ClassRefused) => {
-            // `{thread, class asked, refusals}`: the thread by its place in `task.thread.list`.
+            // `{thread, class asked, refusals}`: the thread by its `place` in
+            // `task.thread.list`.
             let (place, class) = word_pair(word);
             [u64::from(place), u64::from(class), count, 0, 0, 0]
         }
@@ -363,10 +381,10 @@ fn state_words(
             [word, version.0, version.1, 0, 0, 0]
         }
         StateTopic::Signal(Signal::TopologyChanged) => [count, 0, 0, 0, 0, 0],
-        StateTopic::Overflowed => [jobs.overflowed, 0, 0, 0, 0, 0],
+        StateTopic::Overflowed => [count, 0, 0, 0, 0, 0],
         StateTopic::StepOverran => [
-            jobs.step_overruns,
-            jobs.last_overran.map_or(0, name_head),
+            count,
+            scheduler.shared.jobs.last_overran().map_or(0, name_head),
             0,
             0,
             0,

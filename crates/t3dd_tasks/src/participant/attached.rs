@@ -212,6 +212,8 @@ pub(crate) fn attach(
             .store(u64::try_from(place).unwrap_or(0) + 1, Ordering::Release);
     }
     let _ = t3dd_journal::register_current_thread();
+    // Its panics are captured by the switch of this scheduler (amendment 25 point 13).
+    crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     attached.place = Some(place);
     attached.arena = Some(WorkerArena::new(shared.account, shared.arena_initial_bytes));
     attached.seeker = Some(Seeker::new(place, occupant));
@@ -611,6 +613,8 @@ impl Drop for AttachedThread {
     fn drop(&mut self) {
         let shared = &self.shared;
         if let Some(place) = self.place {
+            // The thread lives on, no longer for this scheduler: its panics are left alone.
+            crate::diagnostics::capture_for_this_thread(None);
             let slot = &shared.slots[place];
             // No poster finds this thread as the main thread any more; a main thread attached
             // since keeps its mark.

@@ -17,11 +17,12 @@ use t3dd_alloc::CacheAligned;
 use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_topology::{
-    BLOCKING_SHARE, COUNT_HARDWARE_THREADS, FAST_LEVEL_MIN_CAPACITY, FRAME_MIN_SHARE,
+    BLOCKING_SHARE, COUNT_HARDWARE_THREADS, CpuTopology, FAST_LEVEL_MIN_CAPACITY, FRAME_MIN_SHARE,
     HARDWARE_THREADS_NOT_TOLD, ReadBack, SERVICE_MIN_SHARE, Share, ThreadClass, TopologyError,
     TopologySource, WorkerPlan, WorkerRules, plan_workers, read_topology,
 };
 
+use crate::atomics::{Atomics, Hardware};
 use crate::counters::Counter;
 use crate::graph::{
     Determinism, GraphError, GraphSlot, NodeOrigin, NodeReading, SuspendedSystem,
@@ -111,28 +112,43 @@ impl Signal {
     }
 }
 
+/// The generation of a signal and the word of its last change, on a line of their own: the
+/// writer touches one line, never the line of another signal.
+struct SignalEntry {
+    generation: AtomicU64,
+    last: AtomicU64,
+}
+
 /// The counters of generations of the signals, and the word of the last change of each:
-/// written where the change is born, never on the path of a task in steady state (a panic, an
-/// overrun, a failure, an installation, a change of settings or of topology), read by the
-/// pump without a lock. And the request of a rereading of the topology, which the facade
-/// serves (`task.topology.reread`, amendment 25 point 2).
+/// written where the change is born, never on the path of a task in steady state (a panic, the
+/// first overrun of a node in a run, a failure, an installation, a change of settings or of
+/// topology), read by the pump without a lock. And the request of a rereading of the topology,
+/// which the facade serves (`task.topology.reread`, amendment 25 point 2), and the count of
+/// the stacks of panics captured, which the pump writes to the journal (amendment 25 point
+/// 13).
 pub(crate) struct TaskSignals {
-    generations: [CacheAligned<AtomicU64>; Signal::ALL.len()],
-    last: [AtomicU64; Signal::ALL.len()],
+    entries: [CacheAligned<SignalEntry>; Signal::ALL.len()],
     /// `task.overflow_report_interval_ms`, in nanoseconds.
     report_interval_ns: AtomicU64,
     /// A rereading of the topology is asked.
     reread_asked: AtomicBool,
+    /// The stacks of panics kept in the nodes for the pump, counted.
+    stacks_kept: AtomicU64,
 }
 
 impl TaskSignals {
     /// No change yet.
     pub(crate) fn new(config: &SchedulerConfig) -> Self {
         let signals = Self {
-            generations: core::array::from_fn(|_| CacheAligned(AtomicU64::new(0))),
-            last: core::array::from_fn(|_| AtomicU64::new(0)),
+            entries: core::array::from_fn(|_| {
+                CacheAligned(SignalEntry {
+                    generation: AtomicU64::new(0),
+                    last: AtomicU64::new(0),
+                })
+            }),
             report_interval_ns: AtomicU64::new(0),
             reread_asked: AtomicBool::new(false),
+            stacks_kept: AtomicU64::new(0),
         };
         signals.configure(config);
         signals
@@ -147,21 +163,31 @@ impl TaskSignals {
     /// `signal` happened, with `word`: the word first, then the generation, which publishes
     /// it.
     pub(crate) fn raise(&self, signal: Signal, word: u64) {
-        let at = signal.index();
-        self.last[at].store(word, Ordering::Relaxed);
-        self.generations[at].fetch_add(1, Ordering::Release);
+        let entry = &self.entries[signal.index()];
+        entry.last.store(word, Ordering::Relaxed);
+        entry.generation.fetch_add(1, Ordering::Release);
     }
 
     /// The generation of `signal`, and the word of its last change.
     pub(crate) fn read(&self, signal: Signal) -> (u64, u64) {
-        let at = signal.index();
-        let generation = self.generations[at].load(Ordering::Acquire);
-        (generation, self.last[at].load(Ordering::Relaxed))
+        let entry = &self.entries[signal.index()];
+        let generation = entry.generation.load(Ordering::Acquire);
+        (generation, entry.last.load(Ordering::Relaxed))
     }
 
     /// The interval of the reports of overflows and overruns.
     pub(crate) fn report_interval(&self) -> NanoDuration {
         NanoDuration(self.report_interval_ns.load(Ordering::Relaxed))
+    }
+
+    /// A stack of a panic was kept in its node, for the pump.
+    pub(crate) fn stack_kept(&self) {
+        self.stacks_kept.fetch_add(1, Ordering::Release);
+    }
+
+    /// The stacks kept so far.
+    pub(crate) fn stacks_kept(&self) -> u64 {
+        self.stacks_kept.load(Ordering::Acquire)
     }
 }
 
@@ -175,6 +201,37 @@ pub(crate) fn word_pair(word: u64) -> (u32, u32) {
     let low = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
     let high = u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX);
     (high, low)
+}
+
+/// The bits of the slot of a graph in the word of a node: every slot is below `MOST_GRAPHS`.
+const SLOT_BITS: u32 = crate::graph::MOST_GRAPHS.trailing_zeros();
+
+/// The bits of the rank of a node: every rank is below `MOST_NODES`.
+const RANK_BITS: u32 = u32::BITS - crate::graph::MOST_NODES.leading_zeros();
+
+/// The bits of the version of the body, the rest of the word: enough to tell a body from the
+/// one installed after it.
+const VERSION_BITS: u32 = u64::BITS - SLOT_BITS - RANK_BITS;
+
+/// The low bits of the version `version` of a body, as the word of a node keeps them.
+pub(crate) fn version_bits(version: u64) -> u64 {
+    version & ((1_u64 << VERSION_BITS) - 1)
+}
+
+/// The node `node` of the body of version `version` in slot `slot`, in one word: the word
+/// names the node of that body only, never a node of a body installed after it.
+pub(crate) fn node_word(slot: u32, version: u64, node: u32) -> u64 {
+    let slot = u64::from(slot) & ((1_u64 << SLOT_BITS) - 1);
+    let node = u64::from(node) & ((1_u64 << RANK_BITS) - 1);
+    (slot << (RANK_BITS + VERSION_BITS)) | (node << VERSION_BITS) | version_bits(version)
+}
+
+/// The slot, the low bits of the version and the node of `word`.
+pub(crate) fn word_node(word: u64) -> (u32, u64, u32) {
+    let slot = u32::try_from(word >> (RANK_BITS + VERSION_BITS)).unwrap_or(u32::MAX);
+    let node =
+        u32::try_from((word >> VERSION_BITS) & ((1_u64 << RANK_BITS) - 1)).unwrap_or(u32::MAX);
+    (slot, version_bits(word), node)
 }
 
 impl Scheduler {
@@ -201,42 +258,66 @@ pub(crate) fn ask_reread(scheduler: &Scheduler) {
 
 // ----- the stack of a panic -----------------------------------------------------------------
 
-/// Whether the stack of a panic is captured (`task.panic.capture_backtrace`): one value for the
-/// process, as the hook of panics is.
-static CAPTURE_BACKTRACE: AtomicBool = AtomicBool::new(false);
-
 /// The hook of panics is installed once, chained to the one before it.
 static PANIC_HOOK: OnceLock<()> = OnceLock::new();
 
 thread_local! {
+    /// The switch `task.panic.capture_backtrace` of the scheduler this thread runs for: set
+    /// when a worker starts or a thread is attached, taken off when it leaves; none on any
+    /// other thread, whose panics the hook leaves alone.
+    static CAPTURE_SWITCH: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     /// The stack of the last panic of this thread, captured by the hook and taken by the one
     /// who reports the panic.
     static CAUGHT_STACK: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
 }
 
-/// `task.panic.capture_backtrace` (§3.24 point 1, question 5): on, the hook of panics captures
-/// the stack where the panic happens, without resolving it, for the report of the system
-/// that panicked; the hook that was there before still runs after. Off, the hook does
-/// nothing more. Off the frame (start, change of settings).
-pub(crate) fn set_backtrace_capture(on: bool) {
-    CAPTURE_BACKTRACE.store(on, Ordering::Relaxed);
-    if on {
-        PANIC_HOOK.get_or_init(|| {
-            let before = std::panic::take_hook();
-            std::panic::set_hook(Box::new(move |info| {
-                if CAPTURE_BACKTRACE.load(Ordering::Relaxed) {
-                    let stack = Backtrace::force_capture();
-                    // A thread that ends has no slot left: its stack is not kept.
-                    let _ = CAUGHT_STACK.try_with(|caught| {
-                        if let Ok(mut caught) = caught.try_borrow_mut() {
-                            *caught = Some(stack);
-                        }
-                    });
-                }
-                before(info);
-            }));
+/// Installs the hook of panics, once for the process, the hook that was there before still
+/// running after it: on a thread of a scheduler, it captures the stack where the panic
+/// happens when that scheduler's switch is on, without resolving its symbols (the standard
+/// library resolves them only when the stack is written), and writes the place of the stack
+/// at every panic — empty when the switch is off — so that a stack never outlives its panic.
+/// Off the frame (start, change of settings).
+pub(crate) fn install_panic_hook() {
+    PANIC_HOOK.get_or_init(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            capture_here();
+            before(info);
+        }));
+    });
+}
+
+/// What the hook does on the thread that panics.
+fn capture_here() {
+    // A thread that ends has no place left: nothing is kept.
+    let _ = CAPTURE_SWITCH.try_with(|switch| {
+        let Ok(switch) = switch.try_borrow() else {
+            return;
+        };
+        let Some(switch) = switch.as_ref() else {
+            return;
+        };
+        let stack = switch
+            .load(Ordering::Relaxed)
+            .then(Backtrace::force_capture);
+        let _ = CAUGHT_STACK.try_with(|caught| {
+            if let Ok(mut caught) = caught.try_borrow_mut() {
+                *caught = stack;
+            }
         });
-    }
+    });
+}
+
+/// This thread runs for the scheduler whose switch is `switch`, or for none: its panics are
+/// captured by that switch, or left alone, and a stack kept from before is dropped. Off the
+/// frame (a worker that starts, a thread attached or detached).
+pub(crate) fn capture_for_this_thread(switch: Option<&Arc<AtomicBool>>) {
+    let _ = CAPTURE_SWITCH.try_with(|held| {
+        if let Ok(mut held) = held.try_borrow_mut() {
+            *held = switch.map(Arc::clone);
+        }
+    });
+    let _ = take_panic_stack();
 }
 
 /// The stack of the last panic of this thread, when it was captured.
@@ -621,14 +702,17 @@ pub(crate) fn rule_entry(plan: &WorkerPlan) -> WorkerRuleEntry {
 
 /// What a rereading of the topology would change (the dry run of `task.topology.reread`).
 pub(crate) struct RereadPreview {
-    /// Whether the machine read differs from the topology the scheduler follows.
+    /// Whether a rereading would change what the scheduler follows: one of the `changes` at
+    /// least.
     pub(crate) changed: bool,
     /// What changes, one line each.
     pub(crate) changes: Vec<String>,
 }
 
 /// Reads the machine now, on the caller's thread, off the frame, and says what would change
-/// against the topology the scheduler follows: the levels, and the numbers the rule gives.
+/// against the topology the scheduler follows: what a rereading would push — the levels, the
+/// units, the bounds, the domains — and the numbers the rule gives. Where the topology came
+/// from (read, or given) is not compared: a rereading does not push it.
 ///
 /// # Errors
 ///
@@ -637,11 +721,45 @@ pub(crate) fn reread_preview(scheduler: &Scheduler) -> Result<RereadPreview, Top
     let shared = &scheduler.shared;
     let current = lock(&shared.topology).clone();
     let read = read_topology(current.line_bytes(), current.page_bytes())?;
-    let occupying = shared.threads.occupying();
+    Ok(preview(&current, &read, shared.threads.occupying()))
+}
+
+/// What following `read` instead of `current` would change, `occupying` threads taking a core
+/// during the frame.
+fn preview(current: &CpuTopology, read: &CpuTopology, occupying: u32) -> RereadPreview {
     let rules = WorkerRules::default();
-    let before = plan_workers(&current, occupying, &rules);
-    let after = plan_workers(&read, occupying, &rules);
+    let before = plan_workers(current, occupying, &rules);
+    let after = plan_workers(read, occupying, &rules);
     let mut changes = Vec::new();
+    let mut differs = |what: &str, changed: bool| {
+        if changed {
+            changes.push(format!("{what} differ"));
+        }
+    };
+    differs("the levels", current.levels() != read.levels());
+    differs(
+        "the units permitted",
+        current.permitted_units() != read.permitted_units(),
+    );
+    differs(
+        "the units allocated elsewhere",
+        current.units_allocated_elsewhere() != read.units_allocated_elsewhere(),
+    );
+    differs(
+        "the bound of units",
+        current.units_bound() != read.units_bound(),
+    );
+    differs("the quota", current.quota() != read.quota());
+    differs("the cache domains", current.domains() != read.domains());
+    differs(
+        "the memory nodes",
+        current.memory_nodes() != read.memory_nodes(),
+    );
+    differs("the most units", current.units_max() != read.units_max());
+    differs(
+        "the facts absent",
+        current.absent_facts() != read.absent_facts(),
+    );
     let mut compare = |what: &str, old: u32, new: u32| {
         if old != new {
             changes.push(format!("{what}: {old} -> {new}"));
@@ -668,10 +786,10 @@ pub(crate) fn reread_preview(scheduler: &Scheduler) -> Result<RereadPreview, Top
         before.blocking,
         after.blocking,
     );
-    Ok(RereadPreview {
-        changed: read != current,
+    RereadPreview {
+        changed: !changes.is_empty(),
         changes,
-    })
+    }
 }
 
 /// A share, as a command writes it.
@@ -827,12 +945,22 @@ fn probe_limits(main_attached: bool) -> Vec<String> {
 /// `task.topology.get`, read off the frame.
 pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
     let shared = &scheduler.shared;
-    let topology = lock(&shared.topology).clone();
-    let plan = lock(&shared.plan).clone();
-    let status = scheduler.status();
-    let reading = status.throttle;
-    let probes_run = status.counter(Counter::ProbesRun);
-    let level = status.calibration.level;
+    // The topology and its plan of one same call of `apply`: under their two locks, in the
+    // order of every reader (the plan, then the topology).
+    let (plan, topology) = {
+        let plan = lock(&shared.plan);
+        let topology = lock(&shared.topology);
+        (plan.clone(), topology.clone())
+    };
+    let counts = scheduler.worker_counts();
+    let reading = shared.throttle.reading(shared);
+    let diagnosis = shared.throttle.diagnosis(&topology);
+    let probes_run: u64 = shared
+        .slots
+        .iter()
+        .map(|slot| slot.counters.get(Counter::ProbesRun))
+        .sum();
+    let level = shared.throttle.level_report();
     let last = level.last.as_ref();
     let main_attached = shared.main_participant.load(Ordering::Acquire) != 0;
     let levels_in_use = topology.levels_in_use();
@@ -885,9 +1013,9 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
             })
             .collect(),
         rule: rule_entry(&plan),
-        frame_workers: status.counts.frame,
-        service_workers: status.counts.service,
-        blocking_allowed: status.counts.blocking_allowed,
+        frame_workers: counts.frame,
+        service_workers: counts.service,
+        blocking_allowed: counts.blocking_allowed,
         probe: ProbeEntry {
             throttled: tri(reading.throttled, "absent"),
             last_ratio: reading.last_ratio,
@@ -899,7 +1027,7 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
                 .to_owned(),
             slowdown_factor: reading.slowdown_factor,
             level_ratio: reading.level_ratio,
-            level_ratio_source: reading.level_ratio_source.name().to_owned(),
+            level_ratio_source: diagnosis.level_ratio_source.to_owned(),
             main_thread_reread: if main_attached {
                 "available"
             } else {
@@ -931,7 +1059,7 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
             } else {
                 HARDWARE_THREADS_NOT_TOLD.to_owned()
             },
-            room_bytes: reading.measure_room_bytes,
+            room_bytes: diagnosis.measure_room_bytes,
         },
     }
 }
@@ -982,6 +1110,8 @@ fn kind_name(kind: ThreadKind) -> String {
 #[reflect(name = "task.thread", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThreadEntry {
+    /// Its place in the list of the threads: what `task.thread.class_refused` names it by.
+    pub place: u64,
     /// Its name.
     #[reflect(trusted)]
     pub name: String,
@@ -1019,9 +1149,10 @@ pub struct ThreadEntry {
 }
 
 impl ThreadEntry {
-    /// The entry of `record`.
-    fn of(record: &ThreadRecord) -> Self {
+    /// The entry of `record`, at `place` in the list of the threads.
+    fn of(place: usize, record: &ThreadRecord) -> Self {
         Self {
+            place: u64::try_from(place).unwrap_or(u64::MAX),
             name: record.name.clone(),
             role: kind_name(record.kind),
             requested: class_name(record.requested),
@@ -1063,9 +1194,11 @@ pub struct ThreadList {
 pub(crate) fn threads_of(scheduler: &Scheduler) -> ThreadList {
     ThreadList {
         threads: scheduler
-            .thread_list()
+            .shared
+            .threads
+            .list_with_places()
             .iter()
-            .map(ThreadEntry::of)
+            .map(|(place, record)| ThreadEntry::of(*place, record))
             .collect(),
     }
 }
@@ -1129,8 +1262,8 @@ fn worker_entry(
 ) -> WorkerEntry {
     let state = &slot.state;
     let domain = state.domain.load(Ordering::Relaxed);
-    // A place of a queue holds a reference of a task: one word.
-    let entry_bytes = u64::from(u64::BITS / u8::BITS);
+    // A place of a queue holds a reference of a task, in the atomic word of the queue.
+    let entry_bytes = wide(size_of::<<Hardware as Atomics>::I64>());
     WorkerEntry {
         participant: wide(place),
         role: role.to_owned(),
@@ -1217,18 +1350,9 @@ pub struct GraphList {
 /// no graph.
 pub(crate) fn graphs_of(scheduler: &Scheduler) -> GraphList {
     let mut graphs = Vec::new();
-    scheduler.shared.graphs.each_slot(|index, state| {
-        let Ok(body) = state.body.try_borrow() else {
-            return;
-        };
-        let Some(body) = body.as_ref() else {
-            return;
-        };
+    scheduler.shared.graphs.each_body(|slot, state, body| {
         graphs.push(GraphEntry {
-            slot: slot_text(GraphSlot {
-                index,
-                generation: state.reservation.load(Ordering::Acquire),
-            }),
+            slot: slot_text(slot),
             name: body.name.to_owned(),
             version: state.version.load(Ordering::Acquire),
             nodes: u32::try_from(body.nodes.len()).unwrap_or(u32::MAX),
@@ -1455,9 +1579,13 @@ pub(crate) fn timers_of(scheduler: &Scheduler) -> TimerList {
 mod tests {
     use super::*;
 
+    /// The state of the capture lives on the thread that panics: this test, on its own
+    /// thread with its own switch, never meets the switch of a scheduler another test starts.
     #[test]
     fn a_panic_leaves_its_stack_when_capture_is_on() {
-        set_backtrace_capture(true);
+        install_panic_hook();
+        let switch = Arc::new(AtomicBool::new(true));
+        capture_for_this_thread(Some(&switch));
         let caught = std::panic::catch_unwind(|| panic!("a panic of the test"));
         assert!(caught.is_err());
         assert!(
@@ -1465,11 +1593,64 @@ mod tests {
             "the stack of the panic is kept"
         );
         assert!(take_panic_stack().is_none(), "taken once");
-        set_backtrace_capture(false);
+        // A stack not taken does not outlive the next panic, captured or not.
+        let caught = std::panic::catch_unwind(|| panic!("a panic of the test"));
+        assert!(caught.is_err());
+        switch.store(false, Ordering::Relaxed);
         let caught = std::panic::catch_unwind(|| panic!("a panic of the test"));
         assert!(caught.is_err());
         assert!(take_panic_stack().is_none(), "nothing captured when off");
-        set_backtrace_capture(true);
+        // A thread of no scheduler: its panics are left alone.
+        switch.store(true, Ordering::Relaxed);
+        capture_for_this_thread(None);
+        let caught = std::panic::catch_unwind(|| panic!("a panic of the test"));
+        assert!(caught.is_err());
+        assert!(take_panic_stack().is_none(), "not a thread of a scheduler");
+    }
+
+    #[test]
+    fn a_word_names_a_node_of_one_body() {
+        let most_slot = crate::graph::MOST_GRAPHS - 1;
+        let most_node = crate::graph::MOST_NODES;
+        for (slot, version, node) in [(0, 0, 0), (7, 3, 9), (most_slot, u64::MAX, most_node)] {
+            assert_eq!(
+                word_node(node_word(slot, version, node)),
+                (slot, version_bits(version), node)
+            );
+        }
+        assert_ne!(node_word(7, 3, 9), node_word(7, 4, 9), "another body");
+    }
+
+    /// A machine of `levels` levels of four cores, given.
+    fn machine(levels: &[&'static str]) -> CpuTopology {
+        let described = levels
+            .iter()
+            .map(|label| t3dd_topology::LevelDescription::cores(label, 4))
+            .collect();
+        match CpuTopology::from_description(&t3dd_topology::TopologyDescription::of_levels(
+            described, 128, 16_384,
+        )) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn a_rereading_is_changed_only_by_what_it_would_push() {
+        let same = preview(&machine(&["performance"]), &machine(&["performance"]), 0);
+        assert!(!same.changed && same.changes.is_empty());
+        let other = preview(
+            &machine(&["performance"]),
+            &machine(&["performance", "efficiency"]),
+            0,
+        );
+        assert!(other.changed);
+        assert!(
+            other
+                .changes
+                .iter()
+                .any(|change| change.starts_with("levels in use"))
+        );
     }
 
     #[test]

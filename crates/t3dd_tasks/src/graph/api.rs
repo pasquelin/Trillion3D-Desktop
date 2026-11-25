@@ -244,17 +244,7 @@ impl Scheduler {
     /// the frame: it allocates.
     pub fn suspended_systems(&self) -> Vec<SuspendedSystem> {
         let mut found = Vec::new();
-        self.shared.graphs.each_slot(|index, state| {
-            let Ok(body) = state.body.try_borrow() else {
-                return;
-            };
-            let Some(body) = body.as_ref() else {
-                return;
-            };
-            let slot = GraphSlot {
-                index,
-                generation: state.reservation.load(Ordering::Acquire),
-            };
+        self.shared.graphs.each_body(|slot, _, body| {
             for (rank, (node, node_state)) in body.nodes.iter().zip(body.state.iter()).enumerate() {
                 if node_state.suspended.load(Ordering::Acquire) {
                     found.push(SuspendedSystem {
@@ -409,14 +399,14 @@ mod tests {
         else {
             panic!("not attached");
         };
-        let spec = GraphSpec {
-            name: "test",
-            nodes: vec![NodeSpec::new(
+        let spec = GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
                 "finishes",
                 t3dd_base::ModuleName("test"),
                 NodeKind::Exclusive(Box::new(Finishes)),
             )],
-        };
+        );
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
@@ -512,9 +502,9 @@ mod tests {
 
     /// A graph of parallel blocks, then a node that finishes.
     fn blocks_then_finish() -> GraphSpec {
-        GraphSpec {
-            name: "test",
-            nodes: vec![
+        GraphSpec::new(
+            "test",
+            vec![
                 NodeSpec::new(
                     "blocks",
                     t3dd_base::ModuleName("test"),
@@ -526,19 +516,19 @@ mod tests {
                     NodeKind::Exclusive(Box::new(Finishes)),
                 ),
             ],
-        }
+        )
     }
 
     /// A graph of one node that finishes.
     fn finishes() -> GraphSpec {
-        GraphSpec {
-            name: "test",
-            nodes: vec![NodeSpec::new(
+        GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
                 "finishes",
                 t3dd_base::ModuleName("test"),
                 NodeKind::Exclusive(Box::new(Finishes)),
             )],
-        }
+        )
     }
 
     /// Compiles, binds and installs `spec` in `slot`.

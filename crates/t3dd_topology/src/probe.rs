@@ -261,17 +261,56 @@ impl ProbeReference {
 /// elsewhere the ratio measured at start (`measured`, the fact `cpu.level_ratio`), absent
 /// when it is.
 pub fn level_ratio_rule(topology: &CpuTopology, measured: Option<f64>) -> Option<f64> {
+    level_ratio_by_rule(topology, measured).0
+}
+
+/// Which branch of `level_ratio_rule` gave the ratio.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum LevelRatioOrigin {
+    /// One level in use: 1.
+    OneLevel,
+    /// The capacities the system gives.
+    Capacity,
+    /// The ratio measured.
+    Measured,
+    /// None: no capacity and no measure.
+    Unmeasured,
+}
+
+impl LevelRatioOrigin {
+    /// Its name.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::OneLevel => "one_level",
+            Self::Capacity => "capacity",
+            Self::Measured => "measured",
+            Self::Unmeasured => "unmeasured",
+        }
+    }
+}
+
+/// `level_ratio_rule`, with the branch that gave its ratio: the one place the rule is
+/// written.
+pub fn level_ratio_by_rule(
+    topology: &CpuTopology,
+    measured: Option<f64>,
+) -> (Option<f64>, LevelRatioOrigin) {
     if topology.levels_in_use() <= 1 {
-        return Some(1.0);
+        return (Some(1.0), LevelRatioOrigin::OneLevel);
     }
     if topology.capacities_given() {
         // The levels are ordered from the fastest (a topology refuses any other order).
         let mut capacities = topology.used_levels().filter_map(|level| level.capacity);
-        let fastest = capacities.next()?;
-        let slowest = capacities.last().unwrap_or(fastest);
-        return Some(f64::from(fastest) / f64::from(slowest));
+        let ratio = capacities.next().map(|fastest| {
+            let slowest = capacities.last().unwrap_or(fastest);
+            f64::from(fastest) / f64::from(slowest)
+        });
+        return (ratio, LevelRatioOrigin::Capacity);
     }
-    measured.filter(|ratio| ratio.is_finite() && *ratio >= 1.0)
+    match measured.filter(|ratio| ratio.is_finite() && *ratio >= 1.0) {
+        Some(ratio) => (Some(ratio), LevelRatioOrigin::Measured),
+        None => (None, LevelRatioOrigin::Unmeasured),
+    }
 }
 
 /// The factor past which a probe is slow (`throttle_factor_rule`): the ratio of the levels

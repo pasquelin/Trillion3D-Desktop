@@ -28,10 +28,12 @@ use t3dd_topology::{
 
 pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, RunWait, WaitReport};
 pub use config::{
-    Choice, Count, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL,
-    FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
+    Choice, Count, DEFAULT_FACTOR_MARGIN, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION,
+    DEFAULT_REREAD_INTERVAL, DEFAULT_REREAD_INTERVAL_MS, FIXED_TASKS_MIN,
+    FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
     GLOBAL_SLOTS_PER_PARTICIPANT, PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN,
-    PROBE_AGE_INTERVALS, SchedulerConfig, ThrottleConfig, WakePolicy,
+    PROBE_AGE_INTERVALS, PROBE_AGE_LEAST_MS, PROBE_AGE_MOST_MS, ProbeValue, SchedulerConfig,
+    ThrottleConfig, WakePolicy, probe_age_rule_ms,
 };
 pub use context::{NodeRank, TaskContext};
 pub use error::{TaskError, codes};
@@ -40,7 +42,7 @@ pub use scheduler::{
     ApplyReport, CalibrationReport, LevelMeasureReport, Scheduler, SchedulerStatus,
     SpinCalibration, StopReport, TaskHandle, WorkerCounts,
 };
-pub use throttle::{Hysteresis, LevelRatioSource, ThrottleReading};
+pub use throttle::{Hysteresis, ThrottleReading};
 
 pub(crate) use perf_hint::{PerfHintMessage, PerfHintSession};
 pub(crate) use post::{Inboxed, Poster, Route, notify_shelf, post, post_ref, push_to_inbox};

@@ -306,10 +306,8 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
             .collect();
     }
     check_bands(&nodes, &reach)?;
-    let mut body = build(nodes, &order, &rank, &kept);
-    body.name = name;
     Ok(CompiledGraph {
-        body: Arc::new(body),
+        body: Arc::new(build(name, nodes, &order, &rank, &kept)),
     })
 }
 
@@ -388,7 +386,13 @@ fn check_bands(nodes: &[NodeSpec], reach: &Reach) -> Result<(), GraphError> {
 }
 
 /// The body, in the order of the ranks.
-fn build(nodes: Vec<NodeSpec>, order: &[usize], rank: &[usize], kept: &[Vec<usize>]) -> GraphBody {
+fn build(
+    name: &'static str,
+    nodes: Vec<NodeSpec>,
+    order: &[usize],
+    rank: &[usize],
+    kept: &[Vec<usize>],
+) -> GraphBody {
     let count = nodes.len();
     let mut preds = vec![0_u32; count];
     for successors in kept {
@@ -460,5 +464,5 @@ fn build(nodes: Vec<NodeSpec>, order: &[usize], rank: &[usize], kept: &[Vec<usiz
         }
         _ => None,
     };
-    GraphBody::new(bodies, succ_start, succs, final_node, bound)
+    GraphBody::new(name, bodies, succ_start, succs, final_node, bound)
 }

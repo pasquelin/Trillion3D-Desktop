@@ -312,6 +312,16 @@ impl ThreadRegistry {
         lock(&self.records).iter().flatten().cloned().collect()
     }
 
+    /// The threads listed, each with its place in the list: the place a refusal of class
+    /// names (`task.thread.class_refused`).
+    pub(crate) fn list_with_places(&self) -> Vec<(usize, ThreadRecord)> {
+        lock(&self.records)
+            .iter()
+            .enumerate()
+            .filter_map(|(place, record)| record.clone().map(|record| (place, record)))
+            .collect()
+    }
+
     /// The threads listed whose record passes `test`.
     fn count_where(&self, test: impl Fn(&ThreadRecord) -> bool) -> u32 {
         let count = lock(&self.records)

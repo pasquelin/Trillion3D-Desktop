@@ -3,49 +3,29 @@
 //! read, what the two of class `control` change, their plans, their refusals, and the topics
 //! the lot emits. Every test ends within a bound of time, or fails.
 
+mod l5_calls;
+mod l5_common;
+
 use core::num::NonZeroU32;
 use core::time::Duration;
-use std::sync::Arc;
-use std::sync::mpsc;
 use std::time::Instant;
 
-use t3dd_base::{HostKind, HostProfile, ModuleName, NanoDuration, Nanos, SessionSeed};
+use t3dd_base::{HostKind, ModuleName, NanoDuration, Nanos};
+use t3dd_collections::ContentHash;
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, Capabilities, CommandSettingsValues, Envelope,
-    Grants, HostFacts, Plan, Registry, RegistryBuilder, ShippedOutput, SourceId, Status,
-    codes as command_codes,
+    CallRequest, Plan, Registry, SourceId, Status, TopicId, codes as command_codes,
 };
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, GraphList, GraphReport,
-    GraphSpec, LaneList, LaneSpec, LevelRatioSource, NodeKind, NodeSpec, PlanInput, RunOutcome,
-    RunWait, Scheduler, SchedulerConfig, SchedulerHandle, StatusReport, TASK_SET, TaskContext,
-    TaskEvents, TaskFault, TaskKind, TaskPayload, TaskSettingSets, ThreadList, ThrottleConfig,
-    ThrottleEvents, ThrottleReading, TimerList, TimerSpec, TopologyReport, VersionBase, WorkPlan,
-    WorkerList, WorkerRuleEntry, graph_codes, task_codes,
+    GraphSlot, GraphSpec, LaneList, LaneSpec, NodeKind, NodeSpec, PlanInput, RunOutcome, RunWait,
+    Scheduler, StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind, TaskPayload,
+    TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading, TimerList, TimerSpec,
+    TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes, task_codes,
 };
-use t3dd_topology::{
-    AbsentFact, CpuTopology, LevelDescription, ThreadClass, TopologyDescription, TopologyFact,
-};
+use t3dd_topology::{AbsentFact, LevelDescription, ThreadClass, TopologyDescription, TopologyFact};
 
-/// The bound of time of a test: past it, the test fails instead of hanging.
-const LIMIT: Duration = Duration::from_secs(60);
-
-/// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`.
-fn within(body: impl FnOnce() + Send + 'static) {
-    let (sender, receiver) = mpsc::channel();
-    let thread = std::thread::spawn(move || {
-        body();
-        let _ = sender.send(());
-    });
-    match receiver.recv_timeout(LIMIT) {
-        Ok(()) => {}
-        Err(mpsc::RecvTimeoutError::Disconnected) => match thread.join() {
-            Err(payload) => std::panic::resume_unwind(payload),
-            Ok(()) => panic!("the test ended without its result"),
-        },
-        Err(mpsc::RecvTimeoutError::Timeout) => panic!("the test did not end within {LIMIT:?}"),
-    }
-}
+use l5_calls::{call, call_from, result, source};
+use l5_common::{LIMIT, given, one_level, quiet, registry, start, within};
 
 /// Waits until `done`, a millisecond between two tries, at most `LIMIT`: whether it came.
 fn until(mut done: impl FnMut() -> bool) -> bool {
@@ -57,112 +37,6 @@ fn until(mut done: impl FnMut() -> bool) -> bool {
         std::thread::sleep(Duration::from_millis(1));
     }
     true
-}
-
-/// A machine given rather than read: one level of `cores` cores.
-fn one_level(cores: u16) -> CpuTopology {
-    given(TopologyDescription::of_levels(
-        vec![LevelDescription::cores("performance", cores)],
-        128,
-        16_384,
-    ))
-}
-
-/// The topology of `description`.
-fn given(description: TopologyDescription) -> CpuTopology {
-    match CpuTopology::from_description(&description) {
-        Ok(topology) => topology,
-        Err(error) => panic!("a test topology: {error}"),
-    }
-}
-
-/// The settings of a test: two frame workers, one service worker, the probe off.
-fn quiet() -> SchedulerConfig {
-    SchedulerConfig {
-        frame_workers: Count::Set(2),
-        service_workers: Count::Set(1),
-        throttle: ThrottleConfig {
-            probe: false,
-            ..ThrottleConfig::default()
-        },
-        ..SchedulerConfig::default()
-    }
-}
-
-/// A scheduler of `config` on `topology`, held as the facade holds it.
-fn start(config: &SchedulerConfig, topology: &CpuTopology) -> Arc<Scheduler> {
-    match Scheduler::start(config, topology) {
-        Ok(scheduler) => Arc::new(scheduler),
-        Err(error) => panic!("the scheduler starts: {error}"),
-    }
-}
-
-/// The facts of the host of the tests.
-fn host() -> HostFacts {
-    HostFacts {
-        kind: HostKind::Game,
-        profile: HostProfile::Development,
-        output: ShippedOutput::Development,
-        capabilities: Capabilities::NONE,
-        caller_may_wait: true,
-        session_seed: SessionSeed(0x51),
-        steps_per_second: 120,
-        project_fingerprint: 0x7a5c,
-    }
-}
-
-/// A registry with the commands `task.*`, and the scheduler published when given.
-fn registry(scheduler: Option<&Arc<Scheduler>>) -> Registry {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(&[], &settings, host());
-    if let Err(error) = builder.add_set(&TASK_SET) {
-        panic!("the set of the domain `task` is taken: {error}");
-    }
-    if let Some(scheduler) = scheduler
-        && let Err(error) = builder.publish(Box::new(SchedulerHandle::new(scheduler)))
-    {
-        panic!("the scheduler is published: {error}");
-    }
-    match builder.freeze() {
-        Ok(registry) => registry,
-        Err(error) => panic!("the registry freezes: {error}"),
-    }
-}
-
-/// A source of calls of a person on the machine.
-fn source() -> CallSource {
-    CallSource::new(
-        1,
-        CallOrigin::Local,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Person, 0),
-        true,
-    )
-}
-
-/// Makes `request`; the envelope, at once.
-fn call(registry: &Registry, request: CallRequest<'_>) -> Box<Envelope> {
-    let name = request.name.to_owned();
-    let mut source = source();
-    match registry.call(&mut source, request).ready() {
-        Some(envelope) => envelope,
-        None => panic!("{name} answers at once"),
-    }
-}
-
-/// The result of `name` called with `args`, read as `T`.
-fn result<T: t3dd_reflect::Reflect + Clone>(registry: &Registry, name: &str, args: &str) -> T {
-    let envelope = call(registry, CallRequest::json(name, args));
-    assert_eq!(
-        envelope.status,
-        Status::Done,
-        "{name}: {:?}",
-        envelope.error
-    );
-    match envelope.result_as::<T>() {
-        Some(value) => value.clone(),
-        None => panic!("{name} answers its result"),
-    }
 }
 
 fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
@@ -224,18 +98,20 @@ fn task_commands_enter_the_registry() {
 
 #[test]
 fn commands_without_a_scheduler_say_so() {
-    let registry = registry(None);
-    let envelope = call(&registry, CallRequest::json("task.status", "{}"));
-    assert_eq!(envelope.error_code(), Some(command_codes::UNAVAILABLE));
-    // The scheduler gone (the facade stopped it), the commands are told it stops.
-    let scheduler = start(&quiet(), &one_level(2));
-    let registry = self::registry(Some(&scheduler));
-    drop(scheduler);
-    let envelope = call(&registry, CallRequest::json("task.topology.get", "{}"));
-    assert_eq!(
-        envelope.error_code().map(|code| code.as_str()),
-        Some("task.stopping")
-    );
+    within(|| {
+        let none = registry(None);
+        let envelope = call(&none, CallRequest::json("task.status", "{}"));
+        assert_eq!(envelope.error_code(), Some(command_codes::UNAVAILABLE));
+        // The scheduler gone (the facade stopped it), the commands are told it stops.
+        let scheduler = start(&quiet(), &one_level(2));
+        let published = registry(Some(&scheduler));
+        drop(scheduler);
+        let envelope = call(&published, CallRequest::json("task.topology.get", "{}"));
+        assert_eq!(
+            envelope.error_code().map(|code| code.as_str()),
+            Some("task.stopping")
+        );
+    });
 }
 
 #[test]
@@ -254,13 +130,20 @@ fn status_reports_the_scheduler() {
         assert!(status.suspended_systems.is_empty());
         assert_eq!(status.perf_hint, "absent");
         // A task of a frame counted, then the counters cleared by the command.
-        assert!(until(|| {
-            nudge(&scheduler);
-            let status: StatusReport = result(&registry, "task.status", "{}");
+        let tasks_frame = |registry: &Registry| -> u64 {
+            let status: StatusReport = result(registry, "task.status", "{}");
             status
                 .counters
                 .iter()
-                .any(|counter| counter.name == "tasks_frame" && counter.value > 0)
+                .find(|counter| counter.name == "tasks_frame")
+                .map_or(0, |counter| counter.value)
+        };
+        assert!(until(|| nudge(&scheduler) && tasks_frame(&registry) > 0));
+        // Nothing posted any more: the count settles once the tasks in flight ended.
+        assert!(until(|| {
+            let before = tasks_frame(&registry);
+            std::thread::sleep(Duration::from_millis(5));
+            scheduler.status().pool_in_use == 0 && tasks_frame(&registry) == before
         }));
         let plan = call(
             &registry,
@@ -273,13 +156,7 @@ fn status_reports_the_scheduler() {
         );
         let cleared = call(&registry, CallRequest::json("task.counter.clear", "{}"));
         assert_eq!(cleared.status, Status::Done);
-        let status: StatusReport = result(&registry, "task.status", "{}");
-        assert!(
-            status
-                .counters
-                .iter()
-                .all(|counter| counter.name != "tasks_frame" || counter.value <= 1)
-        );
+        assert_eq!(tasks_frame(&registry), 0, "no task ran since");
     });
 }
 
@@ -436,14 +313,14 @@ fn suspended_system_listed_and_resumed() {
             Ok(slot) => slot,
             Err(error) => panic!("{error}"),
         };
-        let compiled = match scheduler.compile_graph(GraphSpec {
-            name: "test.systems",
-            nodes: vec![NodeSpec::new(
+        let compiled = match scheduler.compile_graph(GraphSpec::new(
+            "test.systems",
+            vec![NodeSpec::new(
                 "test.failing",
                 MODULE,
                 NodeKind::Parallel(Box::new(Panics)),
             )],
-        }) {
+        )) {
             Ok(compiled) => compiled,
             Err(error) => panic!("{error}"),
         };
@@ -495,6 +372,14 @@ fn suspended_system_listed_and_resumed() {
         };
         assert_eq!(plan.changes.len(), 1);
         assert_eq!(scheduler.suspended_systems().len(), 1);
+        // Without the scope `admin`, refused: it stays suspended.
+        let refused = call_from(
+            &mut source(false),
+            &registry,
+            CallRequest::json("task.system.resume", resume),
+        );
+        assert_eq!(refused.error_code(), Some(command_codes::PERMISSION_DENIED));
+        assert_eq!(scheduler.suspended_systems().len(), 1);
         // Resumed.
         let resumed = call(&registry, CallRequest::json("task.system.resume", resume));
         assert_eq!(resumed.status, Status::Done, "{:?}", resumed.error);
@@ -534,12 +419,18 @@ fn workers_threads_lanes_and_timers_are_listed() {
         );
         assert_eq!(refused.error_code(), Some(command_codes::INVALID_ARGUMENTS));
         let threads: ThreadList = result(&registry, "task.thread.list", "{}");
-        assert!(
-            threads
-                .threads
-                .iter()
-                .any(|thread| thread.role == "worker:frame" && thread.state == "ok")
-        );
+        // A frame worker took its class, or the system refused it without privilege, and
+        // said why (amendment 25 point 13).
+        assert!(threads.threads.iter().any(|thread| {
+            thread.role == "worker:frame"
+                && (thread.state == "ok"
+                    || (thread.state == "refused" && !thread.refusal.is_empty()))
+        }));
+        // Each thread by its own place in the list.
+        let mut places: Vec<u64> = threads.threads.iter().map(|thread| thread.place).collect();
+        places.sort_unstable();
+        places.dedup();
+        assert_eq!(places.len(), threads.threads.len());
         let lane = match scheduler.open_lane(LaneSpec {
             name: "test.lane",
             max_concurrent: NonZeroU32::MIN,
@@ -589,8 +480,6 @@ fn reading(throttled: Option<bool>) -> ThrottleReading {
         slowdown_factor: Some(1.7),
         level_ratio: Some(1.36),
         main_thread_rereads: 0,
-        level_ratio_source: LevelRatioSource::Measured,
-        measure_room_bytes: None,
     }
 }
 
@@ -624,8 +513,8 @@ fn throttle_events_follow_the_fact() {
         "absent: nothing said"
     );
     assert!(
-        events.observe(&registry, &reading(Some(true))),
-        "back from absent: said again"
+        !events.observe(&registry, &reading(Some(true))),
+        "back from absent, unchanged: not said again"
     );
     assert!(
         events.observe(&registry, &reading(Some(false))),
@@ -634,6 +523,18 @@ fn throttle_events_follow_the_fact() {
     assert!(
         !events.observe(&registry, &reading(Some(false))),
         "unchanged"
+    );
+    assert!(
+        events.observe(&registry, &reading(Some(true))),
+        "task.throttled again"
+    );
+    assert!(
+        !events.observe(&registry, &reading(None)),
+        "absent: nothing said"
+    );
+    assert!(
+        events.observe(&registry, &reading(Some(false))),
+        "throttled, absent, then false: task.unthrottled"
     );
 }
 
@@ -750,6 +651,29 @@ fn topology_reread_asks_the_facade() {
     });
 }
 
+/// The words of every event of `topic` told so far, oldest first.
+fn payloads(
+    registry: &Registry,
+    sorter: &mut t3dd_command::EventSorter,
+    topic: TopicId,
+) -> Vec<[u64; t3dd_command::EVENT_PAYLOAD_WORDS]> {
+    registry.sort_events(sorter);
+    registry
+        .read_events(&[topic], 0, usize::MAX)
+        .events
+        .iter()
+        .map(|record| record.payload)
+        .collect()
+}
+
+/// The first eight bytes of the hash of `text`: how an event names a node.
+fn name_head(text: &str) -> u64 {
+    let hash = ContentHash::of(text.as_bytes());
+    let mut head = [0_u8; size_of::<u64>()];
+    head.copy_from_slice(&hash.0[..size_of::<u64>()]);
+    u64::from_le_bytes(head)
+}
+
 #[test]
 fn realtime_audio_refusal_is_visible() {
     within(|| {
@@ -759,6 +683,9 @@ fn realtime_audio_refusal_is_visible() {
             .topic("task.thread.class_refused")
             .unwrap_or_else(|| panic!("declared"));
         assert!(registry.subscribe(SourceId::live(9), &[topic]).is_some());
+        let Some(mut sorter) = registry.event_sorter() else {
+            panic!("the sorter of the registry");
+        };
         let mut events = TaskEvents::new(&registry, &scheduler);
         let thread = match scheduler.spawn_dedicated(
             DedicatedSpec {
@@ -793,12 +720,43 @@ fn realtime_audio_refusal_is_visible() {
         assert_eq!(entry.refusal, "unavailable_on_platform");
         assert_eq!(entry.fallback, "critical");
         assert!(!entry.read_back.is_empty());
-        // The topic tells it.
-        assert_eq!(events.observe(&registry, &scheduler), 1);
+        // The topic tells it, by the place of the thread in `task.thread.list`: the record is
+        // written before the signal is raised, so the pump may see it a little later.
+        assert!(until(|| events.observe(&registry, &scheduler) == 1));
         assert_eq!(events.observe(&registry, &scheduler), 0, "told once");
+        let told = payloads(&registry, &mut sorter, topic);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0][0], entry.place, "the thread by its place");
         thread.request_stop();
         assert!(until(|| thread.is_finished()));
     });
+}
+
+/// Compiles, binds and installs the graph `name` of one node `node` that panics in `slot`.
+fn install_panicking(
+    scheduler: &Scheduler,
+    slot: GraphSlot,
+    name: &'static str,
+    node: &'static str,
+) {
+    let compiled = match scheduler.compile_graph(GraphSpec::new(
+        name,
+        vec![NodeSpec::new(
+            node,
+            MODULE,
+            NodeKind::Parallel(Box::new(Panics)),
+        )],
+    )) {
+        Ok(compiled) => compiled,
+        Err(error) => panic!("{error}"),
+    };
+    let bound = match compiled.bind(&mut ()) {
+        Ok(bound) => bound,
+        Err(refused) => panic!("{}", refused.node),
+    };
+    if let Err(refused) = scheduler.install_graph(slot, bound) {
+        panic!("{}", refused.error);
+    }
 }
 
 #[test]
@@ -817,37 +775,26 @@ fn state_topics_follow_the_scheduler() {
         .collect();
         assert_eq!(topics.len(), 3);
         assert!(registry.subscribe(SourceId::live(11), &topics).is_some());
+        let Some(mut sorter) = registry.event_sorter() else {
+            panic!("the sorter of the registry");
+        };
         let mut events = TaskEvents::new(&registry, &scheduler);
         assert_eq!(events.observe(&registry, &scheduler), 0, "nothing changed");
-        // One worker less: `task.workers.changed`.
+        // One worker less: `task.workers.changed`, with the numbers applied.
         config.frame_workers = Count::Set(1);
         if let Err(error) = scheduler.apply(&config, &one_level(4)) {
             panic!("{error}");
         }
         assert_eq!(events.observe(&registry, &scheduler), 1);
+        let workers = payloads(&registry, &mut sorter, topics[0]);
+        assert_eq!(workers.len(), 1);
+        assert_eq!((workers[0][0], workers[0][1]), (1, 1), "frame, service");
         // A graph installed, then a system that panics: two more topics.
         let slot = match scheduler.reserve_graph_slot() {
             Ok(slot) => slot,
             Err(error) => panic!("{error}"),
         };
-        let compiled = match scheduler.compile_graph(GraphSpec {
-            name: "test.panics",
-            nodes: vec![NodeSpec::new(
-                "test.failing",
-                MODULE,
-                NodeKind::Parallel(Box::new(Panics)),
-            )],
-        }) {
-            Ok(compiled) => compiled,
-            Err(error) => panic!("{error}"),
-        };
-        let bound = match compiled.bind(&mut ()) {
-            Ok(bound) => bound,
-            Err(refused) => panic!("{}", refused.node),
-        };
-        if let Err(refused) = scheduler.install_graph(slot, bound) {
-            panic!("{}", refused.error);
-        }
+        install_panicking(&scheduler, slot, "test.panics", "test.failing");
         assert_eq!(events.observe(&registry, &scheduler), 1, "installed");
         let mut me = match scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
@@ -855,15 +802,39 @@ fn state_topics_follow_the_scheduler() {
             Ok(me) => me,
             Err(error) => panic!("{error}"),
         };
-        let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
-            Ok(ticket) => ticket,
-            Err(error) => panic!("{error}"),
+        let run = |me: &mut t3dd_tasks::AttachedThread| {
+            let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
+                Ok(ticket) => ticket,
+                Err(error) => panic!("{error}"),
+            };
+            assert!(matches!(
+                me.wait(ticket),
+                Ok(RunWait::Finished(RunOutcome::Done))
+            ));
         };
-        assert!(matches!(
-            me.wait(ticket),
-            Ok(RunWait::Finished(RunOutcome::Done))
-        ));
+        run(&mut me);
         assert_eq!(events.observe(&registry, &scheduler), 1, "suspended");
+        let suspended = payloads(&registry, &mut sorter, topics[2]);
+        assert_eq!(suspended.len(), 1);
+        assert_eq!(suspended[0][0], u64::from(slot.index()));
+        assert_eq!(
+            suspended[0][3],
+            name_head("test.failing"),
+            "the node by its name"
+        );
+        // Another graph in the slot before the next service point: the event names no node,
+        // never a node of the graph installed after.
+        install_panicking(&scheduler, slot, "test.other", "test.other_failing");
+        run(&mut me);
+        install_panicking(&scheduler, slot, "test.third", "test.third_node");
+        assert_eq!(
+            events.observe(&registry, &scheduler),
+            2,
+            "installed, suspended"
+        );
+        let suspended = payloads(&registry, &mut sorter, topics[2]);
+        assert_eq!(suspended.len(), 2);
+        assert_eq!(suspended[1][3], 0, "the graph was replaced: no name");
         drop(me);
     });
 }

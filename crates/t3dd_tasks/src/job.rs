@@ -714,6 +714,20 @@ impl JobTable {
         }
     }
 
+    /// The tokens a full shelf refused and the steps past their budget, so far: what the pump
+    /// of the topics compares at each service point, two reads (lot L5).
+    pub(crate) fn overflow_counts(&self) -> (u64, u64) {
+        (
+            self.overflowed.load(Ordering::Relaxed),
+            self.step_overruns.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The last job whose step passed its budget, read only when `task.step_overran` is told.
+    pub(crate) fn last_overran(&self) -> Option<&'static str> {
+        copy_cell(&self.last_overran)
+    }
+
     /// What the jobs did, for `task.status`.
     pub(crate) fn status(&self) -> JobStatus {
         let total = u32::try_from(self.places.len()).unwrap_or(u32::MAX);

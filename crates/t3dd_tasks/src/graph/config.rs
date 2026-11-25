@@ -3,6 +3,7 @@
 //! once, kept as atomics the workers read without a lock.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// What a panic in a system does (`task.panic.on_system`, §3.24 point 1).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -93,6 +94,9 @@ pub(crate) struct GraphTunables {
     pub(crate) cost_sample_period: AtomicU32,
     pub(crate) node_timing: AtomicBool,
     pub(crate) panic_stop: AtomicBool,
+    /// `task.panic.capture_backtrace` of this scheduler: the switch its threads carry, read by
+    /// the hook of panics on the thread that panics (amendment 25 point 13).
+    pub(crate) capture_backtrace: Arc<AtomicBool>,
     /// `shuffle_seed`, and whether it is set.
     pub(crate) shuffle_seed: AtomicU64,
     pub(crate) shuffle_on: AtomicU8,
@@ -112,6 +116,7 @@ impl GraphTunables {
             cost_sample_period: AtomicU32::new(0),
             node_timing: AtomicBool::new(false),
             panic_stop: AtomicBool::new(false),
+            capture_backtrace: Arc::new(AtomicBool::new(false)),
             shuffle_seed: AtomicU64::new(0),
             shuffle_on: AtomicU8::new(0),
         };
@@ -142,7 +147,11 @@ impl GraphTunables {
         self.node_timing.store(config.node_timing, relaxed);
         self.panic_stop
             .store(config.panic_on_system == PanicPolicy::Stop, relaxed);
-        crate::diagnostics::set_backtrace_capture(config.capture_backtrace);
+        self.capture_backtrace
+            .store(config.capture_backtrace, relaxed);
+        if config.capture_backtrace {
+            crate::diagnostics::install_panic_hook();
+        }
         self.shuffle_seed
             .store(config.shuffle_seed.unwrap_or(0), relaxed);
         self.shuffle_on

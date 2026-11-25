@@ -21,11 +21,11 @@ thread, and never slow a frame down.
 | `task.status` | the workers of each family, asleep or searching; the counters (tasks run per band, steals, sleeps, wakes, overflows, blocking waits); the reserves in use; the background jobs paused for energy and why; the timers; the systems suspended after a panic |
 | `task.topology.get` | the levels of cores, the domains of cache, the facts the system did not give and why; the rule that picks the numbers of workers, its constants, and what it gives on this machine; the speed probe |
 | `task.worker.list` | one line per worker or attached thread: its role, its state, its class asked and read back, where it is placed, the memory of its queues, its own counters; `family` keeps one family |
-| `task.thread.list` | every thread the scheduler made or attached, with its class; a class the system refused shows as `refused`, with the class it took |
+| `task.thread.list` | every thread the scheduler made or attached, by its place in the list, with its class; a class the system refused shows as `refused`, with why and the class it took |
 | `task.graph.list` | the graphs installed, by slot, and whether a run is in flight |
 | `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the cost learnt per row, the batches that overran their budget, whether the node is suspended |
 | `task.lane.list`, `task.timer.list` | the ordered lanes and the timers armed |
-| `task.probe.status` | whether the probe of allocations per task is built into this program (option `allocation-probe` of the scheduler, for a program of diagnosis), and the tasks it saw allocate; it reads the count of the whole process, so play the probed graph on one participant |
+| `task.probe.status` | whether the probe of allocations per task is built into this program (option `allocation-probe` of the scheduler, for a program of diagnosis), and the tasks it saw allocate — a task run inside another counts for itself, not for the other; it reads the count of the whole process, so play the probed graph on one participant |
 | `task.topology.simulate` | what the rule of the workers would give on another machine you describe: its levels, their cores, a quota; nothing is read nor changed |
 
 From a terminal:
@@ -43,17 +43,18 @@ change and changes nothing:
 
 | Command | Effect |
 |---------|--------|
-| `task.system.resume` | runs again, from the next step, a system that was suspended after a panic; `slot` limits it to one graph. In a shipped game, it needs the scope `admin`. |
+| `task.system.resume` | runs again, from the next step, a system that was suspended after a panic; `slot` limits it to one graph. It needs the scope `admin`. |
 | `task.counter.clear` | sets every counter back to zero |
 | `task.topology.reread` | asks the engine to read the machine again now; the dry run reads it on the spot and says what would change |
 
 The scheduler also tells what changes, as topics you subscribe to with `event.subscribe`:
 `task.system_suspended` and `task.system_resumed`, `task.thread.class_refused` (the system
-did not give a thread the class asked; `task.thread.list` shows why, and the class taken
-instead), `task.topology.changed`, `task.workers.changed`, `task.graph.installed`,
+did not give a thread the class asked; its first number is the thread's place in
+`task.thread.list`, which shows why, and the class taken instead), `task.topology.changed`, `task.workers.changed`, `task.graph.installed`,
 `task.run.failed`, and, at most once per `task.overflow_report_interval_ms` each,
-`task.batch_overran`, `task.step_overran` and `task.overflowed`. An event carries numbers
-only; the commands above give the names.
+`task.batch_overran` (once per node and per run), `task.step_overran` and
+`task.overflowed`. An event carries numbers only; the commands above give the names. An
+event about a node of a graph replaced since names no node.
 
 ## When a system panics
 
@@ -66,7 +67,9 @@ Fix the cause, then call `task.system.resume` with the system's name: the topic
 `task.system_resumed` tells the subscribers. A system of the engine itself (not one of
 yours) that panics stops the engine in order instead. With
 `task.panic.capture_backtrace` (on by default), the journal also has the stack where the
-panic happened. To fail at the first panic — for a
+panic happened, one line per record after the line of the panic: it is captured where the
+panic happens and written, its names resolved, at the engine's next service point, never
+during the frame. To fail at the first panic — for a
 continuous integration — set `task.panic.on_system = "stop"`.
 
 ## Is the machine slowing the game down?
@@ -86,7 +89,10 @@ it at start; you can give it yourself in the settings file of a platform,
 for instance, on Apple systems, a process kept on the slow cores from its launch looks like
 a healthy one.
 
-The probe costs nothing when it is off: `task.throttle.probe = "off"`.
+The probe costs nothing when it is off: `task.throttle.probe = "off"`. Setting
+`task.throttle.slowdown_factor`, `task.throttle.release_factor` or
+`task.throttle.level_ratio` to an empty value blocks it too: no rule gives it a number
+back.
 
 ## What you can change
 

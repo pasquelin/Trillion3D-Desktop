@@ -17,17 +17,17 @@ use t3dd_settings::{
     SettingsBuilder, SettingsError,
 };
 use t3dd_topology::{
-    CpuQuota, CpuTopology, FAST_LEVEL_MIN_CAPACITY, LevelDescription, LevelLabel, Placement,
-    SystemKind, ThermalLevel, ThreadClass, TopologyDescription, WorkerPlan, WorkerRules,
-    level_ratio_rule, placement_rule, plan_workers, release_factor_rule, throttle_factor_rule,
+    CpuTopology, FAST_LEVEL_MIN_CAPACITY, LevelDescription, LevelLabel, Placement, SystemKind,
+    ThermalLevel, ThreadClass, TopologyDescription, WorkerPlan, WorkerRules, level_ratio_rule,
+    placement_rule, plan_workers, release_factor_rule, throttle_factor_rule,
 };
 
 use crate::graph::PanicPolicy;
 use crate::job::{JOB_SLOTS_MIN, JOB_SLOTS_PER_PARTICIPANT};
 use crate::participant::{
-    Choice, Count, FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground,
-    GLOBAL_SLOTS_MIN, GLOBAL_SLOTS_PER_PARTICIPANT, PROBE_AGE_INTERVALS, SchedulerConfig,
-    WakePolicy, fraction_of,
+    Choice, Count, DEFAULT_FACTOR_MARGIN, DEFAULT_REREAD_INTERVAL_MS, FIXED_TASKS_MIN,
+    FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
+    GLOBAL_SLOTS_PER_PARTICIPANT, ProbeValue, SchedulerConfig, WakePolicy, probe_age_rule_ms,
 };
 
 /// The module that declares the settings `task.*`: the foundation's domain `task`.
@@ -47,10 +47,6 @@ const OCCUPIED_UNITS: &str = "cpu.occupied_units";
 const LEVEL_RATIO_FACT: &str = "cpu.level_ratio";
 /// The system.
 const OS: &str = "os";
-
-/// The period a fraction of processor time is written in, in microseconds, to give the rule
-/// a quota: the rule reads only the quotient of the two, never this number.
-const QUOTA_PERIOD_US: u64 = 1_000_000;
 
 /// The topology the facts describe: each level with the units the process may use on it, one
 /// thread per core, no capacity (the fact does not carry it), the count of units allowed and
@@ -86,12 +82,8 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
         .float(QUOTA)
         .filter(|share| *share > 0.0 && *share < 1.0)
         .map(|share| {
-            let units: u64 = levels.iter().map(|level| u64::from(level.available)).sum();
-            CpuQuota {
-                runtime_us: fraction_of(NanoDuration(units.saturating_mul(QUOTA_PERIOD_US)), share)
-                    .max(1),
-                period_us: QUOTA_PERIOD_US,
-            }
+            let units: u32 = levels.iter().map(|level| level.available).sum();
+            super::quota_of(f64::from(units) * share)
         });
     CpuTopology::from_description(&description).ok()
 }
@@ -313,21 +305,25 @@ fn release_factor_setting_rule(view: &FactView<'_>) -> SettingValue {
     optional_float(release_factor_rule(factor))
 }
 
-/// `task.throttle.max_probe_age_ms`: ten intervals of rereading.
+/// `task.throttle.max_probe_age_ms`: ten intervals of rereading, within the bounds of the
+/// setting — what the scheduler applies (`ThrottleConfig::probe_age_limit`).
 fn probe_age_rule(view: &FactView<'_>) -> SettingValue {
     let interval = view
         .setting(REREAD_INTERVAL)
         .and_then(SettingValue::as_unsigned)
         .unwrap_or(u64::from(DEFAULT_REREAD_INTERVAL_MS));
-    SettingValue::Unsigned(interval.saturating_mul(PROBE_AGE_INTERVALS))
+    SettingValue::Unsigned(probe_age_rule_ms(interval))
 }
 
-/// The default of `task.throttle.factor_margin`, which the rule of the factor reads when the
-/// registry gives none: written once, here and in the attribute of the field through it.
-const DEFAULT_FACTOR_MARGIN: f64 = 0.25;
-/// The default of `task.topology.reread_interval_ms`, which the rule of the age reads when
-/// the registry gives none: written once, like the margin.
-const DEFAULT_REREAD_INTERVAL_MS: u32 = 2_000;
+/// A value of the probe as the author left it: to the rule when not authored, or its number,
+/// or empty — the probe blocked.
+fn probe_value(authored: bool, value: Option<f64>) -> ProbeValue {
+    match (authored, value) {
+        (false, _) => ProbeValue::Rule,
+        (true, Some(value)) => ProbeValue::Set(value),
+        (true, None) => ProbeValue::Empty,
+    }
+}
 
 // ----- the closed choices ------------------------------------------------------------------
 
@@ -1519,12 +1515,10 @@ impl TaskSettingSets {
             probe.most_iterations = iterations;
         }
         probe.min_resolution_multiple = throttle.min_resolution_multiple;
-        probe.slowdown_factor =
-            authored_or(authored(SLOWDOWN_FACTOR), throttle.slowdown_factor).flatten();
-        probe.release_factor =
-            authored_or(authored(RELEASE_FACTOR), throttle.release_factor).flatten();
+        probe.slowdown_factor = probe_value(authored(SLOWDOWN_FACTOR), throttle.slowdown_factor);
+        probe.release_factor = probe_value(authored(RELEASE_FACTOR), throttle.release_factor);
         probe.factor_margin = throttle.factor_margin;
-        probe.level_ratio = authored_or(authored(LEVEL_RATIO), throttle.level_ratio).flatten();
+        probe.level_ratio = probe_value(authored(LEVEL_RATIO), throttle.level_ratio);
         probe.level_calibration = NanoDuration(u64::from(throttle.level_calibration_ms) * MS);
         probe.level_interrupt_factor = throttle.level_interrupt_factor;
         probe.level_least_durations = throttle.level_least_durations;

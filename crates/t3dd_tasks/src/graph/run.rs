@@ -11,6 +11,7 @@
 use core::any::Any;
 use core::panic::AssertUnwindSafe;
 use core::sync::atomic::Ordering;
+use std::backtrace::Backtrace;
 use std::sync::Arc;
 
 use t3dd_alloc::TaskScratch;
@@ -32,7 +33,7 @@ use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
 use crate::fixed::WaitFor;
 use crate::participant::{
     Family, Inboxed, NodeRank, Occupant, Poster, Route, Shared, TaskContext, close_frame_run,
-    post_ref, push_to_inbox, run_pooled, unpark_participant,
+    post_ref, push_to_inbox, put_cell, run_pooled, unpark_participant,
 };
 use crate::queue::{Band, HALF_WORD, Shelf, TaskRef};
 
@@ -517,10 +518,12 @@ pub(crate) fn run_task(
         // A child runs with its parent's node, at any depth: its own children count there;
         // a panic in it is one of the node's (amendment 14 points 2 and 3).
         let of_node = exec.node_of(node);
-        if let Some(payload) = run_pooled(shared, place, band, scratch, pooled, of_node)
-            && exec.panicked(node)
-        {
-            exec.report_panic(node, panic_message(payload.as_ref()));
+        if let Some(payload) = run_pooled(shared, place, band, scratch, pooled, of_node) {
+            // Its stack first: nothing that runs after can put another in its place.
+            let stack = crate::diagnostics::take_panic_stack();
+            if exec.panicked(node) {
+                exec.report_panic(node, panic_message(payload.as_ref()), stack);
+            }
         }
     }
     exec.run_chain(task);
@@ -881,11 +884,15 @@ impl<'a> Exec<'a> {
             .is_ok()
         {
             self.shared.graphs.set_failure_code(self.index, code);
-            self.shared.signals.raise(
-                crate::diagnostics::Signal::RunFailed,
-                crate::diagnostics::pair_word(self.index, node),
-            );
+            self.shared
+                .signals
+                .raise(crate::diagnostics::Signal::RunFailed, self.node_word(node));
         }
+    }
+
+    /// Node `node` of the body this run plays, as a signal names it.
+    fn node_word(&self, node: u32) -> u64 {
+        crate::diagnostics::node_word(self.index, self.state.version.load(Ordering::Acquire), node)
     }
 
     /// Whether the run failed.
@@ -933,9 +940,12 @@ impl<'a> Exec<'a> {
             && let Some(NodeTask::Parallel(task)) =
                 body.nodes.get(node as usize).map(|body| &body.task)
             && let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| task.finish()))
-            && self.panicked(node)
         {
-            self.report_panic(node, panic_message(payload.as_ref()));
+            // Its stack first: nothing that runs after can put another in its place.
+            let stack = crate::diagnostics::take_panic_stack();
+            if self.panicked(node) {
+                self.report_panic(node, panic_message(payload.as_ref()), stack);
+            }
         }
         body.reset(node);
         let run = &self.state.run;
@@ -1145,8 +1155,11 @@ impl<'a> Exec<'a> {
                 let plan = match std::panic::catch_unwind(AssertUnwindSafe(|| task.plan(&input))) {
                     Ok(plan) => plan,
                     Err(payload) => {
+                        // Its stack first: nothing that runs after can put another in its
+                        // place.
+                        let stack = crate::diagnostics::take_panic_stack();
                         if self.panicked(node) {
-                            self.report_panic(node, panic_message(payload.as_ref()));
+                            self.report_panic(node, panic_message(payload.as_ref()), stack);
                         }
                         self.end_node(node, false);
                         return;
@@ -1386,8 +1399,10 @@ impl<'a> Exec<'a> {
             Ok(Ok(())) => {}
             Ok(Err(fault)) => self.fail(node, fault.code),
             Err(payload) => {
+                // Its stack first: nothing that runs after can put another in its place.
+                let stack = crate::diagnostics::take_panic_stack();
                 if self.panicked(node) {
-                    self.report_panic(node, panic_message(payload.as_ref()));
+                    self.report_panic(node, panic_message(payload.as_ref()), stack);
                 }
             }
         }
@@ -1402,12 +1417,15 @@ impl<'a> Exec<'a> {
         let budget = self.shared.tunables.batch_budget_ns.load(Ordering::Relaxed);
         if budget > 0 && took.0 > budget {
             state.overruns.fetch_add(1, Ordering::Relaxed);
-            state.overruns_run.fetch_add(1, Ordering::Relaxed);
             state.longest_ns.fetch_max(took.0, Ordering::Relaxed);
-            self.shared.signals.raise(
-                crate::diagnostics::Signal::BatchOverran,
-                crate::diagnostics::pair_word(self.index, node),
-            );
+            // Told once per node and per run, at its first overrun: the batches after it
+            // touch no line of the signals.
+            if state.overruns_run.fetch_add(1, Ordering::Relaxed) == 0 {
+                self.shared.signals.raise(
+                    crate::diagnostics::Signal::BatchOverran,
+                    self.node_word(node),
+                );
+            }
         }
         let rows = state.rows.load(Ordering::Relaxed);
         let total = state.blocks.load(Ordering::Relaxed);
@@ -1462,39 +1480,35 @@ impl<'a> Exec<'a> {
             state.suspended.store(true, Ordering::Release);
             self.shared.signals.raise(
                 crate::diagnostics::Signal::SystemSuspended,
-                crate::diagnostics::pair_word(self.index, node),
+                self.node_word(node),
             );
         }
         first
     }
 
     /// Writes the panic of node `node` to the journal, at the level `error`: once per node and
-    /// per step for a system suspended (its flag was set by the batch that reports).
-    fn report_panic(&self, node: u32, message: &str) {
-        let Some(spec) = self.body.nodes.get(node as usize) else {
+    /// per step for a system suspended (its flag was set by the batch that reports). Its
+    /// stack, captured by the hook of panics without its symbols (`task.panic.capture_backtrace`,
+    /// §3.24 point 1, question 5), is kept in the node: the pump of the topics resolves and
+    /// writes it at a service point, off the frame (amendment 25 point 13).
+    fn report_panic(&self, node: u32, message: &str, stack: Option<Backtrace>) {
+        let (Some(spec), Some(state)) = (
+            self.body.nodes.get(node as usize),
+            self.body.state.get(node as usize),
+        ) else {
             return;
         };
-        match crate::diagnostics::take_panic_stack() {
-            // `task.panic.capture_backtrace`: the stack where the panic happened, captured by
-            // the hook of panics (§3.24 point 1, question 5); the standard library resolves
-            // its symbols only here, at its writing, on this path of a panic.
-            Some(stack) => t3dd_journal::journal!(
-                error,
-                "task",
-                "the node `{}` of the module `{}` panicked: {}\n{}",
-                spec.name,
-                spec.module,
-                message,
-                stack.to_string()
-            ),
-            None => t3dd_journal::journal!(
-                error,
-                "task",
-                "the node `{}` of the module `{}` panicked: {}",
-                spec.name,
-                spec.module,
-                message
-            ),
+        t3dd_journal::journal!(
+            error,
+            "task",
+            "the node `{}` of the module `{}` panicked: {}",
+            spec.name,
+            spec.module,
+            message
+        );
+        if let Some(stack) = stack {
+            drop(put_cell(&state.stack, Some(Box::new(stack))));
+            self.shared.signals.stack_kept();
         }
     }
 
@@ -1534,6 +1548,8 @@ impl<'a> Exec<'a> {
         };
         #[cfg(feature = "allocation-probe")]
         crate::probe::close(probed, spec.name);
+        // The zone covers the task alone, not what its outcome asks.
+        drop(zone);
         let is_final = body.final_node == Some(node);
         let outcome = match result {
             None => {
@@ -1541,8 +1557,10 @@ impl<'a> Exec<'a> {
                 OUTCOME_CONTINUE
             }
             Some(Err(payload)) => {
+                // Its stack first: nothing that runs after can put another in its place.
+                let stack = crate::diagnostics::take_panic_stack();
                 if self.panicked(node) {
-                    self.report_panic(node, panic_message(payload.as_ref()));
+                    self.report_panic(node, panic_message(payload.as_ref()), stack);
                 }
                 OUTCOME_CONTINUE
             }
@@ -1683,7 +1701,9 @@ impl<'a> Exec<'a> {
                 port.finish(input, &report, outcome);
             }))
         {
-            // The port panicked: the worker lives on; the input went with the port's call.
+            // The port panicked: the worker lives on; the input went with the port's call. Its
+            // stack is not reported: dropped here rather than kept until the next panic.
+            drop(crate::diagnostics::take_panic_stack());
             t3dd_journal::journal!(
                 error,
                 "task",
@@ -1868,10 +1888,9 @@ mod tests {
                 NodeKind::Parallel(Box::new(Nothing)),
             )
         };
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec {
-            name: "test",
-            nodes: vec![node("first"), node("second")],
-        }) else {
+        let Ok(compiled) =
+            scheduler.compile_graph(GraphSpec::new("test", vec![node("first"), node("second")]))
+        else {
             panic!("not compiled");
         };
         let Ok(bound) = compiled.bind(&mut ()) else {
@@ -1992,10 +2011,7 @@ mod tests {
             t3dd_base::ModuleName("test"),
             NodeKind::Milestone,
         ));
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec {
-            name: "test",
-            nodes,
-        }) else {
+        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new("test", nodes)) else {
             panic!("not compiled");
         };
         let Ok(bound) = compiled.bind(&mut ()) else {
@@ -2288,14 +2304,14 @@ mod tests {
     #[test]
     fn an_armed_start_refused_names_its_cause() {
         let (scheduler, mut me, first) = with_milestone(16);
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec {
-            name: "test",
-            nodes: vec![NodeSpec::new(
+        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
                 "after",
                 t3dd_base::ModuleName("test"),
                 NodeKind::Parallel(Box::new(Nothing)),
             )],
-        }) else {
+        )) else {
             panic!("not compiled");
         };
         let Ok(bound) = compiled.bind(&mut ()) else {
@@ -2380,14 +2396,14 @@ mod tests {
         config.graph.graphs_limit = 2;
         let (scheduler, _me, slot) = with_config(config, Vec::new());
         let graph = || {
-            let Ok(compiled) = scheduler.compile_graph(GraphSpec {
-                name: "test",
-                nodes: vec![NodeSpec::new(
+            let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
                     "again",
                     t3dd_base::ModuleName("test"),
                     NodeKind::Parallel(Box::new(Nothing)),
                 )],
-            }) else {
+            )) else {
                 panic!("not compiled");
             };
             let Ok(bound) = compiled.bind(&mut ()) else {

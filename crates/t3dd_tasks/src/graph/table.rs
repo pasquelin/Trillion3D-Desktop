@@ -955,6 +955,26 @@ impl GraphRuntime {
             }
         }
     }
+
+    /// Visits the body installed in each slot, with its slot: the body is copied out of its
+    /// borrow, which is let go at once — an installation meanwhile is refused `Busy` only for
+    /// the copy. A slot whose body an installation holds is passed over. Off the frame.
+    pub(crate) fn each_body(&self, mut visit: impl FnMut(GraphSlot, &SlotState, &GraphBody)) {
+        self.each_slot(|index, state| {
+            let body = state
+                .body
+                .try_borrow()
+                .ok()
+                .and_then(|body| body.as_ref().map(Arc::clone));
+            if let Some(body) = body {
+                let slot = GraphSlot {
+                    index,
+                    generation: state.reservation.load(Ordering::Acquire),
+                };
+                visit(slot, state, &body);
+            }
+        });
+    }
 }
 
 /// An entry of the cache of a participant: the body of a slot at a version.
@@ -1049,14 +1069,14 @@ mod tests {
             let Ok(slot) = scheduler.reserve_graph_slot() else {
                 panic!("no slot");
             };
-            let Ok(compiled) = scheduler.compile_graph(GraphSpec {
-                name: "test",
-                nodes: vec![NodeSpec::new(
+            let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
                     "finishes",
                     t3dd_base::ModuleName("test"),
                     NodeKind::Exclusive(Box::new(Finishes)),
                 )],
-            }) else {
+            )) else {
                 panic!("not compiled");
             };
             let Ok(bound) = compiled.bind(&mut ()) else {

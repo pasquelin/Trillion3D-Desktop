@@ -3,6 +3,10 @@
 //! (`SchedulerHandle`). Three change the state of the session, each with its plan:
 //! `task.system.resume`, `task.counter.clear` and `task.topology.reread`.
 
+pub(crate) use set::{
+    BATCH_OVERRAN, CLASS_REFUSED, GRAPH_INSTALLED, OVERFLOWED, RUN_FAILED, STEP_OVERRAN,
+    SYSTEM_SUSPENDED, TOPOLOGY_CHANGED, WORKERS_CHANGED,
+};
 pub use set::{SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED};
 
 #[t3dd_command::command_set]
@@ -15,7 +19,7 @@ mod set {
     use crate::commands::topics::{TaskEventWords, system_resumed};
     use t3dd_topology::codes::TOPOLOGY_INVALID;
     use t3dd_topology::{
-        CpuQuota, CpuTopology, LevelDescription, TopologyDescription, WorkerRules, plan_workers,
+        CpuTopology, LevelDescription, TopologyDescription, WorkerRules, plan_workers,
     };
 
     use crate::diagnostics::{
@@ -154,7 +158,7 @@ mod set {
         // The line and the page are not read by the rule: zero says « not given ».
         let mut description = TopologyDescription::of_levels(levels, 0, 0);
         description.units_bound = args.units_bound;
-        description.quota = args.quota_processors.map(quota_of);
+        description.quota = args.quota_processors.map(super::super::quota_of);
         let topology = CpuTopology::from_description(&description).map_err(|error| {
             CommandError::new(
                 error.code(),
@@ -169,22 +173,6 @@ mod set {
             args.occupying,
             &WorkerRules::default(),
         )))
-    }
-
-    /// The period a share of processor time is written in, in microseconds: the rule reads
-    /// only the quotient.
-    const QUOTA_PERIOD_US: u64 = 1_000_000;
-
-    /// A share of `processors` processors.
-    fn quota_of(processors: f64) -> CpuQuota {
-        CpuQuota {
-            runtime_us: crate::participant::fraction_of(
-                t3dd_base::NanoDuration(QUOTA_PERIOD_US),
-                processors,
-            )
-            .max(1),
-            period_us: QUOTA_PERIOD_US,
-        }
     }
 
     /// What `task.topology.reread` asked.
@@ -405,13 +393,14 @@ mod set {
     /// Relaunch a system suspended after a panic: it runs again from the next step.
     ///
     /// The system keeps what it wrote before its panic; it is suspended again at its next
-    /// panic. Emits `task.system_resumed` once per graph. Under the scope `admin` in a shipped
-    /// game.
+    /// panic. Emits `task.system_resumed` once per graph. Under the scope `admin` (amendment 25
+    /// point 13).
     #[command(
         name = "task.system.resume",
         effect = control,
         phase = immediate,
         scope = global,
+        admin,
         errors(STOPPING, SYSTEM_NOT_SUSPENDED, UNKNOWN_GRAPH, GRAPH_BUSY),
         example(args = "{\"system\":\"physics.integrate\"}"),
     )]

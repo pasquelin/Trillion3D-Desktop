@@ -25,15 +25,16 @@ use std::sync::Mutex;
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_topology::{
-    LevelRatioAbsence, LevelRatioReading, LevelRatioRule, ProbeBlocked, ProbeLength,
-    ProbeLengthRule, ProbeReference, ReadBack, calibrate_probe_length, current_thread_class,
-    level_ratio_room, level_ratio_rule, main_thread_says_throttled, read_level_ratio,
-    release_factor_rule, run_probe_loop, throttle_factor_rule,
+    CpuTopology, LevelRatioAbsence, LevelRatioOrigin, LevelRatioReading, LevelRatioRule,
+    ProbeBlocked, ProbeLength, ProbeLengthRule, ProbeReference, ReadBack, calibrate_probe_length,
+    current_thread_class, level_ratio_by_rule, level_ratio_room, level_ratio_rule,
+    main_thread_says_throttled, read_level_ratio, release_factor_rule, run_probe_loop,
+    throttle_factor_rule,
 };
 
 use super::post::post_to_inbox;
 use super::scheduler::LevelMeasureReport;
-use super::{Shared, TaskContext, ThrottleConfig, lock};
+use super::{ProbeValue, Shared, TaskContext, ThrottleConfig, lock};
 use crate::atomics::{AtomicWord, Atomics, Hardware};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload};
@@ -89,8 +90,8 @@ impl Hysteresis {
     }
 }
 
-/// What the probe says now (`cpu.throttled`, for the facade; the rest for
-/// `task.topology.get`, lot L5).
+/// What the probe says now (`cpu.throttled`, for the facade at each of its service points;
+/// the rest for `task.topology.get`, lot L5).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ThrottleReading {
     /// The fact `cpu.throttled`: absent when the probe is off, blocked or too old.
@@ -109,40 +110,18 @@ pub struct ThrottleReading {
     pub level_ratio: Option<f64>,
     /// The rereads of the class of the main thread done.
     pub main_thread_rereads: u64,
-    /// Where the ratio of the levels in force comes from (amendment 25 point 7).
-    pub level_ratio_source: LevelRatioSource,
+}
+
+/// What `task.topology.get` reads of the probe besides its reading (amendment 25 point 7):
+/// off the frame, never at a service point.
+pub(crate) struct ThrottleDiagnosis {
+    /// Where the ratio of the levels in force comes from: `project`, or the branch of the
+    /// rule that gave it.
+    pub(crate) level_ratio_source: &'static str,
     /// The bytes reserved for the durations of a measure of the ratio of the levels: the
     /// participants times the place of each times a duration; `None` before the loop of the
-    /// probe is calibrated (amendment 25 point 7).
-    pub measure_room_bytes: Option<u64>,
-}
-
-/// Where the ratio of the levels in force comes from (`task.topology.get`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum LevelRatioSource {
-    /// Posed by the project (`task.throttle.level_ratio`).
-    Project,
-    /// One level in use: 1.
-    OneLevel,
-    /// The capacities the system gives.
-    Capacity,
-    /// Measured at start, or at the last measure that read one.
-    Measured,
-    /// None: the probe is blocked (`level_ratio_unmeasured`).
-    Unmeasured,
-}
-
-impl LevelRatioSource {
-    /// Its name, as `task.topology.get` gives it.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Project => "project",
-            Self::OneLevel => "one_level",
-            Self::Capacity => "capacity",
-            Self::Measured => "measured",
-            Self::Unmeasured => "unmeasured",
-        }
-    }
+    /// probe is calibrated.
+    pub(crate) measure_room_bytes: Option<u64>,
 }
 
 /// What the probe keeps between two runs.
@@ -368,7 +347,7 @@ impl Throttle {
     fn level_ratio(&self, shared: &Shared, config: &ThrottleConfig) -> Option<f64> {
         config
             .level_ratio
-            .or_else(|| level_ratio_rule(&lock(&shared.topology), self.measured()))
+            .or_rule(|| level_ratio_rule(&lock(&shared.topology), self.measured()))
     }
 
     /// Recomputes the factor from the ratio of the levels; the factor and the threshold of
@@ -378,10 +357,10 @@ impl Throttle {
         let ratio = self.level_ratio(shared, &config);
         let factor = config
             .slowdown_factor
-            .or_else(|| throttle_factor_rule(ratio, config.factor_margin));
+            .or_rule(|| throttle_factor_rule(ratio, config.factor_margin));
         let release = config
             .release_factor
-            .or_else(|| release_factor_rule(factor));
+            .or_rule(|| release_factor_rule(factor));
         let mut state = lock(&self.state);
         state.factor = factor;
         state.release = release;
@@ -535,31 +514,6 @@ impl Throttle {
         };
         let config = self.settings();
         let level_ratio = self.level_ratio(shared, &config);
-        let level_ratio_source = if config.level_ratio.is_some() {
-            LevelRatioSource::Project
-        } else {
-            let topology = lock(&shared.topology);
-            if topology.levels_in_use() <= 1 {
-                LevelRatioSource::OneLevel
-            } else if topology.capacities_given() {
-                LevelRatioSource::Capacity
-            } else if level_ratio.is_some() {
-                LevelRatioSource::Measured
-            } else {
-                LevelRatioSource::Unmeasured
-            }
-        };
-        let measure_room_bytes = self.reference().map(|length| {
-            let room = level_ratio_room(
-                config.level_least_durations,
-                config.level_calibration,
-                length.reference,
-            );
-            let participants = u64::try_from(self.level.places.len()).unwrap_or(u64::MAX);
-            let duration_bytes = u64::try_from(size_of::<NanoDuration>()).unwrap_or(u64::MAX);
-            room.saturating_mul(participants)
-                .saturating_mul(duration_bytes)
-        });
         let last = self.last_probe.load(Ordering::Acquire);
         let age = last
             .checked_sub(1)
@@ -577,6 +531,30 @@ impl Throttle {
             slowdown_factor: factor,
             level_ratio,
             main_thread_rereads: self.main_rereads.load(Ordering::Relaxed),
+        }
+    }
+
+    /// What `task.topology.get` reads besides the reading, on `topology`, the one it reports.
+    pub(crate) fn diagnosis(&self, topology: &CpuTopology) -> ThrottleDiagnosis {
+        let config = self.settings();
+        let level_ratio_source = if config.level_ratio != ProbeValue::Rule {
+            "project"
+        } else {
+            let origin: LevelRatioOrigin = level_ratio_by_rule(topology, self.measured()).1;
+            origin.name()
+        };
+        let measure_room_bytes = self.reference().map(|length| {
+            let room = level_ratio_room(
+                config.level_least_durations,
+                config.level_calibration,
+                length.reference,
+            );
+            let participants = u64::try_from(self.level.places.len()).unwrap_or(u64::MAX);
+            let duration_bytes = u64::try_from(size_of::<NanoDuration>()).unwrap_or(u64::MAX);
+            room.saturating_mul(participants)
+                .saturating_mul(duration_bytes)
+        });
+        ThrottleDiagnosis {
             level_ratio_source,
             measure_room_bytes,
         }

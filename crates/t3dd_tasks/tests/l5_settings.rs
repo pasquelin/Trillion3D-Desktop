@@ -3,14 +3,16 @@
 //! follow the facts, its combinations are checked, and what the facade passes the scheduler is
 //! an author's value or the scheduler's rule.
 
+use t3dd_base::NanoDuration;
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_settings::{
     Address, CombinationError, FactSet, FactValue, Lookup, SettingSetDecl, SettingSetValue,
-    SettingValue, SettingsBuilder, SettingsRegistry, synthetic_machines,
+    SettingType, SettingValue, SettingsBuilder, SettingsRegistry, synthetic_machines,
 };
 use t3dd_tasks::{
-    Count, SchedulerConfig, TaskSettingSets, TaskSettings, TaskThrottleSettings,
-    TaskTopologySettings, declare_sets,
+    Count, PROBE_AGE_LEAST_MS, PROBE_AGE_MOST_MS, ProbeValue, SchedulerConfig, ServiceClass,
+    ServiceHelps, TaskSettingSets, TaskSettings, TaskThrottleSettings, TaskTopologySettings,
+    ThrottleConfig, declare_sets, probe_age_rule_ms,
 };
 use t3dd_topology::{
     CpuTopology, LevelDescription, ThreadClass, TopologyDescription, WorkerRules, plan_workers,
@@ -115,6 +117,21 @@ fn derived_defaults_follow_the_rule_of_the_workers() {
     assert_eq!(
         value(&measure, "task.spin_before_sleep_ratio.service"),
         SettingValue::Float(0.0)
+    );
+    // Two levels, without their capacity: the service goes below the default class, and does
+    // not help the frame — the rules the scheduler applies, written once.
+    let service_class = value(&measure, "task.service_class");
+    assert!(
+        [
+            ServiceClass::Economy.to_value(),
+            ServiceClass::Idle.to_value()
+        ]
+        .contains(&service_class),
+        "{service_class:?}"
+    );
+    assert_eq!(
+        value(&measure, "task.service_helps_frame"),
+        ServiceHelps::Never.to_value()
     );
     // Levels without capacity and no measure: no ratio, no factor, no threshold of return.
     let unmeasured = registry(
@@ -251,16 +268,23 @@ fn an_authored_value_reaches_the_scheduler_and_a_rule_does_not() {
     sets.task.frame_workers = 3;
     sets.task.service_workers = 2;
     sets.throttle.level_ratio = Some(1.5);
+    sets.throttle.release_factor = None;
     sets.throttle.probe_iterations = Some(4_096);
     let mut config = SchedulerConfig::default();
     sets.apply_to(&mut config, &|name| {
-        matches!(name, "task.frame_workers" | "task.throttle.level_ratio")
+        matches!(
+            name,
+            "task.frame_workers" | "task.throttle.level_ratio" | "task.throttle.release_factor"
+        )
     });
     assert_eq!(config.frame_workers, Count::Set(3));
     // Not authored: the scheduler's rule, whatever the set holds.
     assert_eq!(config.service_workers, Count::Auto);
-    assert_eq!(config.throttle.level_ratio, Some(1.5));
-    assert_eq!(config.throttle.slowdown_factor, None);
+    assert_eq!(config.throttle.level_ratio, ProbeValue::Set(1.5));
+    assert_eq!(config.throttle.slowdown_factor, ProbeValue::Rule);
+    // Posed empty: the probe has no threshold of return, and no rule gives it one.
+    assert_eq!(config.throttle.release_factor, ProbeValue::Empty);
+    assert_eq!(ProbeValue::Empty.or_rule(|| Some(1.2)), None);
     // A length of the loop given: the calibration takes it as it is.
     assert_eq!(
         (
@@ -301,4 +325,22 @@ fn every_set_derives_its_default_once() {
     let task = TaskSettings::default();
     assert_eq!(task.frame_workers, 1);
     assert!(TaskThrottleSettings::default().level_ratio.is_none());
+}
+
+#[test]
+fn the_age_of_the_probe_stays_within_its_bounds() {
+    // `task.topology.reread_interval_ms = 0` stops the probe, 600 000 is its longest: the rule
+    // of ten intervals stays within the bounds of the setting at both ends, and what the
+    // scheduler applies is what `setting.get` shows — one rule for both.
+    assert_eq!(probe_age_rule_ms(0), PROBE_AGE_LEAST_MS);
+    assert_eq!(probe_age_rule_ms(2_000), 20_000);
+    assert_eq!(probe_age_rule_ms(600_000), PROBE_AGE_MOST_MS);
+    let ms = |value: u64| NanoDuration(value * 1_000_000);
+    for interval in [0, 2_000, 600_000] {
+        let throttle = ThrottleConfig {
+            interval: ms(interval),
+            ..ThrottleConfig::default()
+        };
+        assert_eq!(throttle.probe_age_limit(), ms(probe_age_rule_ms(interval)));
+    }
 }

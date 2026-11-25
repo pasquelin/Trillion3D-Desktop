@@ -185,23 +185,25 @@ fn gate(gate: &Arc<Gate>) -> NodeSpec {
 fn the_same_spec_gives_the_same_graph() {
     within(|| {
         let harness = Harness::new(&config(2), &one_level(4));
-        let spec = || GraphSpec {
-            name: "test",
-            nodes: vec![
-                {
-                    let mut node = par("write", 1, |_, _| {});
-                    node.access = AccessSet::new().write(AccessKey(1));
-                    node
-                },
-                {
-                    let mut node = par("read", 1, |_, _| {});
-                    node.access = AccessSet::new().read(AccessKey(1));
-                    node
-                },
-                par("apart", 1, |_, _| {}),
-                excl("barrier", |_, _| ExclusiveOutcome::Continue),
-                par("after", 1, |_, _| {}),
-            ],
+        let spec = || {
+            GraphSpec::new(
+                "test",
+                vec![
+                    {
+                        let mut node = par("write", 1, |_, _| {});
+                        node.access = AccessSet::new().write(AccessKey(1));
+                        node
+                    },
+                    {
+                        let mut node = par("read", 1, |_, _| {});
+                        node.access = AccessSet::new().read(AccessKey(1));
+                        node
+                    },
+                    par("apart", 1, |_, _| {}),
+                    excl("barrier", |_, _| ExclusiveOutcome::Continue),
+                    par("after", 1, |_, _| {}),
+                ],
+            )
         };
         let first = harness.install(spec());
         let second = harness.install(spec());
@@ -239,10 +241,7 @@ fn compilation_refuses_what_cannot_run() {
         let mut second = par("second", 1, |_, _| {});
         second.order = vec![OrderConstraint::After(0)];
         assert_eq!(
-            code(GraphSpec {
-                name: "test",
-                nodes: vec![first, second]
-            }),
+            code(GraphSpec::new("test", vec![first, second])),
             Some(graph_codes::GRAPH_CYCLE)
         );
         let mut background = par("background", 1, |_, _| {});
@@ -250,19 +249,13 @@ fn compilation_refuses_what_cannot_run() {
         let mut frame = par("frame", 1, |_, _| {});
         frame.order = vec![OrderConstraint::After(0)];
         assert_eq!(
-            code(GraphSpec {
-                name: "test",
-                nodes: vec![background, frame]
-            }),
+            code(GraphSpec::new("test", vec![background, frame])),
             Some(graph_codes::GRAPH_BAND_INVERSION)
         );
         let mut lost = par("lost", 1, |_, _| {});
         lost.order = vec![OrderConstraint::Before(9)];
         assert_eq!(
-            code(GraphSpec {
-                name: "test",
-                nodes: vec![lost]
-            }),
+            code(GraphSpec::new("test", vec![lost])),
             Some(graph_codes::GRAPH_UNKNOWN_NODE)
         );
     });
@@ -275,10 +268,10 @@ fn gpu_variant_refused_on_deterministic_node() {
         let mut node = par("simulation", 4, |_, _| {});
         node.gpu_variant = Some(GpuVariantId(3));
         node.determinism = Determinism::Required;
-        match harness.scheduler.compile_graph(GraphSpec {
-            name: "test",
-            nodes: vec![node],
-        }) {
+        match harness
+            .scheduler
+            .compile_graph(GraphSpec::new("test", vec![node]))
+        {
             Err(GraphError::GpuVariantOnDeterministicNode { node }) => {
                 assert_eq!(node, "simulation");
             }
@@ -299,10 +292,7 @@ fn gpu_variant_declared_never_chosen_in_p1() {
         });
         effects.gpu_variant = Some(GpuVariantId(7));
         effects.determinism = Determinism::Free;
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![effects, step_end("end")],
-        });
+        let slot = harness.install(GraphSpec::new("test", vec![effects, step_end("end")]));
         let nodes = match harness.scheduler.graph_nodes(slot) {
             Ok(nodes) => nodes,
             Err(error) => panic!("{error}"),
@@ -336,9 +326,9 @@ fn steps_rearm_at(workers: u32) {
         let seen = Arc::clone(&versions);
         let counted = Arc::clone(&hits);
         let seen_end = Arc::clone(&versions);
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 excl("frontier", move |ctx, _| {
                     seen.see(ctx.version());
                     ExclusiveOutcome::Continue
@@ -359,7 +349,7 @@ fn steps_rearm_at(workers: u32) {
                     }
                 }),
             ],
-        });
+        ));
         let mut base = VersionBase(0);
         for lot in 1..=3_u64 {
             let mut back = harness.lot(slot, Band::Frame, base, steps(10));
@@ -412,9 +402,9 @@ fn early_end_gives_the_input_back_and_the_next_lot_plays_whole() {
         let after = counter();
         let ran = Arc::clone(&systems);
         let later = Arc::clone(&after);
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 excl("frontier", |_, input| {
                     let track = track(input);
                     if track.end_at == Some(track.step + 1) {
@@ -433,7 +423,7 @@ fn early_end_gives_the_input_back_and_the_next_lot_plays_whole() {
                 }),
                 step_end("end"),
             ],
-        });
+        ));
         let mut back = harness.lot(
             slot,
             Band::Frame,
@@ -499,10 +489,7 @@ fn empty_steps_chain_on_one_worker() {
             nodes.push(empty(empty_name));
         }
         nodes.push(step_end("report"));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes,
-        });
+        let slot = harness.install(GraphSpec::new("test", nodes));
         let mut base = VersionBase(0);
         for _ in 0..20 {
             first.store(u64::MAX, Ordering::Release);
@@ -557,9 +544,9 @@ fn absent_node_plans_nothing() {
         });
         module_exclusive.presence = Some(presence.clone());
         let core_runs = Arc::clone(&core);
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 excl("frontier", |_, _| ExclusiveOutcome::Continue),
                 module_node,
                 module_exclusive,
@@ -568,7 +555,7 @@ fn absent_node_plans_nothing() {
                 }),
                 step_end("end"),
             ],
-        });
+        ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(5));
         assert_eq!(back.outcome, RunOutcome::Done);
         // Absent: the plan is never called, no task, no borrow; the exclusive node is
@@ -616,9 +603,9 @@ fn refused_bind_keeps_absent_nodes_idle() {
         let mut module_node = counted("module_system", 4, &plans, &runs);
         module_node.presence = Some(presence.clone());
         let core_runs = Arc::clone(&core);
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 excl("frontier", |_, _| ExclusiveOutcome::Continue),
                 module_node,
                 par("core_system", 1, move |_, _| {
@@ -626,19 +613,19 @@ fn refused_bind_keeps_absent_nodes_idle() {
                 }),
                 step_end("end"),
             ],
-        });
+        ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(2));
         assert_eq!(runs.load(Ordering::Acquire), 2 * 4);
         // The module stops (S3 sets it absent), then the graph without it does not bind.
         presence.set_absent();
-        let compiled = match harness.scheduler.compile_graph(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let compiled = match harness.scheduler.compile_graph(GraphSpec::new(
+            "test",
+            vec![
                 excl("frontier", |_, _| ExclusiveOutcome::Continue),
                 NodeSpec::new("refuses", MODULE, NodeKind::Parallel(Box::new(Refuses))),
                 step_end("end"),
             ],
-        }) {
+        )) {
             Ok(compiled) => compiled,
             Err(error) => panic!("{error}"),
         };
@@ -699,9 +686,9 @@ fn bind_refused_returns_graph() {
     within(|| {
         let mut harness = Harness::new(&config(1), &one_level(2));
         let seen = counter();
-        let compiled = match harness.scheduler.compile_graph(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let compiled = match harness.scheduler.compile_graph(GraphSpec::new(
+            "test",
+            vec![
                 NodeSpec::new(
                     "needs_share",
                     MODULE,
@@ -712,7 +699,7 @@ fn bind_refused_returns_graph() {
                 ),
                 step_end("end"),
             ],
-        }) {
+        )) {
             Ok(compiled) => compiled,
             Err(error) => panic!("{error}"),
         };
@@ -756,9 +743,9 @@ fn children_end_before_their_node() {
         let mut harness = Harness::new(&config(3), &one_level(4));
         let short = counter();
         let missing = Arc::clone(&short);
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 par("parent", 4, |ctx, blocks| {
                     for _ in blocks {
                         for _ in 0..3 {
@@ -776,7 +763,7 @@ fn children_end_before_their_node() {
                 }),
                 step_end("end"),
             ],
-        });
+        ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(20));
         assert_eq!(back.outcome, RunOutcome::Done);
         assert_eq!(CHILDREN.load(Ordering::Acquire), 20 * 12);
@@ -788,13 +775,13 @@ fn children_end_before_their_node() {
 fn milestone_ends_when_signalled() {
     within(|| {
         let mut harness = Harness::new(&config(2), &one_level(4));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 NodeSpec::new("loaded", MODULE, NodeKind::Milestone),
                 excl("after", |_, _| ExclusiveOutcome::Finish),
             ],
-        });
+        ));
         let ticket = launch(&mut harness.me, slot, Band::Frame);
         let started = Instant::now();
         while started.elapsed().as_millis() < 20 {
@@ -820,9 +807,9 @@ fn a_run_armed_after_another_starts_at_its_end() {
         let first_done = Arc::new(AtomicBool::new(false));
         let too_early = Arc::new(AtomicBool::new(false));
         let done = Arc::clone(&first_done);
-        let first = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let first = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 par("slow", 2, |_, _| {
                     std::thread::sleep(core::time::Duration::from_millis(10))
                 }),
@@ -831,18 +818,18 @@ fn a_run_armed_after_another_starts_at_its_end() {
                     ExclusiveOutcome::Finish
                 }),
             ],
-        });
+        ));
         let seen = Arc::clone(&first_done);
         let early = Arc::clone(&too_early);
-        let second = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![excl("second", move |_, _| {
+        let second = harness.install(GraphSpec::new(
+            "test",
+            vec![excl("second", move |_, _| {
                 if !seen.load(Ordering::Acquire) {
                     early.store(true, Ordering::Release);
                 }
                 ExclusiveOutcome::Finish
             })],
-        });
+        ));
         for _ in 0..20 {
             first_done.store(false, Ordering::Release);
             let ticket = launch(&mut harness.me, first, Band::Frame);
@@ -911,9 +898,9 @@ fn fingerprint(workers: u32, seed: Option<u64>, faulty: bool) -> u64 {
         let (write_integers, read_integers) = (Arc::clone(&integers), Arc::clone(&integers));
         let (write_floats, read_floats) = (Arc::clone(&floats), Arc::clone(&floats));
         let printed = Arc::clone(&print);
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 excl("begin", move |_, _| {
                     assert!(begin_output.begin(SAME_BLOCKS).is_ok());
                     ExclusiveOutcome::Continue
@@ -970,7 +957,7 @@ fn fingerprint(workers: u32, seed: Option<u64>, faulty: bool) -> u64 {
                     }
                 }),
             ],
-        });
+        ));
         let back: Back = harness.lot(slot, Band::Frame, VersionBase(0), steps(3));
         assert_eq!(back.outcome, RunOutcome::Done);
         print.load(Ordering::Acquire)
@@ -1032,17 +1019,19 @@ impl Drop for Counted {
 fn graph_reinstall_under_load() {
     within(|| {
         let mut harness = Harness::new(&config(3), &one_level(4));
-        let spec = || GraphSpec {
-            name: "test",
-            nodes: vec![
-                NodeSpec::new("counted", MODULE, NodeKind::Parallel(Box::new(Counted))),
-                step_end("end"),
-            ],
+        let spec = || {
+            GraphSpec::new(
+                "test",
+                vec![
+                    NodeSpec::new("counted", MODULE, NodeKind::Parallel(Box::new(Counted))),
+                    step_end("end"),
+                ],
+            )
         };
-        let other = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![par("other", 8, |_, _| {}), step_end("end")],
-        });
+        let other = harness.install(GraphSpec::new(
+            "test",
+            vec![par("other", 8, |_, _| {}), step_end("end")],
+        ));
         let replaced = harness.install(spec());
         const INSTALLS: u64 = 1_000;
         for _ in 0..INSTALLS {
@@ -1086,10 +1075,10 @@ fn bound_batch_never_lost_and_a_small_inbox_refused() {
             runs.fetch_add(u64::from(blocks.end - blocks.start), Ordering::AcqRel);
         });
         bound.affinity = Some(me);
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![par("free", 8, |_, _| {}), bound, step_end("end")],
-        });
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![par("free", 8, |_, _| {}), bound, step_end("end")],
+        ));
         const LOTS: u64 = 2_000;
         let mut base = VersionBase(0);
         for _ in 0..LOTS {
@@ -1103,10 +1092,10 @@ fn bound_batch_never_lost_and_a_small_inbox_refused() {
         // Its one place of inbox is kept: a second graph that binds a node there is refused.
         let mut again = par("bound_again", 1, |_, _| {});
         again.affinity = Some(me);
-        let compiled = match harness.scheduler.compile_graph(GraphSpec {
-            name: "test",
-            nodes: vec![again],
-        }) {
+        let compiled = match harness
+            .scheduler
+            .compile_graph(GraphSpec::new("test", vec![again]))
+        {
             Ok(compiled) => compiled,
             Err(error) => panic!("{error}"),
         };
@@ -1132,9 +1121,9 @@ fn zero_worker_threads_run_a_graph_on_the_caller() {
         };
         let elsewhere = counter();
         let (left, right) = (Arc::clone(&elsewhere), Arc::clone(&elsewhere));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 excl("frontier", move |ctx, _| {
                     if ctx.participant() != me.participant() {
                         left.fetch_add(1, Ordering::AcqRel);
@@ -1148,7 +1137,7 @@ fn zero_worker_threads_run_a_graph_on_the_caller() {
                 }),
                 step_end("end"),
             ],
-        });
+        ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(10));
         assert_eq!(back.outcome, RunOutcome::Done);
         assert_eq!(elsewhere.load(Ordering::Acquire), 0);
@@ -1170,10 +1159,7 @@ fn many_successors_are_planned_by_ranges_others_steal() {
             }));
         }
         nodes.push(step_end("end"));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes,
-        });
+        let slot = harness.install(GraphSpec::new("test", nodes));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(10));
         assert_eq!(back.outcome, RunOutcome::Done);
         assert_eq!(leaves.load(Ordering::Acquire), 10 * 300);
@@ -1236,9 +1222,9 @@ fn panicking_system_is_suspended_others_run() {
             }
         });
         end.origin = NodeOrigin::Template;
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 system("first", &first),
                 NodeSpec::new(
                     "failing",
@@ -1253,7 +1239,7 @@ fn panicking_system_is_suspended_others_run() {
                 system("third", &third),
                 end,
             ],
-        });
+        ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(100));
         assert_eq!(back.outcome, RunOutcome::Done);
         // The two others ran every step; the failing one ran the four steps before its panic,
@@ -1288,16 +1274,16 @@ fn panic_in_template_node_stops_in_order() {
             ExclusiveOutcome::Continue
         });
         frontier.origin = NodeOrigin::Template;
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 frontier,
                 par("system", 4, move |_, _| {
                     later.fetch_add(1, Ordering::AcqRel);
                 }),
                 step_end("end"),
             ],
-        });
+        ));
         let mut back = harness.lot(slot, Band::Frame, VersionBase(0), steps(10));
         // The run stops in order: failed with the node and the code, the input given back,
         // nothing after the panic played, no step armed again.
@@ -1329,9 +1315,9 @@ fn a_system_panic_under_stop_fails_the_run() {
         let mut harness = Harness::new(&config, &one_level(4));
         let step = counter();
         let seen = Arc::clone(&step);
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 NodeSpec::new(
                     "failing",
                     MODULE,
@@ -1357,7 +1343,7 @@ fn a_system_panic_under_stop_fails_the_run() {
                     })))),
                 ),
             ],
-        });
+        ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(10));
         assert_eq!(
             back.outcome,
@@ -1421,9 +1407,9 @@ fn a_grandchild_counts_in_its_node() {
         let mut harness = Harness::new(&config(3), &one_level(4));
         let short = counter();
         let missing = Arc::clone(&short);
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 par("parent", 2, |ctx, blocks| {
                     for _ in blocks {
                         assert!(
@@ -1442,7 +1428,7 @@ fn a_grandchild_counts_in_its_node() {
                 }),
                 step_end("end"),
             ],
-        });
+        ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(10));
         assert_eq!(back.outcome, RunOutcome::Done);
         assert_eq!(short.load(Ordering::Acquire), 0);
@@ -1497,9 +1483,9 @@ impl FrameTask for FailsAfterPost {
 fn a_child_sees_its_run_fail() {
     within(|| {
         let mut harness = Harness::new(&config(3), &one_level(4));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 par("parent", 1, |ctx, _| {
                     assert!(
                         ctx.spawn_child(&WAITS_FOR_CANCEL, TaskPayload::default())
@@ -1514,7 +1500,7 @@ fn a_child_sees_its_run_fail() {
                 ),
                 step_end("end"),
             ],
-        });
+        ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
         assert_eq!(
             back.outcome,
@@ -1538,9 +1524,9 @@ fn an_attached_poster_always_wakes() {
         let mut harness = Harness::new(&config, &one_level(2));
         let ran = counter();
         let blocks_ran = Arc::clone(&ran);
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 excl("gate", |_, _| {
                     std::thread::sleep(Duration::from_millis(30));
                     ExclusiveOutcome::Continue
@@ -1549,7 +1535,7 @@ fn an_attached_poster_always_wakes() {
                     blocks_ran.fetch_add(u64::from(blocks.end - blocks.start), Ordering::AcqRel);
                 }),
             ],
-        });
+        ));
         // Lots that teach the cost of a row: blocks too cheap to be worth a wake.
         for _ in 0..4 {
             let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
@@ -1588,10 +1574,7 @@ fn a_panicking_plan_is_a_panic_of_its_node() {
         let mut planless =
             NodeSpec::new("planless", MODULE, NodeKind::Parallel(Box::new(PlanPanics)));
         planless.origin = NodeOrigin::Template;
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![planless, step_end("end")],
-        });
+        let slot = harness.install(GraphSpec::new("test", vec![planless, step_end("end")]));
         let mut back = harness.lot(slot, Band::Frame, VersionBase(0), steps(3));
         assert_eq!(
             back.outcome,
@@ -1602,10 +1585,7 @@ fn a_panicking_plan_is_a_panic_of_its_node() {
         );
         // The input came back; the thread that ran the plan lives on.
         assert_eq!(back_track(&mut back).step, 0);
-        let other = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![step_end("end")],
-        });
+        let other = harness.install(GraphSpec::new("test", vec![step_end("end")]));
         let back = harness.lot(other, Band::Frame, VersionBase(0), steps(2));
         assert_eq!(back.outcome, RunOutcome::Done);
     });
@@ -1624,9 +1604,9 @@ static PANICKING_CHILD: TaskKind = TaskKind {
 fn a_panicking_child_is_a_panic_of_its_node() {
     within(|| {
         let mut harness = Harness::with_provider(&config(0), &one_level(1), Box::new(NoThreads));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 par("parent", 2, |ctx, _| {
                     assert!(
                         ctx.spawn_child(&PANICKING_CHILD, TaskPayload::default())
@@ -1635,7 +1615,7 @@ fn a_panicking_child_is_a_panic_of_its_node() {
                 }),
                 step_end("end"),
             ],
-        });
+        ));
         // A system: suspended, the run goes on to its end.
         let mut back = harness.lot(slot, Band::Frame, VersionBase(0), steps(3));
         assert_eq!(back.outcome, RunOutcome::Done);
@@ -1687,10 +1667,10 @@ fn a_thread_gone_between_runs_fails_its_bound_node() {
             let (id, leave, gone) = attach_elsewhere(scheduler, scope);
             let mut bound = par("bound", 1, |_, _| {});
             bound.affinity = Some(id);
-            let compiled = match scheduler.compile_graph(GraphSpec {
-                name: "test",
-                nodes: vec![bound, excl("end", |_, _| ExclusiveOutcome::Finish)],
-            }) {
+            let compiled = match scheduler.compile_graph(GraphSpec::new(
+                "test",
+                vec![bound, excl("end", |_, _| ExclusiveOutcome::Finish)],
+            )) {
                 Ok(compiled) => compiled,
                 Err(error) => panic!("{error}"),
             };
@@ -1729,16 +1709,16 @@ fn a_thread_gone_with_its_bound_node_in_its_inbox_fails_it() {
             let mut bound = par("bound", 1, |_, _| {});
             bound.affinity = Some(id);
             bound.order = vec![OrderConstraint::After(0)];
-            let compiled = match scheduler.compile_graph(GraphSpec {
-                name: "test",
-                nodes: vec![
+            let compiled = match scheduler.compile_graph(GraphSpec::new(
+                "test",
+                vec![
                     par("before", 1, move |_, _| {
                         before_bound.store(true, Ordering::Release);
                     }),
                     bound,
                     excl("end", |_, _| ExclusiveOutcome::Finish),
                 ],
-            }) {
+            )) {
                 Ok(compiled) => compiled,
                 Err(error) => panic!("{error}"),
             };
@@ -1809,21 +1789,18 @@ fn a_participant_that_only_launches_lets_replaced_graphs_go() {
             );
             // Bound to the test thread: its cache holds the body.
             counted.affinity = Some(me);
-            GraphSpec {
-                name: "test",
-                nodes: vec![counted, step_end("end")],
-            }
+            GraphSpec::new("test", vec![counted, step_end("end")])
         };
         let replaced = harness.install(spec());
         let back = harness.lot(replaced, Band::Frame, VersionBase(0), steps(1));
         assert_eq!(back.outcome, RunOutcome::Done);
-        let other = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let other = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 par("other", 4, |_, _| {}),
                 excl("end", |_, _| ExclusiveOutcome::Finish),
             ],
-        });
+        ));
         harness.reinstall(replaced, spec());
         // From here it only launches runs: never a pump, never a wait.
         let started = Instant::now();
@@ -1864,13 +1841,13 @@ fn starts_posted_from_outside_wake_by_their_graph() {
                 let slot = reserved[at];
                 harness.reinstall(
                     slot,
-                    GraphSpec {
-                        name: "test",
-                        nodes: vec![excl("first", move |ctx, _| {
+                    GraphSpec::new(
+                        "test",
+                        vec![excl("first", move |ctx, _| {
                             seen.store(ctx.participant().0 as u64, Ordering::Release);
                             ExclusiveOutcome::Finish
                         })],
-                    },
+                    ),
                 );
                 slot
             })
@@ -1930,9 +1907,9 @@ fn a_step_repeated_waits_for_the_children_of_its_final_node() {
         let early = counter();
         let (seen, early_seen) = (Arc::clone(&ended_steps), Arc::clone(&early));
         let counted = Arc::clone(&ended_steps);
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 par("first", 1, move |_, _| {
                     // The step starts once every child of the step before ended.
                     if STEP_CHILDREN.load(Ordering::Acquire) != seen.load(Ordering::Acquire) {
@@ -1954,7 +1931,7 @@ fn a_step_repeated_waits_for_the_children_of_its_final_node() {
                     }
                 }),
             ],
-        });
+        ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(10));
         assert_eq!(back.outcome, RunOutcome::Done);
         assert_eq!(early.load(Ordering::Acquire), 0);
@@ -1980,16 +1957,16 @@ static SLOW_END_CHILD: TaskKind = TaskKind {
 fn a_run_ended_early_waits_for_the_children_of_its_node() {
     within(|| {
         let mut harness = Harness::new(&config(3), &one_level(4));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![excl("ends", |ctx, _| {
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![excl("ends", |ctx, _| {
                 assert!(
                     ctx.spawn_child(&SLOW_END_CHILD, TaskPayload::default())
                         .is_ok()
                 );
                 ExclusiveOutcome::EndRun
             })],
-        });
+        ));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
         assert_eq!(
             back.outcome,
@@ -2041,9 +2018,9 @@ fn a_milestone_takes_one_signal_per_step() {
             ExclusiveOutcome::Finish
         });
         after.order = vec![OrderConstraint::After(1)];
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 par("before", 1, move |_, _| {
                     std::thread::sleep(Duration::from_millis(30));
                     done.store(true, Ordering::Release);
@@ -2051,7 +2028,7 @@ fn a_milestone_takes_one_signal_per_step() {
                 loaded,
                 after,
             ],
-        });
+        ));
         let milestone = milestone_of(&harness, slot, "loaded");
         // Out of a run: refused.
         assert_eq!(
@@ -2100,10 +2077,7 @@ fn overruns_are_counted_per_run() {
             })
             .collect();
         nodes.push(step_end("end"));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes,
-        });
+        let slot = harness.install(GraphSpec::new("test", nodes));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
         assert!(back.report.overruns >= SLOW, "{}", back.report.overruns);
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
@@ -2132,16 +2106,12 @@ fn the_largest_graph_compiles_and_runs() {
                 .collect()
         };
         assert!(matches!(
-            harness.scheduler.compile_graph(GraphSpec {
-                name: "test",
-                nodes: nodes(most + 1)
-            }),
+            harness
+                .scheduler
+                .compile_graph(GraphSpec::new("test", nodes(most + 1))),
             Err(GraphError::TooLarge)
         ));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: nodes(most),
-        });
+        let slot = harness.install(GraphSpec::new("test", nodes(most)));
         let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
         assert_eq!(back.outcome, RunOutcome::Done);
         assert_eq!(ran.load(Ordering::Acquire), most as u64);
@@ -2159,10 +2129,10 @@ fn a_cycle_is_named_by_one_of_its_nodes() {
         a.order = vec![OrderConstraint::After(2)];
         let mut b = par("b", 1, |_, _| {});
         b.order = vec![OrderConstraint::After(1)];
-        match harness.scheduler.compile_graph(GraphSpec {
-            name: "test",
-            nodes: vec![c, a, b],
-        }) {
+        match harness
+            .scheduler
+            .compile_graph(GraphSpec::new("test", vec![c, a, b]))
+        {
             Err(GraphError::Cycle { node }) => {
                 assert!(node == "a" || node == "b", "the cycle named by `{node}`");
             }
@@ -2189,10 +2159,7 @@ fn a_panicking_port_leaves_the_engine_running() {
             Ok(port) => port,
             Err(error) => panic!("{error}"),
         };
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![step_end("end")],
-        });
+        let slot = harness.install(GraphSpec::new("test", vec![step_end("end")]));
         let ticket =
             match harness
                 .me
@@ -2244,9 +2211,9 @@ impl FrameTask for AlwaysPanics {
 fn a_panicking_step_mark_gives_the_input_back() {
     within(|| {
         let mut harness = Harness::with_provider(&config(0), &one_level(1), Box::new(NoThreads));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 NodeSpec::new(
                     "failing",
                     MODULE,
@@ -2254,7 +2221,7 @@ fn a_panicking_step_mark_gives_the_input_back() {
                 ),
                 excl("end", |_, _| ExclusiveOutcome::Finish),
             ],
-        });
+        ));
         let mut back = harness.lot(slot, Band::Frame, VersionBase(0), Box::new(Brittle));
         assert_eq!(back.outcome, RunOutcome::Done);
         assert!(back.input.as_any_mut().downcast_mut::<Brittle>().is_some());
@@ -2285,14 +2252,14 @@ impl FrameTask for BindPanics {
 fn a_panicking_binding_gives_the_graph_back() {
     within(|| {
         let harness = Harness::new(&config(1), &one_level(2));
-        let compiled = match harness.scheduler.compile_graph(GraphSpec {
-            name: "test",
-            nodes: vec![NodeSpec::new(
+        let compiled = match harness.scheduler.compile_graph(GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
                 "binds",
                 MODULE,
                 NodeKind::Parallel(Box::new(BindPanics)),
             )],
-        }) {
+        )) {
             Ok(compiled) => compiled,
             Err(error) => panic!("{error}"),
         };
@@ -2366,14 +2333,14 @@ impl FrameTask for FailsWithItsOwnCode {
 fn a_code_of_its_own_is_found_in_the_outcome() {
     within(|| {
         let mut harness = Harness::new(&config(2), &one_level(4));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![NodeSpec::new(
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
                 "own",
                 MODULE,
                 NodeKind::Parallel(Box::new(FailsWithItsOwnCode)),
             )],
-        });
+        ));
         // Numbered on the path of the run that fails (amendment 18 point 8), and found again by
         // the wait and by the question that follows.
         let ticket = launch(&mut harness.me, slot, Band::Frame);
@@ -2392,10 +2359,7 @@ fn a_run_without_port_tells_its_failure_to_its_wait() {
         let mut harness = Harness::new(&config(2), &one_level(4));
         let mut frontier = excl("frontier", |_, _| panic!("the frontier fails"));
         frontier.origin = NodeOrigin::Template;
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![frontier],
-        });
+        let slot = harness.install(GraphSpec::new("test", vec![frontier]));
         let ticket = launch(&mut harness.me, slot, Band::Frame);
         let failed = RunOutcome::Failed {
             node: "frontier",
@@ -2411,10 +2375,10 @@ fn a_start_that_finds_every_queue_full_runs_here() {
     within(|| {
         let mut harness =
             Harness::with_provider(&small_queues(0), &one_level(1), Box::new(NoThreads));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![excl("whole", |_, _| ExclusiveOutcome::Finish)],
-        });
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![excl("whole", |_, _| ExclusiveOutcome::Finish)],
+        ));
         let filled = fill_queues(&mut harness, 3);
         assert_eq!(
             FILLED[3].load(Ordering::Acquire),
@@ -2472,10 +2436,10 @@ fn held(harness: &mut Harness, at: u64) {
 /// first from a queue of two; the other is a node that does nothing.
 fn two_runs(harness: &mut Harness, work: GraphSpec) -> [t3dd_tasks::RunTicket; 2] {
     let first = harness.install(work);
-    let second = harness.install(GraphSpec {
-        name: "test",
-        nodes: vec![excl("nothing", |_, _| ExclusiveOutcome::Finish)],
-    });
+    let second = harness.install(GraphSpec::new(
+        "test",
+        vec![excl("nothing", |_, _| ExclusiveOutcome::Finish)],
+    ));
     [first, second].map(|slot| launch(&mut harness.me, slot, Band::Frame))
 }
 
@@ -2491,9 +2455,9 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
         let fell_asleep = Gate::new();
         fell_asleep.close();
         let asleep = Arc::clone(&fell_asleep);
-        let work = GraphSpec {
-            name: "test",
-            nodes: vec![
+        let work = GraphSpec::new(
+            "test",
+            vec![
                 // On the slow helper: the worker of frame goes free, runs what waits for it and
                 // falls asleep before the node comes.
                 excl("gate", move |_, _| {
@@ -2507,7 +2471,7 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
                     }
                 }),
             ],
-        };
+        );
         held(&mut harness, 0);
         let tickets = two_runs(&mut harness, work);
         // Every worker asleep but the slow helper at the gate.
@@ -2528,12 +2492,12 @@ fn the_last_batch_of_a_node_goes_to_the_fast_family() {
 fn a_slow_helper_runs_the_last_batch_when_the_fast_ones_are_busy() {
     within(|| {
         let mut harness = Harness::new(&tail_config(), &one_level(4));
-        let work = GraphSpec {
-            name: "test",
-            nodes: vec![par("work", TAIL_BLOCKS as u32, |_, _| {
+        let work = GraphSpec::new(
+            "test",
+            vec![par("work", TAIL_BLOCKS as u32, |_, _| {
                 std::thread::sleep(Duration::from_millis(2));
             })],
-        };
+        );
         // The worker of frame stays held: no one to give the last batch to.
         held(&mut harness, 1);
         let [first, second] = two_runs(&mut harness, work);
@@ -2579,10 +2543,7 @@ fn light_nodes_stay_on_one_worker() {
             })
         }));
         nodes.push(excl("end", |_, _| ExclusiveOutcome::Finish));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes,
-        });
+        let slot = harness.install(GraphSpec::new("test", nodes));
         // Lots that teach the cost of a row.
         for _ in 0..8 {
             let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
@@ -2638,10 +2599,7 @@ fn heavy_nodes_spread() {
             )
         }));
         nodes.push(excl("end", |_, _| ExclusiveOutcome::Finish));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes,
-        });
+        let slot = harness.install(GraphSpec::new("test", nodes));
         for _ in 0..8 {
             let back = harness.lot(slot, Band::Frame, VersionBase(0), steps(1));
             assert_eq!(back.outcome, RunOutcome::Done);
@@ -2714,20 +2672,17 @@ fn service_graph_replaced_between_lots() {
                 for node in &mut nodes {
                     node.band = Band::Service;
                 }
-                GraphSpec {
-                    name: "test",
-                    nodes,
-                }
+                GraphSpec::new("test", nodes)
             }
         };
         let service = harness.install(version(false));
-        let other = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let other = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 par("other", 8, |_, _| {}),
                 excl("end", |_, _| ExclusiveOutcome::Finish),
             ],
-        });
+        ));
         let stop = AtomicBool::new(false);
         let (scheduler, me) = (&harness.scheduler, &mut harness.me);
         let mut installs = 0_u64;
@@ -2814,13 +2769,13 @@ fn a_signal_refused_by_full_queues_does_not_count() {
     within(|| {
         let mut harness =
             Harness::with_provider(&small_queues(0), &one_level(1), Box::new(NoThreads));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 NodeSpec::new("loaded", MODULE, NodeKind::Milestone),
                 excl("after", |_, _| ExclusiveOutcome::Finish),
             ],
-        });
+        ));
         let milestone = milestone_of(&harness, slot, "loaded");
         let filled = fill_queues(&mut harness, 0);
         // Every queue full: the start runs here, and the milestone waits for its signal.
@@ -2856,16 +2811,16 @@ fn a_milestone_ended_on_the_spot_drops_a_late_signal() {
         let told = Arc::clone(&go);
         let mut loaded = NodeSpec::new("loaded", MODULE, NodeKind::Milestone);
         loaded.presence = Some(presence.clone());
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 loaded,
                 excl("after", move |_, _| {
                     let _ = comes(&told);
                     ExclusiveOutcome::Finish
                 }),
             ],
-        });
+        ));
         let milestone = milestone_of(&harness, slot, "loaded");
         // Its module absent, the milestone ends on the spot; the host signals it late, while
         // the run is still in flight.
@@ -2896,9 +2851,9 @@ fn a_milestone_signalled_before_an_early_end_waits_again() {
         let (told, played) = (Arc::clone(&signalled), Arc::clone(&runs));
         let mut loaded = NodeSpec::new("loaded", MODULE, NodeKind::Milestone);
         loaded.order = vec![OrderConstraint::After(0)];
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 excl("gate", move |_, _| {
                     if played.fetch_add(1, Ordering::AcqRel) > 0 {
                         return ExclusiveOutcome::Continue;
@@ -2911,7 +2866,7 @@ fn a_milestone_signalled_before_an_early_end_waits_again() {
                 loaded,
                 excl("end", |_, _| ExclusiveOutcome::Finish),
             ],
-        });
+        ));
         let milestone = milestone_of(&harness, slot, "loaded");
         let first = launch(&mut harness.me, slot, Band::Frame);
         assert_eq!(harness.scheduler.signal_milestone(milestone), Ok(()));
@@ -2944,22 +2899,22 @@ fn runs_armed_after_a_refused_start_are_never_left_busy() {
         let go = Arc::new(AtomicBool::new(false));
         let running = Arc::new(AtomicBool::new(false));
         let (told, runs) = (Arc::clone(&go), Arc::clone(&running));
-        let a = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![excl("a", move |_, _| {
+        let a = harness.install(GraphSpec::new(
+            "test",
+            vec![excl("a", move |_, _| {
                 runs.store(true, Ordering::Release);
                 let _ = comes(&told);
                 ExclusiveOutcome::Finish
             })],
-        });
-        let b = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![excl("b", |_, _| ExclusiveOutcome::Finish)],
-        });
-        let c = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![excl("c", |_, _| ExclusiveOutcome::Finish)],
-        });
+        ));
+        let b = harness.install(GraphSpec::new(
+            "test",
+            vec![excl("b", |_, _| ExclusiveOutcome::Finish)],
+        ));
+        let c = harness.install(GraphSpec::new(
+            "test",
+            vec![excl("c", |_, _| ExclusiveOutcome::Finish)],
+        ));
         let first = launch(&mut harness.me, a, Band::Frame);
         // The worker of frame runs A; B is armed after A, C after B.
         assert!(comes(&running));
@@ -3034,10 +2989,7 @@ fn every_queue_full_through_a_long_chain_is_played_by_a_loop() {
             nodes.push(leaf);
             nodes.push(next);
         }
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes,
-        });
+        let slot = harness.install(GraphSpec::new("test", nodes));
         let filled = fill_queues(&mut harness, 2);
         let ticket = launch(&mut harness.me, slot, Band::Frame);
         assert_eq!(
@@ -3076,18 +3028,15 @@ fn a_long_cycle_is_named_at_once() {
             assert!(
                 harness
                     .scheduler
-                    .compile_graph(GraphSpec {
-                        name: "test",
-                        nodes: ring(false)
-                    })
+                    .compile_graph(GraphSpec::new("test", ring(false)))
                     .is_ok()
             );
             open = open.min(started.elapsed());
             let started = Instant::now();
-            match harness.scheduler.compile_graph(GraphSpec {
-                name: "test",
-                nodes: ring(true),
-            }) {
+            match harness
+                .scheduler
+                .compile_graph(GraphSpec::new("test", ring(true)))
+            {
                 Err(GraphError::Cycle { node }) => assert_eq!(node, "ring"),
                 Err(error) => panic!("{error}"),
                 Ok(_) => panic!("a cycle compiled"),
@@ -3118,10 +3067,7 @@ const PORT_RUNS: u64 = 300;
 fn ports_registered_meanwhile_never_take_an_input() {
     within(|| {
         let mut harness = Harness::new(&config(2), &one_level(4));
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![par("work", 4, |_, _| {})],
-        });
+        let slot = harness.install(GraphSpec::new("test", vec![par("work", 4, |_, _| {})]));
         let back = counter();
         let port = match harness
             .scheduler
@@ -3181,10 +3127,10 @@ fn a_signal_still_to_play_keeps_a_new_graph_out() {
         let mut harness = Harness::with_provider(&config(0), &one_level(1), Box::new(NoThreads));
         let mut loaded = NodeSpec::new("loaded", MODULE, NodeKind::Milestone);
         loaded.order = vec![OrderConstraint::After(0)];
-        let slot = harness.install(GraphSpec {
-            name: "test",
-            nodes: vec![excl("gate", |_, _| ExclusiveOutcome::EndRun), loaded],
-        });
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![excl("gate", |_, _| ExclusiveOutcome::EndRun), loaded],
+        ));
         let milestone = milestone_of(&harness, slot, "loaded");
         let ticket = launch(&mut harness.me, slot, Band::Frame);
         // Signalled, then the run ends early: the signal still waits on its shelf.
@@ -3194,10 +3140,10 @@ fn a_signal_still_to_play_keeps_a_new_graph_out() {
             Ok(RunWait::Finished(RunOutcome::Ended { .. }))
         ));
         let new_graph = || {
-            let compiled = match harness.scheduler.compile_graph(GraphSpec {
-                name: "test",
-                nodes: vec![par("other", 1, |_, _| {})],
-            }) {
+            let compiled = match harness
+                .scheduler
+                .compile_graph(GraphSpec::new("test", vec![par("other", 1, |_, _| {})]))
+            {
                 Ok(compiled) => compiled,
                 Err(error) => panic!("{error}"),
             };

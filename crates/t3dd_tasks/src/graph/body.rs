@@ -4,6 +4,9 @@
 //! it is installed in and by the cache of each participant that runs it.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::backtrace::Backtrace;
+
+use atomic_refcell::AtomicRefCell;
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::ModuleName;
@@ -359,6 +362,10 @@ pub(crate) struct NodeState {
     /// by the one participant that ended it: the stack lives in the nodes, reserved by the
     /// compilation, and never grows (§3.7, point 2).
     pub(crate) below: AtomicU32,
+    /// The stack of its last panic reported, captured without its symbols, until the pump
+    /// of the topics writes it to the journal at a service point, off the frame (amendment
+    /// 25 point 13); boxed, so that a node without panic keeps a word.
+    pub(crate) stack: AtomicRefCell<Option<Box<Backtrace>>>,
 }
 
 /// What an exclusive node gave (`ExclusiveOutcome`), kept in its state.
@@ -392,6 +399,7 @@ impl NodeState {
             handed_back: AtomicBool::new(false),
             name: AtomicU32::new(super::table::NO_TEXT),
             below: AtomicU32::new(u32::MAX),
+            stack: AtomicRefCell::new(None),
         }
     }
 }
@@ -418,8 +426,9 @@ pub(crate) struct GraphBody {
 }
 
 impl GraphBody {
-    /// A body of `nodes` in rank order with their successors.
+    /// The body of the graph `name`: `nodes` in rank order with their successors.
     pub(crate) fn new(
+        name: &'static str,
         nodes: Vec<NodeBody>,
         succ_start: Vec<u32>,
         succs: Vec<u32>,
@@ -436,7 +445,7 @@ impl GraphBody {
             .map(|(rank, _)| rank)
             .collect();
         Self {
-            name: "",
+            name,
             nodes: nodes.into_boxed_slice(),
             state,
             succ_start: succ_start.into_boxed_slice(),

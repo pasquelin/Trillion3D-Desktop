@@ -24,7 +24,22 @@ pub use settings::{
 pub(crate) use settings::{service_helps_on, service_spin_ratio};
 pub use topics::{TaskEventWords, TaskEvents, ThrottleEvents};
 
-use t3dd_base::ErrorCode;
+use t3dd_base::{ErrorCode, NanoDuration};
+use t3dd_topology::CpuQuota;
+
+/// The period a share of processor time is written in, in microseconds, to give the rule a
+/// quota: the rule reads only the quotient of the two, never this number.
+const QUOTA_PERIOD_US: u64 = 1_000_000;
+
+/// A share of processor time of `processors` processors, as the rule reads it: for the
+/// settings, from the facts, and for `task.topology.simulate`, from its arguments.
+fn quota_of(processors: f64) -> CpuQuota {
+    CpuQuota {
+        runtime_us: crate::participant::fraction_of(NanoDuration(QUOTA_PERIOD_US), processors)
+            .max(1),
+        period_us: QUOTA_PERIOD_US,
+    }
+}
 
 /// The closed list of the codes of the domain `task` (`commandes.md` §3.5.3; §4, amendments
 /// 5 point 14, 13, 14, 15, 16, 20, 21 point 16): those of the participants, of the graphs and

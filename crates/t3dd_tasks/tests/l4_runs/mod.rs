@@ -39,14 +39,14 @@ pub fn held_run(
     me: &mut AttachedThread,
     release: &Arc<AtomicBool>,
 ) -> RunTicket {
-    let spec = GraphSpec {
-        name: "test",
-        nodes: vec![NodeSpec::new(
+    let spec = GraphSpec::new(
+        "test",
+        vec![NodeSpec::new(
             "test.held_open",
             MODULE,
             NodeKind::Exclusive(Box::new(HeldOpen(Arc::clone(release)))),
         )],
-    };
+    );
     let compiled = match scheduler.compile_graph(spec) {
         Ok(compiled) => compiled,
         Err(error) => panic!("the graph compiles: {error}"),
