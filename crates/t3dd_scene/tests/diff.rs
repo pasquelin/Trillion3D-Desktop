@@ -1927,6 +1927,25 @@ phase = 0.5
     }
 
     #[test]
+    fn a_component_the_world_does_not_know_is_said_unwritable() -> Outcome {
+        let (types, migrations) = (types()?, migrations()?);
+        let (sources, resolution) = resolved(PROJECTED, &types, &migrations)?;
+        // A world whose registry holds the identities only: the components of the crate are
+        // unknown to it, said, never dropped in silence.
+        let bare = TypeRegistry::new().freeze()?;
+        let mut world = World::new(&bare, &rules())?;
+        let crate_entity = world.create_now(&mut ReflectedValues(&[]))?;
+        world.insert_now(crate_entity, StableIdentity(id(0x2a)))?;
+        let found = differences(&resolution, &sources, &world)?;
+        let of_crate: Vec<_> = found
+            .iter()
+            .filter(|found| found.0 == ProjectionDifferenceKind::Unwritable)
+            .collect();
+        assert_eq!(of_crate.len(), 2, "the crate and its placement: {found:?}");
+        Ok(())
+    }
+
+    #[test]
     fn conflicts_of_an_open_document_are_said_without_a_line() -> Outcome {
         let (types, migrations) = (types()?, migrations()?);
         let conflicted = format!(

@@ -184,11 +184,13 @@ impl ProjectionDiff {
             self.keys.clear();
             let keys = &mut self.keys;
             // Only the components of role `authored`: the projection gives no other, and only
-            // they are the author's (§3.11).
+            // they are the author's (§3.11). A type the world does not know is kept, and said
+            // `Unwritable` below, never dropped in silence.
             resolution.each_component(index, sources, &mut self.scratch, &mut |key| {
                 let authored = frozen
                     .decl(key)
-                    .is_ok_and(|decl| matches!(decl.role, Role::Authored));
+                    .ok()
+                    .is_none_or(|decl| matches!(decl.role, Role::Authored));
                 if authored && wanted(key) {
                     keys.push(key);
                 }
