@@ -30,16 +30,21 @@ fn counted(rules: &EcsRules) -> Result<(World, Census), EcsError> {
     Ok((world, census))
 }
 
-/// Applies `batch` call after call until it is done.
-fn apply_all(world: &mut World, batch: &mut CreationBatch) -> Result<Vec<BatchProgress>, EcsError> {
+/// Applies `batch` call after call until it is done; an error when it is not after a thousand
+/// calls.
+fn apply_all(
+    world: &mut World,
+    batch: &mut CreationBatch,
+) -> Result<Vec<BatchProgress>, Box<dyn std::error::Error>> {
     let mut calls = Vec::new();
-    loop {
+    while calls.len() < 1000 {
         let progress = world.apply_creation_batch(batch, BatchOrigin::World)?;
         calls.push(progress);
-        if progress.done() || calls.len() > 1000 {
+        if progress.done() {
             return Ok(calls);
         }
     }
+    Err("the batch was not done after a thousand calls".into())
 }
 
 #[test]
@@ -335,5 +340,44 @@ fn extract_moves_closes_by_destroy_source_and_counts_what_it_leaves() -> Outcome
     assert_eq!(read::<Mood>(&to, arrived)?, Mood { level: 2.0 });
     assert!(to.find_stable(StableId::from_parts(8, 1)).is_some());
     assert_eq!(to.status()?.links, 1);
+    Ok(())
+}
+
+#[test]
+fn a_batch_applied_once_takes_nothing_more() -> Outcome {
+    let (mut world, _) = counted(&rules(2))?;
+    let position = key::<Position>(&world)?;
+    // A section of another batch, past the sections of this one.
+    let mut other = CreationBatch::new(world.types());
+    other.section(&[position])?;
+    let foreign = other.section(&[position])?;
+    let mut batch = CreationBatch::new(world.types());
+    let section = batch.section(&[position])?;
+    assert_eq!(
+        batch.local_reference(foreign, 0).err(),
+        Some(EcsError::NoSuchRow)
+    );
+    for at in 0..4_u16 {
+        batch.column(section, position)?.push_reflected(&Position {
+            x: f32::from(at),
+            y: 0.0,
+        })?;
+    }
+    batch.group(&[(section, 0, 2)])?;
+    batch.group(&[(section, 2, 2)])?;
+    // A first call, cut after one group: the batch is checked and fixed.
+    let first = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert!(!first.done());
+    // Nothing is added after: refused, the batch goes on as it was.
+    assert_eq!(batch.section(&[position]).err(), Some(EcsError::Busy));
+    assert_eq!(batch.group(&[(section, 0, 1)]).err(), Some(EcsError::Busy));
+    assert_eq!(batch.rows(section, 9).err(), Some(EcsError::Busy));
+    assert_eq!(
+        batch.local_reference(section, 0).err(),
+        Some(EcsError::Busy)
+    );
+    assert!(batch.column(section, position).is_err());
+    apply_all(&mut world, &mut batch)?;
+    assert_eq!(world.status()?.entities, 4);
     Ok(())
 }

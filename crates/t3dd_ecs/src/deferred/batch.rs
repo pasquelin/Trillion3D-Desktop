@@ -74,6 +74,29 @@ struct Section {
     archetype: Option<ArchetypeId>,
     /// The bytes of one row: the sizes of its types.
     row_bytes: u64,
+    /// Where the values of each column go in the world it is applied to, in the order of
+    /// `keys`: read once, at the first application, for every row.
+    placing: Vec<Placing>,
+}
+
+/// Where the values of one column of a section go, and whether they may hold a reference to
+/// a row of the batch.
+#[derive(Clone, Copy)]
+struct Placing {
+    key: ComponentKey,
+    to: PlaceTo,
+    references: bool,
+}
+
+/// The store the values of a column go to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlaceTo {
+    /// The store of columns of its type.
+    Column,
+    /// Nowhere: a marker without a store, the value dropped.
+    Dropped,
+    /// The store by key of its type.
+    Keyed,
 }
 
 impl Section {
@@ -193,6 +216,7 @@ impl CreationBatch {
     /// A section of the types `keys` (dense or keyed, no link): one detached column each.
     /// `Full` past 2¹⁶ sections.
     pub fn section(&mut self, keys: &[ComponentKey]) -> Result<SectionId, EcsError> {
+        self.filling()?;
         let id = u32::try_from(self.sections.len()).map_err(|_| EcsError::Full)?;
         if id >= MOST_SECTIONS {
             return Err(EcsError::Full);
@@ -222,12 +246,24 @@ impl CreationBatch {
             origin: Vec::new(),
             archetype: None,
             row_bytes,
+            placing: Vec::new(),
         });
         Ok(SectionId(id))
     }
 
-    /// The section `section`.
+    /// `Busy` once the batch was applied: what it holds was checked and its handles reserved
+    /// at its first application, nothing is added after.
+    fn filling(&self) -> Result<(), EcsError> {
+        if self.prepared {
+            Err(EcsError::Busy)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The section `section`, to fill.
     fn section_mut(&mut self, section: SectionId) -> Result<&mut Section, EcsError> {
+        self.filling()?;
         self.sections
             .get_mut(section.index())
             .ok_or(EcsError::NoSuchRow)
@@ -276,6 +312,7 @@ impl CreationBatch {
     /// A group: its spans `(section, first row, count of rows)`, applied in this order, never
     /// cut. Every row of the batch must belong to a group.
     pub fn group(&mut self, spans: &[(SectionId, u32, u32)]) -> Result<(), EcsError> {
+        self.filling()?;
         let start = u32::try_from(self.spans.len()).map_err(|_| EcsError::Full)?;
         let count = u32::try_from(spans.len()).map_err(|_| EcsError::Full)?;
         self.spans.extend_from_slice(spans);
@@ -292,6 +329,7 @@ impl CreationBatch {
         target: (SectionId, u32),
         payload: &dyn Reflect,
     ) -> Result<(), EcsError> {
+        self.filling()?;
         let decl = self.types.decl(relation)?;
         if decl.relation.is_none() {
             return Err(EcsError::NotRelation);
@@ -321,12 +359,13 @@ impl CreationBatch {
 
     /// The handle a field of a value holds to reference the row `row` of `section`: replaced,
     /// at the application, by the handle the row takes. Every handle is then reserved at the
-    /// first application.
+    /// first application. `NoSuchRow` for a section not of this batch.
     pub fn local_reference(
         &mut self,
         section: SectionId,
         row: u32,
     ) -> Result<EntityHandle, EcsError> {
+        self.section_mut(section)?;
         self.local_references = true;
         local_handle(section.0, row)
     }
@@ -572,11 +611,29 @@ impl World {
             let mut change = cells.stores.begin_change(self.version)?;
             let mut graph = cells.archetypes_mut()?;
             let mut archetype = EMPTY_ARCHETYPE;
+            section.placing.clear();
             for &key in &section.keys {
-                if cells.types.decl(key)?.in_archetype() {
+                let decl = cells.types.decl(key)?;
+                if decl.in_archetype() {
                     archetype =
                         step_archetype(cells, &mut change, &mut graph, archetype, key, true)?;
                 }
+                let to = match decl.storage {
+                    Storage::Dense if cells.stores.has_store(key) => PlaceTo::Column,
+                    Storage::Dense => PlaceTo::Dropped,
+                    Storage::Keyed => PlaceTo::Keyed,
+                };
+                let references = cells
+                    .deferred
+                    .references
+                    .get(key.index())
+                    .copied()
+                    .unwrap_or(false);
+                section.placing.push(Placing {
+                    key,
+                    to,
+                    references,
+                });
             }
             section.archetype = Some(archetype);
             section.at.clear();
@@ -684,9 +741,9 @@ impl World {
         if placed > 0 {
             change.touch(described.by_name());
             if let Some(section) = sections.get(section_index) {
-                for &key in &section.keys {
-                    if cells.types.decl(key)?.storage == Storage::Keyed {
-                        change.touch(&[key]);
+                for way in &section.placing {
+                    if way.to == PlaceTo::Keyed {
+                        change.touch(&[way.key]);
                     }
                 }
             }
@@ -891,48 +948,35 @@ fn apply_row(
         }
     };
     let new_row = change.allocate_row(span.archetype, span.columns, group, handle)?;
-    let keys = sections
-        .get(span.index)
-        .map_or(0, |section| section.keys.len());
-    for at in 0..keys {
-        let key = sections
-            .get(span.index)
-            .and_then(|section| section.keys.get(at).copied())
-            .ok_or(EcsError::NoSuchRow)?;
-        let decl = cells.types.decl(key)?;
+    // The section borrowed once for all its columns, the others beside it for the references.
+    let (before, rest) = sections.split_at_mut(span.index);
+    let (section, after) = rest.split_first_mut().ok_or(EcsError::NoSuchRow)?;
+    let Section {
+        columns,
+        handles,
+        placing,
+        ..
+    } = section;
+    for (column, way) in columns.iter_mut().zip(placing.iter()) {
         // The local references of the value replaced by the handles of the batch.
-        if cells
-            .deferred
-            .references
-            .get(key.index())
-            .copied()
-            .unwrap_or(false)
+        if way.references
+            && let Some(value) = column.row_mut(position)
         {
-            let (before, rest) = sections.split_at_mut(span.index);
-            let (section, after) = rest.split_first_mut().ok_or(EcsError::NoSuchRow)?;
-            if let Some(value) = section
-                .columns
-                .get_mut(at)
-                .and_then(|column| column.row_mut(position))
-            {
-                let view = SectionsView {
-                    before,
-                    current: &section.handles,
-                    after,
-                };
-                replace_references(value, &|handle| view.resolve(handle));
-            }
+            let view = SectionsView {
+                before,
+                current: handles,
+                after,
+            };
+            replace_references(value, &|handle| view.resolve(handle));
         }
-        let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
-        let column = section.columns.get_mut(at).ok_or(EcsError::NoSuchRow)?;
-        match decl.storage {
-            Storage::Dense if cells.stores.has_store(key) => {
-                change.push_detached(key, span.archetype, new_row, &mut **column, position)?;
+        match way.to {
+            PlaceTo::Column => {
+                change.push_detached(way.key, span.archetype, new_row, &mut **column, position)?;
             }
-            Storage::Dense => column.swap_remove(position)?,
-            Storage::Keyed => {
+            PlaceTo::Dropped => column.swap_remove(position)?,
+            PlaceTo::Keyed => {
                 cells
-                    .keyed(key)?
+                    .keyed(way.key)?
                     .try_borrow_mut()
                     .map_err(|_| EcsError::Busy)?
                     .insert_detached(handle, &mut **column, position)?;
