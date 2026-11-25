@@ -438,29 +438,25 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         for value in 50..53 {
             script.write("trial.output.rate", value);
         }
-        // Lots of service in a row, each asking for the next: no step, so no image in
-        // lockstep. Two versions fill the master's mailbox, the third waits on the route, and
-        // the main track, its own mailbox empty, waits for its service.
+        // Lots of service each asking for the next, three versions for the master's mailbox of
+        // two: a lot of steps between two lots of service (§3.8), each turn its image, which
+        // empties the mailbox; the route, the service, the steps and the images go on
+        // (amendment 9, points 24 and 32).
         script.ask_again.store(true, Ordering::Release);
         rig.ask_service(main);
-        wait_for("the service held back", || {
-            rig.cycle(start);
-            rig.conductor.status().settings_held_back > 0
-        });
-        script.ask_again.store(false, Ordering::Release);
-        assert_eq!(locked(&script.lots).len(), 3);
-        // The main track held back, its mailbox empty, counts as done: the image leaves and
-        // empties the master's mailbox, the route, then the service, go on (amendment 9,
-        // point 24).
-        wait_for("the service again", || {
+        wait_for("the versions shown, the steps and the images on", || {
             rig.cycle(start);
             locked(&script.lots).len() >= 4
+                && probe.count_of(main) >= 3
+                && images.images_count() >= 3
+                && locked(&images.images)
+                    .iter()
+                    .map(|image| image.applied)
+                    .sum::<u32>()
+                    >= 3
         });
-        wait_for("the main track plays", || {
-            rig.cycle(start);
-            probe.count_of(main) >= 1
-        });
-        assert!(images.images_count() >= 1);
+        script.ask_again.store(false, Ordering::Release);
+        assert_eq!(locked(&script.versions).len(), 3);
     });
 }
 
@@ -537,7 +533,7 @@ fn a_lot_of_settings_alone_takes_no_slot() {
 /// main track falls due at each cycle from some instant on (its deadline always past), for a
 /// while: whatever the cycle it starts at, even just as the main track has done its turn, the
 /// image of that turn leaves; once the service is no longer due, the images and the steps go
-/// on. (While it is due, the service goes before the steps of the main track: point 3.)
+/// on. (A lot of steps of the main track comes between two of its lots of service: §3.8.)
 #[test]
 fn a_service_due_at_every_cycle_never_holds_lockstep() {
     within(|| {
@@ -604,5 +600,40 @@ fn a_service_due_at_every_cycle_never_holds_lockstep() {
             assert!(images.images_count() >= images_due + 3, "offset {offset}");
             assert!(probe.count_of(main) >= steps_due + 3, "offset {offset}");
         }
+    });
+}
+
+/// A point of service is between two lots of steps (`frame.md` §3.8): a lot of service that
+/// asks for the next one (what is left of its commands, its loading) never starves the steps
+/// of its track. Each lot of service asks again; at each step, the step goes first, then the
+/// next lot of service.
+#[test]
+fn a_service_asked_again_never_starves_the_steps() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        script.ask_again.store(true, Ordering::Release);
+        rig.ask_service(main);
+        // Three cycles at each step, every lot back before the next: a lot of service keeps
+        // asking, so lots are never all back for long.
+        for step in 1..=30 {
+            for _ in 0..3 {
+                rig.cycle(Nanos(start.0 + step * STEP_120));
+                wait_for("the lots back", || {
+                    rig.conductor.lots_back() >= rig.conductor.in_flight()
+                });
+            }
+        }
+        script.ask_again.store(false, Ordering::Release);
+        assert!(probe.count_of(main) >= 29, "{} steps", probe.count_of(main));
+        assert!(
+            locked(&script.lots).len() >= 29,
+            "{} lots of service",
+            locked(&script.lots).len()
+        );
     });
 }

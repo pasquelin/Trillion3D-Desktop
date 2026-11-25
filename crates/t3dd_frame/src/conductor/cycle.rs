@@ -106,6 +106,9 @@ struct TrackEntry {
     /// After a lot of steps refused, when it is tried again at the latest: the conductor
     /// never spins on a full queue.
     retry_at: Option<Retry>,
+    /// Whether its last lot was a lot of service: its next point of service comes after its
+    /// next lot of steps, if steps are due (§3.8).
+    served_last: bool,
     lots: [u64; 2],
     refused: [u64; 2],
     steps: u64,
@@ -887,6 +890,7 @@ impl FrameConductor {
             pending_raise: None,
             old_ring: None,
             retry_at: None,
+            served_last: false,
             lots: [0; 2],
             refused: [0; 2],
             steps: 0,
@@ -1523,14 +1527,18 @@ impl FrameConductor {
 
     /// What `track`, at home and without a lot of service to launch now, may play
     /// (amendment 9, points 3 and 16): nothing while its lot asks for its service, which comes
-    /// first; the main track held back that way plays a lot of no step when its mailbox is
-    /// not empty, so that its own buffers never hold its service for ever.
+    /// first, unless its last lot was a lot of service (§3.8: the next service then comes
+    /// after its steps); the main track held back that way plays a lot of no step when its
+    /// mailbox is not empty, so that its own buffers never hold its service for ever.
     fn steps_rule(&mut self, track: TrackId) -> StepsRule {
         let main_held = self.main_steps_held && self.main_track == Some(track);
+        // Asked by a lot of service, the next service comes after the next steps (§3.8, « Sa
+        // borne »): the steps wait at most the budget of one lot of service.
+        let served_last = self.entry(track).is_some_and(|entry| entry.served_last);
         let Some(lot) = self.track_lot(track) else {
             return StepsRule::Hold;
         };
-        if !lot.wants_service {
+        if !lot.wants_service || (served_last && !main_held) {
             StepsRule::Play
         } else if main_held && !lot.mailbox.is_empty() {
             StepsRule::MailOnly
@@ -1996,6 +2004,16 @@ impl FrameConductor {
             } else {
                 !demand.is_empty() || wants
             };
+            // A point of service is between two lots of steps (§3.8): after a lot of service,
+            // the steps due go first, and what remains is served after them. The steps wait
+            // at most the budget of one lot of service, whatever asks for the next.
+            let served_last = self.entry(track).is_some_and(|entry| entry.served_last);
+            if wanted && served_last {
+                self.launch_steps(track, now, report);
+                if !self.at_home(track) {
+                    continue;
+                }
+            }
             if wanted {
                 self.launch_service(services, track, demand, report);
             } else {
@@ -2099,6 +2117,7 @@ impl FrameConductor {
                 entry.left_over_half = false;
                 entry.retry_at = None;
                 entry.lots[1] += 1;
+                entry.served_last = true;
                 self.in_flight += 1;
                 self.port_flight += 1;
                 report.launched += 1;
@@ -2362,6 +2381,7 @@ impl FrameConductor {
                     entry.variable_image = master_image.unwrap_or(0);
                 }
                 entry.lots[0] += 1;
+                entry.served_last = false;
                 self.in_flight += 1;
                 self.port_flight += 1;
                 report.launched += 1;
