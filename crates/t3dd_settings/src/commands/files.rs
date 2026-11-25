@@ -106,7 +106,7 @@ fn author_file(
 
 /// What a job reads a file with: the settings `setting.*` of the moment, and the source each
 /// file feeds.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct FileRead {
     paths: Vec<(FileLayer, StoragePath)>,
     own: RegistrySettings,
@@ -114,18 +114,22 @@ pub(crate) struct FileRead {
 }
 
 impl FileRead {
-    /// The reading of `paths` with the settings of `service`, each read as the source the
-    /// registry gives it (`layer_of`).
+    /// The reading of `paths` with the settings of `service`, each read as `imposed`, or, with
+    /// none, as the source the registry gives it (`layer_of`).
     fn of(
         service: &SettingsService,
         paths: Vec<StoragePath>,
         place: Option<&UserFilePlace>,
+        imposed: Option<FileLayer>,
     ) -> Self {
         let registry = service.registry();
         Self {
             paths: paths
                 .into_iter()
-                .map(|path| (layer_of(registry, &path, place), path))
+                .map(|path| {
+                    let layer = imposed.unwrap_or_else(|| layer_of(registry, &path, place));
+                    (layer, path)
+                })
                 .collect(),
             own: registry.registry_settings().clone(),
             limits: service.file_settings().file_limits(),
@@ -133,9 +137,10 @@ impl FileRead {
     }
 }
 
-/// The source the file `path` feeds: the one the registry gives it when it reads it, otherwise
-/// the one of its folder (`settings/project.toml`, the project; `settings/platforms/<name>.toml`,
-/// a platform; `settings/profiles/`, the profiles of the project; a `.json`, the player);
+/// The source the file `path` feeds: the one the registry gives it when it reads it (a file of
+/// the author, of the player, of a user profile), otherwise the one of its folder
+/// (`settings/project.toml`, the project; `settings/platforms/<name>.toml`, a platform;
+/// `settings/profiles/<name>.toml`, the profiles of the project; a `.json`, the player);
 /// a file of no known place is read as the session (`docs/design/reglages.md`, amendment 18,
 /// point 1). The writes of the author and the checks read a file by this one rule.
 pub(crate) fn layer_of(
@@ -156,6 +161,21 @@ pub(crate) fn layer_of(
     if place.is_some_and(|place| place.file() == path) {
         return FileLayer::User;
     }
+    // A file of a user profile: the one the registry read for it, or the one of its place.
+    for context in &registry.users {
+        if let crate::registry::ContextName::User(id) = context.name
+            && (context
+                .own
+                .origin
+                .as_ref()
+                .is_some_and(|origin| *origin.path == *text)
+                || place
+                    .and_then(|place| place.profile_file(id))
+                    .is_some_and(|file| file == *path))
+        {
+            return FileLayer::UserProfile(id);
+        }
+    }
     let relative = path.relative.as_str();
     if path.root == t3dd_command::StorageRoot::Project {
         if relative == crate::commands::edit::PROJECT_FILE {
@@ -169,10 +189,7 @@ pub(crate) fn layer_of(
         {
             return FileLayer::Platform(name);
         }
-        if relative
-            .strip_prefix(crate::commands::edit::PROFILES_FOLDER)
-            .is_some_and(|rest| rest.starts_with('/'))
-        {
+        if crate::commands::edit::is_project_profiles_file(path) {
             return FileLayer::ProjectProfiles;
         }
     }
@@ -410,10 +427,8 @@ pub(crate) fn import_prepare(
         let path = storage_path(path)?;
         // An import poses in the session whatever the file is: it is read as the session.
         let read = ctx
-            .with_module_state::<SettingsService, _>(|service| FileRead {
-                paths: vec![(FileLayer::Session, path)],
-                own: service.registry().registry_settings().clone(),
-                limits: service.file_settings().file_limits(),
+            .with_module_state::<SettingsService, _>(|service| {
+                FileRead::of(service, vec![path], None, Some(FileLayer::Session))
             })
             .map_err(|_| no_service())?;
         return Ok(Prepared::Job(Box::new(ImportRead {
@@ -589,7 +604,12 @@ pub(crate) fn import_apply(
                 return Err(internal());
             };
             let index = service.registry().decl_index();
-            refused.extend(swapped.errors.iter().map(|error| refused_entry(index, error)));
+            refused.extend(
+                swapped
+                    .errors
+                    .iter()
+                    .map(|error| refused_entry(index, error)),
+            );
             Ok((posed, refused))
         })
         .map_err(|_| no_service())??;
@@ -730,7 +750,7 @@ pub(crate) fn diff_prepare(
             let b = side_of(service.registry(), &args.b, place.as_ref())?;
             // What a file is read with, only when a side is one.
             let read = if matches!(a, Side::File(..)) || matches!(b, Side::File(..)) {
-                FileRead::of(service, Vec::new(), None)
+                FileRead::of(service, Vec::new(), None, None)
             } else {
                 FileRead::default()
             };
@@ -857,7 +877,7 @@ pub(crate) fn check_prepare(
         let place = published_place(ctx);
         let read = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                FileRead::of(service, vec![path], place.as_ref())
+                FileRead::of(service, vec![path], place.as_ref(), None)
             })
             .map_err(|_| no_service())?;
         return Ok(Prepared::Job(Box::new(read)));
@@ -1301,7 +1321,7 @@ impl MachineWork {
             profile: registry.profile,
             derived: registry.derived_facts.clone(),
             files,
-            read: FileRead::of(service, Vec::new(), None),
+            read: FileRead::of(service, Vec::new(), None, None),
         }
     }
 }
@@ -1487,7 +1507,7 @@ pub(crate) fn machine_run(
                     report
                         .file_errors
                         .iter()
-                        .map(|error| finding(&error_file(index, &files, error), error)),
+                        .map(|(file, error)| finding(file, error)),
                 );
                 row.errors.extend(report.notes.iter().map(|note| Finding {
                     code: note.code.to_string(),
@@ -1511,22 +1531,6 @@ pub(crate) fn machine_run(
     }
     result.machines = rows;
     Ok(JobStep::Done)
-}
-
-/// The file an error of a freeze comes from, among the files read: the one whose reading gave
-/// it, or the one that writes the setting it names at its place; empty when none does.
-fn error_file(index: &DeclIndex, files: &[ParsedSettingsFile], error: &FileError) -> String {
-    let named = |file: &ParsedSettingsFile| {
-        file.errors.contains(error)
-            || file
-                .values
-                .iter()
-                .any(|entry| entry.at == error.at && index.name(entry.key) == &*error.message)
-    };
-    files
-        .iter()
-        .find(|file| named(file))
-        .map_or_else(String::new, |file| String::from(&*file.origin.path))
 }
 
 // ----- setting.get {facts} -----------------------------------------------------------------
@@ -1580,10 +1584,16 @@ pub(crate) fn get_prepare(
                 facts,
             };
             Ok::<_, CommandError>(PreviewWork {
-                form: MachineWork::of(service, vec![machine], args.prefix.clone()),
+                // The prefix is read from the call, where `setting.get` reads it.
+                form: MachineWork::of(service, vec![machine], None),
+                // The call without its facts, which the form holds already: nothing of them
+                // copied twice.
                 args: GetArgs {
+                    names: args.names.clone(),
+                    prefix: args.prefix.clone(),
                     facts: Vec::new(),
-                    ..args.clone()
+                    cursor: args.cursor.clone(),
+                    limit: args.limit,
                 },
                 page_size: service.file_settings().list_page_size,
             })

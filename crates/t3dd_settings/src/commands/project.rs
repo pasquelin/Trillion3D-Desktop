@@ -321,13 +321,7 @@ pub(crate) fn platform_set(
             max.as_ref().and_then(SettingValue::as_float),
         ) && least > greatest
         {
-            return Err(failure(
-                codes::OUT_OF_RANGE,
-                format!(
-                    "{}: a limit whose least value passes its greatest",
-                    args.name
-                ),
-            ));
+            return Err(crossed_bounds(&args.name, "a limit"));
         }
         change.push(FileEdit::SetLimit { key, min, max });
     }
@@ -393,13 +387,7 @@ fn condition(registry: &SettingsRegistry, given: &ConditionArg) -> Result<FileEd
             if let (Some(min), Some(max)) = (given.min, given.max)
                 && min > max
             {
-                return Err(failure(
-                    t3dd_command::codes::INVALID_ARGUMENTS,
-                    format!(
-                        "{}: a condition whose least value passes its greatest holds on no machine",
-                        given.fact
-                    ),
-                ));
+                return Err(crossed_bounds(&given.fact, "a condition"));
             }
             ConditionTest::Within {
                 min: given.min,
@@ -697,17 +685,7 @@ fn profile_file<'r>(
     if path.root == StorageRoot::Project && path.relative == PROJECT_FILE {
         return Ok((FileLayer::Project, path, Some(&registry.project)));
     }
-    let in_profiles = path.root == StorageRoot::Project
-        && path
-            .relative
-            .strip_prefix(PROFILES_FOLDER)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .is_some_and(|name| {
-                !name.contains('/')
-                    && name.len() > AUTHOR_EXTENSION.len()
-                    && name.ends_with(AUTHOR_EXTENSION)
-            });
-    if !in_profiles {
+    if !crate::commands::edit::is_project_profiles_file(&path) {
         return Err(failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
             format!(
@@ -831,8 +809,9 @@ pub(crate) fn profile_set(
     let registry = service.registry();
     let named = selector_named(registry, &args.selector, &args.profile)?;
     let (selector, _, profile) = named;
-    let (def, layer, snapshot) = profile_def(registry, selector, profile)
-        .ok_or_else(|| unknown_profile(args.selector.as_str(), args.profile.as_str()))?;
+    let (def, layer, snapshot) = profile_def(registry, selector, profile).ok_or_else(|| {
+        crate::commands::observe::unknown_profile(args.selector.as_str(), args.profile.as_str())
+    })?;
     let (extends, after) = links(args.extends.as_deref(), args.after.as_deref(), Some(def))?;
     let replaced = layer == FileLayer::EngineProfiles;
     let (layer, path, held) = if replaced {
@@ -843,7 +822,12 @@ pub(crate) fn profile_set(
             .origin
             .as_ref()
             .and_then(|origin| t3dd_command::StoragePath::parse(&origin.path))
-            .ok_or_else(|| unknown_profile(args.selector.as_str(), args.profile.as_str()))?;
+            .ok_or_else(|| {
+                crate::commands::observe::unknown_profile(
+                    args.selector.as_str(),
+                    args.profile.as_str(),
+                )
+            })?;
         (layer, path, Some(snapshot.clone()))
     };
     // A profile of the engine is replaced whole: the profile of the project takes every value
@@ -885,13 +869,12 @@ pub(crate) fn profile_set(
     Ok(work)
 }
 
-/// The refusal of a profile no file declares.
-fn unknown_profile(selector: &str, profile: &str) -> CommandError {
+/// The refusal of bounds given crossed, a limit or a condition alike: an argument that holds on
+/// no value.
+fn crossed_bounds(name: &str, what: &str) -> CommandError {
     failure(
-        codes::PROFILE_UNKNOWN,
-        format!(
-            "{selector}: no profile {profile} of this selector; setting.profile.list lists them"
-        ),
+        t3dd_command::codes::INVALID_ARGUMENTS,
+        format!("{name}: {what} whose least value passes its greatest holds on no value"),
     )
 }
 
@@ -913,12 +896,12 @@ fn editable_profile<'r>(
 > {
     let (def, layer, snapshot) = profile_def(registry, selector, profile)
         .filter(|(_, layer, _)| *layer != FileLayer::EngineProfiles)
-        .ok_or_else(|| unknown_profile(names.0, names.1))?;
+        .ok_or_else(|| crate::commands::observe::unknown_profile(names.0, names.1))?;
     let path = snapshot
         .origin
         .as_ref()
         .and_then(|origin| t3dd_command::StoragePath::parse(&origin.path))
-        .ok_or_else(|| unknown_profile(names.0, names.1))?;
+        .ok_or_else(|| crate::commands::observe::unknown_profile(names.0, names.1))?;
     Ok((def, layer, snapshot, path))
 }
 
@@ -1006,7 +989,7 @@ fn users_of(registry: &SettingsRegistry, selector: SettingKey, profile: NameKey)
         if def.selector == selector && def.extends == Some(profile) {
             users.push(format!("the profile {} extends it", def.name));
         }
-        if def.after.contains(&profile) {
+        if def.selector == selector && def.after.contains(&profile) {
             users.push(format!("the profile {} comes after it", def.name));
         }
     }

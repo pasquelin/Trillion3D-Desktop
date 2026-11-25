@@ -203,8 +203,8 @@ pub struct CommandLineSetting {
 pub struct FreezeReport {
     /// The warnings and the errors that do not stop the start.
     pub notes: Vec<Note>,
-    /// The errors of the files, each at its place.
-    pub file_errors: Vec<FileError>,
+    /// The errors of the files, each at its place, with the path of its file.
+    pub file_errors: Vec<(Box<str>, FileError)>,
 }
 
 /// Whether the profile of the host is a shipped game.
@@ -811,7 +811,17 @@ impl SettingsRegistry {
         for file in files {
             let mut prepared = prepare_source(&SourceSnapshot::default(), file);
             self.validate_snapshot(prepared.layer, &mut prepared.snapshot, &mut prepared.errors);
-            report.file_errors.append(&mut prepared.errors);
+            if !prepared.errors.is_empty() {
+                // Each error keeps the file it comes from: two files may err at the same place.
+                let path = prepared
+                    .snapshot
+                    .origin
+                    .as_ref()
+                    .map_or_else(Box::default, |origin| origin.path.clone());
+                report
+                    .file_errors
+                    .extend(prepared.errors.drain(..).map(|error| (path.clone(), error)));
+            }
             for kept in &prepared.kept {
                 report.notes.push(Note {
                     code: codes::warnings::MODULE_ABSENT_KEPT,

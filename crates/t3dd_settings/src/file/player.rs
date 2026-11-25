@@ -393,9 +393,10 @@ impl Reading<'_, '_> {
         if let Some(decl) = index.decl(setting)
             && let Some((code, message)) = source_refusal(name, decl, self.source)
         {
-            parsed
-                .errors
-                .push(self.lines.entry_error(setting, code, key_token.span, message));
+            parsed.errors.push(
+                self.lines
+                    .entry_error(setting, code, key_token.span, message),
+            );
             keep(KeptReason::Refused(code), Some(setting));
             return;
         }

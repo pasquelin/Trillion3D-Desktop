@@ -68,6 +68,21 @@ pub(crate) const PLATFORMS_FOLDER: &str = "settings/platforms";
 /// The folder of the files of profiles of the project.
 pub(crate) const PROFILES_FOLDER: &str = "settings/profiles";
 
+/// Whether `path` is a file of profiles of the project: `settings/profiles/<name>.toml`, one
+/// level down. The one rule of the place, for a write of a profile and for a reading.
+pub(crate) fn is_project_profiles_file(path: &StoragePath) -> bool {
+    path.root == t3dd_command::StorageRoot::Project
+        && path
+            .relative
+            .strip_prefix(PROFILES_FOLDER)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|name| {
+                !name.contains('/')
+                    && name.len() > AUTHOR_EXTENSION.len()
+                    && name.ends_with(AUTHOR_EXTENSION)
+            })
+}
+
 /// What a call does to one file.
 pub(crate) enum FileChange {
     /// Edits it, keeping its form; makes it when it does not exist and `create`.
@@ -164,12 +179,13 @@ impl FileWork {
     }
 
     /// Whether it is a file of the author (TOML), which a build without them neither reads nor
-    /// writes: by its extension, read as every file of settings is (`settings_file_format`).
+    /// writes: by its extension, read as every file of settings is (`settings_file_format`),
+    /// which a build without them refuses by `AUTHOR_FILES_ABSENT`.
     fn is_author_file(&self) -> bool {
-        matches!(
-            settings_file_format(&self.path.relative, 0),
-            Ok(SettingsFileFormat::Toml)
-        )
+        match settings_file_format(&self.path.relative, 0) {
+            Ok(format) => matches!(format, SettingsFileFormat::Toml),
+            Err(error) => error.code == codes::AUTHOR_FILES_ABSENT,
+        }
     }
 
     /// The file of the player it is, by its source: `Some(None)` for the file of the user,
@@ -388,54 +404,6 @@ fn edited(
     }
 }
 
-/// A file of the author migrated.
-#[cfg(feature = "author-files")]
-fn migrate_author(
-    text: &str,
-    index: &DeclIndex,
-) -> Result<(String, MigrationReport), SettingsFileError> {
-    crate::file::migrate_settings_file(text, index)
-}
-
-/// A build without the files of the author migrates none.
-#[cfg(not(feature = "author-files"))]
-fn migrate_author(
-    _text: &str,
-    _index: &DeclIndex,
-) -> Result<(String, MigrationReport), SettingsFileError> {
-    Err(invalid(
-        codes::AUTHOR_FILES_ABSENT,
-        String::from(crate::commands::answer::AUTHOR_FILES_ABSENT_TEXT),
-    ))
-}
-
-/// A file of the author read as a source.
-#[cfg(feature = "author-files")]
-fn parse_author(
-    text: &str,
-    origin: FileOrigin,
-    index: &DeclIndex,
-    own: &RegistrySettings,
-) -> ParsedSettingsFile {
-    crate::file::parse_settings_file(text, origin, index, own)
-}
-
-/// A build without the files of the author reads none: the file says so.
-#[cfg(not(feature = "author-files"))]
-fn parse_author(
-    _text: &str,
-    origin: FileOrigin,
-    _index: &DeclIndex,
-    _own: &RegistrySettings,
-) -> ParsedSettingsFile {
-    let mut parsed = ParsedSettingsFile::new(origin);
-    parsed.errors.push(at_start(
-        codes::AUTHOR_FILES_ABSENT,
-        String::from(crate::commands::answer::AUTHOR_FILES_ABSENT_TEXT),
-    ));
-    parsed
-}
-
 /// What a file is read and written with: the settings `setting.*` of the moment, the schema a
 /// new file names.
 struct FileContext<'w> {
@@ -465,7 +433,16 @@ fn new_text(
                 .map_err(|error| invalid(error.code, String::from(error.message)))?;
             let (text, migrated) = match format {
                 SettingsFileFormat::Json => migrate_player_file(&read.text, index, context.limits)?,
-                SettingsFileFormat::Toml => migrate_author(&read.text, index)?,
+                #[cfg(feature = "author-files")]
+                SettingsFileFormat::Toml => crate::file::migrate_settings_file(&read.text, index)?,
+                // Never reached: the preparation refuses a file of the author first.
+                #[cfg(not(feature = "author-files"))]
+                SettingsFileFormat::Toml => {
+                    return Err(invalid(
+                        codes::AUTHOR_FILES_ABSENT,
+                        String::from(crate::commands::answer::AUTHOR_FILES_ABSENT_TEXT),
+                    ));
+                }
             };
             *report = migrated;
             Ok(Some(text))
@@ -502,11 +479,12 @@ fn parse(
         path: file.path.to_text().into_boxed_str(),
         content,
     };
+    // A build without the files of the author never reads one: its preparation refuses it.
+    #[cfg(feature = "author-files")]
     if file.is_author_file() {
-        parse_author(text, origin, index, context.own)
-    } else {
-        parse_player_file(text, origin, index, context.own, context.limits).0
+        return crate::file::parse_settings_file(text, origin, index, context.own);
     }
+    parse_player_file(text, origin, index, context.own, context.limits).0
 }
 
 /// The work of the job, on the work handed, borrowed: nothing is taken out of it, so that a

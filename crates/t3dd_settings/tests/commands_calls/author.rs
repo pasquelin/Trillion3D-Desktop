@@ -144,7 +144,7 @@ fn platforms_and_conditions_are_checked_before_writing() -> Outcome {
     );
     assert_eq!(
         crossed.error_code(),
-        Some(codes::OUT_OF_RANGE),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
         "{crossed:?}"
     );
     let not_platform = host.run(
@@ -272,7 +272,9 @@ fn a_line_refused_then_admitted_is_taken_back() -> Outcome {
     let long = "a title of the project longer than sixteen bytes";
     // The project caps the texts.
     let mut host = Host::new(Start {
-        project: Some("format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n"),
+        project: Some(
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n",
+        ),
         ..Start::default()
     });
     // The project file changed outside the commands: it gives a title above the cap. Read
@@ -298,10 +300,67 @@ fn a_line_refused_then_admitted_is_taken_back() -> Outcome {
         &format!(r#"{{"name":"calls.title","value":"{long}"}}"#),
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
-    let save = host.run("setting.save", r#"{"names":["calls.title"],"to":"project"}"#);
+    let save = host.run(
+        "setting.save",
+        r#"{"names":["calls.title"],"to":"project"}"#,
+    );
     assert_eq!(save.status, Status::Done, "{save:?}");
     // The line of the file is taken back: the title stays, from the project.
     assert_eq!(value(&mut host, "calls.title")?, format!("\"{long}\""));
+    Ok(())
+}
+
+#[test]
+fn a_profile_after_one_of_another_selector_does_not_use_it() -> Outcome {
+    // A free profile comes after a profile of its own name in another selector.
+    let mut host = Host::new(Start {
+        project: Some(
+            "format = \"t3dd.settings.v1\"\n\n[profiles.night.night]\nafter = [\"low\"]\n\"calls.detail\" = 3\n",
+        ),
+        files: FILES,
+        ..Start::default()
+    });
+    // The profile `low` of the tier is used by nothing: it goes.
+    let removed = host.run(
+        "setting.profile.remove",
+        r#"{"selector":"calls.tier","profile":"low"}"#,
+    );
+    assert_eq!(removed.status, Status::Done, "{removed:?}");
+    Ok(())
+}
+
+#[test]
+fn a_refusal_of_a_freeze_names_its_own_file() -> Outcome {
+    // The project and its platform write the title at the same place; the platform may not.
+    let mut host = Host::new(Start {
+        project: Some(
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.title\" = \"ours\"\n\n[platforms]\norder = [\"small\"]\n",
+        ),
+        files: &[(
+            "settings/platforms/small.toml",
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.title\" = \"theirs\"\n",
+        )],
+        ..Start::default()
+    });
+    let check = host.run("setting.machine.check", r#"{"prefix":"calls."}"#);
+    assert_eq!(check.status, Status::Done, "{check:?}");
+    let check = check
+        .result_as::<t3dd_settings::commands::forms::MachineCheck>()
+        .ok_or("the machines")?;
+    let refused: Vec<&str> = check
+        .machines
+        .iter()
+        .flat_map(|machine| &machine.errors)
+        .filter(|error| error.code == codes::SOURCE_NOT_ALLOWED.to_string())
+        .map(|error| error.file.as_str())
+        .collect();
+    assert!(!refused.is_empty(), "{check:?}");
+    assert!(
+        refused
+            .iter()
+            .all(|file| *file == "project:settings/platforms/small.toml"),
+        "{refused:?}"
+    );
     Ok(())
 }
 

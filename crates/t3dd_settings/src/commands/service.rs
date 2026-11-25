@@ -25,7 +25,6 @@ use crate::commands::topics::{
 };
 use crate::decl::Source;
 use crate::fact::{FactSet, FactValue};
-use crate::source::{FileLayer, FileOrigin, SourceSnapshot};
 use crate::index::SettingKey;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::types::{
@@ -33,6 +32,7 @@ use crate::registry::types::{
     VersionOut, WriteStatus,
 };
 use crate::registry::{NS_PER_MS, ProfileCompiler, SettingsError, SettingsRegistry};
+use crate::source::{FileLayer, FileOrigin, SourceSnapshot};
 use crate::value::SettingValue;
 
 /// The command that writes the file of the player or of one of its profiles.

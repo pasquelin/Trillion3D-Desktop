@@ -420,8 +420,15 @@ pub(crate) fn user_save_run(
         .handed()
         .and_then(|handed| handed.downcast_ref::<UserWrite>())
         .map(|write| {
-            let layer = write.profile.map_or(FileLayer::User, FileLayer::UserProfile);
-            (write.path.clone(), write.limits, write.suffix.clone(), layer)
+            let layer = write
+                .profile
+                .map_or(FileLayer::User, FileLayer::UserProfile);
+            (
+                write.path.clone(),
+                write.limits,
+                write.suffix.clone(),
+                layer,
+            )
         })
         .ok_or_else(internal)?;
     let dry_run = ctx.dry_run();

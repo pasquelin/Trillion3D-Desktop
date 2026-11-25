@@ -30,7 +30,8 @@ use t3dd_settings::{FactView, SettingValue, Settings, SettingsBuilder};
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// The settings of the tests: a count the player writes everywhere, a title of the author,
-/// a step per world, workers by a rule on the machine, the choice of a tier of quality.
+/// a step per world, workers by a rule on the machine, the choice of a tier of quality, a free
+/// choice.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "calls.settings", version = 1, default)]
 #[settings(domain = "calls", group = none)]
@@ -64,6 +65,12 @@ pub struct CallSettings {
               sources = "project, platform, user, session", writer = player,
               selects = group("calls_tier"))]
     pub tier: NameId,
+
+    /// A free choice: the profile `night` applies when on.
+    #[setting(default = false, machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player,
+              selects = free("night"))]
+    pub night: bool,
 }
 
 /// The tier chosen when nothing chooses.
@@ -342,18 +349,23 @@ impl Host {
                 files.push((FileLayer::Project, PROJECT_FILE, text));
             }
             for (relative, text) in start.files {
-                let layer = match relative
+                let platform = relative
                     .strip_prefix("settings/platforms/")
-                    .and_then(|name| name.strip_suffix(".toml"))
-                {
+                    .and_then(|name| name.strip_suffix(".toml"));
+                let layer = match platform {
                     Some(name) => FileLayer::Platform(t3dd_base::NameKey::new(name)?),
-                    None => FileLayer::ProjectProfiles,
+                    None if relative.starts_with("settings/profiles/") => {
+                        FileLayer::ProjectProfiles
+                    }
+                    None => panic!("{relative}: neither a platform nor a file of profiles"),
                 };
                 files.push((layer, relative, text));
             }
             if let Some(text) = start.engine {
                 files.push((FileLayer::EngineProfiles, ENGINE_PROFILES, text));
             }
+            // The index read once for every file.
+            let index = builder.decl_index().clone();
             for (layer, relative, text) in files {
                 let path = project_path(relative);
                 storage
@@ -364,7 +376,6 @@ impl Host {
                     path: path.to_text().into_boxed_str(),
                     content: t3dd_collections::ContentHash::of(text.as_bytes()),
                 };
-                let index = builder.decl_index().clone();
                 let parsed = t3dd_settings::file::parse_settings_file(
                     text,
                     origin,

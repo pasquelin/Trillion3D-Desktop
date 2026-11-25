@@ -616,23 +616,11 @@ impl<'a> JobCtx<'a> {
         }
         let registry = self.registry;
         let written = registry.replace_files(&mut self.files(), files)?;
-        if !written.resumed.is_empty() {
-            self.warnings.push(codes::WRITE_INTERRUPTED);
-        }
-        if !written.unreadable_records.is_empty() {
-            self.warnings.push(codes::RECORD_UNREADABLE);
-        }
-        if !written.copies_left.is_empty() {
-            self.warnings.push(codes::IO_FAILED);
-        }
-        for outcome in &written.resumed {
-            registry.write_resumed(
-                self.control.track,
-                t3dd_base::TickIndex(0),
-                self.control.invocation,
-                outcome,
-            );
-        }
+        self.note_settled(
+            &written.resumed,
+            &written.unreadable_records,
+            &written.copies_left,
+        );
         Ok(written)
     }
 
@@ -663,24 +651,40 @@ impl<'a> JobCtx<'a> {
         }
         let registry = self.registry;
         let removed = registry.remove_files(&mut self.files(), paths)?;
-        if !removed.resumed.is_empty() {
+        self.note_settled(
+            &removed.resumed,
+            &removed.unreadable_records,
+            &removed.copies_left,
+        );
+        Ok(removed)
+    }
+
+    /// What a write or a removal of files settled on the way, said once for both: the
+    /// interrupted writes resumed (a warning and a record each), the resume records that could
+    /// not be read, the old copies left.
+    fn note_settled(
+        &mut self,
+        resumed: &[crate::persist::ResumeOutcome],
+        unreadable_records: &[String],
+        copies_left: &[StoragePath],
+    ) {
+        if !resumed.is_empty() {
             self.warnings.push(codes::WRITE_INTERRUPTED);
         }
-        if !removed.unreadable_records.is_empty() {
+        if !unreadable_records.is_empty() {
             self.warnings.push(codes::RECORD_UNREADABLE);
         }
-        if !removed.copies_left.is_empty() {
+        if !copies_left.is_empty() {
             self.warnings.push(codes::IO_FAILED);
         }
-        for outcome in &removed.resumed {
-            registry.write_resumed(
+        for outcome in resumed {
+            self.registry.write_resumed(
                 self.control.track,
                 t3dd_base::TickIndex(0),
                 self.control.invocation,
                 outcome,
             );
         }
-        Ok(removed)
     }
 
     /// The registry, for the whole life of the context: what a job reads of it (a catalogue

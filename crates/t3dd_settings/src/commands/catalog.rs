@@ -981,3 +981,43 @@ fn effect_text(value: Option<&Value>) -> String {
         _ => String::from("—"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{effect_text, takes_effect};
+    use crate::decl::{ReloadTarget, TakesEffect};
+
+    /// The manual, built from the schema, and the answers, built from the declaration, say the
+    /// same words for each moment a value takes effect.
+    #[test]
+    fn the_manual_says_each_effect_as_the_answers_do() {
+        let reason = "a test";
+        let effects = [
+            TakesEffect::NextBoundary,
+            TakesEffect::Reload {
+                target: ReloadTarget::Resource("worker_pool"),
+                reason,
+            },
+            TakesEffect::Reload {
+                target: ReloadTarget::Scene,
+                reason,
+            },
+            TakesEffect::Reload {
+                target: ReloadTarget::Module,
+                reason,
+            },
+            TakesEffect::Reload {
+                target: ReloadTarget::Host,
+                reason,
+            },
+            TakesEffect::Build { reason },
+        ];
+        for effect in effects {
+            assert_eq!(
+                effect_text(Some(&takes_effect(effect))),
+                crate::commands::answer::effect_text(effect),
+                "{effect:?}"
+            );
+        }
+    }
+}

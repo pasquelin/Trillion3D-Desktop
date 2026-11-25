@@ -235,7 +235,13 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
     let clear = host.run("setting.fact.clear", "{}");
     assert_eq!(clear.status, Status::Done, "{clear:?}");
     // Units given back wait `setting.fact_settle_ms` before they apply.
-    host.now = t3dd_base::Nanos(host.now.0 + 60 * 1_000_000_000);
+    let settle_ms = host
+        .lent
+        .service()
+        .registry()
+        .registry_settings()
+        .fact_settle_ms;
+    host.now = t3dd_base::Nanos(host.now.0 + u64::from(settle_ms) * 1_000_000 + 1);
     host.settle();
     assert_eq!(
         fact(&mut host, "cpu.allowed_units"),
@@ -286,13 +292,27 @@ fn get_pages_a_prefix() -> Outcome {
         "setting.get",
         &json!({"prefix": "calls.", "limit": 2, "cursor": next}).to_string(),
     );
-    let second = second.result_as::<GetResult>().ok_or("a page")?;
-    let more = names(second);
+    let second = second.result_as::<GetResult>().ok_or("a page")?.clone();
+    let more = names(&second);
+    // The settings under the prefix, in the order of their names, in one page.
+    let whole = host.run("setting.get", r#"{"prefix":"calls."}"#);
+    let whole = whole.result_as::<GetResult>().ok_or("a page")?;
+    assert!(whole.next.is_none(), "{whole:?}");
+    let all = names(whole);
+    // The second page goes on from the last name of the first, the name given left out.
+    let last = named.last().ok_or("a name")?;
+    let after = all
+        .iter()
+        .position(|name| name == last)
+        .ok_or("the last name")?;
+    let expected: Vec<&String> = all[after + 1..]
+        .iter()
+        .filter(|name| *name != "calls.count")
+        .take(more.len())
+        .collect();
     assert!(!more.is_empty());
-    assert!(
-        more.iter().all(|name| !named[1..].contains(name)),
-        "{more:?}"
-    );
+    assert_eq!(more.iter().collect::<Vec<_>>(), expected, "{all:?}");
+    assert!(!more.iter().any(|name| name == "calls.count"), "{more:?}");
     Ok(())
 }
 
@@ -330,7 +350,11 @@ fn an_import_counts_each_refusal_once() -> Outcome {
     let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
     let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
     assert_eq!(import.posed, 1, "{import:?}");
-    let names: Vec<&str> = import.refused.iter().map(|entry| entry.name.as_str()).collect();
+    let names: Vec<&str> = import
+        .refused
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
     assert_eq!(names, ["calls.steps"], "{import:?}");
     // The same file again: nothing changes, nothing is posed.
     let again = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
@@ -372,4 +396,21 @@ fn a_name_given_is_not_repeated_by_its_prefix() -> Outcome {
         .count();
     assert_eq!(world, 1, "{get:?}");
     Ok(())
+}
+
+#[cfg(not(feature = "author-files"))]
+#[test]
+fn a_build_without_author_files_refuses_one_before_any_job() {
+    let mut host = Host::new(Start::default());
+    let migrate = host.run(
+        "setting.file.migrate",
+        r#"{"path":"project:settings/project.toml"}"#,
+    );
+    assert_eq!(
+        migrate.error_code(),
+        Some(t3dd_settings::codes::AUTHOR_FILES_ABSENT),
+        "{migrate:?}"
+    );
+    // Refused at its preparation: no job ran for it.
+    assert_eq!(host.spawned("setting.file.migrate"), 0);
 }

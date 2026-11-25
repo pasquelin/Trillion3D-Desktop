@@ -19,7 +19,7 @@ use crate::commands::answer::{
 use crate::commands::forms::{
     Cleared, FactArg, FactsResult, NamesArgs, SetArgs, SettingState, Written,
 };
-use crate::commands::observe::{states_of, target_of};
+use crate::commands::observe::{derived_reads_of, limit_texts, states_of, target_of};
 use crate::commands::service::SettingsService;
 use crate::decl::{DefaultRule, Source, TakesEffect};
 use crate::fact::FactSet;
@@ -68,19 +68,10 @@ pub(crate) fn written(
         .and_then(|(_, address)| registry.context_of(address))
         .map(|ctx| registry.ctx_for(key, ctx));
     let limit = registry.limit_of(key).map_or_else(Vec::new, |limit| {
-        [&limit.min, &limit.max]
-            .into_iter()
-            .map(|bound| {
-                bound
-                    .as_ref()
-                    .map_or_else(String::new, |bound| texts.value(key, bound))
-            })
-            .collect()
+        limit_texts(&mut texts, key, limit.min.as_ref(), limit.max.as_ref())
     });
     let derived_reads = match registry.info(key).map(|info| &info.decl.default) {
-        Some(DefaultRule::Derived { reads, .. }) => {
-            reads.iter().map(|read| String::from(*read)).collect()
-        }
+        Some(DefaultRule::Derived { reads, .. }) => derived_reads_of(reads),
         _ => Vec::new(),
     };
     Written {
@@ -332,7 +323,11 @@ pub(crate) fn clear_count(
     args: &NamesArgs,
     source: Source,
 ) -> Result<u32, CommandError> {
-    try_clears(registry, &clear_requests(registry, args, source)?, |_, _| {})
+    try_clears(
+        registry,
+        &clear_requests(registry, args, source)?,
+        |_, _| {},
+    )
 }
 
 /// The plan of the clears of `args` in `source`: the entries each would remove.
@@ -342,9 +337,13 @@ pub(crate) fn clear_plan(
     source: Source,
 ) -> Result<Plan, CommandError> {
     let mut changes = Vec::new();
-    let removed = try_clears(registry, &clear_requests(registry, args, source)?, |name, count| {
-        changes.push(format!("{name}: {count} entries removed"));
-    })?;
+    let removed = try_clears(
+        registry,
+        &clear_requests(registry, args, source)?,
+        |name, count| {
+            changes.push(format!("{name}: {count} entries removed"));
+        },
+    )?;
     Ok(Plan {
         summary: format!("{removed} entries removed from the {}", source.as_str()),
         changes,

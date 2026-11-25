@@ -156,7 +156,9 @@ pub mod commands {
     const WRITE: &[&ErrorCode] = write_codes![];
     /// A write of the values a file holds, which it reads.
     const WRITE_FROM_FILE: &[&ErrorCode] = write_codes![
-        codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
+        codes::FILE_INVALID,
+        codes::FILE_VERSION_TOO_NEW,
+        codes::FILE_FORMAT_UNKNOWN,
         codes::AUTHOR_FILES_ABSENT
     ];
     /// A file read.
@@ -165,22 +167,37 @@ pub mod commands {
     const WRITES_FILE: &[&ErrorCode] =
         file_codes![codes::WRONG_TYPE, t3dd_command::codes::WRITE_TORN];
     /// Facts given as on the command line.
-    const FACTS: &[&ErrorCode] =
-        codes_of![codes::FACT_UNKNOWN, codes::ARGUMENT_INVALID, codes::OUT_OF_RANGE];
+    const FACTS: &[&ErrorCode] = codes_of![
+        codes::FACT_UNKNOWN,
+        codes::ARGUMENT_INVALID,
+        codes::OUT_OF_RANGE
+    ];
     /// A read of settings, or a preview: a name, the files of the form, facts given, a
     /// registry frozen from them.
     const GET: &[&ErrorCode] = read_codes![
-        codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
-        codes::AUTHOR_FILES_ABSENT, codes::WRONG_TYPE, codes::FACT_UNKNOWN,
-        codes::ARGUMENT_INVALID, codes::OUT_OF_RANGE, codes::FACT_CYCLE, codes::DEFAULT_CYCLE,
-        codes::USER_PROFILE_EXISTS, codes::SOURCE_NOT_ALLOWED
+        codes::FILE_INVALID,
+        codes::FILE_VERSION_TOO_NEW,
+        codes::FILE_FORMAT_UNKNOWN,
+        codes::AUTHOR_FILES_ABSENT,
+        codes::WRONG_TYPE,
+        codes::FACT_UNKNOWN,
+        codes::ARGUMENT_INVALID,
+        codes::OUT_OF_RANGE,
+        codes::FACT_CYCLE,
+        codes::DEFAULT_CYCLE,
+        codes::USER_PROFILE_EXISTS,
+        codes::SOURCE_NOT_ALLOWED
     ];
     /// A user profile made.
     const USER_CREATE: &[&ErrorCode] = codes_of![codes::USER_PROFILE_EXISTS];
     /// The file of the player written.
     const USER_SAVE: &[&ErrorCode] = read_codes![
-        codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
-        codes::AUTHOR_FILES_ABSENT, codes::WRONG_TYPE, t3dd_command::codes::WRITE_TORN
+        codes::FILE_INVALID,
+        codes::FILE_VERSION_TOO_NEW,
+        codes::FILE_FORMAT_UNKNOWN,
+        codes::AUTHOR_FILES_ABSENT,
+        codes::WRONG_TYPE,
+        t3dd_command::codes::WRITE_TORN
     ];
     /// A user profile and its file removed.
     const USER_REMOVE: &[&ErrorCode] =
@@ -189,12 +206,16 @@ pub mod commands {
     const AUTHOR: &[&ErrorCode] = author_codes![];
     /// A write of a platform file and of the order of the platforms.
     const AUTHOR_PLATFORM: &[&ErrorCode] = author_codes![
-        codes::PLATFORM_UNKNOWN, codes::PLATFORM_EXISTS, codes::PLATFORM_NOT_LISTED,
+        codes::PLATFORM_UNKNOWN,
+        codes::PLATFORM_EXISTS,
+        codes::PLATFORM_NOT_LISTED,
         codes::FACT_UNKNOWN
     ];
     /// A write of a profile.
     const AUTHOR_PROFILE: &[&ErrorCode] = author_codes![
-        codes::PROFILE_EXISTS, codes::PROFILE_OUTSIDE_GROUP, codes::PROFILE_IN_USE
+        codes::PROFILE_EXISTS,
+        codes::PROFILE_OUTSIDE_GROUP,
+        codes::PROFILE_IN_USE
     ];
 
     /// The answer of the `persist` handlers of `setting.user.set`, `user.clear` and

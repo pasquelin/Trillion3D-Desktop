@@ -25,7 +25,6 @@ use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
 use crate::index::{Lookup, SettingKey};
-use crate::own::RegistrySettings;
 use crate::registry::ProfileCompiler;
 use crate::registry::profiles::CompiledProfile;
 use crate::registry::types::{Candidate, Position, ProvenanceRow, Refusal};
@@ -84,17 +83,9 @@ pub(crate) fn state_of(
         Some((running, target)) => (Some(texts.value(key, running)), Some(reload_text(*target))),
         None => (None, None),
     };
-    let mut limit = Vec::new();
-    if let Some((min, max, _)) = &row.limit {
-        limit.push(
-            min.as_ref()
-                .map_or_else(String::new, |min| texts.value(key, min)),
-        );
-        limit.push(
-            max.as_ref()
-                .map_or_else(String::new, |max| texts.value(key, max)),
-        );
-    }
+    let limit = row.limit.as_ref().map_or_else(Vec::new, |(min, max, _)| {
+        limit_texts(texts, key, min.as_ref(), max.as_ref())
+    });
     SettingState {
         name: String::from(registry.name(key)),
         target: target_text(row.target),
@@ -104,13 +95,28 @@ pub(crate) fn state_of(
         position: position_text(registry, row.position),
         limit,
         clamped: row.clamped,
-        derived_reads: row
-            .derived_reads
-            .iter()
-            .map(|read| String::from(*read))
-            .collect(),
+        derived_reads: derived_reads_of(row.derived_reads),
         module_on: row.module_on,
     }
+}
+
+/// The bounds of a limit, as `setting.get` says them: the least, then the greatest; a bound
+/// not given is empty.
+pub(crate) fn limit_texts(
+    texts: &mut ValueTexts<'_>,
+    key: SettingKey,
+    min: Option<&SettingValue>,
+    max: Option<&SettingValue>,
+) -> Vec<String> {
+    [min, max]
+        .into_iter()
+        .map(|bound| bound.map_or_else(String::new, |bound| texts.value(key, bound)))
+        .collect()
+}
+
+/// What the rule of a derived default reads, as `setting.get` says it.
+pub(crate) fn derived_reads_of(reads: &[&str]) -> Vec<String> {
+    reads.iter().map(|read| String::from(*read)).collect()
 }
 
 /// The states of `key` at `address`: the common value and one per world, output or profile of
@@ -639,7 +645,7 @@ fn written_in<'a>(
 }
 
 /// The refusal of a profile no file declares for `selector`.
-fn unknown_profile(selector: &str, profile: &str) -> CommandError {
+pub(crate) fn unknown_profile(selector: &str, profile: &str) -> CommandError {
     failure(
         crate::codes::PROFILE_UNKNOWN,
         format!(
@@ -779,7 +785,6 @@ pub(crate) fn differences(
 /// (`docs/design/reglages.md`, amendment 17, point 6).
 pub(crate) struct ProfileCheckWork {
     compiler: ProfileCompiler,
-    own: RegistrySettings,
 }
 
 /// `setting.profile.check`, prepared at S2: the copies the job compiles.
@@ -787,10 +792,10 @@ pub(crate) fn profile_check_work(service: &SettingsService) -> ProfileCheckWork 
     let registry = service.registry();
     // The copy of the form of the files the compiler makes, and nothing more: the job compiles
     // it again as it is.
-    ProfileCheckWork {
-        compiler: registry.profile_compiler(),
-        own: registry.registry_settings().clone(),
-    }
+    let mut compiler = registry.profile_compiler();
+    // The settings of the registry copied once, into the compiler.
+    compiler.hold_own(registry.registry_settings().clone());
+    ProfileCheckWork { compiler }
 }
 
 /// The job of `setting.profile.check`: what the compilation of the profiles says (overlaps,
@@ -798,7 +803,7 @@ pub(crate) fn profile_check_work(service: &SettingsService) -> ProfileCheckWork 
 /// replace those of the engine), compiled again from the files the registry holds, on the
 /// copies made at S2.
 pub(crate) fn profile_check(work: &mut ProfileCheckWork) -> CheckResult {
-    let shape = work.compiler.recompile(&work.own);
+    let shape = work.compiler.compile_held();
     let findings = shape
         .notes()
         .iter()

@@ -932,8 +932,9 @@ fn service_writes_a_profile_the_registry_posed() {
 }
 
 /// A service over `registry`, with a registry of commands where every topic of the domain has
-/// a subscriber.
-fn service_of(registry: SettingsRegistry) -> (SettingsService, Registry) {
+/// a subscriber, and the local source of its writes, made once and kept, whose identity the
+/// service is given.
+fn service_of(registry: SettingsRegistry) -> (SettingsService, Registry, CallSource) {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
     let commands = command_registry(&settings);
     let listener = CallSource::interface(2);
@@ -945,9 +946,11 @@ fn service_of(registry: SettingsRegistry) -> (SettingsService, Registry) {
         panic!("a subscription");
     }
     let compiler = registry.profile_compiler();
+    let saves = saves_source();
     (
-        SettingsService::new(registry, compiler, saves_source().id()),
+        SettingsService::new(registry, compiler, saves.id()),
         commands,
+        saves,
     )
 }
 
@@ -993,7 +996,7 @@ fn imposed_values_reach_the_tracks_without_other_entry() {
     registry.track_born(track(0), None, None);
     registry.track_born(track(1), None, None);
     let values = imposed(&registry, track(1), 7);
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     if let Err(error) =
         service
             .registry_mut()
@@ -1025,7 +1028,7 @@ fn imposed_values_keep_their_step_when_imposed_after_the_last_entry() {
     registry.track_born(track(0), None, None);
     registry.track_born(track(1), None, None);
     let values = imposed(&registry, track(1), 9);
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     service.begin_lot(Nanos(5), &commands);
     let _ = service.apply(
         1,
@@ -1207,7 +1210,7 @@ fn user_write_of_the_default_is_saved() {
     let mut registry =
         registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.5)));
     registry.user_born(profile("player"), None);
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     service.begin_lot(Nanos(3), &commands);
     // The person chooses exactly the value the platform gives: unchanged, but a choice.
     let reply = service.apply(
@@ -1235,7 +1238,7 @@ fn user_write_of_the_default_is_saved() {
 fn changed_sets_are_taken_once() {
     let mut registry = registry(FactSet::new());
     registry.track_born(track(0), None, None);
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     service.begin_lot(Nanos(1), &commands);
     let _ = service.apply(
         1,
@@ -1252,7 +1255,7 @@ fn changed_sets_are_taken_once() {
 
 #[test]
 fn pending_changed_once_and_at_the_end() {
-    let (mut service, commands) = service_of(registry(FactSet::new()));
+    let (mut service, commands, _saves) = service_of(registry(FactSet::new()));
     let depth = key(service.registry(), "setting.file_max_depth");
     let write_depth = |service: &mut SettingsService, depth: u64, now: u64| {
         service.begin_lot(Nanos(now), &commands);
@@ -1284,7 +1287,7 @@ fn pending_changed_once_and_at_the_end() {
 fn failed_save_waits_the_delay() {
     let mut registry = registry(FactSet::new());
     registry.user_born(profile("player"), None);
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     service.begin_lot(Nanos(0), &commands);
     service.mark_user_changed(Some(profile("player")));
     let generation = service.user_generation(Some(profile("player")));
@@ -1305,11 +1308,10 @@ fn failed_save_waits_the_delay() {
 fn removed_profile_is_not_saved() {
     let mut registry = registry(FactSet::new());
     registry.user_born(profile("player"), None);
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, mut saves) = service_of(registry);
     service.begin_lot(Nanos(0), &commands);
     service.mark_user_changed(Some(profile("player")));
     service.registry_mut().user_removed(profile("player"));
-    let mut saves = saves_source();
     service.start_due_saves(&commands, &mut saves, Nanos(u64::MAX));
     assert!(
         service.user_saves().is_empty(),
@@ -1355,7 +1357,7 @@ fn skipped_number_is_never_given_twice() {
 
 #[test]
 fn queue_capacity_bounds_the_waiting_entries() {
-    let (mut service, _commands) = service_of(registry(FactSet::new()));
+    let (mut service, _commands, _saves) = service_of(registry(FactSet::new()));
     let reloaded = || {
         SettingsEntry::Reloaded(t3dd_settings::Reloaded {
             target: t3dd_settings::ReloadTarget::Host,
@@ -1377,7 +1379,7 @@ fn s1_applies_facts_and_answers() {
         registry(FactSet::new().with("platform.a11y.text_scale", FactValue::Float(1.0)));
     registry.user_born(profile("player"), None);
     let scale = key(&registry, "demo.text_scale");
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     let facts = FactSet::new().with("platform.a11y.text_scale", FactValue::Float(2.5));
     assert!(service.push(SettingsEntry::Facts(facts)).is_ok());
     service.begin_lot(Nanos(1), &commands);
@@ -1403,7 +1405,7 @@ fn a_fact_that_settles_is_due() {
     // A fact that gives means back waits `setting.fact_settle_ms` before it applies.
     let registry = registry(FactSet::new().with("cpu.available_total", FactValue::Unsigned(4)));
     let settle = u64::from(registry.registry_settings().fact_settle_ms) * NS_PER_MS;
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     let more = FactSet::new().with("cpu.available_total", FactValue::Unsigned(8));
     assert!(service.push(SettingsEntry::Facts(more)).is_ok());
     service.begin_lot(Nanos(1_000), &commands);
@@ -1416,7 +1418,7 @@ fn a_fact_that_settles_is_due() {
 fn player_file_waits_its_delay_and_its_generation() {
     let mut registry = registry(FactSet::new());
     registry.user_born(profile("player"), None);
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, mut saves) = service_of(registry);
     let delay = save_delay(service.registry());
     service.begin_lot(Nanos(0), &commands);
     service.mark_user_changed(Some(profile("player")));
@@ -1434,7 +1436,6 @@ fn player_file_waits_its_delay_and_its_generation() {
     assert_eq!(service.user_saves().len(), 1);
     // Without a command `setting.user.save` here, the call is refused and tried again later
     // (`one_write_per_profile_at_a_time` proves one write at a time).
-    let mut saves = saves_source();
     service.start_due_saves(&commands, &mut saves, Nanos(u64::MAX));
     let [save] = *service.user_saves() else {
         panic!("one file");
@@ -1449,7 +1450,7 @@ fn player_file_waits_its_delay_and_its_generation() {
 fn file_topic_says_what_was_read() {
     let registry = registry(FactSet::new());
     let index = registry.decl_index().clone();
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     let content = t3dd_collections::ContentHash::of(b"project");
     let mut parsed = ParsedSettingsFile::new(FileOrigin {
         layer: FileLayer::Project,
@@ -1668,7 +1669,7 @@ fn each_context_ends_its_own_wait() {
     registry.track_born(track(1), Some(world_name("a")), None);
     registry.track_born(track(2), Some(world_name("b")), None);
     let detail = key(&registry, "demo.detail");
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     let write_detail = |service: &mut SettingsService, world: &str, value: u64, now: u64| {
         service.begin_lot(Nanos(now), &commands);
         let reply = service.apply(
@@ -1783,7 +1784,7 @@ fn imposed_change_is_said_imposed() {
 fn same_user_entry_is_not_saved_again() {
     let mut registry = registry(FactSet::new());
     registry.user_born(profile("player"), None);
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     let choose = |service: &mut SettingsService, now: u64| {
         service.begin_lot(Nanos(now), &commands);
         let reply = service.apply(
@@ -1873,7 +1874,7 @@ fn reload_end_names_its_world() {
     registry.track_born(track(1), Some(world_name("a")), None);
     registry.track_born(track(2), Some(world_name("b")), None);
     let detail = key(&registry, "demo.detail");
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     service.begin_lot(Nanos(1), &commands);
     for world in ["a", "b"] {
         let _ = service.apply(
@@ -1916,7 +1917,7 @@ fn reload_end_names_its_world() {
 fn batch_without_service_keeps_no_wait() {
     let mut registry = registry(FactSet::new());
     registry.track_born(track(1), Some(world_name("a")), None);
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     // A batch applied straight on the registry, as a host without the service does: nobody
     // takes its waits, which go with it.
     let mut batch = t3dd_settings::SettingsBatch::new();
@@ -2156,7 +2157,7 @@ fn output_removed_in_pass_keeps_every_change() {
 fn events_carry_the_call_that_caused_them() {
     let mut registry = registry(FactSet::new());
     registry.track_born(track(0), None, None);
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     service.begin_lot(Nanos(1), &commands);
     // The call of a source of the interface, as the facade passes it to the service.
     let call = t3dd_command::InvocationId {
@@ -2230,7 +2231,7 @@ fn invocation_word_goes_and_comes_back() {
 
 #[test]
 fn waiting_entries_are_due_now() {
-    let (mut service, commands) = service_of(registry(FactSet::new()));
+    let (mut service, commands, _saves) = service_of(registry(FactSet::new()));
     service.begin_lot(Nanos(7), &commands);
     assert!(service.next_due().is_none());
     let reloaded = SettingsEntry::Reloaded(t3dd_settings::Reloaded {
@@ -2251,7 +2252,7 @@ fn each_wait_carries_its_own_call() {
     let detail = key(&registry, "demo.detail");
     let mut imposed_detail = t3dd_settings::ImposedValues::new(track(3));
     imposed_detail.push(detail, SettingValue::Unsigned(4));
-    let (mut service, commands) = service_of(registry);
+    let (mut service, commands, _saves) = service_of(registry);
     let first = t3dd_command::InvocationId {
         source: t3dd_command::SourceId::live(5),
         seq: 1,

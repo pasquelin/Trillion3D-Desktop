@@ -266,11 +266,14 @@ fn an_unreadable_file_of_the_player_is_set_aside() -> Outcome {
     let text = host.file(&player_file()?).ok_or("the player's file")?;
     assert!(text.contains("\"calls.count\": 5"), "{text}");
     // The unreadable bytes kept beside it, under the suffix of the setting.
+    let suffix: String =
+        serde_json::from_str(&value(&mut host, "setting.unreadable_user_file_suffix")?)?;
+    let stem = format!("player/settings.json{suffix}");
     let aside = host
         .storage
         .snapshot()
         .into_iter()
-        .find(|(path, _)| path.relative.starts_with("player/settings.json.unreadable"))
+        .find(|(path, _)| path.relative.starts_with(&stem))
         .ok_or("the file set aside")?;
     assert_eq!(aside.1, [0xff, 0xfe, 0x00]);
     Ok(())
@@ -298,7 +301,15 @@ fn writes_of_many_settings_go_all_or_nothing() -> Outcome {
         "{save:?}"
     );
     assert!(host.lent.service().user_saves().is_empty());
-    assert_eq!(value(&mut host, "calls.count")?, "9");
+    let count = host.run("setting.get", r#"{"names":["calls.count"]}"#);
+    let count = count
+        .result_as::<t3dd_settings::commands::forms::GetResult>()
+        .ok_or("a state")?;
+    let count = count.states.first().ok_or("one state")?;
+    assert_eq!(
+        (count.value.as_str(), count.position.as_str()),
+        ("9", "session")
+    );
     // A clear of a name and of a world that does not live: nothing is cleared.
     let clear = host.run(
         "setting.clear",
@@ -391,7 +402,10 @@ fn a_write_of_the_same_text_keeps_the_file() -> Outcome {
     let before = copies(&host);
     // Nothing changed: not written again, no copy kept.
     let again = host.run("setting.user.save", "{}");
-    assert!(!again.result_as::<UserSaved>().ok_or("the answer")?.written, "{again:?}");
+    assert!(
+        !again.result_as::<UserSaved>().ok_or("the answer")?.written,
+        "{again:?}"
+    );
     assert_eq!(copies(&host), before);
     Ok(())
 }
@@ -415,7 +429,11 @@ fn a_save_that_empties_the_session_changes_something() -> Outcome {
     let get = get
         .result_as::<t3dd_settings::commands::forms::GetResult>()
         .ok_or("a state")?;
-    assert_eq!(get.states.first().ok_or("one state")?.position, "user", "{get:?}");
+    assert_eq!(
+        get.states.first().ok_or("one state")?.position,
+        "user",
+        "{get:?}"
+    );
     Ok(())
 }
 

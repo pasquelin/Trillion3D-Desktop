@@ -11,8 +11,8 @@ use t3dd_reflect::{FieldFlags, Reflected};
 use t3dd_settings::codes;
 use t3dd_settings::commands::SETTING_COMMANDS;
 use t3dd_settings::commands::forms::{
-    CandidateRow, Description, Exported, GetResult, PendingRow, RefusedEntry, SearchResult, SelectorRow,
-    SetArgs, SettingRow, SettingState, Written,
+    CandidateRow, Description, Exported, GetResult, PendingRow, RefusedEntry, SearchResult,
+    SelectorRow, SetArgs, SettingRow, SettingState, Written,
 };
 
 use crate::host::{Host, Outcome, Start, queued};
@@ -141,6 +141,22 @@ fn system_cannot_send_setting_command() -> Outcome {
             "{} sent by a system",
             decl.name
         );
+        // Refused by the rule, never by its handler run on empty arguments: a system sends
+        // only a game action or a command of control of its track, which no command of the
+        // settings is; the rule answers its own refusal.
+        assert!(
+            decl.scope != t3dd_command::Scope::Track
+                || !matches!(
+                    decl.entry,
+                    t3dd_command::Entry::Play(_) | t3dd_command::Entry::Control(_)
+                ),
+            "{} is sendable by a system",
+            decl.name
+        );
+        assert_eq!(
+            not_sendable(decl).code(),
+            t3dd_command::codes::NOT_SENDABLE_FROM_SYSTEM
+        );
     }
     Ok(())
 }
@@ -212,7 +228,9 @@ fn export_marks_file_texts_untrusted() {
     assert!(untrusted::<RefusedEntry>("name"));
     assert!(untrusted::<Written>("masked_by"));
     assert!(untrusted::<SettingState>("target"));
-    assert!(untrusted::<t3dd_settings::commands::forms::ProfileValue>("origin"));
+    assert!(untrusted::<t3dd_settings::commands::forms::ProfileValue>(
+        "origin"
+    ));
     assert!(untrusted::<SettingState>("position"));
     assert!(untrusted::<CandidateRow>("position"));
     assert!(untrusted::<PendingRow>("target"));
@@ -266,17 +284,33 @@ fn every_error_a_command_answers_is_declared() -> Outcome {
         let envelope = host.run(name, args);
         let code = envelope
             .error_code()
-            .ok_or(format!("{name} {args}: fails"))?;
+            .ok_or_else(|| format!("{name} {args}: fails"))?;
         let decl = SETTING_COMMANDS
             .commands
             .iter()
             .find(|decl| decl.name == name)
             .ok_or(name)?;
-        let declared = decl.errors.iter().chain(t3dd_command::codes::GENERAL);
+        let mut declared = decl.errors.iter().chain(t3dd_command::codes::GENERAL);
         assert!(
-            declared.into_iter().any(|held| **held == code),
+            declared.any(|held| **held == code),
             "{name} {args}: answers {code}, which it does not declare"
         );
+    }
+    // A job that writes or removes files may meet an interrupted write that can neither
+    // complete nor roll back: each declares the refusal the storage then gives.
+    for decl in SETTING_COMMANDS.commands {
+        let writes = decl.phase == t3dd_command::Phase::Background
+            && decl.entry.effect() == t3dd_command::Effect::Persist;
+        if writes {
+            assert!(
+                decl.errors
+                    .iter()
+                    .any(|held| **held == t3dd_command::codes::WRITE_TORN),
+                "{}: writes files, does not declare {}",
+                decl.name,
+                t3dd_command::codes::WRITE_TORN
+            );
+        }
     }
     Ok(())
 }
@@ -371,14 +405,22 @@ fn describe_reads_the_schema_of_each_setting() -> Outcome {
     let mut host = Host::new(Start::default());
     let catalog = t3dd_settings::commands::SettingsCatalog::freeze(host.lent.service().registry());
     let full: serde_json::Value = serde_json::from_slice(&catalog.schema().full)?;
-    for name in ["calls.count", "calls.title", "calls.tier", "setting.list_page_size"] {
+    for name in [
+        "calls.count",
+        "calls.title",
+        "calls.tier",
+        "setting.list_page_size",
+    ] {
         let envelope = host.run("setting.describe", &format!(r#"{{"name":"{name}"}}"#));
         assert_eq!(envelope.status, Status::Done, "{envelope:?}");
         let description = envelope.result_as::<Description>().ok_or("a description")?;
         let schema: serde_json::Value = serde_json::from_str(&description.schema)?;
         assert_eq!(schema, full["$defs"][name], "{name}");
         assert!(!description.default.is_empty(), "{name}: {description:?}");
-        assert!(!description.default_origin.is_empty(), "{name}: {description:?}");
+        assert!(
+            !description.default_origin.is_empty(),
+            "{name}: {description:?}"
+        );
     }
     Ok(())
 }

@@ -132,9 +132,12 @@ settings, keeps that order. The search, the schema and the coverage report answe
 **The player's file is written shortly after.** `setting.user.set` changes the value at once
 (the volume changes while you drag the slider); the file is written
 `setting.user_save_delay_ms` after the last change of the profile, once, its former version
-kept. A script replayed never writes the player's file. `setting.user.remove` removes the
-file of the profile first, its last version kept, then the profile: if the file cannot be
-removed, the profile stays and the answer says why.
+kept; a file that already holds what would be written is left as it is. A script replayed
+never writes the player's file, and a `setting.user.remove` it replays removes nothing. A
+player's file that cannot be read (too big, not text) is set aside under the suffix
+`setting.unreadable_user_file_suffix` and the date, then written anew. `setting.user.remove`
+removes the file of the profile first, its last version kept, then the profile: if the file
+cannot be removed, the profile stays and the answer says why.
 
 **Checks that take time run in the background.** `setting.machine.check`, `setting.profile.check`
 and a preview by `setting.get` with `facts` work on a copy, away from the frame; the answer
