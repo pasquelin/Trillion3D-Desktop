@@ -37,9 +37,10 @@ impl LotKind {
     }
 }
 
-/// A set of kinds of lots, one bit a kind.
+/// A set of kinds of lots, one bit a kind: those whose return wakes the conductor
+/// (`FrameConductor::wakes_awaited`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub(crate) struct LotKinds(pub(crate) u8);
+pub struct LotKinds(pub(crate) u8);
 
 impl LotKinds {
     /// No kind.
@@ -55,7 +56,7 @@ impl LotKinds {
 
     /// Whether `kind` is in the set.
     #[inline]
-    pub(crate) const fn has(self, kind: LotKind) -> bool {
+    pub const fn has(self, kind: LotKind) -> bool {
         self.0 & (1 << kind.rank()) != 0
     }
 }

@@ -8,5 +8,6 @@ mod lots;
 mod outputs;
 mod reserves;
 mod settings;
+mod simulated;
 mod wait;
 mod wakes;

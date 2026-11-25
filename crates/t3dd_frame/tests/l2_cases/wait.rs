@@ -92,6 +92,7 @@ fn a_deadline_already_past_measures_nothing() {
 }
 
 #[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn helper_sleep_waiter_wakes_early_and_on_time() {
     within(|| {
         let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
@@ -163,6 +164,7 @@ fn wake_before_wait_returns_at_once() {
 /// Without a free helper, the conductor waits to its deadline on its own thread: three
 /// deadlines brought forward in a row are each kept (`frame.md` amendment 9, point 8).
 #[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
     within(|| {
         let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
@@ -210,6 +212,7 @@ fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
 /// within a slice of the stop even while it sleeps toward a far deadline (`frame.md`
 /// amendment 9, point 15).
 #[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn sliced_helpers_keep_time_and_end_within_a_slice() {
     within(|| {
         let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {

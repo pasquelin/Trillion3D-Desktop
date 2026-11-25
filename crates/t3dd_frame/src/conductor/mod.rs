@@ -41,7 +41,7 @@ pub use hook::{LotChoice, TrackHook};
 pub use lot::{ImageInput, MainServiceLoad, ServiceLoad, SleepRequest, TrackLot};
 pub use mail::{RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute};
 pub use output::{FrameLoad, ImageReport, ImageRequest, LoadLimit, OutputId, OutputStage};
-pub use port::{FrameCompletionPort, LotKind, RunEndHook};
+pub use port::{FrameCompletionPort, LotKind, LotKinds, RunEndHook};
 pub use service::{NoServices, ServiceBundle, ServiceDemand, ServiceSource};
 pub use waiter::{ConductorWaiter, ParkWaiter, WaitMethod, WaitPrecision, WakeCause, WakeHandle};
 

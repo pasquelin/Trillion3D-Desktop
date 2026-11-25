@@ -125,6 +125,7 @@ fn variable_step_track_with_a_stage_keeps_running() {
 }
 
 #[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn stage_faster_than_steps_keeps_its_rate() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
@@ -194,6 +195,7 @@ impl TrackHook for OnceNotYet {
 }
 
 #[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn returned_lot_wakes_the_conductor_in_run() {
     within(|| {
         let mut rig = Rig::new(4, &FrameSettings::default());
@@ -390,6 +392,7 @@ fn waits_per_image(tracks: u16) -> Result<f64, String> {
 /// deadline, wakes nothing: the waits do not grow with the lots of steps (`frame.md`
 /// amendment 9, point 17).
 #[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn step_lots_do_not_wake_a_conductor_waiting_for_an_image() {
     within_alone(|| {
         in_real_time(|| {
@@ -433,6 +436,7 @@ enum Stages {
 /// load the cores and may make a lot start late now and then; a defect of the conductor
 /// fails every try (the code before the fix was late at every image, or blocked).
 #[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn images_longer_than_their_period_never_delay_the_steps() {
     within_alone(|| {
         in_real_time(|| long_images_try(Stages::One(3)));
@@ -538,6 +542,7 @@ fn long_images_try(stages: Stages) -> Result<(), String> {
 /// master's image leaves the lot its newest slot when the track has none (point 30): the
 /// track runs on, and the recording still shows every step.
 #[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn a_stage_of_every_step_skips_nothing() {
     within_alone(|| {
         let defaults = FrameSettings::default();

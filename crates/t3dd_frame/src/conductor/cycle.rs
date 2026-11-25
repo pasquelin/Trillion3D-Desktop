@@ -1350,6 +1350,14 @@ impl FrameConductor {
         first.map(|()| self.status)
     }
 
+    /// What a sleep after the last cycle, until `deadline` (its `CycleReport::deadline`), would
+    /// be woken by, and the instant it would sleep to (amendment 9, points 17 and 34): the
+    /// kinds of lots whose return wakes the conductor, read without sleeping, so that the
+    /// waits of the loop are proven in simulated time.
+    pub fn wakes_awaited(&self, deadline: Option<Nanos>) -> (LotKinds, Option<Nanos>) {
+        self.awaited(deadline, self.last_now)
+    }
+
     /// Sleeps until `deadline`: before, it asks every lot that comes back to wake it if one
     /// in flight would change what it does before then, and looks at the port once more, so
     /// that a lot that came back meanwhile is never missed.
