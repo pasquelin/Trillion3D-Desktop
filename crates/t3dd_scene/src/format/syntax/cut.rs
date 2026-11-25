@@ -80,9 +80,7 @@ pub(crate) fn cut_header(text: &str) -> usize {
 pub(crate) fn last_block_start(text: &str) -> usize {
     let (_, header_start) = schema_line(text);
     let bytes = text.as_bytes();
-    let finder = memmem::FinderRev::new(OBJECT_SEARCH);
-    finder
-        .rfind_iter(bytes.get(header_start..).unwrap_or_default())
+    memmem::rfind_iter(bytes.get(header_start..).unwrap_or_default(), OBJECT_SEARCH)
         .map(|found| header_start + found + 1)
         .find(|&line| line_ends_after_object(bytes, line))
         // No line of an object after the first: the last block starts with the header, or

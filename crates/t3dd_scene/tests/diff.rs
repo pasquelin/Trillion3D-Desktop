@@ -288,10 +288,10 @@ mod engine {
     use super::{Outcome, tree_of};
     use crate::common;
 
-    use t3dd_base::StableId;
+    use t3dd_base::{RawHandle, StableId};
     use t3dd_ecs::{
-        Component, EcsFacts, EcsRules, EntityHandle, FrozenTypes, ReflectedValues, StableIdentity,
-        World,
+        Component, ComponentDecl, ComponentSet, EcsFacts, EcsRules, EntityHandle, FrozenTypes,
+        ReflectedValues, StableIdentity, TypeRegistry, World,
     };
     use t3dd_scene::compose::{
         CompositionSources, Resolution, ResolveContext, ResolveLimits, Resolver,
@@ -305,7 +305,9 @@ mod engine {
         Document, DocumentKey, DocumentLimits, DocumentRead, DocumentWriter,
     };
     use t3dd_scene::format::syntax::{SourceTree, write_source_tree};
-    use t3dd_scene::format::{ReadReport, RecordReader, codes as format_codes};
+    use t3dd_scene::format::{
+        ComponentWriter, EntityIds, ReadReport, RecordReader, codes as format_codes,
+    };
     use t3dd_scene::migrate::MigrationRegistry;
 
     use common::types::{
@@ -1064,7 +1066,7 @@ order = "a2"
     #[test]
     fn projection_diff_lists_the_authored_fields_the_world_changed() -> Outcome {
         let (types, migrations) = (types()?, migrations()?);
-        let (sources, resolution) = resolved(&types, &migrations)?;
+        let (sources, resolution) = resolved(PROJECTED, &types, &migrations)?;
         // The world: the crate pushed by the simulation and given a lamp; the shelf without
         // its placement; no entity for the last object.
         let mut world = World::new(&types, &rules())?;
@@ -1396,7 +1398,7 @@ supplier = "north"
     #[test]
     fn projection_diff_goes_on_past_a_component_in_error() -> Outcome {
         let (types, migrations) = (types()?, migrations()?);
-        let (sources, resolution) = resolved(&types, &migrations)?;
+        let (sources, resolution) = resolved(PROJECTED, &types, &migrations)?;
         let (world, crate_entity) = projected_world(&types, 1.0, false)?;
         // The store of the crates held by a reader: reading it again is refused.
         let crate_key = types.key_of::<Crate>().ok_or("the crate")?;
@@ -1423,7 +1425,7 @@ supplier = "north"
     #[test]
     fn a_reference_without_identity_makes_only_its_field_unwritable() -> Outcome {
         let (types, migrations) = (types()?, migrations()?);
-        let (sources, resolution) = resolved(&types, &migrations)?;
+        let (sources, resolution) = resolved(PROJECTED, &types, &migrations)?;
         let (world, _) = projected_world(&types, 2.0, true)?;
         let found = differences(&resolution, &sources, &world)?;
         let of_crate: Vec<_> = found
@@ -1449,12 +1451,13 @@ supplier = "north"
         Ok(())
     }
 
-    /// The documents of `PROJECTED` and their resolution.
+    /// The document of `text` and its resolution.
     fn resolved(
+        text: &str,
         types: &FrozenTypes,
         migrations: &MigrationRegistry,
     ) -> Result<(Sources, Resolution), Box<dyn std::error::Error>> {
-        let document = document_of(PROJECTED, &context(types, migrations))?;
+        let document = document_of(text, &context(types, migrations))?;
         let key = document.key().ok_or("a document with an identity")?;
         let sources = Sources(vec![document]);
         let mut resolution = Resolution::new();
@@ -1838,19 +1841,19 @@ object = "1f2c4a1b7e3d5f60-000000000000002a"
     struct Chaser {
         speed: f32,
         #[reflect(saved = false)]
-        prey: Option<t3dd_base::RawHandle>,
+        prey: Option<RawHandle>,
     }
 
     /// Identities that count how often they are asked, and know no entity.
     #[derive(Default)]
     struct Counted(core::cell::Cell<u32>);
 
-    impl t3dd_scene::format::EntityIds for Counted {
-        fn handle_of(&mut self, _id: StableId) -> Option<t3dd_base::RawHandle> {
+    impl EntityIds for Counted {
+        fn handle_of(&mut self, _id: StableId) -> Option<RawHandle> {
             None
         }
 
-        fn id_of(&self, _handle: t3dd_base::RawHandle) -> Option<StableId> {
+        fn id_of(&self, _handle: RawHandle) -> Option<StableId> {
             self.0.set(self.0.get() + 1);
             None
         }
@@ -1858,7 +1861,7 @@ object = "1f2c4a1b7e3d5f60-000000000000002a"
 
     #[test]
     fn a_field_never_saved_resolves_no_reference() -> Outcome {
-        let prey = t3dd_base::RawHandle::new(7, core::num::NonZeroU32::MIN);
+        let prey = RawHandle::new(7, core::num::NonZeroU32::MIN);
         let chaser = Chaser {
             speed: 2.0,
             prey: Some(prey),
@@ -1866,7 +1869,7 @@ object = "1f2c4a1b7e3d5f60-000000000000002a"
         let counted = Counted::default();
         let mut tree = SourceTree::new();
         tree.begin_object(id(0x2a));
-        t3dd_scene::format::ComponentWriter::new().write_component(&chaser, &counted, &mut tree)?;
+        ComponentWriter::new().write_component(&chaser, &counted, &mut tree)?;
         tree.end_object();
         assert_eq!(counted.0.get(), 0, "a field never saved is never resolved");
         let mut text = String::new();
@@ -1886,18 +1889,17 @@ object = "1f2c4a1b7e3d5f60-000000000000002a"
     }
 
     impl Component for Pulse {
-        const DECL: &'static t3dd_ecs::ComponentDecl =
-            &t3dd_ecs::ComponentDecl::of_cloneable::<Pulse>();
+        const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Pulse>();
     }
 
-    static PULSE_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
+    static PULSE_TYPES: ComponentSet = ComponentSet {
         module: "test",
         components: &[Pulse::DECL],
     };
 
     #[test]
     fn projection_diff_compares_only_authored_components() -> Outcome {
-        let mut registry = t3dd_ecs::TypeRegistry::new();
+        let mut registry = TypeRegistry::new();
         registry.declare(&PULSE_TYPES);
         let types = registry.freeze()?;
         let migrations = migrations()?;
@@ -1911,24 +1913,7 @@ name = "Beacon"
 [object."test.pulse@1"]
 phase = 0.5
 "#;
-        let document = document_of(text, &context(&types, &migrations))?;
-        let key = document.key().ok_or("a document with an identity")?;
-        let sources = Sources(vec![document]);
-        let mut resolution = Resolution::new();
-        Resolver::new().resolve(
-            key,
-            &ResolveContext {
-                sources: &sources,
-                types: &types,
-                migrations: &migrations,
-                limits: ResolveLimits {
-                    max_depth: 32,
-                    decoded_keep_ratio: 1,
-                },
-                expanded: &[],
-            },
-            &mut resolution,
-        )?;
+        let (sources, resolution) = resolved(text, &types, &migrations)?;
         // The entity carries no pulse, or another one: neither said missing nor compared.
         let mut world = World::new(&types, &rules())?;
         let beacon = world.create_now(&mut ReflectedValues(&[]))?;
