@@ -25,7 +25,7 @@ use crate::deferred::hooks::{
 use crate::deferred::lanes::{
     Item, Lane, LaneLog, Op, Record, WriterTable, pending_handle_of, pending_rank, round,
 };
-use crate::deferred::values::{ValueQueue, replace_references};
+use crate::deferred::values::{ValueQueue, leads_to_entity, replace_references};
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureRecord};
@@ -1536,24 +1536,32 @@ impl Planner<'_> {
             return Ok(());
         }
         let decl = self.cells.types.decl(key)?;
+        // A path that cannot lead to a reference to an entity of this type is refused here,
+        // counted: the replay of the store never meets it (amendment 23 point 1).
+        let field = cx
+            .paths
+            .get(usize::try_from(path).unwrap_or(usize::MAX))
+            .copied();
+        let Some(field) = field.filter(|field| leads_to_entity(decl.desc, field)) else {
+            self.refused();
+            return Ok(());
+        };
         match decl.storage {
             Storage::Keyed => {
-                let field = cx
-                    .paths
-                    .get(usize::try_from(path).unwrap_or(usize::MAX))
-                    .copied()
-                    .ok_or(EcsError::NoSuchRow)?;
                 let mut store = self
                     .cells
                     .keyed(key)?
                     .try_borrow_mut()
                     .map_err(|_| EcsError::Busy)?;
-                match store.value_mut(entity) {
-                    Some(value) => {
-                        crate::storage::set_entity(value, &field, handle)?;
-                        self.change.touch(&[key]);
-                    }
-                    None => self.refused(),
+                let written = match store.value_mut(entity) {
+                    Some(value) => crate::storage::set_entity(value, &field, handle)?,
+                    None => false,
+                };
+                drop(store);
+                if written {
+                    self.change.touch(&[key]);
+                } else {
+                    self.refused();
                 }
             }
             Storage::Dense => {

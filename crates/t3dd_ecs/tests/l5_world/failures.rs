@@ -168,3 +168,66 @@ fn an_identity_held_already_is_refused_and_counted() -> Outcome {
     assert_eq!(world.stable_id_of(born)?, None);
     Ok(())
 }
+
+/// Records, in one block: an entity made, and four references to it set in `aimer` — into
+/// a field that is not a reference (`Position.x`), into a field of a type by key that is not
+/// one either (`Mood.level`), into a field `Aims` does not have, and into `Aims.target` —
+/// then applies them; inside a step of base `step` when one is given.
+fn set_refs_then_apply(
+    world: &mut World,
+    writer: t3dd_ecs::WriterId,
+    aimer: t3dd_ecs::EntityHandle,
+    step: Option<u64>,
+) -> Result<t3dd_ecs::ApplyReport, Box<dyn std::error::Error>> {
+    let keys = crate::script::Keys::of(world)?;
+    let position = key::<Position>(world)?;
+    let mut first = t3dd_base::FieldPath::EMPTY;
+    first.push(0)?;
+    let mut absent = t3dd_base::FieldPath::EMPTY;
+    absent.push(3)?;
+    let range = step.map(|base| t3dd_ecs::change::VersionRange {
+        start: t3dd_ecs::change::WorldVersion(base),
+        end: t3dd_ecs::change::WorldVersion(base + 4),
+    });
+    if let Some(range) = range {
+        world.open_step(range)?;
+        world.enter_node(t3dd_ecs::change::WorldVersion(range.start.0 + 1))?;
+    }
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        let made = deferred.create(&mut Bundle::at(5.0));
+        deferred.set_ref(aimer, position, first, made);
+        deferred.set_ref(aimer, keys.mood, first, made);
+        deferred.set_ref(aimer, keys.aims, absent, made);
+        deferred.set_ref(aimer, keys.aims, keys.target, made);
+    })?;
+    let report = world.write_queued_now()?;
+    if let Some(range) = range {
+        world.written_in(range, &t3dd_ecs::change::NodeSet::with_capacity(4));
+    }
+    Ok(report)
+}
+
+#[test]
+fn a_set_ref_whose_path_leads_to_no_reference_is_refused_and_counted() -> Outcome {
+    for step in [None, Some(10)] {
+        let (mut world, census, writers) = deferred_world(4096, 1, 1)?;
+        let aimer = world.create_now(&mut Bundle {
+            aims: Some(crate::support::Aims::default()),
+            mood: Some(crate::support::Mood { level: 1.0 }),
+            ..Bundle::at(0.0)
+        })?;
+        let report = set_refs_then_apply(&mut world, writers[0], aimer, step)?;
+        // The three paths that lead to no reference refused and counted; the fourth written.
+        assert_eq!((report.created, report.refused), (1, 3), "{step:?}");
+        let made = *census.live().last().ok_or("made")?;
+        assert_eq!(read::<crate::support::Aims>(&world, aimer)?.target, made);
+        assert_eq!(read::<Position>(&world, aimer)?.x, 0.0);
+        whole(&world, &census)?;
+        // The world applies again.
+        let again = set_refs_then_apply(&mut world, writers[0], aimer, step.map(|base| base + 5))?;
+        assert_eq!((again.created, again.refused), (1, 3), "{step:?}");
+        whole(&world, &census)?;
+    }
+    Ok(())
+}

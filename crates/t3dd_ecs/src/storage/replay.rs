@@ -244,8 +244,12 @@ fn replay_op(
         } => {
             let path = source.path(path)?;
             let value = store.value_mut(archetype, row).ok_or(EcsError::NoSuchRow)?;
-            set_entity(value, &path, handle)?;
-            store.mark_row(archetype, row, version)?;
+            // The plan checked the path on the type; a field the value does not have now (an
+            // enumeration in another variant, a list too short, an optional value empty) is
+            // left, the row unchanged.
+            if set_entity(value, &path, handle)? {
+                store.mark_row(archetype, row, version)?;
+            }
         }
         StoreOp::Clear { archetype } => store.clear_column(archetype),
         StoreOp::Swap { a, b } => store.swap_columns(a, b)?,
@@ -253,16 +257,23 @@ fn replay_op(
     Ok(())
 }
 
-/// Writes `handle` in the field at `path` of `value`: a field of the kind `entity_ref`.
+/// Writes `handle` in the field at `path` of `value`, a field of the kind `entity_ref` (the
+/// plan checked the path on the type: `leads_to_entity`). `false` when the value does not
+/// have that field now (an enumeration in another variant, a list too short, an optional
+/// value empty): nothing is written.
 pub(crate) fn set_entity(
     value: &mut dyn Reflect,
     path: &FieldPath,
     handle: EntityHandle,
-) -> Result<(), EcsError> {
-    let field = resolve_mut(value, path).map_err(EcsError::Reflect)?;
-    let slot = value_as_mut::<EntityHandle>(field).ok_or(EcsError::WrongType)?;
+) -> Result<bool, EcsError> {
+    let Ok(field) = resolve_mut(value, path) else {
+        return Ok(false);
+    };
+    let Some(slot) = value_as_mut::<EntityHandle>(field) else {
+        return Ok(false);
+    };
     *slot = handle;
-    Ok(())
+    Ok(true)
 }
 
 /// A sink of removed rows and the detached column it reads them in: the slot of one store.

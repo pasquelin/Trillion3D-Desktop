@@ -5,7 +5,8 @@
 
 use core::any::Any;
 
-use t3dd_reflect::{Reflect, Reflected, TypeDesc, ValueKind, value_as_mut};
+use t3dd_base::FieldPath;
+use t3dd_reflect::{Reflect, Reflected, TypeDesc, TypeKind, ValueKind, value_as_mut};
 
 use crate::entity::EntityHandle;
 use crate::registry::decl::BundleValue;
@@ -161,6 +162,51 @@ pub(crate) fn holds_references(desc: &'static TypeDesc) -> bool {
     holds_at(desc, 0)
 }
 
+/// Whether `path`, in a value of the type `desc`, leads to a reference to an entity: checked on
+/// the shape of the type, so that the replay of a store never meets a path that cannot lead to
+/// one. A field that depends on the value (the current variant of an enumeration, an item of a
+/// list, an optional value) may still be absent from a given value: the replay then leaves it.
+pub(crate) fn leads_to_entity(desc: &'static TypeDesc, path: &FieldPath) -> bool {
+    if path.is_truncated() {
+        return false;
+    }
+    let mut current = desc;
+    let mut steps = path.steps().peekable();
+    while let Some(&step) = steps.peek() {
+        let rank = usize::try_from(step).unwrap_or(usize::MAX);
+        let next = match (current.kind, current.value_kind) {
+            // An optional value takes no step: the same step applies to the value inside.
+            (TypeKind::Opaque, ValueKind::Optional) => current.fields.first(),
+            (TypeKind::Opaque, ValueKind::List { .. }) => {
+                steps.next();
+                current.fields.first()
+            }
+            (TypeKind::Struct | TypeKind::Tuple, _) => {
+                steps.next();
+                current.fields.get(rank)
+            }
+            (TypeKind::Enum, _) => {
+                steps.next();
+                // A path that names a variant as a whole leads to no reference.
+                let Some(field) = steps.next() else {
+                    return false;
+                };
+                current.variants.get(rank).and_then(|variant| {
+                    variant
+                        .fields
+                        .get(usize::try_from(field).unwrap_or(usize::MAX))
+                })
+            }
+            (TypeKind::Opaque, _) => None,
+        };
+        let Some(next) = next else {
+            return false;
+        };
+        current = (next.kind)();
+    }
+    current.stable_name == EntityHandle::TYPE_DESC.stable_name
+}
+
 /// `holds_references` at `depth`.
 fn holds_at(desc: &'static TypeDesc, depth: u32) -> bool {
     if matches!(desc.value_kind, ValueKind::EntityHandle) {
@@ -196,5 +242,72 @@ pub(crate) fn replace_references(
     while let Some(field) = value.field_mut(index) {
         replace_references(field, map);
         index += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Where a reference may be held.
+    #[derive(Clone, Debug, Default, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.aim")]
+    enum Aim {
+        #[default]
+        Nowhere,
+        At(EntityHandle),
+    }
+
+    /// References in every shape: plain, optional, in a list, in a variant; and a number.
+    #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.refs")]
+    struct Refs {
+        plain: EntityHandle,
+        maybe: Option<EntityHandle>,
+        many: Vec<EntityHandle>,
+        aim: Aim,
+        count: u32,
+    }
+
+    /// A path of `steps`.
+    fn path(steps: &[u32]) -> FieldPath {
+        let mut path = FieldPath::EMPTY;
+        for &step in steps {
+            assert!(path.push(step).is_ok());
+        }
+        path
+    }
+
+    #[test]
+    fn a_path_leads_to_an_entity_by_the_shape_of_its_type() {
+        let desc = <Refs as Reflected>::TYPE_DESC;
+        // A value that has every field: the reflection writes where the shape says it can.
+        let mut value = Refs {
+            plain: EntityHandle::DANGLING,
+            maybe: None,
+            many: vec![EntityHandle::DANGLING; 8],
+            aim: Aim::At(EntityHandle::DANGLING),
+            count: 0,
+        };
+        for steps in [&[0][..], &[2, 7], &[3, 1, 0]] {
+            assert!(leads_to_entity(desc, &path(steps)), "{steps:?}");
+            let written =
+                crate::storage::set_entity(&mut value, &path(steps), EntityHandle::DANGLING);
+            assert_eq!(written, Ok(true), "{steps:?}");
+        }
+        // A value without the field now: nothing written, no error.
+        value.many.clear();
+        value.aim = Aim::Nowhere;
+        for steps in [&[2, 7][..], &[3, 1, 0]] {
+            let written =
+                crate::storage::set_entity(&mut value, &path(steps), EntityHandle::DANGLING);
+            assert_eq!(written, Ok(false), "{steps:?}");
+        }
+        // A number, a field absent, an optional value (it takes no step: the path ends on
+        // it, as the reflection resolves it), a list named whole, a variant named whole, a
+        // variant without that field, the whole value: no reference.
+        for steps in [&[4][..], &[9], &[1], &[2], &[3, 1], &[3, 0, 0], &[]] {
+            assert!(!leads_to_entity(desc, &path(steps)), "{steps:?}");
+        }
     }
 }
