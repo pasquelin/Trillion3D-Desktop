@@ -163,14 +163,17 @@ pub struct SharedJobs(pub Arc<Jobs>);
 
 impl BackgroundRunner for SharedJobs {
     fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
-        match (self.0.spawned.lock(), self.0.waiting.lock()) {
-            (Ok(mut spawned), Ok(mut waiting)) => {
-                spawned.push(job.command());
-                waiting.push_back(job);
-            }
-            _ => panic!("a lock of the jobs of the test is poisoned"),
-        }
+        locked(&self.0.spawned).push(job.command());
+        locked(&self.0.waiting).push_back(job);
         Ok(())
+    }
+}
+
+/// What `mutex` holds; a lock poisoned fails the test, never loses a job.
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(_) => panic!("a lock of the jobs of the test is poisoned"),
     }
 }
 
@@ -498,17 +501,11 @@ impl Host {
 
     /// Steps every job that waits, once each; how many ran.
     pub fn run_jobs(&mut self) -> usize {
-        let taken: Vec<JobTask> = match self.jobs.waiting.lock() {
-            Ok(mut waiting) => waiting.drain(..).collect(),
-            Err(_) => panic!("the lock of the jobs of the test is poisoned"),
-        };
+        let taken: Vec<JobTask> = locked(&self.jobs.waiting).drain(..).collect();
         let ran = taken.len();
         for task in taken {
             if let JobPoll::Continue(task) = self.commands.step_job(task) {
-                match self.jobs.waiting.lock() {
-                    Ok(mut waiting) => waiting.push_back(task),
-                    Err(_) => panic!("the lock of the jobs of the test is poisoned"),
-                }
+                locked(&self.jobs.waiting).push_back(task);
             }
         }
         ran
@@ -538,10 +535,7 @@ impl Host {
 
     /// The jobs that wait for a step.
     fn jobs_waiting(&self) -> usize {
-        match self.jobs.waiting.lock() {
-            Ok(waiting) => waiting.len(),
-            Err(_) => panic!("the lock of the jobs of the test is poisoned"),
-        }
+        locked(&self.jobs.waiting).len()
     }
 
     /// Calls `name` while every operation of storage answers later (a job runs each step
@@ -612,10 +606,10 @@ impl Host {
 
     /// The jobs spawned of `name`.
     pub fn spawned(&self, name: &str) -> usize {
-        match self.jobs.spawned.lock() {
-            Ok(spawned) => spawned.iter().filter(|held| **held == name).count(),
-            Err(_) => panic!("the lock of the jobs of the test is poisoned"),
-        }
+        locked(&self.jobs.spawned)
+            .iter()
+            .filter(|held| **held == name)
+            .count()
     }
 
     /// A source made from a script replayed: what replays a recorded call.

@@ -371,8 +371,7 @@ pub(crate) fn named_keys(
                 ),
             ));
         }
-        let bare = name.as_str();
-        match registry.decl_index().lookup(bare) {
+        match registry.decl_index().lookup(name) {
             crate::index::Lookup::Found { key, .. } => keys.push(key),
             crate::index::Lookup::ModuleAbsent(module) => {
                 return Err(refusal_error(
@@ -382,7 +381,7 @@ pub(crate) fn named_keys(
                 ));
             }
             crate::index::Lookup::Unknown => {
-                return Err(refusal_error(registry, name, &registry.unknown(bare)));
+                return Err(refusal_error(registry, name, &registry.unknown(name)));
             }
         }
     }

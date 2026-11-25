@@ -10,17 +10,18 @@
 use t3dd_base::ErrorCode;
 use t3dd_command::{CommandError, InvocationId, Plan};
 
+use crate::address::split_address;
 use crate::codes;
 use crate::commands::answer::{
     ValueTexts, failure, named_keys, nothing_named, position_text, read_value, refusal_error,
-    reload_text,
+    reload_text, target_text,
 };
 use crate::commands::forms::{
     Cleared, FactArg, FactsResult, NamesArgs, SetArgs, SettingState, Written,
 };
 use crate::commands::observe::{states_of, target_of};
 use crate::commands::service::SettingsService;
-use crate::decl::{Source, TakesEffect};
+use crate::decl::{DefaultRule, Source, TakesEffect};
 use crate::fact::FactSet;
 use crate::file::read_command_line;
 use crate::registry::SettingsRegistry;
@@ -60,19 +61,32 @@ pub(crate) fn written(
 ) -> Written {
     let mut texts = ValueTexts::new(registry.decl_index());
     let key = outcome.key;
-    let mut rows = Vec::new();
-    let read = target_of(registry, target).and_then(|(key, address)| {
-        states_of(registry, &mut texts, key, address, target, &mut rows)
+    // The context written, its limit and what its rule reads, as `setting.get` gives them,
+    // read directly: no provenance of every context is built for one row.
+    let ctx = split_address(target)
+        .ok()
+        .and_then(|(_, address)| registry.context_of(address))
+        .map(|ctx| registry.ctx_for(key, ctx));
+    let limit = registry.limit_of(key).map_or_else(Vec::new, |limit| {
+        [&limit.min, &limit.max]
+            .into_iter()
+            .map(|bound| {
+                bound
+                    .as_ref()
+                    .map_or_else(String::new, |bound| texts.value(key, bound))
+            })
+            .collect()
     });
-    let row = read.ok().and_then(|()| rows.into_iter().next());
-    let (target, limit, derived_reads) = row.map_or_else(
-        || (String::new(), Vec::new(), Vec::new()),
-        |row| (row.target, row.limit, row.derived_reads),
-    );
+    let derived_reads = match registry.info(key).map(|info| &info.decl.default) {
+        Some(DefaultRule::Derived { reads, .. }) => {
+            reads.iter().map(|read| String::from(*read)).collect()
+        }
+        _ => Vec::new(),
+    };
     Written {
         state: SettingState {
             name: String::from(registry.name(key)),
-            target,
+            target: target_text(ctx.and_then(|ctx| registry.target_of(ctx))),
             value: texts.value(key, &outcome.value),
             running: outcome
                 .running
@@ -264,12 +278,7 @@ pub(crate) fn clear(
     source: Source,
 ) -> Result<Cleared, CommandError> {
     let requests = clear_requests(args, source)?;
-    let registry = service.registry();
-    for request in &requests {
-        registry
-            .try_clear(request)
-            .map_err(|refusal| refusal_error(registry, clear_name(request), &refusal))?;
-    }
+    try_clears(service.registry(), &requests, |_, _| {})?;
     let mut removed = 0;
     for request in requests {
         let name = String::from(clear_name(&request));
@@ -291,21 +300,21 @@ pub(crate) fn clear(
     Ok(Cleared { removed, states })
 }
 
-/// The entries each clear of `args` would remove from `source`, nothing removed: `each` is
-/// called with the name a clear speaks of and its count; the whole count is answered.
+/// The entries each of `requests` would remove, nothing removed, the first refusal answered:
+/// `each` is called with the name a clear speaks of and its count; the whole count is
+/// answered.
 fn try_clears(
     registry: &SettingsRegistry,
-    args: &NamesArgs,
-    source: Source,
+    requests: &[ClearRequest],
     mut each: impl FnMut(&str, u32),
 ) -> Result<u32, CommandError> {
     let mut removed = 0_u32;
-    for request in clear_requests(args, source)? {
+    for request in requests {
         let count = registry
-            .try_clear(&request)
-            .map_err(|refusal| refusal_error(registry, clear_name(&request), &refusal))?
+            .try_clear(request)
+            .map_err(|refusal| refusal_error(registry, clear_name(request), &refusal))?
             .removed;
-        each(clear_name(&request), count);
+        each(clear_name(request), count);
         removed = removed.saturating_add(count);
     }
     Ok(removed)
@@ -317,7 +326,7 @@ pub(crate) fn clear_count(
     args: &NamesArgs,
     source: Source,
 ) -> Result<u32, CommandError> {
-    try_clears(registry, args, source, |_, _| {})
+    try_clears(registry, &clear_requests(args, source)?, |_, _| {})
 }
 
 /// The plan of the clears of `args` in `source`: the entries each would remove.
@@ -327,7 +336,7 @@ pub(crate) fn clear_plan(
     source: Source,
 ) -> Result<Plan, CommandError> {
     let mut changes = Vec::new();
-    let removed = try_clears(registry, args, source, |name, count| {
+    let removed = try_clears(registry, &clear_requests(args, source)?, |name, count| {
         changes.push(format!("{name}: {count} entries removed"));
     })?;
     Ok(Plan {

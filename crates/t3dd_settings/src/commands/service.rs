@@ -216,19 +216,29 @@ impl SettingsService {
     pub fn apply(&mut self, invocation: u64, mut entry: SettingsEntry) -> ReplyOutcome {
         // A fact a call simulates stays simulated until `setting.fact.clear`: a value its
         // provider pushes meanwhile is the value of the machine, kept to give back.
+        // Rebuilt only when it names one; what goes is freed off the frame.
         if let SettingsEntry::Facts(facts) = &mut entry
-            && !self.simulated.is_empty()
+            && facts
+                .iter()
+                .any(|(name, _)| self.simulated.iter().any(|(held, _)| **held == *name))
         {
             let mut kept = FactSet::new();
             for (name, value) in facts.drain() {
                 match self.simulated.iter_mut().find(|(held, _)| *held == name) {
-                    Some((_, real)) => *real = value,
+                    Some((_, real)) => {
+                        self.out
+                            .released_fact_values
+                            .push(core::mem::replace(real, value));
+                        self.out.released_values.push(SettingValue::Text(name));
+                    }
                     None => {
                         kept.replace_owned(name, value);
                     }
                 }
             }
-            *facts = kept;
+            self.out
+                .released_facts
+                .push(core::mem::replace(facts, kept));
         }
         self.apply_entry(invocation, entry, true)
     }
@@ -572,7 +582,6 @@ impl SettingsService {
     /// `setting.fact_settle_ms` is the machine's (the simulation replaces it). A name the
     /// registry does not know is not kept as simulated.
     pub fn simulate_facts(&mut self, call: InvocationId, facts: FactSet) -> ReplyOutcome {
-        let before = self.simulated.len();
         for (name, _) in facts.iter() {
             if !self.simulated.iter().any(|(held, _)| &**held == name) {
                 let registry = &self.registry;
@@ -589,18 +598,8 @@ impl SettingsService {
         if let ReplyOutcome::Facts(facts) = &outcome
             && !facts.unknown.is_empty()
         {
-            let mut at = before;
-            while at < self.simulated.len() {
-                if facts
-                    .unknown
-                    .iter()
-                    .any(|name| *name == self.simulated[at].0)
-                {
-                    self.simulated.swap_remove(at);
-                } else {
-                    at += 1;
-                }
-            }
+            self.simulated
+                .retain(|(held, _)| !facts.unknown.contains(held));
         }
         outcome
     }

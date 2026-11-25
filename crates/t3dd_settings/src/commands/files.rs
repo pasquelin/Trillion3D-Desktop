@@ -818,22 +818,24 @@ pub(crate) fn diff_run(
             *text = Some(read_existing(ctx, path, &limits)?);
         }
     }
-    let work = ctx
+    let DiffWork { a, b, read } = ctx
         .handed()
-        .and_then(|handed| handed.downcast_ref::<DiffWork>())
+        .and_then(|handed| handed.downcast_mut::<DiffWork>())
         .ok_or_else(internal)?;
+    let read: &FileRead = read;
     let mut refused = Vec::new();
-    let mut side = |side: &Side, text: &ReadText| match (side, text) {
-        (Side::Values(values), _) => Ok(values.clone()),
+    // Every read is answered: no step runs again, the values given move out of the work.
+    let mut side = |side: &mut Side, text: &ReadText| match (side, text) {
+        (Side::Values(values), _) => Ok(core::mem::take(values)),
         (Side::File(layer, path), Some(text)) => {
-            let (values, errors) = file_values(*layer, path, text, &work.read, index)?;
+            let (values, errors) = file_values(*layer, path, text, read, index)?;
             refused.extend(errors);
             Ok(values)
         }
         (Side::File(..), None) => Err(internal()),
     };
-    let a = side(&work.a, &texts[0])?;
-    let b = side(&work.b, &texts[1])?;
+    let a = side(a, &texts[0])?;
+    let b = side(b, &texts[1])?;
     *result = DiffResult {
         differences: differences(a, b),
         refused,

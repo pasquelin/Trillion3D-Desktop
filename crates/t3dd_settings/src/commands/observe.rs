@@ -184,12 +184,10 @@ pub(crate) fn list(
             continue;
         };
         // A value at the position of its default is its default: nothing to compute.
-        if args.changed_only && !matches!(resolved.position, Position::Default { .. }) {
-            let (default, _) = registry.derive(key, Ctx::Common, &mut released);
-            if default == resolved.value {
-                continue;
-            }
-        } else if args.changed_only {
+        if args.changed_only
+            && (matches!(resolved.position, Position::Default { .. })
+                || registry.derive(key, Ctx::Common, &mut released).0 == resolved.value)
+        {
             continue;
         }
         if rows.len() == limit {

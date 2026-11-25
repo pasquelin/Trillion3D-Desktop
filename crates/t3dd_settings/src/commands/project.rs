@@ -1078,13 +1078,19 @@ pub(crate) fn save_to_file(
         // The checks a value written by a command passes: the source, the build, the author,
         // the kind and the bounds.
         writable_key(registry, &name, source)?;
-        let value = checked_entry(service.registry_mut(), *key, &name, held.clone(), true)?;
+        // The value written is kept to compare at the pose only when it leaves the session.
+        let value = if args.keep_in_session {
+            checked_entry(service.registry_mut(), *key, &name, held, true)?
+        } else {
+            let value = checked_entry(service.registry_mut(), *key, &name, held.clone(), true)?;
+            moved.push((*key, held));
+            value
+        };
         change.push(FileEdit::Set {
             section: section_of(service.registry(), *key),
             key: *key,
             value,
         });
-        moved.push((*key, held));
     }
     let registry = service.registry();
     let file = match args.to {
@@ -1099,9 +1105,6 @@ pub(crate) fn save_to_file(
         }
         _ => project_file(registry, change)?,
     };
-    if args.keep_in_session {
-        moved.clear();
-    }
     Ok(AuthorWork::new(service, vec![file])
         .writes(keys)
         .then_clear_session(moved))

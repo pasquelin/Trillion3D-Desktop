@@ -607,12 +607,15 @@ fn run_work(
     }
     *changed_on_disk = on_disk;
     result.changed = changed;
-    let removes: Vec<bool> = files
+    // The paths are the work's, copied: the work handed is borrowed no more once these are
+    // made.
+    let removed: Vec<&StoragePath> = paths
         .iter()
-        .zip(&reads)
-        .map(|(file, read)| file.change.removes() && read.is_some())
+        .zip(files.iter().zip(&reads))
+        .filter_map(|(path, (file, read))| {
+            (file.change.removes() && read.is_some()).then_some(path)
+        })
         .collect();
-    // The paths are the work's, copied: the work handed is borrowed no more.
     let writes: Vec<FileWrite<'_>> = paths
         .iter()
         .zip(&texts)
@@ -622,11 +625,6 @@ fn run_work(
                 bytes: text.as_bytes(),
             })
         })
-        .collect();
-    let removed: Vec<&StoragePath> = paths
-        .iter()
-        .zip(&removes)
-        .filter_map(|(path, removes)| removes.then_some(path))
         .collect();
     let mut answered = Vec::new();
     if !writes.is_empty() {
