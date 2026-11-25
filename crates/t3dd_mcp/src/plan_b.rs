@@ -10,10 +10,9 @@ use serde_json::{Value, json};
 
 use crate::host::McpHost;
 use crate::server::{
-    CallSlot, HEADER_MISMATCH, INTERNAL_ERROR, INVALID_REQUEST, LIST_CHANGED, LIST_TAIL,
-    METHOD_NOT_FOUND, McpServer, PARSE_ERROR, PreparedCall, RpcError, ToolOutcome, answer,
-    answer_error, cancel_job, list_body, list_head, progress_notification, request_revision,
-    served,
+    CallSlot, HEADER_MISMATCH, INVALID_REQUEST, LIST_CHANGED, LIST_TAIL, METHOD_NOT_FOUND,
+    McpServer, PARSE_ERROR, PreparedCall, RpcError, ToolOutcome, answer, answer_error, call_failed,
+    cancel_job, list_body, list_head, progress_notification, request_revision, served,
 };
 
 /// One message the server writes: bytes already made, or the answer of `tools/list` whose
@@ -69,6 +68,43 @@ pub(crate) enum Read {
     End,
 }
 
+/// One step of a bounded read of a message, the same for both servers: of `buffer`, what the
+/// input holds now, the bytes up to the first line break go into `line`, unless the message
+/// is longer than `max` (then `too_long`, and nothing of it is kept). How many bytes were
+/// taken, and whether the message ended (an empty `buffer` is the end of the input).
+pub(crate) fn take_line(
+    buffer: &[u8],
+    line: &mut Vec<u8>,
+    too_long: &mut bool,
+    max: usize,
+) -> (usize, bool) {
+    if buffer.is_empty() {
+        return (0, true);
+    }
+    let (taken, ended) = match buffer.iter().position(|byte| *byte == b'\n') {
+        Some(end) => (end + 1, true),
+        None => (buffer.len(), false),
+    };
+    if !*too_long {
+        if line.len() + taken > max {
+            *too_long = true;
+            line.clear();
+        } else {
+            line.extend_from_slice(&buffer[..taken]);
+        }
+    }
+    (taken, ended)
+}
+
+/// What a bounded read gave once its message, or its input, ended.
+pub(crate) fn read_outcome(too_long: bool, line: &[u8]) -> Read {
+    match (too_long, line.is_empty()) {
+        (true, _) => Read::TooLong,
+        (false, true) => Read::End,
+        (false, false) => Read::Message,
+    }
+}
+
 /// Reads one message (a line) of `input` into `line`, at most `max` bytes: a longer one is
 /// skipped to its line break without being kept (amendment 28, point 2).
 pub(crate) fn read_bounded(
@@ -79,33 +115,10 @@ pub(crate) fn read_bounded(
     line.clear();
     let mut too_long = false;
     loop {
-        let buffer = input.fill_buf()?;
-        if buffer.is_empty() {
-            return Ok(match (too_long, line.is_empty()) {
-                (true, _) => Read::TooLong,
-                (false, true) => Read::End,
-                (false, false) => Read::Message,
-            });
-        }
-        let (taken, ended) = match buffer.iter().position(|byte| *byte == b'\n') {
-            Some(end) => (end + 1, true),
-            None => (buffer.len(), false),
-        };
-        if !too_long {
-            if line.len() + taken > max {
-                too_long = true;
-                line.clear();
-            } else {
-                line.extend_from_slice(&buffer[..taken]);
-            }
-        }
+        let (taken, ended) = take_line(input.fill_buf()?, line, &mut too_long, max);
         input.consume(taken);
         if ended {
-            return Ok(if too_long {
-                Read::TooLong
-            } else {
-                Read::Message
-            });
+            return Ok(read_outcome(too_long, line));
         }
     }
 }
@@ -258,8 +271,7 @@ fn handle_request(server: &mut McpServer, request: &Value, lines: &mut Vec<Line>
 
 /// The answer of a call the host never gave: its thread failed.
 fn lost(id: &Value) -> Line {
-    let error = RpcError::new(INTERNAL_ERROR, "the call of the host failed");
-    Line::Bytes(answer_error(id, &error))
+    Line::Bytes(answer_error(id, &call_failed()))
 }
 
 /// What the loop does with a call the host `answered` (`None` when its call failed): its
@@ -330,9 +342,10 @@ fn serve_tasks(
 /// tool), one message per line, until `input` ends and every call is answered.
 ///
 /// The input is read on a thread of its own, at most `mcp.max_message_bytes` a message. Every
-/// `tools/call` is served out of the reading loop, by a group of `mcp.concurrent_calls`
-/// threads: the requests that follow are answered meanwhile. Past that many calls in flight,
-/// a call that waits is served with no wait, any other waits for its place. A cancelled call
+/// `tools/call` is served out of the reading loop, by a group of at most
+/// `mcp.concurrent_calls` threads, started as the calls come: the requests that follow are
+/// answered meanwhile. Past that many calls in flight, a call that waits is served with no
+/// wait, any other waits for its place. A cancelled call
 /// is not answered, and the job it launched is cancelled. When the output fails, the server
 /// stops at the end of the input (the reading thread is not interrupted without `unsafe`).
 pub fn serve_lines(
@@ -341,7 +354,7 @@ pub fn serve_lines(
     output: &mut dyn Write,
 ) -> io::Result<()> {
     let max = usize::try_from(server.settings().max_message_bytes()).unwrap_or(usize::MAX);
-    let threads = server.settings().concurrent_calls();
+    let threads = usize::try_from(server.settings().concurrent_calls()).unwrap_or(1);
     let host = server.host();
     std::thread::scope(|scope| {
         let (events, received) = mpsc::channel();
@@ -361,18 +374,25 @@ pub fn serve_lines(
                 }
             }
         });
-        let (tasks, queue) = mpsc::sync_channel::<Task>(usize::try_from(threads).unwrap_or(1));
+        let (tasks, queue) = mpsc::sync_channel::<Task>(threads);
         let queue = Arc::new(Mutex::new(queue));
-        for _ in 0..threads {
-            let (host, queue, events) = (Arc::clone(&host), Arc::clone(&queue), events.clone());
-            scope.spawn(move || serve_tasks(host.as_ref(), &queue, &events));
-        }
+        // The group grows when its threads are all taken, up to `mcp.concurrent_calls`: a
+        // connection that calls nothing starts none. `busy` counts the task about to be sent: a
+        // cancellation never waits behind a long wait while the group may still grow.
+        let mut started = 0;
+        let mut grow = |busy: usize| {
+            if started < busy && started < threads {
+                started += 1;
+                let (host, queue, events) = (Arc::clone(&host), Arc::clone(&queue), events.clone());
+                scope.spawn(move || serve_tasks(host.as_ref(), &queue, &events));
+            }
+        };
         let mut lines = Vec::new();
         // The requests served out of the loop, and those of them the client cancelled.
         let mut in_flight: Vec<Value> = Vec::new();
         let mut cancelled: Vec<Value> = Vec::new();
         let mut ended = false;
-        let served = (|| {
+        let looped = (|| {
             while !(ended && in_flight.is_empty()) {
                 let Ok(event) = received.recv() else {
                     break;
@@ -383,6 +403,7 @@ pub fn serve_lines(
                         Some(Work::Call(mut call)) => match server.admit(&mut call) {
                             Some(slot) => {
                                 in_flight.push(call.id.clone());
+                                grow(in_flight.len());
                                 // Past the threads and the queue, the loop waits for a thread.
                                 if tasks.send(Task::Call(Box::new(call), slot)).is_err() {
                                     break;
@@ -399,10 +420,11 @@ pub fn serve_lines(
                                 if !cancelled.contains(&id) {
                                     cancelled.push(id);
                                 }
-                            } else if let Some(job) = server.take_followed(&id)
-                                && tasks.send(Task::Cancel(job)).is_err()
-                            {
-                                break;
+                            } else if let Some(job) = server.take_followed(&id) {
+                                grow(in_flight.len() + 1);
+                                if tasks.send(Task::Cancel(job)).is_err() {
+                                    break;
+                                }
                             }
                         }
                         None => {}
@@ -415,9 +437,11 @@ pub fn serve_lines(
                         cancelled.retain(|id| *id != call.id);
                         if let Some(job) =
                             conclude(server, &call, answered, was_cancelled, &mut lines)
-                            && tasks.send(Task::Cancel(job)).is_err()
                         {
-                            break;
+                            grow(in_flight.len() + 1);
+                            if tasks.send(Task::Cancel(job)).is_err() {
+                                break;
+                            }
                         }
                     }
                     Event::TooLong => lines.push(too_long()),
@@ -434,7 +458,7 @@ pub fn serve_lines(
         })();
         // The group stops when its queue closes.
         drop(tasks);
-        served
+        looped
     })
 }
 
@@ -525,6 +549,15 @@ fn json_reply(status: u16, body: Vec<u8>) -> HttpReply {
     }
 }
 
+/// A reply of HTTP without a body.
+fn empty_reply(status: u16) -> HttpReply {
+    HttpReply {
+        status,
+        content_type: None,
+        body: Vec::new(),
+    }
+}
+
 /// The first step of one exchange of MCP over HTTP, under `&mut McpServer`: its answer when it
 /// needs no host (`202` for a notification, `400` when the body is longer than
 /// `mcp.max_message_bytes` or the headers `Mcp-Method` or `Mcp-Name` say otherwise than it,
@@ -536,11 +569,7 @@ fn json_reply(status: u16, body: Vec<u8>) -> HttpReply {
 /// wait.
 pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpStep {
     if exchange.method != "POST" {
-        return HttpStep::Answered(HttpReply {
-            status: HTTP_METHOD_NOT_ALLOWED,
-            content_type: None,
-            body: Vec::new(),
-        });
+        return HttpStep::Answered(empty_reply(HTTP_METHOD_NOT_ALLOWED));
     }
     let max = usize::try_from(server.settings().max_message_bytes()).unwrap_or(usize::MAX);
     if exchange.body.len() > max {
@@ -590,11 +619,7 @@ pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpS
     }
     HttpStep::Answered(match lines.pop() {
         Some(last) => json_reply(HTTP_OK, last.into_bytes()),
-        None => HttpReply {
-            status: HTTP_ACCEPTED,
-            content_type: None,
-            body: Vec::new(),
-        },
+        None => empty_reply(HTTP_ACCEPTED),
     })
 }
 
@@ -602,11 +627,7 @@ pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpS
 /// host answered (`202` for a cancellation, which is not answered).
 pub fn finish_http(server: &mut McpServer, called: HttpCalled) -> HttpReply {
     let Some((call, answered)) = called.0 else {
-        return HttpReply {
-            status: HTTP_ACCEPTED,
-            content_type: None,
-            body: Vec::new(),
-        };
+        return empty_reply(HTTP_ACCEPTED);
     };
     let mut lines = Vec::new();
     conclude(server, &call, answered, false, &mut lines);

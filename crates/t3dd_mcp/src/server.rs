@@ -233,6 +233,11 @@ pub(crate) fn served<P>(host: &dyn McpHost, call: &PreparedCall, place: P) -> Op
     answered
 }
 
+/// The error of a call the host never answered: its call panicked, or its thread failed.
+pub(crate) fn call_failed() -> RpcError {
+    RpcError::new(INTERNAL_ERROR, "the call of the host failed")
+}
+
 /// Cancels `job` through the host (`job.cancel`), out of the reading loop and of any lock of
 /// the server; its answer goes nowhere (a notification is not answered), and a panic of the
 /// host stops nothing but this cancellation.

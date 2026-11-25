@@ -921,6 +921,12 @@ impl Jobs {
             .0
     }
 
+    /// Releases the held calls.
+    fn release(&self, seen: &mut JobsSeen) {
+        seen.released = true;
+        self.0.1.notify_all();
+    }
+
     /// A step that waits until `done` holds.
     fn step_until(&self, done: impl Fn(&JobsSeen) -> bool + Send + 'static) -> Step {
         let jobs = self.clone();
@@ -999,8 +1005,7 @@ impl McpHost for Jobs {
                 // served the calls one after the other would see none.
                 let mut seen = self.until(|seen| seen.holding > 0);
                 let saw_a_wait = seen.holding > 0;
-                seen.released = true;
-                self.0.1.notify_all();
+                self.release(&mut seen);
                 done(json!({"saw_a_wait": saw_a_wait}))
             }
             "job.wait" if !waits(call.args) => {
@@ -1124,10 +1129,7 @@ fn another_request_served_during_a_job_wait() -> Outcome {
 /// A step that releases the held calls of `host`, as `release.now` does, from the test.
 fn release(host: &Jobs) -> Step {
     let host = host.clone();
-    Step::Do(Box::new(move || {
-        host.seen().released = true;
-        host.0.1.notify_all();
-    }))
+    Step::Do(Box::new(move || host.release(&mut host.seen())))
 }
 
 #[test]

@@ -308,13 +308,14 @@ pub enum Served {
     Rmcp,
 }
 
+/// The line of `message`, as a client writes it.
+pub fn line_of(message: &Value) -> Vec<u8> {
+    format!("{message}\n").into_bytes()
+}
+
 /// The lines of `messages`, one message a line, as a client writes them.
 pub fn input_of(messages: &[Value]) -> Vec<u8> {
-    let mut input = Vec::new();
-    for message in messages {
-        input.extend(format!("{message}\n").into_bytes());
-    }
-    input
+    messages.iter().flat_map(line_of).collect()
 }
 
 /// The messages of `written`, one per line.
@@ -326,16 +327,22 @@ pub fn lines_of(written: &[u8]) -> Result<Vec<Value>, serde_json::Error> {
         .collect()
 }
 
+/// The bytes the plan B writes for `message` alone, as written; `server` is kept for the next
+/// one.
+fn plan_b_written(server: &mut McpServer, message: &Value) -> std::io::Result<Vec<u8>> {
+    let input = line_of(message);
+    let mut written = Vec::new();
+    t3dd_mcp::serve_lines(server, &mut input.as_slice(), &mut written)?;
+    Ok(written)
+}
+
 /// Every message the plan B writes for `message` alone, the notifications before its answer;
 /// `server` is kept for the next one.
 pub fn plan_b_exchange(
     server: &mut McpServer,
     message: &Value,
 ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-    let input = input_of(std::slice::from_ref(message));
-    let mut written = Vec::new();
-    t3dd_mcp::serve_lines(server, &mut input.as_slice(), &mut written)?;
-    Ok(lines_of(&written)?)
+    Ok(lines_of(&plan_b_written(server, message)?)?)
 }
 
 /// The bytes a pipe of the tests holds.
@@ -374,6 +381,11 @@ impl RmcpClient {
         self.to_server.write_all(input).await?;
         self.to_server.flush().await?;
         Ok(())
+    }
+
+    /// Writes `message`, one line, to the server.
+    async fn send_one(&mut self, message: &Value) -> Result<(), Box<dyn std::error::Error>> {
+        self.send(&line_of(message)).await
     }
 
     /// The next line the server writes, as it wrote it.
@@ -443,21 +455,11 @@ pub fn session(
                 .map(|message| plan_b_exchange(&mut server, message))
                 .collect()
         }
-        Served::Rmcp => on_rmcp(async move {
-            let mut client = RmcpClient::open(server);
-            let mut out = Vec::new();
-            for message in messages {
-                client
-                    .send(&input_of(std::slice::from_ref(message)))
-                    .await?;
-                out.push(match message.get("id") {
-                    Some(id) => client.until_answer(id).await?,
-                    None => Vec::new(),
-                });
-            }
-            client.close().await?;
-            Ok(out)
-        }),
+        Served::Rmcp => steps(
+            served,
+            server,
+            messages.iter().cloned().map(Step::Send).collect(),
+        ),
     }
 }
 
@@ -541,7 +543,7 @@ pub fn every_tool(
             let mut client = RmcpClient::open(server);
             for id in 1..=max_pages {
                 let page = list_page(id, cursor.as_deref());
-                client.send(&input_of(std::slice::from_ref(&page))).await?;
+                client.send_one(&page).await?;
                 let lines = client.until_answer(&page["id"]).await?;
                 cursor = take_page(answer_of(&lines)?, &mut tools)?;
                 if cursor.is_none() {
@@ -580,18 +582,14 @@ pub fn steps(
             for step in script {
                 match step {
                     Step::Send(message) => {
-                        client
-                            .send(&input_of(std::slice::from_ref(&message)))
-                            .await?;
+                        client.send_one(&message).await?;
                         out.push(match message.get("id") {
                             Some(id) => client.until_answer(id).await?,
                             None => Vec::new(),
                         });
                     }
                     Step::Post(message) => {
-                        client
-                            .send(&input_of(std::slice::from_ref(&message)))
-                            .await?;
+                        client.send_one(&message).await?;
                         out.push(Vec::new());
                     }
                     Step::Do(work) => {
@@ -686,7 +684,7 @@ fn plan_b_steps(
     for step in script {
         match step {
             Step::Send(message) => {
-                feed.send(input_of(std::slice::from_ref(&message)))?;
+                feed.send(line_of(&message))?;
                 let mut got = Vec::new();
                 if let Some(id) = message.get("id") {
                     loop {
@@ -702,7 +700,7 @@ fn plan_b_steps(
                 out.push(got);
             }
             Step::Post(message) => {
-                feed.send(input_of(std::slice::from_ref(&message)))?;
+                feed.send(line_of(&message))?;
                 out.push(Vec::new());
             }
             Step::Do(work) => {
@@ -728,10 +726,7 @@ pub fn written_bytes(
             let mut server = server;
             let mut bytes = 0;
             for message in messages {
-                let input = input_of(std::slice::from_ref(message));
-                let mut written = Vec::new();
-                t3dd_mcp::serve_lines(&mut server, &mut input.as_slice(), &mut written)?;
-                bytes += written.len();
+                bytes += plan_b_written(&mut server, message)?.len();
             }
             Ok(bytes)
         }
@@ -739,9 +734,7 @@ pub fn written_bytes(
             let mut client = RmcpClient::open(server);
             let mut bytes = 0;
             for message in messages {
-                client
-                    .send(&input_of(std::slice::from_ref(message)))
-                    .await?;
+                client.send_one(message).await?;
                 loop {
                     let line = client.next_line().await?;
                     bytes += line.len() + 1;

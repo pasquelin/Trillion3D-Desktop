@@ -24,10 +24,10 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWrite
 use tokio::sync::{Semaphore, mpsc};
 
 use crate::host::McpHost;
-use crate::plan_b::{Line, Read, too_long, tools_list};
+use crate::plan_b::{Line, Read, read_outcome, take_line, too_long, tools_list};
 use crate::server::{
-    INSTRUCTIONS, INTERNAL_ERROR, McpServer, RpcError, SERVER_NAME, ToolOutcome, cancel_job,
-    served, zero_waits,
+    INSTRUCTIONS, INTERNAL_ERROR, McpServer, RpcError, SERVER_NAME, ToolOutcome, call_failed,
+    cancel_job, served, zero_waits,
 };
 
 /// The bytes the pipe between the adapter and `rmcp` holds before a writer waits. Not a choice
@@ -66,7 +66,7 @@ fn lock(server: &Mutex<McpServer>) -> MutexGuard<'_, McpServer> {
 
 /// The error of a call whose thread failed.
 fn lost() -> ErrorData {
-    error_of(RpcError::new(INTERNAL_ERROR, "the call of the host failed"))
+    error_of(call_failed())
 }
 
 /// Cancels `job` out of `rmcp`'s thread and of the lock of the server.
@@ -239,33 +239,10 @@ async fn read_bounded<R: AsyncBufRead + Unpin>(
     line.clear();
     let mut too_long = false;
     loop {
-        let buffer = input.fill_buf().await?;
-        if buffer.is_empty() {
-            return Ok(match (too_long, line.is_empty()) {
-                (true, _) => Read::TooLong,
-                (false, true) => Read::End,
-                (false, false) => Read::Message,
-            });
-        }
-        let (taken, ended) = match buffer.iter().position(|byte| *byte == b'\n') {
-            Some(end) => (end + 1, true),
-            None => (buffer.len(), false),
-        };
-        if !too_long {
-            if line.len() + taken > max {
-                too_long = true;
-                line.clear();
-            } else {
-                line.extend_from_slice(&buffer[..taken]);
-            }
-        }
+        let (taken, ended) = take_line(input.fill_buf().await?, line, &mut too_long, max);
         input.consume(taken);
         if ended {
-            return Ok(if too_long {
-                Read::TooLong
-            } else {
-                Read::Message
-            });
+            return Ok(read_outcome(too_long, line));
         }
     }
 }
