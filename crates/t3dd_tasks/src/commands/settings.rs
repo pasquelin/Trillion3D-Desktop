@@ -82,7 +82,10 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
         .float(QUOTA)
         .filter(|share| *share > 0.0 && *share < 1.0)
         .map(|share| {
-            let units: u32 = levels.iter().map(|level| level.available).sum();
+            // Summed without overflow, whatever a fact given by hand says.
+            let units = levels
+                .iter()
+                .fold(0_u32, |units, level| units.saturating_add(level.available));
             super::quota_of(f64::from(units) * share)
         });
     CpuTopology::from_description(&description).ok()
@@ -1620,6 +1623,26 @@ mod tests {
         );
         assert_eq!(participants_max_rule(&view), SettingValue::Unsigned(12));
         assert!(plan.frame >= 1);
+    }
+
+    #[test]
+    fn a_quota_of_absurd_levels_does_not_overflow() {
+        // Facts given by hand, out of any machine: the units are summed without overflow.
+        let absurd = facts(
+            vec![
+                level("p", u32::MAX, u32::MAX),
+                level("e", u32::MAX, u32::MAX),
+            ],
+            "linux",
+        )
+        .with(QUOTA, FactValue::Float(0.5));
+        let view = FactView::of_facts(&absurd, READS);
+        // No machine has them: the rules fall back to the least machine, without a panic.
+        drop(topology_of_facts(&view));
+        assert!(matches!(
+            frame_workers_rule(&view),
+            SettingValue::Unsigned(workers) if workers >= 1
+        ));
     }
 
     #[test]

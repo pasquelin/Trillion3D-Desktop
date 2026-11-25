@@ -808,14 +808,18 @@ impl Scheduler {
         // order of every reader (the plan, then the topology): a worker that reads the
         // topology at the same moment never loses the new one, and a reader of both never
         // sees the topology of one call with the plan of another.
+        // The plan copied before the locks: under them, only the writes.
+        let plan_now = resolved.plan.clone();
         let topology_changed = {
             let mut plan = lock(&shared.plan);
             let mut current = lock(&shared.topology);
-            let changed = *current != *topology;
-            if changed {
+            // Judged as the dry run of `task.topology.reread` judges it: the same machine,
+            // wherever it came from; the new value is kept all the same, its source with it.
+            let changed = !current.same_machine(topology);
+            if *current != *topology {
                 *current = topology.clone();
             }
-            *plan = resolved.plan.clone();
+            *plan = plan_now;
             changed
         };
         // Each setting at its moment (§9, amendment 6 point 6): what a thread is made with,
@@ -828,13 +832,14 @@ impl Scheduler {
         // the fast family helping the background).
         let work_before = Family::ALL.map(|family| sleeper_work(shared, family));
         let perf_hint_before = shared.tunables.perf_hint.load(Ordering::Acquire);
-        let class_epoch_before = shared.tunables.class_epoch.load(Ordering::Acquire);
+        let epochs = |tunables: &Tunables| {
+            (
+                tunables.class_epoch.load(Ordering::Acquire),
+                tunables.placement_epoch.load(Ordering::Acquire),
+            )
+        };
+        let epochs_before = epochs(&shared.tunables);
         tune(&shared.tunables, config, &resolved);
-        if shared.tunables.class_epoch.load(Ordering::Acquire) != class_epoch_before {
-            // A class changed: every worker asleep is woken to pose it at its rest, rather
-            // than keep the old one, shown by `task.thread.list`, until work comes to it.
-            crate::sleep::wake_all(shared);
-        }
         if perf_hint_before != config.perf_hint {
             // `task.perf_hint` at once (amendment 7 point 3): off closes the session, on
             // reopens it, by its owner, woken for it.
@@ -846,6 +851,12 @@ impl Scheduler {
                 .tunables
                 .placement_epoch
                 .fetch_add(1, Ordering::AcqRel);
+        }
+        if epochs(&shared.tunables) != epochs_before {
+            // A class or a placement changed: every worker asleep is woken to take it at its
+            // rest, rather than keep the old one, shown by `task.thread.list` and
+            // `task.worker.list`, until work comes to it.
+            crate::sleep::wake_all(shared);
         }
         refresh_budgets(shared);
         shared.signals.configure(config);

@@ -51,10 +51,11 @@ The scheduler also tells what changes, as topics you subscribe to with `event.su
 `task.system_suspended` and `task.system_resumed`, `task.thread.class_refused` (the system
 did not give a thread the class asked; its first number is the thread's place in
 `task.thread.list`, which shows why, and the class taken instead), `task.topology.changed`,
-`task.workers.changed`, `task.graph.installed`, `task.run.failed`, and, at most once per `task.overflow_report_interval_ms` each,
-`task.batch_overran` (once per node and per run), `task.step_overran` and
-`task.overflowed`. An event carries numbers only; the commands above give the names. An
-event about a node of a graph replaced since names no node.
+`task.workers.changed`, `task.graph.installed`, `task.run.failed`, and, at most once per
+`task.overflow_report_interval_ms` each, `task.batch_overran` (once per node and per run),
+`task.step_overran` and `task.overflowed`. An event carries numbers only; the commands above
+give the names. An event about a node of a graph replaced since names no node: all its
+numbers but the slot are 0, its generation with them.
 
 ## When a system panics
 
@@ -68,9 +69,10 @@ Fix the cause, then call `task.system.resume` with the system's name: the topic
 yours) that panics stops the engine in order instead. With
 `task.panic.capture_backtrace` (on by default), the journal also has the stack where the
 panic happened, one line per record after the line of the panic: it is captured where the
-panic happens and written, its names resolved, at the engine's next service point, never
-during the frame. To fail at the first panic — for a
-continuous integration — set `task.panic.on_system = "stop"`.
+panic happens and written, its names resolved, at the engine's next service point where no
+image and no graph is running, never during the frame; a graph replaced in the meantime
+keeps it. To fail at the first panic — for a continuous integration — set
+`task.panic.on_system = "stop"`.
 
 ## Is the machine slowing the game down?
 
@@ -90,9 +92,10 @@ for instance, on Apple systems, a process kept on the slow cores from its launch
 a healthy one.
 
 The probe costs nothing when it is off: `task.throttle.probe = "off"`. Setting
-`task.throttle.slowdown_factor`, `task.throttle.release_factor` or
-`task.throttle.level_ratio` to an empty value blocks it too: no rule gives it a number
-back.
+`task.throttle.slowdown_factor` or `task.throttle.release_factor` to an empty value blocks
+it too, and `task.topology.get` says `value_posed_empty`: no rule gives it a number back. An
+empty `task.throttle.level_ratio` blocks it the same way, unless you set a slowdown factor
+yourself; `task.topology.get` then shows the source of the ratio as `empty`.
 
 ## What you can change
 

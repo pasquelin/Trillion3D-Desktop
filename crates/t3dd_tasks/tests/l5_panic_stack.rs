@@ -1,10 +1,12 @@
 //! The stack of a panic of a system (docs/design/ordonnanceur.md §3.24 point 1, amendment 25
 //! point 13): captured on the thread that panics without its symbols, written to the journal
-//! with them only at a service point, off the frame — the pump of the topics — and always the
-//! stack of the panic of the system named, never one left by an earlier panic of the thread.
+//! with them only at a service point where no image runs — the pump of the topics — even
+//! after its graph was replaced, and always the stack of the panic of the system named,
+//! never one left by an earlier panic of the thread (amendment 25 points 13 and 15).
 //! In a program of its own: it reads the journal of the process.
 
 mod l5_common;
+mod l5_graphs;
 
 use core::ops::Range;
 use core::time::Duration;
@@ -12,12 +14,12 @@ use core::time::Duration;
 use t3dd_base::ModuleName;
 use t3dd_journal::{JournalEntry, JournalFilter, JournalGap, JournalSink, drain, read_after};
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CoreOccupancy, Count, FrameTask, GraphSlot, GraphSpec,
-    NodeKind, NodeSpec, PlanInput, RunOutcome, RunWait, SchedulerConfig, TaskContext, TaskEvents,
-    TaskFault, VersionBase, WorkPlan,
+    Count, FrameTask, GraphSpec, NodeKind, NodeSpec, PlanInput, SchedulerConfig, TaskContext,
+    TaskEvents, TaskFault, WorkPlan,
 };
 
 use l5_common::{one_level, quiet, registry, start, within};
+use l5_graphs::{install, participant, run_once, slot};
 
 /// The node that panics.
 const NODE: &str = "test.stack_panics";
@@ -92,16 +94,16 @@ fn stack_lines() -> Vec<String> {
         .collect()
 }
 
-/// Runs the graph of `slot` once on `me`.
-fn run(me: &mut AttachedThread, slot: GraphSlot) {
-    let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
-        Ok(ticket) => ticket,
-        Err(error) => panic!("{error}"),
-    };
-    assert!(matches!(
-        me.wait(ticket),
-        Ok(RunWait::Finished(RunOutcome::Done))
-    ));
+/// The graph of one node that panics.
+fn panicking_graph() -> GraphSpec {
+    GraphSpec::new(
+        "test.stack",
+        vec![NodeSpec::new(
+            NODE,
+            ModuleName("test"),
+            NodeKind::Parallel(Box::new(Panics)),
+        )],
+    )
 }
 
 #[test]
@@ -117,37 +119,12 @@ fn the_stack_of_a_panic_is_written_at_the_service_point() {
         let scheduler = start(&config, &one_level(2));
         let registry = registry(Some(&scheduler));
         let mut events = TaskEvents::new(&registry, &scheduler);
-        let mut me = match scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-        {
-            Ok(me) => me,
-            Err(error) => panic!("{error}"),
-        };
-        let slot = match scheduler.reserve_graph_slot() {
-            Ok(slot) => slot,
-            Err(error) => panic!("{error}"),
-        };
-        let compiled = match scheduler.compile_graph(GraphSpec::new(
-            "test.stack",
-            vec![NodeSpec::new(
-                NODE,
-                ModuleName("test"),
-                NodeKind::Parallel(Box::new(Panics)),
-            )],
-        )) {
-            Ok(compiled) => compiled,
-            Err(error) => panic!("{error}"),
-        };
-        let bound = match compiled.bind(&mut ()) {
-            Ok(bound) => bound,
-            Err(refused) => panic!("{}", refused.node),
-        };
-        if let Err(refused) = scheduler.install_graph(slot, bound) {
-            panic!("{}", refused.error);
-        }
+        let mut me = participant(&scheduler);
+        let slot = slot(&scheduler);
+        install(&scheduler, slot, panicking_graph());
         // A panic of this thread nobody reports, before the system's.
         assert!(std::panic::catch_unwind(panic_nobody_reports).is_err());
-        run(&mut me, slot);
+        run_once(&mut me, slot);
         // The panic is in the journal at once; its stack is not, until the service point.
         assert!(
             journal()
@@ -156,6 +133,14 @@ fn the_stack_of_a_panic_is_written_at_the_service_point() {
             "the panic is journaled"
         );
         assert!(stack_lines().is_empty(), "not resolved in the frame");
+        // A service point while an image is in flight: the stack waits, so that a worker
+        // that panics never waits behind its resolution.
+        scheduler.open_frame_run();
+        events.observe(&registry, &scheduler);
+        assert!(stack_lines().is_empty(), "not resolved while an image runs");
+        scheduler.close_frame_run();
+        // The graph replaced before the service point: the stack survives it.
+        install(&scheduler, slot, panicking_graph());
         events.observe(&registry, &scheduler);
         let lines = stack_lines();
         assert!(!lines.is_empty(), "written at the service point");
@@ -181,12 +166,7 @@ fn the_stack_of_a_panic_is_written_at_the_service_point() {
         if let Err(error) = scheduler.apply(&config, &one_level(2)) {
             panic!("{error}");
         }
-        for system in scheduler.suspended_systems() {
-            if let Err(error) = scheduler.resume_system(system.slot, system.node) {
-                panic!("{error}");
-            }
-        }
-        run(&mut me, slot);
+        run_once(&mut me, slot);
         events.observe(&registry, &scheduler);
         assert_eq!(
             stack_lines().len(),

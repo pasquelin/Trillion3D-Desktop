@@ -22,8 +22,8 @@ use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
-    ClassReport, CpuTopology, Placement, ReadBack, ThreadClass, TopologyError, WorkerPlan,
-    apply_class_to_current_thread, current_thread_class,
+    ClassRefusal, ClassReport, CpuTopology, Placement, ReadBack, ThreadClass, TopologyError,
+    WorkerPlan, apply_class_to_current_thread, current_thread_class,
 };
 
 pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, RunWait, WaitReport};
@@ -560,9 +560,17 @@ impl Shared {
     /// Whether work of a frame is in flight (§3.25 point 3): a run of a frame band open, a
     /// task of a frame queued, or a participant that holds one.
     pub(crate) fn frame_in_flight(&self) -> bool {
-        if self.runs_open.load(Ordering::Acquire) > 0 || self.frame_queued() {
-            return true;
-        }
+        self.runs_open.load(Ordering::Acquire) > 0 || self.frame_queued() || self.frame_running()
+    }
+
+    /// Whether an image runs: a run of a frame band open, or a participant that runs a task
+    /// of a frame — what a task that panics would hold up (amendment 25 point 15).
+    pub(crate) fn image_running(&self) -> bool {
+        self.runs_open.load(Ordering::Acquire) > 0 || self.frame_running()
+    }
+
+    /// Whether a participant runs a task of a frame band.
+    fn frame_running(&self) -> bool {
         self.slots.iter().any(|slot| {
             let running = slot.state.running.load(Ordering::Acquire);
             running != 0
@@ -604,15 +612,8 @@ impl Shared {
 /// the system took in place `place` of the list of threads; a class refused or taken lower
 /// marks the thread `refused` and is written to the journal, never silently. The read back.
 pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> ReadBack {
-    let (read_back, refused, refusal) = match apply_class_to_current_thread(class) {
-        Ok(ClassReport { read_back, .. }) => {
-            (read_back, matches!(read_back, ReadBack::Differs(_)), None)
-        }
-        Err(TopologyError::ClassRefused { refusal, .. }) => {
-            (current_thread_class(), true, Some(refusal))
-        }
-        Err(_) => (current_thread_class(), true, None),
-    };
+    let (read_back, refused, refusal) =
+        class_outcome(apply_class_to_current_thread(class), current_thread_class);
     // A real-time class of sound refused takes its fallback (amendment 25 point 4): the
     // highest class that stays among the classes of the system, unless the author chose
     // otherwise; posed and read back, and both kept in the record of the thread.
@@ -654,6 +655,24 @@ pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> R
     read_back
 }
 
+/// What posing a class gave, as the record of the thread keeps it: the class read back,
+/// whether it was refused, and why. A class taken lower than asked is a refusal, said
+/// (amendment 25 point 15); `now` reads the class of the thread when the call failed.
+fn class_outcome(
+    posed: Result<ClassReport, TopologyError>,
+    now: impl FnOnce() -> ReadBack,
+) -> (ReadBack, bool, Option<ClassRefusal>) {
+    match posed {
+        Ok(ClassReport {
+            read_back: read_back @ ReadBack::Differs(_),
+            ..
+        }) => (read_back, true, Some(ClassRefusal::TakenLower)),
+        Ok(ClassReport { read_back, .. }) => (read_back, false, None),
+        Err(TopologyError::ClassRefused { refusal, .. }) => (now(), true, Some(refusal)),
+        Err(_) => (now(), true, Some(ClassRefusal::SystemFailed)),
+    }
+}
+
 /// A machine given rather than read, for the tests of the crate: one level per
 /// `(label, cores)`.
 #[cfg(test)]
@@ -667,4 +686,45 @@ pub(crate) fn given_machine(levels: &[(&str, u16)]) -> Result<CpuTopology, TaskE
         16_384,
     );
     Ok(CpuTopology::from_description(&description)?)
+}
+
+#[cfg(test)]
+mod class_tests {
+    use t3dd_topology::ClassMechanism;
+
+    use super::*;
+
+    #[test]
+    fn a_class_taken_lower_is_a_refusal_said() {
+        let report = |read_back| ClassReport {
+            requested: ThreadClass::Critical,
+            read_back,
+            mechanism: ClassMechanism::Other,
+        };
+        let now = || ReadBack::NotReadable;
+        assert_eq!(
+            class_outcome(Ok(report(ReadBack::Exact(ThreadClass::Critical))), now),
+            (ReadBack::Exact(ThreadClass::Critical), false, None)
+        );
+        assert_eq!(
+            class_outcome(Ok(report(ReadBack::Differs(ThreadClass::Standard))), now),
+            (
+                ReadBack::Differs(ThreadClass::Standard),
+                true,
+                Some(ClassRefusal::TakenLower)
+            )
+        );
+        let refused = TopologyError::ClassRefused {
+            class: ThreadClass::Critical,
+            refusal: ClassRefusal::NotPermitted,
+        };
+        assert_eq!(
+            class_outcome(Err(refused), now),
+            (
+                ReadBack::NotReadable,
+                true,
+                Some(ClassRefusal::NotPermitted)
+            )
+        );
+    }
 }

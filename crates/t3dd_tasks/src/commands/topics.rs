@@ -15,6 +15,7 @@
 //! by a command (`task.status`, `task.topology.get`).
 
 use core::sync::atomic::Ordering;
+use std::backtrace::Backtrace;
 
 use t3dd_base::{Nanos, TickIndex};
 use t3dd_collections::ContentHash;
@@ -223,10 +224,16 @@ impl TaskEvents {
     /// emitted.
     pub fn observe(&mut self, registry: &Registry, scheduler: &Scheduler) -> u32 {
         let shared = &scheduler.shared;
+        // The stacks are resolved only where no image and no run of a graph is in flight: the
+        // standard library takes for it the lock its capture takes, and a worker that panics
+        // never waits behind it (amendment 25 point 15). Seen only once every one is written.
         let kept = shared.signals.stacks_kept();
-        if kept != self.stacks_seen {
+        if kept != self.stacks_seen
+            && !shared.image_running()
+            && !shared.graphs.any_run_in_flight()
+            && write_panic_stacks(scheduler)
+        {
             self.stacks_seen = kept;
-            write_panic_stacks(scheduler);
         }
         let counts = shared.jobs.overflow_counts();
         let interval = shared.signals.report_interval();
@@ -271,23 +278,33 @@ impl TaskEvents {
 /// Writes to the journal the stacks of panics the nodes keep, and lets them go: each line of
 /// a stack a record, after the line of its panic. The symbols are resolved here, at the
 /// service point, off the frame; only when a stack was kept since the last call.
-fn write_panic_stacks(scheduler: &Scheduler) {
-    scheduler.shared.graphs.each_body(|_, _, body| {
+/// Whether every body was read: a body an installation held is read at the next call.
+fn write_panic_stacks(scheduler: &Scheduler) -> bool {
+    let graphs = &scheduler.shared.graphs;
+    // The stacks of the bodies replaced since, kept by the table.
+    for kept in graphs.take_kept_stacks() {
+        write_stack(kept.node, &kept.stack);
+    }
+    graphs.each_body(|_, _, body| {
         for (spec, state) in body.nodes.iter().zip(body.state.iter()) {
-            let Some(stack) = put_cell(&state.stack, None) else {
-                continue;
-            };
-            for line in stack.to_string().lines() {
-                t3dd_journal::journal!(
-                    error,
-                    "task",
-                    "the stack of the panic of the node `{}`: {}",
-                    spec.name,
-                    line
-                );
+            if let Some(stack) = put_cell(&state.stack, None) {
+                write_stack(spec.name, &stack);
             }
         }
-    });
+    })
+}
+
+/// Writes `stack`, of the panic of `node`, one line per record, its symbols resolved here.
+fn write_stack(node: &str, stack: &Backtrace) {
+    for line in stack.to_string().lines() {
+        t3dd_journal::journal!(
+            error,
+            "task",
+            "the stack of the panic of the node `{}`: {}",
+            node,
+            line
+        );
+    }
 }
 
 /// The counter of generations of `topic`, and the word of its last change; `counts`, the
@@ -328,11 +345,12 @@ fn node_words(scheduler: &Scheduler, word: u64) -> Option<(u64, [u64; 4])> {
 fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) -> Words {
     match topic {
         StateTopic::Signal(Signal::SystemSuspended | Signal::BatchOverran | Signal::RunFailed) => {
-            // `{slot, generation, node, name, module, step or longest batch}`; the generation,
-            // the name, the module and the last word 0 once the graph was replaced.
-            let (slot, _, node) = word_node(word);
-            let (generation, [name, module, step, longest]) =
-                node_words(scheduler, word).unwrap_or((0, [0; 4]));
+            // `{slot, generation, node, name, module, step or longest batch}`; all but the slot
+            // 0 once the graph was replaced: the event names no node.
+            let (slot, _, rank) = word_node(word);
+            let named = node_words(scheduler, word);
+            let node = if named.is_some() { rank } else { 0 };
+            let (generation, [name, module, step, longest]) = named.unwrap_or((0, [0; 4]));
             let last = if topic == StateTopic::Signal(Signal::SystemSuspended) {
                 step
             } else {

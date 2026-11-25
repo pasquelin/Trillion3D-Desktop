@@ -760,6 +760,12 @@ fn preview(current: &CpuTopology, read: &CpuTopology, occupying: u32) -> RereadP
         "the facts absent",
         current.absent_facts() != read.absent_facts(),
     );
+    // What the lines above do not name: the units one by one, how the levels were told apart,
+    // the hardware threads, the line and the page.
+    let same = current.same_machine(read);
+    if !same && changes.is_empty() {
+        changes.push("other facts of the machine differ".to_owned());
+    }
     let mut compare = |what: &str, old: u32, new: u32| {
         if old != new {
             changes.push(format!("{what}: {old} -> {new}"));
@@ -786,8 +792,9 @@ fn preview(current: &CpuTopology, read: &CpuTopology, occupying: u32) -> RereadP
         before.blocking,
         after.blocking,
     );
+    // Judged as `apply` judges it: by the one comparison of the topology.
     RereadPreview {
-        changed: !changes.is_empty(),
+        changed: !same,
         changes,
     }
 }
@@ -809,15 +816,16 @@ pub struct ProbeEntry {
     pub last_ratio: Option<f64>,
     /// The age of the last probe, in nanoseconds; none before the first.
     pub age_ns: Option<u64>,
-    /// Why the probe does not run: `clock_too_coarse`, `level_ratio_unmeasured`; empty when
-    /// it runs.
+    /// Why the probe does not run: `clock_too_coarse`, `level_ratio_unmeasured`,
+    /// `value_posed_empty`; empty when it runs.
     #[reflect(trusted)]
     pub blocked: String,
     /// The factor the probe judges with.
     pub slowdown_factor: Option<f64>,
     /// The ratio of the levels in force.
     pub level_ratio: Option<f64>,
-    /// Where it comes from: `one_level`, `capacity`, `measured`, `project` or `unmeasured`.
+    /// Where it comes from: `one_level`, `capacity`, `measured`, `project`, `unmeasured`, or
+    /// `empty` when the project posed it empty.
     #[reflect(trusted)]
     pub level_ratio_source: String,
     /// Whether the class of the main thread is reread at its service point: `available`, or
@@ -1635,6 +1643,8 @@ mod tests {
         }
     }
 
+    /// Whether the machine read differs from `current` is judged by `same_machine`, which
+    /// `t3dd_topology` tests on a read topology and a given one alike.
     #[test]
     fn a_rereading_is_changed_only_by_what_it_would_push() {
         let same = preview(&machine(&["performance"]), &machine(&["performance"]), 0);

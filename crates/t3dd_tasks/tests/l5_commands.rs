@@ -5,6 +5,8 @@
 
 mod l5_calls;
 mod l5_common;
+mod l5_graphs;
+mod l5_topics;
 
 use core::num::NonZeroU32;
 use core::time::Duration;
@@ -17,15 +19,25 @@ use t3dd_command::{
 };
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, GraphList, GraphReport,
-    GraphSlot, GraphSpec, LaneList, LaneSpec, NodeKind, NodeSpec, PlanInput, RunOutcome, RunWait,
-    Scheduler, StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind, TaskPayload,
-    TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading, TimerList, TimerSpec,
-    TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes, task_codes,
+    GraphSlot, GraphSpec, LaneList, LaneSpec, NodeKind, NodeSpec, PlanInput, ProbeValue, Scheduler,
+    StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind, TaskPayload, TaskSettingSets,
+    ThreadList, ThrottleEvents, ThrottleReading, TimerList, TimerSpec, TopologyReport, WorkPlan,
+    WorkerList, WorkerRuleEntry, graph_codes, task_codes,
 };
-use t3dd_topology::{AbsentFact, LevelDescription, ThreadClass, TopologyDescription, TopologyFact};
+use t3dd_topology::{
+    AbsentFact, LevelDescription, ProbeBlocked, ThreadClass, TopologyDescription, TopologyFact,
+};
 
 use l5_calls::{call, call_from, result, source};
 use l5_common::{LIMIT, given, one_level, quiet, registry, start, within};
+use l5_graphs::{install, participant, run_once, slot};
+use l5_topics::topics;
+
+/// Makes `request` as a person granted the scope `admin` too, what `task.system.resume`
+/// asks; the envelope, at once.
+fn call_admin(registry: &Registry, request: CallRequest<'_>) -> Box<t3dd_command::Envelope> {
+    call_from(&mut source(true), registry, request)
+}
 
 /// Waits until `done`, a millisecond between two tries, at most `LIMIT`: whether it came.
 fn until(mut done: impl FnMut() -> bool) -> bool {
@@ -138,13 +150,18 @@ fn status_reports_the_scheduler() {
                 .find(|counter| counter.name == "tasks_frame")
                 .map_or(0, |counter| counter.value)
         };
-        assert!(until(|| nudge(&scheduler) && tasks_frame(&registry) > 0));
-        // Nothing posted any more: the count settles once the tasks in flight ended.
+        // The tasks posted are counted: once the count reaches them, nothing runs any more.
+        let mut posted = 0_u64;
         assert!(until(|| {
-            let before = tasks_frame(&registry);
-            std::thread::sleep(Duration::from_millis(5));
-            scheduler.status().pool_in_use == 0 && tasks_frame(&registry) == before
+            if scheduler
+                .spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame)
+                .is_ok()
+            {
+                posted += 1;
+            }
+            tasks_frame(&registry) > 0
         }));
+        assert!(until(|| tasks_frame(&registry) == posted));
         let plan = call(
             &registry,
             CallRequest::json("task.counter.clear", "{}").dry_run(),
@@ -208,6 +225,39 @@ fn absent_facts_are_reported() {
         // The rule of the workers, its constants and what it gives.
         assert_eq!(topology.rule.frame_min_share, "1/2");
         assert!(topology.rule.units >= 1);
+    });
+}
+
+#[test]
+fn a_value_of_the_probe_posed_empty_blocks_it_and_says_so() {
+    within(|| {
+        // A threshold of return posed empty: the probe is blocked, and why.
+        let mut config = quiet();
+        config.throttle.probe = true;
+        config.throttle.release_factor = ProbeValue::Empty;
+        let scheduler = start(&config, &one_level(2));
+        assert_eq!(
+            scheduler.throttle_reading().blocked,
+            Some(ProbeBlocked::ValuePosedEmpty)
+        );
+        let registry = registry(Some(&scheduler));
+        let topology: TopologyReport = result(&registry, "task.topology.get", "{}");
+        assert_eq!(topology.probe.blocked, "value_posed_empty");
+        // A ratio of the levels posed empty, but a factor and its threshold set: not blocked
+        // for it, and the source of the ratio says it was posed empty.
+        config.throttle.release_factor = ProbeValue::Set(1.2);
+        config.throttle.slowdown_factor = ProbeValue::Set(1.5);
+        config.throttle.level_ratio = ProbeValue::Empty;
+        if let Err(error) = scheduler.apply(&config, &one_level(2)) {
+            panic!("{error}");
+        }
+        assert_ne!(
+            scheduler.throttle_reading().blocked,
+            Some(ProbeBlocked::ValuePosedEmpty)
+        );
+        let topology: TopologyReport = result(&registry, "task.topology.get", "{}");
+        assert_eq!(topology.probe.level_ratio_source, "empty");
+        assert_eq!(topology.probe.level_ratio, None);
     });
 }
 
@@ -279,6 +329,22 @@ fn no_main_thread_service_point_reported() {
     });
 }
 
+/// A system that does nothing.
+struct Quiet;
+
+impl t3dd_tasks::FrameTask for Quiet {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: 1,
+            rows: None,
+        }
+    }
+
+    fn run(&self, _ctx: &TaskContext<'_>, _blocks: core::ops::Range<u32>) -> Result<(), TaskFault> {
+        Ok(())
+    }
+}
+
 /// A system that panics at each run.
 struct Panics;
 
@@ -303,28 +369,10 @@ fn suspended_system_listed_and_resumed() {
     within(|| {
         let scheduler = start(&quiet(), &one_level(4));
         let registry = registry(Some(&scheduler));
-        let mut me = match scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-        {
-            Ok(me) => me,
-            Err(error) => panic!("{error}"),
-        };
-        let slot = match scheduler.reserve_graph_slot() {
-            Ok(slot) => slot,
-            Err(error) => panic!("{error}"),
-        };
+        let mut me = participant(&scheduler);
+        let slot = slot(&scheduler);
         install_panicking(&scheduler, slot, "test.systems", "test.failing");
-        let run = |me: &mut t3dd_tasks::AttachedThread| {
-            let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
-                Ok(ticket) => ticket,
-                Err(error) => panic!("{error}"),
-            };
-            match me.wait(ticket) {
-                Ok(RunWait::Finished(outcome)) => outcome,
-                other => panic!("the run ends: {other:?}"),
-            }
-        };
-        assert_eq!(run(&mut me), RunOutcome::Done);
+        run_once(&mut me, slot);
         // Listed by `task.status`, with its graph, its module and its step.
         let status: StatusReport = result(&registry, "task.status", "{}");
         assert_eq!(status.suspended_systems.len(), 1);
@@ -346,7 +394,7 @@ fn suspended_system_listed_and_resumed() {
         assert_eq!(graph.nodes[0].origin, "system");
         // A dry run names it and changes nothing.
         let resume = r#"{"system":"test.failing"}"#;
-        let plan = call(
+        let plan = call_admin(
             &registry,
             CallRequest::json("task.system.resume", resume).dry_run(),
         );
@@ -356,24 +404,20 @@ fn suspended_system_listed_and_resumed() {
         assert_eq!(plan.changes.len(), 1);
         assert_eq!(scheduler.suspended_systems().len(), 1);
         // Without the scope `admin`, refused: it stays suspended.
-        let refused = call_from(
-            &mut source(false),
-            &registry,
-            CallRequest::json("task.system.resume", resume),
-        );
+        let refused = call(&registry, CallRequest::json("task.system.resume", resume));
         assert_eq!(refused.error_code(), Some(command_codes::PERMISSION_DENIED));
         assert_eq!(scheduler.suspended_systems().len(), 1);
         // Resumed.
-        let resumed = call(&registry, CallRequest::json("task.system.resume", resume));
+        let resumed = call_admin(&registry, CallRequest::json("task.system.resume", resume));
         assert_eq!(resumed.status, Status::Done, "{:?}", resumed.error);
         assert!(scheduler.suspended_systems().is_empty());
         let graph: GraphReport = result(&registry, "task.graph.get", &args);
         assert!(!graph.nodes[0].suspended);
         // It runs again, panics again, and is listed again.
-        assert_eq!(run(&mut me), RunOutcome::Done);
+        run_once(&mut me, slot);
         assert_eq!(scheduler.suspended_systems().len(), 1);
         // A name that is not suspended is refused.
-        let refused = call(
+        let refused = call_admin(
             &registry,
             CallRequest::json("task.system.resume", r#"{"system":"test.other"}"#),
         );
@@ -472,11 +516,7 @@ fn throttle_events_follow_the_fact() {
     let mut events = ThrottleEvents::new(&registry);
     // Nobody listens: nothing is built, nothing is emitted.
     assert!(!events.observe(&registry, &reading(Some(true))));
-    let topics: Vec<_> = ["task.throttled", "task.unthrottled"]
-        .iter()
-        .filter_map(|name| registry.topic(name))
-        .collect();
-    assert_eq!(topics.len(), 2);
+    let topics = topics(&registry, &["task.throttled", "task.unthrottled"]);
     assert!(registry.subscribe(SourceId::live(3), &topics).is_some());
     let mut events = ThrottleEvents::new(&registry);
     assert!(
@@ -704,12 +744,14 @@ fn realtime_audio_refusal_is_visible() {
         assert_eq!(entry.fallback, "critical");
         assert!(!entry.read_back.is_empty());
         // The topic tells it, by the place of the thread in `task.thread.list`: the record is
-        // written before the signal is raised, so the pump may see it a little later.
-        assert!(until(|| events.observe(&registry, &scheduler) == 1));
-        assert_eq!(events.observe(&registry, &scheduler), 0, "told once");
-        let told = payloads(&registry, &mut sorter, topic);
-        assert_eq!(told.len(), 1);
-        assert_eq!(told[0][0], entry.place, "the thread by its place");
+        // written before the signal is raised, so the pump may see it a little later; another
+        // thread whose class the system refused may be told too.
+        assert!(until(|| {
+            events.observe(&registry, &scheduler);
+            payloads(&registry, &mut sorter, topic)
+                .iter()
+                .any(|words| words[0] == entry.place)
+        }));
         thread.request_stop();
         assert!(until(|| thread.is_finished()));
     });
@@ -722,24 +764,18 @@ fn install_panicking(
     name: &'static str,
     node: &'static str,
 ) {
-    let compiled = match scheduler.compile_graph(GraphSpec::new(
-        name,
-        vec![NodeSpec::new(
-            node,
-            MODULE,
-            NodeKind::Parallel(Box::new(Panics)),
-        )],
-    )) {
-        Ok(compiled) => compiled,
-        Err(error) => panic!("{error}"),
-    };
-    let bound = match compiled.bind(&mut ()) {
-        Ok(bound) => bound,
-        Err(refused) => panic!("{}", refused.node),
-    };
-    if let Err(refused) = scheduler.install_graph(slot, bound) {
-        panic!("{}", refused.error);
-    }
+    install(
+        scheduler,
+        slot,
+        GraphSpec::new(
+            name,
+            vec![NodeSpec::new(
+                node,
+                MODULE,
+                NodeKind::Parallel(Box::new(Panics)),
+            )],
+        ),
+    );
 }
 
 #[test]
@@ -748,15 +784,14 @@ fn state_topics_follow_the_scheduler() {
         let mut config = quiet();
         let scheduler = start(&config, &one_level(4));
         let registry = registry(Some(&scheduler));
-        let topics: Vec<_> = [
-            "task.workers.changed",
-            "task.graph.installed",
-            "task.system_suspended",
-        ]
-        .iter()
-        .filter_map(|name| registry.topic(name))
-        .collect();
-        assert_eq!(topics.len(), 3);
+        let topics = topics(
+            &registry,
+            &[
+                "task.workers.changed",
+                "task.graph.installed",
+                "task.system_suspended",
+            ],
+        );
         assert!(registry.subscribe(SourceId::live(11), &topics).is_some());
         let Some(mut sorter) = registry.event_sorter() else {
             panic!("the sorter of the registry");
@@ -773,29 +808,11 @@ fn state_topics_follow_the_scheduler() {
         assert_eq!(workers.len(), 1);
         assert_eq!((workers[0][0], workers[0][1]), (1, 1), "frame, service");
         // A graph installed, then a system that panics: two more topics.
-        let slot = match scheduler.reserve_graph_slot() {
-            Ok(slot) => slot,
-            Err(error) => panic!("{error}"),
-        };
+        let slot = slot(&scheduler);
         install_panicking(&scheduler, slot, "test.panics", "test.failing");
         assert_eq!(events.observe(&registry, &scheduler), 1, "installed");
-        let mut me = match scheduler
-            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-        {
-            Ok(me) => me,
-            Err(error) => panic!("{error}"),
-        };
-        let run = |me: &mut t3dd_tasks::AttachedThread| {
-            let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
-                Ok(ticket) => ticket,
-                Err(error) => panic!("{error}"),
-            };
-            assert!(matches!(
-                me.wait(ticket),
-                Ok(RunWait::Finished(RunOutcome::Done))
-            ));
-        };
-        run(&mut me);
+        let mut me = participant(&scheduler);
+        run_once(&mut me, slot);
         assert_eq!(events.observe(&registry, &scheduler), 1, "suspended");
         let suspended = payloads(&registry, &mut sorter, topics[2]);
         assert_eq!(suspended.len(), 1);
@@ -805,10 +822,29 @@ fn state_topics_follow_the_scheduler() {
             name_head("test.failing"),
             "the node by its name"
         );
-        // Another graph in the slot before the next service point: the event names no node,
-        // never a node of the graph installed after.
-        install_panicking(&scheduler, slot, "test.other", "test.other_failing");
-        run(&mut me);
+        // Another graph in the slot, its system that panics at rank 1, replaced before the next
+        // service point: the event names no node — no rank either — never a node of the graph
+        // installed after.
+        install(
+            &scheduler,
+            slot,
+            GraphSpec::new(
+                "test.other",
+                vec![
+                    NodeSpec::new(
+                        "test.other_quiet",
+                        MODULE,
+                        NodeKind::Parallel(Box::new(Quiet)),
+                    ),
+                    NodeSpec::new(
+                        "test.other_failing",
+                        MODULE,
+                        NodeKind::Parallel(Box::new(Panics)),
+                    ),
+                ],
+            ),
+        );
+        run_once(&mut me, slot);
         install_panicking(&scheduler, slot, "test.third", "test.third_node");
         assert_eq!(
             events.observe(&registry, &scheduler),
@@ -817,7 +853,12 @@ fn state_topics_follow_the_scheduler() {
         );
         let suspended = payloads(&registry, &mut sorter, topics[2]);
         assert_eq!(suspended.len(), 2);
-        assert_eq!(suspended[1][3], 0, "the graph was replaced: no name");
+        assert_eq!(suspended[1][0], u64::from(slot.index()), "its slot");
+        assert_eq!(
+            suspended[1][1..],
+            [0; 5],
+            "the graph was replaced: no generation, no rank, no name"
+        );
         drop(me);
     });
 }

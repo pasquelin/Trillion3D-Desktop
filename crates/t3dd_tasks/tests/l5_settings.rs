@@ -3,27 +3,73 @@
 //! follow the facts, its combinations are checked, and what the facade passes the scheduler is
 //! an author's value or the scheduler's rule.
 
-use t3dd_base::{HostKind, HostProfile, NanoDuration};
+use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration};
+use t3dd_collections::ContentHash;
+use t3dd_reflect::{NumericRange, Reflected};
 use t3dd_settings::{
-    Address, CombinationError, FactSet, FactValue, Lookup, SettingSetDecl, SettingSetValue,
-    SettingType, SettingValue, SettingsBuilder, SettingsRegistry, synthetic_machines,
+    Address, CombinationError, EntryValue, FactSet, FactValue, FileLayer, FileOrigin, FilePosition,
+    Lookup, ParsedSettingsFile, SettingSetDecl, SettingSetValue, SettingType, SettingValue,
+    SettingsBuilder, SettingsRegistry, synthetic_machines,
 };
 use t3dd_tasks::{
     Count, PROBE_AGE_LEAST_MS, PROBE_AGE_MOST_MS, ProbeValue, SchedulerConfig, ServiceClass,
     ServiceHelps, TaskSettingSets, TaskSettings, TaskThrottleSettings, TaskTopologySettings,
-    ThrottleConfig, declare_sets, probe_age_rule_ms,
+    ThrottleConfig, declare_sets, probe_age_rule_ms, service_class_rule,
 };
 use t3dd_topology::{
-    CpuTopology, LevelDescription, ThreadClass, TopologyDescription, WorkerRules, plan_workers,
+    CpuTopology, LevelDescription, SystemKind, ThreadClass, TopologyDescription, WorkerRules,
+    plan_workers,
 };
 
 /// A registry of `profile` with every set `task.*` and `facts`.
 fn registry(profile: HostProfile, facts: FactSet) -> SettingsRegistry {
+    registry_with(profile, facts, &[])
+}
+
+/// The origin of the file `path` of `layer`.
+fn origin(layer: FileLayer, path: &str) -> FileOrigin {
+    FileOrigin {
+        layer,
+        path: Box::from(path),
+        content: ContentHash::of(path.as_bytes()),
+    }
+}
+
+/// A registry of `profile` with every set `task.*`, `facts`, and `values` in the settings file
+/// of a platform the project lists: where `task.topology.reread_interval_ms` may be posed.
+fn registry_with(
+    profile: HostProfile,
+    facts: FactSet,
+    values: &[(&str, SettingValue)],
+) -> SettingsRegistry {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
     if let Err(error) = declare_sets(&mut builder) {
         panic!("the sets of the domain `task` are taken: {error}");
     }
     builder.add_facts(facts);
+    if !values.is_empty() {
+        let platform = match NameKey::new("test") {
+            Ok(platform) => platform,
+            Err(error) => panic!("a name of platform: {error:?}"),
+        };
+        let mut project =
+            ParsedSettingsFile::new(origin(FileLayer::Project, "settings/project.toml"));
+        project.platform_order = Some(vec![platform]);
+        let mut file = ParsedSettingsFile::new(origin(
+            FileLayer::Platform(platform),
+            "settings/platforms/test.toml",
+        ));
+        for (line, (name, value)) in (1..).zip(values) {
+            file.push_value(
+                builder.decl_index(),
+                name,
+                EntryValue::Value(value.clone()),
+                FilePosition { line, column: 1 },
+            );
+        }
+        builder.add_source_file(project);
+        builder.add_source_file(file);
+    }
     match builder.freeze() {
         Ok((registry, _)) => registry,
         Err(error) => panic!("the registry freezes: {error}"),
@@ -119,15 +165,28 @@ fn derived_defaults_follow_the_rule_of_the_workers() {
     );
     // Two levels, without their capacity: the service goes below the default class, and does
     // not help the frame — the rules the scheduler applies, written once.
-    let service_class = value(&measure, "task.service_class");
-    assert!(
-        [
-            ServiceClass::Economy.to_value(),
-            ServiceClass::Idle.to_value()
-        ]
-        .contains(&service_class),
-        "{service_class:?}"
-    );
+    // The class of the service is the one the scheduler poses: the same rule, per system.
+    for (os, system) in [
+        ("macos", SystemKind::MacOs),
+        ("linux", SystemKind::Linux),
+        ("windows", SystemKind::Windows),
+    ] {
+        let on = registry(
+            HostProfile::Development,
+            reference_facts().with("os", FactValue::Text(os.into())),
+        );
+        let expected = match service_class_rule(system, 2) {
+            ThreadClass::Idle => ServiceClass::Idle,
+            ThreadClass::Economy => ServiceClass::Economy,
+            ThreadClass::Standard => ServiceClass::Standard,
+            other => panic!("a class of the service: {other:?}"),
+        };
+        assert_eq!(
+            value(&on, "task.service_class"),
+            expected.to_value(),
+            "{os}"
+        );
+    }
     assert_eq!(
         value(&measure, "task.service_helps_frame"),
         ServiceHelps::Never.to_value()
@@ -331,15 +390,45 @@ fn the_age_of_the_probe_stays_within_its_bounds() {
     // `task.topology.reread_interval_ms = 0` stops the probe, 600 000 is its longest: the rule
     // of ten intervals stays within the bounds of the setting at both ends, and what the
     // scheduler applies is what `setting.get` shows — one rule for both.
-    assert_eq!(probe_age_rule_ms(0), PROBE_AGE_LEAST_MS);
-    assert_eq!(probe_age_rule_ms(2_000), 20_000);
-    assert_eq!(probe_age_rule_ms(600_000), PROBE_AGE_MOST_MS);
     let ms = |value: u64| NanoDuration(value * 1_000_000);
-    for interval in [0, 2_000, 600_000] {
+    for (interval, age) in [
+        (0, PROBE_AGE_LEAST_MS),
+        (2_000, 20_000),
+        (600_000, PROBE_AGE_MOST_MS),
+    ] {
+        // What `setting.get` shows: the derived default of the registry.
+        let registry = registry_with(
+            HostProfile::Development,
+            reference_facts(),
+            &[(
+                "task.topology.reread_interval_ms",
+                SettingValue::Unsigned(interval),
+            )],
+        );
+        assert_eq!(
+            value(&registry, "task.throttle.max_probe_age_ms"),
+            SettingValue::Unsigned(age),
+            "{interval}"
+        );
+        // What the scheduler applies.
         let throttle = ThrottleConfig {
             interval: ms(interval),
             ..ThrottleConfig::default()
         };
-        assert_eq!(throttle.probe_age_limit(), ms(probe_age_rule_ms(interval)));
+        assert_eq!(throttle.probe_age_limit(), ms(age), "{interval}");
     }
+    // The bounds the rule keeps to are those the setting declares.
+    let declared = TaskThrottleSettings::TYPE_DESC
+        .fields
+        .iter()
+        .find(|field| field.name == "max_probe_age_ms")
+        .and_then(|field| field.range);
+    assert_eq!(
+        declared,
+        Some(NumericRange::Unsigned {
+            min: PROBE_AGE_LEAST_MS,
+            max: PROBE_AGE_MOST_MS
+        })
+    );
+    assert_eq!(probe_age_rule_ms(2_000), 20_000);
 }

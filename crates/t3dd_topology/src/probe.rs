@@ -141,6 +141,9 @@ pub enum ProbeBlocked {
     /// No ratio of the levels of cores is known (neither measured nor posed by the
     /// project): no factor can tell a bridle from a slow core.
     LevelRatioUnmeasured,
+    /// The factor of the probe or its threshold of return was posed empty: no rule gives
+    /// it back a number.
+    ValuePosedEmpty,
 }
 
 impl ProbeBlocked {
@@ -149,6 +152,7 @@ impl ProbeBlocked {
         match self {
             Self::ClockTooCoarse => "clock_too_coarse",
             Self::LevelRatioUnmeasured => "level_ratio_unmeasured",
+            Self::ValuePosedEmpty => "value_posed_empty",
         }
     }
 }

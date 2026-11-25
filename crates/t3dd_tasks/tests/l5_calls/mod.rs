@@ -31,9 +31,10 @@ pub fn call_from(
     }
 }
 
-/// Makes `request` as a person granted everything, `admin` with it; the envelope, at once.
+/// Makes `request` as a person granted every class, without the scope `admin`: a command
+/// of reading declared `admin` by mistake is refused here; the envelope, at once.
 pub fn call(registry: &Registry, request: CallRequest<'_>) -> Box<Envelope> {
-    call_from(&mut source(true), registry, request)
+    call_from(&mut source(false), registry, request)
 }
 
 /// The result of `name` called with `args`, read as `T`.

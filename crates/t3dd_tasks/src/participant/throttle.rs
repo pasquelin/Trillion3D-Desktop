@@ -351,7 +351,9 @@ impl Throttle {
     }
 
     /// Recomputes the factor from the ratio of the levels; the factor and the threshold of
-    /// return set by the author win.
+    /// return set by the author win. Without a factor or without a threshold of return, the
+    /// probe is blocked, and why: a value posed empty, or no ratio of the levels (amendment 25
+    /// point 15).
     pub(crate) fn refresh_factor(&self, shared: &Shared) {
         let config = self.settings();
         let ratio = self.level_ratio(shared, &config);
@@ -361,13 +363,33 @@ impl Throttle {
         let release = config
             .release_factor
             .or_rule(|| release_factor_rule(factor));
+        let posed_empty = |value: ProbeValue| value == ProbeValue::Empty;
+        let blocked = match (factor, release) {
+            (Some(_), Some(_)) => None,
+            (None, _)
+                if posed_empty(config.slowdown_factor)
+                    || (config.slowdown_factor == ProbeValue::Rule
+                        && posed_empty(config.level_ratio)) =>
+            {
+                Some(ProbeBlocked::ValuePosedEmpty)
+            }
+            (None, _) => Some(ProbeBlocked::LevelRatioUnmeasured),
+            // A factor without a threshold of return: only a threshold posed empty.
+            (Some(_), None) => Some(ProbeBlocked::ValuePosedEmpty),
+        };
         let mut state = lock(&self.state);
         state.factor = factor;
         state.release = release;
-        if factor.is_none() {
-            state.blocked = Some(ProbeBlocked::LevelRatioUnmeasured);
-        } else if state.blocked == Some(ProbeBlocked::LevelRatioUnmeasured) {
-            state.blocked = None;
+        match blocked {
+            Some(blocked) => state.blocked = Some(blocked),
+            None if matches!(
+                state.blocked,
+                Some(ProbeBlocked::LevelRatioUnmeasured | ProbeBlocked::ValuePosedEmpty)
+            ) =>
+            {
+                state.blocked = None;
+            }
+            None => {}
         }
     }
 
@@ -537,7 +559,9 @@ impl Throttle {
     /// What `task.topology.get` reads besides the reading, on `topology`, the one it reports.
     pub(crate) fn diagnosis(&self, topology: &CpuTopology) -> ThrottleDiagnosis {
         let config = self.settings();
-        let level_ratio_source = if config.level_ratio != ProbeValue::Rule {
+        let level_ratio_source = if config.level_ratio == ProbeValue::Empty {
+            "empty"
+        } else if config.level_ratio != ProbeValue::Rule {
             "project"
         } else {
             let origin: LevelRatioOrigin = level_ratio_by_rule(topology, self.measured()).1;
