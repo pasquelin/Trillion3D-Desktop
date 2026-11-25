@@ -1698,18 +1698,17 @@ impl Planner<'_> {
         self.st.cascade.push(entity);
         let collected = self.collect_cascade();
         let mut cascade = core::mem::take(&mut self.st.cascade);
+        // A spared entity left the cascade (`DANGLING` in its place): `destroy_one` skips it.
         let outcome = collected.and_then(|()| {
-            cascade.iter().try_for_each(|&doomed| {
-                if self.st.spared.contains(&doomed) {
-                    return Ok(());
-                }
-                self.destroy_one(cx, doomed)
-            })
+            cascade
+                .iter()
+                .try_for_each(|&doomed| self.destroy_one(cx, doomed))
         });
         // The marks go whatever happened: an entity left marked would be skipped by every
         // later cascade.
-        for doomed in &cascade {
-            self.st.doomed.remove(index_of(*doomed));
+        let ApplyState { doomed, spared, .. } = &mut *self.st;
+        for entity in cascade.iter().chain(spared.iter()) {
+            doomed.remove(index_of(*entity));
         }
         cascade.clear();
         self.st.cascade = cascade;
@@ -1724,11 +1723,12 @@ impl Planner<'_> {
         let mut next = 0;
         while let Some(&source_of_cascade) = self.st.cascade.get(next) {
             next += 1;
-            if next > 1
-                && let Some(location) = self.live(source_of_cascade)
-                && self.foreign(location)?
-            {
+            if next > 1 && self.foreign_entity(source_of_cascade)? {
+                // Out of the cascade, its mark kept until the end with the others.
                 self.st.spared.push(source_of_cascade);
+                if let Some(slot) = self.st.cascade.get_mut(next - 1) {
+                    *slot = EntityHandle::DANGLING;
+                }
                 continue;
             }
             for &relation in cells.relations_by_name.iter() {
@@ -2047,8 +2047,11 @@ impl Planner<'_> {
                 continue;
             }
             for &entity in entities {
+                let Some(location) = self.live(entity) else {
+                    continue;
+                };
                 // In `remote`, an entity of another machine is left, refused and counted.
-                match self.foreign_entity(entity) {
+                match self.foreign(location) {
                     Ok(false) => {}
                     Ok(true) => continue,
                     Err(error) => {
@@ -2057,24 +2060,18 @@ impl Planner<'_> {
                     }
                 }
                 let step = match value {
-                    Some(index) => match self.live(entity) {
-                        Some(location) => self.insert_kept(
-                            cx,
-                            Insertion {
-                                target: entity,
-                                location,
-                                key,
-                                index,
-                                copy: true,
-                                kind: RecordKind::AddMatching,
-                            },
-                        ),
-                        None => Ok(()),
-                    },
-                    None => match self.live(entity) {
-                        Some(location) => self.remove(cx, entity, location, key),
-                        None => Ok(()),
-                    },
+                    Some(index) => self.insert_kept(
+                        cx,
+                        Insertion {
+                            target: entity,
+                            location,
+                            key,
+                            index,
+                            copy: true,
+                            kind: RecordKind::AddMatching,
+                        },
+                    ),
+                    None => self.remove(cx, entity, location, key),
                 };
                 if let Err(error) = step {
                     outcome = Err(error);

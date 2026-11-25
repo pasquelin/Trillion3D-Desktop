@@ -347,18 +347,19 @@ impl CreationBatch {
     }
 }
 
+/// The section of number `section` of `sections`.
+fn section_at(sections: &[Section], section: u32) -> Option<&Section> {
+    sections.get(usize::try_from(section).unwrap_or(usize::MAX))
+}
+
 /// The handle the row `place` of `sections` has, `DANGLING` when it has none.
 fn handle_at(sections: &[Section], (section, row): Place) -> EntityHandle {
-    sections
-        .get(usize::try_from(section).unwrap_or(usize::MAX))
-        .map_or(EntityHandle::DANGLING, |section| section.handle(row))
+    section_at(sections, section).map_or(EntityHandle::DANGLING, |section| section.handle(row))
 }
 
 /// Whether the row `place` of `sections` was applied or refused.
 fn settled_at(sections: &[Section], (section, row): Place) -> bool {
-    sections
-        .get(usize::try_from(section).unwrap_or(usize::MAX))
-        .is_none_or(|section| section.settled(row))
+    section_at(sections, section).is_none_or(|section| section.settled(row))
 }
 
 /// The bound of one call, by origin.
@@ -425,24 +426,21 @@ impl World {
             }
             batch.next_group += 1;
             progress.groups_applied = progress.groups_applied.saturating_add(1);
-            match &mut bound {
+            let oversized = match &mut bound {
                 Bound::Counts {
                     rows: left,
                     bytes: room,
                 } => {
                     *left = left.saturating_sub(rows);
                     *room = room.saturating_sub(bytes);
-                    if past {
-                        progress.oversized_groups = progress.oversized_groups.saturating_add(1);
-                        break;
-                    }
+                    past
                 }
                 // The first group alone past the budget of the clock: bigger than its bound.
-                Bound::Clock(limit) => {
-                    if first && stopwatch.elapsed().0 >= *limit {
-                        progress.oversized_groups = progress.oversized_groups.saturating_add(1);
-                    }
-                }
+                Bound::Clock(limit) => first && stopwatch.elapsed().0 >= *limit,
+            };
+            if oversized {
+                progress.oversized_groups = progress.oversized_groups.saturating_add(1);
+                break;
             }
         }
         if outcome.is_ok() {
@@ -491,11 +489,9 @@ impl World {
             if !section.reserved {
                 continue;
             }
-            for (row, &handle) in (0_u32..).zip(section.handles.iter()) {
-                if !section.settled(row) {
-                    given_back = given_back.saturating_add(self.cancel_reserved(&[handle])?);
-                }
-            }
+            // A row applied holds a live handle, a row refused `DANGLING`: neither is reserved,
+            // and `cancel_reserved` gives back only the reserved ones.
+            given_back = given_back.saturating_add(self.cancel_reserved(&section.handles)?);
             section.handles.clear();
             section.reserved = false;
         }
@@ -562,9 +558,7 @@ impl World {
         }
         for link in &batch.links {
             for (section, row) in [link.source, link.target] {
-                let count = batch
-                    .sections
-                    .get(usize::try_from(section).unwrap_or(usize::MAX))
+                let count = section_at(&batch.sections, section)
                     .ok_or(EcsError::NoSuchRow)?
                     .count;
                 if row >= count {
@@ -728,30 +722,21 @@ impl World {
             payloads,
             ..
         } = batch;
-        let mut kept = 0;
         let mut outcome = Ok(());
-        for at in 0..links.len() {
-            let Some(&link) = links.get(at) else {
-                break;
-            };
+        links.retain(|&link| {
             let source = handle_at(sections, link.source);
             let target = handle_at(sections, link.target);
-            let made = outcome.is_ok() && self.contains(source) && self.contains(target);
-            if made {
+            if outcome.is_ok() && self.contains(source) && self.contains(target) {
                 outcome = self.make_link(payloads, link, source, target, records);
-                continue;
+                return false;
             }
             if settled_at(sections, link.source) && settled_at(sections, link.target) {
                 // Both rows are done and one has no entity: the link is given up.
                 progress.links_refused = progress.links_refused.saturating_add(1);
-                continue;
+                return false;
             }
-            if let Some(slot) = links.get_mut(kept) {
-                *slot = link;
-            }
-            kept += 1;
-        }
-        links.truncate(kept);
+            true
+        });
         outcome
     }
 

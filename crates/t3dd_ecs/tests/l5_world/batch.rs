@@ -43,13 +43,13 @@ fn world_with(rules: EcsRules) -> Result<World, EcsError> {
     World::new(&types()?, &rules)
 }
 
-/// Rules of chunks of `chunk` bytes, a batch of the game cut at `rows` rows and `bytes`
-/// bytes per step, a step of `step_nanos`.
 /// The length of one step on the test machine, read from its facts rather than written here.
 fn machine_step() -> u64 {
     machine::facts(None).step_nanos
 }
 
+/// Rules of chunks of `chunk` bytes, a batch of the game cut at `rows` rows and `bytes`
+/// bytes per step, a step of `step_nanos`.
 fn batch_rules(chunk: u32, rows: u32, bytes: u64, step_nanos: u64) -> EcsRules {
     let mut rules = machine::rules_with_chunk(chunk, 64);
     rules.world_batch_rows_per_step = rows;

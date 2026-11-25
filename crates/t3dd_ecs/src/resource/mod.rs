@@ -246,6 +246,12 @@ impl FrozenResources {
     fn find(&self, id: TypeId) -> Option<ResourceKey> {
         self.table.rank_of(id).map(ResourceKey)
     }
+
+    /// Whether the resource of `key` changes at each step: kept out of the step's write
+    /// summary.
+    fn changes_every_step(&self, key: ResourceKey) -> bool {
+        self.decl(key).is_some_and(|decl| decl.changes_every_step)
+    }
 }
 
 /// The cell of one resource and its version, alone on their cache line.
@@ -282,10 +288,7 @@ impl ResourceCells {
     /// Notes a write of the resource of `key` at `version` outside its nodes, unless it
     /// changes at each step.
     fn written_out(&self, resources: &FrozenResources, key: ResourceKey, version: u64) {
-        let every_step = resources
-            .decl(key)
-            .is_some_and(|decl| decl.changes_every_step);
-        if !every_step {
+        if !resources.changes_every_step(key) {
             self.written_out.0.fetch_max(version, Ordering::AcqRel);
         }
     }
@@ -306,16 +309,16 @@ impl ResourceCells {
 }
 
 impl WorldCells {
-    /// The slot of the resource of the type `id`.
-    fn found(&self, id: TypeId) -> Option<&ResourceSlot> {
+    /// The key and the slot of the resource of the type `id`.
+    fn found(&self, id: TypeId) -> Option<(ResourceKey, &ResourceSlot)> {
         let key = self.types.resources().find(id)?;
-        self.resources.slot(key).ok()
+        Some((key, self.resources.slot(key).ok()?))
     }
 
     /// Calls `f` with the resource of the type `id`, borrowed in shared mode; `false` when the
     /// world has none.
     pub(crate) fn with_resource_any(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        let Some(slot) = self.found(id) else {
+        let Some((_, slot)) = self.found(id) else {
             return false;
         };
         let Ok(value) = slot.value.try_borrow() else {
@@ -336,7 +339,7 @@ impl WorldCells {
         version: u64,
         f: &mut dyn FnMut(&mut dyn Any),
     ) -> bool {
-        let Some(slot) = self.found(id) else {
+        let Some((key, slot)) = self.found(id) else {
             return false;
         };
         let Ok(mut guard) = slot.value.try_borrow_mut() else {
@@ -349,11 +352,9 @@ impl WorldCells {
         // Released before the seed is read again.
         drop(guard);
         slot.version.fetch_max(version, Ordering::AcqRel);
-        if let Some(key) = self.types.resources().find(id) {
-            self.resources
-                .written_out(self.types.resources(), key, version);
-            self.follow_seed(key);
-        }
+        self.resources
+            .written_out(self.types.resources(), key, version);
+        self.follow_seed(key);
         true
     }
 
@@ -552,9 +553,7 @@ impl World {
         if resources.key_of::<WorldSeed>() == Some(key) {
             return Err(EcsError::WrongType);
         }
-        let every_step = resources
-            .decl(key)
-            .is_some_and(|decl| decl.changes_every_step);
+        let every_step = resources.changes_every_step(key);
         let version = self.version;
         let (value, version_cell) = self.cells.write_resource::<T>()?;
         Ok(ResourceWrite {
@@ -624,11 +623,11 @@ impl World {
         let resources = self.cells.types.resources();
         if let Some(entry) = by_rank.get_mut(rank) {
             entry.clear();
-            entry.extend(keys.iter().copied().filter(|&key| {
-                !resources
-                    .decl(key)
-                    .is_some_and(|decl| decl.changes_every_step)
-            }));
+            entry.extend(
+                keys.iter()
+                    .copied()
+                    .filter(|&key| !resources.changes_every_step(key)),
+            );
         }
         Ok(())
     }

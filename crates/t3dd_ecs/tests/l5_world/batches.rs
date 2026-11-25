@@ -3,13 +3,10 @@
 //! without a column, references without a link, batches cancelled or made for other types,
 //! links given up, the budget of a service, and a passage that moves.
 
-use std::sync::{Arc, RwLock};
-
 use t3dd_base::{ModuleName, StableId};
 use t3dd_ecs::{
     AppliedFrom, BatchOrigin, BatchProgress, CreationBatch, EcsError, EcsRules, EntityHandle,
-    ExtractMode, ExtractSelection, ReflectedValues, StableIdentity, StructureObserver,
-    StructureRecord, World,
+    ExtractMode, ExtractSelection, ReflectedValues, StableIdentity, World,
 };
 
 use crate::script::Census;
@@ -18,11 +15,10 @@ use crate::support::{
     types,
 };
 
-/// Rules of chunks of a page, a batch of the game cut at `rows` rows, a step of `step_nanos`.
-fn rules(rows: u32, step_nanos: u64) -> EcsRules {
-    let mut rules = crate::machine::rules_with_chunk(CHUNK_SIZES[0], 64);
+/// Rules of chunks of a page, a batch of the game cut at `rows` rows.
+fn rules(rows: u32) -> EcsRules {
+    let mut rules = crate::support::rules(CHUNK_SIZES[0]);
     rules.world_batch_rows_per_step = rows;
-    rules.facts.step_nanos = step_nanos;
     rules
 }
 
@@ -48,7 +44,7 @@ fn apply_all(world: &mut World, batch: &mut CreationBatch) -> Result<Vec<BatchPr
 
 #[test]
 fn local_references_keep_their_rows_whatever_the_order_of_the_sections() -> Outcome {
-    let (mut world, census) = counted(&rules(2, 8_333_333))?;
+    let (mut world, census) = counted(&rules(2))?;
     let (position, aims, part_of) = (
         key::<Position>(&world)?,
         key::<Aims>(&world)?,
@@ -103,7 +99,7 @@ static WITHOUT_MOOD: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
 
 #[test]
 fn extract_of_entities_without_a_column_applies() -> Outcome {
-    let (mut from, _) = counted(&rules(16_384, 8_333_333))?;
+    let (mut from, _) = counted(&rules(16_384))?;
     let empty = from.create_now(&mut ReflectedValues(&[]))?;
     let moody = from.create_now(&mut Bundle {
         mood: Some(Mood { level: 1.0 }),
@@ -112,7 +108,7 @@ fn extract_of_entities_without_a_column_applies() -> Outcome {
     let plain = from.create_now(&mut Bundle::at(3.0))?;
     let mut registry = t3dd_ecs::TypeRegistry::new();
     registry.declare(&WITHOUT_MOOD);
-    let mut to = World::new(&registry.freeze()?, &rules(16_384, 8_333_333))?;
+    let mut to = World::new(&registry.freeze()?, &rules(16_384))?;
     let mut batch = CreationBatch::new(to.types());
     from.extract(
         &ExtractSelection::entities(&[empty, moody, plain], &[]),
@@ -130,7 +126,7 @@ fn extract_of_entities_without_a_column_applies() -> Outcome {
 
 #[test]
 fn extract_keeps_references_without_a_link() -> Outcome {
-    let (mut from, _) = counted(&rules(16_384, 8_333_333))?;
+    let (mut from, _) = counted(&rules(16_384))?;
     let a = from.create_now(&mut Bundle {
         aims: Some(Aims::default()),
         identity: Some(StableIdentity(StableId::from_parts(4, 1))),
@@ -142,7 +138,7 @@ fn extract_keeps_references_without_a_link() -> Outcome {
         ..Bundle::at(2.0)
     })?;
     from.insert_now(a, Aims { target: b })?;
-    let (mut to, _) = counted(&rules(1, 8_333_333))?;
+    let (mut to, _) = counted(&rules(1))?;
     let mut batch = CreationBatch::new(to.types());
     let report = from.extract(
         &ExtractSelection::entities(&[a, b], &[]),
@@ -163,7 +159,7 @@ fn extract_keeps_references_without_a_link() -> Outcome {
 
 #[test]
 fn a_cancelled_batch_gives_its_handles_back() -> Outcome {
-    let (mut world, _) = counted(&rules(1, 8_333_333))?;
+    let (mut world, _) = counted(&rules(1))?;
     let (position, aims) = (key::<Position>(&world)?, key::<Aims>(&world)?);
     let mut batch = CreationBatch::new(world.types());
     let section = batch.section(&[position, aims])?;
@@ -193,8 +189,8 @@ fn a_cancelled_batch_gives_its_handles_back() -> Outcome {
 
 #[test]
 fn a_batch_the_world_cannot_take_is_refused_before_any_row() -> Outcome {
-    let (mut world, _) = counted(&rules(16_384, 8_333_333))?;
-    let other = World::new(&types()?, &rules(16_384, 8_333_333))?;
+    let (mut world, _) = counted(&rules(16_384))?;
+    let other = World::new(&types()?, &rules(16_384))?;
     let position = key::<Position>(&world)?;
     // Made for the types of another freeze.
     let mut foreign = CreationBatch::new(other.types());
@@ -245,7 +241,7 @@ fn a_batch_the_world_cannot_take_is_refused_before_any_row() -> Outcome {
 
 #[test]
 fn a_link_to_a_refused_row_is_given_up_and_counted() -> Outcome {
-    let (mut world, _) = counted(&rules(16_384, 8_333_333))?;
+    let (mut world, _) = counted(&rules(16_384))?;
     let held = StableIdentity(StableId::from_parts(6, 1));
     world.create_now(&mut Bundle {
         identity: Some(held),
@@ -275,7 +271,9 @@ fn a_link_to_a_refused_row_is_given_up_and_counted() -> Outcome {
 #[test]
 fn a_service_group_past_the_clock_is_counted() -> Outcome {
     // A step of a nanosecond: the first group is past the budget alone.
-    let (mut world, _) = counted(&rules(16_384, 1))?;
+    let mut one_nanosecond = rules(16_384);
+    one_nanosecond.facts.step_nanos = 1;
+    let (mut world, _) = counted(&one_nanosecond)?;
     let position = key::<Position>(&world)?;
     let mut batch = CreationBatch::new(world.types());
     let section = batch.section(&[position])?;
@@ -296,21 +294,9 @@ fn a_service_group_past_the_clock_is_counted() -> Outcome {
     Ok(())
 }
 
-/// The applications an observer saw.
-#[derive(Clone, Default)]
-struct Notices(Arc<RwLock<Vec<AppliedFrom>>>);
-
-impl StructureObserver for Notices {
-    fn applied(&mut self, _world: &mut World, _records: &[StructureRecord], from: &AppliedFrom) {
-        if let Ok(mut seen) = self.0.write() {
-            seen.push(*from);
-        }
-    }
-}
-
 #[test]
 fn extract_moves_closes_by_destroy_source_and_counts_what_it_leaves() -> Outcome {
-    let (mut from, _) = counted(&rules(16_384, 8_333_333))?;
+    let (mut from, _) = counted(&rules(16_384))?;
     let whole = from.create_now(&mut Bundle {
         velocity: Some(Velocity { x: 4.0 }),
         mood: Some(Mood { level: 2.0 }),
@@ -324,9 +310,9 @@ fn extract_moves_closes_by_destroy_source_and_counts_what_it_leaves() -> Outcome
     let watcher = from.create_now(&mut Bundle::at(3.0))?;
     from.relate_now(key::<PartOf>(&from)?, part, whole, &PartOf)?;
     from.relate_now(key::<Remembers>(&from)?, watcher, whole, &Remembers)?;
-    let notices = Notices::default();
-    from.add_structure_observer(Box::new(notices.clone()));
-    let (mut to, _) = counted(&rules(16_384, 8_333_333))?;
+    let (notices, observer) = crate::batch::Seen::new();
+    from.add_structure_observer(observer);
+    let (mut to, _) = counted(&rules(16_384))?;
     let mut batch = CreationBatch::new(to.types());
     // The whole alone, without following `PartOf`: its part goes with it all the same.
     let report = from.extract(
@@ -340,11 +326,7 @@ fn extract_moves_closes_by_destroy_source_and_counts_what_it_leaves() -> Outcome
     assert_eq!(report.incoming_links_dropped, 1);
     assert!(from.contains(watcher) && !from.contains(part));
     // One notice for the whole passage.
-    let seen = notices
-        .0
-        .read()
-        .map(|seen| seen.clone())
-        .unwrap_or_default();
+    let seen: Vec<AppliedFrom> = notices.applied().iter().map(|(from, _)| *from).collect();
     assert_eq!(seen, [AppliedFrom::Immediate]);
     apply_all(&mut to, &mut batch)?;
     // The values travel, the column ones and the keyed ones.

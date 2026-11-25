@@ -97,6 +97,17 @@ impl<T: Reflected> KeyedStore<T> {
         self.dense.push((entity, value));
         Ok(false)
     }
+
+    /// Takes the value of `entity` out, the last value taking its place in the dense array.
+    fn take(&mut self, entity: EntityHandle) -> Option<T> {
+        let rank = self.rank(entity)?;
+        let (_, value) = self.dense.swap_remove(rank);
+        self.index.set(entity.raw().index(), 0);
+        if let (Some(&(moved, _)), Some(entry)) = (self.dense.get(rank), entry_of_rank(rank)) {
+            self.index.set(moved.raw().index(), entry);
+        }
+        Some(value)
+    }
 }
 
 impl<T: Reflected> KeyedColumn for KeyedStore<T> {
@@ -122,15 +133,7 @@ impl<T: Reflected> KeyedColumn for KeyedStore<T> {
     }
 
     fn remove(&mut self, entity: EntityHandle) -> bool {
-        let Some(rank) = self.rank(entity) else {
-            return false;
-        };
-        drop(self.dense.swap_remove(rank));
-        self.index.set(entity.raw().index(), 0);
-        if let (Some(&(moved, _)), Some(entry)) = (self.dense.get(rank), entry_of_rank(rank)) {
-            self.index.set(moved.raw().index(), entry);
-        }
-        true
+        self.take(entity).is_some()
     }
 
     fn take_into(
@@ -139,14 +142,9 @@ impl<T: Reflected> KeyedColumn for KeyedStore<T> {
         out: &mut dyn DetachedColumn,
     ) -> Result<bool, EcsError> {
         let out = DetachedVec::<T>::of(out)?;
-        let Some(rank) = self.rank(entity) else {
+        let Some(value) = self.take(entity) else {
             return Ok(false);
         };
-        let (_, value) = self.dense.swap_remove(rank);
-        self.index.set(entity.raw().index(), 0);
-        if let (Some(&(moved, _)), Some(entry)) = (self.dense.get(rank), entry_of_rank(rank)) {
-            self.index.set(moved.raw().index(), entry);
-        }
         out.push_row(value)?;
         Ok(true)
     }
