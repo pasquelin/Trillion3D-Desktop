@@ -940,7 +940,7 @@ tools/check.sh --cargo-deny-install
 
 ### Steps that run only when named
 
-Six steps are left out of a plain run:
+Seven steps are left out of a plain run:
 
 | Step | What it checks | Why it is left out |
 |------|----------------|--------------------|
@@ -950,6 +950,7 @@ Six steps are left out of a plain run:
 | `web-target` | `dev.target.check` with the selection `web`, then the test that shows the analysis refuses a crate that reads the clock or a file (`dev.ignored_test.run`) | it needs the `wasm32-unknown-unknown` target, which only the CI installs |
 | `mobile-targets` | `dev.target.check` with the selection `socle`, then the test that shows the compilation refuses a call of one system left unguarded (`dev.ignored_test.run`) | it needs the phone targets, which only the CI installs, and the C compiler and archiver of the Android kit, named by `CC_aarch64_linux_android` and `AR_aarch64_linux_android`, which the CI sets: without them, the step says so and names both |
 | `profiler-capture` | in a build of the example of P0 that records on demand, a capture by `tracy-capture` started once the run is under way receives `frame` zones, and fewer than the run had: what came before the capture is not kept | it needs `tracy-capture` and `tracy-csvexport` on the PATH, which the tooling does not install |
+| `frame-realtime` | first, its list of tests is counted against the tests the sources of `t3dd_frame` leave out of a plain run (`#[ignore]`): a difference fails the step, before any test runs; then the tests of the frame conductor that bound a duration of real time (lots of steps on time under long images, the waits of the loop, the waiters), each alone; the ordinary tests prove the logic of the conductor in simulated time, and only this step shows the timing: the steps on time on a real machine, the master leaving its newest slot when its images come back late, the waiters keeping their deadlines | a loaded machine makes them fail for no fault of the code: run it on a machine at rest |
 
 `build-time-tool` runs `dev.build_time.measure` once for each measure, with one trial. Its
 results are not measures. It builds in `$T3DD_BUILD_TIME_TOOL_DIR/build` and writes the
@@ -984,7 +985,8 @@ runs on a push to `main` and on a pull request.
 
 `advisories` runs in a job of its own, so a new advisory does not block the other steps.
 `bench` does not run in the CI: it needs the machine of the maintainer. `profiler-capture` does
-not run in the CI either: it needs the capture tools of Tracy.
+not run in the CI either: it needs the capture tools of Tracy. Nor does `frame-realtime`: the
+machines of the CI are shared, and never at rest.
 
 ## Good to know
 
