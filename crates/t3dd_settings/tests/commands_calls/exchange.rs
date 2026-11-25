@@ -559,12 +559,7 @@ fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
     assert_eq!(first.status, Status::Done, "{first:?}");
     // The reading prepared with that change due, then a change of another setting before its
     // end is applied.
-    let reload = queued(host.call("setting.file.reload", "{}"));
-    host.lot();
-    let second = queued(host.call("setting.user.set", r#"{"name":"calls.detail","value":"6"}"#));
-    host.lot();
-    host.settle();
-    let reload = host.answer(reload);
+    let reload = with_a_change_during(&mut host, "setting.file.reload", "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert!(
         reload
@@ -573,7 +568,6 @@ fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
             .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
         "{reload:?}"
     );
-    assert_eq!(host.answer(second).status, Status::Done);
     // The most recent change wins: nothing is dropped, the write stays due.
     assert_eq!(value(&mut host, "calls.detail")?, "6");
     assert_eq!(value(&mut host, "calls.count")?, "7");
