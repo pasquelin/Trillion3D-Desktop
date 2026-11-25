@@ -58,7 +58,8 @@ fn config(workers: u32, seed: Option<u64>) -> SchedulerConfig {
     let mut config = SchedulerConfig::default();
     config.throttle.probe = false;
     config.frame_workers = t3dd_tasks::Count::Set(workers);
-    config.service_workers = t3dd_tasks::Count::Set(1);
+    // Zero workers: no worker of service either, the calling thread does everything.
+    config.service_workers = t3dd_tasks::Count::Set(u32::from(workers > 0));
     config.max_participants = t3dd_tasks::Count::Set(workers + 1);
     config.stack_bytes_frame = 256 << 10;
     config.stack_bytes_service = 256 << 10;
@@ -933,6 +934,9 @@ struct SumBlock {
 struct SumNode {
     sum: Arc<RwLock<ReduceInOrder<f32>>>,
     blocks: Arc<Vec<SumBlock>>,
+    /// The blocks its last plan gave: none when the sum could not begin, which the node that
+    /// ends the sum refuses rather than end the sum of an older lot.
+    planned: Arc<AtomicU64>,
 }
 
 impl FrameTask for SumNode {
@@ -942,10 +946,9 @@ impl FrameTask for SumNode {
             .sum
             .write()
             .is_ok_and(|mut sum| sum.begin(blocks).is_ok());
-        WorkPlan {
-            blocks: if begun { blocks } else { 0 },
-            rows: None,
-        }
+        let blocks = if begun { blocks } else { 0 };
+        self.planned.store(u64::from(blocks), Ordering::Release);
+        WorkPlan { blocks, rows: None }
     }
 
     fn run(&self, _ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
@@ -1049,6 +1052,8 @@ fn reduce_in_order_same_in_a_graph_at_any_count_of_workers() -> Outcome {
         let sum = Arc::new(RwLock::new(ReduceInOrder::<f32>::with_capacity(count)));
         let ended = Arc::new(AtomicU64::new(0));
         let end_sum = Arc::clone(&sum);
+        let planned = Arc::new(AtomicU64::new(0));
+        let end_planned = Arc::clone(&planned);
         let end_bits = Arc::clone(&ended);
         let spec = GraphSpec {
             nodes: vec![
@@ -1058,12 +1063,17 @@ fn reduce_in_order_same_in_a_graph_at_any_count_of_workers() -> Outcome {
                     NodeKind::Parallel(Box::new(SumNode {
                         sum: Arc::clone(&sum),
                         blocks: Arc::clone(&blocks),
+                        planned: Arc::clone(&planned),
                     })),
                 ),
                 NodeSpec::new(
                     "test.sum.end",
                     MODULE,
                     NodeKind::Exclusive(Box::new(Excl(Box::new(move |_, _| {
+                        // A sum that did not begin is a fault, never the sum of an older lot.
+                        if end_planned.load(Ordering::Acquire) != u64::from(count) {
+                            return Err(fault(EcsError::Busy));
+                        }
                         let mut sum = end_sum.write().map_err(|_| fault(EcsError::Busy))?;
                         let total = sum.finish().map_err(fault)?.ok_or(fault(EcsError::Full))?;
                         end_bits.store(u64::from(total.to_bits()) | 1 << 32, Ordering::Release);
