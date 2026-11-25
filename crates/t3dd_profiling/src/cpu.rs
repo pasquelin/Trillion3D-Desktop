@@ -48,6 +48,17 @@ impl CpuZone {
             _thread_bound: PhantomData,
         }
     }
+
+    /// Attaches a short text to this open zone: the profiler shows it with the zone (the
+    /// context of trace of a call, for example). Each call adds a line.
+    ///
+    /// Without instrumentation it does nothing and allocates nothing. With it, the client
+    /// copies the text; a text longer than [`ZONE_TEXT_MAX_BYTES`](crate::ZONE_TEXT_MAX_BYTES)
+    /// is cut at the last character boundary before that length.
+    #[inline(always)]
+    pub fn attach_text(&self, text: &str) {
+        self._zone.attach_text(text);
+    }
 }
 
 /// Marks the end of a frame of the main loop.

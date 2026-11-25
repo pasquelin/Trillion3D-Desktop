@@ -1,4 +1,4 @@
-//! The point of extension « structure observer » (docs/design/ecs.md §14): functions
+//! The point of extension "structure observer" (docs/design/ecs.md §14): functions
 //! registered with the world and called, in the order of registration, at the end of each
 //! application of changes of structure, with the records of that application and where it
 //! comes from. The table of the hierarchy is kept by one; the rollback keeps one entry per
@@ -61,6 +61,11 @@ impl StructureRecord {
             kind,
             node,
         }
+    }
+
+    /// The same record, applied by the node of rank `node` in the graph of its step.
+    pub(crate) const fn at_node(self, node: u32) -> Self {
+        Self { node, ..self }
     }
 
     /// The entity changed.

@@ -15,6 +15,22 @@
 
 ## Où on en est
 
+**Lots en cours, le 2026-11-25.** Arrêt du 2026-11-24 sur la limite hebdomadaire d'`opus`, puis
+reprise le 2026-11-25 à la demande du mainteneur (« je t'ai pas demandé de t'arrêter ») : les
+agents arrêtés ont été repris par un message. **`ecs-L4` est fusionné** (`647f2d12`), après trois
+tours de relecture et deux passages de conformité (le second sur un trou du journal qui pouvait
+disparaître). **`commandes-L10` est fusionné** (`a20ce17b`) : 366 paires, la table livrée est vraiment le défaut ; ce que sa conformité a laissé va à `commandes-L10b` (amendement 29). **`commandes-L4` est fusionné** (`571c4ef6`) : le serveur MCP, après trois tours de relecture et quatre passages de conformité (amendement 30, points 1 à 12 ; ce qui revient à `commandes-L6` est sur sa ligne). Les autres lots :
+
+| Lot | Où il en est | Suite |
+|-----|--------------|-------|
+| `frame-L2` | trois tours de relecture ; conformité : amendement 9 points 27 à 30 codés ; contrôles en échec seulement par des tests de temps sur une machine saturée | seconde conformité, contrôles sur une machine calme, fusion |
+| `reglages-L4b` | amendement 17 écrit (`6cf9c62e`), sauf le retrait avec copie gardée, à faire avec les corrections ; relecture complète prête en cinq zones (`fr-r4b/zone-*.diff`) | lancer la relecture |
+| `scene-L8` | trois tours de relecture (`scene.md` amendement 18) ; dernières corrections en cours | conformité, fusion |
+| `ecs-L5` | lancé le 2026-11-25 | relecture complète, conformité, fusion |
+
+Les dossiers `fr-*` sont dans le scratchpad de la session ; ils se perdent si la machine
+redémarre : dans ce cas, réécrire les diffs depuis les commits ci-dessus.
+
 **P0 est terminé et accepté : le mainteneur a donné son accord sur le rapport le
 2026-11-17 (DEC-091), la porte STOP-P0 est franchie. P1 est lancé.** Étape atteinte de P1
 (`docs/plan/P1-coeur.md`, « Déroulé ») : **l'étape 5, le code. Les huit designs portent
@@ -552,6 +568,15 @@ Toute question nouvelle lui est posée par un questionnaire (DEC-088).
       correction relue par l'agent qui conduit ; `commandes.md` amendement 25 points 13 à 21 ;
       `reglages-L4b` part ; à suivre : l'export d'un script fusionnera l'anneau global avec
       celui de la piste principale (point 19) ;
+    - `ordonnanceur-L4` (voies ordonnées, minuteurs groupés, travaux de commande en pas, gardien
+      du temps, travaux de fond qui cèdent à la chaleur) : **fusionné** (`a06b737e`) après trois
+      tours (le dernier sans tour de plus), quatre lectures de conformité et une dernière
+      correction de commentaires relue par l'agent qui conduit ; `ordonnanceur.md` amendements
+      21 à 24 (points 1 à 14) ; deux défauts graves trouvés et prouvés par des modèles loom (une
+      file ordonnée bloquée ; une voie arrêtée jamais reprise au repos, par la course d'une
+      visite du masque) ; un écart assumé : un modèle lit `waiting` par `fetch_add(0)`, loom ne
+      modélisant pas l'ordre total SeqCst (limite écrite de loom 0.7.3) ; `core-L6` attend
+      encore `ecs-L6` et `frame-L3` ;
     - `core-LT3` (commandes `dev.*` d'`xtask` par la macro, `cargo xtask catalog|call|help` avec
       `--arg`, `dev.check.run` et son shell déclaré, `dev.target.check` par cible,
       `dev.math_api.check` et `dev.math_usage.measure` sur les listes du mainteneur, mesure du

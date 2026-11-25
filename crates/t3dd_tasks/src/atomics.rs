@@ -4,6 +4,64 @@
 
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
+/// The bits of the phase in the word of a place moved by phases (a job, a timer): the
+/// generation above, the phase below.
+pub(crate) const PHASE_BITS: u32 = 3;
+/// The mask of the phase.
+const PHASE_MASK: u64 = (1 << PHASE_BITS) - 1;
+
+/// The word of generation `generation` in `phase`.
+#[inline]
+pub(crate) const fn word(generation: u64, phase: u64) -> u64 {
+    (generation << PHASE_BITS) | phase
+}
+
+/// The generation of `word`.
+#[inline]
+pub(crate) const fn generation_of(word: u64) -> u64 {
+    word >> PHASE_BITS
+}
+
+/// The phase of `word`.
+#[inline]
+pub(crate) const fn phase_of(word: u64) -> u64 {
+    word & PHASE_MASK
+}
+
+/// The turns a wait on another thread spins before it gives the hand back (amendment 24
+/// point 11): the waits here last a copy or a few writes of the other thread — tens of
+/// nanoseconds —, which 64 turns of `spin_loop` cover on every processor; past them, the other
+/// thread was likely preempted, and spinning on would only hold its core (on a machine of one
+/// core, or under strict priorities, for a whole slice of time).
+const SPINS_BEFORE_YIELD: u32 = 64;
+
+/// A wait on another thread: `SPINS_BEFORE_YIELD` turns of spinning, then the hand given back
+/// at each turn.
+#[derive(Default)]
+pub(crate) struct Backoff(u32);
+
+impl Backoff {
+    /// One turn of the wait.
+    #[inline]
+    pub(crate) fn snooze(&mut self) {
+        if self.0 < SPINS_BEFORE_YIELD {
+            self.0 += 1;
+            core::hint::spin_loop();
+        } else {
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// The model checker of a protocol: two switches where a thread could have gone on by
+/// default, `LOOM_MAX_PREEMPTIONS` up to three.
+#[cfg(test)]
+pub(crate) fn checker() -> loom::model::Builder {
+    let mut model = loom::model::Builder::new();
+    model.preemption_bound = Some(model.preemption_bound.map_or(2, |asked| asked.min(3)));
+    model
+}
+
 /// An atomic word holding a `T`.
 pub(crate) trait AtomicWord<T>: Send + Sync {
     /// A word holding `value`.
@@ -54,9 +112,10 @@ pub(crate) trait Atomics: Send + Sync + 'static {
     type Bool: AtomicWord<bool>;
     /// A fence.
     fn fence(order: Ordering);
-    /// A pause in a loop that waits for another thread: a hint to the processor here, a turn
-    /// given to the other threads under the model checker.
-    fn relax();
+    /// One turn of a loop that waits for another thread (amendment 24 point 12): on the
+    /// hardware, `wait` spins its bounded turns, then gives the hand back; under the model
+    /// checker, the hand is given back at once.
+    fn relax(wait: &mut Backoff);
 }
 
 /// Implements `AtomicWord<$value>` for `$atomic`, by its own methods.
@@ -151,9 +210,11 @@ impl Atomics for Hardware {
         core::sync::atomic::fence(order);
     }
 
+    /// The other thread holds the case for a few writes: a bounded spin, then the hand given
+    /// back, so that a holder preempted runs again.
     #[inline]
-    fn relax() {
-        core::hint::spin_loop();
+    fn relax(wait: &mut Backoff) {
+        wait.snooze();
     }
 }
 
@@ -182,7 +243,7 @@ impl Atomics for Explored {
         loom::sync::atomic::fence(order);
     }
 
-    fn relax() {
+    fn relax(_wait: &mut Backoff) {
         loom::thread::yield_now();
     }
 }

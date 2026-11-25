@@ -1,0 +1,905 @@
+//! The server on `rmcp` (pinned exactly, docs/design/commandes.md §3.12.2, T-PIL-4,
+//! amendments 26 to 30): a thin adapter, `rmcp`'s handler over our server, and none of its
+//! types out of this file. The pages of `tools/list` are served as they were serialized: the
+//! adapter reads each message first (at most `mcp.max_message_bytes`), answers `tools/list`
+//! from the pages itself, and hands every other message to `rmcp`, whose answers it writes
+//! back on the same output. Every call of the host is served out of `rmcp`'s thread, at most
+//! `mcp.concurrent_calls` at once.
+
+use std::borrow::Cow;
+use std::future::{Future, poll_fn};
+use std::io;
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::task::Poll;
+
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
+    ClientJsonRpcMessage, ClientRequest, ContentBlock, ErrorCode, GetMeta, Implementation,
+    InitializeResult, InputRequiredResult, JsonRpcMessage, ListToolsResult, PaginatedRequestParams,
+    ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId, ServerCapabilities,
+    ServerConfig,
+};
+use rmcp::service::{NotificationContext, RequestContext};
+use rmcp::transport::async_rw::AsyncRwTransport;
+use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
+use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
+use serde_json::Value;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::sync::{Notify, mpsc};
+
+use crate::host::McpHost;
+use crate::places::{Place, Places};
+use crate::plan_b::{Line, Read, read_outcome, refusal, take_line, too_long, tools_list};
+use crate::server::{
+    Completion, INSTRUCTIONS, INTERNAL_ERROR, McpServer, RpcError, SERVER_NAME, ToolOutcome,
+    answer_error, call_failed, cancel_job, fetch, served, zero_waits,
+};
+
+/// The bytes the pipe between the adapter and `rmcp` holds before a writer waits. Not a choice
+/// of behaviour: messages are whole lines either way, and the pipe only paces the copy of one
+/// line from a side to the other; 64 KiB is the size of a pipe of the system.
+const PIPE_BYTES: usize = 64 * 1024;
+
+/// The messages waiting for the one writer of the output. Not a choice of behaviour either: a
+/// bound that only paces the reader of `rmcp`'s answers, which never loses one (the protocol
+/// answers each request once, in any order).
+const OUTPUT_LINES: usize = 64;
+
+/// The identifier of the `ping` the adapter sends `rmcp` once the input ended: answered after
+/// every message before it was taken by `rmcp`. Its answer goes to no client. A client that
+/// used it already makes it take a number after it (`t3dd.end_of_input.1`…).
+const END_OF_INPUT: &str = "t3dd.end_of_input";
+
+/// The revisions `rmcp` is told this server implements.
+const VERSIONS: [ProtocolVersion; 2] =
+    [ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25];
+
+/// The handler `rmcp` calls: our server, shared with the router of `tools/list`, and the places
+/// of the calls served at once (`mcp.concurrent_calls`).
+#[derive(Clone)]
+struct Adapter {
+    server: Arc<Mutex<McpServer>>,
+    places: Arc<Places>,
+    serving: Arc<Serving>,
+}
+
+/// What `rmcp` handed to the adapter and is still served: the calls of tools, from their
+/// handing to the end of their service (the cancellation of their job included), and the
+/// cancellations being dealt with (amendment 30, point 8). The end of the input waits for them.
+#[derive(Default)]
+struct Serving {
+    count: AtomicUsize,
+    idle: Notify,
+}
+
+/// One call or one cancellation being served; ends when dropped, however it ends.
+struct InService(Arc<Serving>);
+
+impl Serving {
+    /// One more served, until the returned guard is dropped.
+    fn enter(self: &Arc<Self>) -> InService {
+        self.count.fetch_add(1, Ordering::AcqRel);
+        InService(Arc::clone(self))
+    }
+
+    /// Waits until nothing is served.
+    async fn idle(&self) {
+        loop {
+            let mut idle = pin!(self.idle.notified());
+            idle.as_mut().enable();
+            if self.count.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            idle.await;
+        }
+    }
+}
+
+impl Drop for InService {
+    fn drop(&mut self) {
+        if self.0.count.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.0.idle.notify_one();
+        }
+    }
+}
+
+impl Adapter {
+    /// Our server.
+    fn lock(&self) -> MutexGuard<'_, McpServer> {
+        lock(&self.server)
+    }
+}
+
+/// Our server; a poisoned lock is taken as it is (a panic of another call left it whole).
+fn lock(server: &Mutex<McpServer>) -> MutexGuard<'_, McpServer> {
+    server.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The error of a call whose thread failed.
+fn lost() -> ErrorData {
+    error_of(call_failed())
+}
+
+/// Reads the catalogue again when the host froze a new one, holding the lock of the server
+/// only to look and to store (amendment 30, F9): the catalogue is read and built out of it.
+fn refresh_out_of_lock(server: &Mutex<McpServer>) -> Result<bool, RpcError> {
+    let host = lock(server).host();
+    let generation = host.generation();
+    let settings = {
+        let server = lock(server);
+        if !server.stale(generation) {
+            return Ok(false);
+        }
+        server.settings().clone()
+    };
+    let fetched = fetch(host.as_ref(), generation, &settings);
+    lock(server).install(fetched)
+}
+
+/// [`refresh_out_of_lock`], off the threads of `rmcp`, since reading a catalogue may take a
+/// while: for a request that found the catalogue stale, in the one look it takes under the
+/// lock.
+async fn refreshed(server: &Arc<Mutex<McpServer>>) -> Result<bool, RpcError> {
+    let server = Arc::clone(server);
+    tokio::task::spawn_blocking(move || refresh_out_of_lock(&server))
+        .await
+        .unwrap_or_else(|_| Err(call_failed()))
+}
+
+/// The first of `first` and `second` to end: `Some` of what `first` gives, `None` when
+/// `second` ends first.
+async fn first_of<T>(
+    first: impl Future<Output = T>,
+    second: impl Future<Output = ()>,
+) -> Option<T> {
+    let mut first = pin!(first);
+    let mut second = pin!(second);
+    poll_fn(|context| {
+        if let Poll::Ready(value) = first.as_mut().poll(context) {
+            return Poll::Ready(Some(value));
+        }
+        second.as_mut().poll(context).map(|()| None)
+    })
+    .await
+}
+
+/// Cancels `job` out of `rmcp`'s thread and of the lock of the server.
+async fn cancel_out_of_lock(host: Arc<dyn McpHost>, job: String) {
+    let _cancelled = tokio::task::spawn_blocking(move || cancel_job(host.as_ref(), &job)).await;
+}
+
+/// The answer of `rmcp` of `outcome`: the result of the tool, after its notification of
+/// progress, or the question of an elicitation.
+async fn response_of(
+    outcome: ToolOutcome,
+    context: &RequestContext<RoleServer>,
+) -> Result<CallToolResponse, ErrorData> {
+    let answered = match outcome {
+        ToolOutcome::Answer(answered) => answered,
+        ToolOutcome::InputRequired(question) => {
+            let question: InputRequiredResult = serde_json::from_value(question)
+                .map_err(|error| error_of(RpcError::new(INTERNAL_ERROR, error.to_string())))?;
+            return Ok(question.into());
+        }
+    };
+    if let Some((token, done, total)) = &answered.progress
+        && let Ok(token) = serde_json::from_value::<ProgressToken>(token.clone())
+    {
+        let mut progress = ProgressNotificationParam::new(token, f64::from(*done));
+        progress.total = Some(f64::from(*total));
+        // Progress is told when it can be; the answer follows anyway.
+        let _untold = context.peer.notify_progress(progress).await;
+    }
+    let content = answered.text.into_iter().map(ContentBlock::text).collect();
+    let mut result = if answered.is_error {
+        CallToolResult::error(content)
+    } else {
+        CallToolResult::success(content)
+    };
+    result.structured_content = Some(answered.structured);
+    Ok(result.into())
+}
+
+/// The error of `rmcp` of our error of JSON-RPC.
+fn error_of(error: RpcError) -> ErrorData {
+    ErrorData::new(
+        ErrorCode(i32::try_from(error.code).unwrap_or(ErrorCode::INTERNAL_ERROR.0)),
+        error.message,
+        error.data,
+    )
+}
+
+impl ServerHandler for Adapter {
+    fn get_info(&self) -> ServerConfig {
+        let mut info = InitializeResult::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_tool_list_changed()
+                .build(),
+        )
+        .with_server_info(Implementation::new(SERVER_NAME, env!("CARGO_PKG_VERSION")))
+        .with_instructions(INSTRUCTIONS);
+        info.protocol_version = ProtocolVersion::V_2025_11_25;
+        info
+    }
+
+    fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
+        Cow::Owned(VERSIONS.to_vec())
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        // Served from its handing to its end, the cancellation of its job included.
+        let _serving = self.serving.enter();
+        let id = serde_json::to_value(&context.id).unwrap_or(Value::Null);
+        let params = serde_json::json!({
+            "name": request.name,
+            "arguments": request.arguments,
+            "requestState": request.request_state,
+            "_meta": context.meta.0,
+        });
+        // One look under the lock: the freshness of the catalogue, and the call prepared.
+        let (stale, prepared, host) = {
+            let mut server = self.lock();
+            let stale = !server.fresh();
+            let prepared = server.prepare(&id, &params).map(|mut call| {
+                server.begin(&mut call);
+                call
+            });
+            (stale, prepared, server.host())
+        };
+        // A catalogue the host gives unreadable does not stop a call.
+        let changed = stale && refreshed(&self.server).await.unwrap_or(false);
+        // Told before any refusal: a client learns its list changed whatever the call gives.
+        if changed {
+            let _untold = context.peer.notify_tool_list_changed().await;
+        }
+        let mut call = prepared.map_err(error_of)?;
+        // `rmcp` cancels the token of a request its client cancels before it tells
+        // `on_cancelled`: a call cancelled before its place never reaches the host. Past
+        // `mcp.concurrent_calls` calls, a call that waits goes with no wait; any other awaits
+        // its place, or its cancellation.
+        let place: Option<Place> = if context.ct.is_cancelled() {
+            None
+        } else {
+            match self.places.try_take() {
+                Some(place) => Some(place),
+                None if call.waits => {
+                    zero_waits(&mut call);
+                    None
+                }
+                None => first_of(self.places.take(), context.ct.cancelled()).await,
+            }
+        };
+        if context.ct.is_cancelled() {
+            call.mark_cancelled();
+        }
+        let called_host = Arc::clone(&host);
+        let (call, answered) = tokio::task::spawn_blocking(move || {
+            let answered = served(called_host.as_ref(), &call, place);
+            (call, answered)
+        })
+        .await
+        .map_err(|_| lost())?;
+        let completion = self.lock().complete(&call, answered);
+        match completion {
+            Completion::Answer(outcome) => response_of(outcome.map_err(error_of)?, &context).await,
+            // `rmcp` sends nothing for a request its client cancelled.
+            Completion::Cancelled(job) => {
+                if let Some(job) = job {
+                    cancel_out_of_lock(host, job).await;
+                }
+                Err(error_of(RpcError::new(
+                    INTERNAL_ERROR,
+                    "cancelled by its client",
+                )))
+            }
+        }
+    }
+
+    async fn on_cancelled(
+        &self,
+        notification: CancelledNotificationParam,
+        _context: NotificationContext<RoleServer>,
+    ) {
+        let _serving = self.serving.enter();
+        let Some(id) = notification
+            .request_id
+            .and_then(|id| serde_json::to_value(id).ok())
+        else {
+            return;
+        };
+        let (job, host) = {
+            let mut server = self.lock();
+            (server.cancel(&id), server.host())
+        };
+        if let Some(job) = job {
+            cancel_out_of_lock(host, job).await;
+        }
+    }
+
+    async fn list_tools(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        // Never reached: the adapter answers `tools/list` from the pages before `rmcp` sees it.
+        Err(error_of(RpcError::new(
+            INTERNAL_ERROR,
+            "tools/list is answered from the pages of the server",
+        )))
+    }
+}
+
+/// Reads one message (a line) of `input` into `line`, at most `max` bytes: a longer one is
+/// skipped to its line break without being kept.
+async fn read_bounded<R: AsyncBufRead + Unpin>(
+    input: &mut R,
+    line: &mut Vec<u8>,
+    max: usize,
+) -> io::Result<Read> {
+    line.clear();
+    let mut too_long = false;
+    loop {
+        let (taken, ended) = take_line(input.fill_buf().await?, line, &mut too_long, max);
+        input.consume(taken);
+        if ended {
+            return Ok(read_outcome(too_long, line));
+        }
+    }
+}
+
+/// What the adapter reads of a message without building it: its method and its identifier,
+/// every other member skipped.
+struct Peek<'a> {
+    method: Option<Cow<'a, str>>,
+    id: Option<Value>,
+}
+
+impl<'de> Deserialize<'de> for Peek<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Members;
+        impl<'de> Visitor<'de> for Members {
+            type Value = Peek<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a message of JSON-RPC")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Peek<'de>, A::Error> {
+                let mut peek = Peek {
+                    method: None,
+                    id: None,
+                };
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "method" => peek.method = Some(map.next_value()?),
+                        "id" => peek.id = Some(map.next_value()?),
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(peek)
+            }
+        }
+        deserializer.deserialize_map(Members)
+    }
+}
+
+/// The method and identifier of `message`, when it is an object of JSON.
+fn peek(message: &[u8]) -> Option<Peek<'_>> {
+    serde_json::from_slice(message).ok()
+}
+
+/// The identifier and the parameters of `message`, read whole: a `tools/list`.
+fn request_of(message: &[u8]) -> Option<(Value, Value)> {
+    let mut request: Value = serde_json::from_slice(message).ok()?;
+    Some((request["id"].take(), request["params"].take()))
+}
+
+/// What the adapter does with a message before the session of `rmcp` opens (amendment 30,
+/// point 11): `rmcp` stops on a notification or an answer then.
+enum BeforeSession {
+    /// Answered here, as the plan B answers it: not JSON, or no method.
+    Refused(Line),
+    /// A notification or an answer, which concerns no call of `rmcp` (a cancellation can only
+    /// name a list this adapter served): dropped.
+    Dropped,
+    /// Handed to `rmcp`: a request (its identifier, as `rmcp` writes it, and whether it opens
+    /// the session), or a message `rmcp` refuses itself without stopping.
+    Handed { request: Option<Value>, opens: bool },
+}
+
+/// What becomes of `message` before the session of `rmcp`, read with the types of `rmcp` and
+/// its rule (`serve_server_with_ct_inner` of `rmcp` 3.11.0): `initialize` opens the session;
+/// `ping` and `server/discover` do not; any other request does when its `_meta` holds every
+/// key the revision `2026-07-28` asks and names a revision this server implements.
+fn before_session(message: &[u8]) -> BeforeSession {
+    if let Some(refused) = refusal(message) {
+        return BeforeSession::Refused(refused);
+    }
+    match serde_json::from_slice::<ClientJsonRpcMessage>(message) {
+        Ok(JsonRpcMessage::Request(request)) => {
+            let opens = match &request.request {
+                ClientRequest::InitializeRequest(_) => true,
+                ClientRequest::PingRequest(_) | ClientRequest::DiscoverRequest(_) => false,
+                other => {
+                    let meta = other.get_meta();
+                    meta.missing_required_keys(&ProtocolVersion::V_2026_07_28)
+                        .is_empty()
+                        && meta
+                            .protocol_version()
+                            .is_some_and(|version| VERSIONS.contains(&version))
+                }
+            };
+            BeforeSession::Handed {
+                request: serde_json::to_value(&request.id).ok(),
+                opens,
+            }
+        }
+        Ok(_) => BeforeSession::Dropped,
+        Err(_) => BeforeSession::Handed {
+            request: None,
+            opens: false,
+        },
+    }
+}
+
+/// The requests handed to `rmcp` up to the one that opens its session, while it has not
+/// answered them: should `rmcp` stop all the same, each is answered here. The relay reads the
+/// answers of `rmcp` only while one waits.
+#[derive(Default)]
+struct BeforeOpening {
+    ids: Mutex<Vec<Value>>,
+    watched: AtomicBool,
+}
+
+impl BeforeOpening {
+    fn ids(&self) -> MutexGuard<'_, Vec<Value>> {
+        self.ids.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One more request handed, not yet answered.
+    fn handed(&self, id: Value) {
+        self.ids().push(id);
+        self.watched.store(true, Ordering::Release);
+    }
+
+    /// An answer of `rmcp`, relayed: its request, when one waits, is answered.
+    fn relayed(&self, answer: &[u8]) {
+        if !self.watched.load(Ordering::Acquire) {
+            return;
+        }
+        if let Some(Peek {
+            method: None,
+            id: Some(id),
+        }) = peek(answer)
+        {
+            let mut ids = self.ids();
+            if let Some(rank) = ids.iter().position(|waiting| *waiting == id) {
+                ids.swap_remove(rank);
+            }
+            if ids.is_empty() {
+                self.watched.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    /// A cancellation handed to `rmcp` (`message`, a `notifications/cancelled`): the request it
+    /// names gets no answer, and is no longer waited for. Read whole only while one waits.
+    fn cancelled(&self, message: &[u8]) {
+        if !self.watched.load(Ordering::Acquire) {
+            return;
+        }
+        let named = request_of(message)
+            .and_then(|(_, params)| {
+                serde_json::from_value::<RequestId>(params["requestId"].clone()).ok()
+            })
+            .and_then(|id| serde_json::to_value(id).ok());
+        if let Some(id) = named {
+            let mut ids = self.ids();
+            if let Some(rank) = ids.iter().position(|waiting| *waiting == id) {
+                ids.swap_remove(rank);
+            }
+            if ids.is_empty() {
+                self.watched.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    /// The answers of the requests `rmcp` left unanswered when it stopped: an error each.
+    fn unanswered(&self) -> Vec<Line> {
+        self.watched.store(false, Ordering::Release);
+        std::mem::take(&mut *self.ids())
+            .iter()
+            .map(|id| Line::Bytes(answer_error(id, &stopped_session())))
+            .collect()
+    }
+}
+
+/// The error of a request `rmcp`, stopped, can no longer serve.
+fn stopped_session() -> RpcError {
+    RpcError::new(
+        INTERNAL_ERROR,
+        "the session of this server stopped; open a new connection",
+    )
+}
+
+/// The ranks of `id` among the identifiers like that of the `ping` of the end:
+/// `t3dd.end_of_input` is none, `t3dd.end_of_input.<n>.<m>…` is `[n, m, …]`.
+fn end_of_input_ranks(id: &str) -> Option<Vec<u64>> {
+    let rest = id.strip_prefix(END_OF_INPUT)?;
+    if rest.is_empty() {
+        return Some(Vec::new());
+    }
+    rest.strip_prefix('.')?
+        .split('.')
+        .map(|rank| rank.parse().ok())
+        .collect()
+}
+
+/// The identifier of the `ping` of the end, past `highest`, the greatest ranks a client used
+/// (in the order of their sequences): its last rank plus one, or, at the greatest rank, one
+/// rank more after it. Never one a client used.
+fn ping_id(highest: Option<&[u64]>) -> String {
+    let Some(highest) = highest else {
+        return END_OF_INPUT.to_owned();
+    };
+    let mut ranks = highest.to_vec();
+    match ranks.last().and_then(|last| last.checked_add(1)) {
+        Some(next) => {
+            if let Some(last) = ranks.last_mut() {
+                *last = next;
+            }
+        }
+        None => ranks.push(0),
+    }
+    let mut id = END_OF_INPUT.to_owned();
+    for rank in ranks {
+        id.push('.');
+        id.push_str(&rank.to_string());
+    }
+    id
+}
+
+/// The answer to a request of `message` that `rmcp`, stopped, can no longer serve: an error,
+/// never silence; `None` for a notification or an answer.
+fn without_session(message: &[u8]) -> Option<Line> {
+    let peeked = peek(message)?;
+    let id = peeked.id.filter(|id| id.is_string() || id.is_number())?;
+    peeked.method.as_ref()?;
+    Some(Line::Bytes(answer_error(&id, &stopped_session())))
+}
+
+/// The end of the input, as the relay sees it: once the `ping` [`END_OF_INPUT`] is sent, the
+/// relay looks for its answer (and only then reads the answers it relays).
+#[derive(Default)]
+struct EndOfInput {
+    /// The identifier of the `ping`, once sent.
+    id: OnceLock<String>,
+    answered: AtomicBool,
+    told: Notify,
+}
+
+impl EndOfInput {
+    /// Whether `answer` is the first answer of the `ping` of the end of the input: one answer
+    /// is taken, never more.
+    fn is_its_answer(&self, answer: &[u8]) -> bool {
+        let Some(id) = self.id.get() else {
+            return false;
+        };
+        !self.answered.load(Ordering::Acquire)
+            && peek(answer).is_some_and(|peeked| {
+                peeked.method.is_none()
+                    && peeked.id.as_ref().and_then(Value::as_str) == Some(id.as_str())
+            })
+    }
+
+    /// Waits until the `ping` is answered: `rmcp` took every message before it.
+    async fn answered(&self) {
+        loop {
+            let mut told = pin!(self.told.notified());
+            told.as_mut().enable();
+            if self.answered.load(Ordering::Acquire) {
+                return;
+            }
+            told.await;
+        }
+    }
+}
+
+/// Serves MCP on `rmcp` over a stream of lines (`t3dd mcp`: the standard input and output of
+/// the tool), one message per line, at most `mcp.max_message_bytes`, until `input` ends.
+/// `tools/list` is answered from the pages; every other message goes to `rmcp`.
+///
+/// When the input ends, `rmcp` reads that end only once it took every message before it, and
+/// every call it handed over has ended, the cancellation of its job included, as has every
+/// cancellation being dealt with (amendment 30, point 8): a long `job.wait` loses no answer to
+/// the drain of `rmcp` (5 s in `rmcp` 3.11.0), a job its client cancelled is cancelled, and no
+/// job is cancelled because the server stops. A message `rmcp` refuses or drops is never
+/// waited for. `rmcp` reads lines of at most `mcp.max_message_bytes` too: the bound of a
+/// message is the same on both servers.
+///
+/// The executor is `current_thread` (docs/design/commandes.md §10), with
+/// [`McpSettings::blocking_threads`](crate::McpSettings::blocking_threads) threads of blocking:
+/// the guarantee of the end of the input relies on it, since there the tasks `rmcp` creates run
+/// in the order it creates them, those of the calls and cancellations before that of the
+/// `ping`. Before the session of `rmcp` opens, no notification nor answer is handed to it (it
+/// would stop on one): those are dealt with here or dropped. Should `rmcp` stop all the same,
+/// every request after is answered by an error, and lists are still served.
+pub async fn serve_rmcp(
+    server: McpServer,
+    input: Box<dyn AsyncRead + Send + Unpin>,
+    output: Box<dyn AsyncWrite + Send + Unpin>,
+) -> io::Result<()> {
+    let max = usize::try_from(server.settings().max_message_bytes()).unwrap_or(usize::MAX);
+    let places = server.places();
+    let server = Arc::new(Mutex::new(server));
+    let serving = Arc::new(Serving::default());
+    let end_of_input = Arc::new(EndOfInput::default());
+    let (ours, theirs) = tokio::io::duplex(PIPE_BYTES);
+    let (their_read, their_write) = tokio::io::split(theirs);
+    let (our_read, mut our_write) = tokio::io::split(ours);
+    // `rmcp` waits for the first request of the client that opens a session before it serves:
+    // it runs beside the router, which hands it that request. A client that opens none (lists
+    // and a discovery alone) ends without a session: `rmcp` then never served, which is no
+    // failure; a failure of a session it served is one.
+    let adapter = Adapter {
+        server: Arc::clone(&server),
+        places,
+        serving: Arc::clone(&serving),
+    };
+    // Lines as long as ours, its line break counted: `rmcp` drops none that we pass it.
+    let transport = AsyncRwTransport::new_server(their_read, their_write)
+        .with_max_line_length(max.saturating_add(1));
+    let mut running = tokio::spawn(async move {
+        let Ok(service) = adapter.serve(transport).await else {
+            return Ok(());
+        };
+        service.waiting().await.map_err(io::Error::other)?;
+        Ok::<(), io::Error>(())
+    });
+    let (lines, mut writes) = mpsc::channel::<Line>(OUTPUT_LINES);
+    // The one writer of the output: answers of `rmcp` and pages, each message whole.
+    let writer = tokio::spawn(async move {
+        // Small pieces gathered, a large page or envelope written as it is, never copied.
+        let mut output = tokio::io::BufWriter::new(output);
+        while let Some(line) = writes.recv().await {
+            for part in line.parts() {
+                output.write_all(part).await?;
+            }
+            output.write_all(b"\n").await?;
+            output.flush().await?;
+        }
+        Ok::<(), io::Error>(())
+    });
+    // The answers of `rmcp`, line by line, to the writer; when the writer is gone, they are
+    // still read, and dropped, so that `rmcp` never waits on a full pipe.
+    let relayed = lines.clone();
+    let end_seen = Arc::clone(&end_of_input);
+    let before_opening = Arc::new(BeforeOpening::default());
+    let opening_seen = Arc::clone(&before_opening);
+    let mut relay = Some(tokio::spawn(async move {
+        let mut answers = BufReader::new(our_read).lines();
+        let mut writing = true;
+        while let Some(answer) = answers.next_line().await? {
+            if end_seen.is_its_answer(answer.as_bytes()) {
+                // Its answer, taken once: no client sees it.
+                end_seen.answered.store(true, Ordering::Release);
+                end_seen.told.notify_one();
+                continue;
+            }
+            opening_seen.relayed(answer.as_bytes());
+            if writing {
+                writing = relayed.send(Line::Bytes(answer.into_bytes())).await.is_ok();
+            }
+        }
+        Ok::<(), io::Error>(())
+    }));
+    // What the relay gave, once `rmcp` stopped and the relay read all it wrote.
+    let mut relay_ended = None;
+    let mut requests = BufReader::new(input);
+    let mut message = Vec::new();
+    let mut answered = Vec::new();
+    // Whether `rmcp` took a request that opens its session; whether it stopped; the
+    // identifiers of requests that look like that of the `ping` of the end.
+    let mut session = false;
+    let mut stopped_rmcp = false;
+    let mut highest_taken: Option<Vec<u64>> = None;
+    loop {
+        match read_bounded(&mut requests, &mut message, max).await? {
+            Read::End => break,
+            Read::TooLong => answered.push(too_long()),
+            Read::Message if message.iter().all(u8::is_ascii_whitespace) => {}
+            Read::Message => match peek(&message) {
+                Some(Peek {
+                    method: Some(method),
+                    id: Some(id),
+                }) if method == "tools/list" && (id.is_string() || id.is_number()) => {
+                    if let Some((id, params)) = request_of(&message) {
+                        // One look under the lock when the catalogue is fresh.
+                        let served_now = {
+                            let server = lock(&server);
+                            let fresh = server.fresh();
+                            if fresh {
+                                tools_list(&server, &id, &params, Ok(false), &mut answered);
+                            }
+                            fresh
+                        };
+                        if !served_now {
+                            let refreshed = refreshed(&server).await;
+                            tools_list(&lock(&server), &id, &params, refreshed, &mut answered);
+                        }
+                    }
+                }
+                peeked => {
+                    if let Some(ranks) = peeked
+                        .as_ref()
+                        .and_then(|peeked| peeked.id.as_ref())
+                        .and_then(Value::as_str)
+                        .and_then(end_of_input_ranks)
+                    {
+                        highest_taken = highest_taken.max(Some(ranks));
+                    }
+                    // Before its session, `rmcp` takes only what does not stop it.
+                    let (hand, tracked) = if stopped_rmcp {
+                        answered.extend(without_session(&message));
+                        (false, false)
+                    } else if session {
+                        if peeked.as_ref().is_some_and(|peeked| {
+                            peeked.method.as_deref() == Some("notifications/cancelled")
+                        }) {
+                            before_opening.cancelled(&message);
+                        }
+                        (true, false)
+                    } else {
+                        match before_session(&message) {
+                            BeforeSession::Refused(refused) => {
+                                answered.push(refused);
+                                (false, false)
+                            }
+                            BeforeSession::Dropped => (false, false),
+                            BeforeSession::Handed { request, opens } => {
+                                session = opens;
+                                let tracked = request.is_some();
+                                if let Some(id) = request {
+                                    before_opening.handed(id);
+                                }
+                                (true, tracked)
+                            }
+                        }
+                    };
+                    let handed = !hand
+                        || (our_write.write_all(&message).await.is_ok()
+                            && (message.ends_with(b"\n")
+                                || our_write.write_all(b"\n").await.is_ok())
+                            && our_write.flush().await.is_ok());
+                    if !handed {
+                        // `rmcp` stopped all the same: once the relay passed all it wrote,
+                        // every request it left unanswered is answered here.
+                        stopped_rmcp = true;
+                        if let Some(relaying) = relay.take() {
+                            relay_ended = Some(relaying.await);
+                        }
+                        answered.extend(before_opening.unanswered());
+                        if !tracked {
+                            answered.extend(without_session(&message));
+                        }
+                    }
+                }
+            },
+        }
+        for line in answered.drain(..) {
+            if lines.send(line).await.is_err() {
+                return Err(io::Error::other("the writer of the output stopped"));
+            }
+        }
+    }
+    // The input ended. `rmcp` answers the `ping` once it took every message before it; then
+    // every call it handed over, and every cancellation, ends; only then does `rmcp` read the
+    // end of its input, and stop. When `rmcp` stopped first, nothing is waited for.
+    // An identifier no request of the client took: past the highest rank it used.
+    let ping_id = ping_id(highest_taken.as_deref());
+    let ping = format!("{{\"jsonrpc\":\"2.0\",\"id\":\"{ping_id}\",\"method\":\"ping\"}}\n");
+    let _first = end_of_input.id.set(ping_id);
+    let pinged = !stopped_rmcp
+        && our_write.write_all(ping.as_bytes()).await.is_ok()
+        && our_write.flush().await.is_ok();
+    let stopped = if pinged {
+        first_of(&mut running, async {
+            end_of_input.answered().await;
+            serving.idle().await;
+        })
+        .await
+    } else {
+        None
+    };
+    let stopped_early = stopped.is_some();
+    // A pipe `rmcp` already left cannot be shut: nothing to tell it.
+    let _closed = our_write.shutdown().await;
+    match stopped {
+        Some(stopped) => stopped,
+        None => running.await,
+    }
+    .map_err(io::Error::other)??;
+    let relayed = match (relay_ended, relay) {
+        (Some(ended), _) => ended,
+        (None, Some(relaying)) => relaying.await,
+        (None, None) => Ok(Ok(())),
+    };
+    relayed.map_err(io::Error::other)??;
+    // Should `rmcp` have stopped of itself (a write it refused, the `ping` it never took, or
+    // its end before the answer to the `ping`), the requests it left unanswered are answered
+    // now; otherwise none is: a request its client cancelled gets no answer.
+    let stopped_itself = stopped_rmcp || !pinged || stopped_early;
+    if stopped_itself {
+        for line in before_opening.unanswered() {
+            if lines.send(line).await.is_err() {
+                break;
+            }
+        }
+    }
+    drop(lines);
+    writer.await.map_err(io::Error::other)?
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn rmcp_stopped_leaves_no_request_unanswered() {
+        // Three requests handed before the session; `rmcp` answered the first, then stopped.
+        let before = BeforeOpening::default();
+        for id in [1, 2, 3] {
+            before.handed(json!(id));
+        }
+        before.relayed(br#"{"jsonrpc":"2.0","id":1,"result":{}}"#);
+        let answers: Vec<Value> = before
+            .unanswered()
+            .into_iter()
+            .filter_map(|line| serde_json::from_slice(&line.into_bytes()).ok())
+            .collect();
+        let mut ids: Vec<i64> = answers
+            .iter()
+            .filter_map(|answer| answer["id"].as_i64())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [2, 3]);
+        assert!(
+            answers
+                .iter()
+                .all(|answer| answer["error"]["code"] == INTERNAL_ERROR)
+        );
+        // Taken once: none is answered twice.
+        assert!(before.unanswered().is_empty());
+    }
+
+    #[test]
+    fn a_request_cancelled_is_no_longer_waited_for() {
+        let before = BeforeOpening::default();
+        before.handed(json!(1));
+        before.cancelled(
+            br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
+        );
+        assert!(before.unanswered().is_empty());
+    }
+
+    #[test]
+    fn the_ping_of_the_end_never_takes_an_identifier_a_client_used() {
+        assert_eq!(ping_id(None), END_OF_INPUT);
+        assert_eq!(ping_id(Some(&[])), format!("{END_OF_INPUT}.0"));
+        assert_eq!(ping_id(Some(&[4])), format!("{END_OF_INPUT}.5"));
+        // At the greatest rank, one rank more after it.
+        let highest = [u64::MAX];
+        let id = ping_id(Some(&highest));
+        assert_eq!(id, format!("{END_OF_INPUT}.{}.0", u64::MAX));
+        assert!(end_of_input_ranks(&id).is_some_and(|ranks| ranks.as_slice() > highest.as_slice()));
+    }
+}

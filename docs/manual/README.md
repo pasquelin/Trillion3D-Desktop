@@ -16,6 +16,7 @@ Each work package adds the pages for what it ships.
 | [Workspace tools](workspace-tools.md) | time a build of the workspace, check the crate graph, run every check with `tools/check.sh` |
 | [Describing your types](reflection.md) | `#[derive(Reflect)]`: names, versions, bounds, units, color spaces, editor attributes, the exported catalog |
 | [Settings](settings.md) | where a value comes from, profiles and platforms, the settings files, the command line, user profiles, and the reference of every setting |
+| [Queries and changes](queries.md) | read and write the world by queries, write without marking what did not change, the rows changed since a version, the structure log |
 
 ## What belongs here
 
