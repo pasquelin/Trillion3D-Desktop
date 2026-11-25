@@ -6,6 +6,8 @@
 //! from), and two words meet when they share one. The table of synonyms widens the query,
 //! never the index. Built once, when the catalogue is frozen.
 
+use std::borrow::Cow;
+
 use t3dd_collections::FastMap;
 
 use crate::settings::{SearchSettings, Stemming, bounds};
@@ -99,6 +101,14 @@ fn forms(word: &str, stemming: Stemming) -> Vec<String> {
     forms
 }
 
+/// Whether one of `forms` is already held by one of `terms`: two words that share a form
+/// meet the same commands, so the second would count them twice.
+fn held<T: AsRef<[String]>>(terms: &[T], forms: &[String]) -> bool {
+    terms
+        .iter()
+        .any(|term| term.as_ref().iter().any(|form| forms.contains(form)))
+}
+
 /// The rules of a search, from its settings.
 struct Rules {
     stemming: Stemming,
@@ -120,7 +130,12 @@ pub struct SearchIndex {
     weights: [f64; FIELDS],
     k1: f64,
     b: f64,
-    synonyms: Vec<(String, String)>,
+    /// The table of synonyms by left word: the words its right words cut into, each with
+    /// its forms, each once. Cut once, at the build; a search only looks words up.
+    synonyms: FastMap<String, Vec<Vec<String>>>,
+    /// The stop words that are left words of the table, found once at the build: a search
+    /// looks up only these, most often none.
+    stop_lefts: Vec<String>,
 }
 
 /// One hit of a search.
@@ -176,6 +191,33 @@ impl SearchIndex {
         for (average, total) in averages.iter_mut().zip(totals) {
             *average = (total / count).max(f64::MIN_POSITIVE);
         }
+        let mut synonyms: FastMap<String, Vec<Vec<String>>> = FastMap::default();
+        for (from, to) in &settings.synonyms {
+            let widened = synonyms.entry(from.clone()).or_default();
+            for word in words(to, &rules) {
+                widened.push(forms(&word, rules.stemming));
+            }
+        }
+        for widened in synonyms.values_mut() {
+            // Sorted first, so the word kept among those that share a form does not depend
+            // on the order of the lines of the table.
+            widened.sort();
+            let mut kept: Vec<Vec<String>> = Vec::with_capacity(widened.len());
+            for forms in widened.drain(..) {
+                if !held(kept.as_slice(), &forms) {
+                    kept.push(forms);
+                }
+            }
+            *widened = kept;
+        }
+        // A left word whose right words are all stop words widens nothing.
+        synonyms.retain(|_, widened| !widened.is_empty());
+        let stop_lefts = rules
+            .stop_words
+            .iter()
+            .filter(|stop| synonyms.contains_key(stop.as_str()))
+            .cloned()
+            .collect();
         Self {
             documents: index_documents,
             averages,
@@ -184,47 +226,40 @@ impl SearchIndex {
             weights: settings.field_weights,
             k1: settings.bm25_k1,
             b: settings.bm25_b,
-            synonyms: settings.synonyms.clone(),
+            synonyms,
+            stop_lefts,
         }
     }
 
     /// The commands that match `query`, best first, at most `limit`; equal scores keep the
     /// order of the catalogue, so the ranks are deterministic.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
-        // Each word of the query once, with its forms.
-        let mut terms: Vec<Vec<String>> = Vec::new();
-        let add = |terms: &mut Vec<Vec<String>>, word: &str| {
-            if !terms.iter().any(|forms| forms[0] == word) {
-                terms.push(forms(word, self.rules.stemming));
-            }
-        };
+        // Each word of the query once, with its forms: a word one of whose forms a term
+        // already holds adds nothing.
+        let mut terms: Vec<Cow<'_, [String]>> = Vec::new();
         for word in words(query, &self.rules) {
-            add(&mut terms, &word);
-        }
-        let lowered = query.to_lowercase();
-        let query_words: Vec<&str> = lowered
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|word| !word.is_empty())
-            .collect();
-        for (from, to) in &self.synonyms {
-            let present = query_words.contains(&from.as_str())
-                || terms.iter().any(|forms| forms.contains(from));
-            if present {
-                for word in words(to, &self.rules) {
-                    add(&mut terms, &word);
-                }
+            // A word repeated as written is held already: no forms to make for it.
+            if terms.iter().any(|term| term[0] == word) {
+                continue;
             }
+            let forms = forms(&word, self.rules.stemming);
+            if !held(terms.as_slice(), &forms) {
+                terms.push(Cow::Owned(forms));
+            }
+        }
+        if !self.synonyms.is_empty() {
+            self.widen(query, &mut terms);
         }
         let total = self.documents.len() as f64;
         // Per word, its forms some document holds, each with its inverse frequency.
-        let terms: Vec<Vec<(String, f64)>> = terms
-            .into_iter()
+        let terms: Vec<Vec<(&str, f64)>> = terms
+            .iter()
             .map(|forms| {
                 forms
-                    .into_iter()
+                    .iter()
                     .filter_map(|form| {
-                        let idf = self.idf(&form, total)?;
-                        Some((form, idf))
+                        let idf = self.idf(form, total)?;
+                        Some((form.as_str(), idf))
                     })
                     .collect::<Vec<_>>()
             })
@@ -251,6 +286,38 @@ impl SearchIndex {
         hits.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.rank.cmp(&b.rank)));
         hits.truncate(limit);
         hits
+    }
+
+    /// Widens `terms`, the words of `query`, by the right words of the synonyms whose left
+    /// word the query holds: as one of its words or one of their forms, or as a stop word
+    /// written in it. Only the words of the query are looked up, never the words a synonym
+    /// brings: the result does not depend on the order of the table, and no pair chains to
+    /// another. The right words are borrowed from the index, already cut.
+    fn widen<'a>(&'a self, query: &str, terms: &mut Vec<Cow<'a, [String]>>) {
+        let add = |terms: &mut Vec<Cow<'a, [String]>>, widened: &'a [Vec<String>]| {
+            for forms in widened {
+                if !held(terms.as_slice(), forms) {
+                    terms.push(Cow::Borrowed(forms.as_slice()));
+                }
+            }
+        };
+        let asked = terms.len();
+        for rank in 0..asked {
+            for form in 0..terms[rank].len() {
+                if let Some(widened) = self.synonyms.get(terms[rank][form].as_str()) {
+                    add(terms, widened);
+                }
+            }
+        }
+        // A stop word is no term of the query, but it may be a left word.
+        for stop in &self.stop_lefts {
+            let written = query
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word.chars().flat_map(char::to_lowercase).eq(stop.chars()));
+            if written && let Some(widened) = self.synonyms.get(stop.as_str()) {
+                add(terms, widened);
+            }
+        }
     }
 
     /// The inverse frequency of `term` among the `total` documents; `None` when none holds it.
@@ -295,16 +362,25 @@ mod tests {
         ]
     }
 
+    /// The default settings without the shipped table: the tests of the score do not move
+    /// with it.
+    fn plain() -> SearchSettings {
+        SearchSettings {
+            synonyms: Vec::new(),
+            ..SearchSettings::default()
+        }
+    }
+
     #[test]
     fn search_plural_folded() {
-        let index = SearchIndex::build(&catalogue(), &SearchSettings::default());
+        let index = SearchIndex::build(&catalogue(), &plain());
         assert_eq!(index.search("entities", 3)[0].rank, 0);
         assert_eq!(index.search("settings", 3)[0].rank, 1);
         let none = SearchIndex::build(
             &catalogue(),
             &SearchSettings {
                 stemming: Stemming::None,
-                ..SearchSettings::default()
+                ..plain()
             },
         );
         assert!(none.search("entities", 3).iter().all(|hit| hit.rank != 1));
@@ -349,7 +425,7 @@ mod tests {
             ["job.pause", "Pause a job.", "", ""],
             ["job.status", "Give the status of a job.", "", ""],
         ];
-        let index = SearchIndex::build(&documents, &SearchSettings::default());
+        let index = SearchIndex::build(&documents, &plain());
         assert_eq!(index.search("cameras", 1)[0].rank, 0);
         assert_eq!(index.search("pauses", 1)[0].rank, 1);
         assert_eq!(index.search("statuses", 1)[0].rank, 2);
@@ -357,7 +433,7 @@ mod tests {
 
     #[test]
     fn search_stop_words_ignored() {
-        let index = SearchIndex::build(&catalogue(), &SearchSettings::default());
+        let index = SearchIndex::build(&catalogue(), &plain());
         assert!(index.search("the of a", 3).is_empty());
         assert_eq!(index.search("the scene", 3)[0].rank, 2);
     }
@@ -368,13 +444,13 @@ mod tests {
             ["alpha.get", "Read beta.", "", ""],
             ["beta.get", "Read alpha.", "", ""],
         ];
-        let by_name = SearchIndex::build(&documents, &SearchSettings::default());
+        let by_name = SearchIndex::build(&documents, &plain());
         assert_eq!(by_name.search("beta", 2)[0].rank, 1);
         let by_summary = SearchIndex::build(
             &documents,
             &SearchSettings {
                 field_weights: [0.5, 3.0, 1.0, 1.0],
-                ..SearchSettings::default()
+                ..plain()
             },
         );
         assert_eq!(by_summary.search("beta", 2)[0].rank, 0);
@@ -382,14 +458,94 @@ mod tests {
 
     #[test]
     fn synonyms_widen_the_query() {
+        // `progress` is in no command: only the pair finds the command that holds `step`,
+        // and the plural of the query meets the left word.
+        assert!(
+            SearchIndex::build(&catalogue(), &plain())
+                .search("progresses", 3)
+                .is_empty()
+        );
         let index = SearchIndex::build(
             &catalogue(),
             &SearchSettings {
-                synonyms: vec![("advance".to_owned(), "step".to_owned())],
-                ..SearchSettings::default()
+                synonyms: vec![("progress".to_owned(), "step".to_owned())],
+                ..plain()
             },
         );
-        assert_eq!(index.search("advance", 3)[0].rank, 3);
+        assert_eq!(index.search("progresses", 3)[0].rank, 3);
+    }
+
+    #[test]
+    fn synonyms_never_chain_whatever_their_order() {
+        // `progress` → `step` and `step` → `entity`: the query `progresses` brings `step`
+        // only, in both orders of the table; `entity` would bring the first command, and a
+        // dead widening nothing, as `progress` is in no command.
+        let pairs = [
+            ("progress".to_owned(), "step".to_owned()),
+            ("step".to_owned(), "entity".to_owned()),
+        ];
+        let mut found = Vec::new();
+        for synonyms in [pairs.to_vec(), pairs.iter().rev().cloned().collect()] {
+            let index = SearchIndex::build(
+                &catalogue(),
+                &SearchSettings {
+                    synonyms,
+                    ..plain()
+                },
+            );
+            let hits = index.search("progresses", 4);
+            assert_eq!(
+                hits.iter().map(|hit| hit.rank).collect::<Vec<_>>(),
+                [3],
+                "only the command that holds `step`"
+            );
+            found.push(hits);
+        }
+        assert_eq!(found[0], found[1]);
+    }
+
+    #[test]
+    fn a_word_whose_form_is_held_counts_once() {
+        // `lists` holds the form `list`: the right word `list` of `view` adds nothing, and
+        // `steps` adds nothing after `step`.
+        let index = SearchIndex::build(
+            &catalogue(),
+            &SearchSettings {
+                synonyms: vec![("view".to_owned(), "list".to_owned())],
+                ..plain()
+            },
+        );
+        assert_eq!(index.search("view lists", 4), index.search("lists", 4));
+        assert_eq!(index.search("step steps", 4), index.search("step", 4));
+        assert_eq!(index.search("steps step", 4), index.search("steps", 4));
+    }
+
+    #[test]
+    fn right_word_kept_whatever_the_order_of_the_lines() {
+        // `list` and `lists` share a form, so one of them is kept for `view`; `lists` alone
+        // would score the second command higher, by its rarer form.
+        let documents = vec![
+            ["entity.list", "Give the entities.", "", ""],
+            ["frame.read", "Read the lists of the frame.", "", ""],
+            ["scene.read", "Read the scene.", "", ""],
+        ];
+        let pairs = [
+            ("view".to_owned(), "list".to_owned()),
+            ("view".to_owned(), "lists".to_owned()),
+        ];
+        let [first, second] =
+            [pairs.to_vec(), pairs.iter().rev().cloned().collect()].map(|synonyms| {
+                SearchIndex::build(
+                    &documents,
+                    &SearchSettings {
+                        synonyms,
+                        ..plain()
+                    },
+                )
+                .search("view", 3)
+            });
+        assert!(!first.is_empty());
+        assert_eq!(first, second);
     }
 
     #[test]
