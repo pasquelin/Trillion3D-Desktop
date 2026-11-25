@@ -7,19 +7,26 @@
 //! Each object of the resolution is found in the world by its final identity (the
 //! `StableIdentity` its entity carries). Each component it has is written as the document
 //! holds it, overrides applied, and as the world holds it, both in canonical text through the
-//! walk of the reflection; their fields are paired by the walk of the trees (`diff::tree`)
-//! and those whose texts differ are given. A reference to an entity is written as the
-//! identity of the object it names, on both sides. A component of role `authored` only the
-//! entity carries is said too, but the identity and the name, which the projection derives
-//! from the keys of the object.
+//! walk of the reflection, into two trees of one object; their fields are paired by one walk
+//! of the trees (`diff::tree`) per object, and those whose texts differ are given. A
+//! reference to an entity is written as the identity of the object it names, on both sides.
+//! A component of role `authored` only the entity carries is said too, but the identity and
+//! the name, which the projection derives from the keys of the object. An entity of the world
+//! that no object of the document names (made by the simulation) is not listed
+//! (amendment 18 point 4).
+//!
+//! What cannot be compared stays local: a component that cannot be read or written is said
+//! `Unwritable` and the comparison goes on; a reference, in the world, to an entity without
+//! identity makes only its field `Unwritable`, the other fields of the component compared.
 
 use t3dd_base::{RawHandle, StableId};
 use t3dd_collections::FastMap;
 use t3dd_ecs::{ComponentKey, EntityHandle, Name, Role, StableIdentity, World};
-use t3dd_reflect::{Reflect, value_as};
+use t3dd_reflect::{Reflect, TypeDesc, value_as};
 
 use crate::compose::{ComposeError, CompositionSources, Resolution, ValueScratch};
 use crate::diff::tree::{EntrySides, ObjectSides, TableSides, TreeVisitor, TreeWalk};
+use crate::document::walk::{each_handle_at, holds_entities};
 use crate::format::syntax::tree::{SourceTree, TableKind};
 use crate::format::{ComponentWriter, EntityIds};
 
@@ -34,8 +41,9 @@ pub enum ProjectionDifferenceKind {
     ComponentExtra,
     /// A field differs: its texts on each side.
     FieldChanged,
-    /// A value could not be written to be compared: a reference to an object the world does
-    /// not hold, a value the canonical writer refuses.
+    /// A component, or a field, could not be compared: a reference to an object the world
+    /// does not hold, or to an entity without identity (the field alone); a value the
+    /// canonical writer refuses; a component the world refuses to read.
     Unwritable,
 }
 
@@ -63,7 +71,7 @@ pub struct ProjectionDifference<'d> {
     pub entity: Option<EntityHandle>,
     /// The stable type name of the component.
     pub component: Option<&'d str>,
-    /// The field, for a field that differs.
+    /// The field, for a field that differs or cannot be compared.
     pub field: Option<&'d str>,
     /// The value in the document, in canonical text.
     pub document: Option<&'d str>,
@@ -80,6 +88,10 @@ pub struct ProjectionDiffReport {
     pub differences: u64,
 }
 
+/// What a reference to an entity without identity is written as, in the world: never
+/// compared, since its field is said `Unwritable` instead.
+const STAND_IN: StableId = StableId::from_parts(0, 0);
+
 /// The comparison of a document with a world: its buffers kept from one comparison to the
 /// next.
 #[derive(Default)]
@@ -88,13 +100,26 @@ pub struct ProjectionDiff {
     keys: Vec<ComponentKey>,
     /// The types of role `authored` an entity may carry beyond its object, for one comparison.
     authored: Vec<ComponentKey>,
-    /// One value per type, written from the document: made once, reused.
+    /// One value per type, written from the document: made once, reused while the types of
+    /// the build are the same (`stamp`).
     values: FastMap<ComponentKey, Box<dyn Reflect>>,
+    /// The stamp of the frozen types the values were made for: another registry, whose keys
+    /// may name other types, empties them.
+    stamp: Option<u64>,
     scratch: ValueScratch,
     writer: ComponentWriter,
+    /// The components of the object, as the document holds them.
     document: SourceTree,
+    /// The same, as the world holds them.
     world: SourceTree,
     walk: TreeWalk,
+    /// The fields of the object whose value, in the world, names an entity without identity:
+    /// by stable type name and field.
+    unidentified: Vec<(&'static str, &'static str)>,
+    /// The buffers of the walk of the references of a value.
+    path: String,
+    depths: Vec<usize>,
+    seen: Vec<&'static TypeDesc>,
 }
 
 impl ProjectionDiff {
@@ -105,7 +130,7 @@ impl ProjectionDiff {
 
     /// Compares the objects of `resolution` (of documents `sources` holds) with `world`,
     /// their components of `types` (every one when `None`), giving each difference to
-    /// `sink`.
+    /// `sink`. Only an error of the resolution itself stops it.
     pub fn diff(
         &mut self,
         resolution: &Resolution,
@@ -115,10 +140,15 @@ impl ProjectionDiff {
         sink: &mut dyn FnMut(&ProjectionDifference<'_>),
     ) -> Result<ProjectionDiffReport, ComposeError> {
         let frozen = world.types();
+        if self.stamp != Some(frozen.stamp()) {
+            self.values.clear();
+            self.stamp = Some(frozen.stamp());
+        }
         let derived = [frozen.key_of::<StableIdentity>(), frozen.key_of::<Name>()];
         let mut ids = WorldIds {
             world,
             identity: derived[0],
+            stand_in: false,
         };
         let mut report = ProjectionDiffReport::default();
         let wanted = |key: ComponentKey| types.is_none_or(|types| types.contains(&key));
@@ -165,54 +195,86 @@ impl ProjectionDiff {
                 id,
                 entity,
             };
+            self.unidentified.clear();
+            for tree in [&mut self.document, &mut self.world] {
+                tree.clear();
+                tree.begin_object(id);
+            }
             for at in 0..self.keys.len() {
                 let Some(&key) = self.keys.get(at) else {
                     break;
                 };
-                if !world.has(entity, key)? {
-                    let mut missing =
-                        difference(ProjectionDifferenceKind::ComponentMissing, id, Some(entity));
-                    missing.component = Some(frozen.name_of(key));
-                    given(missing);
+                let component = Some(frozen.name_of(key));
+                match world.has(entity, key) {
+                    Ok(true) => self.write_pair(&object, key, &mut ids, &mut given),
+                    Ok(false) => given(ProjectionDifference {
+                        component,
+                        ..difference(ProjectionDifferenceKind::ComponentMissing, id, Some(entity))
+                    }),
+                    Err(_) => given(ProjectionDifference {
+                        component,
+                        ..difference(ProjectionDifferenceKind::Unwritable, id, Some(entity))
+                    }),
+                }
+            }
+            for tree in [&mut self.document, &mut self.world] {
+                tree.end_object();
+            }
+            // One walk for every component of the object.
+            let mut fields = Fields {
+                id,
+                entity,
+                unidentified: &self.unidentified,
+                given: &mut given,
+            };
+            self.walk.walk_two(&self.document, &self.world, &mut fields);
+            for &key in &self.authored {
+                if self.keys.contains(&key) {
                     continue;
                 }
-                self.compare(&object, key, &mut ids, &mut given)?;
-            }
-            for &key in &self.authored {
-                if !self.keys.contains(&key) && world.has(entity, key)? {
-                    let mut found =
-                        difference(ProjectionDifferenceKind::ComponentExtra, id, Some(entity));
-                    found.component = Some(frozen.name_of(key));
-                    given(found);
-                }
+                let kind = match world.has(entity, key) {
+                    Ok(true) => ProjectionDifferenceKind::ComponentExtra,
+                    Ok(false) => continue,
+                    Err(_) => ProjectionDifferenceKind::Unwritable,
+                };
+                given(ProjectionDifference {
+                    component: Some(frozen.name_of(key)),
+                    ..difference(kind, id, Some(entity))
+                });
             }
         }
         Ok(report)
     }
 
-    /// Compares the component `key` of `object` with that of its entity.
-    fn compare(
+    /// Writes the component `key` of `object` into the tree of the document, then that of its
+    /// entity into the tree of the world; a component either side cannot give is said
+    /// `Unwritable` and left out of the walk (a table one tree holds is not compared).
+    fn write_pair(
         &mut self,
         object: &Compared<'_>,
         key: ComponentKey,
         ids: &mut WorldIds<'_>,
         given: &mut dyn FnMut(ProjectionDifference<'_>),
-    ) -> Result<(), ComposeError> {
+    ) {
         let world = ids.world;
-        let (id, entity) = (object.id, object.entity);
-        let name = world.types().name_of(key);
-        let mut unwritable = difference(ProjectionDifferenceKind::Unwritable, id, Some(entity));
-        unwritable.component = Some(name);
-        if !self.values.contains_key(&key) {
-            let Some(make) = world.types().decl(key)?.desc.default_value else {
-                given(unwritable);
-                return Ok(());
-            };
-            self.values.insert(key, make());
-        }
-        let Some(value) = self.values.get_mut(&key) else {
-            return Ok(());
+        let unwritable = ProjectionDifference {
+            component: Some(world.types().name_of(key)),
+            ..difference(
+                ProjectionDifferenceKind::Unwritable,
+                object.id,
+                Some(object.entity),
+            )
         };
+        let Some(make) = world
+            .types()
+            .decl(key)
+            .ok()
+            .and_then(|decl| decl.desc.default_value)
+        else {
+            given(unwritable);
+            return;
+        };
+        let value = self.values.entry(key).or_insert_with(make);
         let written = object.resolution.write_component(
             object.index,
             key,
@@ -223,43 +285,55 @@ impl ProjectionDiff {
         );
         match written {
             Ok(true) => {}
-            Ok(false) => return Ok(()),
-            Err(ComposeError::ReferenceUnmapped(_)) => {
+            Ok(false) => return,
+            Err(_) => {
                 given(unwritable);
-                return Ok(());
+                return;
             }
-            Err(error) => return Err(error),
         }
-        for tree in [&mut self.document, &mut self.world] {
-            tree.clear();
-            tree.begin_object(id);
-        }
-        let in_document = self
+        // A value the writer refuses leaves the tree as it was.
+        if self
             .writer
-            .write_component(&**value, ids, &mut self.document);
-        let in_world = {
-            let held = world.read_reflected(entity, key)?;
-            self.writer.write_component(&*held, ids, &mut self.world)
-        };
-        for tree in [&mut self.document, &mut self.world] {
-            tree.end_object();
-        }
-        if in_document.is_err() || in_world.is_err() {
+            .write_component(&**value, ids, &mut self.document)
+            .is_err()
+        {
             given(unwritable);
-            return Ok(());
+            return;
         }
-        let mut fields = Fields {
-            id,
-            entity,
-            component: name,
-            given,
+        let Ok(held) = world.read_reflected(object.entity, key) else {
+            given(unwritable);
+            return;
         };
-        self.walk.walk_two(&self.document, &self.world, &mut fields);
-        Ok(())
+        // The fields that name an entity without identity: written with a stand-in, said
+        // `Unwritable` by the walk, never compared.
+        let desc = held.type_desc();
+        if holds_entities(desc, &mut self.seen) {
+            let unidentified = &mut self.unidentified;
+            each_handle_at(
+                &*held,
+                (&mut self.path, &mut self.depths),
+                &mut |handle, path| {
+                    let top = path.split('.').next().unwrap_or(path);
+                    let field = desc.fields.iter().find(|field| field.name == top);
+                    if let Some(field) = field
+                        && ids.id_of(handle).is_none()
+                        && !unidentified.contains(&(desc.stable_name, field.name))
+                    {
+                        unidentified.push((desc.stable_name, field.name));
+                    }
+                },
+            );
+        }
+        ids.stand_in = true;
+        let in_world = self.writer.write_component(&*held, ids, &mut self.world);
+        ids.stand_in = false;
+        if in_world.is_err() {
+            given(unwritable);
+        }
     }
 }
 
-/// The object a component is compared for: where the resolution holds it, its entity.
+/// The object whose components are compared: where the resolution holds it, its entity.
 struct Compared<'r> {
     resolution: &'r Resolution,
     sources: &'r dyn CompositionSources,
@@ -289,6 +363,8 @@ const fn difference<'d>(
 struct WorldIds<'w> {
     world: &'w World,
     identity: Option<ComponentKey>,
+    /// Whether an entity without identity is written as `STAND_IN` rather than refused.
+    stand_in: bool,
 }
 
 impl EntityIds for WorldIds<'_> {
@@ -297,32 +373,38 @@ impl EntityIds for WorldIds<'_> {
     }
 
     fn id_of(&self, handle: RawHandle) -> Option<StableId> {
-        let value = self
-            .world
-            .read_reflected(EntityHandle::from_raw(handle), self.identity?)
-            .ok()?;
-        value_as::<StableIdentity>(&*value).map(|identity| identity.0)
+        let found = self
+            .identity
+            .and_then(|key| {
+                self.world
+                    .read_reflected(EntityHandle::from_raw(handle), key)
+                    .ok()
+            })
+            .and_then(|value| value_as::<StableIdentity>(&*value).map(|identity| identity.0));
+        found.or(self.stand_in.then_some(STAND_IN))
     }
 }
 
-/// The visitor of the fields of one component, written on both sides.
-struct Fields<'g> {
+/// The visitor of the fields of the components of one object, written on both sides.
+struct Fields<'g, 'u> {
     id: StableId,
     entity: EntityHandle,
-    component: &'static str,
+    unidentified: &'u [(&'static str, &'static str)],
     given: &'g mut dyn FnMut(ProjectionDifference<'_>),
 }
 
-impl<'t> TreeVisitor<'t> for Fields<'_> {
+impl<'t> TreeVisitor<'t> for Fields<'_, '_> {
     fn object(&mut self, _trees: &[&'t SourceTree], _object: &ObjectSides) -> bool {
         true
     }
 
     fn table(&mut self, _trees: &[&'t SourceTree], table: &TableSides<'t>) -> bool {
+        // A component one side could not give is already said.
         table.address.kind == TableKind::Component
+            && table.tables.iter().take(2).all(Option::is_some)
     }
 
-    fn entry(&mut self, trees: &[&'t SourceTree], _table: &TableSides<'t>, entry: &EntrySides<'t>) {
+    fn entry(&mut self, trees: &[&'t SourceTree], table: &TableSides<'t>, entry: &EntrySides<'t>) {
         let value = |rank: usize| {
             let tree = trees.get(rank)?;
             entry
@@ -332,17 +414,27 @@ impl<'t> TreeVisitor<'t> for Fields<'_> {
                 .flatten()
                 .map(|found| tree.value(&found))
         };
+        let component = table.address.name(0);
         let (document, world) = (value(0), value(1));
-        if document != world {
-            (self.given)(ProjectionDifference {
-                kind: ProjectionDifferenceKind::FieldChanged,
-                object: self.id,
-                entity: Some(self.entity),
-                component: Some(self.component),
-                field: Some(entry.key),
-                document,
-                world,
-            });
-        }
+        let unidentified = self
+            .unidentified
+            .iter()
+            .any(|&(name, field)| name == component && field == entry.key);
+        let kind = if unidentified {
+            ProjectionDifferenceKind::Unwritable
+        } else if document != world {
+            ProjectionDifferenceKind::FieldChanged
+        } else {
+            return;
+        };
+        (self.given)(ProjectionDifference {
+            kind,
+            object: self.id,
+            entity: Some(self.entity),
+            component: Some(component),
+            field: Some(entry.key),
+            document,
+            world: world.filter(|_| !unidentified),
+        });
     }
 }

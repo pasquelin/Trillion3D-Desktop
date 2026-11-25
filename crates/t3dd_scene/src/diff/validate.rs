@@ -26,9 +26,11 @@ use crate::compose::codes as compose_codes;
 use crate::diff::tree::MERGE_CONFLICT_PATH;
 use crate::document::{Document, DocumentRead, DocumentWriter};
 use crate::format::codes as format_codes;
-use crate::format::syntax::SourceTree;
+use crate::format::syntax::events::{DriveMode, Driver};
 use crate::format::syntax::position::{LineCursor, spot_at};
 use crate::format::syntax::tree::TableKind;
+use crate::format::syntax::value::{NodeKind, ROOT, ValueTree};
+use crate::format::syntax::{Blocks, SourceTree, cut_blocks};
 use crate::format::{ReadReport, RecordReader, Remark, Remarks, SceneError, SourceSpot};
 
 /// The codes of the validation.
@@ -181,26 +183,29 @@ impl Validation {
         }
     }
 
-    /// Adds one remark per conflict of a merge the header of a document `head` keeps, its
-    /// kind as subject and its object in its spot; its line found in `text` when the file is
-    /// given.
-    pub fn add_conflicts(&mut self, head: &SourceTree, text: Option<&str>) {
+    /// Adds one remark per conflict of a merge the header of a document `head` keeps (a
+    /// document open, whose file is not read again), its kind as subject and its object in
+    /// its spot.
+    pub fn add_conflicts(&mut self, head: &SourceTree) {
+        self.add_conflicts_at(head, None);
+    }
+
+    /// The same, each conflict at the header line of its table when `places` gives the text
+    /// read and the offset of each table, in the order of the file.
+    fn add_conflicts_at(&mut self, head: &SourceTree, places: Option<(&str, &[u32])>) {
         let mut lines = LineCursor::new();
-        let mut found = text.map(|text| {
-            memchr::memmem::find_iter(text.as_bytes(), CONFLICT_HEADER)
-                .filter(move |&at| opens_its_line(text, at))
-        });
+        let mut at = places.map(|(_, offsets)| offsets.iter());
         for table in head.trailer_tables() {
-            let conflict = table.kind() == (TableKind::Other { array: true })
+            let conflict = matches!(table.kind(), TableKind::Other { .. })
                 && head.name(table) == MERGE_CONFLICT_PATH;
             if !conflict {
                 continue;
             }
             let decoded = |key: &str| head.entry(table, key).and_then(|entry| head.text(entry));
-            let object = decoded("object").and_then(|text| StableId::parse(text).ok());
-            let at = found.as_mut().and_then(Iterator::next);
-            let spot = match (text, at) {
-                (Some(text), Some(at)) => lines.spot(text, at, object),
+            let object = decoded(CONFLICT_OBJECT).and_then(|text| StableId::parse(text).ok());
+            let offset = at.as_mut().and_then(Iterator::next);
+            let spot = match (places, offset) {
+                (Some((text, _)), Some(&offset)) => lines.spot(text, offset as usize, object),
                 _ => SourceSpot {
                     object,
                     ..SourceSpot::default()
@@ -209,7 +214,7 @@ impl Validation {
             self.remarks.add(
                 codes::CONFLICTS_PRESENT,
                 spot,
-                decoded("kind").unwrap_or_default(),
+                decoded(CONFLICT_KIND).unwrap_or_default(),
             );
         }
     }
@@ -225,33 +230,29 @@ impl Validation {
         }
     }
 
-    /// The remarks that fail the validation, once judged.
+    /// The remarks that fail the validation: those judged so, and those added since the
+    /// last judgement, never judged.
     pub fn denied(&self) -> impl Iterator<Item = &Remark> {
+        let judged = self.denied.iter().copied().chain(core::iter::repeat(true));
         self.remarks
             .list()
             .iter()
-            .zip(&self.denied)
-            .filter_map(|(remark, &denied)| denied.then_some(remark))
+            .zip(judged)
+            .filter_map(|(remark, denied)| denied.then_some(remark))
     }
 
-    /// Whether no remark fails the validation, once judged.
+    /// Whether no remark fails the validation: every remark judged, none denied. A remark
+    /// added after the judgement fails it until it is judged.
     pub fn passed(&self) -> bool {
-        !self.denied.contains(&true)
+        self.denied.len() == self.remarks.list().len() && !self.denied.contains(&true)
     }
 }
 
-/// The header line of a table that keeps a conflict of a merge.
-const CONFLICT_HEADER: &[u8] = b"[[merge_conflict]]";
+/// The key of a conflict of a merge that names its sort.
+const CONFLICT_KIND: &str = "kind";
 
-/// Whether the text at `at` opens its line: only spaces and tabs before it on the line.
-fn opens_its_line(text: &str, at: usize) -> bool {
-    let before = text.as_bytes().get(..at).unwrap_or_default();
-    before
-        .iter()
-        .rev()
-        .take_while(|&&byte| byte != b'\n')
-        .all(|&byte| byte == b' ' || byte == b'\t')
-}
+/// The key of a conflict of a merge that names its object.
+const CONFLICT_OBJECT: &str = "object";
 
 /// The validation of scene files: its buffers kept from one file to the next.
 #[derive(Default)]
@@ -261,6 +262,58 @@ pub struct Validator {
     report: ReadReport,
     writer: DocumentWriter,
     rewritten: String,
+    conflicts: ConflictPlaces,
+}
+
+/// Where the conflicts of a merge of a file lie, found by the reader of TOML: its buffers
+/// kept from one file to the next.
+#[derive(Default)]
+struct ConflictPlaces {
+    blocks: Blocks,
+    driver: Driver,
+    values: ValueTree,
+    /// The offset of the header line of each conflict, in the order of the file.
+    offsets: Vec<u32>,
+}
+
+impl ConflictPlaces {
+    /// Finds the conflicts of `text`: they end the file, so they lie in its last block, which
+    /// is read as TOML; each table's header line, whatever its spacing or quoting, and never a
+    /// line of a text value that looks like one.
+    fn find(&mut self, text: &str) {
+        self.offsets.clear();
+        cut_blocks(text, &mut self.blocks);
+        let last = self
+            .blocks
+            .objects
+            .last()
+            .unwrap_or(&self.blocks.header)
+            .clone();
+        let Some(piece) = text.get(last.clone()) else {
+            return;
+        };
+        self.values.clear();
+        if self
+            .driver
+            .run(piece, last.start, DriveMode::Full, &mut self.values)
+            .is_some()
+        {
+            return;
+        }
+        let Some(found) = self.values.find(ROOT, MERGE_CONFLICT_PATH) else {
+            return;
+        };
+        let header = |node: u32| self.values.node(node).map(|node| node.value_start);
+        match self.values.kind(found) {
+            NodeKind::List => {
+                for item in self.values.children(found) {
+                    self.offsets.extend(header(item));
+                }
+            }
+            NodeKind::Table => self.offsets.extend(header(found)),
+            _ => {}
+        }
+    }
 }
 
 impl Validator {
@@ -298,7 +351,12 @@ impl Validator {
                 &out.subject,
             );
         }
-        out.add_conflicts(self.document.head(), Some(text));
+        let head = self.document.head();
+        // The tables after the objects are read again only when there are some.
+        if !head.trailer_tables().is_empty() {
+            self.conflicts.find(text);
+            out.add_conflicts_at(head, Some((text, &self.conflicts.offsets)));
+        }
         if check_canonical {
             self.rewritten.clear();
             self.writer

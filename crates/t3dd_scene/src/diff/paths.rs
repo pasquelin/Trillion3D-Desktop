@@ -7,14 +7,15 @@
 
 use t3dd_base::STABLE_ID_TEXT_BYTES;
 
+use crate::document::id_text;
 use crate::format::syntax::tree::{ObjectNode, SourceTree};
 use crate::identity::write_segment;
 
 /// The buffers of the paths: kept from one path to the next.
 #[derive(Default)]
 pub(crate) struct TreePaths {
-    /// The object and its ancestors, from it up.
-    chain: Vec<ObjectNode>,
+    /// The ranks of the ancestors of the object, from its parent up.
+    chain: Vec<u32>,
     /// The stamp of the last path that met each object, by rank: a loop is met in one look.
     marks: Vec<u32>,
     stamp: u32,
@@ -26,7 +27,6 @@ impl TreePaths {
         out.clear();
         self.next_stamp(tree.objects.len());
         self.chain.clear();
-        self.chain.push(*object);
         self.mark(tree, object);
         let mut up = object.parent;
         while let Some(parent) = up {
@@ -43,18 +43,19 @@ impl TreePaths {
             let Some(node) = tree.objects.get(rank as usize) else {
                 break;
             };
-            self.chain.push(*node);
+            self.chain.push(rank);
             up = node.parent;
         }
-        for node in self.chain.iter().rev() {
+        let ancestors = self
+            .chain
+            .iter()
+            .rev()
+            .filter_map(|&rank| tree.objects.get(rank as usize));
+        for node in ancestors.chain(core::iter::once(object)) {
             out.push('/');
             match tree.object_name(node).filter(|name| !name.is_empty()) {
                 Some(name) => write_segment(name, out),
-                None => {
-                    let mut text = [0_u8; STABLE_ID_TEXT_BYTES];
-                    node.id.write_text(&mut text);
-                    out.push_str(core::str::from_utf8(&text).unwrap_or_default());
-                }
+                None => out.push_str(id_text(node.id, &mut [0_u8; STABLE_ID_TEXT_BYTES])),
             }
         }
     }

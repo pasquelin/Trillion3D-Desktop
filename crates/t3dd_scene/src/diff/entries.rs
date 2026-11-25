@@ -1,21 +1,29 @@
 //! The semantic comparison of two syntax trees (docs/design/scene.md §3.19, §9 `scene.diff`):
 //! each difference a typed entry, with the readable path of its object on each side.
 //!
-//! An object is compared by identity: moved (parent or order key changed) and renamed are one
-//! entry each, never a removal and an addition. An object added or removed is one entry, its
-//! components not listed. A component is compared by stable type name: added, removed,
+//! An object is compared by identity: moved (a new parent, a new order key: one entry each)
+//! and renamed, never a removal and an addition; its own keys by their canonical texts, so
+//! that two files whose texts differ always give an entry. An object added or removed is one
+//! entry, its components not listed; a track or a variant added or removed too, its curve and
+//! its overrides with it. A component is compared by stable type name: added, removed,
 //! migrated (its version changed), then its fields before and after. Overrides and tracks are
 //! compared by target, component and field; metadata, settings and the keys of the header by
-//! key; comments where they stand. The values are the canonical texts the trees hold.
+//! key; comments where they stand, which each entry says. The values are the canonical texts
+//! the trees hold.
 //!
 //! The entries come in the order of the walk (`diff::tree`): the same trees give the same
 //! entries in the same order. A window (`DiffWindow`) gives a page of them; all are counted,
 //! and the paths are written only for the entries given.
 
+use core::num::NonZeroU64;
+
 use t3dd_base::StableId;
 
 use crate::diff::paths::TreePaths;
-use crate::diff::tree::{EntrySides, ObjectSides, Place, TableSides, TreeVisitor, TreeWalk};
+use crate::diff::tree::{
+    ADDRESS_KEYS, COMPONENT, EntrySides, FIELD, INCLUDE_DOCUMENT, ObjectSides, Place, TARGET,
+    TableSides, TreeVisitor, TreeWalk, VARIANT_NAME,
+};
 use crate::document::{Document, DocumentWriter};
 use crate::format::SceneError;
 use crate::format::syntax::SyntaxReader;
@@ -135,7 +143,9 @@ pub struct DiffEntry<'d> {
     pub variant: Option<&'d str>,
     /// What holds the change: the stable type name of a component, or the component an
     /// override or a track changes; the name of a table of settings; for another table, its
-    /// label (`include`, `variant`, `removed`), its path, or the header line of a block kept.
+    /// label (`include`, `variant`, `removed`), its path, or the header line of a block kept;
+    /// where a key or a comment stands: `head` (the keys of the header), `keys` (the keys of
+    /// an object), `meta` (its metadata), `end` (the comments after everything).
     pub component: Option<&'d str>,
     /// For an override or a track, the object it aims at; for an inclusion, its document;
     /// for a variant, its name; for a removal of a cell, its object. Decoded.
@@ -144,8 +154,8 @@ pub struct DiffEntry<'d> {
     /// the metadata, of the header, the name of a setting; `parent` or `order` for a move,
     /// `name` for a renaming.
     pub field: Option<&'d str>,
-    /// Inside an override, a track, its curve (`curve.<key>`) or another table: the key of
-    /// the entry that changed.
+    /// Inside an override, a track, its curve (`curve`, `curve.<key>`) or another table:
+    /// the key of the entry that changed.
     pub key: Option<&'d str>,
     /// The value in the first tree, in canonical text; a version for a migration.
     pub before: Option<&'d str>,
@@ -177,19 +187,20 @@ impl DiffEntry<'_> {
 pub struct DiffWindow {
     /// The entries passed over first: the cursor of a page.
     pub skip: u64,
-    /// The most entries given (`scene.diff.max_entries` by default).
-    pub limit: u64,
+    /// The most entries given (`scene.diff.max_entries` by default): at least one, so that
+    /// a cursor that follows the pages always moves on.
+    pub limit: NonZeroU64,
 }
 
 impl DiffWindow {
     /// Every entry.
     pub const ALL: Self = Self {
         skip: 0,
-        limit: u64::MAX,
+        limit: NonZeroU64::MAX,
     };
 
     fn holds(self, index: u64) -> bool {
-        index >= self.skip && index - self.skip < self.limit
+        index >= self.skip && index - self.skip < self.limit.get()
     }
 }
 
@@ -205,7 +216,7 @@ pub struct DiffReport {
 impl DiffReport {
     /// The cursor of the page after `window`, when there are entries past it.
     pub fn next(&self, window: DiffWindow) -> Option<u64> {
-        let end = window.skip.saturating_add(window.limit);
+        let end = window.skip.saturating_add(window.limit.get());
         (end < self.total).then_some(end)
     }
 }
@@ -265,7 +276,7 @@ impl SceneDiff {
             composed,
             current: None,
             paths_ready: false,
-            track: None,
+            owner: None,
         };
         walk.walk_two(a, b, &mut compare);
         compare.report
@@ -273,6 +284,9 @@ impl SceneDiff {
 
     /// Builds into `out` the syntax tree `document` would have once written: its canonical
     /// text read again by syntax, what a comparison of a document open with a file reads.
+    /// The tree the writer builds is not that tree: a block the code does not know is a kept
+    /// block there, a component in the file read again, and the two would differ where the
+    /// files do not (test `a_document_with_a_kept_block_compares_as_its_file`).
     pub fn document_tree(
         &mut self,
         document: &Document,
@@ -314,8 +328,32 @@ const SCHEMA: &str = "#:schema";
 /// parent and its order are a renaming or a move.
 const OBJECT_OWN_KEYS: [&str; 4] = ["id", NAME, PARENT, ORDER];
 
-/// The keys that name an override or a track: equal on both sides, by the pairing.
-const ADDRESS_KEYS: [&str; 3] = ["target", "component", "field"];
+/// The key of a curve that says its kind.
+const CURVE_KIND: &str = "kind";
+
+/// The key of the curve of a track.
+const CURVE: &str = "curve";
+
+/// Where a comment of the keys of the header stands.
+const HEAD_LABEL: &str = "head";
+
+/// Where a comment of the keys of an object stands.
+const KEYS_LABEL: &str = "keys";
+
+/// Where a comment of the metadata of an object stands.
+const META_LABEL: &str = "meta";
+
+/// Where a comment after everything stands.
+const END_LABEL: &str = "end";
+
+/// The label of an inclusion, a table of the header that names no component.
+const INCLUDE_LABEL: &str = "include";
+
+/// The label of a variant.
+const VARIANT_LABEL: &str = "variant";
+
+/// The label of an object a delta of a cell removes.
+const REMOVED_LABEL: &str = "removed";
 
 /// The visitor of one comparison.
 struct Compare<'c, 's> {
@@ -329,9 +367,21 @@ struct Compare<'c, 's> {
     /// The object walked, and whether its paths are written.
     current: Option<ObjectSides>,
     paths_ready: bool,
-    /// The track walked last, by the rank of the tree that holds it: what its curve, walked
-    /// right after it, is named by.
-    track: Option<(usize, Table)>,
+    /// The track or the variant walked last, while its children (its curve, its overrides),
+    /// walked right after it, are.
+    owner: Option<Owner>,
+}
+
+/// A track or a variant, while its children are walked.
+#[derive(Clone, Copy, Debug)]
+struct Owner {
+    kind: TableKind,
+    /// The rank of the first tree that holds it, and its table there: what a curve is named
+    /// by.
+    rank: usize,
+    table: Table,
+    /// Whether both trees hold it: otherwise its children count in its own entry.
+    both: bool,
 }
 
 impl Compare<'_, '_> {
@@ -411,6 +461,7 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
     fn object(&mut self, trees: &[&'t SourceTree], object: &ObjectSides) -> bool {
         self.current = Some(*object);
         self.paths_ready = false;
+        self.owner = None;
         let id = Some(object.id);
         let (Some(tree_a), Some(tree_b)) = (trees.first().copied(), trees.get(1).copied()) else {
             return false;
@@ -435,26 +486,23 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
             (Some(a), Some(b)) => (a, b),
             (None, None) => return false,
         };
-        let moved = if a.parent != b.parent {
-            Some(PARENT)
-        } else if tree_a.object_order(&a) != tree_b.object_order(&b) {
-            Some(ORDER)
-        } else {
-            None
-        };
-        if let Some(field) = moved {
-            let mut entry = DiffEntry::of(DiffEntryKind::ObjectMoved, id);
-            entry.field = Some(field);
-            entry.before = key_value(tree_a, &a, field);
-            entry.after = key_value(tree_b, &b, field);
-            self.emit(trees, entry, Written::Nothing);
-        }
-        if tree_a.object_name(&a) != tree_b.object_name(&b) {
-            let mut entry = DiffEntry::of(DiffEntryKind::ObjectRenamed, id);
-            entry.field = Some(NAME);
-            entry.before = key_value(tree_a, &a, NAME);
-            entry.after = key_value(tree_b, &b, NAME);
-            self.emit(trees, entry, Written::Nothing);
+        // The canonical texts of the keys, never their decoded forms: an empty name and no
+        // name, two texts no reader takes for a parent, differ all the same. A new parent and
+        // a new rank are two entries.
+        let own = [
+            (PARENT, DiffEntryKind::ObjectMoved),
+            (ORDER, DiffEntryKind::ObjectMoved),
+            (NAME, DiffEntryKind::ObjectRenamed),
+        ];
+        for (field, kind) in own {
+            let (before, after) = (key_value(tree_a, &a, field), key_value(tree_b, &b, field));
+            if before != after {
+                let mut entry = DiffEntry::of(kind, id);
+                entry.field = Some(field);
+                entry.before = before;
+                entry.after = after;
+                self.emit(trees, entry, Written::Nothing);
+            }
         }
         true
     }
@@ -470,8 +518,23 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
         let kind = table.address.kind;
         let a = table.tables[0];
         let b = table.tables[1];
-        if kind == TableKind::Track {
-            self.track = Some((usize::from(a.is_none()), held.1));
+        match kind {
+            TableKind::Track | TableKind::Variant => {
+                self.owner = Some(Owner {
+                    kind,
+                    rank: usize::from(a.is_none()),
+                    table: held.1,
+                    both: a.is_some() && b.is_some(),
+                });
+            }
+            // The curve of a track, the overrides of a variant, one tree holds: in the entry
+            // of their owner, added or removed with them.
+            TableKind::Curve | TableKind::VariantOverride => {
+                if !self.owner.is_some_and(|owner| owner.both) {
+                    return false;
+                }
+            }
+            _ => self.owner = None,
         }
         let owner = self.owner_of(trees, kind);
         let object = object_of(table.place);
@@ -485,7 +548,10 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
             (tree_a, a.map(|table| Comments::of_table(&table))),
             (tree_b, b.map(|table| Comments::of_table(&table))),
         ) {
-            let entry = named(DiffEntryKind::CommentChanged);
+            let mut entry = named(DiffEntryKind::CommentChanged);
+            if kind == TableKind::Curve {
+                entry.key = Some(CURVE);
+            }
             self.emit(trees, entry, Written::Nothing);
         }
         match kind {
@@ -529,9 +595,9 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
                 _ => {
                     let mut named = named(one_sided(kind, a.is_some()));
                     if kind == TableKind::Curve {
-                        named.key = Some("curve");
-                        named.before = a.and_then(|a| shown(tree_a, &a, "kind"));
-                        named.after = b.and_then(|b| shown(tree_b, &b, "kind"));
+                        named.key = Some(CURVE);
+                        named.before = a.and_then(|a| shown(tree_a, &a, CURVE_KIND));
+                        named.after = b.and_then(|b| shown(tree_b, &b, CURVE_KIND));
                     } else {
                         named.before = a.map(|a| first_value(tree_a, &a));
                         named.after = b.map(|b| first_value(tree_b, &b));
@@ -592,7 +658,12 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
         }
         if comments {
             named.kind = DiffEntryKind::CommentChanged;
-            self.emit(trees, named, Written::Nothing);
+            let key = if kind == TableKind::Curve {
+                Written::CurveKey
+            } else {
+                Written::Nothing
+            };
+            self.emit(trees, named, key);
         }
         if let Some(written) = written {
             named.kind = changed(kind);
@@ -695,29 +766,31 @@ fn name_entry<'t>(
             address(tree, table, &mut entry);
             entry.variant = Some(variant);
         }
-        // A table of the header that names no component: its label.
+        // A table that names no component: its label, so that an entry says where it stands.
         TableKind::Include => {
-            entry.component = Some("include");
-            entry.target = shown(tree, table, "document");
+            entry.component = Some(INCLUDE_LABEL);
+            entry.target = shown(tree, table, INCLUDE_DOCUMENT);
         }
         TableKind::Variant => {
-            entry.component = Some("variant");
-            entry.target = shown(tree, table, "name");
+            entry.component = Some(VARIANT_LABEL);
+            entry.target = shown(tree, table, VARIANT_NAME);
         }
         TableKind::Removed => {
-            entry.component = Some("removed");
-            entry.target = shown(tree, table, "target");
+            entry.component = Some(REMOVED_LABEL);
+            entry.target = shown(tree, table, TARGET);
         }
-        TableKind::Head | TableKind::ObjectKeys | TableKind::Meta => {}
+        TableKind::Head => entry.component = Some(HEAD_LABEL),
+        TableKind::ObjectKeys => entry.component = Some(KEYS_LABEL),
+        TableKind::Meta => entry.component = Some(META_LABEL),
     }
     entry
 }
 
 /// The target, component and field of an override or a track, decoded.
 fn address<'t>(tree: &'t SourceTree, table: &Table, entry: &mut DiffEntry<'t>) {
-    entry.target = shown(tree, table, "target");
-    entry.component = shown(tree, table, "component");
-    entry.field = shown(tree, table, "field");
+    entry.target = shown(tree, table, TARGET);
+    entry.component = shown(tree, table, COMPONENT);
+    entry.field = shown(tree, table, FIELD);
 }
 
 /// The decoded text of the entry `key` of `table`, or its canonical value when it is no text.
@@ -727,7 +800,8 @@ fn shown<'t>(tree: &'t SourceTree, table: &Table, key: &str) -> Option<&'t str> 
 }
 
 /// The value of the first entry of `table` that does not name it: what an override, an
-/// inclusion, a variant added or removed holds.
+/// inclusion, a variant added or removed shows, its other keys not listed (as an object added
+/// is one entry, its components not listed).
 fn first_value<'t>(tree: &'t SourceTree, table: &Table) -> &'t str {
     tree.entries(table)
         .iter()
@@ -790,8 +864,10 @@ impl Compare<'_, '_> {
         trees: &[&'t SourceTree],
         kind: TableKind,
     ) -> Option<(&'t SourceTree, Table)> {
-        let (rank, track) = self.track.filter(|_| kind == TableKind::Curve)?;
-        trees.get(rank).map(|tree| (*tree, track))
+        let owner = self
+            .owner
+            .filter(|owner| kind == TableKind::Curve && owner.kind == TableKind::Track)?;
+        trees.get(owner.rank).map(|tree| (*tree, owner.table))
     }
 
     /// Reports the comments after everything that differ.
@@ -799,11 +875,9 @@ impl Compare<'_, '_> {
         if let (Some(a), Some(b)) = (trees.first(), trees.get(1))
             && !a.tail_comments().eq(b.tail_comments())
         {
-            self.emit(
-                trees,
-                DiffEntry::of(DiffEntryKind::CommentChanged, None),
-                Written::Nothing,
-            );
+            let mut entry = DiffEntry::of(DiffEntryKind::CommentChanged, None);
+            entry.component = Some(END_LABEL);
+            self.emit(trees, entry, Written::Nothing);
         }
     }
 }

@@ -36,7 +36,9 @@ mod validate;
 #[cfg(feature = "engine")]
 pub use entries::{DiffEntry, DiffEntryKind, DiffReport, DiffWindow, SceneDiff, diff_trees};
 #[cfg(feature = "engine")]
-pub use projection::{ProjectionDiff, ProjectionDifference, ProjectionDifferenceKind};
+pub use projection::{
+    ProjectionDiff, ProjectionDiffReport, ProjectionDifference, ProjectionDifferenceKind,
+};
 #[cfg(feature = "engine")]
 pub use text::write_entry_line;
 #[cfg(feature = "engine")]

@@ -39,14 +39,23 @@ pub const NAME_PARTS: usize = 5;
 pub const MERGE_CONFLICT_PATH: &str = "merge_conflict";
 
 /// The key of an inclusion that names its document.
-const INCLUDE_DOCUMENT: &str = "document";
+pub(crate) const INCLUDE_DOCUMENT: &str = "document";
 
 /// The key of a variant that names it.
-const VARIANT_NAME: &str = "name";
+pub(crate) const VARIANT_NAME: &str = "name";
+
+/// The key of an override, a track, a removed object that names the object aimed at.
+pub(crate) const TARGET: &str = "target";
+
+/// The key of an override or a track that names the component it changes.
+pub(crate) const COMPONENT: &str = "component";
+
+/// The key of an override or a track that names the field it changes.
+pub(crate) const FIELD: &str = "field";
 
 /// The keys that name an override, a track, a removed object: the object aimed at, the
 /// component, the field.
-const ADDRESS_KEYS: [&str; 3] = ["target", "component", "field"];
+pub(crate) const ADDRESS_KEYS: [&str; 3] = [TARGET, COMPONENT, FIELD];
 
 /// The keys that name a conflict of a merge, after its path.
 const CONFLICT_KEYS: [&str; 4] = ["kind", "object", "component", "field"];
@@ -172,8 +181,8 @@ fn group_of(kind: TableKind, merge_conflict: bool) -> u8 {
         TableKind::Override => 8,
         TableKind::Meta => 9,
         TableKind::Removed => 10,
+        TableKind::Other { .. } if merge_conflict => 13,
         TableKind::Other { array: false } => 11,
-        TableKind::Other { array: true } if merge_conflict => 13,
         TableKind::Other { array: true } => 12,
     }
 }
@@ -562,7 +571,8 @@ impl Side {
         let mut owner_of_override = NONE;
         for (index, table) in tables.iter().enumerate() {
             let at = to_u32(index);
-            let merge_conflict = table.kind == (TableKind::Other { array: true })
+            // A conflict of a merge, written as a list of tables or, by hand, as one table.
+            let merge_conflict = matches!(table.kind, TableKind::Other { .. })
                 && tree.slice(table.name) == MERGE_CONFLICT_PATH;
             let mut keyed = Keyed {
                 group: group_of(table.kind, merge_conflict),

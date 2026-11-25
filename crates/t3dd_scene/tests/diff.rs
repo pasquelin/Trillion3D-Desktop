@@ -245,15 +245,15 @@ impl<'t> TreeVisitor<'t> for Quiet {
 
 #[test]
 fn walk_of_a_file_with_itself_pairs_every_table_on_both_sides() -> Outcome {
-    for (path, text) in common::golden("v1")? {
+    let files = common::golden("v1")?;
+    assert!(!files.is_empty(), "the golden files of version 1");
+    for (path, text) in files {
         let tree = tree_of(&text)?;
         let mut pairings = Pairings::default();
         TreeWalk::new().walk_two(&tree, &tree, &mut pairings);
+        // `held` writes one mark per side the walk can hold: two of three here.
         assert!(
-            pairings
-                .lines
-                .iter()
-                .all(|line| line.ends_with(" xx") || line.ends_with(" xx-")),
+            pairings.lines.iter().all(|line| line.ends_with(" xx-")),
             "{}: {:#?}",
             path.display(),
             pairings.lines
@@ -269,7 +269,9 @@ fn walk_of_a_file_with_itself_pairs_every_table_on_both_sides() -> Outcome {
             .lines
             .iter()
             .filter(|line| {
-                line.contains("table ") || line.starts_with("head") || line.starts_with("trailer")
+                line.starts_with("  table ")
+                    || line.starts_with("head ")
+                    || line.starts_with("trailer ")
             })
             .count();
         assert_eq!(walked, tables, "{}", path.display());
@@ -281,12 +283,15 @@ fn walk_of_a_file_with_itself_pairs_every_table_on_both_sides() -> Outcome {
 
 #[cfg(feature = "engine")]
 mod engine {
+    use core::num::NonZeroU64;
+
     use super::{Outcome, tree_of};
     use crate::common;
 
     use t3dd_base::StableId;
     use t3dd_ecs::{
-        Component, EcsFacts, EcsRules, FrozenTypes, ReflectedValues, StableIdentity, World,
+        Component, EcsFacts, EcsRules, EntityHandle, FrozenTypes, ReflectedValues, StableIdentity,
+        World,
     };
     use t3dd_scene::compose::{
         CompositionSources, Resolution, ResolveContext, ResolveLimits, Resolver,
@@ -311,6 +316,8 @@ mod engine {
     #[derive(Clone, Debug, PartialEq, Eq)]
     struct Seen {
         kind: DiffEntryKind,
+        object: Option<StableId>,
+        variant: Option<String>,
         path_a: Option<String>,
         path_b: Option<String>,
         component: Option<String>,
@@ -326,6 +333,8 @@ mod engine {
             let own = |text: Option<&str>| text.map(str::to_owned);
             Self {
                 kind: entry.kind,
+                object: entry.object,
+                variant: own(entry.variant),
                 path_a: own(entry.path_a),
                 path_b: own(entry.path_b),
                 component: own(entry.component),
@@ -502,6 +511,8 @@ label = "box"
     fn bare(kind: DiffEntryKind) -> Seen {
         Seen {
             kind,
+            object: None,
+            variant: None,
             path_a: None,
             path_b: None,
             component: None,
@@ -517,12 +528,18 @@ label = "box"
         Some(text.to_owned())
     }
 
+    /// The object of rank `rank` of the scenes of these tests.
+    fn object(rank: u64) -> Option<StableId> {
+        Some(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank))
+    }
+
     #[test]
     fn diff_reports_moved_and_renamed() -> Outcome {
         let (a, b) = (tree_of(BEFORE)?, tree_of(AFTER)?);
         let (seen, _, report) = entries(&a, &b);
         // The crate moved: one entry, with its path on each side; never removed then added.
         let moved = Seen {
+            object: object(0x2a),
             path_a: some("/Level/Crate"),
             path_b: some("/Shelf/Crate"),
             field: some("parent"),
@@ -531,6 +548,7 @@ label = "box"
             ..bare(DiffEntryKind::ObjectMoved)
         };
         let renamed = Seen {
+            object: object(0x2b),
             path_a: some("/Level/Lamp"),
             path_b: some("/Level/Light"),
             field: some("name"),
@@ -539,16 +557,19 @@ label = "box"
             ..bare(DiffEntryKind::ObjectRenamed)
         };
         let crate_paths = Seen {
+            object: object(0x2a),
             path_a: some("/Level/Crate"),
             path_b: some("/Shelf/Crate"),
             ..bare(DiffEntryKind::FieldChanged)
         };
         let lamp_paths = Seen {
+            object: object(0x2b),
             path_a: some("/Level/Lamp"),
             path_b: some("/Level/Light"),
             ..bare(DiffEntryKind::FieldChanged)
         };
         let box_paths = Seen {
+            object: object(0x2f),
             path_a: some("/Level/Box"),
             path_b: some("/Level/Box"),
             ..bare(DiffEntryKind::FieldChanged)
@@ -562,6 +583,15 @@ label = "box"
                 ..bare(DiffEntryKind::SettingsChanged)
             },
             moved,
+            Seen {
+                object: object(0x2a),
+                path_a: some("/Level/Crate"),
+                path_b: some("/Shelf/Crate"),
+                field: some("order"),
+                before: some("\"a0\""),
+                after: some("\"a1\""),
+                ..bare(DiffEntryKind::ObjectMoved)
+            },
             Seen {
                 component: some("test.crate"),
                 field: some("mass"),
@@ -587,16 +617,19 @@ label = "box"
             },
             Seen {
                 kind: DiffEntryKind::MetaChanged,
+                component: some("meta"),
                 field: some("supplier"),
                 before: some("\"north\""),
                 after: some("\"south\""),
                 ..lamp_paths
             },
             Seen {
+                object: object(0x2c),
                 path_a: some("/Shelf/Old"),
                 ..bare(DiffEntryKind::ObjectRemoved)
             },
             Seen {
+                object: object(0x2e),
                 path_a: some("/Level/Tower"),
                 path_b: some("/Level/Tower"),
                 target: some("291f00000000beef-0000000000000003"),
@@ -632,20 +665,15 @@ label = "box"
                 ..box_paths
             },
             Seen {
+                object: object(0x2d),
                 path_b: some("/Level/New"),
                 ..bare(DiffEntryKind::ObjectAdded)
             },
         ];
+        // The move is two entries (parent, rank), never a removal and an addition.
         assert_eq!(seen, expected);
-        assert_eq!(report.total, 14);
-        assert_eq!(report.given, 14);
-        assert!(
-            !seen
-                .iter()
-                .any(|entry| entry.path_a.as_deref() == Some("/Level/Crate")
-                    && entry.kind == DiffEntryKind::ObjectRemoved),
-            "a move is no removal"
-        );
+        assert_eq!(report.total, 15);
+        assert_eq!(report.given, 15);
         Ok(())
     }
 
@@ -658,11 +686,12 @@ label = "box"
         let expected = concat!(
             "settings_changed values frame.sim.rate_hz: 60 -> 30\n",
             "object_moved /Level/Crate -> /Shelf/Crate parent: \"1f2c4a1b7e3d5f60-0000000000000007\" -> \"1f2c4a1b7e3d5f60-0000000000000008\"\n",
+            "object_moved /Level/Crate -> /Shelf/Crate order: \"a0\" -> \"a1\"\n",
             "field_changed /Level/Crate -> /Shelf/Crate test.crate mass: 1.0 -> 2.0\n",
             "track_changed /Level/Crate -> /Shelf/Crate test.placement@1 position (curve.kind): \"linear\" -> \"step\"\n",
             "object_renamed /Level/Lamp -> /Level/Light name: \"Lamp\" -> \"Light\"\n",
             "component_added /Level/Lamp -> /Level/Light test.lamp: (none) -> 3\n",
-            "meta_changed /Level/Lamp -> /Level/Light supplier: \"north\" -> \"south\"\n",
+            "meta_changed /Level/Lamp -> /Level/Light meta supplier: \"north\" -> \"south\"\n",
             "object_removed /Shelf/Old\n",
             "override_changed /Level/Tower test.crate@2 291f00000000beef-0000000000000003 label (value): \"old\" -> \"new\"\n",
             "comment_changed /Level/Box test.crate\n",
@@ -690,7 +719,9 @@ label = "box"
 
     #[test]
     fn diff_of_a_file_with_itself_is_empty() -> Outcome {
-        for (path, text) in common::golden("v1")? {
+        let files = common::golden("v1")?;
+        assert!(!files.is_empty(), "the golden files of version 1");
+        for (path, text) in files {
             let (a, b) = (tree_of(&text)?, tree_of(&text)?);
             let (seen, _, report) = entries(&a, &b);
             assert!(seen.is_empty(), "{}: {seen:#?}", path.display());
@@ -704,16 +735,32 @@ label = "box"
         let (a, b) = (tree_of(BEFORE)?, tree_of(AFTER)?);
         let (all, _, _) = entries(&a, &b);
         let mut diff = SceneDiff::new();
-        let window = DiffWindow { skip: 3, limit: 4 };
+        let page_of = |skip: u64, limit: u64| -> Result<DiffWindow, &'static str> {
+            Ok(DiffWindow {
+                skip,
+                limit: NonZeroU64::new(limit).ok_or("a page of one entry at least")?,
+            })
+        };
+        let window = page_of(3, 4)?;
         let mut page = Vec::new();
         let report = diff.diff(&a, &b, window, &mut |entry| page.push(Seen::of(entry)));
-        assert_eq!(report.total, 14);
+        assert_eq!(report.total, 15);
         assert_eq!(report.given, 4);
         assert_eq!(report.next(window), Some(7));
         assert_eq!(page.as_slice(), all.get(3..7).ok_or("the page")?);
-        let last = DiffWindow { skip: 12, limit: 4 };
+        let last = page_of(12, 4)?;
         let report = diff.diff(&a, &b, last, &mut |_| {});
-        assert_eq!((report.given, report.next(last)), (2, None));
+        assert_eq!((report.given, report.next(last)), (3, None));
+        // A cursor that follows pages of one entry sees each entry once, and ends.
+        let mut followed = Vec::new();
+        let mut cursor = Some(0);
+        while let Some(skip) = cursor {
+            let window = page_of(skip, 1)?;
+            let report = diff.diff(&a, &b, window, &mut |entry| followed.push(Seen::of(entry)));
+            cursor = report.next(window);
+            assert!(followed.len() <= all.len(), "the cursor moves on");
+        }
+        assert_eq!(followed, all);
         Ok(())
     }
 
@@ -1126,6 +1173,609 @@ order = "a2"
                 ProjectionDifferenceKind::EntityMissing,
             ]
         );
+        Ok(())
+    }
+
+    // ---- what the first review settled (amendment 18) ----
+
+    /// The entries between two texts, read by syntax.
+    fn compare(a: &str, b: &str) -> Result<(Vec<Seen>, String), Box<dyn std::error::Error>> {
+        let (seen, text, _) = entries(&tree_of(a)?, &tree_of(b)?);
+        Ok((seen, text))
+    }
+
+    /// One object of identity `…2a`, with `keys` after its identity.
+    fn object_with(keys: &str) -> String {
+        format!(
+            "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"1f2c4a1b7e3d5f60-000000000000002a\"\n{keys}"
+        )
+    }
+
+    #[test]
+    fn own_keys_differ_by_their_canonical_text() -> Outcome {
+        // An empty name against no name, an order that is no text: never a silent difference.
+        let (seen, _) = compare(
+            &object_with("name = \"\"\norder = 1\n"),
+            &object_with("order = 2\n"),
+        )?;
+        let kinds: Vec<_> = seen
+            .iter()
+            .map(|entry| {
+                (
+                    entry.kind,
+                    entry.field.clone(),
+                    entry.before.clone(),
+                    entry.after.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (
+                    DiffEntryKind::ObjectMoved,
+                    some("order"),
+                    some("1"),
+                    some("2")
+                ),
+                (
+                    DiffEntryKind::ObjectRenamed,
+                    some("name"),
+                    some("\"\""),
+                    None
+                ),
+            ]
+        );
+        // Two parents no reader accepts, in trees built by hand: still said.
+        let built = |parent: &str| {
+            let mut tree = SourceTree::new();
+            tree.begin_head();
+            tree.end_head();
+            tree.begin_object(StableId::from_parts(1, 2));
+            tree.push_text("parent", parent);
+            tree.end_object();
+            tree
+        };
+        let (seen, _, report) = entries(&built("x"), &built("y"));
+        assert_eq!(report.total, 1, "{seen:#?}");
+        let moved = seen.first().ok_or("the move")?;
+        assert_eq!(moved.kind, DiffEntryKind::ObjectMoved);
+        assert_eq!(
+            (moved.before.as_deref(), moved.after.as_deref()),
+            (Some("\"x\""), Some("\"y\""))
+        );
+        Ok(())
+    }
+
+    const BARE: &str = r#"format = "t3dd.scene.v1"
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002a"
+name = "Crate"
+"#;
+
+    const WITH_TRACK_AND_VARIANT: &str = r#"format = "t3dd.scene.v1"
+
+[[variant]]
+name = "loaded"
+
+[[variant.override]]
+target = "1f2c4a1b7e3d5f60-0000000000000009"
+component = "test.crate@2"
+field = "mass"
+value = 9.0
+
+[[variant.override]]
+target = "1f2c4a1b7e3d5f60-0000000000000009"
+component = "test.crate@2"
+field = "label"
+value = "loaded"
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002a"
+name = "Crate"
+
+[[object.track]]
+component = "test.placement@1"
+field = "position"
+
+[object.track.curve]
+kind = "linear"
+"#;
+
+    #[test]
+    fn an_added_track_or_variant_is_one_entry() -> Outcome {
+        let (added, _) = compare(BARE, WITH_TRACK_AND_VARIANT)?;
+        let kinds: Vec<_> = added.iter().map(|entry| entry.kind).collect();
+        assert_eq!(
+            kinds,
+            [DiffEntryKind::HeaderChanged, DiffEntryKind::TrackAdded],
+            "{added:#?}"
+        );
+        let (removed, _) = compare(WITH_TRACK_AND_VARIANT, BARE)?;
+        let kinds: Vec<_> = removed.iter().map(|entry| entry.kind).collect();
+        assert_eq!(
+            kinds,
+            [DiffEntryKind::HeaderChanged, DiffEntryKind::TrackRemoved]
+        );
+        Ok(())
+    }
+
+    const COMMENTED: &str = r#"format = "t3dd.scene.v1"
+
+# The crate
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002a"
+name = "Crate"
+
+[[object.track]]
+component = "test.placement@1"
+field = "position"
+
+[object.track.curve]
+kind = "linear" # eased
+
+# Who sells it
+[object.meta]
+supplier = "north"
+
+# The end
+"#;
+
+    #[test]
+    fn comments_say_where_they_stand() -> Outcome {
+        let changed = COMMENTED
+            .replace("# The crate", "# The box")
+            .replace("# eased", "# sharp")
+            .replace("# Who sells it", "# Who sold it")
+            .replace("# The end", "# The very end");
+        let (seen, _) = compare(COMMENTED, &changed)?;
+        assert!(
+            seen.iter()
+                .all(|entry| entry.kind == DiffEntryKind::CommentChanged),
+            "{seen:#?}"
+        );
+        let places: Vec<_> = seen
+            .iter()
+            .map(|entry| {
+                (
+                    entry.component.clone(),
+                    entry.field.clone(),
+                    entry.key.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            places,
+            [
+                (some("keys"), None, None),
+                (
+                    some("test.placement@1"),
+                    some("position"),
+                    some("curve.kind")
+                ),
+                (some("meta"), None, None),
+                (some("end"), None, None),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn projection_diff_goes_on_past_a_component_in_error() -> Outcome {
+        let (types, migrations) = (types()?, migrations()?);
+        let (sources, resolution) = resolved(&types, &migrations)?;
+        let (world, crate_entity) = projected_world(&types, 1.0, false)?;
+        // The store of the crates held by a reader: reading it again is refused.
+        let crate_key = types.key_of::<Crate>().ok_or("the crate")?;
+        let held = world.read_reflected(crate_entity, crate_key)?;
+        let found = differences(&resolution, &sources, &world);
+        drop(held);
+        let found = found?;
+        assert!(
+            found.contains(&(
+                ProjectionDifferenceKind::Unwritable,
+                some("test.crate"),
+                None
+            )),
+            "{found:?}"
+        );
+        assert!(found.contains(&(
+            ProjectionDifferenceKind::FieldChanged,
+            some("test.placement"),
+            some("position")
+        )));
+        Ok(())
+    }
+
+    #[test]
+    fn a_reference_without_identity_makes_only_its_field_unwritable() -> Outcome {
+        let (types, migrations) = (types()?, migrations()?);
+        let (sources, resolution) = resolved(&types, &migrations)?;
+        let (world, _) = projected_world(&types, 2.0, true)?;
+        let found = differences(&resolution, &sources, &world)?;
+        let of_crate: Vec<_> = found
+            .iter()
+            .filter(|found| found.1.as_deref() == Some("test.crate"))
+            .cloned()
+            .collect();
+        assert_eq!(
+            of_crate,
+            [
+                (
+                    ProjectionDifferenceKind::FieldChanged,
+                    some("test.crate"),
+                    some("mass")
+                ),
+                (
+                    ProjectionDifferenceKind::Unwritable,
+                    some("test.crate"),
+                    some("target")
+                ),
+            ]
+        );
+        Ok(())
+    }
+
+    /// The documents of `PROJECTED` and their resolution.
+    fn resolved(
+        types: &FrozenTypes,
+        migrations: &MigrationRegistry,
+    ) -> Result<(Sources, Resolution), Box<dyn std::error::Error>> {
+        let document = document_of(PROJECTED, &context(types, migrations))?;
+        let key = document.key().ok_or("a document with an identity")?;
+        let sources = Sources(vec![document]);
+        let mut resolution = Resolution::new();
+        Resolver::new().resolve(
+            key,
+            &ResolveContext {
+                sources: &sources,
+                types,
+                migrations,
+                limits: ResolveLimits {
+                    max_depth: 32,
+                    decoded_keep_ratio: 1,
+                },
+                expanded: &[],
+            },
+            &mut resolution,
+        )?;
+        Ok((sources, resolution))
+    }
+
+    /// A world where the crate of `PROJECTED` is pushed and weighs `mass`, and, with
+    /// `stray`, aims at an entity the simulation made, without identity; the shelf as written.
+    fn projected_world(
+        types: &FrozenTypes,
+        mass: f32,
+        stray: bool,
+    ) -> Result<(World, EntityHandle), Box<dyn std::error::Error>> {
+        let mut world = World::new(types, &rules())?;
+        let made = world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp::default())]))?;
+        let pushed = Placement {
+            position: [1.0, 2.0, 7.5],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let body = Crate {
+            label: "crate".to_owned(),
+            mass,
+            count: 2,
+            target: stray.then(|| made.raw()),
+            ..Crate::default()
+        };
+        let crate_entity = world.create_now(&mut ReflectedValues(&[
+            (Crate::DECL, &body),
+            (Placement::DECL, &pushed),
+        ]))?;
+        world.insert_now(
+            crate_entity,
+            StableIdentity(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x2a)),
+        )?;
+        let shelf = Placement {
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: [1.0, 1.0, 1.0],
+        };
+        let shelf_entity = world.create_now(&mut ReflectedValues(&[(Placement::DECL, &shelf)]))?;
+        world.insert_now(
+            shelf_entity,
+            StableIdentity(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x2b)),
+        )?;
+        Ok((world, crate_entity))
+    }
+
+    /// A difference of a projection: kind, component, field.
+    type Found = (ProjectionDifferenceKind, Option<String>, Option<String>);
+
+    /// What a comparison of a projection gives.
+    fn differences(
+        resolution: &Resolution,
+        sources: &Sources,
+        world: &World,
+    ) -> Result<Vec<Found>, Box<dyn std::error::Error>> {
+        let mut found = Vec::new();
+        ProjectionDiff::new().diff(resolution, sources, world, None, &mut |d| {
+            found.push((
+                d.kind,
+                d.component.map(str::to_owned),
+                d.field.map(str::to_owned),
+            ));
+        })?;
+        Ok(found)
+    }
+
+    #[test]
+    fn validate_locates_conflicts_by_reading_the_toml() -> Outcome {
+        let written = canonical(CRATE_DOCUMENT)?;
+        // A text of the last object whose line looks like a conflict, then a conflict whose
+        // header is written with spaces.
+        let tricky = written.replace(
+            "label = \"crate\"",
+            "label = \"\"\"\n[[merge_conflict]]\n\"\"\"",
+        );
+        let conflicted = format!(
+            "{tricky}\n[[ merge_conflict ]]\nkind = \"field\"\nobject = \"1f2c4a1b7e3d5f60-000000000000002a\"\n"
+        );
+        let open = validate(&conflicted, false, &[])?;
+        let lines: Vec<u32> = open
+            .remarks()
+            .of(codes::CONFLICTS_PRESENT)
+            .map(|remark| remark.spot.line)
+            .collect();
+        let line = conflicted
+            .lines()
+            .position(|line| line == "[[ merge_conflict ]]")
+            .ok_or("the table")?;
+        assert_eq!(lines, [u32::try_from(line + 1)?]);
+        // A table, not a list of tables: a conflict all the same.
+        let single = format!("{written}\n[merge_conflict]\nkind = \"key\"\n");
+        let open = validate(&single, false, &[])?;
+        assert_eq!(open.remarks().of(codes::CONFLICTS_PRESENT).count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_remark_added_after_the_judgement_fails_the_validation() -> Outcome {
+        let mut out = validate(CRATE_DOCUMENT, false, &[])?;
+        assert!(out.passed());
+        let mut late = t3dd_scene::format::Remarks::new();
+        late.add(format_codes::FIELD_UNKNOWN, Default::default(), "late");
+        out.add_remarks(&late);
+        assert!(!out.passed(), "a remark never judged never passes");
+        assert_eq!(out.denied().count(), 1);
+        out.judge(&[]);
+        assert!(out.passed());
+        Ok(())
+    }
+
+    const EVERY_BEFORE: &str = r#"#:schema a.json
+format = "t3dd.scene.v1"
+id = "1f2c4a1b7e3d5f60-0000000000000001"
+purpose = "level"
+
+[settings.values]
+"frame.sim.rate_hz" = 60
+
+[[variant]]
+name = "loaded"
+
+[[variant.override]]
+target = "1f2c4a1b7e3d5f60-0000000000000009"
+component = "test.crate@2"
+field = "mass"
+value = 9.0
+
+# A
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002a"
+name = "A"
+order = "a0"
+load = "deferred"
+
+[object."test.crate@1"]
+label = "a"
+
+[object."test.lamp@3"]
+power = 1.0
+
+[[object.override]]
+target = "1f2c4a1b7e3d5f60-0000000000000003"
+component = "test.crate@2"
+field = "label"
+value = "x"
+
+[[object.track]]
+component = "test.placement@1"
+field = "position"
+
+[[object.track]]
+component = "test.lamp@3"
+field = "power"
+rate = "24/1"
+
+[object.meta]
+supplier = "north"
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002b"
+name = "B"
+
+[[merge_conflict]]
+kind = "field"
+object = "1f2c4a1b7e3d5f60-000000000000002a"
+"#;
+
+    const EVERY_AFTER: &str = r#"#:schema b.json
+format = "t3dd.scene.v1"
+id = "1f2c4a1b7e3d5f60-0000000000000001"
+purpose = "menu"
+
+[settings.values]
+"frame.sim.rate_hz" = 30
+
+[[variant]]
+name = "loaded"
+
+[[variant.override]]
+target = "1f2c4a1b7e3d5f60-0000000000000009"
+component = "test.crate@2"
+field = "mass"
+value = 8.0
+
+[[variant.override]]
+target = "1f2c4a1b7e3d5f60-0000000000000009"
+component = "test.crate@2"
+field = "label"
+value = "y"
+
+# AA
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002a"
+name = "AA"
+order = "a1"
+
+[object."test.crate@2"]
+label = "b"
+
+[object."test.placement@1"]
+position = [0.0, 0.0, 0.0]
+
+[[object.override]]
+target = "1f2c4a1b7e3d5f60-0000000000000004"
+component = "test.crate@2"
+field = "label"
+value = "z"
+
+[[object.track]]
+component = "test.crate@2"
+field = "mass"
+
+[[object.track]]
+component = "test.lamp@3"
+field = "power"
+rate = "30/1"
+
+[object.meta]
+supplier = "south"
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002c"
+name = "C"
+
+[[merge_conflict]]
+kind = "key"
+object = "1f2c4a1b7e3d5f60-000000000000002a"
+"#;
+
+    #[test]
+    fn every_kind_of_entry_is_reported() -> Outcome {
+        let (seen, text) = compare(EVERY_BEFORE, EVERY_AFTER)?;
+        for kind in DiffEntryKind::ALL {
+            assert!(
+                seen.iter().any(|entry| entry.kind == kind),
+                "{}: {seen:#?}",
+                kind.name()
+            );
+        }
+        // The overrides of a variant say their variant, in both forms.
+        let of_variant: Vec<_> = seen
+            .iter()
+            .filter(|entry| entry.variant.is_some())
+            .map(|entry| (entry.kind, entry.variant.clone(), entry.field.clone()))
+            .collect();
+        assert_eq!(
+            of_variant,
+            [
+                (
+                    DiffEntryKind::OverrideAdded,
+                    some("\"loaded\""),
+                    some("label")
+                ),
+                (
+                    DiffEntryKind::OverrideChanged,
+                    some("\"loaded\""),
+                    some("mass")
+                ),
+            ]
+        );
+        assert!(text.contains(
+            "override_added variant \"loaded\" test.crate@2 1f2c4a1b7e3d5f60-0000000000000009 label: (none) -> \"y\"\n"
+        ));
+        // The schema directive, a key of the header, a key of an object, a conflict kept.
+        let schema = seen
+            .iter()
+            .find(|entry| entry.field.as_deref() == Some("#:schema"))
+            .ok_or("the directive")?;
+        assert_eq!(
+            (schema.before.as_deref(), schema.after.as_deref()),
+            (Some("a.json"), Some("b.json"))
+        );
+        assert!(seen.contains(&Seen {
+            component: some("head"),
+            field: some("purpose"),
+            before: some("\"level\""),
+            after: some("\"menu\""),
+            ..bare(DiffEntryKind::HeaderChanged)
+        }));
+        assert!(
+            seen.iter()
+                .any(|entry| entry.kind == DiffEntryKind::ObjectKeyChanged
+                    && entry.component.as_deref() == Some("keys")
+                    && entry.field.as_deref() == Some("load")
+                    && entry.object == object(0x2a))
+        );
+        assert!(
+            seen.iter()
+                .any(|entry| entry.kind == DiffEntryKind::TableChanged
+                    && entry.component.as_deref() == Some("merge_conflict")
+                    && entry.object.is_none())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_warm_comparison_allocates_nothing() -> Outcome {
+        let (a, b) = (tree_of(EVERY_BEFORE)?, tree_of(EVERY_AFTER)?);
+        let mut diff = SceneDiff::new();
+        let mut count = 0_usize;
+        let report = diff.diff(&a, &b, DiffWindow::ALL, &mut |_| count += 1);
+        let counted = allocation_counter::measure(|| {
+            diff.diff(&a, &b, DiffWindow::ALL, &mut |_| count += 1);
+        });
+        assert_eq!(
+            counted.count_total, 0,
+            "a warm comparison allocates nothing"
+        );
+        assert_eq!(count, usize::try_from(report.total * 2)?);
+        Ok(())
+    }
+
+    #[test]
+    fn a_document_with_a_kept_block_compares_as_its_file() -> Outcome {
+        let (types, migrations) = (types()?, migrations()?);
+        // A component of a module the build does not take: kept, written back as it is.
+        let text = format!(
+            "{}\n[object.\"audio.source@2\"]\nvolume = 0.5\n",
+            canonical(CRATE_DOCUMENT)?.trim_end()
+        );
+        let document = document_of(&text, &context(&types, &migrations))?;
+        let mut diff = SceneDiff::new();
+        let mut from_document = SourceTree::new();
+        diff.document_tree(&document, &mut from_document)?;
+        let report = diff.diff(
+            &tree_of(&text)?,
+            &from_document,
+            DiffWindow::ALL,
+            &mut |entry| panic!("no difference: {entry:?}"),
+        );
+        assert_eq!(report.total, 0);
+        // The tree the writer builds holds the block as a kept block, not as a component:
+        // compared with the file, it would differ where the files do not.
+        let mut built = SourceTree::new();
+        DocumentWriter::new().write_tree(&document, &mut built)?;
+        let report = diff.diff(&tree_of(&text)?, &built, DiffWindow::ALL, &mut |_| {});
+        assert!(report.total > 0, "the round trip is needed");
         Ok(())
     }
 }
