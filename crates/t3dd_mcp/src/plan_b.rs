@@ -228,10 +228,36 @@ pub(crate) fn handle(
     match serde_json::from_slice::<Value>(message) {
         Ok(request) => handle_request(server, &request, lines),
         Err(error) => {
-            let error = RpcError::new(PARSE_ERROR, format!("not JSON: {error}"));
-            lines.push(Line::Bytes(answer_error(&Value::Null, &error)));
+            lines.push(not_json(&error));
             None
         }
+    }
+}
+
+/// The answer to a message that is not JSON (`-32700`).
+fn not_json(error: &serde_json::Error) -> Line {
+    let error = RpcError::new(PARSE_ERROR, format!("not JSON: {error}"));
+    Line::Bytes(answer_error(&Value::Null, &error))
+}
+
+/// The answer to a message of JSON that names no method (`-32600`), to its identifier.
+fn no_method(id: &Value) -> Line {
+    let error = RpcError::new(
+        INVALID_REQUEST,
+        "a request of JSON-RPC 2.0 names its method",
+    );
+    Line::Bytes(answer_error(id, &error))
+}
+
+/// The answer of this server to `message` when it is neither a request nor a notification:
+/// not JSON, or no method; `None` otherwise. The server on `rmcp` gives the same.
+pub(crate) fn refusal(message: &[u8]) -> Option<Line> {
+    match serde_json::from_slice::<Value>(message) {
+        Err(error) => Some(not_json(&error)),
+        Ok(request) => request["method"]
+            .as_str()
+            .is_none()
+            .then(|| no_method(&request["id"])),
     }
 }
 
@@ -239,11 +265,7 @@ pub(crate) fn handle(
 /// its loop: nothing written for a notification.
 fn handle_request(server: &mut McpServer, request: &Value, lines: &mut Vec<Line>) -> Option<Work> {
     let Some(method) = request["method"].as_str() else {
-        let error = RpcError::new(
-            INVALID_REQUEST,
-            "a request of JSON-RPC 2.0 names its method",
-        );
-        lines.push(Line::Bytes(answer_error(&request["id"], &error)));
+        lines.push(no_method(&request["id"]));
         return None;
     };
     let params = &request["params"];

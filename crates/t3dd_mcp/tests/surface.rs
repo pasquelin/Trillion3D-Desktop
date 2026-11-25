@@ -15,8 +15,9 @@ use std::time::Duration;
 
 use common::{
     MODULES, Outcome, PLANT_NAME, RegistryHost, Served, Step, answer_of, answer_to,
-    approve_every_waiting, every_tool, input_of, lines_of, meta_latest, plan_b_exchange, registry,
-    request, session, session_unwaited, steps, written_bytes, written_then_closed,
+    approve_every_waiting, bytes_then_closed, every_tool, input_of, lines_of, meta_latest,
+    plan_b_exchange, registry, request, session, session_unwaited, steps, written_bytes,
+    written_then_closed,
 };
 use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
@@ -1819,6 +1820,80 @@ fn a_request_named_like_the_ping_of_the_end_is_answered() -> Outcome {
             answer["result"]["structuredContent"]["result"]["waited"], true,
             "{served:?}: {answer}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_request_rmcp_refuses_opens_no_session() -> Outcome {
+    // An `initialize` that the types of `rmcp` refuse (no parameters) opens no session of
+    // `rmcp`: the notification after it must not reach it, and the call after is served.
+    let initialize = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+    let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+    for served in BOTH {
+        let (server, _host) = mcp_over(&[], McpSettings::default())?;
+        let lines = written_then_closed(
+            served,
+            server,
+            &[
+                initialize.clone(),
+                initialized.clone(),
+                call_latest(2, "session.info", json!({})),
+            ],
+        )?;
+        let called = answer_to(&lines, &json!(2))?;
+        assert_eq!(
+            called["result"]["structuredContent"]["status"], "done",
+            "{served:?}: {called}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn what_is_not_a_request_is_refused_alike_before_the_session() -> Outcome {
+    let input = b"{not json\n{\"jsonrpc\":\"2.0\",\"id\":1}\n".to_vec();
+    let mut seen = Vec::new();
+    for served in BOTH {
+        let (server, _host) = mcp_over(&[], McpSettings::default())?;
+        let lines = bytes_then_closed(served, server, input.clone())?;
+        let codes: Vec<(Value, Value)> = lines
+            .iter()
+            .map(|line| (line["id"].clone(), line["error"]["code"].clone()))
+            .collect();
+        assert_eq!(
+            codes,
+            [(Value::Null, json!(-32700)), (json!(1), json!(-32600))],
+            "{served:?}: {lines:?}"
+        );
+        seen.push(codes);
+    }
+    assert_eq!(seen[0], seen[1]);
+    Ok(())
+}
+
+#[test]
+fn the_ping_of_the_end_takes_a_rank_past_the_highest() -> Outcome {
+    // Requests named like the `ping` of the end, its ranks out of order: each is answered.
+    let names = [
+        "t3dd.end_of_input.4",
+        "t3dd.end_of_input",
+        "t3dd.end_of_input.1",
+    ];
+    for served in BOTH {
+        let server = McpServer::new(Box::new(Jobs::default()), McpSettings::default());
+        let calls: Vec<Value> = names
+            .iter()
+            .map(|name| {
+                let mut named = call_latest(0, "job.wait", json!({"id": "1v1", "wait_ms": 100}));
+                named["id"] = json!(name);
+                named
+            })
+            .collect();
+        let lines = written_then_closed(served, server, &calls)?;
+        for name in names {
+            answer_to(&lines, &json!(name)).map_err(|error| format!("{served:?}: {error}"))?;
+        }
     }
     Ok(())
 }

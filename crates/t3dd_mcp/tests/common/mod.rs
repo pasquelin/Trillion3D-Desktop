@@ -814,7 +814,15 @@ pub fn written_then_closed(
     server: McpServer,
     messages: &[Value],
 ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-    let input = input_of(messages);
+    bytes_then_closed(served, server, input_of(messages))
+}
+
+/// Like [`written_then_closed`], for an input written as bytes (a line that is not JSON).
+pub fn bytes_then_closed(
+    served: Served,
+    server: McpServer,
+    input: Vec<u8>,
+) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
     match served {
         Served::PlanB => {
             // On a thread of its own: a server that never ends fails the test in bounded time.
