@@ -457,22 +457,14 @@ mod tests {
     #[test]
     fn the_entity_bound_leaves_the_local_references_free() {
         assert_eq!(ENTITY_MAX_MAX, 4_294_901_759);
-        let mut rules = EcsRules::with_rules(EcsFacts {
-            l1d_bytes: None,
-            page_bytes: 16 * KIB,
-            allowed_bytes: 1 << 34,
-            returns_to_system: true,
-            memory_budget_bytes: 1 << 33,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        });
+        let mut rules = EcsRules::with_rules(unread_cache_facts());
         rules.entity_max = u32::MAX;
         assert_eq!(rules.bounded().entity_max, 4_294_901_759);
     }
 
-    #[test]
-    fn bounded_keeps_every_value_in_its_bounds() {
-        let facts = EcsFacts {
+    /// A machine whose cache is not read, of pages of 16 KiB.
+    fn unread_cache_facts() -> EcsFacts {
+        EcsFacts {
             l1d_bytes: None,
             page_bytes: 16 * KIB,
             allowed_bytes: 1 << 34,
@@ -480,8 +472,12 @@ mod tests {
             memory_budget_bytes: 1 << 33,
             max_backlog_ticks: 16,
             step_nanos: 8_333_333,
-        };
-        let mut rules = EcsRules::with_rules(facts);
+        }
+    }
+
+    #[test]
+    fn bounded_keeps_every_value_in_its_bounds() {
+        let mut rules = EcsRules::with_rules(unread_cache_facts());
         assert!(!rules.chunk_rule_read_the_cache());
         rules.chunk_target_bytes = Some(1);
         rules.entity_max = 3;

@@ -102,6 +102,11 @@ fn world_of(input: &mut dyn RunInput) -> Result<&mut World, TaskFault> {
     })
 }
 
+/// The world a lot gave back, read where it is.
+fn world_back(input: &mut dyn RunInput) -> Result<&mut World, &'static str> {
+    world_of(input).map_err(|_| "the world")
+}
+
 /// An exclusive node of a closure.
 struct Excl(Box<ExclRun>);
 
@@ -765,10 +770,7 @@ fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
     assert!(matches!(back.outcome, RunOutcome::Done));
     let next_base = back.report.version_base_end.0;
     let mut input = back.input;
-    let world = input
-        .as_any_mut()
-        .downcast_mut::<World>()
-        .ok_or("the world")?;
+    let world = world_back(&mut *input)?;
     let given = world.take_trimmed_by_nodes();
     assert!(given > 0);
     let left = before
@@ -779,11 +781,7 @@ fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
     let back = runner.lot(slot, next_base, input)?;
     assert!(matches!(back.outcome, RunOutcome::Done));
     let mut input = back.input;
-    let world = input
-        .as_any_mut()
-        .downcast_mut::<World>()
-        .ok_or("the world")?;
-    assert_eq!(world.take_trimmed_by_nodes(), 0);
+    assert_eq!(world_back(&mut *input)?.take_trimmed_by_nodes(), 0);
     assert_eq!(back.report.nodes_run, 0);
     assert_eq!(back.report.nodes_skipped, count);
     Ok(())
@@ -805,11 +803,7 @@ fn trim_nodes_keep_everything_where_memory_never_returns() -> Outcome {
     // A chunk given back would be made again: the nodes leave it to the trim of the world,
     // which gives back only what passes the budget of the memory.
     let mut input = back.input;
-    let world = input
-        .as_any_mut()
-        .downcast_mut::<World>()
-        .ok_or("the world")?;
-    assert_eq!(world.take_trimmed_by_nodes(), 0);
+    assert_eq!(world_back(&mut *input)?.take_trimmed_by_nodes(), 0);
     assert_eq!(back.report.nodes_skipped, count);
     Ok(())
 }
@@ -845,10 +839,7 @@ fn an_abandoned_step_ends_the_application_it_planned() -> Outcome {
     let back = runner.lot(slot, 10, Box::new(world))?;
     assert!(matches!(back.outcome, RunOutcome::Failed { .. }));
     let mut input = back.input;
-    let world = input
-        .as_any_mut()
-        .downcast_mut::<World>()
-        .ok_or("the world")?;
+    let world = world_back(&mut *input)?;
     // The step is left: the application it planned ends, whole.
     world.abandon_step();
     assert_eq!(sight(world, &census)?, expected);
@@ -884,10 +875,7 @@ fn trimmed_after(
         assert!(matches!(back.outcome, RunOutcome::Done));
         runner.release(slot)?;
         input = back.input;
-        let world = input
-            .as_any_mut()
-            .downcast_mut::<World>()
-            .ok_or("the world")?;
+        let world = world_back(&mut *input)?;
         (world.take_trimmed_by_nodes(), world)
     } else {
         let mut report = t3dd_alloc::TrimReport::new();
