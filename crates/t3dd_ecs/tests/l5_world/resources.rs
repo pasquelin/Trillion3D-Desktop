@@ -123,6 +123,34 @@ fn written_in_ignores_a_resource_that_changes_every_step() -> Outcome {
 }
 
 #[test]
+fn a_step_that_only_emits_events_has_written() -> Outcome {
+    let mut world = world(4096)?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    let ping = world.types().events().key_of::<Ping>().ok_or("ping")?;
+    // Nothing done: nothing written.
+    world.open_step(step(10))?;
+    assert!(!world.written_in(step(10), &ran()));
+    // A system that only emits an event: its readers have something to read.
+    world.open_step(step(15))?;
+    world.enter_node(WorldVersion(16))?;
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.emit(Ping { value: 1 });
+    })?;
+    world.write_queued_now()?;
+    assert!(world.written_in(step(15), &ran()));
+    // An event ranged at node 1 (`world.event.add`) alone, too.
+    world.open_step(step(20))?;
+    world.enter_node(WorldVersion(20))?;
+    world.add_event(ping, &Ping { value: 2 })?;
+    assert!(world.written_in(step(20), &ran()));
+    // The next step, calm again.
+    world.open_step(step(25))?;
+    assert!(!world.written_in(step(25), &ran()));
+    Ok(())
+}
+
+#[test]
 fn the_key_of_the_draws_follows_the_seed() -> Outcome {
     let mut set = world(4096)?;
     let mut inserted = world(4096)?;

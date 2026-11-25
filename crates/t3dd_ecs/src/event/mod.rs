@@ -15,7 +15,7 @@ use core::any::{Any, TypeId};
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use atomic_refcell::{AtomicRef, AtomicRefCell};
+use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
@@ -399,6 +399,9 @@ impl<E: Reflected> EventRing for Ring<E> {
 /// The rings of a world, one per type of event.
 pub(crate) struct EventCells {
     pub(crate) rings: Box<[AtomicRefCell<Box<dyn EventRing>>]>,
+    /// The latest version an event was ranged at, of any type: a step that only emits events
+    /// has written something (`World::written_in`).
+    ranged: AtomicU64,
 }
 
 impl EventCells {
@@ -410,23 +413,45 @@ impl EventCells {
                 .iter()
                 .map(|(decl, _)| AtomicRefCell::new((decl.ops.ring)(steps)))
                 .collect(),
+            ranged: AtomicU64::new(0),
         }
     }
 
+    /// The ring of the type `event`, to read.
+    fn ring(&self, event: EventKey) -> Result<AtomicRef<'_, Box<dyn EventRing>>, EcsError> {
+        self.rings
+            .get(event.index())
+            .ok_or(EcsError::UnknownType)?
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)
+    }
+
+    /// The ring of the type `event`, to write.
+    fn ring_mut(&self, event: EventKey) -> Result<AtomicRefMut<'_, Box<dyn EventRing>>, EcsError> {
+        self.rings
+            .get(event.index())
+            .ok_or(EcsError::UnknownType)?
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)
+    }
+
     /// Moves the event `index` of the lane queue `lane` of the type `event` into its queue of
-    /// the step.
+    /// the step, at the version `version` of the node of plan.
     pub(crate) fn take_from(
         &self,
         event: EventKey,
         lane: &mut dyn EventValues,
         index: u32,
+        version: u64,
     ) -> Result<(), EcsError> {
-        self.rings
-            .get(event.index())
-            .ok_or(EcsError::UnknownType)?
-            .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)?
-            .take_from(lane, index)
+        self.ring_mut(event)?.take_from(lane, index)?;
+        self.ranged.fetch_max(version, Ordering::AcqRel);
+        Ok(())
+    }
+
+    /// The latest version an event was ranged at.
+    pub(crate) fn ranged(&self) -> u64 {
+        self.ranged.load(Ordering::Acquire)
     }
 
     /// The bytes the rings hold.
@@ -558,15 +583,7 @@ impl World {
             .events()
             .key_of::<E>()
             .ok_or(EcsError::UnknownType)?;
-        let rank = self
-            .cells
-            .events
-            .rings
-            .get(event.index())
-            .ok_or(EcsError::UnknownType)?
-            .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)?
-            .add_reader(name)?;
+        let rank = self.cells.events.ring_mut(event)?.add_reader(name)?;
         Ok(EventReaderId { event, rank })
     }
 
@@ -582,14 +599,10 @@ impl World {
     /// 1, before those of the systems (`world.event.add`): returns its number. Its bounds are
     /// checked; nothing is ranged on a refusal.
     pub fn add_event(&mut self, event: EventKey, value: &dyn Reflect) -> Result<u64, EcsError> {
-        self.cells
-            .events
-            .rings
-            .get(event.index())
-            .ok_or(EcsError::UnknownType)?
-            .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)?
-            .add_reflected(value)
+        let events = &self.cells.events;
+        let number = events.ring_mut(event)?.add_reflected(value)?;
+        events.ranged.fetch_max(self.version, Ordering::AcqRel);
+        Ok(number)
     }
 
     /// Calls `f` with each event of the type `event` kept from `cursor` on, with its number,
@@ -601,15 +614,7 @@ impl World {
         cursor: u64,
         f: &mut dyn FnMut(u64, &dyn Reflect),
     ) -> Result<(u64, u64), EcsError> {
-        let ring = self
-            .cells
-            .events
-            .rings
-            .get(event.index())
-            .ok_or(EcsError::UnknownType)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?;
-        Ok(ring.read(cursor, f))
+        Ok(self.cells.events.ring(event)?.read(cursor, f))
     }
 
     /// Calls `f` with the name and the losses of each reader of the type `event`, then gives
@@ -620,14 +625,7 @@ impl World {
         readers: &mut dyn FnMut(&'static str, u64),
         lengths: &mut dyn FnMut(usize),
     ) -> Result<(), EcsError> {
-        let ring = self
-            .cells
-            .events
-            .rings
-            .get(event.index())
-            .ok_or(EcsError::UnknownType)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?;
+        let ring = self.cells.events.ring(event)?;
         ring.readers(readers);
         ring.lengths(lengths);
         Ok(())
@@ -639,12 +637,7 @@ fn event_inbox<E: Event>(
     events: &EventCells,
     reader: EventReaderId,
 ) -> Result<EventInbox<'_, E>, EcsError> {
-    let ring = events
-        .rings
-        .get(reader.event.index())
-        .ok_or(EcsError::UnknownType)?
-        .try_borrow()
-        .map_err(|_| EcsError::Busy)?;
+    let ring = events.ring(reader.event)?;
     let ring = AtomicRef::filter_map(ring, |ring| (&**ring as &dyn Any).downcast_ref::<Ring<E>>())
         .ok_or(EcsError::WrongType)?;
     Ok(EventInbox {

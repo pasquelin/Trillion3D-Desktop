@@ -258,6 +258,10 @@ impl World {
         if self.cells.log_unwritten_until.load(Ordering::Acquire) > step.start.0 {
             return true;
         }
+        // An event ranged in the step: its readers have something to read (lot L5).
+        if step.contains(WorldVersion(self.cells.events.ranged())) {
+            return true;
+        }
         // A log being read elsewhere cannot be: an exclusive node; said written, so that a
         // track never sleeps on a change it did not see.
         self.cells.log.shared().map_or(true, |log| log.any_in(step))
