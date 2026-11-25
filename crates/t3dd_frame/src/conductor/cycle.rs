@@ -314,6 +314,9 @@ pub struct FrameConductor {
     markers: Option<Box<dyn PacingMarkers>>,
     presentation: Option<Box<dyn PresentationClock>>,
     target_period: Option<NanoDuration>,
+    /// Whether the period of an image may have changed since it was computed: the main track
+    /// set, an image back (its stage may have taken another cadence).
+    period_stale: bool,
     lockstep: LockstepPhase,
     host_anchored: bool,
     last_now: Nanos,
@@ -504,6 +507,7 @@ impl FrameConductor {
             markers: None,
             presentation: None,
             target_period: None,
+            period_stale: false,
             lockstep: LockstepPhase::Steps,
             host_anchored: false,
             last_now: clock.now(),
@@ -583,6 +587,8 @@ impl FrameConductor {
     pub fn set_main_track(&mut self, track: TrackId) -> Result<(), FrameError> {
         self.tracks.find(track)?;
         self.main_track = Some(track);
+        // Its step may give the period: computed again at the next cycle.
+        self.period_stale = true;
         Ok(())
     }
 
@@ -1505,9 +1511,10 @@ impl FrameConductor {
             returned: self.take_back(scheduler, services, now),
             ..CycleReport::default()
         };
-        if report.returned > 0 {
+        if core::mem::take(&mut self.period_stale) {
             // A stage may have taken another cadence from its settings, the main track may
-            // have changed: the scheduler is told only when the period changes.
+            // have changed: the scheduler is told only when the period changes. Nothing changed,
+            // nothing is computed again.
             self.retarget(scheduler);
         }
         self.follow_source(now);
@@ -1802,6 +1809,8 @@ impl FrameConductor {
             failed,
         };
         stage.stage.image_done(&report, &input.copies);
+        // It may have taken another cadence from its settings.
+        self.period_stale = true;
         if failed {
             self.status.stage_failed[LotKind::Image.rank()] += 1;
         }
@@ -2756,7 +2765,7 @@ impl FrameConductor {
             && main.flight.is_none()
         {
             // A lot of the main track refused: its service waits for the same retry, never
-            // sooner (the queue is full, a deadline past would spin the loop), never dropped
+            // sooner (the queue may be full, a deadline past would spin the loop), never dropped
             // (nothing else may wake it, a track waiting for a slot among them).
             let at = match main.retry_at {
                 Some(Retry::At(retry)) => due.max(retry),

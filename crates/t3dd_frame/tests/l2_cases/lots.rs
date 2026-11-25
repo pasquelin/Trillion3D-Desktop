@@ -1260,8 +1260,10 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
             "the service refused: {status:?}"
         );
         assert!(
-            status.slot_blocked >= 1,
-            "no slot for the steps: {status:?}"
+            rig.conductor
+                .ring(main)
+                .is_some_and(|ring| ring.free_slots() == 0),
+            "no slot for the steps"
         );
         assert_eq!(probe.count_of(main), played, "no step");
         // Tried again within a step at the latest, not sooner.
