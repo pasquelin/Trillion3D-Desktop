@@ -732,6 +732,5 @@ mod tests {
         );
         assert!(!scheduler.shared.frame_queued(), "no task of a frame waits");
         assert!(!scheduler.shared.frame_in_flight());
-        drop(me);
     }
 }
