@@ -170,6 +170,36 @@ fn an_identity_held_already_is_refused_and_counted() -> Outcome {
 }
 
 #[test]
+fn a_plan_stopped_inside_a_block_gives_back_the_handles_it_reserved() -> Outcome {
+    let mut rules = crate::support::rules(4096);
+    rules.entity_max = 1024;
+    let (mut world, _, writers) =
+        crate::apply::deferred_world_with(&crate::support::types()?, &rules, 1, 1)?;
+    let reader = world.add_event_reader::<crate::support::Ping>("test.reader")?;
+    for at in 0..1023_u16 {
+        world.create_now(&mut Bundle::at(f32::from(at)))?;
+    }
+    let share = world.storage_binding()?.share();
+    // One block: an event first, then a creation; the plan stops at the event.
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.at_row(0);
+        deferred.emit(crate::support::Ping { value: 1 });
+        deferred.at_row(1);
+        deferred.create(&mut Bundle::at(9.0));
+    })?;
+    {
+        let _reading = share.event_inbox::<crate::support::Ping>(reader)?;
+        assert_eq!(world.write_queued_now().err(), Some(EcsError::Busy));
+    }
+    drop(share);
+    // The handle the creation reserved went back: the last index under the bound is free.
+    world.create_now(&mut Bundle::at(1023.0))?;
+    assert_eq!(world.status()?.entities, 1024);
+    Ok(())
+}
+
+#[test]
 fn a_plan_stopped_inside_a_writer_never_plans_it_again() -> Outcome {
     let (mut world, census, writers) = deferred_world(4096, 1, 1)?;
     let reader = world.add_event_reader::<crate::support::Ping>("test.reader")?;

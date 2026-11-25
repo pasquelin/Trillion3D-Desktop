@@ -639,8 +639,47 @@ impl Planner<'_> {
         let outcome = self.plan_block_records(system, writer, lane_rank, lane, range, &mut planned);
         if outcome.is_err() {
             self.refused_n(range.1.saturating_sub(range.0).saturating_sub(planned));
+            self.release_unplanned(lane, range, planned);
         }
         outcome
+    }
+
+    /// Gives back the handles the block reserved for its creations that were not planned
+    /// (from the record that failed on): nothing will place them, and the index of an entity
+    /// is never lost to a plan that stopped.
+    fn release_unplanned(&mut self, lane: &Lane, (start, end): (u32, u32), planned: u32) {
+        let (Ok(log), Ok(pending)) = (lane.log.try_borrow(), lane.pending.try_borrow()) else {
+            return;
+        };
+        let from = usize::try_from(start.saturating_add(planned)).unwrap_or(usize::MAX);
+        let to = usize::try_from(end).unwrap_or(usize::MAX);
+        let Some(records) = log.records.get(from..to) else {
+            return;
+        };
+        for record in records {
+            let (first, count) = match record.op {
+                Op::Create { pending, .. } => (pending, 1),
+                Op::CreateMany { pending, n, .. } => (pending, n),
+                _ => continue,
+            };
+            for at in 0..count {
+                let rank = usize::try_from(first.saturating_add(at)).unwrap_or(usize::MAX);
+                let Some(&handle) = pending.get(rank) else {
+                    continue;
+                };
+                // Only a handle still reserved: one placed belongs to its entity. Checked as
+                // reserved just before, a refusal of its release would be a defect: said.
+                if self.entities.locate(handle) == Err(EcsError::Reserved)
+                    && self.entities.release(handle).is_err()
+                {
+                    t3dd_journal::journal!(
+                        warn,
+                        "ecs",
+                        "ecs.reserved_kept: a handle reserved by a stopped plan could not be given back"
+                    );
+                }
+            }
+        }
     }
 
     /// `plan_block`, counting in `planned` the records planned.
