@@ -31,7 +31,6 @@ static GAME_WITHOUT_MOOD: ComponentSet = ComponentSet {
     ],
 };
 
-/// The types of the modules `sets`, in that order.
 /// A world of the modules `sets`.
 fn world_of(sets: &[&'static ComponentSet]) -> Result<World, EcsError> {
     World::new(&types_of(sets)?, &rules(4096))

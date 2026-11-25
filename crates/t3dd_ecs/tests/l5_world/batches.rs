@@ -92,7 +92,7 @@ fn local_references_keep_their_rows_whatever_the_order_of_the_sections() -> Outc
     Ok(())
 }
 
-/// The module `game` without the mood.
+/// A module `game` of three of its types only: no mood among them.
 static WITHOUT_MOOD: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
     module: "game",
     components: &[
@@ -111,9 +111,7 @@ fn extract_of_entities_without_a_column_applies() -> Outcome {
         ..Bundle::default()
     })?;
     let plain = from.create_now(&mut Bundle::at(3.0))?;
-    let mut registry = t3dd_ecs::TypeRegistry::new();
-    registry.declare(&WITHOUT_MOOD);
-    let mut to = World::new(&registry.freeze()?, &rules(16_384))?;
+    let mut to = World::new(&crate::support::types_of(&[&WITHOUT_MOOD])?, &rules(16_384))?;
     let mut batch = CreationBatch::new(to.types());
     from.extract(
         &ExtractSelection::entities(&[empty, moody, plain], &[]),

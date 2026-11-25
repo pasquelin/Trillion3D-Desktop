@@ -127,7 +127,17 @@ pub fn deferred_world_of(
     systems: u32,
     lanes: u32,
 ) -> Result<(World, Census, Vec<WriterId>), EcsError> {
-    let mut world = World::new(types, &crate::support::rules(chunk))?;
+    deferred_world_with(types, &crate::support::rules(chunk), systems, lanes)
+}
+
+/// `deferred_world`, of the types `types` and the rules `rules`.
+pub fn deferred_world_with(
+    types: &t3dd_ecs::FrozenTypes,
+    rules: &t3dd_ecs::EcsRules,
+    systems: u32,
+    lanes: u32,
+) -> Result<(World, Census, Vec<WriterId>), EcsError> {
+    let mut world = World::new(types, rules)?;
     let (census, observer) = Census::new();
     world.add_structure_observer(observer);
     world.set_lanes(lanes)?;

@@ -202,6 +202,9 @@ pub struct Runner {
     me: AttachedThread,
     port: PortId,
     keep: Arc<Keep>,
+    /// Its workers of frame and the mix of the order of its tasks.
+    workers: u32,
+    seed: Option<u64>,
 }
 
 impl Runner {
@@ -219,6 +222,8 @@ impl Runner {
             me,
             port,
             keep,
+            workers,
+            seed,
         })
     }
 
@@ -377,6 +382,14 @@ impl<'r> Machine<'r> {
     /// of `setup`): the node that opens the step, one node per system, the nodes of
     /// application, and the node that closes the step.
     pub fn new(runner: &'r mut Runner, setup: Setup) -> Result<Self, Box<dyn std::error::Error>> {
+        // The setup names the machine the runner is: a message never names another.
+        if (runner.workers, runner.seed) != (setup.workers, setup.seed) {
+            return Err(format!(
+                "a runner of {} workers and mix {:?} for a setup of {} and {:?}",
+                runner.workers, runner.seed, setup.workers, setup.seed
+            )
+            .into());
+        }
         let types = crate::support::types_with(setup.other_modules)?;
         let (mut world, census, _) = deferred_world_of(&types, setup.chunk, 0, 1)?;
         world.set_world_seed(setup.world_seed)?;
@@ -722,11 +735,17 @@ fn store_replay_allocates_nothing() -> Outcome {
 /// A world of `rules` whose ten thousand rows were made, then destroyed: their chunks wait in
 /// each column.
 fn emptied_world(rules: &t3dd_ecs::EcsRules) -> Result<World, EcsError> {
+    emptied_world_of(rules, true)
+}
+
+/// A world of `rules` whose ten thousand rows, of a position and of a velocity when
+/// `velocity`, were made, then destroyed.
+fn emptied_world_of(rules: &t3dd_ecs::EcsRules, velocity: bool) -> Result<World, EcsError> {
     let mut world = World::new(&crate::support::types()?, rules)?;
     let made: Vec<EntityHandle> = (0..10_000_u16)
         .map(|at| {
             world.create_now(&mut crate::support::Bundle {
-                velocity: Some(crate::support::Velocity { x: 1.0 }),
+                velocity: velocity.then_some(crate::support::Velocity { x: 1.0 }),
                 ..crate::support::Bundle::at(f32::from(at))
             })
         })
@@ -840,13 +859,7 @@ fn trimmed_after(
     by_nodes: bool,
 ) -> Result<(u64, u64), Box<dyn std::error::Error>> {
     let mut runner = Runner::start(2, None)?;
-    let mut world = crate::support::world(CHUNK_SIZES[0])?;
-    let made: Vec<EntityHandle> = (0..10_000_u16)
-        .map(|at| world.create_now(&mut crate::support::Bundle::at(f32::from(at))))
-        .collect::<Result<_, _>>()?;
-    for entity in made {
-        world.destroy_now(entity)?;
-    }
+    let mut world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), false)?;
     let position = crate::support::key::<crate::support::Position>(&world)?;
     if promised > 0 {
         world.reserve_rows(&[position], promised, None)?;

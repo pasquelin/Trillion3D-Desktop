@@ -355,7 +355,8 @@ pub fn mix(value: u64) -> u32 {
 }
 
 /// What an observer of the structure keeps, shared with the test that reads it: a value
-/// behind a lock. A lock left poisoned by a failed test fails the next.
+/// behind a lock. A lock left poisoned (an observer that panicked) fails the next read of
+/// the same test, never a silent empty value.
 pub struct Recorder<T> {
     kept: std::sync::Arc<std::sync::RwLock<T>>,
 }

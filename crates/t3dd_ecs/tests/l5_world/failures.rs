@@ -2,13 +2,11 @@
 //! ecs.md amendment 23 point 1): a reserve refused at the bound of the entities, a store busy
 //! at its replay, a value that does not copy.
 
-use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
-    TypeRegistry, World,
+    World,
 };
 use t3dd_reflect::Reflect;
-use t3dd_tasks::NodeRank;
 
 use crate::apply::deferred_world;
 use crate::script::Census;
@@ -26,14 +24,8 @@ fn whole(world: &World, census: &Census) -> Result<(), EcsError> {
 fn a_plan_past_the_entity_bound_leaves_the_world_whole() -> Outcome {
     let mut rules = crate::support::rules(4096);
     rules.entity_max = 1024;
-    let mut world = World::new(&crate::support::types()?, &rules)?;
-    let (census, observer) = Census::new();
-    world.add_structure_observer(observer);
-    world.set_lanes(1)?;
-    let writers = [
-        world.add_writer(SystemId(NodeRank(1)))?,
-        world.add_writer(SystemId(NodeRank(2)))?,
-    ];
+    let (mut world, census, writers) =
+        crate::apply::deferred_world_with(&crate::support::types()?, &rules, 2, 1)?;
     for at in 0..1000_u16 {
         world.create_now(&mut Bundle::at(f32::from(at)))?;
     }
@@ -126,13 +118,13 @@ impl ComponentBundle for Pair {
 
 #[test]
 fn create_many_of_a_value_that_does_not_copy_is_refused() -> Outcome {
-    let mut registry = TypeRegistry::new();
-    registry.declare(&SOLO_TYPES);
-    let mut world = World::new(&registry.freeze()?, &crate::support::rules(4096))?;
-    let (census, observer) = Census::new();
-    world.add_structure_observer(observer);
-    world.set_lanes(1)?;
-    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    let (mut world, census, writers) = crate::apply::deferred_world_with(
+        &crate::support::types_of(&[&SOLO_TYPES])?,
+        &crate::support::rules(4096),
+        1,
+        1,
+    )?;
+    let writer = writers[0];
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
         deferred.create_n(&mut Pair(Some(Position::default()), Some(Unique(1))), 5);

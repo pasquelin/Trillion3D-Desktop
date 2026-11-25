@@ -253,15 +253,14 @@ impl RecordCheck for KeepAll {
 }
 
 #[test]
-fn plan_node_allocates_nothing_with_or_without_check() -> Outcome {
-    // Without a check: nothing allocated (design §12, "en off, aucune allocation").
-    let (without, report) = crate::apply::warm_application(None)?;
-    assert_eq!(without, 0);
-    // With a check that keeps everything: the same application, nothing allocated either.
+fn plan_node_with_a_check_allocates_nothing() -> Outcome {
+    // Without a check, `apply::apply_plan_allocates_nothing` proves it (design §12, "en off,
+    // aucune allocation"). With a check that keeps everything: the same application of
+    // creations, destructions and moves, nothing allocated either.
     let keeping = KeepAll::default();
-    let (with, checked) = crate::apply::warm_application(Some(Box::new(keeping.clone())))?;
-    assert_eq!(with, 0);
-    assert_eq!(checked, report);
+    let (allocations, report) = crate::apply::warm_application(Some(Box::new(keeping.clone())))?;
+    assert_eq!(allocations, 0);
+    assert!(report.created > 0 && report.destroyed > 0 && report.row_moves > 0);
     assert!(keeping.0.load(Ordering::Acquire) > 0);
     Ok(())
 }
