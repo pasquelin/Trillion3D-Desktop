@@ -527,6 +527,14 @@ fn a_lot_of_settings_alone_takes_no_slot() {
     });
 }
 
+/// One cycle at `now`, then every lot back before the next: the order of a cycle decides.
+fn cycle_then_back(rig: &mut Rig, now: Nanos) {
+    rig.cycle(now);
+    wait_for("the lots back", || {
+        rig.conductor.lots_back() >= rig.conductor.in_flight()
+    });
+}
+
 /// In lockstep, a service asked at each return never holds the image back (`frame.md`
 /// amendment 9, point 32): the switch to the image is decided in the master's pass, before
 /// any lot, once every track in lockstep has done its turn and is home. The service of the
@@ -552,14 +560,10 @@ fn a_service_due_at_every_cycle_never_holds_lockstep() {
             let images = Arc::new(ImageProbe::default());
             let graph = rig.install(image_graph(&rig.scheduler, &images));
             rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
-            // One cycle, then every lot back before the next: the order of a cycle decides.
             let now = core::cell::Cell::new(start.0);
             let cycle = |rig: &mut Rig| {
                 now.set(now.get() + MS);
-                rig.cycle(Nanos(now.get()));
-                wait_for("the lots back", || {
-                    rig.conductor.lots_back() >= rig.conductor.in_flight()
-                });
+                cycle_then_back(rig, Nanos(now.get()));
             };
             for _ in 0..8 {
                 cycle(&mut rig);
@@ -618,14 +622,11 @@ fn a_service_asked_again_never_starves_the_steps() {
         let start = rig.conductor.time();
         script.ask_again.store(true, Ordering::Release);
         rig.ask_service(main);
-        // Three cycles at each step, every lot back before the next: a lot of service keeps
-        // asking, so lots are never all back for long.
+        // Three cycles at each step: a lot of service keeps asking, so lots are never all back
+        // for long.
         for step in 1..=30 {
             for _ in 0..3 {
-                rig.cycle(Nanos(start.0 + step * STEP_120));
-                wait_for("the lots back", || {
-                    rig.conductor.lots_back() >= rig.conductor.in_flight()
-                });
+                cycle_then_back(&mut rig, Nanos(start.0 + step * STEP_120));
             }
         }
         script.ask_again.store(false, Ordering::Release);

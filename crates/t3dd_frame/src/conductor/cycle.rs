@@ -1532,8 +1532,6 @@ impl FrameConductor {
     /// mailbox is not empty, so that its own buffers never hold its service for ever.
     fn steps_rule(&mut self, track: TrackId) -> StepsRule {
         let main_held = self.main_steps_held && self.main_track == Some(track);
-        // Asked by a lot of service, the next service comes after the next steps (§3.8, « Sa
-        // borne »): the steps wait at most the budget of one lot of service.
         let served_last = self.entry(track).is_some_and(|entry| entry.served_last);
         let Some(lot) = self.track_lot(track) else {
             return StepsRule::Hold;
