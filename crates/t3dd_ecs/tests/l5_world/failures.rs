@@ -295,3 +295,90 @@ fn a_set_ref_whose_path_leads_to_no_reference_is_refused_and_counted() -> Outcom
     }
     Ok(())
 }
+
+/// Where an entity aims: nowhere, or at an entity.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "aim.target")]
+pub enum Target {
+    #[default]
+    Nowhere,
+    At(t3dd_ecs::EntityHandle),
+}
+
+/// A component whose reference lives in a variant: a field the value may not have now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "aim.aiming")]
+pub struct Aiming {
+    pub target: Target,
+}
+
+impl Component for Aiming {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Aiming>();
+}
+
+/// The module `aim`.
+static AIM_TYPES: ComponentSet = ComponentSet {
+    module: "aim",
+    components: &[<Aiming as Component>::DECL],
+};
+
+#[test]
+fn a_set_ref_into_a_variant_the_value_has_not_is_refused_and_raises_nothing() -> Outcome {
+    let types = crate::support::types_of(&[&crate::support::GAME_TYPES, &AIM_TYPES])?;
+    let (mut world, _, writers) =
+        crate::apply::deferred_world_with(&types, &crate::support::rules(4096), 1, 1)?;
+    let aiming = key::<Aiming>(&world)?;
+    let idle = world.create_now(&mut Bundle::at(0.0))?;
+    world.insert_now(idle, Aiming::default())?;
+    let aimed = world.create_now(&mut Bundle::at(1.0))?;
+    world.insert_now(
+        aimed,
+        Aiming {
+            target: Target::At(t3dd_ecs::EntityHandle::DANGLING),
+        },
+    )?;
+    // The field of the variant `At`: the shape of the type has it.
+    let mut path = t3dd_base::FieldPath::EMPTY;
+    path.push(0)?;
+    path.push(1)?;
+    path.push(0)?;
+    // Applied inside a step of base `base`: the versions of the step are those of its nodes.
+    let apply = |world: &mut World,
+                 entity: t3dd_ecs::EntityHandle,
+                 base: u64|
+     -> Result<t3dd_ecs::ApplyReport, EcsError> {
+        let step = t3dd_ecs::change::VersionRange {
+            start: t3dd_ecs::change::WorldVersion(base),
+            end: t3dd_ecs::change::WorldVersion(base + 4),
+        };
+        world.open_step(step)?;
+        world.enter_node(t3dd_ecs::change::WorldVersion(base + 1))?;
+        world.begin_writes(writers[0], 1)?;
+        world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+            let made = deferred.create(&mut Bundle::at(5.0));
+            deferred.set_ref(entity, aiming, path, made);
+        })?;
+        let report = world.write_queued_now()?;
+        world.written_in(step, &t3dd_ecs::change::NodeSet::with_capacity(4));
+        Ok(report)
+    };
+    // The value aims nowhere: the field is not there now, nothing is written, the change is
+    // refused and counted, and the version of the type does not rise.
+    let before = world.type_version(aiming)?;
+    let report = apply(&mut world, idle, 10)?;
+    assert_eq!((report.created, report.refused), (1, 1));
+    assert_eq!(world.type_version(aiming)?, before);
+    assert_eq!(read::<Aiming>(&world, idle)?, Aiming::default());
+    // The value aims at an entity: the field is written, the version rises to the step's.
+    let report = apply(&mut world, aimed, 15)?;
+    assert_eq!((report.created, report.refused), (1, 0));
+    assert_eq!(
+        world.type_version(aiming)?,
+        t3dd_ecs::change::WorldVersion(16)
+    );
+    assert_ne!(
+        read::<Aiming>(&world, aimed)?.target,
+        Target::At(t3dd_ecs::EntityHandle::DANGLING)
+    );
+    Ok(())
+}

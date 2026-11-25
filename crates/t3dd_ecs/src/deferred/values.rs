@@ -6,7 +6,9 @@
 use core::any::Any;
 
 use t3dd_base::FieldPath;
-use t3dd_reflect::{Reflect, Reflected, TypeDesc, TypeKind, ValueKind, value_as_mut};
+use t3dd_reflect::{
+    FieldDesc, FieldFlags, Reflect, Reflected, TypeDesc, TypeKind, ValueKind, value_as_mut,
+};
 
 use crate::entity::EntityHandle;
 use crate::registry::decl::BundleValue;
@@ -183,7 +185,7 @@ pub(crate) fn leads_to_entity(desc: &'static TypeDesc, path: &FieldPath) -> bool
             }
             (TypeKind::Struct | TypeKind::Tuple, _) => {
                 steps.next();
-                current.fields.get(rank)
+                current.fields.get(rank).filter(|field| writable(field))
             }
             (TypeKind::Enum, _) => {
                 steps.next();
@@ -191,11 +193,15 @@ pub(crate) fn leads_to_entity(desc: &'static TypeDesc, path: &FieldPath) -> bool
                 let Some(field) = steps.next() else {
                     return false;
                 };
-                current.variants.get(rank).and_then(|variant| {
-                    variant
-                        .fields
-                        .get(usize::try_from(field).unwrap_or(usize::MAX))
-                })
+                current
+                    .variants
+                    .get(rank)
+                    .and_then(|variant| {
+                        variant
+                            .fields
+                            .get(usize::try_from(field).unwrap_or(usize::MAX))
+                    })
+                    .filter(|field| writable(field))
             }
             (TypeKind::Opaque, _) => None,
         };
@@ -205,6 +211,12 @@ pub(crate) fn leads_to_entity(desc: &'static TypeDesc, path: &FieldPath) -> bool
         current = next.type_desc();
     }
     current.stable_name == EntityHandle::TYPE_DESC.stable_name
+}
+
+/// Whether a field may be written on the way of a path: a field `read_only` is refused, as
+/// `resolve_mut` refuses it.
+fn writable(field: &FieldDesc) -> bool {
+    !field.flags.contains(FieldFlags::READ_ONLY)
 }
 
 /// `holds_references` at `depth`.
@@ -258,7 +270,8 @@ mod tests {
         At(EntityHandle),
     }
 
-    /// References in every shape: plain, optional, in a list, in a variant; and a number.
+    /// References in every shape: plain, optional, in a list, in a variant; a number; and a
+    /// reference no path may write.
     #[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
     #[reflect(name = "test.refs")]
     struct Refs {
@@ -267,6 +280,8 @@ mod tests {
         many: Vec<EntityHandle>,
         aim: Aim,
         count: u32,
+        #[reflect(read_only)]
+        locked: EntityHandle,
     }
 
     /// A path of `steps`.
@@ -288,6 +303,7 @@ mod tests {
             many: vec![EntityHandle::DANGLING; 8],
             aim: Aim::At(EntityHandle::DANGLING),
             count: 0,
+            locked: EntityHandle::DANGLING,
         };
         for steps in [&[0][..], &[2, 7], &[3, 1, 0]] {
             assert!(leads_to_entity(desc, &path(steps)), "{steps:?}");
@@ -305,8 +321,8 @@ mod tests {
         }
         // A number, a field absent, an optional value (it takes no step: the path ends on
         // it, as the reflection resolves it), a list named whole, a variant named whole, a
-        // variant without that field, the whole value: no reference.
-        for steps in [&[4][..], &[9], &[1], &[2], &[3, 1], &[3, 0, 0], &[]] {
+        // variant without that field, the whole value, a reference `read_only`: no reference.
+        for steps in [&[4][..], &[9], &[1], &[2], &[3, 1], &[3, 0, 0], &[], &[5]] {
             assert!(!leads_to_entity(desc, &path(steps)), "{steps:?}");
         }
     }

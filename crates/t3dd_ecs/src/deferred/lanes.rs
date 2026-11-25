@@ -388,6 +388,9 @@ pub(crate) struct DeferredCells {
     /// The version the last plan was made at: the rows its nodes of store push are marked at
     /// it.
     pub(crate) version: core::sync::atomic::AtomicU64,
+    /// The references to set the nodes of store left since the last end of an application:
+    /// the value had no such field (an enumeration in another variant, a list too short).
+    pub(crate) refs_skipped: core::sync::atomic::AtomicU64,
 }
 
 impl DeferredCells {
@@ -403,6 +406,7 @@ impl DeferredCells {
             references,
             any_references,
             version: core::sync::atomic::AtomicU64::new(0),
+            refs_skipped: core::sync::atomic::AtomicU64::new(0),
         }
     }
 

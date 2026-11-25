@@ -428,6 +428,14 @@ impl World {
         }
         self.apply.applied.clear();
         self.apply.planned = false;
+        // The references the nodes of store left (a field the value had not): refused.
+        let skipped = self.cells.deferred.refs_skipped.swap(0, Ordering::AcqRel);
+        self.apply.report.refused = self
+            .apply
+            .report
+            .refused
+            .saturating_add(u32::try_from(skipped).unwrap_or(u32::MAX));
+        self.apply.counters.refused = self.apply.counters.refused.saturating_add(skipped);
         let mut records = core::mem::take(&mut self.apply.records);
         self.apply.report.records = u32::try_from(records.len()).unwrap_or(u32::MAX);
         if !records.is_empty() {
@@ -471,12 +479,18 @@ impl WorldCells {
         };
         let version = self.deferred.version.load(Ordering::Acquire);
         let mut done = 0;
+        let mut skipped = 0_u32;
         let replayed = self
             .stores
-            .replay(key, version, &ops, &mut source, &mut done);
+            .replay(key, version, &ops, &mut source, &mut done, &mut skipped);
         // The steps done leave, the others wait for the next replay: a replay that failed
         // resumes where it stopped, never from the start (amendment 23 point 1).
         ops.drain(..done);
+        if skipped > 0 {
+            self.deferred
+                .refs_skipped
+                .fetch_add(u64::from(skipped), Ordering::AcqRel);
+        }
         replayed
     }
 
@@ -1665,6 +1679,8 @@ impl Planner<'_> {
                     lane: cx.lane_rank,
                     index: path,
                 };
+                // The version of the type rises when the replay writes it, never for a field
+                // the value has not.
                 self.op(
                     cx,
                     key,
@@ -1675,7 +1691,6 @@ impl Planner<'_> {
                         handle,
                     },
                 )?;
-                self.change.touch(&[key]);
             }
         }
         Ok(())

@@ -143,6 +143,9 @@ impl Stores {
     /// otherwise), its rows changed at `version`: a node of store of an application.
     /// `done` counts the steps replayed: a replay that fails resumes at the first step not
     /// done (amendment 23 point 1).
+    ///
+    /// A reference written raises the version of the type, once; one the value has no field
+    /// for now is counted in `skipped`, never raising it.
     pub(crate) fn replay(
         &self,
         key: ComponentKey,
@@ -150,16 +153,27 @@ impl Stores {
         ops: &[StoreOp],
         source: &mut dyn ReplaySource,
         done: &mut usize,
+        skipped: &mut u32,
     ) -> Result<(), EcsError> {
         if ops.is_empty() {
             return Ok(());
         }
+        let mut refs = RefTally::default();
         let mut store = self.store_mut(key)?;
+        let mut outcome = Ok(());
         for &op in ops {
-            replay_op(&mut **store, key, version, op, source)?;
+            if let Err(error) = replay_op(&mut **store, key, version, op, source, &mut refs) {
+                outcome = Err(error);
+                break;
+            }
             *done += 1;
         }
-        Ok(())
+        drop(store);
+        if refs.written > 0 {
+            self.raise_type_version(key, version);
+        }
+        *skipped = skipped.saturating_add(refs.skipped);
+        outcome
     }
 }
 
@@ -175,8 +189,21 @@ impl Change<'_> {
     ) -> Result<(), EcsError> {
         let version = self.version;
         let store = held_store(&mut self.held, self.stores, key)?;
-        replay_op(store, key, version, op, source)
+        let mut refs = RefTally::default();
+        replay_op(store, key, version, op, source, &mut refs)?;
+        if refs.written > 0 {
+            self.touch(&[key]);
+        }
+        Ok(())
     }
+}
+
+/// The references a replay was to set: written, or left because the value has no such field
+/// now.
+#[derive(Clone, Copy, Default)]
+struct RefTally {
+    written: u32,
+    skipped: u32,
 }
 
 /// Replays `op` on `store`, the store of `key`.
@@ -186,6 +213,7 @@ fn replay_op(
     version: u64,
     op: StoreOp,
     source: &mut dyn ReplaySource,
+    refs: &mut RefTally,
 ) -> Result<(), EcsError> {
     match op {
         StoreOp::Ensure { archetype, slot } => store.ensure_chunk(archetype, slot),
@@ -246,9 +274,12 @@ fn replay_op(
             let value = store.value_mut(archetype, row).ok_or(EcsError::NoSuchRow)?;
             // The plan checked the path on the type; a field the value does not have now (an
             // enumeration in another variant, a list too short, an optional value empty) is
-            // left, the row unchanged.
+            // left, the row unchanged, and counted refused at the end of the application.
             if set_entity(value, &path, handle) {
                 store.mark_row(archetype, row, version)?;
+                refs.written = refs.written.saturating_add(1);
+            } else {
+                refs.skipped = refs.skipped.saturating_add(1);
             }
         }
         StoreOp::Clear { archetype } => store.clear_column(archetype),
