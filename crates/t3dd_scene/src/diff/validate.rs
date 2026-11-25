@@ -29,7 +29,7 @@ use crate::format::codes as format_codes;
 use crate::format::syntax::events::{DriveMode, Driver};
 use crate::format::syntax::position::{LineCursor, spot_at};
 use crate::format::syntax::value::{NodeKind, ROOT, ValueTree};
-use crate::format::syntax::{Blocks, SourceTree, cut_blocks};
+use crate::format::syntax::{SourceTree, last_block_start};
 use crate::format::{ReadReport, RecordReader, Remark, Remarks, SceneError, SourceSpot};
 
 /// The codes of the validation.
@@ -260,7 +260,6 @@ pub struct Validator {
 /// kept from one file to the next.
 #[derive(Default)]
 struct ConflictPlaces {
-    blocks: Blocks,
     driver: Driver,
     values: ValueTree,
     /// The offset of the header line of each conflict, in the order of the file.
@@ -273,20 +272,14 @@ impl ConflictPlaces {
     /// line of a text value that looks like one.
     fn find(&mut self, text: &str) {
         self.offsets.clear();
-        cut_blocks(text, &mut self.blocks);
-        let last = self
-            .blocks
-            .objects
-            .last()
-            .unwrap_or(&self.blocks.header)
-            .clone();
-        let Some(piece) = text.get(last.clone()) else {
+        let start = last_block_start(text);
+        let Some(piece) = text.get(start..) else {
             return;
         };
         self.values.clear();
         if self
             .driver
-            .run(piece, last.start, DriveMode::Full, &mut self.values)
+            .run(piece, start, DriveMode::Full, &mut self.values)
             .is_some()
         {
             return;

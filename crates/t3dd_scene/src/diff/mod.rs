@@ -10,8 +10,8 @@
 //! - **The semantic comparison** (`SceneDiff`, `diff_trees`): each difference between two
 //!   trees is a typed entry — an object added, removed, **moved**, **renamed**; a component
 //!   added, removed, migrated; a field before and after; an override, a track, metadata,
-//!   settings — with the readable path of its object on each side. A move is one entry,
-//!   never a removal and an addition. Its text form (`write_entry_line`) gives one line per
+//!   settings — with the readable path of its object on each side. A move gives one
+//!   entry per key changed (parent, rank), never a removal and an addition. Its text form (`write_entry_line`) gives one line per
 //!   entry, the same bytes for the same trees.
 //! - **The validation** (`Validator`): the remarks of a reading, judged by the sorts a caller
 //!   denies (`filled`, `unknown`, `orphaned`, `merge_conflict`, or any code); the conflicts of

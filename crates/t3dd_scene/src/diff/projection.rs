@@ -19,6 +19,8 @@
 //! `Unwritable` and the comparison goes on; a reference, in the world, to an entity without
 //! identity makes only its field `Unwritable`, the other fields of the component compared.
 
+use core::cell::Cell;
+
 use t3dd_base::{RawHandle, StableId};
 use t3dd_collections::FastMap;
 use t3dd_ecs::{ComponentKey, EntityHandle, Name, Role, StableIdentity, World};
@@ -190,7 +192,6 @@ impl ProjectionDiff {
                 resolution,
                 sources,
                 index,
-                id,
                 entity,
             };
             self.unidentified.clear();
@@ -278,16 +279,19 @@ impl ProjectionDiff {
             .write_component(&**value, ids, &mut self.document)
             .ok()?;
         let held = world.read_reflected(object.entity, key).ok()?;
-        // The fields that name an entity without identity: written with a stand-in, said
-        // `Unwritable` by the walk, never compared. The resolution knows, per type, whether
-        // a value can hold a reference; a type it does not know is walked.
-        let desc = held.type_desc();
-        let holds = object
-            .resolution
-            .type_marks
-            .holds(usize::from(key.raw()))
-            .unwrap_or(true);
-        if holds {
+        // The world side first: each reference resolved once, while it is written. An entity
+        // without identity is written with a stand-in, which `used` reports.
+        let stand_in = WithStandIn {
+            ids,
+            used: Cell::new(false),
+        };
+        let in_world = self
+            .writer
+            .write_component(&*held, &stand_in, &mut self.world);
+        // Only then, and only when a stand-in served, the fields that hold one: said
+        // `Unwritable` by the walk, never compared.
+        if stand_in.used.get() {
+            let desc = held.type_desc();
             let unidentified = &mut self.unidentified;
             each_handle_at(
                 &*held,
@@ -296,18 +300,15 @@ impl ProjectionDiff {
                     let top = path.split('.').next().unwrap_or(path);
                     let field = desc.fields.iter().find(|field| field.name == top);
                     if let Some(field) = field
-                        && ids.id_of(handle).is_none()
                         && !unidentified.contains(&(desc.stable_name, field.name))
+                        && ids.id_of(handle).is_none()
                     {
                         unidentified.push((desc.stable_name, field.name));
                     }
                 },
             );
         }
-        self.writer
-            .write_component(&*held, &WithStandIn(ids), &mut self.world)
-            .is_ok()
-            .then_some(())
+        in_world.is_ok().then_some(())
     }
 }
 
@@ -316,7 +317,6 @@ struct Compared<'r> {
     resolution: &'r Resolution,
     sources: &'r dyn CompositionSources,
     index: u32,
-    id: StableId,
     entity: EntityHandle,
 }
 
@@ -343,9 +343,16 @@ struct WorldIds<'w> {
     identity: Option<ComponentKey>,
 }
 
+impl WorldIds<'_> {
+    /// The handle of the entity that carries the identity `id`.
+    fn handle(&self, id: StableId) -> Option<RawHandle> {
+        self.world.find_stable(id).map(EntityHandle::raw)
+    }
+}
+
 impl EntityIds for WorldIds<'_> {
     fn handle_of(&mut self, id: StableId) -> Option<RawHandle> {
-        self.world.find_stable(id).map(EntityHandle::raw)
+        self.handle(id)
     }
 
     fn id_of(&self, handle: RawHandle) -> Option<StableId> {
@@ -358,16 +365,22 @@ impl EntityIds for WorldIds<'_> {
 }
 
 /// The handles of a world, for its side of a comparison: an entity without identity is
-/// written as `STAND_IN` rather than refused.
-struct WithStandIn<'i, 'w>(&'i mut WorldIds<'w>);
+/// written as `STAND_IN` rather than refused, and `used` says that it happened.
+struct WithStandIn<'i, 'w> {
+    ids: &'i WorldIds<'w>,
+    used: Cell<bool>,
+}
 
 impl EntityIds for WithStandIn<'_, '_> {
     fn handle_of(&mut self, id: StableId) -> Option<RawHandle> {
-        self.0.handle_of(id)
+        self.ids.handle(id)
     }
 
     fn id_of(&self, handle: RawHandle) -> Option<StableId> {
-        self.0.id_of(handle).or(Some(STAND_IN))
+        self.ids.id_of(handle).or_else(|| {
+            self.used.set(true);
+            Some(STAND_IN)
+        })
     }
 }
 

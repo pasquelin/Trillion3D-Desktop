@@ -548,7 +548,11 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
             (tree_a, a.map(|table| Comments::of_table(&table))),
             (tree_b, b.map(|table| Comments::of_table(&table))),
         ) {
-            self.emit(trees, named(DiffEntryKind::CommentChanged), Written::Nothing);
+            self.emit(
+                trees,
+                named(DiffEntryKind::CommentChanged),
+                Written::Nothing,
+            );
         }
         match kind {
             TableKind::Head
@@ -796,9 +800,10 @@ fn shown<'t>(tree: &'t SourceTree, table: &Table, key: &str) -> Option<&'t str> 
     Some(tree.text(entry).unwrap_or_else(|| tree.value(entry)))
 }
 
-/// The value of the first entry of `table` that does not name it: what an override, an
-/// inclusion, a variant added or removed shows, its other keys not listed (as an object added
-/// is one entry, its components not listed).
+/// The value of the first entry of `table` that is not a key of an address (`target`,
+/// `component`, `field`): what an override, an inclusion, a variant added or removed shows —
+/// for an inclusion or a variant, the key that names it — its other keys not listed (as an
+/// object added is one entry, its components not listed).
 fn first_value<'t>(tree: &'t SourceTree, table: &Table) -> &'t str {
     tree.entries(table)
         .iter()

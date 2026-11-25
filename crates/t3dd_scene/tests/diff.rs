@@ -1,6 +1,7 @@
 //! The tests of the comparison (docs/design/scene.md §3.11, §3.19, §9, §12; lot scene-L8):
 //! the walk the merge shares, pairing two or three trees by identity, table and key, without
-//! the engine; the semantic entries, a move one entry and never a removal and an addition,
+//! the engine; the semantic entries, a move one entry per key changed (parent, rank) and never a
+//! removal and an addition,
 //! with the readable paths of each side; their text form, the same bytes for the same trees;
 //! the validation of a file, its remarks judged, its conflicts and its canonical form; the
 //! fields a world holds otherwise than its document.
@@ -542,7 +543,8 @@ label = "box"
     fn diff_reports_moved_and_renamed() -> Outcome {
         let (a, b) = (tree_of(BEFORE)?, tree_of(AFTER)?);
         let (seen, _, report) = entries(&a, &b);
-        // The crate moved: one entry, with its path on each side; never removed then added.
+        // The crate moved: one entry per key changed (parent, rank), with its path on each
+        // side; never removed then added.
         let moved = Seen {
             object: object(0x2a),
             path_a: some("/Level/Crate"),
@@ -763,7 +765,7 @@ label = "box"
             let window = page_of(skip, 1)?;
             let report = diff.diff(&a, &b, window, &mut |entry| followed.push(Seen::of(entry)));
             cursor = report.next(window);
-            assert!(followed.len() <= all.len(), "the cursor moves on");
+            assert!(cursor.is_none_or(|next| next > skip), "the cursor moves on");
         }
         assert_eq!(followed, all);
         Ok(())
@@ -1271,10 +1273,39 @@ kind = "linear"
     #[test]
     fn an_added_track_or_variant_is_one_entry() -> Outcome {
         let (added, _) = compare(BARE, WITH_TRACK_AND_VARIANT)?;
-        let kinds: Vec<_> = added.iter().map(|entry| entry.kind).collect();
+        // What each entry names: the variant by its label and name, the track by its
+        // component and field, on the object that holds it.
+        let named = |seen: &[Seen]| -> Vec<_> {
+            seen.iter()
+                .map(|entry| {
+                    (
+                        entry.kind,
+                        entry.object,
+                        entry.component.clone(),
+                        entry.target.clone(),
+                        entry.field.clone(),
+                    )
+                })
+                .collect()
+        };
         assert_eq!(
-            kinds,
-            [DiffEntryKind::HeaderChanged, DiffEntryKind::TrackAdded],
+            named(&added),
+            [
+                (
+                    DiffEntryKind::HeaderChanged,
+                    None,
+                    some("variant"),
+                    some("loaded"),
+                    None
+                ),
+                (
+                    DiffEntryKind::TrackAdded,
+                    object(0x2a),
+                    some("test.placement@1"),
+                    None,
+                    some("position")
+                ),
+            ],
             "{added:#?}"
         );
         let (removed, _) = compare(WITH_TRACK_AND_VARIANT, BARE)?;
@@ -1324,6 +1355,7 @@ supplier = "north"
             .iter()
             .map(|entry| {
                 (
+                    entry.object,
                     entry.component.clone(),
                     entry.field.clone(),
                     entry.key.clone(),
@@ -1333,14 +1365,15 @@ supplier = "north"
         assert_eq!(
             places,
             [
-                (some("keys"), None, None),
+                (object(0x2a), some("keys"), None, None),
                 (
+                    object(0x2a),
                     some("test.placement@1"),
                     some("position"),
                     some("curve.kind")
                 ),
-                (some("meta"), None, None),
-                (some("end"), None, None),
+                (object(0x2a), some("meta"), None, None),
+                (None, some("end"), None, None),
             ]
         );
         Ok(())
@@ -1650,12 +1683,39 @@ object = "1f2c4a1b7e3d5f60-000000000000002a"
     #[test]
     fn every_kind_of_entry_is_reported() -> Outcome {
         let (seen, text) = compare(EVERY_BEFORE, EVERY_AFTER)?;
+        // Every entry, in the order of the walk: none twice, none more.
+        let kinds: Vec<&str> = seen.iter().map(|entry| entry.kind.name()).collect();
+        assert_eq!(
+            kinds,
+            [
+                "header_changed",
+                "header_changed",
+                "settings_changed",
+                "override_added",
+                "override_changed",
+                "object_moved",
+                "object_renamed",
+                "comment_changed",
+                "object_key_changed",
+                "component_migrated",
+                "field_changed",
+                "component_removed",
+                "component_added",
+                "override_removed",
+                "override_added",
+                "track_added",
+                "track_changed",
+                "track_removed",
+                "meta_changed",
+                "object_removed",
+                "object_added",
+                "table_changed",
+                "table_changed",
+            ],
+            "{seen:#?}"
+        );
         for kind in DiffEntryKind::ALL {
-            assert!(
-                seen.iter().any(|entry| entry.kind == kind),
-                "{}: {seen:#?}",
-                kind.name()
-            );
+            assert!(kinds.contains(&kind.name()), "{}", kind.name());
         }
         // The overrides of a variant say their variant, in both forms.
         let of_variant: Vec<_> = seen
