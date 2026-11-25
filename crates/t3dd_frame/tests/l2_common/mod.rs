@@ -841,12 +841,7 @@ impl Rig {
 
 /// Cycles at `now` until every lot and image is back but a held image of `held`: what `now`
 /// makes due is played, and taken back.
-pub fn settle_but_held(
-    rig: &mut Rig,
-    now: Nanos,
-    held: t3dd_frame::conductor::OutputId,
-    held_images: &ImageProbe,
-) {
+pub fn settle_but_held(rig: &mut Rig, now: Nanos, held: OutputId, held_images: &ImageProbe) {
     let started = Instant::now();
     rig.cycle(now);
     loop {

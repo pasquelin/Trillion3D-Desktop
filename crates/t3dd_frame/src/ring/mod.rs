@@ -400,12 +400,13 @@ impl FrameRing {
         mut take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
     ) -> u32 {
         let order = self.order;
-        let skipped = if order.skips(stage) {
+        let skips = order.skips(stage);
+        let skipped = if skips {
             self.free_all_but_newest(stage)
         } else {
             0
         };
-        let spare = (order.skips(stage) || stage == 0)
+        let spare = (skips || stage == 0)
             && self.free.is_empty()
             && !self
                 .waiting

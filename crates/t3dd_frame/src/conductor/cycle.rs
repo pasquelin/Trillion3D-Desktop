@@ -717,16 +717,6 @@ impl FrameConductor {
         }
     }
 
-    /// Counts `ticks` steps skipped by the stage of rank `from` in the rings and by every stage
-    /// after it: none of them will show them (amendment 9, points 28 and 31).
-    fn count_skipped(&mut self, from: u16, ticks: u64) {
-        for &stage in self.ring_stages.iter().skip(usize::from(from)) {
-            if let Some(later) = self.stages.get_mut(usize::from(stage)) {
-                later.skipped = later.skipped.saturating_add(ticks);
-            }
-        }
-    }
-
     /// The rank of `output` in the rings.
     #[inline]
     fn ring_rank(&self, output: OutputId) -> u16 {
@@ -2271,11 +2261,12 @@ impl FrameConductor {
                     .ring
                     .take_back_for_steps(first)
                     .map(|(slot, in_ring, skipped)| {
-                        for &stage in self.ring_stages.iter().skip(usize::from(in_ring)) {
-                            if let Some(later) = self.stages.get_mut(usize::from(stage)) {
-                                later.skipped = later.skipped.saturating_add(u64::from(skipped));
-                            }
-                        }
+                        count_skipped(
+                            &self.ring_stages,
+                            &mut self.stages,
+                            in_ring,
+                            u64::from(skipped),
+                        );
                         slot
                     }),
             };
@@ -2570,7 +2561,7 @@ impl FrameConductor {
             }
         }
         if skipped > 0 {
-            self.count_skipped(in_ring, skipped);
+            count_skipped(&self.ring_stages, &mut self.stages, in_ring, skipped);
         }
     }
 
@@ -2668,6 +2659,16 @@ impl FrameConductor {
             deadline = earlier(deadline, loss.max(now));
         }
         deadline
+    }
+}
+
+/// Counts `ticks` steps skipped by the stage of rank `from` in the rings and by every stage
+/// after it: none of them will show them (amendment 9, points 28 and 31).
+fn count_skipped(ring_stages: &[u16], stages: &mut [StageEntry], from: u16, ticks: u64) {
+    for &stage in ring_stages.iter().skip(usize::from(from)) {
+        if let Some(later) = stages.get_mut(usize::from(stage)) {
+            later.skipped = later.skipped.saturating_add(ticks);
+        }
     }
 }
 

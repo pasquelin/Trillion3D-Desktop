@@ -215,18 +215,12 @@ pub(crate) struct SpareOwnerLists {
 }
 
 impl SpareOwnerLists {
-    /// Room for `owners` tracks and stages: off the steady state. Lists left from an exchange
-    /// are dropped here.
+    /// Room for `owners` tracks and stages: off the steady state. A list left smaller from an
+    /// exchange (always empty) is replaced here.
     pub(crate) fn reserve_for(&mut self, owners: usize) {
-        if self.route.capacity() < owners || !self.route.is_empty() {
-            self.route = Vec::with_capacity(owners);
-        }
-        if self.returned.capacity() < owners || !self.returned.is_empty() {
-            self.returned = Vec::with_capacity(owners);
-        }
-        if self.first_unplanned.capacity() < owners || !self.first_unplanned.is_empty() {
-            self.first_unplanned = Vec::with_capacity(owners);
-        }
+        reserve_total(&mut self.route, owners);
+        reserve_total(&mut self.returned, owners);
+        reserve_total(&mut self.first_unplanned, owners);
     }
 }
 
