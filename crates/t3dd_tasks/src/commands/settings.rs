@@ -1011,7 +1011,7 @@ pub struct TaskDedicatedClassSettings {
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.graphs_settings", version = 1, default)]
 #[settings(domain = "task.graphs", group = none)]
-pub struct TaskGraphsSettings {
+pub struct GraphTableSettings {
     /// The slots of graph made at start; the table then grows by segments of double size.
     #[reflect(range(2..=16384), unit = "count(graphs)")]
     #[setting(default = 32, machine = none,
@@ -1325,7 +1325,7 @@ pub struct TaskSettingSets {
     /// `task.dedicated_class.*`.
     pub dedicated_class: TaskDedicatedClassSettings,
     /// `task.graphs.*`.
-    pub graphs: TaskGraphsSettings,
+    pub graphs: GraphTableSettings,
     /// `task.ports.*`.
     pub ports: TaskPortsSettings,
     /// `task.timer.*`.
@@ -1363,7 +1363,7 @@ pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> 
         TaskStackSettings::DECL,
         TaskDedicatedStackSettings::DECL,
         TaskDedicatedClassSettings::DECL,
-        TaskGraphsSettings::DECL,
+        GraphTableSettings::DECL,
         TaskPortsSettings::DECL,
         TaskTimerSettings::DECL,
         TaskBackgroundSettings::DECL,

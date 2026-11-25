@@ -41,10 +41,10 @@ mod wake_model;
 
 pub use commands::{
     AudioFallback, AutoOff, AutoOnOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
-    FrameHelps, OnPanic, PauseAtThermal, PinWorkers, RangeAffinity, SYSTEM_RESUMED, ServiceClass,
-    ServiceHelps, TASK_MODULE, TASK_SET, THROTTLED, TaskBackgroundSettings,
-    TaskDedicatedClassSettings, TaskDedicatedStackSettings, TaskEditorSettings, TaskEventWords,
-    TaskGraphsSettings, TaskPanicSettings, TaskPerfHintSettings, TaskPortsSettings,
+    FrameHelps, GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, RangeAffinity,
+    SYSTEM_RESUMED, ServiceClass, ServiceHelps, TASK_MODULE, TASK_SET, THROTTLED,
+    TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
+    TaskEditorSettings, TaskEventWords, TaskPanicSettings, TaskPerfHintSettings, TaskPortsSettings,
     TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
     TaskSpinRatioSettings, TaskStackSettings, TaskStealSettings, TaskTestSettings,
     TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, ThrottleEvents, UNTHROTTLED,

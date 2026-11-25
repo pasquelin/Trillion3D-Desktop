@@ -11,9 +11,9 @@ mod topics;
 pub use declared::{SET as TASK_SET, SYSTEM_RESUMED, THROTTLED, UNTHROTTLED};
 pub use settings::{
     AudioFallback, AutoOff, AutoOnOff, DedicatedClass, EditorClass, FrameClass, FrameHelps,
-    OnPanic, PauseAtThermal, PinWorkers, RangeAffinity, ServiceClass, ServiceHelps, TASK_MODULE,
-    TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
-    TaskEditorSettings, TaskGraphsSettings, TaskPanicSettings, TaskPerfHintSettings,
+    GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, RangeAffinity, ServiceClass,
+    ServiceHelps, TASK_MODULE, TaskBackgroundSettings, TaskDedicatedClassSettings,
+    TaskDedicatedStackSettings, TaskEditorSettings, TaskPanicSettings, TaskPerfHintSettings,
     TaskPortsSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
     TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskStackSettings, TaskStealSettings,
     TaskTestSettings, TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, WakeChoice,
