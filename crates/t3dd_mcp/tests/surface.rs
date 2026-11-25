@@ -1370,7 +1370,8 @@ fn a_text_called_through_command_call_is_bounded() -> Outcome {
                 call_latest(2, "garden.plant.get", json!({})),
             ],
         )?;
-        for lines in &lines {
+        // The two calls; the last step holds what the end of the input wrote.
+        for lines in &lines[..2] {
             let answer = answer_of(lines)?;
             let text = answer["result"]["content"][0]["text"]
                 .as_str()
@@ -1894,6 +1895,53 @@ fn the_ping_of_the_end_takes_a_rank_past_the_highest() -> Outcome {
         for name in names {
             answer_to(&lines, &json!(name)).map_err(|error| format!("{served:?}: {error}"))?;
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_opening_call_cancelled_gets_no_answer_at_the_end() -> Outcome {
+    for served in BOTH {
+        let host = Jobs::default();
+        let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+        let lines = steps(
+            served,
+            server,
+            vec![
+                // The first request: it opens the session of `rmcp`.
+                Step::Post(call_latest(1, "bake.hold", json!({}))),
+                host.step_until(|seen| seen.holding > 0),
+                Step::Post(cancel(1)),
+                release(&host),
+                host.step_until(|seen| seen.holding == 0),
+            ],
+        )?;
+        // No line for the cancelled call, the end of the input included.
+        let answered: Vec<&Value> = lines
+            .iter()
+            .flatten()
+            .filter(|line| line["id"] == 1)
+            .collect();
+        assert!(answered.is_empty(), "{served:?}: {answered:?}");
+        // The job it launched cancelled once.
+        assert_eq!(host.seen().cancels, [r#"{"id":"1v1"}"#], "{served:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_ping_of_the_end_past_the_greatest_rank() -> Outcome {
+    let greatest = format!("t3dd.end_of_input.{}", u64::MAX);
+    for served in BOTH {
+        let server = McpServer::new(Box::new(Jobs::default()), McpSettings::default());
+        let mut named = call_latest(0, "job.wait", json!({"id": "1v1", "wait_ms": 100}));
+        named["id"] = json!(greatest);
+        let lines = written_then_closed(served, server, &[named])?;
+        let answer = answer_to(&lines, &json!(greatest))?;
+        assert_eq!(
+            answer["result"]["structuredContent"]["result"]["waited"], true,
+            "{served:?}: {answer}"
+        );
     }
     Ok(())
 }

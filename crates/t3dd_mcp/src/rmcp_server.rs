@@ -18,7 +18,8 @@ use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
     ClientJsonRpcMessage, ClientRequest, ContentBlock, ErrorCode, GetMeta, Implementation,
     InitializeResult, InputRequiredResult, JsonRpcMessage, ListToolsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ProgressToken, ProtocolVersion, ServerCapabilities, ServerConfig,
+    ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId, ServerCapabilities,
+    ServerConfig,
 };
 use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::transport::async_rw::AsyncRwTransport;
@@ -488,6 +489,28 @@ impl BeforeOpening {
         }
     }
 
+    /// A cancellation handed to `rmcp` (`message`, a `notifications/cancelled`): the request it
+    /// names gets no answer, and is no longer waited for. Read whole only while one waits.
+    fn cancelled(&self, message: &[u8]) {
+        if !self.watched.load(Ordering::Acquire) {
+            return;
+        }
+        let named = request_of(message)
+            .and_then(|(_, params)| {
+                serde_json::from_value::<RequestId>(params["requestId"].clone()).ok()
+            })
+            .and_then(|id| serde_json::to_value(id).ok());
+        if let Some(id) = named {
+            let mut ids = self.ids();
+            if let Some(rank) = ids.iter().position(|waiting| *waiting == id) {
+                ids.swap_remove(rank);
+            }
+            if ids.is_empty() {
+                self.watched.store(false, Ordering::Release);
+            }
+        }
+    }
+
     /// The answers of the requests `rmcp` left unanswered when it stopped: an error each.
     fn unanswered(&self) -> Vec<Line> {
         self.watched.store(false, Ordering::Release);
@@ -506,14 +529,41 @@ fn stopped_session() -> RpcError {
     )
 }
 
-/// The rank of `id` among the identifiers like that of the `ping` of the end:
-/// `t3dd.end_of_input` is 0, `t3dd.end_of_input.<n>` is `n`.
-fn end_of_input_rank(id: &str) -> Option<u64> {
+/// The ranks of `id` among the identifiers like that of the `ping` of the end:
+/// `t3dd.end_of_input` is none, `t3dd.end_of_input.<n>.<m>…` is `[n, m, …]`.
+fn end_of_input_ranks(id: &str) -> Option<Vec<u64>> {
     let rest = id.strip_prefix(END_OF_INPUT)?;
     if rest.is_empty() {
-        return Some(0);
+        return Some(Vec::new());
     }
-    rest.strip_prefix('.')?.parse().ok()
+    rest.strip_prefix('.')?
+        .split('.')
+        .map(|rank| rank.parse().ok())
+        .collect()
+}
+
+/// The identifier of the `ping` of the end, past `highest`, the greatest ranks a client used
+/// (in the order of their sequences): its last rank plus one, or, at the greatest rank, one
+/// rank more after it. Never one a client used.
+fn ping_id(highest: Option<&[u64]>) -> String {
+    let Some(highest) = highest else {
+        return END_OF_INPUT.to_owned();
+    };
+    let mut ranks = highest.to_vec();
+    match ranks.last().and_then(|last| last.checked_add(1)) {
+        Some(next) => {
+            if let Some(last) = ranks.last_mut() {
+                *last = next;
+            }
+        }
+        None => ranks.push(0),
+    }
+    let mut id = END_OF_INPUT.to_owned();
+    for rank in ranks {
+        id.push('.');
+        id.push_str(&rank.to_string());
+    }
+    id
 }
 
 /// The answer to a request of `message` that `rmcp`, stopped, can no longer serve: an error,
@@ -659,7 +709,7 @@ pub async fn serve_rmcp(
     // identifiers of requests that look like that of the `ping` of the end.
     let mut session = false;
     let mut stopped_rmcp = false;
-    let mut highest_taken: Option<u64> = None;
+    let mut highest_taken: Option<Vec<u64>> = None;
     loop {
         match read_bounded(&mut requests, &mut message, max).await? {
             Read::End => break,
@@ -687,19 +737,24 @@ pub async fn serve_rmcp(
                     }
                 }
                 peeked => {
-                    if let Some(rank) = peeked
+                    if let Some(ranks) = peeked
                         .as_ref()
                         .and_then(|peeked| peeked.id.as_ref())
                         .and_then(Value::as_str)
-                        .and_then(end_of_input_rank)
+                        .and_then(end_of_input_ranks)
                     {
-                        highest_taken = highest_taken.max(Some(rank));
+                        highest_taken = highest_taken.max(Some(ranks));
                     }
                     // Before its session, `rmcp` takes only what does not stop it.
                     let (hand, tracked) = if stopped_rmcp {
                         answered.extend(without_session(&message));
                         (false, false)
                     } else if session {
+                        if peeked.as_ref().is_some_and(|peeked| {
+                            peeked.method.as_deref() == Some("notifications/cancelled")
+                        }) {
+                            before_opening.cancelled(&message);
+                        }
                         (true, false)
                     } else {
                         match before_session(&message) {
@@ -748,10 +803,7 @@ pub async fn serve_rmcp(
     // every call it handed over, and every cancellation, ends; only then does `rmcp` read the
     // end of its input, and stop. When `rmcp` stopped first, nothing is waited for.
     // An identifier no request of the client took: past the highest rank it used.
-    let ping_id = match highest_taken {
-        None => END_OF_INPUT.to_owned(),
-        Some(rank) => format!("{END_OF_INPUT}.{}", rank.saturating_add(1)),
-    };
+    let ping_id = ping_id(highest_taken.as_deref());
     let ping = format!("{{\"jsonrpc\":\"2.0\",\"id\":\"{ping_id}\",\"method\":\"ping\"}}\n");
     let _first = end_of_input.id.set(ping_id);
     let pinged = !stopped_rmcp
@@ -766,6 +818,7 @@ pub async fn serve_rmcp(
     } else {
         None
     };
+    let stopped_early = stopped.is_some();
     // A pipe `rmcp` already left cannot be shut: nothing to tell it.
     let _closed = our_write.shutdown().await;
     match stopped {
@@ -779,10 +832,15 @@ pub async fn serve_rmcp(
         (None, None) => Ok(Ok(())),
     };
     relayed.map_err(io::Error::other)??;
-    // Should `rmcp` have stopped, the requests it left unanswered are answered now.
-    for line in before_opening.unanswered() {
-        if lines.send(line).await.is_err() {
-            break;
+    // Should `rmcp` have stopped of itself (a write it refused, the `ping` it never took, or
+    // its end before the answer to the `ping`), the requests it left unanswered are answered
+    // now; otherwise none is: a request its client cancelled gets no answer.
+    let stopped_itself = stopped_rmcp || !pinged || stopped_early;
+    if stopped_itself {
+        for line in before_opening.unanswered() {
+            if lines.send(line).await.is_err() {
+                break;
+            }
         }
     }
     drop(lines);
@@ -821,5 +879,27 @@ mod tests {
         );
         // Taken once: none is answered twice.
         assert!(before.unanswered().is_empty());
+    }
+
+    #[test]
+    fn a_request_cancelled_is_no_longer_waited_for() {
+        let before = BeforeOpening::default();
+        before.handed(json!(1));
+        before.cancelled(
+            br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#,
+        );
+        assert!(before.unanswered().is_empty());
+    }
+
+    #[test]
+    fn the_ping_of_the_end_never_takes_an_identifier_a_client_used() {
+        assert_eq!(ping_id(None), END_OF_INPUT);
+        assert_eq!(ping_id(Some(&[])), format!("{END_OF_INPUT}.0"));
+        assert_eq!(ping_id(Some(&[4])), format!("{END_OF_INPUT}.5"));
+        // At the greatest rank, one rank more after it.
+        let highest = [u64::MAX];
+        let id = ping_id(Some(&highest));
+        assert_eq!(id, format!("{END_OF_INPUT}.{}.0", u64::MAX));
+        assert!(end_of_input_ranks(&id).is_some_and(|ranks| ranks.as_slice() > highest.as_slice()));
     }
 }

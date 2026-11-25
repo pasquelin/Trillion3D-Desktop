@@ -455,6 +455,26 @@ impl RmcpClient {
         drop(from_server);
         Ok(())
     }
+
+    /// Ends the input and reads every message the server still writes, until it stops.
+    async fn close_reading(self) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        let Self {
+            mut to_server,
+            mut from_server,
+            serving,
+        } = self;
+        to_server.shutdown().await?;
+        drop(to_server);
+        let mut got = Vec::new();
+        while let Some(line) = tokio::time::timeout(ANSWER_WAIT, from_server.next_line())
+            .await
+            .map_err(|_| "no end of the output in time")??
+        {
+            got.push(serde_json::from_str(&line)?);
+        }
+        serving.await??;
+        Ok(got)
+    }
 }
 
 /// Runs `client` on a runtime of its own, built as the tool builds it (docs/design/
@@ -596,7 +616,8 @@ pub enum Step {
 }
 
 /// The messages `server` writes for each step, in order (the notifications before an answer);
-/// what a [`Step::Post`] or a [`Step::Do`] receives is empty.
+/// what a [`Step::Post`] or a [`Step::Do`] receives is empty. One more, last, holds what the
+/// server writes once the input ended.
 pub fn steps(
     served: Served,
     server: McpServer,
@@ -626,7 +647,8 @@ pub fn steps(
                     }
                 }
             }
-            client.close().await?;
+            // What the server writes once the input ended, as one more step.
+            out.push(client.close_reading().await?);
             Ok(out)
         }),
     }
@@ -752,6 +774,12 @@ fn plan_b_steps(
     }
     drop(feed);
     serving.join().map_err(|_| "the server panicked")??;
+    // What the server wrote once the input ended, as one more step.
+    let mut last = Vec::new();
+    for line in written.try_iter() {
+        last.push(serde_json::from_slice(&line)?);
+    }
+    out.push(last);
     Ok(out)
 }
 
