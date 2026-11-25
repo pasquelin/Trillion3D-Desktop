@@ -539,7 +539,10 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         let graph = rig.install(image_graph(&rig.scheduler, &main_images));
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         let graph = rig.install(image_graph(&rig.scheduler, &wall_images));
-        let wall = TestStage::new(graph, 120, start);
+        let mut wall = TestStage::new(graph, 120, start);
+        // It must show every step: it never skips, and its steps count as pending
+        // (`frame.md` amendment 9, points 28 and 29).
+        wall.every_step = true;
         let stalled = Arc::clone(&wall.stalled);
         stalled.store(true, Ordering::Release);
         rig.add_stage(key("wall"), wall);

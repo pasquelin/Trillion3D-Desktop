@@ -532,6 +532,8 @@ pub struct ImageProbe {
     pub spin_ns: AtomicU64,
     /// While set, an image fails.
     pub fail: AtomicBool,
+    /// The images ended, held or not.
+    pub done: AtomicU64,
 }
 
 impl ImageProbe {
@@ -572,6 +574,7 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
         while probe.hold.load(Ordering::Acquire) {
             std::thread::yield_now();
         }
+        probe.done.fetch_add(1, Ordering::AcqRel);
         if probe.fail.load(Ordering::Acquire) {
             return Err(TaskFault {
                 code: t3dd_frame::track::codes::UNKNOWN_TRACK,

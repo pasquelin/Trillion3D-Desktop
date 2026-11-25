@@ -11,6 +11,7 @@ use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::track::TrackState;
 
+use crate::l2_common::settings::key;
 use crate::l2_common::{
     Holding, ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
     image_graph, locked, main_service, spec, wait_for, within,
@@ -460,5 +461,72 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
             probe.count_of(main) >= 1
         });
         assert!(images.images_count() >= 1);
+    });
+}
+
+/// A lot that will write no step takes no slot and takes none back (`frame.md` amendment 9,
+/// point 29): with every slot of the paused track waiting for a stage that may skip, its lot of
+/// settings alone leaves the ring as it was, and that stage skips nothing.
+#[test]
+fn a_lot_of_settings_alone_takes_no_slot() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let main_probe = Arc::new(Probe::default());
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        // The main track steps once a second: what the second stage skips is the other's.
+        let main = rig.add_track("l2.main", Rate::whole(1), false, &main_probe, service);
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.short", Rate::whole(120), false, &probe, service);
+        let _ = locked(&script.settings).track_born(track, "short");
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        // The second stage draws nothing: the slots the master read wait for it.
+        let wall_images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &wall_images));
+        let wall = TestStage::new(graph, 120, start);
+        wall.stalled.store(true, Ordering::Release);
+        let wall = rig.add_stage(key("wall"), wall);
+        let ring = |rig: &Rig| {
+            rig.conductor.ring(track).map(|ring| {
+                (
+                    ring.free_slots(),
+                    ring.waiting_slots(),
+                    ring.pending_ticks(),
+                )
+            })
+        };
+        let mut now = start.0;
+        while ring(&rig).is_some_and(|(free, _, _)| free > 0) {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+            assert!(now < start.0 + 64 * STEP_120, "the ring never filled");
+        }
+        if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
+            let _ = track.pause();
+        }
+        // The master reads what is left for it: every slot then waits for the second stage.
+        now += STEP_120;
+        rig.settle(Nanos(now));
+        let before = ring(&rig);
+        assert_eq!(before, Some((0, 4, 0)));
+        let skipped = rig.conductor.steps_skipped(wall);
+        script.write("trial.track.weight@short", 9);
+        rig.ask_service(main);
+        rig.settle(Nanos(now + STEP_120));
+        rig.settle(Nanos(now + 2 * STEP_120));
+        // The settings were applied by a lot of no step, which took nothing.
+        assert_eq!(locked(&probe.applied).len(), 1);
+        assert!(locked(&probe.empty_lots).iter().any(|(of, _)| *of == track));
+        assert_eq!(ring(&rig), before, "the ring as it was");
+        assert_eq!(
+            rig.conductor.steps_skipped(wall),
+            skipped,
+            "nothing skipped"
+        );
+        assert_eq!(skipped, Some(0));
     });
 }

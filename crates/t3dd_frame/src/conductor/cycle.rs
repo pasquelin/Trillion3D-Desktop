@@ -28,7 +28,7 @@ use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
 use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
-use crate::ring::FrameRing;
+use crate::ring::{FrameRing, FrameSlot, MIN_RING_SLOTS, RingOrder};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
@@ -103,9 +103,9 @@ struct TrackEntry {
     /// The ring it replaced, kept until the next change off the frame drops it: no memory is
     /// given back during a frame.
     old_ring: Option<FrameRing>,
-    /// After a lot of steps refused, the instant it is tried again at the latest: the
-    /// conductor never spins on a full queue.
-    retry_at: Option<Nanos>,
+    /// After a lot of steps refused, when it is tried again at the latest: the conductor
+    /// never spins on a full queue.
+    retry_at: Option<Retry>,
     lots: [u64; 2],
     refused: [u64; 2],
     steps: u64,
@@ -124,10 +124,12 @@ struct StageEntry {
     images: u64,
     refused: u64,
     left_over_half: bool,
-    /// The stages there were when its image left: its slots pass on by that count.
-    launched_stages: usize,
-    /// After an image refused, the instant it is tried again at the latest.
-    retry_at: Option<Nanos>,
+    /// After an image refused, when it is tried again at the latest.
+    retry_at: Option<Retry>,
+    /// A list of slots reserved off the frame while its image was out, for as many slots as
+    /// an image may take: the image that comes back takes it in exchange for its own, so that
+    /// nothing is reserved in a cycle (amendment 9, point 29).
+    spare_taken: Vec<FrameSlot>,
     /// Whether it must show every step: its slots are never taken back.
     every_step: bool,
     /// The steps it skipped: slots taken back for a track that found no other (amendment 9,
@@ -200,6 +202,9 @@ pub struct ConductorStatus {
     pub waits: u64,
     /// The lots that found every slot of their track in a lot.
     pub slot_blocked: u64,
+    /// The lots held back by `max_pending_ticks`: the steps not yet taken by the stages that
+    /// never skip filled it (amendment 9, point 29).
+    pub pending_blocked: u64,
     /// The graphs of service a lot bound that the scheduler refused to install.
     pub service_graphs_refused: u64,
     /// The sleeps skipped because a lot was already back: a cycle follows at once.
@@ -277,9 +282,13 @@ pub struct FrameConductor {
     sim_started: bool,
     /// Whether `close` ran: dropped without it, the conductor says so in the journal.
     closed: bool,
-    /// The first rank from which every stage may skip steps (none is the phase master, none
-    /// must show every step, never the first): what a track without a slot may take back.
-    skip_from: Option<u16>,
+    /// The order of the stages in the rings (amendment 9, point 29): the phase master first,
+    /// then the stages that must show every step, then those that may skip.
+    ring_order: RingOrder,
+    /// The rank in the rings of each stage, by its rank of declaration.
+    ring_rank: Vec<u16>,
+    /// The stage at each rank of the rings, by its rank of declaration.
+    ring_stages: Vec<u16>,
     tracks: TrackTable,
     entries: Vec<Option<TrackEntry>>,
     main_track: Option<TrackId>,
@@ -336,24 +345,65 @@ fn steps_played(plan: &LotPlan, report: &RunReport, outcome: RunOutcome) -> u32 
     played.min(plan.ticks)
 }
 
-/// The instant a lot refused by the scheduler is tried again at the latest (amendment 9,
-/// points 21 and 26): the shortest of `step` and of `period`, the period of an image given to
-/// the scheduler; one rule for the three kinds of lots. A lot that comes back sooner wakes the
-/// loop sooner.
+/// When a lot or an image refused by the scheduler is tried again (amendment 9, points 21
+/// and 26).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Retry {
+    /// At this instant at the latest, or sooner when a lot comes back and wakes the loop.
+    At(Nanos),
+    /// At the next wake of the loop, by no deadline: without a step nor a period, nothing
+    /// says when.
+    OnWake,
+}
+
+impl Retry {
+    /// Whether it still holds back at `now`.
+    #[inline]
+    fn holds(self, now: Nanos) -> bool {
+        match self {
+            Self::At(at) => at > now,
+            Self::OnWake => false,
+        }
+    }
+}
+
+/// When a lot refused by the scheduler is tried again (amendment 9, points 21 and 26): at the
+/// latest after the shortest of `step` and of `period`, the period of an image given to the
+/// scheduler; one rule for the three kinds of lots. Without either, at the next wake.
 #[inline]
-fn retry_at(now: Nanos, step: Option<NanoDuration>, period: Option<NanoDuration>) -> Nanos {
+fn retry_at(now: Nanos, step: Option<NanoDuration>, period: Option<NanoDuration>) -> Retry {
     let wait = match (step, period) {
         (Some(step), Some(period)) => step.min(period),
         (Some(wait), None) | (None, Some(wait)) => wait,
-        (None, None) => NanoDuration(1),
+        (None, None) => return Retry::OnWake,
     };
-    Nanos(now.0.saturating_add(wait.0.max(1)))
+    Retry::At(Nanos(now.0.saturating_add(wait.0)))
+}
+
+/// A duration of no length is no duration: a step or a period unknown.
+#[inline]
+fn some_duration(ns: u64) -> Option<NanoDuration> {
+    (ns > 0).then_some(NanoDuration(ns))
 }
 
 /// The earlier of two deadlines.
 #[inline]
 fn earlier(deadline: Option<Nanos>, other: Nanos) -> Option<Nanos> {
     Some(deadline.map_or(other, |deadline| deadline.min(other)))
+}
+
+/// The steps of a track at `rate` in one image of a master at `master`, at least one: the
+/// ceiling of the quotient of the two cadences, exact (amendment 9, point 27).
+fn steps_per_image(rate: Rate, master: Rate) -> usize {
+    // rate / master = (rate.num × master.den) / (rate.den × master.num).
+    let num = u64::from(rate.num()).saturating_mul(u64::from(master.den()));
+    let den = u64::from(rate.den()).saturating_mul(u64::from(master.num()));
+    if den == 0 {
+        return 1;
+    }
+    usize::try_from(num.div_ceil(den))
+        .unwrap_or(usize::MAX)
+        .max(1)
 }
 
 /// The period of `rate`, in nanoseconds.
@@ -403,7 +453,9 @@ impl FrameConductor {
             main_steps_held: false,
             sim_started: false,
             closed: false,
-            skip_from: None,
+            ring_order: RingOrder::default(),
+            ring_rank: Vec::new(),
+            ring_stages: Vec::new(),
             tracks: TrackTable::new(settings.tracks_initial, settings.tracks_limit),
             entries: Vec::with_capacity(settings.tracks_initial),
             main_track: None,
@@ -607,20 +659,58 @@ impl FrameConductor {
         Some(self.stages.get(usize::from(output.0))?.skipped)
     }
 
-    /// The first rank from which every stage may skip steps: past the first, after the phase
-    /// master, after every stage that must show every step. When a stage is added.
-    fn find_skip_from(&self) -> Option<u16> {
-        let master = self.master.map(|(master, _)| usize::from(master.0));
-        let mut from = None;
-        for rank in (1..self.stages.len()).rev() {
-            let skips = master != Some(rank)
-                && self.stages.get(rank).is_some_and(|stage| !stage.every_step);
-            if !skips {
-                break;
+    /// Orders the stages in the rings (amendment 9, point 29): the phase master first, then
+    /// the stages that must show every step, then those that may skip, each in the order they
+    /// were added. The slots waiting in the rings follow: each waits for the same stage at its
+    /// new rank. When a stage is added, off the frame; a change of the phase master in run is
+    /// frame-L6's.
+    fn order_stages(&mut self) {
+        let master = self.master.map(|(master, _)| master.0);
+        let ranks = || (0..self.stages.len()).filter_map(|rank| u16::try_from(rank).ok());
+        let mut order: Vec<u16> = Vec::with_capacity(self.stages.len());
+        order.extend(master);
+        order.extend(ranks().filter(|&rank| {
+            Some(rank) != master
+                && self
+                    .stages
+                    .get(usize::from(rank))
+                    .is_some_and(|stage| stage.every_step)
+        }));
+        let kept = u16::try_from(order.len()).unwrap_or(u16::MAX);
+        let skipping: Vec<u16> = ranks().filter(|rank| !order.contains(rank)).collect();
+        order.extend(skipping);
+        let stages = u16::try_from(order.len()).unwrap_or(u16::MAX);
+        let mut rank_of = vec![u16::MAX; order.len()];
+        for (at, &stage) in order.iter().enumerate() {
+            if let (Some(rank), Ok(at)) = (rank_of.get_mut(usize::from(stage)), u16::try_from(at)) {
+                *rank = at;
             }
-            from = u16::try_from(rank).ok();
         }
-        from
+        // A slot waiting for the stage at an old rank waits for it at its new rank.
+        let moved: Vec<u16> = self
+            .ring_stages
+            .iter()
+            .map(|&stage| rank_of.get(usize::from(stage)).copied().unwrap_or(u16::MAX))
+            .collect();
+        self.ring_order = RingOrder::new(stages, kept);
+        self.ring_stages = order;
+        self.ring_rank = rank_of;
+        let ring_order = self.ring_order;
+        for entry in self.entries.iter_mut().flatten() {
+            entry.ring.reorder(ring_order, &moved);
+            if let Some((_, ring)) = entry.pending_raise.as_mut() {
+                ring.reorder(ring_order, &moved);
+            }
+        }
+    }
+
+    /// The rank of `output` in the rings.
+    #[inline]
+    fn ring_rank(&self, output: OutputId) -> u16 {
+        self.ring_rank
+            .get(usize::from(output.0))
+            .copied()
+            .unwrap_or(u16::MAX)
     }
 
     /// The load of `output` at its last image, read without a lock.
@@ -767,7 +857,7 @@ impl FrameConductor {
         let entry = TrackEntry {
             carrier: Some(carrier),
             slots,
-            ring: FrameRing::new(id, self.slots_for(spec_rate), pending),
+            ring: FrameRing::new(id, self.slots_for(spec_rate), pending, self.ring_order),
             version_base: VersionBase::default(),
             flight: None,
             hook: None,
@@ -895,14 +985,15 @@ impl FrameConductor {
             .map(|entry| entry.ring.slots())
             .max()
             .unwrap_or(self.settings.pipeline_slots)
-            .max(2);
+            .max(MIN_RING_SLOTS);
         self.tracks.capacity().saturating_mul(most)
     }
 
     /// Room for every track and stage in what the main service lot and the images carry:
     /// when a track or a stage is added, off the steady state.
     ///
-    /// What is in flight is reserved when it comes back (amendment 9, point 4).
+    /// What is in flight gets its room when it comes back (amendment 9, point 4): an image
+    /// out exchanges its list of slots for one reserved now (point 29).
     fn reserve_owners(&mut self) {
         // The rings replaced since the last change are dropped here, off the frame.
         for entry in self.entries.iter_mut().flatten() {
@@ -917,6 +1008,9 @@ impl FrameConductor {
         for stage in &mut self.stages {
             if let Some(input) = image_input(&mut stage.carrier) {
                 reserve_total(&mut input.taken, slots);
+            } else if stage.spare_taken.capacity() < slots {
+                // Its image is out: the list it will take in exchange when it comes back.
+                stage.spare_taken = Vec::with_capacity(slots);
             }
         }
     }
@@ -965,13 +1059,13 @@ impl FrameConductor {
             images: 0,
             refused: 0,
             left_over_half: false,
-            launched_stages: 0,
             retry_at: None,
+            spare_taken: Vec::new(),
             every_step,
             skipped: 0,
         });
         self.master = self.find_phase_master();
-        self.skip_from = self.find_skip_from();
+        self.order_stages();
         // The rings grow now, off the frame, to their effective count (amendment 9, point 27).
         self.grow_rings();
         self.spare_returns.push(SettingsReturns::new(
@@ -989,6 +1083,7 @@ impl FrameConductor {
     /// track is home (its slots are reserved again then), and the journal says so.
     fn follow_master_in_lockstep(&mut self) {
         let master = self.master_rate();
+        let order = self.ring_order;
         for (id, track) in self.tracks.iter_mut() {
             if track.clock.mode() != ClockMode::Lockstep {
                 continue;
@@ -1000,7 +1095,7 @@ impl FrameConductor {
                 && let Some(entry) = entry_in(&mut self.entries, id)
             {
                 let raised = usize::try_from(substeps).unwrap_or(usize::MAX);
-                let ring = FrameRing::new(id, entry.ring.slots(), raised);
+                let ring = FrameRing::new(id, entry.ring.slots(), raised, order);
                 entry.pending_raise = Some((substeps, ring));
                 take_raised_ring(track, entry);
                 // Replaced here, off the frame: the old ring goes at once.
@@ -1124,17 +1219,17 @@ impl FrameConductor {
 
     /// The slots the ring of a track at `rate` needs (amendment 9, point 27): at least one
     /// free in reserve, the steps of one image of the phase master, and one per stage, so that
-    /// the reserve never delays an image in steady state; the value asked is a floor. Without
-    /// a stage, the slot is free again as soon as it is published: the value asked.
+    /// the reserve never delays an image in steady state; the value asked is a floor. The
+    /// steps of an image come from the exact cadences; a master without a cadence counts one.
+    /// Without a stage, the slot is free again as soon as it is published: the value asked.
     fn slots_for(&self, rate: Rate) -> usize {
-        let asked = self.settings.pipeline_slots.max(2);
-        let Some(master) = self.master_rate() else {
+        let asked = self.settings.pipeline_slots.max(MIN_RING_SLOTS);
+        if self.stages.is_empty() {
             return asked;
-        };
-        // Steps per image: the ceiling of the track's cadence over the master's.
-        let image = period_of(master).0;
-        let step = period_of(rate).0;
-        let per_image = usize::try_from(image.div_ceil(step)).unwrap_or(usize::MAX);
+        }
+        let per_image = self
+            .master_rate()
+            .map_or(1, |master| steps_per_image(rate, master));
         asked.max(
             1usize
                 .saturating_add(per_image)
@@ -1512,7 +1607,7 @@ impl FrameConductor {
         sim.clock.complete_lot(&flight.plan, played);
         core::mem::swap(&mut sim.queue, &mut lot.queue);
         if let Some(slot) = lot.slot.take() {
-            entry.ring.publish(slot, stages);
+            entry.ring.publish(slot);
         }
         entry.version_base = back.report.version_base_end;
         entry.steps = entry.steps.saturating_add(u64::from(played));
@@ -1628,24 +1723,28 @@ impl FrameConductor {
 
     /// An image came back: its slots go on, its load is published, its stage is told.
     fn image_back(&mut self, output: OutputId, mut back: Returned, now: Nanos) {
-        let rank = output.0;
         let failed = matches!(back.outcome, RunOutcome::Failed { .. });
         let slots_target = self.slots_target;
-        let Some(stage) = self.stages.get_mut(usize::from(rank)) else {
+        let in_ring = self.ring_rank(output);
+        let Some(stage) = self.stages.get_mut(usize::from(output.0)) else {
             return;
         };
         let Some(input) = back.input.as_any_mut().downcast_mut::<ImageInput>() else {
             return;
         };
-        // The stages there were when it left: a stage added since does not count its slots
-        // twice (§3.6).
-        let stages = stage.launched_stages;
+        // On through the rings in their order now: a stage added since it left reads them too.
         for slot in input.taken.drain(..) {
             if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
-                entry.ring.read_by(slot, rank, stages);
+                entry.ring.read_by(slot, in_ring);
             }
         }
-        reserve_total(&mut input.taken, slots_target);
+        if input.taken.capacity() < slots_target
+            && stage.spare_taken.capacity() > input.taken.capacity()
+        {
+            // A stage was added while it was out: the list reserved then, no allocation here;
+            // the one it had is dropped at the next change, off the frame.
+            core::mem::swap(&mut input.taken, &mut stage.spare_taken);
+        }
         let image = input.image;
         let launched = stage.launched.take().unwrap_or(now);
         let load = FrameLoad {
@@ -1929,7 +2028,7 @@ impl FrameConductor {
         let step = self
             .tracks
             .get(track)
-            .map(|sim| NanoDuration(sim.clock.step().duration_ns.max(1)));
+            .and_then(|sim| some_duration(sim.clock.step().duration_ns));
         let now = self.last_now;
         let bundle = services.take(track, demand);
         let main = if is_main {
@@ -2050,7 +2149,6 @@ impl FrameConductor {
         };
         let lockstep_phase = self.lockstep;
         let period = self.target_period;
-        let stages = self.stages.len();
         let master_image = self.master_next_image();
         let markers = self.settings.pacing_markers;
         let is_main = self.main_track == Some(track);
@@ -2108,31 +2206,17 @@ impl FrameConductor {
                 true
             }
         };
-        if entry.blocked == Blocked::Slot {
+        // A slot for the steps first: without one, nothing is planned, the hook is not asked,
+        // and the clock keeps its step. A lot that will write no step needs none (amendment 9,
+        // point 29).
+        let first = sim.clock.next_tick();
+        if due && (entry.blocked == Blocked::Slot || !entry.ring.can_take_for_steps(first)) {
+            if entry.blocked != Blocked::Slot {
+                entry.blocked = Blocked::Slot;
+                self.status.slot_blocked += 1;
+            }
             return;
         }
-        // The slot first: without one, nothing is planned, the hook is not asked, and the
-        // clock keeps its step.
-        let first = sim.clock.next_tick();
-        let slot = match entry.ring.take_for_steps(first) {
-            Some(slot) => slot,
-            None => {
-                // A stage beyond the first never holds the track: it skips the steps of the
-                // oldest slot waiting for it (amendment 9, point 28).
-                let taken_back = self
-                    .skip_from
-                    .and_then(|from| entry.ring.take_back_for_steps(first, from));
-                let Some((slot, stage, skipped)) = taken_back else {
-                    entry.blocked = Blocked::Slot;
-                    self.status.slot_blocked += 1;
-                    return;
-                };
-                for later in self.stages.iter_mut().skip(usize::from(stage)) {
-                    later.skipped = later.skipped.saturating_add(u64::from(skipped));
-                }
-                slot
-            }
-        };
         let mut graph = entry.slots.step;
         let mut cap = u32::MAX;
         if due && let Some(hook) = entry.hook.as_deref_mut() {
@@ -2147,14 +2231,13 @@ impl FrameConductor {
                 }
                 LotChoice::NotYet { wake_on } => {
                     entry.waits_on = Some(wake_on);
-                    entry.ring.publish(slot, stages);
                     return;
                 }
             }
         }
-        // A slot continued keeps its steps: they still count as pending, so that it never
-        // holds more than its segment index.
-        let pending = entry.ring.pending_ticks().saturating_add(slot.ticks());
+        // The slot to be continued still counts its steps as pending, so that it never holds
+        // more than its segment index.
+        let pending = entry.ring.pending_ticks();
         // The clock as it was: put back if the scheduler refuses the lot, so that the time a
         // refused lot planned is not lost.
         let clock_before = sim.clock;
@@ -2165,12 +2248,37 @@ impl FrameConductor {
         };
         plan.ticks = plan.ticks.min(cap);
         let slot = if plan.ticks > 0 {
+            // Free, continued, or else taken back from a stage that may skip: that stage and
+            // the ones after it in the rings skip its steps, counted (amendment 9, point 28).
+            let taken = match entry.ring.take_for_steps(first) {
+                Some(slot) => Some(slot),
+                None => entry
+                    .ring
+                    .take_back_for_steps(first)
+                    .map(|(slot, in_ring, skipped)| {
+                        for &stage in self.ring_stages.iter().skip(usize::from(in_ring)) {
+                            if let Some(later) = self.stages.get_mut(usize::from(stage)) {
+                                later.skipped = later.skipped.saturating_add(u64::from(skipped));
+                            }
+                        }
+                        slot
+                    }),
+            };
+            let Some(slot) = taken else {
+                // Found above; never lost between: the clock as it was.
+                sim.clock = clock_before;
+                entry.blocked = Blocked::Slot;
+                self.status.slot_blocked += 1;
+                return;
+            };
             Some(slot)
         } else {
             if due && pending >= sim.clock.limits().max_pending_ticks {
+                if entry.blocked != Blocked::Room {
+                    self.status.pending_blocked += 1;
+                }
                 entry.blocked = Blocked::Room;
             }
-            entry.ring.publish(slot, stages);
             if !mailbox {
                 return;
             }
@@ -2179,17 +2287,28 @@ impl FrameConductor {
         let notify = sim.clock.mode() != ClockMode::Realtime
             || sim.clock.step_mode() == StepMode::Variable
             || sim.clock.due_at(plan.end()) <= now;
+        // Never without its carrier at home (`at_home`): were it so, the slot goes back to
+        // the ring and the clock as it was, nothing lost.
         let Some(mut carrier) = entry.carrier.take() else {
+            if let Some(slot) = slot {
+                entry.ring.publish(slot);
+            }
+            sim.clock = clock_before;
             return;
         };
-        let mut over_half = false;
-        if let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() {
-            lot.prepare(LotKind::Step, notify);
-            lot.plan = plan;
-            lot.slot = slot;
-            core::mem::swap(&mut lot.queue, &mut sim.queue);
-            over_half = lot.returns.over_half();
-        }
+        let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() else {
+            if let Some(slot) = slot {
+                entry.ring.publish(slot);
+            }
+            entry.carrier = Some(carrier);
+            sim.clock = clock_before;
+            return;
+        };
+        lot.prepare(LotKind::Step, notify);
+        lot.plan = plan;
+        lot.slot = slot;
+        core::mem::swap(&mut lot.queue, &mut sim.queue);
+        let over_half = lot.returns.over_half();
         match self.attached.run_graph_owned(
             graph,
             Band::Frame,
@@ -2229,15 +2348,15 @@ impl FrameConductor {
                 if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
                     core::mem::swap(&mut lot.queue, &mut sim.queue);
                     if let Some(slot) = lot.slot.take() {
-                        entry.ring.publish(slot, stages);
+                        entry.ring.publish(slot);
                     }
                 }
                 entry.carrier = Some(input);
                 sim.clock = clock_before;
                 // Tried again within a step or a period at the latest, or sooner when a lot
                 // comes back: never a spin on a full queue.
-                let step = NanoDuration(sim.clock.step().duration_ns.max(1));
-                entry.retry_at = Some(retry_at(now, Some(step), period));
+                let step = some_duration(sim.clock.step().duration_ns);
+                entry.retry_at = Some(retry_at(now, step, period));
             }
         }
     }
@@ -2285,6 +2404,7 @@ impl FrameConductor {
                 break;
             };
             let output = OutputId(raw);
+            let in_ring = self.ring_rank(output);
             let is_master = master == Some(output);
             if self.port_flight >= self.port.capacity() {
                 return;
@@ -2295,7 +2415,7 @@ impl FrameConductor {
             if stage.launched.is_some() || stage.carrier.is_none() {
                 continue;
             }
-            if stage.retry_at.is_some_and(|retry| retry > now) {
+            if stage.retry_at.is_some_and(|retry| retry.holds(now)) {
                 // Refused a moment ago: tried again then, or when a lot comes back.
                 continue;
             }
@@ -2327,7 +2447,7 @@ impl FrameConductor {
                     .entries
                     .iter()
                     .flatten()
-                    .any(|entry| entry.ring.has_for(raw));
+                    .any(|entry| entry.ring.has_for(in_ring));
             if !news {
                 if from_beat {
                     // Nothing to show at this beat: it is spent, the next one replaces it.
@@ -2356,8 +2476,7 @@ impl FrameConductor {
         now: Nanos,
         report: &mut CycleReport,
     ) {
-        let skip_from = self.skip_from;
-        let stages = self.stages.len();
+        let in_ring = self.ring_rank(output);
         let lockstep = self.lockstep == LockstepPhase::Image;
         let blocked = self.any_blocked();
         let period = self.target_period;
@@ -2374,16 +2493,14 @@ impl FrameConductor {
             input.image = FrameIndex(stage.next_image);
             input.request = request;
             for entry in self.entries.iter_mut().flatten() {
-                entry
-                    .ring
-                    .take_for_image(output.0, stages, skip_from, |slot| {
-                        if input.taken.len() < input.taken.capacity() {
-                            input.taken.push(slot);
-                            Ok(())
-                        } else {
-                            Err(slot)
-                        }
-                    });
+                entry.ring.take_for_image(in_ring, |slot| {
+                    if input.taken.len() < input.taken.capacity() {
+                        input.taken.push(slot);
+                        Ok(())
+                    } else {
+                        Err(slot)
+                    }
+                });
             }
         }
         match self.attached.run_graph_owned(
@@ -2396,7 +2513,6 @@ impl FrameConductor {
             Ok(_) => {
                 let image = FrameIndex(stage.next_image);
                 stage.launched = Some(now);
-                stage.launched_stages = stages;
                 stage.retry_at = None;
                 stage.left_over_half = over_half;
                 stage.next_image += 1;
@@ -2421,7 +2537,7 @@ impl FrameConductor {
                     // back first: newest first, so that they stand in their order.
                     for slot in image.taken.drain(..).rev() {
                         if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
-                            entry.ring.give_back_unread(slot, output.0, stages);
+                            entry.ring.give_back_unread(slot, in_ring);
                         }
                     }
                 }
@@ -2446,12 +2562,15 @@ impl FrameConductor {
             }
             // Read before the main track held back is passed over: its lot of no step, refused,
             // is tried again too (amendment 9, point 24).
-            if let Some(retry) = entry.retry_at
-                && retry > now
-            {
-                // A lot refused: tried again then, or when a lot comes back.
-                deadline = earlier(deadline, retry);
-                continue;
+            match entry.retry_at {
+                Some(Retry::At(retry)) if retry > now => {
+                    // A lot refused: tried again then, or when a lot comes back.
+                    deadline = earlier(deadline, retry);
+                    continue;
+                }
+                // Refused without a step nor a period: tried again at the next wake.
+                Some(Retry::OnWake) => continue,
+                Some(Retry::At(_)) | None => {}
             }
             if self.main_steps_held && self.main_track == Some(id) {
                 continue;
@@ -2494,12 +2613,15 @@ impl FrameConductor {
             if stage.launched.is_some() {
                 continue;
             }
-            if let Some(retry) = stage.retry_at
-                && retry > now
-            {
-                deadline = earlier(deadline, retry);
-            } else if let Some(next) = stage.stage.next_due() {
-                deadline = earlier(deadline, next.max(now));
+            match stage.retry_at {
+                Some(Retry::At(retry)) if retry > now => deadline = earlier(deadline, retry),
+                // Refused without a cadence nor a period: tried again at the next wake.
+                Some(Retry::OnWake) => {}
+                Some(Retry::At(_)) | None => {
+                    if let Some(next) = stage.stage.next_due() {
+                        deadline = earlier(deadline, next.max(now));
+                    }
+                }
             }
         }
         // A service held back is not due: the lots that hold it wake the conductor
@@ -2585,5 +2707,38 @@ impl Drop for FrameConductor {
                 self.tracks.len()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without a step nor a period, a refused lot waits for the next wake, by no deadline
+    /// (amendment 9, points 21 and 26); with them, the shortest.
+    #[test]
+    fn a_refused_lot_without_a_step_nor_a_period_waits_for_a_wake() {
+        let now = Nanos(1_000);
+        assert_eq!(retry_at(now, None, None), Retry::OnWake);
+        assert_eq!(some_duration(0), None);
+        let step = some_duration(8);
+        let period = some_duration(5);
+        assert_eq!(retry_at(now, step, period), Retry::At(Nanos(1_005)));
+        assert_eq!(retry_at(now, step, None), Retry::At(Nanos(1_008)));
+        assert!(Retry::At(Nanos(1_005)).holds(now));
+        assert!(!Retry::OnWake.holds(now));
+    }
+
+    /// The steps of an image come from the exact cadences, not from periods rounded to the
+    /// nanosecond (amendment 9, point 27).
+    #[test]
+    fn steps_per_image_are_exact() {
+        // 7 Hz under 1 Hz: the periods rounded give 1 000 000 000 / 142 857 142 > 7.
+        assert_eq!(steps_per_image(Rate::whole(7), Rate::whole(1)), 7);
+        assert_eq!(steps_per_image(Rate::whole(120), Rate::whole(60)), 2);
+        assert_eq!(steps_per_image(Rate::whole(120), Rate::whole(144)), 1);
+        assert_eq!(steps_per_image(Rate::whole(240), Rate::whole(144)), 2);
+        let ntsc = |num| Rate::new(num, 1_001).unwrap_or(Rate::whole(1));
+        assert_eq!(steps_per_image(ntsc(120_000), ntsc(60_000)), 2);
     }
 }

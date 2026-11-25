@@ -2,12 +2,17 @@
 //! do, a lot launched and taken back, a slot published and read, an image, a pause and a
 //! resume, catching up and dropping time — allocate nothing on its thread in a steady state.
 
+use core::sync::atomic::Ordering;
+use core::time::Duration;
 use std::sync::Arc;
+use std::time::Instant;
 
-use t3dd_base::{Nanos, Rate};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
+use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputId};
+use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::track::TrackState;
 
+use crate::l2_common::settings::key;
 use crate::l2_common::{
     ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, within,
 };
@@ -81,4 +86,233 @@ fn conductor_passages_allocate_nothing() {
         assert!(!second.steps_of(b).is_empty());
         assert_eq!(rig.conductor.port_lost(), 0);
     });
+}
+
+/// Cycles at `now` until every lot and image is back but a held image of `held`: what `now`
+/// makes due is played, and taken back.
+fn settle_but_held(rig: &mut Rig, now: Nanos, held: OutputId, held_images: &ImageProbe) {
+    let started = Instant::now();
+    rig.cycle(now);
+    loop {
+        let made = rig
+            .conductor
+            .output_images(held)
+            .map_or(0, |(made, _)| made);
+        let out = made.saturating_sub(held_images.done.load(Ordering::Acquire));
+        if rig.conductor.in_flight() as u64 <= out {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "lots never back"
+        );
+        std::thread::yield_now();
+        rig.cycle(now);
+    }
+}
+
+/// C-2 for the passages of two stages (`frame.md` amendment 9, points 28 and 29): a slot read
+/// by the master passes on to the second stage, a lot that finds nothing takes back a slot of
+/// the second stage, which skips its steps, and an image of the second stage leaves its newest
+/// slot: none allocates on the conductor's thread.
+#[test]
+fn two_stages_that_skip_allocate_nothing() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.alloc_skip", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let master_images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &master_images));
+        let master = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let wall_images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &wall_images));
+        let wall = rig.add_stage(key("wall"), TestStage::new(graph, 30, start));
+        let mut now = start.0;
+        // The images of the second stage held now and then: its slots wait, and are taken back.
+        // A phase holds for 30 steps once an image of the second stage is out (it is held when
+        // it runs), then lets it go for 10: the same passages whatever the load of the machine.
+        let mut play = |rig: &mut Rig, phases: u32| {
+            for _ in 0..phases {
+                wall_images.hold.store(true, Ordering::Release);
+                let mut held = 0;
+                let mut cycles = 0_u32;
+                while held < 30 {
+                    now += STEP_120;
+                    settle_but_held(rig, Nanos(now), wall, &wall_images);
+                    let made = rig
+                        .conductor
+                        .output_images(wall)
+                        .map_or(0, |(made, _)| made);
+                    if made > wall_images.done.load(Ordering::Acquire) {
+                        held += 1;
+                    }
+                    cycles += 1;
+                    if cycles >= 10_000 {
+                        // Let go before failing: a worker held would never stop.
+                        wall_images.hold.store(false, Ordering::Release);
+                        panic!("the second stage never drew");
+                    }
+                }
+                wall_images.hold.store(false, Ordering::Release);
+                for _ in 0..10 {
+                    now += STEP_120;
+                    settle_but_held(rig, Nanos(now), wall, &wall_images);
+                }
+            }
+            now += STEP_120;
+            rig.settle(Nanos(now));
+        };
+        play(&mut rig, 10);
+        let skipped = |rig: &Rig| rig.conductor.steps_skipped(wall).unwrap_or(0);
+        let (skipped_before, wall_before) = (skipped(&rig), wall_images.images_count());
+        let allocations = allocation_counter::measure(|| play(&mut rig, 100));
+        assert_eq!(
+            allocations.count_total, 0,
+            "the passages of two stages allocate nothing"
+        );
+        // Each passage took place in the window measured.
+        assert!(skipped(&rig) > skipped_before, "steps were skipped");
+        assert!(
+            wall_images.images_count() > wall_before,
+            "the second stage drew"
+        );
+        assert_eq!(rig.conductor.steps_skipped(master), Some(0));
+        assert_eq!(rig.conductor.status().slot_blocked, 0);
+        assert!(probe.count_of(track) > 4_000, "{}", probe.count_of(track));
+    });
+}
+
+/// C-2 when a stage is added while a lot and an image are out (`frame.md` amendment 9, point
+/// 29): the rings and the lists of slots are reserved at the adding, off the frame; the lot
+/// and the image that come back, and the cycles after them, allocate nothing.
+#[test]
+fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.alloc_added", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let master = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let mut now = start.0;
+        for _ in 0..50 {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+        }
+        // A lot and an image held out.
+        probe.hold.store(true, Ordering::Release);
+        images.hold.store(true, Ordering::Release);
+        now += STEP_120;
+        let started = Instant::now();
+        rig.cycle(Nanos(now));
+        while rig.conductor.in_flight() < 2 {
+            assert!(started.elapsed() < Duration::from_secs(10), "nothing out");
+            std::thread::yield_now();
+            rig.cycle(Nanos(now));
+        }
+        assert!(rig.conductor.in_flight_of(track));
+        let slots = rig.conductor.pipeline_slots(track).map(|(_, slots)| slots);
+        // A second stage while they are out: one slot more in the ring.
+        let wall_images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &wall_images));
+        rig.add_stage(key("wall"), TestStage::new(graph, 60, start));
+        let grown = rig.conductor.pipeline_slots(track).map(|(_, slots)| slots);
+        assert_eq!(grown, slots.map(|slots| slots + 1));
+        let mut paused = false;
+        let allocations = allocation_counter::measure(|| {
+            probe.hold.store(false, Ordering::Release);
+            images.hold.store(false, Ordering::Release);
+            rig.settle(Nanos(now));
+            // Paused, the track publishes nothing: both stages read everything, and every slot
+            // of the grown ring comes home, free.
+            if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
+                let _ = track.pause();
+                paused = matches!(track.state, TrackState::Paused { .. });
+            }
+            for _ in 0..12 {
+                now += STEP_120;
+                rig.settle(Nanos(now));
+            }
+        });
+        assert!(paused);
+        assert_eq!(
+            allocations.count_total, 0,
+            "the lot and the image back allocate nothing"
+        );
+        let free = rig.conductor.ring(track).map(FrameRing::free_slots);
+        assert_eq!(free, grown, "every slot came home");
+        assert!(
+            rig.conductor
+                .output_images(master)
+                .is_some_and(|(made, _)| made > 50)
+        );
+        assert!(wall_images.images_count() > 0);
+    });
+}
+
+/// C-2 for the ring itself: every passage of a slot (taken, continued, published, read on to
+/// a second stage, given back unread, taken back from a stage that may skip, left by an image)
+/// allocates nothing.
+#[test]
+fn ring_passages_allocate_nothing() {
+    let mut ring = FrameRing::new(TrackId::from_raw(0), 4, 16, RingOrder::new(2, 1));
+    let mut taken: Vec<FrameSlot> = Vec::with_capacity(8);
+    let mut skipped = 0_u32;
+    let mut round = |ring: &mut FrameRing, taken: &mut Vec<FrameSlot>, first: u64| {
+        // Two lots, the second continuing the first while no image took it.
+        for at in [first, first + 1] {
+            let slot = ring.take_for_steps(TickIndex(at)).or_else(|| {
+                ring.take_back_for_steps(TickIndex(at))
+                    .map(|(slot, _, ticks)| {
+                        skipped += ticks;
+                        slot
+                    })
+            });
+            let Some(mut slot) = slot else {
+                panic!("a slot for steps");
+            };
+            assert!(slot.close_tick(slot.ticks()).is_ok());
+            ring.publish(slot);
+        }
+        // The master takes them, now and then gives them back unread once, then reads them.
+        for _ in 0..2 {
+            ring.take_for_image(0, |slot| {
+                taken.push(slot);
+                Ok(())
+            });
+            if first.is_multiple_of(3) {
+                for slot in taken.drain(..).rev() {
+                    ring.give_back_unread(slot, 0);
+                }
+            }
+        }
+        for slot in taken.drain(..) {
+            ring.read_by(slot, 0);
+        }
+        // The second stage reads only now and then, leaving its newest slot when the ring is
+        // short.
+        if first.is_multiple_of(8) {
+            ring.take_for_image(1, |slot| {
+                taken.push(slot);
+                Ok(())
+            });
+            for slot in taken.drain(..) {
+                ring.read_by(slot, 1);
+            }
+        }
+    };
+    for at in 0..64 {
+        round(&mut ring, &mut taken, at * 2);
+    }
+    let allocations = allocation_counter::measure(|| {
+        for at in 64..4_096 {
+            round(&mut ring, &mut taken, at * 2);
+        }
+    });
+    assert_eq!(allocations.count_total, 0, "the ring allocates nothing");
+    assert!(skipped > 0, "slots were taken back");
 }
