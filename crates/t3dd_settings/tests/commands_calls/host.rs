@@ -29,6 +29,9 @@ use t3dd_settings::{FactView, SettingValue, Settings, SettingsBuilder};
 
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
+/// Nanoseconds in a millisecond: a setting in milliseconds turned into the clock of the host.
+pub const NS_PER_MS: u64 = 1_000_000;
+
 /// The settings of the tests: a count the player writes everywhere, a title of the author,
 /// a step per world, workers by a rule on the machine, the choice of a tier of quality, a free
 /// choice.

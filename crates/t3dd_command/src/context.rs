@@ -116,6 +116,33 @@ fn planned_write(
     planned
 }
 
+/// What a write or a removal of files settled on the way, said the one way for every context
+/// that writes: the interrupted writes resumed (a warning, and a record each in the name of
+/// `call`), the resume records that could not be read, the old copies left.
+fn note_settled(
+    (resumed, unreadable_records, copies_left): (
+        &[crate::persist::ResumeOutcome],
+        &[String],
+        &[crate::persist::StoragePath],
+    ),
+    registry: &Registry,
+    (track, tick, invocation): (TrackId, TickIndex, crate::ids::InvocationId),
+    warn: &mut dyn FnMut(t3dd_base::ErrorCode),
+) {
+    if !resumed.is_empty() {
+        warn(codes::WRITE_INTERRUPTED);
+    }
+    if !unreadable_records.is_empty() {
+        warn(codes::RECORD_UNREADABLE);
+    }
+    if !copies_left.is_empty() {
+        warn(codes::IO_FAILED);
+    }
+    for outcome in resumed {
+        registry.write_resumed(track, tick, invocation, outcome);
+    }
+}
+
 /// The world of a context that may have none, or the error that says so.
 fn world_or_refuse<'s>(
     world: &'s mut Option<&mut dyn WorldAccess>,
@@ -405,23 +432,17 @@ impl<'a> PersistCtx<'a> {
             return Ok(planned_write(self.site.prepared.as_deref_mut(), files));
         }
         let written = registry.replace_files(&mut self.site.files()?, files)?;
-        if !written.resumed.is_empty() {
-            self.site.warn(codes::WRITE_INTERRUPTED);
-        }
-        if !written.unreadable_records.is_empty() {
-            self.site.warn(codes::RECORD_UNREADABLE);
-        }
-        if !written.copies_left.is_empty() {
-            self.site.warn(codes::IO_FAILED);
-        }
-        for outcome in &written.resumed {
-            registry.write_resumed(
-                self.site.track,
-                self.site.tick,
-                self.site.invocation,
-                outcome,
-            );
-        }
+        let call = (self.site.track, self.site.tick, self.site.invocation);
+        note_settled(
+            (
+                &written.resumed,
+                &written.unreadable_records,
+                &written.copies_left,
+            ),
+            registry,
+            call,
+            &mut |code| self.site.warn(code),
+        );
         Ok(written)
     }
 
@@ -659,32 +680,25 @@ impl<'a> JobCtx<'a> {
         Ok(removed)
     }
 
-    /// What a write or a removal of files settled on the way, said once for both: the
-    /// interrupted writes resumed (a warning and a record each), the resume records that could
-    /// not be read, the old copies left.
+    /// What a write or a removal of files of the job settled on the way (`note_settled`).
     fn note_settled(
         &mut self,
         resumed: &[crate::persist::ResumeOutcome],
         unreadable_records: &[String],
         copies_left: &[StoragePath],
     ) {
-        if !resumed.is_empty() {
-            self.warnings.push(codes::WRITE_INTERRUPTED);
-        }
-        if !unreadable_records.is_empty() {
-            self.warnings.push(codes::RECORD_UNREADABLE);
-        }
-        if !copies_left.is_empty() {
-            self.warnings.push(codes::IO_FAILED);
-        }
-        for outcome in resumed {
-            self.registry.write_resumed(
-                self.control.track,
-                t3dd_base::TickIndex(0),
-                self.control.invocation,
-                outcome,
-            );
-        }
+        let call = (
+            self.control.track,
+            t3dd_base::TickIndex(0),
+            self.control.invocation,
+        );
+        let warnings = &mut *self.warnings;
+        note_settled(
+            (resumed, unreadable_records, copies_left),
+            self.registry,
+            call,
+            &mut |code| warnings.push(code),
+        );
     }
 
     /// The registry, for the whole life of the context: what a job reads of it (a catalogue

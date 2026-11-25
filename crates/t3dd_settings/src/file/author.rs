@@ -352,7 +352,7 @@ impl AuthorReading<'_, '_> {
                 } else {
                     format!("`{name}` is a selector: its choice goes in [select]")
                 };
-                self.error(codes::FILE_INVALID, span, message);
+                self.entry_error(key, codes::FILE_INVALID, span, message);
                 continue;
             }
             if let Some(value) = self.value(key, node) {
@@ -654,7 +654,8 @@ impl AuthorReading<'_, '_> {
                     )
             });
             if !numeric {
-                self.error(
+                self.entry_error(
+                    key,
                     codes::WRONG_TYPE,
                     span,
                     format!("`{name}` is not one number: a limit of the device bounds a number"),

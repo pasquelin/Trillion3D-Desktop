@@ -399,9 +399,9 @@ pub(crate) fn get_in(
             if given_rows.iter().any(|(held, _)| *held == key) {
                 let mut at = from;
                 while at < states.len() {
-                    let repeated = given_rows
-                        .iter()
-                        .any(|(held, row)| *held == key && states[*row].target == states[at].target);
+                    let repeated = given_rows.iter().any(|(held, row)| {
+                        *held == key && states[*row].target == states[at].target
+                    });
                     if repeated {
                         states.remove(at);
                     } else {

@@ -360,12 +360,20 @@ impl Reading<'_, '_> {
             });
         };
         if key_token.duplicate {
-            // Kept as written, after the first: said, never lost.
-            parsed.errors.push(self.lines.error(
-                codes::FILE_INVALID,
-                key_token.span,
-                written_twice(name),
-            ));
+            // Kept as written, after the first: said, never lost; the error names the setting
+            // when it is one.
+            let error = match self.values.index().lookup(name) {
+                Lookup::Found { key, .. } => self.lines.entry_error(
+                    key,
+                    codes::FILE_INVALID,
+                    key_token.span,
+                    written_twice(name),
+                ),
+                _ => self
+                    .lines
+                    .error(codes::FILE_INVALID, key_token.span, written_twice(name)),
+            };
+            parsed.errors.push(error);
             keep(KeptReason::Refused(codes::FILE_INVALID), None);
             return;
         }

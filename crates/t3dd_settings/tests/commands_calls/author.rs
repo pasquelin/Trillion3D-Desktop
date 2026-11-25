@@ -313,6 +313,17 @@ fn a_profile_after_one_of_another_selector_does_not_use_it() -> Outcome {
         files: FILES,
         ..Start::default()
     });
+    // The free profile is read, after `low`.
+    let list = host.run("setting.profile.list", r#"{"selector":"calls.night"}"#);
+    let list = list
+        .result_as::<t3dd_settings::commands::forms::ProfileList>()
+        .ok_or("the profiles")?;
+    assert!(
+        list.profiles
+            .iter()
+            .any(|row| row.profile == "night" && row.after == ["low"]),
+        "{list:?}"
+    );
     // The profile `low` of the tier is used by nothing: it goes.
     let removed = host.run(
         "setting.profile.remove",
@@ -354,6 +365,27 @@ fn a_refusal_of_a_freeze_names_its_own_file() -> Outcome {
             .all(|file| *file == "project:settings/platforms/small.toml"),
         "{refused:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_fault_of_the_reading_is_no_refusal_of_a_value_written() -> Outcome {
+    // A platform file edited by hand: the bound of its limit is no number.
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n\n[platforms]\norder = [\"small\"]\n"),
+        files: &[(
+            "settings/platforms/small.toml",
+            "format = \"t3dd.settings.v1\"\n\n[limits]\n\"calls.quality\" = { max = \"x\" }\n",
+        )],
+        ..Start::default()
+    });
+    // A value of the same setting written in that file: posed, the fault of the line beside
+    // it said among the refusals of the file, never as the value refused.
+    let set = host.run(
+        "setting.platform.set",
+        r#"{"platform":"small","name":"calls.quality","value":"3"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
     Ok(())
 }
 

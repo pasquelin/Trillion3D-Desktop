@@ -605,7 +605,9 @@ pub struct UserSaved {
     /// The file.
     #[reflect(untrusted)]
     pub path: String,
-    /// Whether it was written: never by a replayed call, nor in a dry run.
+    /// Whether it was written now. False for a replayed call, a dry run, a file that already
+    /// says what would be written (saved, kept as it is), and a file of a newer engine (never
+    /// written over).
     pub written: bool,
 }
 

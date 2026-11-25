@@ -206,8 +206,8 @@ pub(crate) fn save_to_user(
             // (`docs/design/reglages.md`, amendment 18, point 5).
             // Each request beside the name it clears from the session.
             let mut requests = Vec::with_capacity(keys.len());
-            // A value that leaves the session changes it, even when the user source holds it
-            // already: the changes count the writes done and the entries taken out.
+            // A write of the user source under a value of the session is masked by it, and
+            // answers `Done`: each value saved counts.
             let mut changes = 0_u32;
             for key in keys {
                 let registry = service.registry();
@@ -224,7 +224,7 @@ pub(crate) fn save_to_user(
                 let outcome = registry
                     .try_write(&request)
                     .map_err(|refusal| refusal_error(registry, registry.name(key), &refusal))?;
-                if outcome.status == WriteStatus::Done || !args.keep_in_session {
+                if outcome.status == WriteStatus::Done {
                     changes += 1;
                 }
                 requests.push((name, request));
@@ -236,7 +236,7 @@ pub(crate) fn save_to_user(
             for (name, request) in requests {
                 match service.apply_call(call, SettingsEntry::Write(request)) {
                     ReplyOutcome::Written(Ok(outcome)) => {
-                        if outcome.status == WriteStatus::Done || !args.keep_in_session {
+                        if outcome.status == WriteStatus::Done {
                             saved += 1;
                         }
                     }

@@ -7,10 +7,7 @@ use t3dd_command::persist::copies_of;
 use t3dd_command::{Status, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{UserList, UserSaved};
 
-use crate::host::{Host, Outcome, Start, queued, value};
-
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
+use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
 
 /// The file of the player the host publishes.
 fn player_file() -> Result<StoragePath, Box<dyn std::error::Error>> {
@@ -404,7 +401,7 @@ fn a_write_of_the_same_text_keeps_the_file() -> Outcome {
 }
 
 #[test]
-fn a_save_that_empties_the_session_changes_something() -> Outcome {
+fn a_save_to_the_player_moves_a_value_out_of_the_session() -> Outcome {
     let mut host = Host::new(Start {
         user_place: true,
         ..Start::default()
@@ -414,8 +411,8 @@ fn a_save_that_empties_the_session_changes_something() -> Outcome {
     // The person chose the same value for the player: an entry under the session's.
     let user = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
     assert_ne!(user.status, Status::Failed, "{user:?}");
-    // The file of the player holds the value already: the session gives up its entry, which
-    // changes it.
+    // The user source holds the value already: the session gives up its entry, and the value
+    // comes from the user source. (A guard: a write under the session answers `Done`.)
     let save = host.run("setting.save", r#"{"names":["calls.count"],"to":"user"}"#);
     assert_eq!(save.status, Status::Done, "{save:?}");
     let get = host.run("setting.get", r#"{"names":["calls.count"]}"#);

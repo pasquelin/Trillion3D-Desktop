@@ -18,8 +18,7 @@ use t3dd_command::{
 use crate::address::Address;
 use crate::codes;
 use crate::commands::answer::{
-    ValueTexts, catalog, failure, no_service, position_text, read_value,
-    settings_file_error,
+    ValueTexts, catalog, failure, no_service, position_text, read_value, settings_file_error,
 };
 use crate::commands::edit::{AuthorWork, FileChange, FileWork, storage_path};
 use crate::commands::forms::{
@@ -39,9 +38,7 @@ use crate::file::{
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::RegistrySettings;
-use crate::registry::types::{
-    Position, ReplyOutcome, SettingsEntry, WriteStatus,
-};
+use crate::registry::types::{Position, ReplyOutcome, SettingsEntry, WriteStatus};
 use crate::registry::{Ctx, SettingsRegistry};
 use crate::source::{
     EntryValue, FileError, FileLayer, FileOrigin, ParsedSettingsFile, PreparedSource, SourceEntry,
@@ -60,8 +57,9 @@ fn finding(file: &str, error: &FileError) -> Finding {
 }
 
 /// A file of settings read from its text, by its extension: a file of the player (`.json`) in
-/// every build, a file of the author (`.toml`) when the build reads them.
-fn parse_file(
+/// every build, a file of the author (`.toml`) when the build reads them. The one way a file
+/// is read by its format, for the checks and for the writes of the author.
+pub(crate) fn parse_file(
     path: &StoragePath,
     layer: FileLayer,
     text: &str,
@@ -77,31 +75,12 @@ fn parse_file(
         .map_err(|error| failure(error.code, String::from(error.message)))?;
     Ok(match format {
         SettingsFileFormat::Json => parse_player_file(text, origin, index, own, limits).0,
-        SettingsFileFormat::Toml => author_file(text, origin, index, own),
+        #[cfg(feature = "author-files")]
+        SettingsFileFormat::Toml => crate::file::parse_settings_file(text, origin, index, own),
+        // Never reached: a build without the files of the author refuses `.toml` above.
+        #[cfg(not(feature = "author-files"))]
+        SettingsFileFormat::Toml => ParsedSettingsFile::new(origin),
     })
-}
-
-/// A file of the author read.
-#[cfg(feature = "author-files")]
-fn author_file(
-    text: &str,
-    origin: FileOrigin,
-    index: &DeclIndex,
-    own: &RegistrySettings,
-) -> ParsedSettingsFile {
-    crate::file::parse_settings_file(text, origin, index, own)
-}
-
-/// A build without the files of the author never gets here: `settings_file_format` refuses
-/// `.toml` first.
-#[cfg(not(feature = "author-files"))]
-fn author_file(
-    _text: &str,
-    origin: FileOrigin,
-    _index: &DeclIndex,
-    _own: &RegistrySettings,
-) -> ParsedSettingsFile {
-    ParsedSettingsFile::new(origin)
 }
 
 /// What a job reads a file with: the settings `setting.*` of the moment, and the source each
@@ -1109,6 +1088,16 @@ pub(crate) fn reload_work(
     place: Option<&UserFilePlace>,
 ) -> Result<AuthorWork, CommandError> {
     let mut files = known_files(service.registry(), place);
+    // A file of the player whose profile has a change not written yet: the registry holds
+    // more than the file says, an equal hash proves nothing. Read again whole, as the file
+    // says it (`docs/design/reglages.md`, amendment 18, point 8).
+    for file in &mut files {
+        if let Some(profile) = file.player_file()
+            && service.user_generation(profile) != 0
+        {
+            file.held = None;
+        }
+    }
     if let Some(path) = &args.path {
         let wanted = storage_path(path)?;
         files.retain(|file| file.path == wanted);

@@ -109,7 +109,8 @@ impl FactSet {
     }
 
     /// Keeps the facts `keep` says to keep, in place and in order: nothing is allocated. What
-    /// it lets go it may take out first (`core::mem::take`), to free it elsewhere.
+    /// it lets go it may take out first (`core::mem::take`), to free it elsewhere. A fact it
+    /// keeps keeps its name: the set is in the order of the names, which a lookup reads.
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&mut Box<str>, &mut FactValue) -> bool) {
         self.entries.retain_mut(|(name, value)| keep(name, value));
     }

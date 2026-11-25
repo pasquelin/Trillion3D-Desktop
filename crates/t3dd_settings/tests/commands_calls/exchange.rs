@@ -9,7 +9,7 @@ use t3dd_settings::commands::forms::{
 use t3dd_settings::commands::forms::{FactList, FactsResult, FileList, FileWritten};
 use t3dd_settings::{FactSet, FactValue, SettingsEntry, synthetic_machines};
 
-use crate::host::{Host, Outcome, Start, queued, value};
+use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
 
 #[test]
 fn export_import_and_diff_go_round() -> Outcome {
@@ -241,7 +241,7 @@ fn a_simulated_fact_stays_until_cleared() -> Outcome {
         .registry()
         .registry_settings()
         .fact_settle_ms;
-    host.now = t3dd_base::Nanos(host.now.0 + u64::from(settle_ms) * 1_000_000 + 1);
+    host.now = t3dd_base::Nanos(host.now.0 + u64::from(settle_ms) * NS_PER_MS + 1);
     host.settle();
     assert_eq!(
         fact(&mut host, "cpu.allowed_units"),
@@ -275,13 +275,13 @@ fn get_pages_a_prefix() -> Outcome {
         "setting.get",
         r#"{"names":["calls.count"],"prefix":"calls.","limit":2}"#,
     );
-    let first = first.result_as::<GetResult>().ok_or("a page")?.clone();
+    let first = first.result_as::<GetResult>().ok_or("a page")?;
     let names = |page: &GetResult| {
         let mut names: Vec<String> = page.states.iter().map(|state| state.name.clone()).collect();
         names.dedup();
         names
     };
-    let named = names(&first);
+    let named = names(first);
     assert_eq!(named.len(), 3, "{named:?}");
     assert_eq!(
         named.iter().filter(|name| *name == "calls.count").count(),
@@ -359,7 +359,11 @@ fn an_import_counts_each_refusal_once() -> Outcome {
     let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
     let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
     assert_eq!(import.posed, 1, "{import:?}");
-    assert_eq!(refused(import), ["calls.count", "calls.steps"], "{import:?}");
+    assert_eq!(
+        refused(import),
+        ["calls.count", "calls.steps"],
+        "{import:?}"
+    );
     // The same file again: nothing changes, nothing is posed, each refusal said once again.
     let again = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
     let again = again.result_as::<ImportResult>().ok_or("what was posed")?;
@@ -369,17 +373,40 @@ fn an_import_counts_each_refusal_once() -> Outcome {
 }
 
 #[test]
+fn a_setting_written_twice_is_named_by_its_refusal() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let path = StoragePath::new(StorageRoot::User, "player/import.json").ok_or("a path")?;
+    let text = "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":5,\"calls.count\":6}}";
+    host.storage
+        .write(&path, text.as_bytes())
+        .map_err(|_| "the file is written")?;
+    let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
+    let names: Vec<&str> = import
+        .refused
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(names, ["calls.count"], "{import:?}");
+    Ok(())
+}
+
+#[test]
 fn an_import_counts_what_its_swap_poses() -> Outcome {
     let mut host = Host::new(Start::default());
     // A value the swap of a file checks by its own rules, which a write by a command checks
     // otherwise: a name of a profile for the selector.
     let path = StoragePath::new(StorageRoot::User, "player/import.json").ok_or("a path")?;
-    let text = "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.tier\":\"nope\",\"calls.count\":7}}";
+    let text =
+        "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.tier\":\"nope\",\"calls.count\":7}}";
     host.storage
         .write(&path, text.as_bytes())
         .map_err(|_| "the file is written")?;
     let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
-    let import = import.result_as::<ImportResult>().ok_or("what was posed")?.clone();
+    let import = import
+        .result_as::<ImportResult>()
+        .ok_or("what was posed")?
+        .clone();
     // What it says posed is what the session now gives, and what it refused is not there.
     let get = host.run("setting.get", r#"{"names":["calls.tier","calls.count"]}"#);
     let get = get.result_as::<GetResult>().ok_or("the states")?;
@@ -411,6 +438,26 @@ fn a_file_of_the_player_read_again_unchanged_swaps_nothing() -> Outcome {
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     let reload = reload.result_as::<FileWritten>().ok_or("the files")?;
     assert_eq!(reload.changed, 0, "{reload:?}");
+    Ok(())
+}
+
+#[test]
+fn a_reading_of_the_player_file_drops_what_was_not_written() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    // A change not written yet: the file still says 6.
+    let later = host.run("setting.user.set", r#"{"name":"calls.count","value":"7"}"#);
+    assert_eq!(later.status, Status::Done, "{later:?}");
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    // Read again, the registry holds what the file says.
+    assert_eq!(value(&mut host, "calls.count")?, "6");
     Ok(())
 }
 

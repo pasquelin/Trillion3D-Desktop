@@ -48,14 +48,14 @@ use crate::commands::service::SettingsService;
 use crate::decl::Source;
 use crate::file::{
     FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat, SettingsText,
-    migrate_player_file, parse_player_file, read_settings_text, settings_file_format,
+    migrate_player_file, read_settings_text, settings_file_format,
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::RegistrySettings;
 use crate::registry::ProfileCompiler;
 use crate::registry::types::{ClearRequest, ClearWhat, ReplyOutcome, SettingTarget, SettingsEntry};
 use crate::source::{
-    EntryValue, FileError, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, PreparedSource,
+    EntryValue, FileError, FileLayer, FilePosition, ParsedSettingsFile, PreparedSource,
     SourceSnapshot, prepare_source,
 };
 
@@ -190,7 +190,7 @@ impl FileWork {
 
     /// The file of the player it is, by its source: `Some(None)` for the file of the user,
     /// `Some(Some(profile))` for that of a user profile.
-    fn player_file(&self) -> Option<Option<UserProfileId>> {
+    pub(crate) fn player_file(&self) -> Option<Option<UserProfileId>> {
         match self.layer {
             FileLayer::User => Some(None),
             FileLayer::UserProfile(profile) => Some(Some(profile)),
@@ -326,8 +326,10 @@ pub(crate) fn prepare(
                 // waits.
                 for profile in work.files.iter().filter_map(FileWork::player_file) {
                     if !service.hold_user_file(profile) {
+                        // Stopped before its work starts: each file let go as it was, a
+                        // write stopped for good left stopped.
                         for held in work.held_users.drain(..) {
-                            service.release_user_file(held);
+                            service.unhold_user_file(held);
                         }
                         return Ok((Some(None), Vec::new()));
                     }
@@ -336,8 +338,10 @@ pub(crate) fn prepare(
                 match service.take_compiler() {
                     Some(compiler) => work.compiler = Some(compiler),
                     None => {
+                        // Stopped before its work starts: each file let go as it was, a
+                        // write stopped for good left stopped.
                         for held in work.held_users.drain(..) {
-                            service.release_user_file(held);
+                            service.unhold_user_file(held);
                         }
                         return Ok((Some(None), Vec::new()));
                     }
@@ -473,18 +477,14 @@ fn parse(
     content: ContentHash,
     context: &FileContext<'_>,
     index: &DeclIndex,
-) -> ParsedSettingsFile {
-    let origin = FileOrigin {
-        layer: file.layer,
-        path: file.path.to_text().into_boxed_str(),
+) -> Result<ParsedSettingsFile, CommandError> {
+    crate::commands::files::parse_file(
+        &file.path,
+        file.layer,
+        text,
         content,
-    };
-    // A build without the files of the author never reads one: its preparation refuses it.
-    #[cfg(feature = "author-files")]
-    if file.is_author_file() {
-        return crate::file::parse_settings_file(text, origin, index, context.own);
-    }
-    parse_player_file(text, origin, index, context.own, context.limits).0
+        (index, context.own, context.limits),
+    )
 }
 
 /// The work of the job, on the work handed, borrowed: nothing is taken out of it, so that a
@@ -558,14 +558,27 @@ fn run_work(
         // Against the text read when it is what the registry holds and the call changed it or
         // edited it; otherwise every setting of both is taken as changed.
         let against_read = held.is_some() && held == file.held && (text.is_some() || edited);
+        // Edited to the very text the registry holds: read once, nothing changed but the
+        // settings the registry does not hold (`beyond_held`).
+        let same_text = against_read && text.is_none();
         let mut source = match now {
+            Some((now, content)) if same_text => {
+                let mut source = prepare_source(
+                    &SourceSnapshot::default(),
+                    parse(file, now, content, &context, index)?,
+                );
+                source.changed.clear();
+                source.shape_changed = false;
+                source.moved = false;
+                source
+            }
             Some((now, content)) => {
-                let parsed = parse(file, now, content, &context, index);
+                let parsed = parse(file, now, content, &context, index)?;
                 let old = match (against_read, read) {
                     (true, Some(read)) => {
                         prepare_source(
                             &SourceSnapshot::default(),
-                            parse(file, &read.text, read.content, &context, index),
+                            parse(file, &read.text, read.content, &context, index)?,
                         )
                         .snapshot
                     }
@@ -579,6 +592,11 @@ fn run_work(
             // Compared to the source the registry holds: a setting it does not hold (refused
             // before, admitted now) is changed though its line is not.
             beyond_held(&mut source, file);
+            // The same text, every line held already: nothing to swap.
+            if same_text && source.changed.is_empty() {
+                prepared.push(None);
+                continue;
+            }
         } else {
             widen(&mut source, file);
             on_disk |= file.held.is_some()

@@ -198,9 +198,10 @@ pub(crate) fn write_plan(
     })
 }
 
-/// The clears `args` asks of `source`, in order: one per name, or the prefix, or all. Every
-/// name given is checked by the registry first, its address too, even when the prefix or
-/// `all` covers it: a wrong name refuses the call before anything is cleared.
+/// The clears `args` asks of `source`, in order: one per name, or the prefix, or all. A name
+/// the prefix or `all` covers leaves the requests: it is checked here, its address too; the
+/// caller checks the requests it gets before it poses one. A wrong name refuses the call
+/// before anything is cleared, each name checked once.
 pub(crate) fn clear_requests(
     registry: &SettingsRegistry,
     args: &NamesArgs,
@@ -214,9 +215,10 @@ pub(crate) fn clear_requests(
             source,
         })
         .collect();
-    try_clears(registry, &requests, |_, _| {})?;
     if args.all {
-        // Every entry: the names and the prefix say nothing more.
+        // Every entry: the names and the prefix say nothing more. The names leave the
+        // requests, so they are checked here, the caller never seeing them.
+        try_clears(registry, &requests, |_, _| {})?;
         requests.clear();
         requests.push(ClearRequest {
             what: ClearWhat::All,
@@ -226,14 +228,19 @@ pub(crate) fn clear_requests(
     }
     if let Some(prefix) = &args.prefix {
         // A name under the prefix, common or addressed, is cleared by it in every context: it
-        // is not counted twice.
-        requests.retain(|request| match &request.what {
-            ClearWhat::One(SettingTarget::Name(name)) => {
-                let bare = name.split_once('@').map_or(&**name, |(bare, _)| bare);
-                !bare.starts_with(prefix.as_str())
-            }
-            _ => true,
-        });
+        // is not counted twice. It leaves the requests, so it is checked here; the caller
+        // checks the others.
+        let (covered, kept): (Vec<ClearRequest>, Vec<ClearRequest>) = requests
+            .into_iter()
+            .partition(|request| match &request.what {
+                ClearWhat::One(SettingTarget::Name(name)) => {
+                    let bare = name.split_once('@').map_or(&**name, |(bare, _)| bare);
+                    bare.starts_with(prefix.as_str())
+                }
+                _ => false,
+            });
+        try_clears(registry, &covered, |_, _| {})?;
+        requests = kept;
         requests.push(ClearRequest {
             what: ClearWhat::Prefix(Box::from(prefix.as_str())),
             source,

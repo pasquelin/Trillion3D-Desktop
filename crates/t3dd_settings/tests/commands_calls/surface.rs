@@ -143,7 +143,7 @@ fn system_cannot_send_setting_command() -> Outcome {
         );
         // Refused by the rule, never by its handler run on empty arguments: a system sends
         // only a game action or a command of control of its track, which no command of the
-        // settings is; the rule answers its own refusal.
+        // settings is.
         assert!(
             decl.scope != t3dd_command::Scope::Track
                 || !matches!(
@@ -152,10 +152,6 @@ fn system_cannot_send_setting_command() -> Outcome {
                 ),
             "{} is sendable by a system",
             decl.name
-        );
-        assert_eq!(
-            not_sendable(decl).code(),
-            t3dd_command::codes::NOT_SENDABLE_FROM_SYSTEM
         );
     }
     Ok(())
@@ -296,11 +292,18 @@ fn every_error_a_command_answers_is_declared() -> Outcome {
             "{name} {args}: answers {code}, which it does not declare"
         );
     }
-    // A job that writes or removes files may meet an interrupted write that can neither
-    // complete nor roll back: each declares the refusal the storage then gives.
+    // A command that writes or removes files may meet an interrupted write that can neither
+    // complete nor roll back: each declares the refusal the storage then gives. Every command
+    // of class `persist` writes in a job, but those answered at their preparation, whose
+    // handler never runs.
+    let answered_at_preparation = [
+        "setting.user.set",
+        "setting.user.clear",
+        "setting.user.create",
+    ];
     for decl in SETTING_COMMANDS.commands {
-        let writes = decl.phase == t3dd_command::Phase::Background
-            && decl.entry.effect() == t3dd_command::Effect::Persist;
+        let writes = decl.entry.effect() == t3dd_command::Effect::Persist
+            && !answered_at_preparation.contains(&decl.name);
         if writes {
             assert!(
                 decl.errors

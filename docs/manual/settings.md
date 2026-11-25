@@ -137,7 +137,8 @@ never writes the player's file, and a `setting.user.remove` it replays removes n
 player's file that cannot be read (too big, not text) is set aside under the suffix
 `setting.unreadable_user_file_suffix` and the date, then written anew. `setting.user.remove`
 removes the file of the profile first, its last version kept, then the profile: if the file
-cannot be removed, the profile stays and the answer says why.
+cannot be removed, the profile stays and the answer says why. `setting.file.reload` gives the
+player's values back as the file says them: a change not written yet is dropped.
 
 **Checks that take time run in the background.** `setting.machine.check`, `setting.profile.check`
 and a preview by `setting.get` with `facts` work on a copy, away from the frame; the answer
