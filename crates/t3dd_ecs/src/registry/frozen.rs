@@ -219,6 +219,19 @@ fn check_declaration(module: &'static str, decl: &'static ComponentDecl) -> Resu
     if decl.predicted && !dense {
         return refused("a predicted type is photographed by columns: it must be dense");
     }
+    // An ordered link keeps its sources by a key of order its payload gives: a link said
+    // ordered without that key would lose its order in silence (amendment 23 point 13).
+    if let Some(relation) = decl.relation {
+        let keyed = decl.ops().order_of.is_some();
+        if relation.ordered && !keyed {
+            return refused(
+                "an ordered link needs a key of order of its payload: declare it with `with_ordered_relation`",
+            );
+        }
+        if !relation.ordered && keyed {
+            return refused("a link with a key of order is ordered: its declaration must say so");
+        }
+    }
     if decl.group_key {
         if !dense {
             return refused("a group key orders the rows of an archetype: it must be dense");

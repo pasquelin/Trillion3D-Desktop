@@ -72,7 +72,8 @@ pub struct RelationDecl {
     /// The rule when the target is destroyed.
     pub on_target_destroyed: OnTargetDestroyed,
     /// Whether the sources of a target are kept in the order of the key of their payload,
-    /// then in the order they were linked.
+    /// then in the order they were linked. Only `with_ordered_relation` gives that key: a
+    /// link said ordered through `with_relation` is refused when the types are frozen.
     pub ordered: bool,
 }
 

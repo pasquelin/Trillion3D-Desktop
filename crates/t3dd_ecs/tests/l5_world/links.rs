@@ -207,3 +207,38 @@ fn a_link_to_a_pending_entity_is_made_once_it_exists() -> Outcome {
     assert!(held.is_empty());
     Ok(())
 }
+
+/// A link said ordered by hand: no key of order is given with it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "rank.ranked")]
+pub struct Ranked;
+
+impl t3dd_ecs::Component for Ranked {
+    const DECL: &'static t3dd_ecs::ComponentDecl =
+        &t3dd_ecs::ComponentDecl::of_cloneable::<Ranked>().with_relation(t3dd_ecs::RelationDecl {
+            targets: t3dd_ecs::RelationTargets::Many,
+            on_target_destroyed: t3dd_ecs::OnTargetDestroyed::Remove,
+            ordered: true,
+        });
+}
+
+/// The module `rank`.
+static RANK_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
+    module: "rank",
+    components: &[<Ranked as t3dd_ecs::Component>::DECL],
+};
+
+#[test]
+fn an_ordered_link_without_a_key_of_order_is_refused_at_the_freeze() -> Outcome {
+    let refused = crate::support::types_of(&[&RANK_TYPES]).err();
+    let Some(EcsError::DeclarationRefused { ty, reason }) = refused else {
+        return Err(format!("not refused: {refused:?}").into());
+    };
+    assert_eq!(ty, "rank.ranked");
+    assert!(reason.contains("with_ordered_relation"), "{reason}");
+    assert_eq!(
+        t3dd_base::HasErrorCode::code(&EcsError::DeclarationRefused { ty, reason }),
+        t3dd_ecs::codes::DECLARATION_REFUSED
+    );
+    Ok(())
+}

@@ -452,6 +452,24 @@ mod tests {
         assert_eq!(log_retained_ticks_rule(0), LOG_RETAINED_TICKS_MIN);
     }
 
+    /// The bound of `ecs.entity.max` the design writes (amendment 23 point 13): 2³² − 1 − 2¹⁶,
+    /// under the local references of a creation batch.
+    #[test]
+    fn the_entity_bound_leaves_the_local_references_free() {
+        assert_eq!(ENTITY_MAX_MAX, 4_294_901_759);
+        let mut rules = EcsRules::with_rules(EcsFacts {
+            l1d_bytes: None,
+            page_bytes: 16 * KIB,
+            allowed_bytes: 1 << 34,
+            returns_to_system: true,
+            memory_budget_bytes: 1 << 33,
+            max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
+        });
+        rules.entity_max = u32::MAX;
+        assert_eq!(rules.bounded().entity_max, 4_294_901_759);
+    }
+
     #[test]
     fn bounded_keeps_every_value_in_its_bounds() {
         let facts = EcsFacts {
