@@ -1995,9 +1995,6 @@ impl FrameConductor {
                     self.status.settings_held_back += 1;
                     self.service_held = true;
                 }
-                if asked && !held_back && due {
-                    self.status.service_due_lots += 1;
-                }
                 asked && !held_back
             } else {
                 !demand.is_empty() || wants
@@ -2007,8 +2004,13 @@ impl FrameConductor {
             // at most the budget of one lot of service, whatever asks for the next.
             let served_last = self.entry(track).is_some_and(|entry| entry.served_last);
             if wanted && served_last {
+                let refused = self.entry(track).map(|entry| entry.refused[0]);
                 self.launch_steps(track, now, report);
-                if !self.at_home(track) {
+                // Left, or refused (the queue is full: a lot of service would be too), the
+                // track is done for this cycle.
+                if !self.at_home(track)
+                    || self.entry(track).map(|entry| entry.refused[0]) != refused
+                {
                     continue;
                 }
             }
@@ -2062,6 +2064,8 @@ impl FrameConductor {
         report: &mut CycleReport,
     ) {
         let is_main = self.main_track == Some(track);
+        // Counted when it leaves: a lot of service for the deadline of the settings service.
+        let for_due = is_main && self.service_due.is_some_and(|due| due <= self.last_now);
         if !self.at_home(track) {
             return;
         }
@@ -2116,6 +2120,9 @@ impl FrameConductor {
                 entry.retry_at = None;
                 entry.lots[1] += 1;
                 entry.served_last = true;
+                if for_due {
+                    self.status.service_due_lots += 1;
+                }
                 self.in_flight += 1;
                 self.port_flight += 1;
                 report.launched += 1;
@@ -2231,8 +2238,14 @@ impl FrameConductor {
                     return;
                 }
                 // Out of its sleep: its next step is due now, without a burst (frame-L5 owns
-                // the jump over the steps proven empty).
+                // the jump over the steps proven empty); in lockstep, in its turn only, never
+                // after the image of the turn left (amendment 9, point 32).
                 sim.resume(now);
+                if sim.clock.mode() == ClockMode::Lockstep
+                    && (lockstep_phase != LockstepPhase::Steps || entry.lockstep_done)
+                {
+                    return;
+                }
                 true
             }
             TrackState::Awake => {
@@ -2441,14 +2454,17 @@ impl FrameConductor {
                         .track_lot(main)
                         .is_some_and(|lot| lot.mailbox.is_empty())
             });
+            // Between the two passes, only the lots launched may change, which never makes a
+            // track done: the second pass looks again only for the hold of the main track.
             // A track that does not play (paused, asleep) holds no image back.
-            let all_done = self.tracks.iter().all(|(id, track)| {
-                track.clock.mode() != ClockMode::Lockstep
-                    || track.state != TrackState::Awake
-                    || self.entry(id).is_some_and(|entry| {
-                        entry.flight.is_none() && (entry.lockstep_done || held == Some(id))
-                    })
-            });
+            let all_done = (pass == ImagePass::Master || held.is_some())
+                && self.tracks.iter().all(|(id, track)| {
+                    track.clock.mode() != ClockMode::Lockstep
+                        || track.state != TrackState::Awake
+                        || self.entry(id).is_some_and(|entry| {
+                            entry.flight.is_none() && (entry.lockstep_done || held == Some(id))
+                        })
+                });
             if all_done {
                 self.lockstep = LockstepPhase::Image;
             }
@@ -2691,6 +2707,14 @@ impl FrameConductor {
         let master = self.phase_master().map(|(master, _)| usize::from(master.0));
         for (rank, stage) in self.stages.iter().enumerate() {
             if (paced.lockstep || paced.beats) && master == Some(rank) {
+                // Its images follow the steps or the beats, not its schedule; refused, it is
+                // still tried again by its deadline, or nothing would wake the conductor.
+                if stage.launched.is_none()
+                    && let Some(Retry::At(retry)) = stage.retry_at
+                    && retry > now
+                {
+                    deadline = earlier(deadline, retry);
+                }
                 continue;
             }
             if stage.launched.is_some() {

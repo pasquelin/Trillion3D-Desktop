@@ -419,7 +419,7 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         let settings = FrameSettings {
             clock_mode: t3dd_frame::clock::ClockMode::Lockstep,
             lockstep_substeps: Some(1),
-            settings_mailbox_slots: 2,
+            settings_mailbox_slots: 1,
             ..FrameSettings::default()
         };
         let mut rig = Rig::new(2, &settings);
@@ -427,6 +427,13 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
         let service = main_service(&rig.scheduler, &script);
         let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
+        // A second track in lockstep, whose steps take a while: a version for it waits on the
+        // route while its lot is out, which holds the service of the main track back.
+        let slow = Arc::new(Probe::default());
+        slow.spin_ns.store(2 * MS, Ordering::Release);
+        let service = idle_service(&rig.scheduler);
+        let other = rig.add_track("l2.other", Rate::whole(120), false, &slow, service);
+        let _ = locked(&script.settings).track_born(other, "other");
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &images));
@@ -437,11 +444,13 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         }
         for value in 50..53 {
             script.write("trial.output.rate", value);
+            script.write("trial.track.weight@other", value);
         }
         // Lots of service each asking for the next, three versions for the master's mailbox of
-        // two: a lot of steps between two lots of service (§3.8), each turn its image, which
-        // empties the mailbox; the route, the service, the steps and the images go on
-        // (amendment 9, points 24 and 32).
+        // one place and three for the other track: a lot of steps between two lots of service
+        // (§3.8), each turn its image, which empties the master's mailbox; a version for the
+        // other track waits on the route while its lot is out, and holds the service back. The
+        // route, the service, the steps and the images go on (amendment 9, points 3, 24, 32).
         script.ask_again.store(true, Ordering::Release);
         rig.ask_service(main);
         wait_for("the versions shown, the steps and the images on", || {
@@ -456,7 +465,9 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
                     >= 3
         });
         script.ask_again.store(false, Ordering::Release);
-        assert_eq!(locked(&script.versions).len(), 3);
+        assert_eq!(locked(&script.versions).len(), 6);
+        // The main track was held back for its service (point 3).
+        assert!(rig.conductor.status().settings_held_back > 0);
     });
 }
 
@@ -636,5 +647,40 @@ fn a_service_asked_again_never_starves_the_steps() {
             "{} lots of service",
             locked(&script.lots).len()
         );
+    });
+}
+
+/// `service_due_lots` counts the lots of service that leave for the deadline of the settings
+/// service, once each: with a lot of steps going first after each lot of service (point 33),
+/// the cycles where the steps go first count nothing.
+#[test]
+fn service_due_lots_counts_each_lot_once() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        // The first lot of service asked; each of the next ten gives a deadline already past.
+        {
+            let mut dues = locked(&script.dues);
+            for _ in 0..11 {
+                dues.push_back(Some(Nanos(0)));
+            }
+        }
+        rig.ask_service(main);
+        for step in 1..=40 {
+            for _ in 0..3 {
+                cycle_then_back(&mut rig, Nanos(start.0 + step * STEP_120));
+            }
+        }
+        let lots = rig
+            .conductor
+            .track_lots(main)
+            .map_or(0, |(lots, _)| lots[1]);
+        assert_eq!(lots, 12, "the lot asked, then eleven for the deadline");
+        assert_eq!(rig.conductor.status().service_due_lots, 11);
+        assert!(probe.count_of(main) >= 39, "the steps went on");
     });
 }
