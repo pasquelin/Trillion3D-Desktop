@@ -90,7 +90,7 @@ pub use registry::frozen::{FrozenTypes, TypeRegistry};
 pub use registry::rules::{EcsFacts, EcsRules};
 pub use registry::{ArchetypeId, ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
 pub use resource::{
-    BoundaryReadsResource, PlayersResource, Random, Resource, ResourceDecl, ResourceKey,
-    ResourceRead, ResourceSet, ResourceWrite, RollbackCopy,
+    Random, Resource, ResourceDecl, ResourceKey, ResourceRead, ResourceSet, ResourceWrite,
+    RollbackCopy,
 };
 pub use storage::BlockIndex;

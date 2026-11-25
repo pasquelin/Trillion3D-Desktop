@@ -8,9 +8,9 @@
 //! in the step's write summary.
 //!
 //! The foundation makes three with each world: `WorldSeed` (the seed of the world, from which
-//! the one key of the generator of the world is computed once, `Random`), `PlayersResource`
-//! (the players of the world) and `BoundaryReadsResource` (the table of the reads of the
-//! boundary); the conductor of the track places the last two, sized by the settings of the
+//! the one key of the generator of the world is computed once, `Random`), `PlayerTable` (the
+//! players of the world) and `BoundaryReads` (the table of the reads of the boundary), the
+//! last two resources by themselves (amendment 23 point 10); the conductor of the track places the last two, sized by the settings of the
 //! commands it reads. The copies of the settings a world reads are resources too, written at
 //! step 1c by `SettingsPublisher::apply_delta`.
 
@@ -81,17 +81,6 @@ struct ResourceOps {
     type_id: fn() -> TypeId,
     /// The value through the reflection, for a reflected type.
     reflect: Option<AsReflect>,
-    /// The type a wrapper of the foundation is found by (`BoundaryReads` for
-    /// `BoundaryReadsResource`), and the wrapped value.
-    wraps: Option<Wrapped>,
-}
-
-/// The wrapped type of a wrapper of the foundation, and how to reach it.
-#[derive(Clone, Copy)]
-struct Wrapped {
-    type_id: fn() -> TypeId,
-    inner: fn(&dyn Any) -> Option<&dyn Any>,
-    inner_mut: fn(&mut dyn Any) -> Option<&mut dyn Any>,
 }
 
 impl ResourceDecl {
@@ -105,7 +94,6 @@ impl ResourceDecl {
             ops: ResourceOps {
                 type_id: TypeId::of::<T>,
                 reflect: Some(reflect_of::<T>),
-                wraps: None,
             },
         }
     }
@@ -120,7 +108,6 @@ impl ResourceDecl {
             ops: ResourceOps {
                 type_id: TypeId::of::<T>,
                 reflect: None,
-                wraps: None,
             },
         }
     }
@@ -212,16 +199,11 @@ impl Declared for ResourceDecl {
     fn value_type(&self) -> TypeId {
         ResourceDecl::value_type(self)
     }
-
-    fn found_by(&self) -> Option<TypeId> {
-        self.ops.wraps.map(|wrapped| (wrapped.type_id)())
-    }
 }
 
 impl FrozenResources {
-    /// The resources of `entries` (declaration, module), in this order: the same type, the
-    /// same name, or a type a wrapper of the foundation is found by, twice is refused, naming
-    /// the module of the first and of the second.
+    /// The resources of `entries` (declaration, module), in this order: the same type or the
+    /// same name twice is refused, naming the module of the first and of the second.
     pub(crate) fn new(
         entries: Vec<(&'static ResourceDecl, &'static str)>,
     ) -> Result<Self, EcsError> {
@@ -260,11 +242,9 @@ impl FrozenResources {
         self.table.ranks().map(ResourceKey)
     }
 
-    /// The key found by `id`, and whether it is the type a wrapper wraps.
-    fn find(&self, id: TypeId) -> Option<(ResourceKey, bool)> {
-        self.table
-            .find(id)
-            .map(|(rank, wrapped)| (ResourceKey(rank), wrapped))
+    /// The key of the type `id`.
+    fn find(&self, id: TypeId) -> Option<ResourceKey> {
+        self.table.rank_of(id).map(ResourceKey)
     }
 }
 
@@ -326,24 +306,16 @@ impl ResourceCells {
 }
 
 impl WorldCells {
-    /// The slot of the resource found by `id` (its type, or the type a wrapper of the
-    /// foundation wraps), and the wrapper to go through in the second case.
-    fn found(&self, id: TypeId) -> Option<(&ResourceSlot, Option<Wrapped>)> {
-        let resources = self.types.resources();
-        let (key, wrapped) = resources.find(id)?;
-        let slot = self.resources.slot(key).ok()?;
-        let wraps = if wrapped {
-            Some(resources.decl(key)?.ops.wraps?)
-        } else {
-            None
-        };
-        Some((slot, wraps))
+    /// The slot of the resource of the type `id`.
+    fn found(&self, id: TypeId) -> Option<&ResourceSlot> {
+        let key = self.types.resources().find(id)?;
+        self.resources.slot(key).ok()
     }
 
-    /// Calls `f` with the resource found by `id` (its type, or the type a wrapper of the
-    /// foundation wraps), borrowed in shared mode; `false` when the world has none.
+    /// Calls `f` with the resource of the type `id`, borrowed in shared mode; `false` when the
+    /// world has none.
     pub(crate) fn with_resource_any(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        let Some((slot, wraps)) = self.found(id) else {
+        let Some(slot) = self.found(id) else {
             return false;
         };
         let Ok(value) = slot.value.try_borrow() else {
@@ -351,14 +323,6 @@ impl WorldCells {
         };
         let Some(value) = value.as_deref() else {
             return false;
-        };
-        let value: &dyn Any = value;
-        let value = match wraps {
-            Some(wrapped) => match (wrapped.inner)(value) {
-                Some(inner) => inner,
-                None => return false,
-            },
-            None => value,
         };
         f(value);
         true
@@ -372,7 +336,7 @@ impl WorldCells {
         version: u64,
         f: &mut dyn FnMut(&mut dyn Any),
     ) -> bool {
-        let Some((slot, wraps)) = self.found(id) else {
+        let Some(slot) = self.found(id) else {
             return false;
         };
         let Ok(mut guard) = slot.value.try_borrow_mut() else {
@@ -381,19 +345,11 @@ impl WorldCells {
         let Some(value) = guard.as_deref_mut() else {
             return false;
         };
-        let value: &mut dyn Any = value;
-        let value = match wraps {
-            Some(wrapped) => match (wrapped.inner_mut)(value) {
-                Some(inner) => inner,
-                None => return false,
-            },
-            None => value,
-        };
         f(value);
         // Released before the seed is read again.
         drop(guard);
         slot.version.fetch_max(version, Ordering::AcqRel);
-        if let Some((key, _)) = self.types.resources().find(id) {
+        if let Some(key) = self.types.resources().find(id) {
             self.resources
                 .written_out(self.types.resources(), key, version);
             self.follow_seed(key);
@@ -764,89 +720,37 @@ impl Random<'_> {
     }
 }
 
-/// The players of a world (`commandes.md` §3.16): a resource of the foundation, read and
-/// written at node 1 only; of a capacity fixed when it is made (`command.play.max_players`).
-pub struct PlayersResource(pub PlayerTable);
-
-/// The table of the reads of the boundary of a track (`commandes.md`), kept as a resource of
-/// its world: found by the type `BoundaryReads` (`WorldRead::with_resource`).
-pub struct BoundaryReadsResource(pub BoundaryReads);
-
-impl RollbackCopy for PlayersResource {
+/// The players of a world (`commandes.md` §3.16) are a resource by themselves: read and
+/// written at node 1 only; of a capacity fixed when it is made (`command.play.max_players`);
+/// predicted, its copy made without allocation.
+impl RollbackCopy for PlayerTable {
     fn copy_into(&self, dst: &mut Self) {
-        self.0.copy_into(&mut dst.0);
+        PlayerTable::copy_into(self, dst);
     }
 }
 
-/// The description of `PlayersResource`: an opaque value.
+/// The description of `PlayerTable`: an opaque value.
 static PLAYERS_DESC: TypeDesc = TypeDesc::opaque("ecs.players", ValueKind::Composite, None);
 
-/// The description of `BoundaryReadsResource`: an opaque value.
+/// The description of `BoundaryReads`: an opaque value.
 static BOUNDARY_READS_DESC: TypeDesc =
     TypeDesc::opaque("ecs.boundary_reads", ValueKind::Composite, None);
 
 /// The description of the seed of a world, as a resource.
 static WORLD_SEED_DESC: TypeDesc = TypeDesc::opaque("ecs.world_seed", ValueKind::Composite, None);
 
-impl Resource for PlayersResource {
-    const DECL: &'static ResourceDecl = &ResourceDecl {
-        ops: ResourceOps {
-            wraps: Some(Wrapped {
-                type_id: TypeId::of::<PlayerTable>,
-                inner: player_table,
-                inner_mut: player_table_mut,
-            }),
-            ..ResourceDecl::opaque::<Self>(&PLAYERS_DESC).predicted().ops
-        },
-        ..ResourceDecl::opaque::<Self>(&PLAYERS_DESC).predicted()
-    };
+impl Resource for PlayerTable {
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&PLAYERS_DESC).predicted();
 }
 
-/// The table a `PlayersResource` wraps: what the boundary and the commands of the players
-/// find by its own type.
-fn player_table(value: &dyn Any) -> Option<&dyn Any> {
-    value
-        .downcast_ref::<PlayersResource>()
-        .map(|resource| &resource.0 as &dyn Any)
-}
-
-/// The same, to write.
-fn player_table_mut(value: &mut dyn Any) -> Option<&mut dyn Any> {
-    value
-        .downcast_mut::<PlayersResource>()
-        .map(|resource| &mut resource.0 as &mut dyn Any)
-}
-
-impl Resource for BoundaryReadsResource {
-    const DECL: &'static ResourceDecl = &ResourceDecl {
-        ops: ResourceOps {
-            wraps: Some(Wrapped {
-                type_id: TypeId::of::<BoundaryReads>,
-                inner: boundary_reads,
-                inner_mut: boundary_reads_mut,
-            }),
-            ..ResourceDecl::opaque::<Self>(&BOUNDARY_READS_DESC).ops
-        },
-        ..ResourceDecl::opaque::<Self>(&BOUNDARY_READS_DESC)
-    };
+/// The table of the reads of the boundary of a track (`commandes.md`), a resource of its world
+/// by itself.
+impl Resource for BoundaryReads {
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&BOUNDARY_READS_DESC);
 }
 
 impl Resource for WorldSeed {
     const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&WORLD_SEED_DESC).predicted();
-}
-
-/// The table a `BoundaryReadsResource` wraps.
-fn boundary_reads(value: &dyn Any) -> Option<&dyn Any> {
-    value
-        .downcast_ref::<BoundaryReadsResource>()
-        .map(|resource| &resource.0 as &dyn Any)
-}
-
-/// The same, to write.
-fn boundary_reads_mut(value: &mut dyn Any) -> Option<&mut dyn Any> {
-    value
-        .downcast_mut::<BoundaryReadsResource>()
-        .map(|resource| &mut resource.0 as &mut dyn Any)
 }
 
 /// The resources of the foundation, declared before any module (`TypeRegistry::new`).
@@ -854,8 +758,8 @@ pub static FOUNDATION_RESOURCES: ResourceSet = ResourceSet {
     module: "ecs",
     resources: &[
         <WorldSeed as Resource>::DECL,
-        <PlayersResource as Resource>::DECL,
-        <BoundaryReadsResource as Resource>::DECL,
+        <PlayerTable as Resource>::DECL,
+        <BoundaryReads as Resource>::DECL,
     ],
     events: &[],
 };

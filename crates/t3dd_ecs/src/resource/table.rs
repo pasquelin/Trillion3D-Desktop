@@ -1,7 +1,7 @@
 //! The table of the declarations of one kind (resources, events), frozen with the types of
 //! components: each declaration with the module that made it, in their order, found by its
-//! type. A type, a stable name, or a type another declaration is found by, declared twice is
-//! refused, naming the module of the first and of the second.
+//! type. A type or a stable name declared twice is refused, naming the module of the first and
+//! of the second.
 
 use core::any::TypeId;
 
@@ -16,20 +16,14 @@ pub(crate) trait Declared: 'static {
     fn desc(&self) -> &'static TypeDesc;
     /// The identity of the type in this binary.
     fn value_type(&self) -> TypeId;
-    /// Another type the declaration is found by, if any: the type a wrapper of the foundation
-    /// wraps.
-    fn found_by(&self) -> Option<TypeId> {
-        None
-    }
 }
 
 /// The declarations of one kind, in their order, found by their type.
 #[derive(Debug)]
 pub(crate) struct FrozenTable<D: 'static> {
     entries: Vec<(&'static D, &'static str)>,
-    /// The rank of each type, and whether it is the type the declaration is found by rather
-    /// than its own (`true`).
-    by_type: FastMap<TypeId, (u16, bool)>,
+    /// The rank of each type.
+    by_type: FastMap<TypeId, u16>,
 }
 
 impl<D> Clone for FrozenTable<D> {
@@ -53,15 +47,12 @@ impl<D> Default for FrozenTable<D> {
 impl<D: Declared> FrozenTable<D> {
     /// The declarations of `entries` (declaration, module), in this order.
     pub(crate) fn new(entries: Vec<(&'static D, &'static str)>) -> Result<Self, EcsError> {
-        let mut by_type: FastMap<TypeId, (u16, bool)> = FastMap::default();
+        let mut by_type: FastMap<TypeId, u16> = FastMap::default();
         for (rank, &(decl, module)) in entries.iter().enumerate() {
             let at = u16::try_from(rank).map_err(|_| EcsError::Full)?;
-            let types = [Some(decl.value_type()), decl.found_by()];
-            let first = types
-                .iter()
-                .flatten()
-                .find_map(|id| by_type.get(id))
-                .map(|&(first, _)| usize::from(first))
+            let first = by_type
+                .get(&decl.value_type())
+                .map(|&first| usize::from(first))
                 .or_else(|| {
                     let name = decl.desc().stable_name;
                     entries
@@ -76,10 +67,7 @@ impl<D: Declared> FrozenTable<D> {
                     second: module,
                 });
             }
-            by_type.insert(decl.value_type(), (at, false));
-            if let Some(id) = decl.found_by() {
-                by_type.insert(id, (at, true));
-            }
+            by_type.insert(decl.value_type(), at);
         }
         Ok(Self { entries, by_type })
     }
@@ -109,16 +97,8 @@ impl<D: Declared> FrozenTable<D> {
         (0..self.entries.len()).filter_map(|at| u16::try_from(at).ok())
     }
 
-    /// The rank found by `id`, and whether `id` is the type the declaration is found by
-    /// rather than its own.
-    pub(crate) fn find(&self, id: TypeId) -> Option<(u16, bool)> {
-        self.by_type.get(&id).copied()
-    }
-
-    /// The rank of the declaration of the type `id` itself.
+    /// The rank of the declaration of the type `id`.
     pub(crate) fn rank_of(&self, id: TypeId) -> Option<u16> {
-        self.find(id)
-            .filter(|(_, found_by)| !found_by)
-            .map(|(rank, _)| rank)
+        self.by_type.get(&id).copied()
     }
 }
