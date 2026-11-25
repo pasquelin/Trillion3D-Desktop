@@ -7,7 +7,7 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use t3dd_base::{Nanos, Rate};
-use t3dd_frame::clock::StepMode;
+use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::conductor::{FrameSettings, LockstepPhase, MAIN_OUTPUT};
 use t3dd_frame::track::TrackState;
 
@@ -417,7 +417,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
 fn full_mailbox_of_the_master_never_blocks_lockstep() {
     within(|| {
         let settings = FrameSettings {
-            clock_mode: t3dd_frame::clock::ClockMode::Lockstep,
+            clock_mode: ClockMode::Lockstep,
             lockstep_substeps: Some(1),
             settings_mailbox_slots: 1,
             ..FrameSettings::default()
@@ -477,11 +477,7 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
             locked(&script.versions).len() >= 6
                 && probe.count_of(main) >= 3
                 && images.images_count() >= 3
-                && locked(&images.images)
-                    .iter()
-                    .map(|image| image.applied)
-                    .sum::<u32>()
-                    >= 3
+                && images.applied_count() >= 3
                 && locked(&other_probe.applied).len() >= 3
         });
         script.ask_again.store(false, Ordering::Release);
@@ -501,7 +497,7 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
 fn a_main_track_held_for_its_service_never_holds_the_image_back() {
     within(|| {
         let settings = FrameSettings {
-            clock_mode: t3dd_frame::clock::ClockMode::Lockstep,
+            clock_mode: ClockMode::Lockstep,
             lockstep_substeps: Some(1),
             settings_mailbox_slots: 1,
             ..FrameSettings::default()
@@ -553,16 +549,10 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
         }
         script.ask_again.store(true, Ordering::Release);
         rig.ask_service(main);
-        let applied = |images: &ImageProbe| {
-            locked(&images.images)
-                .iter()
-                .map(|image| image.applied)
-                .sum::<u32>()
-        };
         // A lot of service is always out: one cycle at a time, each lot back before the next.
         // Without the hold of the main track counted (point 24), no image leaves: the bound.
         let mut cycles = 0;
-        while applied(&images) < 2 {
+        while images.applied_count() < 2 {
             now += STEP_120;
             cycle_then_back(&mut rig, Nanos(now));
             cycles += 1;
@@ -580,7 +570,7 @@ fn a_main_track_held_for_its_service_never_holds_the_image_back() {
         }
         script.ask_again.store(false, Ordering::Release);
         assert!(probe.count_of(main) >= played + 3, "the steps went on");
-        assert_eq!(applied(&images), 3, "every version shown");
+        assert_eq!(images.applied_count(), 3, "every version shown");
         assert_eq!(locked(&script.versions).len(), 3);
     });
 }
@@ -672,7 +662,7 @@ fn a_service_due_at_every_cycle_never_holds_lockstep() {
     within(|| {
         for offset in 1..=6_u64 {
             let settings = FrameSettings {
-                clock_mode: t3dd_frame::clock::ClockMode::Lockstep,
+                clock_mode: ClockMode::Lockstep,
                 lockstep_substeps: Some(1),
                 ..FrameSettings::default()
             };

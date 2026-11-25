@@ -136,9 +136,7 @@ static FILL: TaskKind = TaskKind {
 #[test]
 fn refused_run_is_retried() {
     within(|| {
-        let mut config = config(1, None);
-        config.global_queue_slots = Count::Set(4);
-        config.local_queue_slots = 4;
+        let config = short_queues();
         let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
         let probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
@@ -378,6 +376,14 @@ fn lockstep_raise_of_pending_ticks_is_journaled() {
     });
 }
 
+/// A scheduler of one worker of frame whose queues hold four tasks: what `jam` fills.
+fn short_queues() -> t3dd_tasks::SchedulerConfig {
+    let mut config = config(1, None);
+    config.global_queue_slots = Count::Set(4);
+    config.local_queue_slots = 4;
+    config
+}
+
 /// The workers of `config`: those of frame and those of service, as the tests set them.
 fn workers_of(config: &t3dd_tasks::SchedulerConfig) -> u32 {
     let count = |count: Count| match count {
@@ -436,9 +442,7 @@ fn hold_workers(rig: &Rig, release: &Arc<core::sync::atomic::AtomicBool>, worker
 #[test]
 fn refused_image_keeps_its_slots_in_order() {
     within(|| {
-        let mut config = config(1, None);
-        config.global_queue_slots = Count::Set(4);
-        config.local_queue_slots = 4;
+        let config = short_queues();
         let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
         let probe = Arc::new(Probe::default());
         let images = Arc::new(ImageProbe::default());
@@ -667,9 +671,7 @@ fn a_stop_asked_before_run_is_kept() {
 #[test]
 fn refused_lot_of_no_step_is_tried_again() {
     within(|| {
-        let mut config = config(1, None);
-        config.global_queue_slots = Count::Set(4);
-        config.local_queue_slots = 4;
+        let config = short_queues();
         let settings = FrameSettings {
             settings_mailbox_slots: 2,
             ..FrameSettings::default()
@@ -972,9 +974,7 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
 #[test]
 fn in_lockstep_a_refused_image_gives_a_deadline() {
     within(|| {
-        let mut config = config(1, None);
-        config.global_queue_slots = Count::Set(4);
-        config.local_queue_slots = 4;
+        let config = short_queues();
         let settings = FrameSettings {
             clock_mode: ClockMode::Lockstep,
             lockstep_substeps: Some(1),
@@ -988,44 +988,57 @@ fn in_lockstep_a_refused_image_gives_a_deadline() {
         let images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &images));
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
-        // The steps of the turn out, then back.
-        if let Err(error) = rig
-            .conductor
-            .cycle(&rig.scheduler, &mut rig.services, start)
-        {
+        refused_image_is_tried_again(&mut rig, &config, &images, start, u64::MAX);
+        assert!(probe.count_of(track) >= 1);
+    });
+}
+
+/// In lockstep, the steps of the turn out then back; every worker held and every queue full,
+/// the image of the turn is refused at the next step, and the cycle gives a deadline after it,
+/// within `bound` nanoseconds. From that deadline on, the queues free again, the image leaves.
+fn refused_image_is_tried_again(
+    rig: &mut Rig,
+    config: &t3dd_tasks::SchedulerConfig,
+    images: &ImageProbe,
+    start: Nanos,
+    bound: u64,
+) {
+    if let Err(error) = rig
+        .conductor
+        .cycle(&rig.scheduler, &mut rig.services, start)
+    {
+        panic!("{error}");
+    }
+    wait_for("the steps back", || {
+        rig.conductor.lots_back() >= rig.conductor.in_flight()
+    });
+    let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+    let _lift = Lift::new(&release, true);
+    jam(rig, &release, config, &[Band::Frame, Band::Urgent]);
+    let now = Nanos(start.0 + STEP_120);
+    let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
+        Ok(report) => report,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(
+        rig.conductor.status().run_refused[2] >= 1,
+        "the image was refused"
+    );
+    assert_eq!(rig.conductor.in_flight(), 0, "nothing out");
+    let Some(retry) = report
+        .deadline
+        .filter(|&deadline| deadline > now && deadline.0 - now.0 <= bound)
+    else {
+        panic!("no deadline within {bound} ns: {report:?}");
+    };
+    release.store(true, Ordering::Release);
+    let mut at = retry;
+    wait_for("the image again", || {
+        if let Err(error) = rig.conductor.cycle(&rig.scheduler, &mut rig.services, at) {
             panic!("{error}");
         }
-        wait_for("the steps back", || {
-            rig.conductor.lots_back() >= rig.conductor.in_flight()
-        });
-        // Every worker held, every queue full: the image of the turn is refused.
-        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let _lift = Lift::new(&release, true);
-        jam(&rig, &release, &config, &[Band::Frame, Band::Urgent]);
-        let now = Nanos(start.0 + STEP_120);
-        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
-            Ok(report) => report,
-            Err(error) => panic!("{error}"),
-        };
-        assert!(
-            rig.conductor.status().run_refused[2] >= 1,
-            "the image was refused"
-        );
-        assert_eq!(rig.conductor.in_flight(), 0, "nothing out");
-        let Some(retry) = report.deadline.filter(|&deadline| deadline > now) else {
-            panic!("no deadline: {report:?}");
-        };
-        // From that deadline on, the queue free again, the image leaves.
-        release.store(true, Ordering::Release);
-        let mut at = retry;
-        wait_for("the image again", || {
-            if let Err(error) = rig.conductor.cycle(&rig.scheduler, &mut rig.services, at) {
-                panic!("{error}");
-            }
-            at = Nanos(at.0 + STEP_120);
-            images.images_count() >= 1
-        });
-        assert!(probe.count_of(track) >= 1);
+        at = Nanos(at.0 + STEP_120);
+        images.images_count() >= 1
     });
 }
 
@@ -1035,9 +1048,7 @@ fn in_lockstep_a_refused_image_gives_a_deadline() {
 #[test]
 fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
     within(|| {
-        let mut config = config(1, None);
-        config.global_queue_slots = Count::Set(4);
-        config.local_queue_slots = 4;
+        let config = short_queues();
         let settings = FrameSettings {
             clock_mode: ClockMode::Lockstep,
             lockstep_substeps: Some(1),
@@ -1057,46 +1068,8 @@ fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
         let mut master = TestStage::new(graph, 60, start);
         master.rateless = true;
         rig.add_stage(MAIN_OUTPUT, master);
-        // The steps of the turn out, then back.
-        if let Err(error) = rig
-            .conductor
-            .cycle(&rig.scheduler, &mut rig.services, start)
-        {
-            panic!("{error}");
-        }
-        wait_for("the steps back", || {
-            rig.conductor.lots_back() >= rig.conductor.in_flight()
-        });
-        // Every worker held, every queue full: the image of the turn is refused.
-        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
-        let _lift = Lift::new(&release, true);
-        jam(&rig, &release, &config, &[Band::Frame, Band::Urgent]);
-        let now = Nanos(start.0 + STEP_120);
-        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
-            Ok(report) => report,
-            Err(error) => panic!("{error}"),
-        };
-        assert!(
-            rig.conductor.status().run_refused[2] >= 1,
-            "the image was refused"
-        );
-        assert_eq!(rig.conductor.in_flight(), 0, "nothing out");
         // Tried again within a step of the track left.
-        let Some(retry) = report
-            .deadline
-            .filter(|&deadline| deadline > now && deadline.0 <= now.0 + STEP_120)
-        else {
-            panic!("no deadline within a step: {report:?}");
-        };
-        release.store(true, Ordering::Release);
-        let mut at = retry;
-        wait_for("the image again", || {
-            if let Err(error) = rig.conductor.cycle(&rig.scheduler, &mut rig.services, at) {
-                panic!("{error}");
-            }
-            at = Nanos(at.0 + STEP_120);
-            images.images_count() >= 1
-        });
+        refused_image_is_tried_again(&mut rig, &config, &images, start, STEP_120);
         assert!(probe.count_of(track) >= 1);
     });
 }
@@ -1107,9 +1080,7 @@ fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
 #[test]
 fn a_refused_lot_of_steps_tries_no_service_behind_it() {
     within(|| {
-        let mut config = config(1, None);
-        config.global_queue_slots = Count::Set(4);
-        config.local_queue_slots = 4;
+        let config = short_queues();
         let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
         let probe = Arc::new(Probe::default());
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
@@ -1148,9 +1119,7 @@ fn a_refused_lot_of_steps_tries_no_service_behind_it() {
 #[test]
 fn a_service_due_never_spins_the_loop_on_a_full_queue() {
     within(|| {
-        let mut config = config(1, None);
-        config.global_queue_slots = Count::Set(4);
-        config.local_queue_slots = 4;
+        let config = short_queues();
         let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
         let probe = Arc::new(Probe::default());
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));

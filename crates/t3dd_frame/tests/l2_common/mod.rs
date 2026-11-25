@@ -541,6 +541,11 @@ impl ImageProbe {
     pub fn images_count(&self) -> usize {
         locked(&self.images).len()
     }
+
+    /// The buffers of settings its images applied, all told.
+    pub fn applied_count(&self) -> u32 {
+        locked(&self.images).iter().map(|image| image.applied).sum()
+    }
 }
 
 /// The graph of the image of a test stage: its root node applies the stage's settings first,
