@@ -15,7 +15,9 @@ use t3dd_reflect::Reflect;
 
 use crate::apply::deferred_world;
 use crate::script::Keys;
-use crate::support::{Aims, Bundle, CHUNK_SIZES, Holds, Outcome, Position, Velocity, key, layout};
+use crate::support::{
+    Aims, Bundle, CHUNK_SIZES, Holds, Outcome, PartOf, Position, Velocity, key, layout,
+};
 
 /// An entity of the machine `owner`, predicted here or not, with aims.
 fn owned(
@@ -112,6 +114,56 @@ fn remote_world_refuses_foreign_structure() -> Outcome {
             let report = every_change(&mut world, writers[0], &keys, entity, other)?;
             assert_eq!((report.refused, report.destroyed), (0, 1));
         }
+        bulk_and_cascade(mode)?;
+    }
+    Ok(())
+}
+
+/// Aims at every entity.
+static AIMING: t3dd_ecs::QueryFilter = t3dd_ecs::QueryFilter::new(&[Aims::DECL], &[]);
+
+/// The operations in bulk and the cascade of a world in `mode`: an entity of another machine
+/// is left as it is in `remote`, each change of it refused and counted (ecs.md amendment 23
+/// point 2).
+fn bulk_and_cascade(mode: AuthorityCheck) -> Outcome {
+    let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
+    world.set_local_machine(MachineId(1))?;
+    world.set_authority_check(mode);
+    let mine = owned(&mut world, 1, None)?;
+    let foreign = owned(&mut world, 2, None)?;
+    let health = key::<crate::support::Health>(&world)?;
+    let remote = mode == AuthorityCheck::Remote;
+    let apply = |world: &mut World,
+                 f: &mut dyn FnMut(&mut t3dd_ecs::DeferredWriter<'_>)|
+     -> Result<t3dd_ecs::ApplyReport, t3dd_ecs::EcsError> {
+        world.begin_writes(writers[0], 1)?;
+        world.write_deferred(writers[0], 0, 0, f)?;
+        world.write_queued_now()
+    };
+    let report = apply(&mut world, &mut |deferred| {
+        deferred.insert_matching(&AIMING, crate::support::Health(3));
+    })?;
+    assert_eq!(report.refused, u32::from(remote));
+    assert!(world.has(mine, health)?);
+    assert_eq!(world.has(foreign, health)?, !remote);
+    let report = apply(&mut world, &mut |deferred| {
+        deferred.remove_matching(&AIMING, health);
+    })?;
+    // Aimed at, as a single removal would be: refused even without the type.
+    assert_eq!(report.refused, u32::from(remote));
+    assert!(!world.has(mine, health)? && !world.has(foreign, health)?);
+    // A foreign part of an entity of this machine: the cascade leaves it in `remote`.
+    world.relate_now(key::<PartOf>(&world)?, foreign, mine, &PartOf)?;
+    let report = apply(&mut world, &mut |deferred| deferred.destroy(mine))?;
+    assert_eq!(report.refused, u32::from(remote));
+    assert_eq!(world.contains(foreign), remote);
+    if remote {
+        let report = apply(&mut world, &mut |deferred| {
+            deferred.destroy_matching(&AIMING)
+        })?;
+        assert_eq!((report.destroyed, report.refused), (0, 1));
+        assert!(world.contains(foreign));
+        assert_eq!(world.status()?.authority_refused, 4);
     }
     Ok(())
 }

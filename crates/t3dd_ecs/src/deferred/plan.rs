@@ -97,6 +97,8 @@ pub(crate) struct ApplyState {
     /// The archetypes of the list, with the end of their entities in it.
     spans: Vec<(ArchetypeId, usize, bool)>,
     cascade: Vec<EntityHandle>,
+    /// The entities of a cascade of another machine, left as they are in `remote`.
+    spared: Vec<EntityHandle>,
     sources: Vec<EntityHandle>,
     doomed: BitSet,
     /// The columns of the archetypes of a move, copied out of the graph.
@@ -732,6 +734,15 @@ impl Planner<'_> {
             );
         }
         Ok(foreign)
+    }
+
+    /// Whether the live entity `entity` belongs to another machine (`foreign`); `false` for an
+    /// entity that is not live.
+    fn foreign_entity(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
+        match self.live(entity) {
+            Some(location) => self.foreign(location),
+            None => Ok(false),
+        }
     }
 
     /// Adds `op` to the steps of the store of `key`: replayed at once for a store the plan
@@ -1626,17 +1637,53 @@ impl Planner<'_> {
     /// the links that destroy their source, each entity once), then each destroyed in that
     /// order.
     fn destroy(&mut self, cx: &LaneCx<'_>, entity: EntityHandle) -> Result<(), EcsError> {
-        let cells = self.cells;
+        // Gone already (an earlier cascade, a bulk list taken before): nothing to find.
+        if self.live(entity).is_none() {
+            return Ok(());
+        }
         let end = usize::try_from(self.entities.end()).unwrap_or(usize::MAX);
         if self.st.doomed.capacity() < end {
             self.st.doomed = BitSet::with_capacity(end.next_power_of_two());
         }
         self.st.cascade.clear();
+        self.st.spared.clear();
         self.st.doomed.insert(index_of(entity));
         self.st.cascade.push(entity);
+        let collected = self.collect_cascade();
+        let mut cascade = core::mem::take(&mut self.st.cascade);
+        let outcome = collected.and_then(|()| {
+            cascade.iter().try_for_each(|&doomed| {
+                if self.st.spared.contains(&doomed) {
+                    return Ok(());
+                }
+                self.destroy_one(cx, doomed)
+            })
+        });
+        // The marks go whatever happened: an entity left marked would be skipped by every
+        // later cascade.
+        for doomed in &cascade {
+            self.st.doomed.remove(index_of(*doomed));
+        }
+        cascade.clear();
+        self.st.cascade = cascade;
+        outcome
+    }
+
+    /// Finds the cascade of the first entity of `cascade`: the sources of the links that
+    /// destroy their source, each entity once. In `remote`, an entity of another machine is
+    /// spared (refused and counted), and its own sources with it (amendment 23 point 2).
+    fn collect_cascade(&mut self) -> Result<(), EcsError> {
+        let cells = self.cells;
         let mut next = 0;
         while let Some(&source_of_cascade) = self.st.cascade.get(next) {
             next += 1;
+            if next > 1
+                && let Some(location) = self.live(source_of_cascade)
+                && self.foreign(location)?
+            {
+                self.st.spared.push(source_of_cascade);
+                continue;
+            }
             for &relation in cells.relations_by_name.iter() {
                 let rule = cells.types.decl(relation)?.relation;
                 if rule.map(|rule| rule.on_target_destroyed)
@@ -1658,16 +1705,7 @@ impl Planner<'_> {
                     });
             }
         }
-        let mut cascade = core::mem::take(&mut self.st.cascade);
-        let outcome = cascade
-            .iter()
-            .try_for_each(|&doomed| self.destroy_one(cx, doomed));
-        for doomed in &cascade {
-            self.st.doomed.remove(index_of(*doomed));
-        }
-        cascade.clear();
-        self.st.cascade = cascade;
-        outcome
+        Ok(())
     }
 
     /// Destroys one entity of a cascade: its links cleaned, its keyed values and its identity
@@ -1894,7 +1932,14 @@ impl Planner<'_> {
                 self.clearing = Some(archetype);
             }
             for &entity in list.get(start..end).unwrap_or(&[]) {
-                if let Err(error) = self.destroy(cx, entity) {
+                let step = self.foreign_entity(entity).and_then(|foreign| {
+                    if foreign {
+                        Ok(())
+                    } else {
+                        self.destroy(cx, entity)
+                    }
+                });
+                if let Err(error) = step {
                     outcome = Err(error);
                     break;
                 }
@@ -1955,6 +2000,15 @@ impl Planner<'_> {
                 continue;
             }
             for &entity in entities {
+                // In `remote`, an entity of another machine is left, refused and counted.
+                match self.foreign_entity(entity) {
+                    Ok(false) => {}
+                    Ok(true) => continue,
+                    Err(error) => {
+                        outcome = Err(error);
+                        break;
+                    }
+                }
                 let step = match value {
                     Some(index) => match self.live(entity) {
                         Some(location) => self.insert_kept(
