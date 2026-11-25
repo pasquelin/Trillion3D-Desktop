@@ -1,0 +1,40 @@
+//! The tests of the lot L5 of `docs/design/ecs.md` (§14): the deferred changes, their order
+//! and their application, in a graph and without one; the links, the operations in bulk, the
+//! groups; the creation batches and the passage from one world to another; the resources, the
+//! random draws, the events and the commands the systems send.
+
+#[path = "common/machine.rs"]
+mod machine;
+
+#[path = "l5_world/support.rs"]
+mod support;
+
+#[path = "l5_world/script.rs"]
+mod script;
+
+#[path = "l5_world/apply.rs"]
+mod apply;
+
+#[path = "l5_world/graph.rs"]
+mod graph;
+
+#[path = "l5_world/batch.rs"]
+mod batch;
+
+#[path = "l5_world/bulk.rs"]
+mod bulk;
+
+#[path = "l5_world/links.rs"]
+mod links;
+
+#[path = "l5_world/hooks.rs"]
+mod hooks;
+
+#[path = "l5_world/extract.rs"]
+mod extract;
+
+#[path = "l5_world/resources.rs"]
+mod resources;
+
+#[path = "l5_world/commands.rs"]
+mod commands;

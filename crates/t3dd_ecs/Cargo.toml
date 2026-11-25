@@ -63,9 +63,12 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 atomic_refcell = { workspace = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
-# for the tests that prove the paths of a frame allocate nothing.
+# for the tests that prove the paths of a frame allocate nothing; and the topology of a
+# machine given rather than read, for the tests that run the nodes of the world on a
+# scheduler of 0, 1, 2, 3, 8 and 64 workers (lot L5).
 [dev-dependencies]
 allocation-counter = { workspace = true }
+t3dd_topology = { path = "../t3dd_topology" }
 
 [lints]
 workspace = true

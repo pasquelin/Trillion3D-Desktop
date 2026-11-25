@@ -1,0 +1,680 @@
+//! The deferred changes in a graph of the scheduler (docs/design/ecs.md §3.8): systems whose
+//! tasks write in the lanes of their participants, then the three nodes of a point of
+//! application. The same script gives the same world for any count of workers (zero
+//! included), any cutting, any size of chunk and any order of the tasks.
+
+use core::any::Any;
+use core::num::NonZeroUsize;
+use core::ops::Range;
+use core::sync::atomic::{AtomicU64, Ordering};
+use core::time::Duration;
+use std::sync::Arc;
+use std::time::Instant;
+
+use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
+use t3dd_collections::{BoundedQueue, ContentHash};
+use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::deferred::SystemId;
+use t3dd_ecs::{
+    ApplyPoint, EcsError, EntityHandle, FingerprintForm, StorageBinding, StorageShare, World,
+    WorldId, WorldSeed, WriterId, apply_nodes, trim_nodes,
+};
+use t3dd_tasks::{
+    AttachedRole, AttachedThread, Band, BindError, CompletionPort, CoreOccupancy, ExclusiveOutcome,
+    ExclusiveTask, FrameTask, GraphSlot, GraphSpec, NodeKind, NodeRank, NodeSpec, PlanInput,
+    PortId, RunInput, RunOutcome, RunReport, RunWait, Scheduler, SchedulerConfig, TaskContext,
+    TaskFault, VersionBase, WorkPlan,
+};
+use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
+
+use crate::apply::{Shape, deferred_world, item_of, write_step};
+use crate::script::{Census, Keys, Mix, act, drawn, record};
+use crate::support::{CHUNK_SIZES, Outcome, layout};
+
+/// The bound of time of a lot.
+const LIMIT: Duration = Duration::from_secs(120);
+
+/// The module of the nodes of the tests.
+const MODULE: ModuleName = ModuleName("test");
+
+/// A machine of `cores` cores of one level, given rather than read.
+fn one_level(cores: u16) -> Result<CpuTopology, Box<dyn std::error::Error>> {
+    let description = TopologyDescription::of_levels(
+        vec![LevelDescription::cores("Performance", cores)],
+        128,
+        16_384,
+    );
+    Ok(CpuTopology::from_description(&description)?)
+}
+
+/// The settings of a scheduler of `workers` workers of frame (zero: the calling thread does
+/// everything), the probe off, small stacks so that 64 workers fit, the order of the tasks
+/// ready together mixed by `seed`.
+fn config(workers: u32, seed: Option<u64>) -> SchedulerConfig {
+    let mut config = SchedulerConfig::default();
+    config.throttle.probe = false;
+    config.frame_workers = t3dd_tasks::Count::Set(workers);
+    config.service_workers = t3dd_tasks::Count::Set(1);
+    config.max_participants = t3dd_tasks::Count::Set(workers + 1);
+    config.stack_bytes_frame = 256 << 10;
+    config.stack_bytes_service = 256 << 10;
+    config.arena_initial_bytes = Some(64 << 10);
+    config.graph.shuffle_seed = seed;
+    config
+}
+
+/// What a lot gave back.
+struct Back {
+    input: Box<dyn RunInput>,
+    report: RunReport,
+    outcome: RunOutcome,
+}
+
+/// A port of end that keeps what comes back.
+struct Keep {
+    back: BoundedQueue<Back>,
+}
+
+impl CompletionPort for Keep {
+    fn finish(&self, input: Box<dyn RunInput>, report: &RunReport, outcome: RunOutcome) {
+        let _ = self.back.push(Back {
+            input,
+            report: *report,
+            outcome,
+        });
+    }
+}
+
+/// The fault of an error of the world.
+fn fault(error: EcsError) -> TaskFault {
+    TaskFault { code: error.code() }
+}
+
+/// The world of the input of a run.
+fn world_of(input: &mut dyn RunInput) -> Result<&mut World, TaskFault> {
+    input.as_any_mut().downcast_mut::<World>().ok_or(TaskFault {
+        code: t3dd_ecs::codes::NODE_INPUT_NOT_WORLD,
+    })
+}
+
+/// An exclusive node of a closure.
+struct Excl(Box<ExclRun>);
+
+/// What an exclusive node of a closure runs.
+type ExclRun = dyn Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
+    + Send
+    + Sync;
+
+impl ExclusiveTask for Excl {
+    fn run(
+        &self,
+        ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        (self.0)(ctx, input)
+    }
+}
+
+/// The node of a system that writes the script of each step in its lanes: one block per
+/// `shape.rows` items.
+struct ScriptNode {
+    world: WorldId,
+    writer: WriterId,
+    system: u32,
+    shape: Shape,
+    keys: Keys,
+    census: Census,
+    step: Arc<AtomicU64>,
+    share: Option<StorageShare>,
+}
+
+impl FrameTask for ScriptNode {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        let blocks = self.shape.items.div_ceil(self.shape.rows);
+        // A round refused leaves the node without blocks: the world comes out different.
+        let begun = self
+            .share
+            .as_ref()
+            .is_some_and(|share| share.begin_writes(self.writer, blocks).is_ok());
+        WorkPlan {
+            blocks: if begun { blocks } else { 0 },
+            rows: Some(self.shape.items),
+        }
+    }
+
+    fn run(&self, ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
+        let share = self.share.as_ref().ok_or(TaskFault {
+            code: t3dd_ecs::codes::BIND_WRONG_VALUE,
+        })?;
+        let step = self.step.load(Ordering::Acquire);
+        let participant = u32::try_from(ctx.participant().0).map_err(|_| fault(EcsError::Full))?;
+        let random = share.random();
+        let shape = self.shape;
+        self.census.with_live(|known| {
+            for block in blocks {
+                let start = block * shape.rows;
+                let end = (start + shape.rows).min(shape.items);
+                let backwards = shape.backwards && block % 2 == 1;
+                share
+                    .write_deferred(self.writer, participant, block, &mut |deferred| {
+                        let mut write = |at: u32| {
+                            let item = item_of(self.system, at);
+                            let word = drawn(&random, step, item);
+                            deferred.at_row(at - start);
+                            record(
+                                deferred,
+                                &self.keys,
+                                act(shape.mix, step, item, known, word),
+                            );
+                        };
+                        if backwards {
+                            (start..end).rev().for_each(&mut write);
+                        } else {
+                            (start..end).for_each(&mut write);
+                        }
+                    })
+                    .map_err(fault)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
+        let wrong = BindError {
+            code: t3dd_ecs::codes::BIND_WRONG_VALUE,
+        };
+        let binding = binding.downcast_mut::<StorageBinding>().ok_or(wrong)?;
+        if binding.world() != self.world {
+            return Err(wrong);
+        }
+        self.share = Some(binding.share());
+        Ok(())
+    }
+}
+
+/// A scheduler and the test thread attached to it as a participant, with its port of end.
+pub struct Runner {
+    scheduler: Scheduler,
+    me: AttachedThread,
+    port: PortId,
+    keep: Arc<Keep>,
+}
+
+impl Runner {
+    /// A scheduler of `workers` workers of frame, the order of its tasks mixed by `seed`.
+    pub fn start(workers: u32, seed: Option<u64>) -> Result<Self, Box<dyn std::error::Error>> {
+        let scheduler = Scheduler::start(&config(workers, seed), &one_level(8)?)?;
+        let me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let keep = Arc::new(Keep {
+            back: BoundedQueue::new(NonZeroUsize::MIN.saturating_add(3)),
+        });
+        let port = scheduler.register_port(keep.clone())?;
+        Ok(Self {
+            scheduler,
+            me,
+            port,
+            keep,
+        })
+    }
+
+    /// The places of participants: the lanes a world needs.
+    pub fn lanes(&self) -> Result<u32, Box<dyn std::error::Error>> {
+        Ok(u32::try_from(self.scheduler.participant_slots())?)
+    }
+
+    /// Compiles `spec`, binds it to the storage of `world`, and installs it in a new slot.
+    pub fn install(
+        &self,
+        spec: GraphSpec,
+        world: &World,
+    ) -> Result<GraphSlot, Box<dyn std::error::Error>> {
+        let slot = self.scheduler.reserve_graph_slot()?;
+        let compiled = self.scheduler.compile_graph(spec)?;
+        let mut binding = world.storage_binding()?;
+        let bound = match compiled.bind(&mut binding) {
+            Ok(bound) => bound,
+            Err(refused) => return Err(format!("not bound: {}", refused.node).into()),
+        };
+        drop(binding);
+        if let Err(refused) = self.scheduler.install_graph(slot, bound) {
+            return Err(format!("not installed: {}", refused.error).into());
+        }
+        Ok(slot)
+    }
+
+    /// Runs one lot of `slot` from the base of versions `base` with `input`, waited for from
+    /// the test thread, which takes part in it.
+    fn lot(
+        &mut self,
+        slot: GraphSlot,
+        base: u64,
+        input: Box<dyn RunInput>,
+    ) -> Result<Back, Box<dyn std::error::Error>> {
+        let ticket =
+            match self
+                .me
+                .run_graph_owned(slot, Band::Frame, VersionBase(base), input, self.port)
+            {
+                Ok(ticket) => ticket,
+                Err(refused) => {
+                    return Err(format!("the lot was refused: {}", refused.error).into());
+                }
+            };
+        let started = Instant::now();
+        loop {
+            if let RunWait::Finished(_) = self.me.wait(ticket)? {
+                break;
+            }
+            if started.elapsed() > LIMIT {
+                return Err("the lot never ended".into());
+            }
+        }
+        loop {
+            if let Some(back) = self.keep.back.pop() {
+                return Ok(back);
+            }
+            self.me.pump(NanoDuration(10_000));
+            if started.elapsed() > LIMIT {
+                return Err("the port never received the lot".into());
+            }
+            std::thread::yield_now();
+        }
+    }
+}
+
+/// A world played by a scheduler: its graph installed, its lots run from the test thread.
+pub struct Machine {
+    runner: Runner,
+    slot: GraphSlot,
+    /// The world, while no lot runs.
+    world: Option<Box<dyn RunInput>>,
+    base: u64,
+    /// The steps played, and the step a lot ends at.
+    played: Arc<AtomicU64>,
+    until: Arc<AtomicU64>,
+    pub census: Census,
+}
+
+/// What a machine runs: its workers, the mix of the order of its tasks, the size of its
+/// chunks, the shape of its steps and its count of systems, and the seed of its world.
+#[derive(Clone, Copy)]
+pub struct Setup {
+    pub workers: u32,
+    pub seed: Option<u64>,
+    pub chunk: u32,
+    pub shape: Shape,
+    pub systems: u32,
+    pub world_seed: WorldSeed,
+}
+
+impl Machine {
+    /// A scheduler, a world, and the graph of its steps: the node that opens the step, one
+    /// node per system, the nodes of application, and the node that closes the step.
+    pub fn new(setup: Setup) -> Result<Self, Box<dyn std::error::Error>> {
+        let runner = Runner::start(setup.workers, setup.seed)?;
+        let (mut world, census, _) = deferred_world(setup.chunk, 0, 1)?;
+        world.set_world_seed(setup.world_seed)?;
+        world.set_lanes(runner.lanes()?)?;
+        let keys = Keys::of(&world)?;
+        let step = Arc::new(AtomicU64::new(0));
+        let played = Arc::new(AtomicU64::new(0));
+        let until = Arc::new(AtomicU64::new(0));
+        let mut spec = GraphSpec { nodes: Vec::new() };
+        // The rank of the node that closes the step: the last.
+        let types = world.types().clone();
+        let apply = apply_nodes(world.id(), &types, ApplyPoint::AfterSimulate);
+        let last = 1 + setup.systems + 1 + u32::try_from(apply.stores.len())? + 1;
+        let open_step = Arc::clone(&step);
+        let open_played = Arc::clone(&played);
+        spec.nodes.push(NodeSpec::new(
+            "test.open",
+            MODULE,
+            NodeKind::Exclusive(Box::new(Excl(Box::new(move |ctx, input| {
+                let world = world_of(input)?;
+                world
+                    .open_step(VersionRange {
+                        start: WorldVersion(ctx.version()),
+                        end: WorldVersion(ctx.version() + u64::from(last)),
+                    })
+                    .map_err(fault)?;
+                open_step.store(open_played.load(Ordering::Acquire), Ordering::Release);
+                Ok(ExclusiveOutcome::Continue)
+            })))),
+        ));
+        for system in 0..setup.systems {
+            let writer = world.add_writer(SystemId(NodeRank(1 + system)))?;
+            spec.nodes.push(NodeSpec::new(
+                "test.script",
+                MODULE,
+                NodeKind::Parallel(Box::new(ScriptNode {
+                    world: world.id(),
+                    writer,
+                    system,
+                    shape: setup.shape,
+                    keys,
+                    census: census.clone(),
+                    step: Arc::clone(&step),
+                    share: None,
+                })),
+            ));
+        }
+        apply.append_to(&mut spec);
+        let mut ran = NodeSet::with_capacity(last + 1);
+        for rank in 0..=last {
+            ran.insert(NodeRank(rank));
+        }
+        let close_played = Arc::clone(&played);
+        let close_until = Arc::clone(&until);
+        spec.nodes.push(NodeSpec::new(
+            "test.close",
+            MODULE,
+            NodeKind::Exclusive(Box::new(Excl(Box::new(move |ctx, input| {
+                let world = world_of(input)?;
+                let start = ctx.version() - u64::from(last);
+                world.written_in(
+                    VersionRange {
+                        start: WorldVersion(start),
+                        end: WorldVersion(ctx.version()),
+                    },
+                    &ran,
+                );
+                let played = close_played.fetch_add(1, Ordering::AcqRel) + 1;
+                Ok(if played < close_until.load(Ordering::Acquire) {
+                    ExclusiveOutcome::RepeatStep
+                } else {
+                    ExclusiveOutcome::Finish
+                })
+            })))),
+        ));
+        let slot = runner.install(spec, &world)?;
+        Ok(Self {
+            runner,
+            slot,
+            world: Some(Box::new(world)),
+            base: 10,
+            played,
+            until,
+            census,
+        })
+    }
+
+    /// Plays `steps` steps in one lot.
+    pub fn play(&mut self, steps: u64) -> Result<(), Box<dyn std::error::Error>> {
+        let input = self.world.take().ok_or("a lot already runs")?;
+        self.until.store(
+            self.played.load(Ordering::Acquire) + steps,
+            Ordering::Release,
+        );
+        let back = self.runner.lot(self.slot, self.base, input)?;
+        self.base = back.report.version_base_end.0;
+        self.world = Some(back.input);
+        match back.outcome {
+            RunOutcome::Done => Ok(()),
+            other => Err(format!("the lot did not end well: {other:?}").into()),
+        }
+    }
+
+    /// The world, between two lots.
+    pub fn world(&mut self) -> Result<&mut World, Box<dyn std::error::Error>> {
+        Ok(self
+            .world
+            .as_mut()
+            .and_then(|input| input.as_any_mut().downcast_mut::<World>())
+            .ok_or("the world is in a lot")?)
+    }
+}
+
+/// What a world is, for the tests of invariance: its fingerprints and its entities in the
+/// order of their creation.
+#[derive(PartialEq, Eq, Debug)]
+pub struct Sight {
+    layout: ContentHash,
+    content: ContentHash,
+    live: Vec<EntityHandle>,
+}
+
+/// What `world` is.
+fn sight(world: &World, census: &Census) -> Result<Sight, EcsError> {
+    Ok(Sight {
+        layout: layout(world)?,
+        content: world.fingerprint(FingerprintForm::Content)?,
+        live: census.live(),
+    })
+}
+
+/// The world `setup` gives after `steps` steps, without a scheduler: each step written, then
+/// applied by `write_queued_now`.
+fn reference(setup: Setup, steps: u64) -> Result<Sight, Box<dyn std::error::Error>> {
+    let (mut world, census, writers) = deferred_world(setup.chunk, setup.systems, 1)?;
+    world.set_world_seed(setup.world_seed)?;
+    let keys = Keys::of(&world)?;
+    for step in 0..steps {
+        let known = census.live();
+        write_step(&mut world, &keys, &writers, step, setup.shape, &known)?;
+        world.write_queued_now()?;
+    }
+    Ok(sight(&world, &census)?)
+}
+
+/// The world `setup` gives after `steps` steps played by a scheduler, in two lots.
+fn played(setup: Setup, steps: u64) -> Result<Sight, Box<dyn std::error::Error>> {
+    let mut machine = Machine::new(setup)?;
+    machine.play(steps / 2)?;
+    machine.play(steps - steps / 2)?;
+    let census = machine.census.clone();
+    Ok(sight(machine.world()?, &census)?)
+}
+
+/// The steps of the tests of invariance.
+const STEPS: u64 = 12;
+
+/// A setup of `workers`, the rest by default: the whole mix, 160 items per system in blocks
+/// of 16 rows, two systems, chunks of 4 KiB.
+fn setup(workers: u32) -> Setup {
+    Setup {
+        workers,
+        seed: None,
+        chunk: CHUNK_SIZES[0],
+        shape: Shape {
+            mix: Mix::All,
+            items: 160,
+            rows: 16,
+            lanes: 1,
+            backwards: true,
+        },
+        systems: 2,
+        world_seed: WorldSeed([7, 11]),
+    }
+}
+
+/// The two sizes of block and of chunk of the tests of invariance.
+fn sizes() -> [(u32, u32); 2] {
+    [(CHUNK_SIZES[0], 8), (CHUNK_SIZES[1], 64)]
+}
+
+#[test]
+fn same_world_one_and_eight() -> Outcome {
+    let expected = reference(setup(1), STEPS)?;
+    // The script made a world worth comparing.
+    assert!(expected.live.len() > 200, "{}", expected.live.len());
+    for workers in [1, 8] {
+        assert_eq!(
+            played(setup(workers), STEPS)?,
+            expected,
+            "{workers} workers"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn same_world_any_machine() -> Outcome {
+    for (chunk, rows) in sizes() {
+        let mut base = setup(1);
+        base.chunk = chunk;
+        base.shape.rows = rows;
+        let expected = reference(base, STEPS)?;
+        for workers in [1, 2, 3, 8, 64] {
+            let mut setup = base;
+            setup.workers = workers;
+            assert_eq!(
+                played(setup, STEPS)?,
+                expected,
+                "{workers} workers, {rows} rows"
+            );
+        }
+        for seed in 0..10 {
+            let mut setup = base;
+            setup.workers = 8;
+            setup.seed = Some(seed);
+            assert_eq!(played(setup, STEPS)?, expected, "seed {seed}, {rows} rows");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn same_world_zero_workers() -> Outcome {
+    for (chunk, rows) in sizes() {
+        let mut setup = setup(0);
+        setup.chunk = chunk;
+        setup.shape.rows = rows;
+        let expected = reference(setup, STEPS)?;
+        assert_eq!(played(setup, STEPS)?, expected, "{rows} rows");
+        // The same world at 1 and 8 workers.
+        for workers in [1, 8] {
+            setup.workers = workers;
+            assert_eq!(played(setup, STEPS)?, expected, "{workers} workers");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn world_random_order_independent() -> Outcome {
+    let mut base = setup(1);
+    base.systems = 3;
+    let expected = reference(base, STEPS)?;
+    for workers in [1, 2, 8, 64] {
+        for seed in 0..10 {
+            let mut setup = base;
+            setup.workers = workers;
+            setup.seed = Some(seed);
+            assert_eq!(
+                played(setup, STEPS)?,
+                expected,
+                "{workers} workers, seed {seed}"
+            );
+        }
+    }
+    // The draws shape the world: another seed of the world gives another world.
+    let mut other = base;
+    other.world_seed = WorldSeed([7, 12]);
+    assert_ne!(reference(other, STEPS)?.layout, expected.layout);
+    Ok(())
+}
+
+#[test]
+fn regroup_same_any_machine() -> Outcome {
+    for (chunk, rows) in sizes() {
+        let mut base = setup(1);
+        base.chunk = chunk;
+        base.shape.rows = rows;
+        base.shape.mix = Mix::Groups;
+        let expected = reference(base, STEPS)?;
+        for workers in [1, 8] {
+            let mut setup = base;
+            setup.workers = workers;
+            assert_eq!(
+                played(setup, STEPS)?,
+                expected,
+                "{workers} workers, {rows} rows"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn relation_cleanup_same_any_machine() -> Outcome {
+    let mut base = setup(1);
+    base.shape.mix = Mix::Links;
+    let expected = reference(base, STEPS)?;
+    for workers in [1, 2, 3, 8, 64] {
+        let mut setup = base;
+        setup.workers = workers;
+        assert_eq!(played(setup, STEPS)?, expected, "{workers} workers");
+    }
+    Ok(())
+}
+
+#[test]
+fn store_replay_allocates_nothing() -> Outcome {
+    let mut setup = setup(0);
+    setup.shape.mix = Mix::Steady;
+    setup.shape.items = 64;
+    let mut machine = Machine::new(setup)?;
+    // A population first, which the steady script then keeps at its size.
+    {
+        let world = machine.world()?;
+        for at in 0..200_u16 {
+            world.create_now(&mut crate::support::Bundle::at(f32::from(at)))?;
+        }
+    }
+    // Warm up: the lanes, the steps of each store, the chunks, the log reach their size.
+    for _ in 0..30 {
+        machine.play(4)?;
+    }
+    let mut outcome = Ok(());
+    // Zero workers: every node of the lot runs on this thread, the stores included.
+    let allocations = allocation_counter::measure(|| {
+        outcome = machine.play(4).map_err(|error| error.to_string());
+    })
+    .count_total;
+    outcome?;
+    assert_eq!(allocations, 0);
+    Ok(())
+}
+
+#[test]
+fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
+    let mut runner = Runner::start(2, None)?;
+    let mut world = crate::support::world(CHUNK_SIZES[0])?;
+    // Ten thousand rows made, then destroyed: their chunks wait in each column.
+    let made: Vec<EntityHandle> = (0..10_000_u16)
+        .map(|at| {
+            world.create_now(&mut crate::support::Bundle {
+                velocity: Some(crate::support::Velocity { x: 1.0 }),
+                ..crate::support::Bundle::at(f32::from(at))
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    for entity in made {
+        world.destroy_now(entity)?;
+    }
+    let before = world.status()?.resident_bytes;
+    let types = world.types().clone();
+    let mut trim = trim_nodes(world.id(), &types);
+    let slot = runner.install(
+        GraphSpec {
+            nodes: trim.take_nodes(),
+        },
+        &world,
+    )?;
+    let back = runner.lot(slot, 10, Box::new(world))?;
+    assert!(matches!(back.outcome, RunOutcome::Done));
+    let mut input = back.input;
+    let world = input
+        .as_any_mut()
+        .downcast_mut::<World>()
+        .ok_or("the world")?;
+    let given = trim.given_back();
+    assert!(given > 0);
+    assert!(world.status()?.resident_bytes <= before - given);
+    // Nothing left past the reserve: a second run gives back nothing.
+    let back = runner.lot(slot, 20, input)?;
+    assert!(matches!(back.outcome, RunOutcome::Done));
+    assert_eq!(trim.given_back(), 0);
+    Ok(())
+}

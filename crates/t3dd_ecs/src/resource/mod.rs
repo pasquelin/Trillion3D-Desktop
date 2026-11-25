@@ -733,7 +733,32 @@ static BOUNDARY_READS_DESC: TypeDesc =
 static WORLD_SEED_DESC: TypeDesc = TypeDesc::opaque("ecs.world_seed", ValueKind::Composite, None);
 
 impl Resource for PlayersResource {
-    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&PLAYERS_DESC).predicted();
+    const DECL: &'static ResourceDecl = &ResourceDecl {
+        ops: ResourceOps {
+            wraps: Some(Wrapped {
+                type_id: TypeId::of::<PlayerTable>,
+                inner: player_table,
+                inner_mut: player_table_mut,
+            }),
+            ..ResourceDecl::opaque::<Self>(&PLAYERS_DESC).predicted().ops
+        },
+        ..ResourceDecl::opaque::<Self>(&PLAYERS_DESC).predicted()
+    };
+}
+
+/// The table a `PlayersResource` wraps: what the boundary and the commands of the players
+/// find by its own type.
+fn player_table(value: &dyn Any) -> Option<&dyn Any> {
+    value
+        .downcast_ref::<PlayersResource>()
+        .map(|resource| &resource.0 as &dyn Any)
+}
+
+/// The same, to write.
+fn player_table_mut(value: &mut dyn Any) -> Option<&mut dyn Any> {
+    value
+        .downcast_mut::<PlayersResource>()
+        .map(|resource| &mut resource.0 as &mut dyn Any)
 }
 
 impl Resource for BoundaryReadsResource {

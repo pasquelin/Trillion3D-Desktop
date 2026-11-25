@@ -1,0 +1,396 @@
+//! The deferred changes applied without a scheduler (`World::write_queued_now`): against the
+//! naive model, the same changes applied at once; the pending entities; the refusals; the
+//! lanes a step abandoned; and the application that allocates nothing once warm.
+
+use t3dd_ecs::change::{VersionRange, WorldVersion};
+use t3dd_ecs::deferred::SystemId;
+use t3dd_ecs::{EcsError, EntityHandle, FingerprintForm, World, WriterId};
+use t3dd_tasks::NodeRank;
+
+use crate::script::{Act, Census, Keys, Mix, act, apply_now, creations, drawn, record};
+use crate::support::{
+    Aims, Bundle, CHUNK_SIZES, Outcome, Position, Velocity, key, layout, read, world,
+};
+
+/// The shape of a step of a script: the kinds of its changes, its items, the rows of a block,
+/// the lanes the blocks go to, and whether the odd blocks are written backwards.
+#[derive(Clone, Copy)]
+pub struct Shape {
+    pub mix: Mix,
+    pub items: u32,
+    pub rows: u32,
+    pub lanes: u32,
+    pub backwards: bool,
+}
+
+/// The items of the system of rank `system`: its own numbers.
+pub fn item_of(system: u32, at: u32) -> u32 {
+    system * 1_000_000 + at
+}
+
+/// Writes the script of the step `step` in the writers `writers` (systems in their order),
+/// of the shape `shape`, the entities live at the start of the step `known`.
+pub fn write_step(
+    world: &mut World,
+    keys: &Keys,
+    writers: &[WriterId],
+    step: u64,
+    shape: Shape,
+    known: &[EntityHandle],
+) -> Result<(), EcsError> {
+    let blocks = shape.items.div_ceil(shape.rows);
+    for (system, &writer) in (0_u32..).zip(writers) {
+        let draws: Vec<u32> = (0..shape.items)
+            .map(|at| drawn(&world.random(), step, item_of(system, at)))
+            .collect();
+        world.begin_writes(writer, blocks)?;
+        for block in 0..blocks {
+            let start = block * shape.rows;
+            let end = (start + shape.rows).min(shape.items);
+            let backwards = shape.backwards && block % 2 == 1;
+            world.write_deferred(writer, block % shape.lanes, block, &mut |deferred| {
+                let mut write = |at: u32| {
+                    deferred.at_row(at - start);
+                    let item = item_of(system, at);
+                    record(
+                        deferred,
+                        keys,
+                        act(shape.mix, step, item, known, draws[at as usize]),
+                    );
+                };
+                if backwards {
+                    (start..end).rev().for_each(&mut write);
+                } else {
+                    (start..end).for_each(&mut write);
+                }
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Applies the script of the step `step` at once, item after item, as the naive model: for
+/// each system in order, for each block of `rows` items, the handles of its creations
+/// reserved first, then each item.
+pub fn naive_step(
+    world: &mut World,
+    keys: &Keys,
+    systems: u32,
+    step: u64,
+    shape: Shape,
+    known: &[EntityHandle],
+) -> Result<(), EcsError> {
+    let mut acts: Vec<Act> = Vec::new();
+    let mut handles: Vec<EntityHandle> = Vec::new();
+    for system in 0..systems {
+        let mut start = 0;
+        while start < shape.items {
+            let end = (start + shape.rows).min(shape.items);
+            acts.clear();
+            acts.extend((start..end).map(|at| {
+                let item = item_of(system, at);
+                act(
+                    shape.mix,
+                    step,
+                    item,
+                    known,
+                    drawn(&world.random(), step, item),
+                )
+            }));
+            let made: u32 = acts.iter().map(|act| creations(*act)).sum();
+            handles.clear();
+            handles.resize(made as usize, EntityHandle::DANGLING);
+            world.reserve_entities(&mut handles)?;
+            let mut reserved = handles.iter().copied();
+            for act in &acts {
+                apply_now(world, keys, *act, &mut reserved)?;
+            }
+            start = end;
+        }
+    }
+    Ok(())
+}
+
+/// A world with its census, its writers and its lanes.
+pub fn deferred_world(
+    chunk: u32,
+    systems: u32,
+    lanes: u32,
+) -> Result<(World, Census, Vec<WriterId>), EcsError> {
+    let mut world = world(chunk)?;
+    let (census, observer) = Census::new();
+    world.add_structure_observer(observer);
+    world.set_lanes(lanes)?;
+    let writers = (0..systems)
+        .map(|system| world.add_writer(SystemId(NodeRank(system + 1))))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((world, census, writers))
+}
+
+#[test]
+fn deferred_application_matches_the_naive_model() -> Outcome {
+    let shapes = [
+        Shape {
+            mix: Mix::All,
+            items: 120,
+            rows: 16,
+            lanes: 3,
+            backwards: true,
+        },
+        Shape {
+            mix: Mix::All,
+            items: 120,
+            rows: 1,
+            lanes: 1,
+            backwards: false,
+        },
+        Shape {
+            mix: Mix::Groups,
+            items: 100,
+            rows: 7,
+            lanes: 2,
+            backwards: true,
+        },
+        Shape {
+            mix: Mix::Links,
+            items: 100,
+            rows: 9,
+            lanes: 2,
+            backwards: true,
+        },
+    ];
+    for chunk in CHUNK_SIZES {
+        for shape in shapes {
+            let (mut deferred, census, writers) = deferred_world(chunk, 2, shape.lanes)?;
+            let keys = Keys::of(&deferred)?;
+            let mut naive = world(chunk)?;
+            let (naive_census, observer) = Census::new();
+            naive.add_structure_observer(observer);
+            for step in 0..40 {
+                let known = census.live();
+                assert_eq!(known, naive_census.live(), "step {step}");
+                write_step(&mut deferred, &keys, &writers, step, shape, &known)?;
+                deferred.write_queued_now()?;
+                naive_step(&mut naive, &keys, 2, step, shape, &known)?;
+                assert_eq!(layout(&deferred)?, layout(&naive)?, "step {step}");
+                assert_eq!(
+                    deferred.fingerprint(FingerprintForm::Content)?,
+                    naive.fingerprint(FingerprintForm::Content)?,
+                    "step {step}"
+                );
+            }
+            // The script reached what its mix makes: many entities, links, keyed values.
+            let status = deferred.status()?;
+            assert!(status.entities > 20, "{status:?}");
+            if shape.mix != Mix::Groups {
+                assert!(status.links > 0, "{status:?}");
+            }
+            if shape.mix == Mix::All {
+                assert!(
+                    status.keyed_values > 0 && status.archetypes > 8,
+                    "{status:?}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_change_is_seen_only_after_its_application() -> Outcome {
+    let (mut world, _, writers) = deferred_world(4096, 1, 1)?;
+    let writer = writers[0];
+    let kept = world.create_now(&mut Bundle::at(1.0))?;
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(kept, Velocity { x: 2.0 });
+        deferred.create(&mut Bundle::at(3.0));
+    })?;
+    // Recorded, not applied: the world is as it was.
+    let velocity = key::<Velocity>(&world)?;
+    assert!(!world.has(kept, velocity)?);
+    assert_eq!(world.status()?.entities, 1);
+    let report = world.write_queued_now()?;
+    assert_eq!(report.created, 1);
+    assert_eq!(report.refused, 0);
+    assert!(world.has(kept, velocity)?);
+    assert_eq!(read::<Velocity>(&world, kept)?, Velocity { x: 2.0 });
+    assert_eq!(world.status()?.entities, 2);
+    // Applied once: a second application has nothing to do.
+    assert_eq!(world.write_queued_now()?.created, 0);
+    Ok(())
+}
+
+#[test]
+fn pending_entities_take_their_handles_in_order() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
+    let writer = writers[0];
+    let aimer = world.create_now(&mut Bundle {
+        aims: Some(Aims::default()),
+        ..Bundle::at(0.0)
+    })?;
+    let keys = Keys::of(&world)?;
+    world.begin_writes(writer, 2)?;
+    // The second block is written first, on another lane: the order is the blocks'.
+    world.write_deferred(writer, 1, 1, &mut |deferred| {
+        deferred.create(&mut Bundle::at(2.0));
+    })?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        let first = deferred.create(&mut Bundle::at(1.0));
+        // A value given to the entity not created yet, and a reference to it.
+        deferred.insert(first, Velocity { x: 5.0 });
+        deferred.set_ref(aimer, keys.aims, keys.target, first);
+    })?;
+    world.write_queued_now()?;
+    let live = census.live();
+    assert_eq!(live.len(), 3);
+    let (first, second) = (live[1], live[2]);
+    assert_eq!(read::<Position>(&world, first)?.x, 1.0);
+    assert_eq!(read::<Position>(&world, second)?.x, 2.0);
+    assert_eq!(read::<Velocity>(&world, first)?, Velocity { x: 5.0 });
+    assert_eq!(read::<Aims>(&world, aimer)?.target, first);
+    Ok(())
+}
+
+#[test]
+fn a_pending_entity_of_another_block_is_refused() -> Outcome {
+    let (mut world, _, writers) = deferred_world(4096, 1, 1)?;
+    let writer = writers[0];
+    world.begin_writes(writer, 2)?;
+    let mut made = None;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        made = Some(deferred.create(&mut Bundle::at(1.0)));
+    })?;
+    let made = made.ok_or("made")?;
+    world.write_deferred(writer, 0, 1, &mut |deferred| {
+        deferred.insert(made, Velocity { x: 1.0 });
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!(report.created, 1);
+    assert_eq!(report.refused, 1);
+    assert_eq!(world.status()?.deferred_refused, 1);
+    Ok(())
+}
+
+#[test]
+fn a_stale_entity_is_refused_and_counted() -> Outcome {
+    let (mut world, _, writers) = deferred_world(4096, 1, 1)?;
+    let writer = writers[0];
+    let gone = world.create_now(&mut Bundle::at(1.0))?;
+    world.destroy_now(gone)?;
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(gone, Velocity { x: 1.0 });
+        // A destruction of an entity already gone does nothing, and is no fault.
+        deferred.destroy(gone);
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!(report.refused, 1);
+    assert_eq!(report.destroyed, 0);
+    Ok(())
+}
+
+#[test]
+fn a_round_waits_for_its_application() -> Outcome {
+    let (mut world, _, writers) = deferred_world(4096, 1, 1)?;
+    let writer = writers[0];
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create(&mut Bundle::at(1.0));
+    })?;
+    // The next round of the same writer before the application: refused.
+    assert_eq!(world.begin_writes(writer, 1), Err(EcsError::Busy));
+    world.write_queued_now()?;
+    world.begin_writes(writer, 1)?;
+    Ok(())
+}
+
+#[test]
+fn abandon_step_empties_the_lanes() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
+    let writer = writers[0];
+    world.open_step(VersionRange {
+        start: WorldVersion(10),
+        end: WorldVersion(14),
+    })?;
+    world.begin_writes(writer, 2)?;
+    for block in 0..2 {
+        world.write_deferred(writer, block, block, &mut |deferred| {
+            deferred.create(&mut Bundle::at(1.0));
+        })?;
+    }
+    // The run failed: its changes go, the lanes stay ready.
+    world.abandon_step();
+    let report = world.write_queued_now()?;
+    assert_eq!(report.created, 0);
+    assert!(census.live().is_empty());
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create(&mut Bundle::at(2.0));
+    })?;
+    assert_eq!(world.write_queued_now()?.created, 1);
+    Ok(())
+}
+
+/// A writer and a population that cycle: each round creates and destroys as many entities,
+/// moves rows between archetypes and groups, makes and undoes links.
+fn cycle(
+    world: &mut World,
+    keys: &Keys,
+    writer: WriterId,
+    census: &Census,
+    known: &mut Vec<EntityHandle>,
+    round: u64,
+) -> Result<(), EcsError> {
+    census.live_into(known);
+    world.begin_writes(writer, 4)?;
+    for block in 0..4_u32 {
+        let known: &[EntityHandle] = known;
+        world.write_deferred(writer, block % 2, block, &mut |deferred| {
+            for at in 0..16_u32 {
+                deferred.at_row(at);
+                let entity = known[((block * 16 + at) as usize + round as usize) % known.len()];
+                match at % 8 {
+                    0 => {
+                        deferred.create(&mut Bundle::at(1.0));
+                    }
+                    1 => deferred.destroy(entity),
+                    2 => deferred.insert(entity, Velocity { x: 1.0 }),
+                    3 => deferred.remove(entity, keys.velocity),
+                    4 => deferred.insert(entity, crate::support::Cell(at % 3)),
+                    5 => deferred.insert(entity, crate::support::Mood { level: 1.0 }),
+                    6 => deferred.relate(entity, known[0], crate::support::Holds),
+                    _ => deferred.unrelate::<crate::support::Holds>(entity, known[0]),
+                }
+            }
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn apply_plan_allocates_nothing() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
+    let keys = Keys::of(&world)?;
+    let writer = writers[0];
+    for at in 0..256_u16 {
+        world.create_now(&mut Bundle::at(f32::from(at)))?;
+    }
+    let mut known = Vec::with_capacity(1024);
+    // Warm up: the lanes, the steps of the stores, the chunks of each archetype reach their
+    // size.
+    for round in 0..200 {
+        cycle(&mut world, &keys, writer, &census, &mut known, round)?;
+        world.write_queued_now()?;
+    }
+    let mut outcome = Ok(Default::default());
+    cycle(&mut world, &keys, writer, &census, &mut known, 200)?;
+    let allocations = allocation_counter::measure(|| {
+        outcome = world.write_queued_now();
+    })
+    .count_total;
+    let report = outcome?;
+    assert!(report.created > 0 && report.destroyed > 0 && report.row_moves > 0);
+    assert_eq!(allocations, 0);
+    Ok(())
+}

@@ -246,20 +246,19 @@ impl World {
         // and counted.
         for &relation in cells.relations_by_name.iter() {
             let name = cells.types.name_of(relation);
-            let there = match arrival.type_by_name(name) {
-                Ok(there) => there,
-                Err(_) => {
-                    if !out.absent.contains(&name) {
-                        out.absent.push(name);
-                        report.types_absent += 1;
-                    }
-                    continue;
-                }
-            };
             let pairs = cells
                 .pairs(relation)?
                 .try_borrow()
                 .map_err(|_| EcsError::Busy)?;
+            let Ok(there) = arrival.type_by_name(name) else {
+                // Named only when an entity of the selection holds such a link.
+                let held = placed.iter().any(|placed| pairs.has_targets(placed.entity));
+                if held && !out.absent.contains(&name) {
+                    out.absent.push(name);
+                    report.types_absent += 1;
+                }
+                continue;
+            };
             for placed in &placed {
                 let mut failed = Ok(());
                 pairs.targets_of(placed.entity, &mut |target, payload| {

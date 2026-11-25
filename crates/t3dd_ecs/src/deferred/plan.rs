@@ -630,6 +630,11 @@ impl Planner<'_> {
         self.st.counters.refused = self.st.counters.refused.saturating_add(u64::from(n));
     }
 
+    /// Counts one row taken out of its place.
+    fn moved_one(&mut self) {
+        self.st.report.row_moves = self.st.report.row_moves.saturating_add(1);
+    }
+
     /// Counts one change refused.
     fn refused(&mut self) {
         self.refused_n(1);
@@ -698,9 +703,6 @@ impl Planner<'_> {
     /// Adds `op` to the steps of the store of `key`: replayed at once for a store the plan
     /// reads.
     fn op(&mut self, cx: &LaneCx<'_>, key: ComponentKey, op: StoreOp) -> Result<(), EcsError> {
-        if matches!(op, StoreOp::Take { .. }) {
-            self.st.report.row_moves = self.st.report.row_moves.saturating_add(1);
-        }
         if self.inline.has(key) {
             let mut source = LaneSource {
                 lane: cx.lane,
@@ -1420,6 +1422,7 @@ impl Planner<'_> {
             self.op(cx, key, op)?;
         }
         let moved = self.change.free_row(from, location.row, last)?;
+        self.moved_one();
         self.change.touch(self.graph.get(from)?.by_name());
         self.change.touch(self.graph.get(to)?.by_name());
         self.entities
@@ -1774,6 +1777,7 @@ impl Planner<'_> {
                 )?;
             }
             let moved = self.change.free_row(archetype, location.row, last)?;
+            self.moved_one();
             if let Some(moved) = moved {
                 self.entities.relocate(
                     moved.entity,

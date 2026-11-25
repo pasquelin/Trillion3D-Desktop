@@ -358,7 +358,44 @@ impl<'w> DeferredWriter<'w> {
 
     /// Records the command `C` sent with `args`, applied at node 1 of the next step in the
     /// order of the key, without serialization. A command a system may not send does not
-    /// compile.
+    /// compile: one of scope `global` (a setting, a file), even marked sendable by hand.
+    ///
+    /// ```compile_fail
+    /// use t3dd_command::{NoArgs, SystemSendable, command_set};
+    ///
+    /// #[command_set(module = "files")]
+    /// mod files {
+    ///     use t3dd_command::{
+    ///         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, NoResult, ObserveCtx, Plan,
+    ///     };
+    ///
+    ///     /// Clear the cache of the module.
+    ///     #[command(name = "files.cache.clear", effect = control, scope = global,
+    ///               example(args = "{}"))]
+    ///     pub fn clear(
+    ///         _args: &NoArgs,
+    ///         _result: &mut NoResult,
+    ///         _ctx: &mut ControlCtx<'_>,
+    ///     ) -> HandlerResult {
+    ///         Ok(Applied::Done)
+    ///     }
+    ///
+    ///     /// What `files.cache.clear` would change.
+    ///     #[plan]
+    ///     pub fn clear_plan(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    ///         Ok(Plan::default())
+    ///     }
+    /// }
+    ///
+    /// // Marked sendable by hand: the rule of `SystemSendable` holds all the same.
+    /// impl SystemSendable for files::ClearCommand {}
+    ///
+    /// fn system(deferred: &mut t3dd_ecs::DeferredWriter<'_>) {
+    ///     deferred.send::<files::ClearCommand>(NoArgs::default());
+    /// }
+    ///
+    /// let _built: fn(&mut t3dd_ecs::DeferredWriter<'_>) = system;
+    /// ```
     pub fn send<C: SystemSendable>(&mut self, args: C::Args) {
         const { <C as SystemSendable>::TRACK_ONLY };
         let kind = TypeId::of::<C>();
