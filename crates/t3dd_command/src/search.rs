@@ -101,6 +101,14 @@ fn forms(word: &str, stemming: Stemming) -> Vec<String> {
     forms
 }
 
+/// Whether one of `forms` is already held by one of `terms`: two words that share a form
+/// meet the same commands, so the second would count them twice.
+fn held<T: AsRef<[String]>>(terms: &[T], forms: &[String]) -> bool {
+    terms
+        .iter()
+        .any(|term| term.as_ref().iter().any(|form| forms.contains(form)))
+}
+
 /// The rules of a search, from its settings.
 struct Rules {
     stemming: Stemming,
@@ -187,10 +195,20 @@ impl SearchIndex {
         for (from, to) in &settings.synonyms {
             let widened = synonyms.entry(from.clone()).or_default();
             for word in words(to, &rules) {
-                if !widened.iter().any(|forms| forms[0] == word) {
-                    widened.push(forms(&word, rules.stemming));
+                widened.push(forms(&word, rules.stemming));
+            }
+        }
+        for widened in synonyms.values_mut() {
+            // Sorted first, so the word kept among those that share a form does not depend
+            // on the order of the lines of the table.
+            widened.sort();
+            let mut kept: Vec<Vec<String>> = Vec::with_capacity(widened.len());
+            for forms in widened.drain(..) {
+                if !held(kept.as_slice(), &forms) {
+                    kept.push(forms);
                 }
             }
+            *widened = kept;
         }
         // A left word whose right words are all stop words widens nothing.
         synonyms.retain(|_, widened| !widened.is_empty());
@@ -216,11 +234,13 @@ impl SearchIndex {
     /// The commands that match `query`, best first, at most `limit`; equal scores keep the
     /// order of the catalogue, so the ranks are deterministic.
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit> {
-        // Each word of the query once, with its forms.
+        // Each word of the query once, with its forms: a word one of whose forms a term
+        // already holds adds nothing.
         let mut terms: Vec<Cow<'_, [String]>> = Vec::new();
         for word in words(query, &self.rules) {
-            if !terms.iter().any(|forms| forms[0] == word) {
-                terms.push(Cow::Owned(forms(&word, self.rules.stemming)));
+            let forms = forms(&word, self.rules.stemming);
+            if !held(terms.as_slice(), &forms) {
+                terms.push(Cow::Owned(forms));
             }
         }
         if !self.synonyms.is_empty() {
@@ -272,7 +292,7 @@ impl SearchIndex {
     fn widen<'a>(&'a self, query: &str, terms: &mut Vec<Cow<'a, [String]>>) {
         let add = |terms: &mut Vec<Cow<'a, [String]>>, widened: &'a [Vec<String>]| {
             for forms in widened {
-                if !terms.iter().any(|term| term[0] == forms[0]) {
+                if !held(terms.as_slice(), forms) {
                     terms.push(Cow::Borrowed(forms.as_slice()));
                 }
             }
@@ -338,16 +358,25 @@ mod tests {
         ]
     }
 
+    /// The default settings without the shipped table: the tests of the score do not move
+    /// with it.
+    fn plain() -> SearchSettings {
+        SearchSettings {
+            synonyms: Vec::new(),
+            ..SearchSettings::default()
+        }
+    }
+
     #[test]
     fn search_plural_folded() {
-        let index = SearchIndex::build(&catalogue(), &SearchSettings::default());
+        let index = SearchIndex::build(&catalogue(), &plain());
         assert_eq!(index.search("entities", 3)[0].rank, 0);
         assert_eq!(index.search("settings", 3)[0].rank, 1);
         let none = SearchIndex::build(
             &catalogue(),
             &SearchSettings {
                 stemming: Stemming::None,
-                ..SearchSettings::default()
+                ..plain()
             },
         );
         assert!(none.search("entities", 3).iter().all(|hit| hit.rank != 1));
@@ -392,7 +421,7 @@ mod tests {
             ["job.pause", "Pause a job.", "", ""],
             ["job.status", "Give the status of a job.", "", ""],
         ];
-        let index = SearchIndex::build(&documents, &SearchSettings::default());
+        let index = SearchIndex::build(&documents, &plain());
         assert_eq!(index.search("cameras", 1)[0].rank, 0);
         assert_eq!(index.search("pauses", 1)[0].rank, 1);
         assert_eq!(index.search("statuses", 1)[0].rank, 2);
@@ -400,7 +429,7 @@ mod tests {
 
     #[test]
     fn search_stop_words_ignored() {
-        let index = SearchIndex::build(&catalogue(), &SearchSettings::default());
+        let index = SearchIndex::build(&catalogue(), &plain());
         assert!(index.search("the of a", 3).is_empty());
         assert_eq!(index.search("the scene", 3)[0].rank, 2);
     }
@@ -411,13 +440,13 @@ mod tests {
             ["alpha.get", "Read beta.", "", ""],
             ["beta.get", "Read alpha.", "", ""],
         ];
-        let by_name = SearchIndex::build(&documents, &SearchSettings::default());
+        let by_name = SearchIndex::build(&documents, &plain());
         assert_eq!(by_name.search("beta", 2)[0].rank, 1);
         let by_summary = SearchIndex::build(
             &documents,
             &SearchSettings {
                 field_weights: [0.5, 3.0, 1.0, 1.0],
-                ..SearchSettings::default()
+                ..plain()
             },
         );
         assert_eq!(by_summary.search("beta", 2)[0].rank, 0);
@@ -425,22 +454,30 @@ mod tests {
 
     #[test]
     fn synonyms_widen_the_query() {
+        // `progress` is in no command: only the pair finds the command that holds `step`,
+        // and the plural of the query meets the left word.
+        assert!(
+            SearchIndex::build(&catalogue(), &plain())
+                .search("progresses", 3)
+                .is_empty()
+        );
         let index = SearchIndex::build(
             &catalogue(),
             &SearchSettings {
-                synonyms: vec![("advance".to_owned(), "step".to_owned())],
-                ..SearchSettings::default()
+                synonyms: vec![("progress".to_owned(), "step".to_owned())],
+                ..plain()
             },
         );
-        assert_eq!(index.search("advance", 3)[0].rank, 3);
+        assert_eq!(index.search("progresses", 3)[0].rank, 3);
     }
 
     #[test]
     fn synonyms_never_chain_whatever_their_order() {
-        // `advance` → `step` and `step` → `entity`: the query `advance` brings `step` only,
-        // in both orders of the table; `entity` would bring the first command.
+        // `progress` → `step` and `step` → `entity`: the query `progresses` brings `step`
+        // only, in both orders of the table; `entity` would bring the first command, and a
+        // dead widening nothing, as `progress` is in no command.
         let pairs = [
-            ("advance".to_owned(), "step".to_owned()),
+            ("progress".to_owned(), "step".to_owned()),
             ("step".to_owned(), "entity".to_owned()),
         ];
         let mut found = Vec::new();
@@ -449,10 +486,10 @@ mod tests {
                 &catalogue(),
                 &SearchSettings {
                     synonyms,
-                    ..SearchSettings::default()
+                    ..plain()
                 },
             );
-            let hits = index.search("advances", 4);
+            let hits = index.search("progresses", 4);
             assert_eq!(
                 hits.iter().map(|hit| hit.rank).collect::<Vec<_>>(),
                 [3],
@@ -461,6 +498,22 @@ mod tests {
             found.push(hits);
         }
         assert_eq!(found[0], found[1]);
+    }
+
+    #[test]
+    fn a_word_whose_form_is_held_counts_once() {
+        // `lists` holds the form `list`: the right word `list` of `view` adds nothing, and
+        // `steps` adds nothing after `step`.
+        let index = SearchIndex::build(
+            &catalogue(),
+            &SearchSettings {
+                synonyms: vec![("view".to_owned(), "list".to_owned())],
+                ..plain()
+            },
+        );
+        assert_eq!(index.search("view lists", 4), index.search("lists", 4));
+        assert_eq!(index.search("step steps", 4), index.search("step", 4));
+        assert_eq!(index.search("steps step", 4), index.search("steps", 4));
     }
 
     #[test]

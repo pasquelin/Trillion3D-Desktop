@@ -522,13 +522,18 @@ fn default_registry_widens_by_shipped_synonyms() -> Outcome {
     let shipped = crate::search::parse_synonyms(crate::search::SHIPPED_SYNONYMS)
         .map_err(|error| format!("the shipped table does not read: {error:?}"))?;
     assert!(shipped.contains(&pair));
-    let registry = registry()?;
-    let mut source = interface();
-    let found = ready(registry.call(
-        &mut source,
-        CallRequest::json("command.search", "{\"query\":\"revert\"}"),
-    ))?;
-    assert!(found.to_json(&registry).contains("history.undo"));
+    let search = |registry: &Registry| -> Result<bool, Box<dyn std::error::Error>> {
+        let found = ready(registry.call(
+            &mut interface(),
+            CallRequest::json("command.search", "{\"query\":\"revert\"}"),
+        ))?;
+        Ok(found.to_json(registry).contains("history.undo"))
+    };
+    // Without synonyms, the same search does not find `history.undo`.
+    let mut without = settings();
+    without.search.synonyms = Vec::new();
+    assert!(!search(&registry_with(&without, host(true), |_| Ok(()))?)?);
+    assert!(search(&registry()?)?);
     Ok(())
 }
 
