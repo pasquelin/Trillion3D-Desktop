@@ -161,12 +161,23 @@ pub mod codes {
         &QUERY_REFUSED,
         &BIND_WRONG_VALUE,
         &NODE_INPUT_NOT_WORLD,
+        &RUN_WRONG_WORLD,
+        &NODE_NOT_BOUND,
     ];
 
     t3dd_base::error_code!(
-        /// A node of the world bound with a value that is not the binding of its world, or
-        /// run on another world than the one its graph was compiled for: the graph is refused.
+        /// A node of the world bound with a value that is not the binding of its world: the
+        /// graph is refused.
         pub BIND_WRONG_VALUE = "ecs.bind_wrong_value"
+    );
+    t3dd_base::error_code!(
+        /// An exclusive node of the world run on another world than the one its graph was
+        /// compiled for.
+        pub RUN_WRONG_WORLD = "ecs.run_wrong_world"
+    );
+    t3dd_base::error_code!(
+        /// A node of a store of the world run without the share its binding gives.
+        pub NODE_NOT_BOUND = "ecs.node_not_bound"
     );
     t3dd_base::error_code!(
         /// An exclusive node of the world run with an owned input that is not a world.
@@ -295,6 +306,10 @@ pub enum EcsError {
     BindWrongValue,
     /// `ecs.node_input_not_world`.
     NodeInputNotWorld,
+    /// `ecs.run_wrong_world`.
+    RunWrongWorld,
+    /// `ecs.node_not_bound`.
+    NodeNotBound,
 }
 
 impl From<ReflectError> for EcsError {
@@ -354,6 +369,8 @@ impl HasErrorCode for EcsError {
             Self::QueryRefused { .. } => codes::QUERY_REFUSED,
             Self::BindWrongValue => codes::BIND_WRONG_VALUE,
             Self::NodeInputNotWorld => codes::NODE_INPUT_NOT_WORLD,
+            Self::RunWrongWorld => codes::RUN_WRONG_WORLD,
+            Self::NodeNotBound => codes::NODE_NOT_BOUND,
         }
     }
 }
@@ -437,8 +454,14 @@ impl fmt::Display for EcsError {
                 write!(f, "the query is refused (`{ty}`): {reason}")
             }
             Self::BindWrongValue => f.write_str(
-                "a node of the world was bound with something other than the binding of its world, or run on another world",
+                "a node of the world was bound with something other than the binding of its world",
             ),
+            Self::RunWrongWorld => {
+                f.write_str("a node of the world was run on another world than its graph's")
+            }
+            Self::NodeNotBound => {
+                f.write_str("a node of a store of the world was run without its binding")
+            }
             Self::NodeInputNotWorld => {
                 f.write_str("an exclusive node of the world was run with an input that is not a world")
             }
@@ -501,6 +524,8 @@ mod tests {
             },
             EcsError::BindWrongValue,
             EcsError::NodeInputNotWorld,
+            EcsError::RunWrongWorld,
+            EcsError::NodeNotBound,
         ];
         assert_eq!(all.len(), codes::ALL.len());
         for (error, code) in all.iter().zip(codes::ALL) {

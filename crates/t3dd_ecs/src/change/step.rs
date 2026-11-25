@@ -20,7 +20,7 @@ use crate::registry::error::{BorrowNow, EcsError};
 /// `written_in`.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct NodeSet {
-    ranks: BitSet,
+    pub(crate) ranks: BitSet,
 }
 
 impl NodeSet {

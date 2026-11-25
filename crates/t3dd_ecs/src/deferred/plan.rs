@@ -22,7 +22,9 @@ use t3dd_reflect::value_as;
 use crate::deferred::hooks::{
     AuthorityCheck, DeferredRecord, Hooks, IndexFate, RecordKind, RecordVerdict, SystemId,
 };
-use crate::deferred::lanes::{Item, Lane, LaneLog, Op, WriterTable, pending_rank, round};
+use crate::deferred::lanes::{
+    Item, Lane, LaneLog, Op, WriterTable, pending_handle_of, pending_rank, round,
+};
 use crate::deferred::values::{ValueQueue, replace_references};
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
@@ -2237,11 +2239,6 @@ fn item_range(items: &[Item], start: u32, count: u32) -> Result<&[Item], EcsErro
     let start = usize::try_from(start).map_err(|_| EcsError::Full)?;
     let end = start.saturating_add(usize::try_from(count).map_err(|_| EcsError::Full)?);
     items.get(start..end).ok_or(EcsError::NoSuchRow)
-}
-
-/// The handle that stands for the pending entity of rank `rank`.
-fn pending_handle_of(rank: u32) -> EntityHandle {
-    crate::deferred::lanes::pending_handle(rank).unwrap_or(EntityHandle::DANGLING)
 }
 
 /// The index of `entity`, as a rank of a set of bits.

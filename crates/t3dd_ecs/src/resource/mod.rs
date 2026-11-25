@@ -210,16 +210,34 @@ impl FrozenResources {
     pub(crate) fn new(
         entries: Vec<(&'static ResourceDecl, &'static str)>,
     ) -> Result<Self, EcsError> {
-        let mut by_type = FastMap::default();
-        for (rank, (decl, module)) in entries.iter().enumerate() {
+        let mut by_type: FastMap<TypeId, (ResourceKey, bool)> = FastMap::default();
+        for (rank, &(decl, module)) in entries.iter().enumerate() {
             let key = ResourceKey(u16::try_from(rank).map_err(|_| EcsError::Full)?);
-            if by_type.insert(decl.value_type(), (key, false)).is_some() {
+            // The same type twice, the same name twice, or a type a wrapper of the foundation
+            // finds already: refused, naming the module of the first and of the second.
+            let types = [
+                Some(decl.value_type()),
+                decl.ops.wraps.map(|wrapped| (wrapped.type_id)()),
+            ];
+            let first = types
+                .iter()
+                .flatten()
+                .find_map(|id| by_type.get(id))
+                .map(|(first, _)| first.index())
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .take(rank)
+                        .position(|(other, _)| other.desc.stable_name == decl.desc.stable_name)
+                });
+            if let Some(first) = first {
                 return Err(EcsError::DuplicateType {
                     name: decl.desc.stable_name,
-                    first: module,
+                    first: entries.get(first).map_or("", |(_, module)| module),
                     second: module,
                 });
             }
+            by_type.insert(decl.value_type(), (key, false));
             if let Some(wrapped) = decl.ops.wraps {
                 by_type.insert((wrapped.type_id)(), (key, true));
             }
@@ -662,9 +680,15 @@ impl World {
         if by_rank.len() <= rank {
             by_rank.resize_with(rank.saturating_add(1), Vec::new);
         }
+        // Only the resources that do not change at each step: the summary reads no more.
+        let resources = self.cells.types.resources();
         if let Some(entry) = by_rank.get_mut(rank) {
             entry.clear();
-            entry.extend_from_slice(keys);
+            entry.extend(keys.iter().copied().filter(|&key| {
+                !resources
+                    .decl(key)
+                    .is_some_and(|decl| decl.changes_every_step)
+            }));
         }
         Ok(())
     }
@@ -676,17 +700,13 @@ impl World {
         step: VersionRange,
         executed: &crate::change::NodeSet,
     ) -> bool {
-        let resources = self.cells.types.resources();
-        for (rank, keys) in self.node_resources.by_rank.iter().enumerate() {
-            let ran = u32::try_from(rank).is_ok_and(|rank| executed.contains(NodeRank(rank)));
-            if !ran {
+        // The nodes that ran, not every node of the graph.
+        for rank in executed.ranks.iter() {
+            let Some(keys) = self.node_resources.by_rank.get(rank) else {
                 continue;
-            }
+            };
             for &key in keys {
-                let every_step = resources
-                    .decl(key)
-                    .is_some_and(|decl| decl.changes_every_step);
-                if !every_step && step.contains(WorldVersion(self.cells.resources.version(key))) {
+                if step.contains(WorldVersion(self.cells.resources.version(key))) {
                     return true;
                 }
             }

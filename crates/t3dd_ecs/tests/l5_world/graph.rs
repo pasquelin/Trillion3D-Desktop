@@ -144,7 +144,7 @@ impl FrameTask for ScriptNode {
 
     fn run(&self, ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
         let share = self.share.as_ref().ok_or(TaskFault {
-            code: t3dd_ecs::codes::BIND_WRONG_VALUE,
+            code: t3dd_ecs::codes::NODE_NOT_BOUND,
         })?;
         let step = self.step.load(Ordering::Acquire);
         let participant = u32::try_from(ctx.participant().0).map_err(|_| fault(EcsError::Full))?;

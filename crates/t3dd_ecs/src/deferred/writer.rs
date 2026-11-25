@@ -12,7 +12,7 @@ use t3dd_base::FieldPath;
 use t3dd_command::SystemSendable;
 
 use crate::deferred::lanes::{
-    BlockSpan, Item, Lane, LaneLog, Op, Record, WriterId, pending_handle, round,
+    BlockSpan, Item, Lane, LaneLog, Op, Record, WriterId, pending_handle_of, round,
 };
 use crate::deferred::sent::SentQueue;
 use crate::deferred::values::Values;
@@ -133,7 +133,7 @@ impl<'w> DeferredWriter<'w> {
         match target {
             EntityTarget::Live(entity) => entity,
             EntityTarget::Pending(pending) if self.of_this_block(pending) => {
-                pending_handle(pending.rank()).unwrap_or(EntityHandle::DANGLING)
+                pending_handle_of(pending.rank())
             }
             EntityTarget::Pending(_) => EntityHandle::DANGLING,
         }
@@ -399,18 +399,25 @@ impl<'w> DeferredWriter<'w> {
     pub fn send<C: SystemSendable>(&mut self, args: C::Args) {
         const { <C as SystemSendable>::TRACK_ONLY };
         let kind = TypeId::of::<C>();
-        let slot = match self
-            .log
-            .commands
-            .iter()
-            .position(|queue| queue.kind() == kind)
-        {
-            Some(slot) => slot,
-            None => {
-                self.log.commands.push(SentQueue::of::<C>());
-                self.log.commands.len() - 1
-            }
+        // The queue of the last command sent first: a system sends the same command row after
+        // row; the others are searched only when it changes.
+        let last = self.log.last_command;
+        let slot = match self.log.commands.get(last) {
+            Some(queue) if queue.kind() == kind => last,
+            _ => match self
+                .log
+                .commands
+                .iter()
+                .position(|queue| queue.kind() == kind)
+            {
+                Some(slot) => slot,
+                None => {
+                    self.log.commands.push(SentQueue::of::<C>());
+                    self.log.commands.len() - 1
+                }
+            },
         };
+        self.log.last_command = slot;
         let pushed = self
             .log
             .commands

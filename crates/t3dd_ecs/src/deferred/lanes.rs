@@ -44,6 +44,12 @@ pub(crate) fn pending_handle(rank: u32) -> Result<EntityHandle, EcsError> {
     Ok(EntityHandle::from_raw(RawHandle::new(u32::MAX, generation)))
 }
 
+/// The handle of the pending entity of rank `rank`, `EntityHandle::DANGLING` past the
+/// ranks a handle holds.
+pub(crate) fn pending_handle_of(rank: u32) -> EntityHandle {
+    pending_handle(rank).unwrap_or(EntityHandle::DANGLING)
+}
+
 /// The rank of the pending entity `handle` stands for, if it stands for one.
 pub(crate) fn pending_rank(handle: EntityHandle) -> Option<u32> {
     let raw = handle.raw();
@@ -195,6 +201,8 @@ pub(crate) struct LaneLog {
     /// The changes refused when they were recorded (a type of another build, a value refused,
     /// a pending entity of another block): counted at the plan.
     pub(crate) refused: u32,
+    /// The queue of the last command sent: tried first by the next.
+    pub(crate) last_command: usize,
 }
 
 impl LaneLog {

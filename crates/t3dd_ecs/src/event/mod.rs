@@ -108,15 +108,26 @@ impl FrozenEvents {
     /// The events of `entries` (declaration, module), in this order.
     pub(crate) fn new(entries: Vec<(&'static EventDecl, &'static str)>) -> Result<Self, EcsError> {
         let mut by_type = FastMap::default();
-        for (rank, (decl, _)) in entries.iter().enumerate() {
+        for (rank, &(decl, module)) in entries.iter().enumerate() {
             let key = EventKey(u16::try_from(rank).map_err(|_| EcsError::Full)?);
-            if by_type.insert(decl.value_type(), key).is_some() {
+            // The same type or the same name twice: refused, naming both modules.
+            let first = by_type
+                .get(&decl.value_type())
+                .map(|first: &EventKey| usize::from(first.0))
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .take(rank)
+                        .position(|(other, _)| other.desc.stable_name == decl.desc.stable_name)
+                });
+            if let Some(first) = first {
                 return Err(EcsError::DuplicateType {
                     name: decl.desc.stable_name,
-                    first: "",
-                    second: "",
+                    first: entries.get(first).map_or("", |(_, module)| module),
+                    second: module,
                 });
             }
+            by_type.insert(decl.value_type(), key);
         }
         Ok(Self { entries, by_type })
     }

@@ -189,7 +189,7 @@ fn world_of(input: &mut dyn RunInput, world: WorldId) -> Result<&mut World, Task
         })?;
     if found.id() != world {
         return Err(TaskFault {
-            code: codes::BIND_WRONG_VALUE,
+            code: codes::RUN_WRONG_WORLD,
         });
     }
     Ok(found)
@@ -277,7 +277,7 @@ impl FrameTask for StoreNode {
 
     fn run(&self, _ctx: &TaskContext<'_>, _blocks: Range<u32>) -> Result<(), TaskFault> {
         let share = self.share.as_ref().ok_or(TaskFault {
-            code: codes::BIND_WRONG_VALUE,
+            code: codes::NODE_NOT_BOUND,
         })?;
         share.cells.replay_store(self.key).map_err(fault)
     }
@@ -306,7 +306,7 @@ impl FrameTask for TrimNode {
 
     fn run(&self, _ctx: &TaskContext<'_>, _blocks: Range<u32>) -> Result<(), TaskFault> {
         let share = self.share.as_ref().ok_or(TaskFault {
-            code: codes::BIND_WRONG_VALUE,
+            code: codes::NODE_NOT_BOUND,
         })?;
         let keep = share.cells.rules.chunk_spare_per_column;
         let given = share
