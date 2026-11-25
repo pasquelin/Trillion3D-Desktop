@@ -47,8 +47,7 @@ fn two_output_stages_keep_their_rates() {
         for ms in 0..1_000 {
             rig.settle(Nanos(start.0 + ms * MS));
         }
-        let count = |rig: &Rig, output| images_made(rig, output);
-        let (main_count, wall_count) = (count(&rig, main), count(&rig, wall));
+        let (main_count, wall_count) = (images_made(&rig, main), images_made(&rig, wall));
         assert!(
             (119..=121).contains(&main_count),
             "{main_count} images at 120"
@@ -62,8 +61,8 @@ fn two_output_stages_keep_their_rates() {
             rig.settle(Nanos(start.0 + ms * MS));
         }
         let (main_after, wall_after) = (
-            count(&rig, main) - main_count,
-            count(&rig, wall) - wall_count,
+            images_made(&rig, main) - main_count,
+            images_made(&rig, wall) - wall_count,
         );
         assert!(
             (118..=121).contains(&main_after),

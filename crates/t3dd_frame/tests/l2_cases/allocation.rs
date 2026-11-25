@@ -69,8 +69,7 @@ fn conductor_passages_allocate_nothing() {
                 .get(a)
                 .map_or(0, |track| track.clock.dropped().events)
         };
-        let made = |rig: &Rig| images_made(rig, stage);
-        let (dropped_before, made_before) = (dropped(&rig), made(&rig));
+        let (dropped_before, made_before) = (dropped(&rig), images_made(&rig, stage));
         let allocations = allocation_counter::measure(|| play(&mut rig, 10_000));
         assert_eq!(
             allocations.count_total, 0,
@@ -78,7 +77,7 @@ fn conductor_passages_allocate_nothing() {
         );
         // Each passage took place in the window measured.
         assert!(dropped(&rig) > dropped_before, "time was dropped");
-        assert!(made(&rig) > made_before, "images were made");
+        assert!(images_made(&rig, stage) > made_before, "images were made");
         assert_eq!(paused, 11, "the track paused at each thousand cycles");
         assert!(first.steps_of(a).len() > 1_000);
         assert!(!second.steps_of(b).is_empty());
@@ -218,11 +217,7 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
         );
         let free = rig.conductor.ring(track).map(FrameRing::free_slots);
         assert_eq!(free, grown, "every slot came home");
-        assert!(
-            rig.conductor
-                .output_images(master)
-                .is_some_and(|(made, _)| made > 50)
-        );
+        assert!(images_made(&rig, master) > 50);
         assert!(wall_images.images_count() > 0);
     });
 }
