@@ -1020,6 +1020,15 @@ impl World {
             .set_switch(key, location.archetype, location.row, on, self.version)
     }
 
+    /// The stable identity of `entity`, typed: `None` for an entity without one; `Stale` for
+    /// an entity that is not live. Its place, then its column of identities read in shared
+    /// mode: no exclusive borrow, no walk of the reflection, no allocation (ecs.md amendment 22
+    /// point 17).
+    pub fn stable_id_of(&self, entity: EntityHandle) -> Result<Option<StableId>, EcsError> {
+        let location = self.cells.entities()?.locate(entity)?;
+        identity_at(&self.cells, location)
+    }
+
     /// The entity that holds the stable identity `id`.
     pub fn find_stable(&self, id: StableId) -> Option<EntityHandle> {
         self.cells.index().ok().and_then(|index| index.find(id))

@@ -369,3 +369,36 @@ fn the_players_are_found_by_their_table() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn players_copy_allocates_nothing() -> Outcome {
+    use t3dd_ecs::RollbackCopy;
+    let limits = t3dd_command::PlayLimits::with_rules(120);
+    let mut source = t3dd_ecs::PlayersResource(t3dd_command::PlayerTable::new(&limits));
+    for _ in 0..8 {
+        source.0.add(true).ok_or("a player")?;
+    }
+    // Two tables of the same capacity: the copy of the rollback writes one into the other.
+    let mut copy = t3dd_ecs::PlayersResource(t3dd_command::PlayerTable::new(&limits));
+    source.copy_into(&mut copy);
+    let allocations = allocation_counter::measure(|| source.copy_into(&mut copy)).count_total;
+    assert_eq!(allocations, 0);
+    assert_eq!(copy.0.rows().len(), source.0.rows().len());
+    Ok(())
+}
+
+#[test]
+fn stable_id_of_reads_the_identity_of_an_entity() -> Outcome {
+    let mut world = world(4096)?;
+    let id = t3dd_base::StableId::from_parts(9, 9);
+    let named = world.create_now(&mut crate::support::Bundle {
+        identity: Some(t3dd_ecs::StableIdentity(id)),
+        ..crate::support::Bundle::at(1.0)
+    })?;
+    let plain = world.create_now(&mut crate::support::Bundle::at(2.0))?;
+    assert_eq!(world.stable_id_of(named)?, Some(id));
+    assert_eq!(world.stable_id_of(plain)?, None);
+    world.destroy_now(named)?;
+    assert_eq!(world.stable_id_of(named), Err(EcsError::Stale));
+    Ok(())
+}
