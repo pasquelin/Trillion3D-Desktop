@@ -1350,19 +1350,11 @@ impl FrameConductor {
         first.map(|()| self.status)
     }
 
-    /// What a sleep after the last cycle, until `deadline` (its `CycleReport::deadline`), would
-    /// be woken by, and the instant it would sleep to (amendment 9, points 17 and 34): the
-    /// kinds of lots whose return wakes the conductor, read without sleeping, so that the
-    /// waits of the loop are proven in simulated time.
-    pub fn wakes_awaited(&self, deadline: Option<Nanos>) -> (LotKinds, Option<Nanos>) {
-        self.awaited(deadline, self.last_now)
-    }
-
     /// Sleeps until `deadline`: before, it asks every lot that comes back to wake it if one
     /// in flight would change what it does before then, and looks at the port once more, so
     /// that a lot that came back meanwhile is never missed.
     fn sleep(&mut self, deadline: Option<Nanos>) {
-        let (wanted, until) = self.awaited(deadline, self.last_now);
+        let (wanted, until) = self.wakes_awaited(deadline);
         for port in self.ports() {
             port.set_wake_on_return(wanted);
         }
@@ -1377,14 +1369,19 @@ impl FrameConductor {
         }
     }
 
+    /// What a sleep after the last cycle, until `deadline` (its `CycleReport::deadline`), would
+    /// be woken by, read without sleeping (amendment 9, points 17 and 34): what the loop asks
+    /// before it sleeps, public so that its waits are proven in simulated time.
+    ///
     /// The kinds of lots in flight whose return would change what the conductor does before
-    /// `deadline` (amendment 9, point 17): a lot of service; a lot of steps whose next step
-    /// is due by then or that another track waits on; an image whose stage is due again by
-    /// then (point 1), or that a blocked track or a beat waits on; every kind while the main
-    /// service lot is held back (point 3), or when the loop stops. And the instant to sleep
-    /// to: `deadline`, or sooner the next pass of a stage whose image is awaited, past `now`
-    /// (points 19 and 23): an image longer than its period never delays the steps.
-    fn awaited(&self, deadline: Option<Nanos>, now: Nanos) -> (LotKinds, Option<Nanos>) {
+    /// `deadline`: a lot of service; a lot of steps whose next step is due by then or that
+    /// another track waits on; an image whose stage is due again by then (point 1), or that a
+    /// blocked track or a beat waits on; every kind while the main service lot is held back
+    /// (point 3), or when the loop stops. And the instant to sleep to: `deadline`, or sooner
+    /// the next pass of a stage whose image is awaited, past the last cycle (points 19 and
+    /// 23): an image longer than its period never delays the steps.
+    pub fn wakes_awaited(&self, deadline: Option<Nanos>) -> (LotKinds, Option<Nanos>) {
+        let now = self.last_now;
         if self.stop.load(Ordering::Acquire) || (self.service_held && self.in_flight > 0) {
             return (LotKinds::ALL, deadline);
         }

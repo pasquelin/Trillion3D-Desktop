@@ -3,12 +3,13 @@
 //! cycles, and no assertion bounds a duration of real time. What the real-time tests of
 //! `wakes.rs` show of the timing on a machine at rest, these show of the rules on any machine:
 //! no blocking, a lot of steps leaves at the cycle of its step, no wake for a lot of steps due
-//! after the next pass of a stage, the same waits an image whatever the tracks.
+//! after the next pass of a stage, the same waits an image whatever the tracks. The rigs of
+//! each scenario are set up here, for both.
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, Rate};
+use t3dd_base::{Nanos, Rate, TrackId};
 use t3dd_frame::conductor::{ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
 use t3dd_frame::ring::FrameRing;
 
@@ -57,41 +58,47 @@ impl Long<'_> {
     }
 }
 
-/// The stages of a try of `long_images_in_simulated_time`, under a track at 120 Hz.
+/// The stages of a try with long images, under a track at 120 Hz: here, and in the real-time
+/// test of `wakes.rs`, which gives the images their length.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Stages {
+pub(super) enum Stages {
     /// One stage at 144 Hz, its images long, with `frame.pipeline.slots` asked.
     One(usize),
     /// The master at 144 Hz, its images long; a second at 60 Hz, quick.
     MasterLong,
-    /// The master at 144 Hz, quick; a second at 60 Hz, its images long.
+    /// The master at 144 Hz, quick; a second at 60 Hz, its images long. When the master's
+    /// images come back late (in real time, on a loaded machine), the master leaves its newest
+    /// slot rather than let the track want one (amendment 9, point 30; without that rule, a
+    /// load of 70 to 100 blocked the track at every try).
     SecondLong,
     /// A stage at 144 Hz, quick, declared first; the master at 144 Hz, its images long,
-    /// declared second: it still reads first in the ring.
+    /// declared second: it still reads first in the ring (amendment 9, point 29).
     MasterDeclaredSecond,
 }
 
-/// An image longer than the period of its stage never delays the steps (`frame.md`
-/// amendment 9, points 23, 27, 28, 29 and 30; DEC-069), in simulated time: at every cycle the
-/// lot of the step due leaves, at that cycle; never blocked for want of a slot; the master
-/// never skips a step; a second stage, long, skips steps rather than hold the track.
-#[test]
-fn long_images_never_delay_the_steps_in_simulated_time() {
-    within(|| {
-        for stages in [
-            Stages::One(3),
-            Stages::One(8),
-            Stages::MasterLong,
-            Stages::SecondLong,
-            Stages::MasterDeclaredSecond,
-        ] {
-            long_images_in_simulated_time(stages);
-        }
-    });
+/// A try of `Stages`, set up, before its first cycle.
+pub(super) struct LongStages {
+    /// The rig.
+    pub(super) rig: Rig,
+    /// What the steps of the track record.
+    pub(super) probe: Arc<Probe>,
+    /// The track, at 120 Hz.
+    pub(super) track: TrackId,
+    /// The time the track and the stages start from.
+    pub(super) start: Nanos,
+    /// What the images of the long stage record.
+    pub(super) long: Arc<ImageProbe>,
+    /// The master.
+    pub(super) master: OutputId,
+    /// The second stage, if any.
+    pub(super) wall: Option<OutputId>,
+    /// The slots asked (`frame.pipeline.slots`).
+    pub(super) asked: usize,
 }
 
-/// One try of `stages` under a track at 120 Hz, `CYCLES` cycles a step apart.
-fn long_images_in_simulated_time(stages: Stages) {
+/// Sets up a try of `stages` under a track at 120 Hz, with room for the steps published while
+/// an image is long: no back-pressure holds them.
+pub(super) fn long_stages(stages: Stages) -> LongStages {
     let defaults = FrameSettings::default();
     let asked = match stages {
         Stages::One(slots) => slots,
@@ -129,6 +136,49 @@ fn long_images_in_simulated_time(stages: Stages) {
             rig.add_stage(key("wall"), TestStage::new(graph, 60, start))
         })
     });
+    LongStages {
+        rig,
+        probe,
+        track,
+        start,
+        long,
+        master,
+        wall,
+        asked,
+    }
+}
+
+/// An image longer than the period of its stage never delays the steps (`frame.md`
+/// amendment 9, points 23, 27, 28, 29 and 30; DEC-069), in simulated time: at every cycle the
+/// lot of the step due leaves, at that cycle; never blocked for want of a slot; the master
+/// never skips a step; a second stage, long, skips steps rather than hold the track.
+#[test]
+fn long_images_never_delay_the_steps_in_simulated_time() {
+    within(|| {
+        for stages in [
+            Stages::One(3),
+            Stages::One(8),
+            Stages::MasterLong,
+            Stages::SecondLong,
+            Stages::MasterDeclaredSecond,
+        ] {
+            long_images_in_simulated_time(stages);
+        }
+    });
+}
+
+/// One try of `stages` under a track at 120 Hz, `CYCLES` cycles a step apart.
+fn long_images_in_simulated_time(stages: Stages) {
+    let LongStages {
+        mut rig,
+        probe,
+        track,
+        start,
+        long,
+        master,
+        wall,
+        ..
+    } = long_stages(stages);
     let long_output = match stages {
         Stages::SecondLong => wall,
         _ => Some(master),
@@ -152,7 +202,6 @@ fn long_images_in_simulated_time(stages: Stages) {
             "{stages:?}: the step {step} at its cycle"
         );
     }
-    long.hold.store(false, Ordering::Release);
     assert!(long.images_count() >= 8, "{stages:?}: the long images left");
     let status = rig.conductor.status();
     assert_eq!(status.slot_blocked, 0, "{stages:?}: {status:?}");
@@ -171,31 +220,28 @@ fn long_images_in_simulated_time(stages: Stages) {
     }
 }
 
-/// A stage that must show every step never skips one, in simulated time (`frame.md`
-/// amendment 9, points 28 and 30): its slots are never taken back, and it holds the track by
-/// `max_pending_ticks` (`pending_blocked`) with slots to spare and few steps pending allowed,
-/// never by the want of a slot; with the defaults, by neither.
-#[test]
-fn a_stage_of_every_step_skips_nothing_in_simulated_time() {
-    within(|| {
-        let defaults = FrameSettings::default();
-        let status = every_step_in_simulated_time(&defaults);
-        assert_eq!(status.pending_blocked, 0, "{status:?}");
-        let settings = FrameSettings {
-            max_pending_ticks: Some(4),
-            pipeline_slots: 16,
-            ..defaults
-        };
-        let status = every_step_in_simulated_time(&settings);
-        assert_eq!(status.slot_blocked, 0, "{status:?}");
-        assert!(status.pending_blocked > 0, "{status:?}");
-    });
+/// A try of a recording that shows every step, set up, before its first cycle: a track at
+/// 120 Hz under a quick master at 144 Hz and a recording at 60 Hz whose images are long; here,
+/// and in the real-time test of `wakes.rs`, which gives the images their length.
+pub(super) struct Recorded {
+    /// The rig.
+    pub(super) rig: Rig,
+    /// What the steps of the track record.
+    pub(super) probe: Arc<Probe>,
+    /// The track, at 120 Hz.
+    pub(super) track: TrackId,
+    /// The time the track and the stages start from.
+    pub(super) start: Nanos,
+    /// What the images of the recording record.
+    pub(super) long: Arc<ImageProbe>,
+    /// The recording.
+    pub(super) recorder: OutputId,
+    /// The steps pending at most, in force on the track's clock: the limit asked, if any.
+    pub(super) limit: u32,
 }
 
-/// A track at 120 Hz under a quick master at 144 Hz and a recording at 60 Hz whose images are
-/// long, with `settings`: the track goes on, the recording skips nothing and shows every step
-/// played, once; never more steps wait than the limit in force. Gives what held the track.
-fn every_step_in_simulated_time(settings: &FrameSettings) -> ConductorStatus {
+/// Sets up a try of a recording that shows every step, with `settings`.
+pub(super) fn recorded(settings: &FrameSettings) -> Recorded {
     let mut rig = Rig::new(4, settings);
     let probe = Arc::new(Probe::default());
     let service = idle_service(&rig.scheduler);
@@ -220,6 +266,59 @@ fn every_step_in_simulated_time(settings: &FrameSettings) -> ConductorStatus {
     if let Some(asked) = settings.max_pending_ticks {
         assert_eq!(limit, asked, "the limit asked is the one in force");
     }
+    Recorded {
+        rig,
+        probe,
+        track,
+        start,
+        long,
+        recorder,
+        limit,
+    }
+}
+
+/// The steps the images of `images` showed, all told.
+pub(super) fn shown_steps(images: &ImageProbe) -> u64 {
+    locked(&images.images)
+        .iter()
+        .map(|image| u64::from(image.ticks()))
+        .sum()
+}
+
+/// A stage that must show every step never skips one, in simulated time (`frame.md`
+/// amendment 9, points 28 and 30): its slots are never taken back, and it holds the track by
+/// `max_pending_ticks` (`pending_blocked`) with slots to spare and few steps pending allowed,
+/// never by the want of a slot; with the defaults, by neither.
+#[test]
+fn a_stage_of_every_step_skips_nothing_in_simulated_time() {
+    within(|| {
+        let defaults = FrameSettings::default();
+        let status = every_step_in_simulated_time(&defaults);
+        assert_eq!(status.pending_blocked, 0, "{status:?}");
+        let settings = FrameSettings {
+            max_pending_ticks: Some(4),
+            pipeline_slots: 16,
+            ..defaults
+        };
+        let status = every_step_in_simulated_time(&settings);
+        assert_eq!(status.slot_blocked, 0, "{status:?}");
+        assert!(status.pending_blocked > 0, "{status:?}");
+    });
+}
+
+/// A try of `recorded` with `settings`, its recording's images held `LONG_CYCLES` cycles: the
+/// track goes on, the recording skips nothing and shows every step played, once; never more
+/// steps wait than the limit in force. Gives what held the track.
+fn every_step_in_simulated_time(settings: &FrameSettings) -> ConductorStatus {
+    let Recorded {
+        mut rig,
+        probe,
+        track,
+        start,
+        long,
+        recorder,
+        limit,
+    } = recorded(settings);
     // A long image let go even when an assertion fails first.
     let _lift = Lift::new(&long.hold, false);
     let mut held = Long {
@@ -249,45 +348,36 @@ fn every_step_in_simulated_time(settings: &FrameSettings) -> ConductorStatus {
         let _ = track.pause();
     }
     let played = probe.count_of(track) as u64;
-    let shown = |images: &ImageProbe| -> u64 {
-        locked(&images.images)
-            .iter()
-            .map(|image| u64::from(image.ticks()))
-            .sum()
-    };
     long.hold.store(false, Ordering::Release);
     for _ in 0..CYCLES {
-        if shown(&long) >= played {
+        if shown_steps(&long) >= played {
             break;
         }
         rig.settle(Nanos(now));
         now += STEP_120;
     }
-    assert_eq!(shown(&long), played, "every step, once");
+    assert_eq!(shown_steps(&long), played, "every step, once");
     status
 }
 
-/// The length of an image of `wakes_in_simulated_time`: 2 ms, less than the period of its
-/// stage at 240 images a second.
-const IMAGE_NS: u64 = 2_000_000;
-
-/// What the loop's waits were in `wakes_in_simulated_time`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Waits {
-    /// The waits.
-    waits: u64,
-    /// Those a lot of steps would have ended.
-    by_steps: u64,
-    /// The images made.
-    images: u64,
+/// `tracks` tracks at 120 steps a second and a stage at 240 images a second, set up, before
+/// their first cycle; here, and in the real-time test of `wakes.rs`, which gives the steps and
+/// the images their length.
+pub(super) struct ManyTracks {
+    /// The rig.
+    pub(super) rig: Rig,
+    /// What the steps of the tracks record.
+    pub(super) probe: Arc<Probe>,
+    /// The time the tracks and the stage start from.
+    pub(super) start: Nanos,
+    /// What the images of the stage record.
+    pub(super) images: Arc<ImageProbe>,
+    /// The stage, which still asks for a late image rather than skip it.
+    pub(super) output: OutputId,
 }
 
-/// The waits of the conductor's loop, played in simulated time: `tracks` tracks at 120 steps a
-/// second, a stage at 240 images a second whose images last `IMAGE_NS`. After each cycle, the
-/// loop would sleep to the instant `wakes_awaited` gives, or until a lot of a kind it gives
-/// comes back: the lots of steps at once, the image `IMAGE_NS` after it left. The next cycle
-/// is at the earliest of them.
-fn wakes_in_simulated_time(tracks: u16) -> Waits {
+/// Sets up `tracks` tracks at 120 steps a second under a stage at 240 images a second.
+pub(super) fn many_tracks(tracks: u16) -> ManyTracks {
     let mut rig = Rig::new(4, &FrameSettings::default());
     let probe = Arc::new(Probe::default());
     for rank in 0..tracks {
@@ -306,16 +396,48 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
     let mut stage = TestStage::new(graph, 240, start);
     stage.catch_up = true;
     let output = rig.add_stage(MAIN_OUTPUT, stage);
+    ManyTracks {
+        rig,
+        probe,
+        start,
+        images,
+        output,
+    }
+}
+
+/// The length of an image of `wakes_in_simulated_time`: 2 ms, less than the period of its
+/// stage at 240 images a second.
+const IMAGE_NS: u64 = 2_000_000;
+
+/// What the loop's waits were in `wakes_in_simulated_time`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Waits {
+    /// The waits.
+    waits: u64,
+    /// Those a lot of steps would have ended.
+    by_steps: u64,
+    /// The images made.
+    images: u64,
+}
+
+/// The waits of the conductor's loop, played in simulated time on `many_tracks`. After each
+/// cycle, the loop would sleep to the instant `wakes_awaited` gives, or until a lot of a kind
+/// it gives comes back: the lots of steps at once, the image `IMAGE_NS` after it left. The next
+/// cycle is at the earliest of them.
+fn wakes_in_simulated_time(tracks: u16) -> Waits {
+    let ManyTracks {
+        mut rig,
+        start,
+        images,
+        output,
+        ..
+    } = many_tracks(tracks);
     let made = |rig: &Rig| {
         rig.conductor
             .output_images(output)
             .map_or(0, |(made, _)| made)
     };
-    let mut waits = Waits {
-        waits: 0,
-        by_steps: 0,
-        images: 0,
-    };
+    let mut waits = Waits::default();
     let mut now = start;
     // The instant the image in flight comes back.
     let mut image_back: Option<Nanos> = None;

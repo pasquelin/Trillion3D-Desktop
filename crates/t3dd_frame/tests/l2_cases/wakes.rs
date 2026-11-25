@@ -20,6 +20,9 @@ use crate::l2_common::{
     Holding, ImageProbe, LotSeen, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config,
     idle_service, image_graph, locked, main_service, spec, within, within_alone,
 };
+use super::simulated::{
+    LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
+};
 
 /// The bound of a loop of these tests: long past what each needs.
 const BOUND: Duration = Duration::from_secs(10);
@@ -354,31 +357,18 @@ fn close_takes_back_a_lot_back_before_its_wait() {
     });
 }
 
-/// The waits of the loop per image, with `tracks` tracks at 120 steps a second whose lots
-/// turn 300 µs each, and a stage at 240 images a second whose images turn 2 ms: the lots of
-/// steps come back while an image is in flight.
+/// The waits of the loop per image, on `many_tracks`: the lots of steps turn 300 µs each and
+/// the images 2 ms, so the lots of steps come back while an image is in flight.
 fn waits_per_image(tracks: u16) -> Result<f64, String> {
-    let mut rig = Rig::new(4, &FrameSettings::default());
+    let ManyTracks {
+        mut rig,
+        probe,
+        images,
+        ..
+    } = many_tracks(tracks);
     let origin = (Instant::now(), rig.scheduler.clock().now());
-    let probe = Arc::new(Probe::default());
     probe.spin_ns.store(300_000, Ordering::Release);
-    for rank in 0..tracks {
-        let service = idle_service(&rig.scheduler);
-        let _ = rig.add_track(
-            &format!("l2.many{rank}"),
-            Rate::whole(120),
-            false,
-            &probe,
-            service,
-        );
-    }
-    let start = rig.conductor.time();
-    let images = Arc::new(ImageProbe::default());
     images.spin_ns.store(2 * MS, Ordering::Release);
-    let graph = rig.install(image_graph(&rig.scheduler, &images));
-    let mut stage = TestStage::new(graph, 240, start);
-    stage.catch_up = true;
-    rig.add_stage(MAIN_OUTPUT, stage);
     let seen = Arc::clone(&images);
     rig.run_until(BOUND, move || seen.images_count() >= 240);
     let made = images.images_count();
@@ -409,23 +399,6 @@ fn step_lots_do_not_wake_a_conductor_waiting_for_an_image() {
     });
 }
 
-/// The stages of a try of `long_images_try`, under a track at 120 Hz.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Stages {
-    /// One stage at 144 Hz, its images 30 ms long, with `frame.pipeline.slots` asked.
-    One(usize),
-    /// The master at 144 Hz, its images 30 ms long; a second at 60 Hz, quick.
-    MasterLong,
-    /// The master at 144 Hz, quick; a second at 60 Hz, its images 30 ms long. On a loaded
-    /// machine the master's images come back late: the master then leaves its newest slot
-    /// rather than let the track want one (amendment 9, point 30; without that rule, a load of
-    /// 70 to 100 blocked the track at every try).
-    SecondLong,
-    /// A stage at 144 Hz, quick, declared first; the master at 144 Hz, its images 30 ms long,
-    /// declared second: it still reads first in the ring (amendment 9, point 29).
-    MasterDeclaredSecond,
-}
-
 /// An image longer than the period of its stage never delays the steps: the loop sleeps at
 /// most to the next pass of the stage, the ring keeps a free slot in reserve, and a stage
 /// beyond the first skips steps rather than hold the track (`frame.md` amendment 9, points
@@ -447,62 +420,29 @@ fn images_longer_than_their_period_never_delay_the_steps() {
     });
 }
 
-/// One try of `stages` under a track at 120 Hz: never blocked for want of a slot, the steps
-/// at their time, the master never skipping a step, a single stage never skipping either.
+/// One try of `stages` under a track at 120 Hz (`long_stages`), its long images 30 ms long:
+/// never blocked for want of a slot, the steps at their time, the master never skipping a
+/// step, a single stage never skipping either.
 fn long_images_try(stages: Stages) -> Result<(), String> {
-    // Room for the steps published while an image is long: no back-pressure holds them.
-    let defaults = FrameSettings::default();
-    let asked = match stages {
-        Stages::One(slots) => slots,
-        Stages::MasterLong | Stages::SecondLong | Stages::MasterDeclaredSecond => {
-            defaults.pipeline_slots
-        }
-    };
-    let settings = FrameSettings {
-        max_pending_ticks: Some(64),
-        max_backlog_ticks: Some(256),
-        pipeline_slots: asked,
-        ..defaults
-    };
-    let mut rig = Rig::new(4, &settings);
-    let probe = Arc::new(Probe::default());
-    let service = idle_service(&rig.scheduler);
-    let track = rig.add_track("l2.on_time", Rate::whole(120), false, &probe, service);
-    let origin = (Instant::now(), rig.scheduler.clock().now());
-    let start = rig.conductor.time();
-    let long = Arc::new(ImageProbe::default());
+    let LongStages {
+        mut rig,
+        probe,
+        track,
+        long,
+        master,
+        wall,
+        asked,
+        ..
+    } = long_stages(stages);
     long.spin_ns.store(30 * MS, Ordering::Release);
-    let quick = Arc::new(ImageProbe::default());
-    let (first, second) = match stages {
-        Stages::One(_) => (&long, None),
-        Stages::MasterLong | Stages::MasterDeclaredSecond => (&long, Some(&quick)),
-        Stages::SecondLong => (&quick, Some(&long)),
-    };
-    let declared_first = (stages == Stages::MasterDeclaredSecond).then(|| {
-        let graph = rig.install(image_graph(&rig.scheduler, &quick));
-        rig.add_stage(
-            crate::l2_common::settings::key("wall"),
-            TestStage::new(graph, 144, start),
-        )
-    });
-    let graph = rig.install(image_graph(&rig.scheduler, first));
-    let master = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
-    if declared_first.is_some() {
+    let origin = (Instant::now(), rig.scheduler.clock().now());
+    if stages == Stages::MasterDeclaredSecond {
         assert_eq!(
             rig.conductor.phase_master().map(|(master, _)| master),
             Some(master),
             "the master, declared second"
         );
     }
-    let wall = declared_first.or_else(|| {
-        second.map(|images| {
-            let graph = rig.install(image_graph(&rig.scheduler, images));
-            rig.add_stage(
-                crate::l2_common::settings::key("wall"),
-                TestStage::new(graph, 60, start),
-            )
-        })
-    });
     // One step an image of 144 Hz: 1 + 1 + the stages, or what was asked when more.
     let effective = (2 + rig.conductor.stage_count()).max(asked);
     assert_eq!(
@@ -561,25 +501,20 @@ fn a_stage_of_every_step_skips_nothing() {
     });
 }
 
-/// A track at 120 Hz under a quick master at 144 Hz and a recording at 60 Hz whose images
-/// last 30 ms, with `settings`: the track goes on, the recording skips nothing and shows every
-/// step played, never more steps wait than the limit in force on the track's clock; gives what
-/// held the track.
+/// A try of `recorded` with `settings`, its recording's images 30 ms long: the track goes on,
+/// the recording skips nothing and shows every step played, never more steps wait than the
+/// limit in force on the track's clock; gives what held the track.
 fn every_step_try(settings: &FrameSettings) -> ConductorStatus {
-    let mut rig = Rig::new(4, settings);
-    let probe = Arc::new(Probe::default());
-    let service = idle_service(&rig.scheduler);
-    let track = rig.add_track("l2.recorded", Rate::whole(120), false, &probe, service);
-    let start = rig.conductor.time();
-    let quick = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &quick));
-    rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
-    let long = Arc::new(ImageProbe::default());
+    let Recorded {
+        mut rig,
+        probe,
+        track,
+        long,
+        recorder,
+        limit,
+        ..
+    } = recorded(settings);
     long.spin_ns.store(30 * MS, Ordering::Release);
-    let graph = rig.install(image_graph(&rig.scheduler, &long));
-    let mut recording = TestStage::new(graph, 60, start);
-    recording.every_step = true;
-    let recorder = rig.add_stage(crate::l2_common::settings::key("recording"), recording);
     let counting = Arc::clone(&probe);
     rig.run_until(BOUND, move || counting.count_of(track) >= 40);
     assert!(probe.count_of(track) >= 40, "the track goes on");
@@ -589,17 +524,6 @@ fn every_step_try(settings: &FrameSettings) -> ConductorStatus {
         "nothing skipped"
     );
     let status = rig.conductor.status();
-    let limit = rig
-        .conductor
-        .tracks()
-        .get(track)
-        .map(|track| track.clock.limits().max_pending_ticks);
-    let Some(limit) = limit else {
-        panic!("the track");
-    };
-    if let Some(asked) = settings.max_pending_ticks {
-        assert_eq!(limit, asked, "the limit asked is the one in force");
-    }
     let pending = rig.conductor.ring(track).map(FrameRing::pending_ticks);
     assert!(
         pending.is_some_and(|pending| pending <= limit),
@@ -610,17 +534,11 @@ fn every_step_try(settings: &FrameSettings) -> ConductorStatus {
         let _ = track.pause();
     }
     let played = probe.count_of(track) as u64;
-    let shown = |images: &ImageProbe| -> u64 {
-        locked(&images.images)
-            .iter()
-            .map(|image| u64::from(image.ticks()))
-            .sum()
-    };
     crate::l2_common::wait_for("every step recorded", || {
         rig.cycle(rig.scheduler.clock().now());
-        shown(&long) >= played
+        shown_steps(&long) >= played
     });
-    assert_eq!(shown(&long), played, "every step, once");
+    assert_eq!(shown_steps(&long), played, "every step, once");
     status
 }
 
