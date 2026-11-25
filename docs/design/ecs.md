@@ -5419,6 +5419,8 @@ statut et le bloc « Validation » ne changent pas.
 | 7 | **une version par copie de réglages** (§3.10 tel qu'écrit) : changer un jeu de réglages ne réveille que les systèmes qui le lisent, et `written_in` ne compte que lui | §3.10 |
 | 8 | la clé du générateur suit `WorldSeed` à chaque écriture (insertion, retrait, restauration du retour en arrière), pas seulement `set_world_seed` ; `resources_written_in` voit aussi une ressource écrite hors des nœuds (commande au nœud 1, table des joueurs) | §3.16 |
 | 9 | le vidage S5 d'un magasin garde au moins les morceaux promis par une réserve (`promised`) ; le compte de mémoire tenue (`held`) de l'application compte toutes ses listes, et `trim` rend `doomed`, `touched`, et rien tant qu'un plan est en attente | §3, §9 |
+| 10 | `PlayerTable` et `BoundaryReads` sont des ressources du monde par eux-mêmes : les types d'enveloppe `PlayersResource` et `BoundaryReadsResource` et le mécanisme `Wrapped` disparaissent (un seul chemin pour une ressource) ; `RollbackCopy` s'implémente sur `PlayerTable` (copie par `copy_into`, sans allocation) ; ces noms se lisent ainsi partout où `ecs.md` et `commandes.md` citent les anciens ; écrit par `ecs-L5` avec l'exception de `t3dd_command` qu'il demande | §3.16, `commandes.md` |
+| 11 | les copies de réglages du monde passent par `PublishedCopies`, ce qui demande à `t3dd_settings` de dire, jeu par jeu, s'il a été appliqué ou refusé, et de garder les champs changés (`into_sets` ne les jette plus) : écrit par `frame-L3`, qui dépose les copies dans le monde (`SettingsFanout::deposited`), avec l'exception dans `t3dd_settings` | §3.10, `reglages.md` |
 
 ## 16. Validation
 
