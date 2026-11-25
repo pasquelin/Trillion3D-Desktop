@@ -47,7 +47,7 @@ export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit.
-default_steps="fmt clippy clippy-all-features test test-all-features doc profiling-full command-parity conformity deny crate-graph math-api release"
+default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity conformity deny crate-graph math-api release"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target` and
 # `mobile-targets` each in a job of its own in the CI, `bench` never in the CI (see the
@@ -209,6 +209,12 @@ step() {
             description="tests, every feature permitted on this system on, without xtask"
             shown="cargo test --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument)"
             set -- with_permitted_features cargo test --workspace --exclude xtask ;;
+        settings-no-default)
+            # The steps above build every crate with its default features or with all of
+            # them: a test written for a build without the files of the author
+            # (`#[cfg(not(feature = "author-files"))]`) would never run.
+            description="tests of t3dd_settings without its default features (a shipped game: no file of the author)"
+            set -- cargo test -p t3dd_settings --no-default-features ;;
         doc)
             description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"
             shown="cargo doc --workspace --no-deps \$(cargo xtask call dev.features.list --result-text argument)"

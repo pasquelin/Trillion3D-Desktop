@@ -166,6 +166,10 @@ jobs:
           # box on Windows). The virtual machines of GitHub may hide it; the tests check
           # the instrumentation, not the timer, so the check is skipped here only.
           TRACY_NO_INVARIANT_CHECK: "1"
+      # The settings as a shipped game builds them, without the files of the author: the
+      # tests written for that build run nowhere else.
+      - name: Tests of the settings, without default features
+        run: tools/check.sh settings-no-default
       - name: Documentation
         run: tools/check.sh doc
       # With every feature on, the profiler records on demand: this step lints and tests
