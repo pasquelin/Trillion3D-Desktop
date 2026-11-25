@@ -4404,6 +4404,18 @@ Lot `commandes-L11` :
 | 1 | la table de synonymes ne couvre que les commandes déclarées le jour où elle s'écrit (55 à `commandes-L10` : 44 du moteur, 11 de l'outillage). Elle se **complète** par un lot neuf, `commandes-L10b`, quand les lots de P1 qui déclarent des commandes (`setting.*`, `scene.*`, `frame.*`, `ecs.*`, `task.*`, `module.*`, `project.*`…) sont fusionnés, et avant le verdict de `prep-commandes-recherche` (`commandes-L9` attend donc `commandes-L10b`) ; mêmes règles que `commandes-L10` : un agent neuf qui n'a écrit ni les intentions ni le classement, d'après le seul catalogue réel, jamais réglé sur un jeu d'intentions ; il ne retire aucune paire dont le mot de droite est toujours au catalogue. Le fichier reste au seul lot qui l'écrit, l'un après l'autre. Un chantier suivant qui déclare des commandes complète la table de la même façon, dans un lot à lui | §14, §3.12.2 |
 | 2 | un mot de gauche se reconnaît sous toutes les formes que la recherche ramène à lui (le pluriel quand `command.search.stemming` est allumé) : la table n'écrit que la forme de base. Lu dans le code de `commandes-L1` (la requête compare le mot de gauche aux formes de chaque mot) | §3.12.2 |
 
+**Amendement 30 (2026-11-25, validé par DEC-233)** : ce que le second tour de relecture de `commandes-L4` a tranché. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | le bloc texte d'une réponse MCP marque ses textes d'après le schéma de résultat de la commande **vraiment appelée** : pour `command.call`, celui de `args.name` ; pour `command.run_batch`, celui de chaque étape. Toute chaîne que le schéma ne décrit pas (schéma absent, catalogue illisible) est marquée non fiable par défaut : les schémas du dépôt ferment leurs objets, ce défaut ne marque donc jamais un texte du moteur décrit | §3.3 (amendements 27 et 28) |
+| 2 | à la fin de l'entrée d'un client, le serveur ne ferme rien avant d'avoir rendu une réponse, ou reçu une annulation, pour chaque requête déjà lue (sous `rmcp` comme dans le plan B) ; un travail n'est annulé que sur une annulation vraiment reçue du client, jamais parce que le serveur s'arrête | §3.3 |
+| 3 | une confirmation en attente se retrouve par son jeton ; la commande qu'elle nomme peut être `call.name` ou la commande qu'enveloppe `command.call` | §3.3 (28.6) |
+| 4 | une seule table des appels en cours, dans le serveur, avec leur drapeau d'annulation ; les trois chemins (plan B, `rmcp`, HTTP) s'en servent, et `finish` rend le travail qu'il a suivi : l'annulation porte sur lui seul, et la réponse d'un appel annulé ne se construit pas. Un appel annulé avant d'avoir son fil ou sa place ne part jamais chez l'hôte | §3.3 (28.4) |
+| 5 | une seule façon d'attribuer les places de `mcp.concurrent_calls` (prise immédiate, attente bloquante, attente asynchrone), partagée par les trois chemins ; sur HTTP, un appel qui n'attend pas attend sa place avant d'appeler l'hôte. Au-delà de la borne, l'appel dont l'attente est mise à zéro part au groupe de fils comme une tâche ordinaire, jamais dans la boucle de lecture | §3.3 (28.3) |
+| 6 | une attente se reconnaît à la clé `wait_ms` des arguments de la commande, et des arguments imbriqués connus seulement (`args` de `command.call`, `steps[].args` de `command.run_batch`) : jamais à une clé de même nom dans des données | §3.3 (28.3) |
+| 7 | la borne `mcp.max_message_bytes` compte le message sans son saut de ligne, comme le corps HTTP ; l'erreur d'un catalogue illisible reste dite par `tools/list` tant qu'il n'y a pas de catalogue ; un texte non fiable se marque au fil de la sérialisation, sans copie (DEC-080) | §3.3 (28.2), §6 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
