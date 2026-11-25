@@ -223,6 +223,11 @@ impl Runner {
         Ok(u32::try_from(self.scheduler.participant_slots())?)
     }
 
+    /// Gives back the slot of a graph whose lots are over: the runner serves another world.
+    pub fn release(&self, slot: GraphSlot) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(self.scheduler.release_graph_slot(slot)?)
+    }
+
     /// Compiles `spec`, binds it to the storage of `world`, and installs it in a new slot.
     pub fn install(
         &self,
@@ -329,9 +334,11 @@ fn script_node(
     ))
 }
 
-/// A world played by a scheduler: its graph installed, its lots run from the test thread.
-pub struct Machine {
-    runner: Runner,
+/// A world played by a scheduler: its graph installed in a slot of `runner`, its lots run from
+/// the test thread. One runner serves the worlds of one count of workers and one mix, one
+/// after the other (`Machine::release`).
+pub struct Machine<'r> {
+    runner: &'r mut Runner,
     slot: GraphSlot,
     /// The world, while no lot runs.
     world: Option<Box<dyn RunInput>>,
@@ -342,8 +349,9 @@ pub struct Machine {
     pub census: Census,
 }
 
-/// What a machine runs: its workers, the mix of the order of its tasks, the size of its
-/// chunks, the shape of its steps and its count of systems, and the seed of its world.
+/// What a machine runs: its workers and the mix of the order of its tasks (those of its
+/// runner), the size of its chunks, the shape of its steps and its count of systems, and the
+/// seed of its world.
 #[derive(Clone, Copy)]
 pub struct Setup {
     pub workers: u32,
@@ -356,11 +364,11 @@ pub struct Setup {
     pub other_modules: bool,
 }
 
-impl Machine {
-    /// A scheduler, a world, and the graph of its steps: the node that opens the step, one
-    /// node per system, the nodes of application, and the node that closes the step.
-    pub fn new(setup: Setup) -> Result<Self, Box<dyn std::error::Error>> {
-        let runner = Runner::start(setup.workers, setup.seed)?;
+impl<'r> Machine<'r> {
+    /// A world, and the graph of its steps installed in `runner` (of the workers and the mix
+    /// of `setup`): the node that opens the step, one node per system, the nodes of
+    /// application, and the node that closes the step.
+    pub fn new(runner: &'r mut Runner, setup: Setup) -> Result<Self, Box<dyn std::error::Error>> {
         let types = crate::support::types_with(setup.other_modules)?;
         let (mut world, census, _) = deferred_world_of(&types, setup.chunk, 0, 1)?;
         world.set_world_seed(setup.world_seed)?;
@@ -419,8 +427,11 @@ impl Machine {
         })
     }
 
-    /// Plays `steps` steps in one lot.
+    /// Plays `steps` steps in one lot; none for zero.
     pub fn play(&mut self, steps: u64) -> Result<(), Box<dyn std::error::Error>> {
+        if steps == 0 {
+            return Ok(());
+        }
         let input = self.world.take().ok_or("a lot already runs")?;
         self.until.store(
             self.played.load(Ordering::Acquire) + steps,
@@ -433,6 +444,11 @@ impl Machine {
             RunOutcome::Done => Ok(()),
             other => Err(format!("the lot did not end well: {other:?}").into()),
         }
+    }
+
+    /// Gives back the slot of the graph: the runner is free for another world.
+    pub fn release(self) -> Result<(), Box<dyn std::error::Error>> {
+        self.runner.release(self.slot)
     }
 
     /// The world, between two lots.
@@ -477,13 +493,24 @@ fn reference(setup: Setup, steps: u64) -> Result<Sight, Box<dyn std::error::Erro
     Ok(sight(&world, &census)?)
 }
 
-/// The world `setup` gives after `steps` steps played by a scheduler, in two lots.
-fn played(setup: Setup, steps: u64) -> Result<Sight, Box<dyn std::error::Error>> {
-    let mut machine = Machine::new(setup)?;
+/// The world `setup` gives after `steps` steps played by `runner`, in two lots.
+fn played(
+    runner: &mut Runner,
+    setup: Setup,
+    steps: u64,
+) -> Result<Sight, Box<dyn std::error::Error>> {
+    let mut machine = Machine::new(runner, setup)?;
     machine.play(steps / 2)?;
     machine.play(steps - steps / 2)?;
     let census = machine.census.clone();
-    Ok(sight(machine.world()?, &census)?)
+    let seen = sight(machine.world()?, &census)?;
+    machine.release()?;
+    Ok(seen)
+}
+
+/// The runner of `setup`: its workers and the mix of the order of its tasks.
+fn runner_of(setup: Setup) -> Result<Runner, Box<dyn std::error::Error>> {
+    Runner::start(setup.workers, setup.seed)
 }
 
 /// The steps of the tests of invariance.
@@ -520,8 +547,9 @@ fn same_world_one_and_eight() -> Outcome {
     // The script made a world worth comparing.
     assert!(expected.live.len() > 200, "{}", expected.live.len());
     for workers in [1, 8] {
+        let mut runner = Runner::start(workers, None)?;
         assert_eq!(
-            played(setup(workers), STEPS)?,
+            played(&mut runner, setup(workers), STEPS)?,
             expected,
             "{workers} workers"
         );
@@ -529,27 +557,39 @@ fn same_world_one_and_eight() -> Outcome {
     Ok(())
 }
 
+/// The setups of the two sizes of block and of chunk, each with the world it gives.
+fn sized(base: Setup) -> Result<Vec<(Setup, Sight)>, Box<dyn std::error::Error>> {
+    sizes()
+        .into_iter()
+        .map(|(chunk, rows)| {
+            let mut setup = base;
+            setup.chunk = chunk;
+            setup.shape.rows = rows;
+            Ok((setup, reference(setup, STEPS)?))
+        })
+        .collect()
+}
+
 #[test]
 fn same_world_any_machine() -> Outcome {
-    for (chunk, rows) in sizes() {
-        let mut base = setup(1);
-        base.chunk = chunk;
-        base.shape.rows = rows;
-        let expected = reference(base, STEPS)?;
-        for workers in [1, 2, 3, 8, 64] {
-            let mut setup = base;
+    let expected = sized(setup(1))?;
+    // One runner per count of workers and per mix, for both sizes.
+    let machines = [1, 2, 3, 8, 64]
+        .map(|workers| (workers, None))
+        .into_iter()
+        .chain((0..10).map(|seed| (8, Some(seed))));
+    for (workers, seed) in machines {
+        let mut runner = Runner::start(workers, seed)?;
+        for (base, expected) in &expected {
+            let mut setup = *base;
             setup.workers = workers;
+            setup.seed = seed;
             assert_eq!(
-                played(setup, STEPS)?,
-                expected,
-                "{workers} workers, {rows} rows"
+                played(&mut runner, setup, STEPS)?,
+                *expected,
+                "{workers} workers, seed {seed:?}, {} rows",
+                setup.shape.rows
             );
-        }
-        for seed in 0..10 {
-            let mut setup = base;
-            setup.workers = 8;
-            setup.seed = Some(seed);
-            assert_eq!(played(setup, STEPS)?, expected, "seed {seed}, {rows} rows");
         }
     }
     Ok(())
@@ -557,16 +597,19 @@ fn same_world_any_machine() -> Outcome {
 
 #[test]
 fn same_world_zero_workers() -> Outcome {
-    for (chunk, rows) in sizes() {
-        let mut setup = setup(0);
-        setup.chunk = chunk;
-        setup.shape.rows = rows;
-        let expected = reference(setup, STEPS)?;
-        assert_eq!(played(setup, STEPS)?, expected, "{rows} rows");
-        // The same world at 1 and 8 workers.
-        for workers in [1, 8] {
+    let expected = sized(setup(0))?;
+    // The same world at 0, then at 1 and 8 workers.
+    for workers in [0, 1, 8] {
+        let mut runner = Runner::start(workers, None)?;
+        for (base, expected) in &expected {
+            let mut setup = *base;
             setup.workers = workers;
-            assert_eq!(played(setup, STEPS)?, expected, "{workers} workers");
+            assert_eq!(
+                played(&mut runner, setup, STEPS)?,
+                *expected,
+                "{workers} workers, {} rows",
+                setup.shape.rows
+            );
         }
     }
     Ok(())
@@ -583,7 +626,7 @@ fn world_random_order_independent() -> Outcome {
             setup.workers = workers;
             setup.seed = Some(seed);
             assert_eq!(
-                played(setup, STEPS)?,
+                played(&mut runner_of(setup)?, setup, STEPS)?,
                 expected,
                 "{workers} workers, seed {seed}"
             );
@@ -598,19 +641,19 @@ fn world_random_order_independent() -> Outcome {
 
 #[test]
 fn regroup_same_any_machine() -> Outcome {
-    for (chunk, rows) in sizes() {
-        let mut base = setup(1);
-        base.chunk = chunk;
-        base.shape.rows = rows;
-        base.shape.mix = Mix::Groups;
-        let expected = reference(base, STEPS)?;
-        for workers in [1, 8] {
-            let mut setup = base;
+    let mut base = setup(1);
+    base.shape.mix = Mix::Groups;
+    let expected = sized(base)?;
+    for workers in [1, 8] {
+        let mut runner = Runner::start(workers, None)?;
+        for (base, expected) in &expected {
+            let mut setup = *base;
             setup.workers = workers;
             assert_eq!(
-                played(setup, STEPS)?,
-                expected,
-                "{workers} workers, {rows} rows"
+                played(&mut runner, setup, STEPS)?,
+                *expected,
+                "{workers} workers, {} rows",
+                setup.shape.rows
             );
         }
     }
@@ -623,12 +666,17 @@ fn relation_cleanup_same_any_machine() -> Outcome {
     base.shape.mix = Mix::Links;
     let expected = reference(base, STEPS)?;
     for workers in [1, 2, 3, 8, 64] {
+        let mut runner = Runner::start(workers, None)?;
         // Two sets of modules: the keys of the types differ, the world does not.
         for other_modules in [false, true] {
             let mut setup = base;
             setup.workers = workers;
             setup.other_modules = other_modules;
-            assert_eq!(played(setup, STEPS)?, expected, "{workers} workers");
+            assert_eq!(
+                played(&mut runner, setup, STEPS)?,
+                expected,
+                "{workers} workers"
+            );
         }
     }
     Ok(())
@@ -639,7 +687,8 @@ fn store_replay_allocates_nothing() -> Outcome {
     let mut setup = setup(0);
     setup.shape.mix = Mix::Steady;
     setup.shape.items = 64;
-    let mut machine = Machine::new(setup)?;
+    let mut runner = runner_of(setup)?;
+    let mut machine = Machine::new(&mut runner, setup)?;
     // A population first, which the steady script then keeps at its size.
     {
         let world = machine.world()?;

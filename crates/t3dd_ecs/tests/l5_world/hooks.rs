@@ -391,6 +391,22 @@ fn log_overflow_keeps_step_readers_exact() -> Outcome {
     let read = world.log_since(old_reader, &mut |_, _| {})?;
     assert!(read.gap.is_some());
     assert!(world.status()?.log_gaps >= 1);
+    // The segment too big of the step 10 left as soon as the step 15 opened: a reader of the
+    // step 10 itself finds a gap and none of its records.
+    let mut kept = 0_u64;
+    let read = world.log_since(WorldVersion(10), &mut |_, _| kept += 1)?;
+    assert!(read.gap.is_some());
+    assert_eq!(kept, 0);
     world.written_in(step(15), &t3dd_ecs::change::NodeSet::with_capacity(4));
+    // Its room goes back at the next trim, counted in the account of the log: more than the
+    // bound of the log, which the segment passed three times.
+    let mut report = t3dd_alloc::TrimReport::new();
+    world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
+    let log_given = report
+        .given_back()
+        .iter()
+        .find(|(owner, _)| *owner == "ecs.log")
+        .map_or(0, |(_, bytes)| *bytes);
+    assert!(log_given > 1 << 20, "{:?}", report.given_back());
     Ok(())
 }
