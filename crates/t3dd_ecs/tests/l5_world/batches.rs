@@ -9,6 +9,7 @@ use t3dd_ecs::{
     ExtractMode, ExtractSelection, ReflectedValues, StableIdentity, World,
 };
 
+use crate::batch::apply_all;
 use crate::script::Census;
 use crate::support::{
     Aims, Bundle, CHUNK_SIZES, Mood, Outcome, PartOf, Position, Remembers, Velocity, key, read,
@@ -28,23 +29,6 @@ fn counted(rules: &EcsRules) -> Result<(World, Census), EcsError> {
     let (census, observer) = Census::new();
     world.add_structure_observer(observer);
     Ok((world, census))
-}
-
-/// Applies `batch` call after call until it is done; an error when it is not after a thousand
-/// calls.
-fn apply_all(
-    world: &mut World,
-    batch: &mut CreationBatch,
-) -> Result<Vec<BatchProgress>, Box<dyn std::error::Error>> {
-    let mut calls = Vec::new();
-    while calls.len() < 1000 {
-        let progress = world.apply_creation_batch(batch, BatchOrigin::World)?;
-        calls.push(progress);
-        if progress.done() {
-            return Ok(calls);
-        }
-    }
-    Err("the batch was not done after a thousand calls".into())
 }
 
 #[test]
@@ -76,7 +60,7 @@ fn local_references_keep_their_rows_whatever_the_order_of_the_sections() -> Outc
     batch.group(&[(parts, 0, 3)])?;
     batch.group(&[(whole, 0, 1)])?;
     // Cut at two rows: the parts alone, then the whole.
-    apply_all(&mut world, &mut batch)?;
+    apply_all(&mut world, &mut batch, BatchOrigin::World)?;
     let mut whole_entity = EntityHandle::DANGLING;
     for entity in census.live() {
         if !world.has(entity, aims)? {
@@ -118,7 +102,7 @@ fn extract_of_entities_without_a_column_applies() -> Outcome {
         ExtractMode::Move,
         &mut batch,
     )?;
-    let calls = apply_all(&mut to, &mut batch)?;
+    let calls = apply_all(&mut to, &mut batch, BatchOrigin::World)?;
     assert!(calls.last().is_some_and(BatchProgress::done));
     // The entity without a component, the one whose only type the world lacks, and the plain
     // one: all three arrive.
@@ -150,7 +134,7 @@ fn extract_keeps_references_without_a_link() -> Outcome {
     )?;
     assert_eq!(report.dangling_refs, 0);
     // One row per call: `a` arrives before `b`, and still aims at it.
-    apply_all(&mut to, &mut batch)?;
+    apply_all(&mut to, &mut batch, BatchOrigin::World)?;
     let (arrived_a, arrived_b) = (
         to.find_stable(StableId::from_parts(4, 1)).ok_or("a")?,
         to.find_stable(StableId::from_parts(4, 2)).ok_or("b")?,
@@ -264,7 +248,7 @@ fn a_link_to_a_refused_row_is_given_up_and_counted() -> Outcome {
     batch.column(wholes, stable)?.push_reflected(&held)?;
     batch.link(part_of, (parts, 0), (wholes, 0), &PartOf)?;
     batch.group(&[(parts, 0, 1), (wholes, 0, 1)])?;
-    let calls = apply_all(&mut world, &mut batch)?;
+    let calls = apply_all(&mut world, &mut batch, BatchOrigin::World)?;
     assert_eq!(calls[0].identities_refused, 1);
     assert_eq!(calls[0].links_refused, 1);
     assert_eq!(world.status()?.links, 0);
@@ -331,7 +315,7 @@ fn extract_moves_closes_by_destroy_source_and_counts_what_it_leaves() -> Outcome
     // One notice for the whole passage.
     let seen: Vec<AppliedFrom> = notices.applied().iter().map(|(from, _)| *from).collect();
     assert_eq!(seen, [AppliedFrom::Immediate]);
-    apply_all(&mut to, &mut batch)?;
+    apply_all(&mut to, &mut batch, BatchOrigin::World)?;
     // The values travel, the column ones and the keyed ones.
     let arrived = to.find_stable(StableId::from_parts(8, 0)).ok_or("whole")?;
     assert_eq!(read::<Velocity>(&to, arrived)?, Velocity { x: 4.0 });
@@ -375,7 +359,7 @@ fn a_batch_applied_once_takes_nothing_more() -> Outcome {
         Some(EcsError::Busy)
     );
     assert!(batch.column(section, position).is_err());
-    apply_all(&mut world, &mut batch)?;
+    apply_all(&mut world, &mut batch, BatchOrigin::World)?;
     assert_eq!(world.status()?.entities, 4);
     Ok(())
 }
@@ -424,7 +408,7 @@ fn extract_moves_a_value_the_reflection_cannot_make() -> Outcome {
         &mut batch,
     )?;
     assert!(!from.contains(entity));
-    apply_all(&mut to, &mut batch)?;
+    apply_all(&mut to, &mut batch, BatchOrigin::World)?;
     let arrived = *census.live().first().ok_or("arrived")?;
     assert_eq!(read::<Sealed>(&to, arrived)?.owner, arrived);
     Ok(())

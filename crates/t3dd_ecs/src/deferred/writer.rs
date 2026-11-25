@@ -568,7 +568,7 @@ impl WorldCells {
                 // just after the first, extends it, going on from its row and its rank; any
                 // other is a defect of the system.
                 if span.round == current && span.participant == participant && span.end == start {
-                    Some((span.start, span.row, span.seq, span.pending))
+                    Some(*span)
                 } else if span.round == current {
                     None
                 } else {
@@ -581,14 +581,14 @@ impl WorldCells {
                         seq: 0,
                         pending: next_pending,
                     };
-                    Some((start, 0, 0, next_pending))
+                    Some(*span)
                 }
             })
             .map_err(|error| match error {
                 OutputError::OutOfRange { .. } => EcsError::NoSuchRow,
                 _ => EcsError::Busy,
             })?;
-        let Some((block_start, row, seq, pending_start)) = taken else {
+        let Some(taken) = taken else {
             return Err(EcsError::Busy);
         };
         let mut deferred = DeferredWriter {
@@ -596,10 +596,10 @@ impl WorldCells {
             lane,
             types: &self.types,
             sent: &writer.sent,
-            row,
-            seq,
+            row: taken.row,
+            seq: taken.seq,
             unsorted: false,
-            pending_start,
+            pending_start: taken.pending,
         };
         f(&mut deferred);
         let (unsorted, row, seq) = (deferred.unsorted, deferred.row, deferred.seq);
@@ -608,7 +608,7 @@ impl WorldCells {
         // readers: the node of plan and the drain of its commands (amendment 23 point 6); the
         // whole block, an extension included, whatever the cut of the calls. (row, rank in
         // the block) is unique: an unstable sort, without allocation.
-        if unsorted && let Some(records) = log.records.get_mut(block_start as usize..end as usize) {
+        if unsorted && let Some(records) = log.records.get_mut(taken.start as usize..end as usize) {
             records.sort_unstable_by_key(|record| (record.row, record.seq));
         }
         cases

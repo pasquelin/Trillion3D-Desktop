@@ -247,7 +247,7 @@ fn replay_op(
             // The plan checked the path on the type; a field the value does not have now (an
             // enumeration in another variant, a list too short, an optional value empty) is
             // left, the row unchanged.
-            if set_entity(value, &path, handle)? {
+            if set_entity(value, &path, handle) {
                 store.mark_row(archetype, row, version)?;
             }
         }
@@ -261,19 +261,15 @@ fn replay_op(
 /// plan checked the path on the type: `leads_to_entity`). `false` when the value does not
 /// have that field now (an enumeration in another variant, a list too short, an optional
 /// value empty): nothing is written.
-pub(crate) fn set_entity(
-    value: &mut dyn Reflect,
-    path: &FieldPath,
-    handle: EntityHandle,
-) -> Result<bool, EcsError> {
+pub(crate) fn set_entity(value: &mut dyn Reflect, path: &FieldPath, handle: EntityHandle) -> bool {
     let Ok(field) = resolve_mut(value, path) else {
-        return Ok(false);
+        return false;
     };
     let Some(slot) = value_as_mut::<EntityHandle>(field) else {
-        return Ok(false);
+        return false;
     };
     *slot = handle;
-    Ok(true)
+    true
 }
 
 /// A sink of removed rows and the detached column it reads them in: the slot of one store.

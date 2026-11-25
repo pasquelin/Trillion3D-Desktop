@@ -630,16 +630,10 @@ impl World {
                     Storage::Dense => PlaceTo::Dropped,
                     Storage::Keyed => PlaceTo::Keyed,
                 };
-                let references = cells
-                    .deferred
-                    .references
-                    .get(key.index())
-                    .copied()
-                    .unwrap_or(false);
                 section.placing.push(Placing {
                     key,
                     to,
-                    references,
+                    references: cells.deferred.may_hold_references(key),
                 });
             }
             section.archetype = Some(archetype);

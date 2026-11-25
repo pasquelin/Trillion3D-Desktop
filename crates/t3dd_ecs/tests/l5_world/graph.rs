@@ -865,7 +865,9 @@ fn trimmed_after(
     if promised > 0 {
         world.reserve_rows(&[position], promised, None)?;
     }
-    let (given, mut world) = if by_nodes {
+    // The world the lot gives back is read where it is, never replaced by another.
+    let mut input;
+    let (given, world): (u64, &mut World) = if by_nodes {
         let types = world.types().clone();
         let mut trim = trim_nodes(world.id(), &types);
         let slot = runner.install(
@@ -877,17 +879,16 @@ fn trimmed_after(
         let back = runner.lot(slot, 10, Box::new(world))?;
         assert!(matches!(back.outcome, RunOutcome::Done));
         runner.release(slot)?;
-        let mut input = back.input;
+        input = back.input;
         let world = input
             .as_any_mut()
             .downcast_mut::<World>()
             .ok_or("the world")?;
-        let world = core::mem::replace(world, crate::support::world(CHUNK_SIZES[0])?);
         (trim.given_back(), world)
     } else {
         let mut report = t3dd_alloc::TrimReport::new();
         world.trim(t3dd_alloc::TrimScope::Pools, &mut report)?;
-        (report.total_bytes(), world)
+        (report.total_bytes(), &mut world)
     };
     let mut outcome = Ok(());
     let allocations = allocation_counter::measure(|| {

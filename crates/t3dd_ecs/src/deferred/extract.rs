@@ -471,8 +471,8 @@ impl TakeOutAll for MoveAll<'_> {
         Ok(self)
     }
 
-    fn left(&mut self, cells: &WorldCells, at: usize) -> Result<(), EcsError> {
-        let (section, rank) = self.section_of(at)?;
+    fn left(&mut self, cells: &WorldCells) -> Result<(), EcsError> {
+        let (section, rank) = self.current.ok_or(EcsError::NoSuchRow)?;
         let keys = self.section_keys.get(rank).ok_or(EcsError::NoSuchRow)?;
         let made = localize_row(cells, section, keys, self.out, self.local, self.dangling)?;
         self.localized |= made;
@@ -508,13 +508,7 @@ fn localize_row(
 ) -> Result<bool, EcsError> {
     let mut localized = false;
     for &(key, there) in keys {
-        let references = cells
-            .deferred
-            .references
-            .get(key.index())
-            .copied()
-            .unwrap_or(false);
-        if !references {
+        if !cells.deferred.may_hold_references(key) {
             continue;
         }
         let column = out.column(section, there)?;

@@ -406,6 +406,11 @@ impl DeferredCells {
         }
     }
 
+    /// Whether the values of the type `key` may hold a reference to an entity.
+    pub(crate) fn may_hold_references(&self, key: ComponentKey) -> bool {
+        self.references.get(key.index()).copied().unwrap_or(false)
+    }
+
     /// The bytes the lanes and the steps of the stores hold.
     pub(crate) fn held(&self) -> u64 {
         let lanes = self.writers.try_borrow().map_or(0, |table| {

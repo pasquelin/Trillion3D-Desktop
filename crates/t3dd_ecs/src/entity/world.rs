@@ -959,7 +959,7 @@ impl World {
                 records,
                 Some(target),
             )?;
-            all.left(cells, at)?;
+            all.left(cells)?;
         }
         Ok(())
     }

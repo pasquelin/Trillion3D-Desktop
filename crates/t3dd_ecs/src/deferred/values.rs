@@ -176,10 +176,10 @@ pub(crate) fn leads_to_entity(desc: &'static TypeDesc, path: &FieldPath) -> bool
         let rank = usize::try_from(step).unwrap_or(usize::MAX);
         let next = match (current.kind, current.value_kind) {
             // An optional value takes no step: the same step applies to the value inside.
-            (TypeKind::Opaque, ValueKind::Optional) => current.fields.first(),
+            (TypeKind::Opaque, ValueKind::Optional) => current.item(),
             (TypeKind::Opaque, ValueKind::List { .. }) => {
                 steps.next();
-                current.fields.first()
+                current.item()
             }
             (TypeKind::Struct | TypeKind::Tuple, _) => {
                 steps.next();
@@ -202,7 +202,7 @@ pub(crate) fn leads_to_entity(desc: &'static TypeDesc, path: &FieldPath) -> bool
         let Some(next) = next else {
             return false;
         };
-        current = (next.kind)();
+        current = next.type_desc();
     }
     current.stable_name == EntityHandle::TYPE_DESC.stable_name
 }
@@ -293,15 +293,15 @@ mod tests {
             assert!(leads_to_entity(desc, &path(steps)), "{steps:?}");
             let written =
                 crate::storage::set_entity(&mut value, &path(steps), EntityHandle::DANGLING);
-            assert_eq!(written, Ok(true), "{steps:?}");
+            assert!(written, "{steps:?}");
         }
-        // A value without the field now: nothing written, no error.
+        // A value without the field now: nothing written.
         value.many.clear();
         value.aim = Aim::Nowhere;
         for steps in [&[2, 7][..], &[3, 1, 0]] {
             let written =
                 crate::storage::set_entity(&mut value, &path(steps), EntityHandle::DANGLING);
-            assert_eq!(written, Ok(false), "{steps:?}");
+            assert!(!written, "{steps:?}");
         }
         // A number, a field absent, an optional value (it takes no step: the path ends on
         // it, as the reflection resolves it), a list named whole, a variant named whole, a

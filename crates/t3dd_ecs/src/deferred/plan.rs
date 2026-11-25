@@ -741,8 +741,7 @@ impl Planner<'_> {
         key: ComponentKey,
         index: u32,
     ) -> Result<(), EcsError> {
-        let references = &self.cells.deferred.references;
-        if !references.get(key.index()).copied().unwrap_or(false) {
+        if !self.cells.deferred.may_hold_references(key) {
             return Ok(());
         }
         let Some(cell) = cx.lane.values.get(key.index()) else {
@@ -1605,10 +1604,9 @@ impl Planner<'_> {
                     .keyed(key)?
                     .try_borrow_mut()
                     .map_err(|_| EcsError::Busy)?;
-                let written = match store.value_mut(entity) {
-                    Some(value) => crate::storage::set_entity(value, &field, handle)?,
-                    None => false,
-                };
+                let written = store
+                    .value_mut(entity)
+                    .is_some_and(|value| crate::storage::set_entity(value, &field, handle));
                 drop(store);
                 if written {
                     self.change.touch(&[key]);

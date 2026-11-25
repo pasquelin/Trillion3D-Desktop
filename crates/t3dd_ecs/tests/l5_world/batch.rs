@@ -117,7 +117,7 @@ fn heavy_batch(world: &World, rows: u32, group: u32) -> Result<CreationBatch, Ec
 }
 
 /// Applies `batch` call after call until it is done: what each call did.
-fn apply_all(
+pub fn apply_all(
     world: &mut World,
     batch: &mut CreationBatch,
     origin: BatchOrigin,
