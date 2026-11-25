@@ -924,6 +924,7 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
                 rig.conductor.lots_back() >= rig.conductor.in_flight()
             });
         };
+        let mut slept = 0;
         for round in 0..30 {
             // Both lots of steps out: B falls asleep, to wake at the next cycle, when A's lot
             // is back and the image leaves. The image is held until any lot of B is back, so
@@ -935,6 +936,7 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
                 cycle(&mut rig);
                 continue;
             }
+            slept += 1;
             if let Some(track) = rig.conductor.tracks_mut().get_mut(b) {
                 track.state = TrackState::Asleep {
                     since: TickIndex(0),
@@ -960,6 +962,7 @@ fn in_lockstep_a_track_that_wakes_waits_for_its_turn() {
         // Every lot back: both tracks played the same turns, B never one ahead.
         let (played_a, played_b) = (probe.steps_of(a).len(), probe.steps_of(b).len());
         assert_eq!(played_a, played_b, "{seen:?}");
+        assert!(slept >= 1, "B never fell asleep: {seen:?}");
     });
 }
 
@@ -1026,6 +1029,78 @@ fn in_lockstep_a_refused_image_gives_a_deadline() {
     });
 }
 
+/// The period of an image given to the scheduler falls back on the shortest step of the tracks
+/// when no stage has a cadence and the main track is gone: an image of a master in lockstep,
+/// refused by a full queue, still has a deadline to be tried again by.
+#[test]
+fn in_lockstep_a_refused_image_of_a_master_without_cadence_gives_a_deadline() {
+    within(|| {
+        let mut config = config(1, None);
+        config.global_queue_slots = Count::Set(4);
+        config.local_queue_slots = 4;
+        let settings = FrameSettings {
+            clock_mode: ClockMode::Lockstep,
+            lockstep_substeps: Some(1),
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::with(&config, &settings, ConductorDrive::Owned);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let main = rig.add_track("l2.gone", Rate::whole(120), false, &probe, service);
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.left", Rate::whole(120), false, &probe, service);
+        // The main track leaves the table: no step of a main track to fall back on.
+        assert!(rig.conductor.tracks_mut().remove(main).is_some());
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let mut master = TestStage::new(graph, 60, start);
+        master.rateless = true;
+        rig.add_stage(MAIN_OUTPUT, master);
+        // The steps of the turn out, then back.
+        if let Err(error) = rig
+            .conductor
+            .cycle(&rig.scheduler, &mut rig.services, start)
+        {
+            panic!("{error}");
+        }
+        wait_for("the steps back", || {
+            rig.conductor.lots_back() >= rig.conductor.in_flight()
+        });
+        // Every worker held, every queue full: the image of the turn is refused.
+        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let _lift = Lift::new(&release, true);
+        jam(&rig, &release, &config, &[Band::Frame, Band::Urgent]);
+        let now = Nanos(start.0 + STEP_120);
+        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
+            Ok(report) => report,
+            Err(error) => panic!("{error}"),
+        };
+        assert!(
+            rig.conductor.status().run_refused[2] >= 1,
+            "the image was refused"
+        );
+        assert_eq!(rig.conductor.in_flight(), 0, "nothing out");
+        // Tried again within a step of the track left.
+        let Some(retry) = report
+            .deadline
+            .filter(|&deadline| deadline > now && deadline.0 <= now.0 + STEP_120)
+        else {
+            panic!("no deadline within a step: {report:?}");
+        };
+        release.store(true, Ordering::Release);
+        let mut at = retry;
+        wait_for("the image again", || {
+            if let Err(error) = rig.conductor.cycle(&rig.scheduler, &mut rig.services, at) {
+                panic!("{error}");
+            }
+            at = Nanos(at.0 + STEP_120);
+            images.images_count() >= 1
+        });
+        assert!(probe.count_of(track) >= 1);
+    });
+}
+
 /// After a lot of service, the steps due go first (`frame.md` amendment 9, point 33); refused by
 /// a full queue, the track is done for the cycle: no lot of service is tried behind them, which
 /// the same queue would refuse (DEC-080).
@@ -1048,6 +1123,7 @@ fn a_refused_lot_of_steps_tries_no_service_behind_it() {
         assert_eq!(locked(&script.lots).len(), 1);
         rig.ask_service(main);
         // Every worker held, every queue full: the lot of steps due is refused.
+        let played = probe.count_of(main);
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::new(&release, true);
         jam(&rig, &release, &config, &[Band::Frame]);
@@ -1061,7 +1137,55 @@ fn a_refused_lot_of_steps_tries_no_service_behind_it() {
         release.store(true, Ordering::Release);
         wait_for("the steps, then the service", || {
             rig.settle(Nanos(start.0 + STEP_120));
-            probe.count_of(main) >= 1 && locked(&script.lots).len() >= 2
+            probe.count_of(main) > played && locked(&script.lots).len() >= 2
         });
+    });
+}
+
+/// A service due already past never spins the conductor's own loop on a full queue (DEC-080):
+/// a lot of the main track refused waits for its retry, and so does its service, which the
+/// same queue would refuse. The loop wakes about once a step while the queue stays full.
+#[test]
+fn a_service_due_never_spins_the_loop_on_a_full_queue() {
+    within(|| {
+        let mut config = config(1, None);
+        config.global_queue_slots = Count::Set(4);
+        config.local_queue_slots = 4;
+        let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.due_on_full", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        // A lot of service, back, whose deadline is past by the time the loop runs.
+        locked(&script.dues).push_back(Some(Nanos(start.0 + MS)));
+        rig.ask_service(main);
+        rig.settle(start);
+        assert_eq!(locked(&script.lots).len(), 1);
+        // Every worker held, every queue full, for a while: each lot is refused.
+        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let _lift = Lift::new(&release, true);
+        jam(&rig, &release, &config, &[Band::Frame]);
+        wait_for("the deadline past", || {
+            rig.scheduler.clock().now().0 > start.0 + MS
+        });
+        let before = rig.conductor.status();
+        let blocked = Instant::now();
+        rig.run_until(Duration::from_millis(100), || false);
+        let elapsed = blocked.elapsed();
+        let after = rig.conductor.status();
+        let cycles = after.cycles - before.cycles;
+        let refused = after.run_refused[0] + after.run_refused[1]
+            - before.run_refused[0]
+            - before.run_refused[1];
+        assert!(refused >= 1, "the lots were refused: {after:?}");
+        // About one cycle a step (8.3 ms) and the stop: a spinning loop makes thousands.
+        let steps = u64::try_from(elapsed.as_nanos() / u128::from(STEP_120)).unwrap_or(u64::MAX);
+        assert!(
+            cycles <= 2 * steps + 8,
+            "{cycles} cycles in {elapsed:?}: {after:?}"
+        );
+        assert_eq!(locked(&script.lots).len(), 1, "no lot of service left");
     });
 }

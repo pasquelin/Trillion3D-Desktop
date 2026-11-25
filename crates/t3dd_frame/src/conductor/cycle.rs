@@ -13,7 +13,7 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishTarget, PublishedCopies};
 use t3dd_tasks::{
     AttachedThread, Band, BoundGraph, GraphError, GraphSlot, PortId, RunInput, RunOutcome,
-    RunReport, Scheduler, VersionBase,
+    RunReport, Scheduler, TaskError, VersionBase,
 };
 
 use super::config::{ConductorDrive, FrameSettings};
@@ -383,6 +383,30 @@ impl Retry {
             Self::OnWake => false,
         }
     }
+
+    /// Whether its instant came at `now`: never for a retry at the next wake, which no
+    /// deadline brings.
+    #[inline]
+    fn elapsed(self, now: Nanos) -> bool {
+        match self {
+            Self::At(at) => at <= now,
+            Self::OnWake => false,
+        }
+    }
+}
+
+/// What `launch_steps` did, for the turn of a track between its steps and its service
+/// (amendment 9, point 33).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StepsLaunch {
+    /// No lot: nothing due, or the track may not play.
+    Nothing,
+    /// A lot left.
+    Left,
+    /// Refused, the queue of the band full: a lot of service would be refused too.
+    QueueFull,
+    /// Refused for its graph (unknown, busy): a lot of service may still leave.
+    Refused,
 }
 
 /// When a lot refused by the scheduler is tried again (amendment 9, points 21 and 26): at the
@@ -1179,7 +1203,9 @@ impl FrameConductor {
     }
 
     /// Recomputes the period of an image given to the scheduler, and gives it when it
-    /// changed: the shortest period of the stages, or the nominal step of the main track.
+    /// changed: the shortest period of the stages, or the nominal step of the main track, or
+    /// without it the shortest step of the tracks. With a track, never none: a lot refused,
+    /// an image of the master in lockstep among them, always has its retry by a deadline.
     fn retarget(&mut self, scheduler: &Scheduler) {
         let shortest = self
             .stages
@@ -1187,10 +1213,10 @@ impl FrameConductor {
             .filter_map(|stage| stage.stage.rate())
             .map(period_of)
             .min();
-        let period = shortest.or_else(|| {
-            let main = self.tracks.get(self.main_track?)?;
-            Some(NanoDuration(main.clock.step().duration_ns.max(1)))
-        });
+        let step = |track: &SimTrack| NanoDuration(track.clock.step().duration_ns.max(1));
+        let period = shortest
+            .or_else(|| self.tracks.get(self.main_track?).map(step))
+            .or_else(|| self.tracks.iter().map(|(_, track)| step(track)).min());
         if period != self.target_period {
             self.target_period = period;
             if let Some(period) = period {
@@ -2004,14 +2030,12 @@ impl FrameConductor {
             // at most the budget of one lot of service, whatever asks for the next.
             let served_last = self.entry(track).is_some_and(|entry| entry.served_last);
             if wanted && served_last {
-                let refused = self.entry(track).map(|entry| entry.refused[0]);
-                self.launch_steps(track, now, report);
-                // Left, or refused (the queue is full: a lot of service would be too), the
-                // track is done for this cycle.
-                if !self.at_home(track)
-                    || self.entry(track).map(|entry| entry.refused[0]) != refused
-                {
-                    continue;
+                match self.launch_steps(track, now, report) {
+                    // Left, or refused for a full queue (a lot of service would be too): the
+                    // track is done for this cycle.
+                    StepsLaunch::Left | StepsLaunch::QueueFull => continue,
+                    // Refused for its graph, or nothing to play: the service leaves.
+                    StepsLaunch::Refused | StepsLaunch::Nothing => {}
                 }
             }
             if wanted {
@@ -2197,11 +2221,16 @@ impl FrameConductor {
     /// Launches the lot of steps of `track`, if steps are due and it may (`steps_rule`, the one
     /// rule of the fixed and of the variable steps); when the rule says so, a lot of no step
     /// that empties its mailbox, if it is not empty.
-    fn launch_steps(&mut self, track: TrackId, now: Nanos, report: &mut CycleReport) {
+    fn launch_steps(
+        &mut self,
+        track: TrackId,
+        now: Nanos,
+        report: &mut CycleReport,
+    ) -> StepsLaunch {
         let mail_only = match self.steps_rule(track) {
             StepsRule::Play => false,
             StepsRule::MailOnly => true,
-            StepsRule::Hold => return,
+            StepsRule::Hold => return StepsLaunch::Nothing,
         };
         let lockstep_phase = self.lockstep;
         let period = self.target_period;
@@ -2209,13 +2238,13 @@ impl FrameConductor {
         let markers = self.settings.pacing_markers;
         let is_main = self.main_track == Some(track);
         let Some(sim) = self.tracks.get_mut(track) else {
-            return;
+            return StepsLaunch::Nothing;
         };
         let Some(entry) = entry_in(&mut self.entries, track) else {
-            return;
+            return StepsLaunch::Nothing;
         };
         if entry.waits_on.is_some() {
-            return;
+            return StepsLaunch::Nothing;
         }
         // A ring reserved when a stage was added in lockstep (amendment 9, point 5): a move,
         // no allocation.
@@ -2228,23 +2257,23 @@ impl FrameConductor {
         let due = match sim.state {
             _ if mail_only => {
                 if !mailbox {
-                    return;
+                    return StepsLaunch::Nothing;
                 }
                 false
             }
             TrackState::Paused { .. } if mailbox => false,
-            TrackState::Paused { .. } => return,
+            TrackState::Paused { .. } => return StepsLaunch::Nothing,
             TrackState::Asleep { until, .. } => {
                 let reached = until.is_some_and(|until| sim.clock.due_at(until) <= now);
                 // Buffers left in its mailbox wake it too: they apply at its next step.
                 if !reached && !mailbox {
-                    return;
+                    return StepsLaunch::Nothing;
                 }
                 // Out of its sleep: its next step is due now, without a burst (frame-L5 owns
                 // the jump over the steps proven empty); in lockstep, in its turn only.
                 sim.resume(now);
                 if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
-                    return;
+                    return StepsLaunch::Nothing;
                 }
                 true
             }
@@ -2261,7 +2290,7 @@ impl FrameConductor {
                     },
                 };
                 if !due {
-                    return;
+                    return StepsLaunch::Nothing;
                 }
                 true
             }
@@ -2275,7 +2304,7 @@ impl FrameConductor {
                 entry.blocked = Blocked::Slot;
                 self.status.slot_blocked += 1;
             }
-            return;
+            return StepsLaunch::Nothing;
         }
         let mut graph = entry.slots.step;
         let mut cap = u32::MAX;
@@ -2291,7 +2320,7 @@ impl FrameConductor {
                 }
                 LotChoice::NotYet { wake_on } => {
                     entry.waits_on = Some(wake_on);
-                    return;
+                    return StepsLaunch::Nothing;
                 }
             }
         }
@@ -2330,7 +2359,7 @@ impl FrameConductor {
                 sim.clock = clock_before;
                 entry.blocked = Blocked::Slot;
                 self.status.slot_blocked += 1;
-                return;
+                return StepsLaunch::Nothing;
             };
             Some(slot)
         } else {
@@ -2341,7 +2370,7 @@ impl FrameConductor {
                 entry.blocked = Blocked::Room;
             }
             if !mailbox {
-                return;
+                return StepsLaunch::Nothing;
             }
             None
         };
@@ -2355,7 +2384,7 @@ impl FrameConductor {
                 entry.ring.publish(slot);
             }
             sim.clock = clock_before;
-            return;
+            return StepsLaunch::Nothing;
         };
         let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() else {
             if let Some(slot) = slot {
@@ -2363,7 +2392,7 @@ impl FrameConductor {
             }
             entry.carrier = Some(carrier);
             sim.clock = clock_before;
-            return;
+            return StepsLaunch::Nothing;
         };
         lot.prepare(LotKind::Step, notify);
         lot.plan = plan;
@@ -2401,9 +2430,11 @@ impl FrameConductor {
                 if markers && is_main && plan.ticks > 0 {
                     self.sim_started = true;
                 }
+                StepsLaunch::Left
             }
             Err(refused) => {
                 // The input comes back: the lot is late, retried at the next cycle, counted.
+                let full = matches!(refused.error, GraphError::Task(TaskError::QueueFull));
                 entry.refused[0] += 1;
                 self.status.run_refused[LotKind::Step.rank()] += 1;
                 let mut input = refused.input;
@@ -2419,6 +2450,11 @@ impl FrameConductor {
                 // comes back: never a spin on a full queue.
                 let step = some_duration(sim.clock.step().duration_ns);
                 entry.retry_at = Some(retry_at(now, step, period));
+                if full {
+                    StepsLaunch::QueueFull
+                } else {
+                    StepsLaunch::Refused
+                }
             }
         }
     }
@@ -2721,10 +2757,14 @@ impl FrameConductor {
             }
         }
         // A service held back is not due: the lots that hold it wake the conductor
-        // (amendment 9, point 3).
+        // (amendment 9, point 3). Nor while a lot of the main track refused waits for its
+        // retry, read above: its lot of service would go to the same full queue, and a
+        // deadline already past would spin the loop.
         if let Some(due) = self.service_due
             && !self.service_held
-            && self.main_track.is_some_and(|main| !self.in_flight_of(main))
+            && let Some(main) = self.main_track.and_then(|main| self.entry(main))
+            && main.flight.is_none()
+            && main.retry_at.is_none_or(|retry| retry.elapsed(now))
         {
             deadline = earlier(deadline, due.max(now));
         }

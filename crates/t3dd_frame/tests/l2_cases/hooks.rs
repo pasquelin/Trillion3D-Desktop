@@ -13,8 +13,8 @@ use t3dd_frame::track::{TrackState, codes};
 use t3dd_tasks::{ExclusiveOutcome, GraphSlot, GraphSpec, RunInput, RunOutcome, TaskFault};
 
 use crate::l2_common::{
-    ImageProbe, Lift, Probe, Rig, STEP_120, TestStage, graph_of, idle_service, image_graph, locked,
-    lot, spec, within,
+    ImageProbe, Lift, Probe, Rig, STEP_120, ServiceScript, TestStage, graph_of, idle_service,
+    image_graph, locked, lot, main_service, spec, within,
 };
 
 /// A hook that answers « not yet » `refusals` times, then plays one step at a time.
@@ -393,6 +393,56 @@ fn track_with_more_graphs_plays_the_one_its_hook_chooses() {
         }
         assert!(ran.load(Ordering::Acquire) >= 5, "the chosen graph played");
         assert_eq!(probe.count_of(track), 0, "not the graph of steps");
+    });
+}
+
+/// A lot of steps refused for its graph, not for a full queue, never holds the service of its
+/// track back (`frame.md` amendment 9, point 33): the hook of the main track names a graph no
+/// longer installed, every lot of its steps is refused (`task.unknown_graph`), and its lots of
+/// service still leave, one after the other: every version reaches the other track.
+#[test]
+fn steps_refused_for_their_graph_never_hold_the_service_back() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let main_probe = Arc::new(Probe::default());
+        let other_probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
+        let service = idle_service(&rig.scheduler);
+        let other = rig.add_track("l2.other", Rate::whole(120), false, &other_probe, service);
+        let _ = locked(&script.settings).track_born(other, "other");
+        // A slot reserved, never installed: the scheduler refuses every run of it.
+        let unknown = match rig.scheduler.reserve_graph_slot() {
+            Ok(slot) => slot,
+            Err(error) => panic!("{error}"),
+        };
+        let hook = OtherGraph { graph: unknown };
+        if let Err(error) = rig.conductor.set_track_hook(main, Some(Box::new(hook))) {
+            panic!("{error}");
+        }
+        let start = rig.conductor.time();
+        let mut step = 0;
+        for value in 1..=3 {
+            script.write("trial.track.weight@other", value);
+            rig.ask_service(main);
+            for _ in 0..3 {
+                step += 1;
+                rig.settle(Nanos(start.0 + step * STEP_120));
+            }
+        }
+        assert!(
+            rig.conductor.status().run_refused[0] >= 3,
+            "the steps refused"
+        );
+        assert_eq!(main_probe.count_of(main), 0, "no step of the main track");
+        assert_eq!(locked(&script.lots).len(), 3, "each lot of service left");
+        let applied: Vec<u64> = locked(&other_probe.applied)
+            .iter()
+            .map(|(_, version, _)| *version)
+            .collect();
+        assert_eq!(applied, locked(&script.versions).clone(), "every version");
+        assert_eq!(applied.len(), 3);
     });
 }
 

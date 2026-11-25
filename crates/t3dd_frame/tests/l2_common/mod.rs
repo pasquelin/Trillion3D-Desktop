@@ -599,6 +599,9 @@ pub struct TestStage {
     pub catch_up: bool,
     /// Whether it must show every step (`OutputStage::every_step`).
     pub every_step: bool,
+    /// Whether it says no cadence (`OutputStage::rate`): a master in lockstep, which follows
+    /// the steps.
+    pub rateless: bool,
 }
 
 impl TestStage {
@@ -612,6 +615,7 @@ impl TestStage {
             redraw: false,
             catch_up: false,
             every_step: false,
+            rateless: false,
         }
     }
 }
@@ -639,7 +643,7 @@ impl OutputStage for TestStage {
     }
 
     fn rate(&self) -> Option<Rate> {
-        Some(self.rate)
+        (!self.rateless).then_some(self.rate)
     }
 
     fn graph(&self) -> GraphSlot {

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use t3dd_base::{Nanos, Rate};
 use t3dd_frame::clock::StepMode;
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
+use t3dd_frame::conductor::{FrameSettings, LockstepPhase, MAIN_OUTPUT};
 use t3dd_frame::track::TrackState;
 
 use crate::l2_common::settings::key;
@@ -427,13 +427,25 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
         let service = main_service(&rig.scheduler, &script);
         let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
-        // A second track in lockstep, whose steps take a while: a version for it waits on the
-        // route while its lot is out, which holds the service of the main track back.
-        let slow = Arc::new(Probe::default());
-        slow.spin_ns.store(2 * MS, Ordering::Release);
+        // A second track in lockstep, held at home by its hook for a while: its turn is not
+        // done, no image leaves, and a version waits on the route, which holds the service of
+        // the main track back.
+        let other_probe = Arc::new(Probe::default());
         let service = idle_service(&rig.scheduler);
-        let other = rig.add_track("l2.other", Rate::whole(120), false, &slow, service);
+        let other = rig.add_track("l2.other", Rate::whole(120), false, &other_probe, service);
         let _ = locked(&script.settings).track_born(other, "other");
+        let Some(graph) = rig.conductor.track_slots(other).map(|slots| slots.step) else {
+            panic!("the slots");
+        };
+        let holding = Arc::new(AtomicBool::new(true));
+        let hook = Holding {
+            graph,
+            wake_on: main,
+            holding: Arc::clone(&holding),
+        };
+        if let Err(error) = rig.conductor.set_track_hook(other, Some(Box::new(hook))) {
+            panic!("{error}");
+        }
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &images));
@@ -448,14 +460,21 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         }
         // Lots of service each asking for the next, three versions for the master's mailbox of
         // one place and three for the other track: a lot of steps between two lots of service
-        // (§3.8), each turn its image, which empties the master's mailbox; a version for the
-        // other track waits on the route while its lot is out, and holds the service back. The
-        // route, the service, the steps and the images go on (amendment 9, points 3, 24, 32).
+        // (§3.8). The other track held, no image leaves: a version waits on the route, and holds
+        // the service back (point 3).
         script.ask_again.store(true, Ordering::Release);
         rig.ask_service(main);
+        wait_for("the service held back", || {
+            rig.cycle(start);
+            rig.conductor.status().settings_held_back > 0
+        });
+        // Let go, the other track plays its turn, each turn its image, which empties the
+        // master's mailbox. The route, the service, the steps and the images go on (amendment 9,
+        // points 3, 24, 32).
+        holding.store(false, Ordering::Release);
         wait_for("the versions shown, the steps and the images on", || {
             rig.cycle(start);
-            locked(&script.lots).len() >= 4
+            locked(&script.versions).len() >= 6
                 && probe.count_of(main) >= 3
                 && images.images_count() >= 3
                 && locked(&images.images)
@@ -463,11 +482,106 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
                     .map(|image| image.applied)
                     .sum::<u32>()
                     >= 3
+                && locked(&other_probe.applied).len() >= 3
         });
         script.ask_again.store(false, Ordering::Release);
         assert_eq!(locked(&script.versions).len(), 6);
-        // The main track was held back for its service (point 3).
-        assert!(rig.conductor.status().settings_held_back > 0);
+    });
+}
+
+/// The main track held back for its service, its own mailbox empty, never holds the image of
+/// its turn back in lockstep (`frame.md` amendment 9, point 24): a second stage that shows
+/// every step is stopped, so that every slot waits for it and the main track cannot play its
+/// turn. A lot of service puts a version in the master's mailbox of one place; the next, behind
+/// steps that found no slot, puts the next version on the route, where it waits for the
+/// master's image: the service is held back, the main track with it. Only the image of the turn
+/// empties the master's mailbox: it leaves, and the versions on the route reach it; once the
+/// second stage goes on, the steps and the last version too.
+#[test]
+fn a_main_track_held_for_its_service_never_holds_the_image_back() {
+    within(|| {
+        let settings = FrameSettings {
+            clock_mode: t3dd_frame::clock::ClockMode::Lockstep,
+            lockstep_substeps: Some(1),
+            settings_mailbox_slots: 1,
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let copies = locked(&script.settings).output_born("main");
+        if let Some(input) = rig.conductor.image_input(stage) {
+            input.copies = copies;
+        }
+        let recorded = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &recorded));
+        let mut recording = TestStage::new(graph, 120, start);
+        recording.every_step = true;
+        recording.stalled.store(true, Ordering::Release);
+        let stalled = Arc::clone(&recording.stalled);
+        rig.add_stage(key("recording"), recording);
+        // The turns go on until every slot waits for the recording.
+        let mut now = start.0;
+        while rig
+            .conductor
+            .ring(main)
+            .is_some_and(|ring| ring.free_slots() > 0)
+        {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+            assert!(now < start.0 + 64 * STEP_120, "the ring never filled");
+        }
+        for _ in 0..4 {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+        }
+        let (played, shown) = (probe.count_of(main), images.images_count());
+        assert_eq!(
+            rig.conductor.lockstep_phase(),
+            LockstepPhase::Steps,
+            "the turn waits for a slot"
+        );
+        // Three versions for the master, each lot of service asking for the next.
+        for value in 50..53 {
+            script.write("trial.output.rate", value);
+        }
+        script.ask_again.store(true, Ordering::Release);
+        rig.ask_service(main);
+        let applied = |images: &ImageProbe| {
+            locked(&images.images)
+                .iter()
+                .map(|image| image.applied)
+                .sum::<u32>()
+        };
+        // A lot of service is always out: one cycle at a time, each lot back before the next.
+        // Without the hold of the main track counted (point 24), no image leaves: the bound.
+        let mut cycles = 0;
+        while applied(&images) < 2 {
+            now += STEP_120;
+            cycle_then_back(&mut rig, Nanos(now));
+            cycles += 1;
+            assert!(cycles < 200, "the versions on the route never shown");
+        }
+        assert!(rig.conductor.status().settings_held_back > 0, "held back");
+        assert_eq!(probe.count_of(main), played, "no slot: no step");
+        assert!(images.images_count() > shown, "the images left");
+        // The recording goes on: the slots come back, the steps, their images and the last
+        // version too.
+        stalled.store(false, Ordering::Release);
+        for _ in 0..30 {
+            now += STEP_120;
+            cycle_then_back(&mut rig, Nanos(now));
+        }
+        script.ask_again.store(false, Ordering::Release);
+        assert!(probe.count_of(main) >= played + 3, "the steps went on");
+        assert_eq!(applied(&images), 3, "every version shown");
+        assert_eq!(locked(&script.versions).len(), 3);
     });
 }
 
