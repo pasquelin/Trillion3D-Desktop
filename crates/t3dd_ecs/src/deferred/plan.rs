@@ -2306,17 +2306,46 @@ mod tests {
 
     #[test]
     fn held_counts_every_list_and_trim_waits_for_the_plan() {
+        const N: usize = 100;
         let mut state = ApplyState::default();
-        state.list.reserve(1000);
-        state.doomed = BitSet::with_capacity(8000);
-        // The list of a bulk operation and the marks of a cascade are counted.
-        assert!(state.held() >= 9000, "{}", state.held());
+        state.ops.push(Vec::with_capacity(N));
+        state.touched.reserve(N);
+        state.records.reserve(N);
+        state.list.reserve(N);
+        state.spans.reserve(N);
+        state.cascade.reserve(N);
+        state.spared.reserve(N);
+        state.sources.reserve(N);
+        state.from_columns.reserve(N);
+        state.to_columns.reserve(N);
+        state.applied.reserve(N);
+        state.doomed = BitSet::with_capacity(8 * N);
+        state.touched_set = BitSet::with_capacity(8 * N);
+        // Every list it keeps is counted, each at least `N` entries of its own size.
+        let handle = size_of::<EntityHandle>();
+        let key = size_of::<ComponentKey>();
+        let least = N
+            * (size_of::<StoreOp>()
+                + key
+                + size_of::<StructureRecord>()
+                + handle
+                + size_of::<(ArchetypeId, usize, bool)>()
+                + 3 * handle
+                + 2 * key
+                + size_of::<u32>()
+                + 2);
+        let held = state.held();
+        assert!(
+            held >= u64::try_from(least).unwrap_or(u64::MAX),
+            "{held} < {least}"
+        );
         // A plan waiting for its end keeps its room.
         state.planned = true;
         assert_eq!(state.trim(), 0);
-        assert!(state.list.capacity() >= 1000);
+        assert!(state.list.capacity() >= N);
         state.planned = false;
-        assert!(state.trim() >= 9000);
+        // All of it goes back, and is counted.
+        assert_eq!(state.trim(), held);
         assert_eq!(state.held(), 0);
     }
 }
