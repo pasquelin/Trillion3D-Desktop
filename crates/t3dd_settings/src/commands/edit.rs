@@ -721,13 +721,17 @@ fn pose(
             return Err(crate::commands::session::internal());
         };
         let registry = service.registry();
-        for error in &swapped.errors {
-            // An entry refused carries its setting; another error (a line the file could not
-            // read, a shape not compiled) none.
+        for (at, error) in swapped.errors.iter().enumerate() {
             result.refused.push(crate::commands::files::refused_entry(
                 registry.decl_index(),
                 error,
             ));
+            // Written then refused: an entry the registry refused (after the errors of the
+            // reading), of a setting the call wrote. An error of the reading is no refusal of
+            // a value written well.
+            if at < swapped.read_errors {
+                continue;
+            }
             if let Some(key) = error.key.filter(|key| work.written.contains(key)) {
                 refused.push(key);
             }

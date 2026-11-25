@@ -18,7 +18,7 @@ use t3dd_command::{
 use crate::address::Address;
 use crate::codes;
 use crate::commands::answer::{
-    ValueTexts, catalog, failure, no_service, position_text, read_value, refusal_error,
+    ValueTexts, catalog, failure, no_service, position_text, read_value,
     settings_file_error,
 };
 use crate::commands::edit::{AuthorWork, FileChange, FileWork, storage_path};
@@ -40,7 +40,7 @@ use crate::file::{
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::RegistrySettings;
 use crate::registry::types::{
-    Position, ReplyOutcome, SettingTarget, SettingsEntry, WriteRequest, WriteStatus,
+    Position, ReplyOutcome, SettingsEntry, WriteStatus,
 };
 use crate::registry::{Ctx, SettingsRegistry};
 use crate::source::{
@@ -478,10 +478,10 @@ pub(crate) struct ImportRead {
     prepared: Option<Box<PreparedSource>>,
 }
 
-/// The job of `setting.import {path}`: the file read as the session, each entry it refuses
-/// said with its place.
+/// The job of `setting.import {path}`: the file read as the session; the swap of the end
+/// applied says what it posed and refused.
 pub(crate) fn import_run(
-    result: &mut ImportResult,
+    _result: &mut ImportResult,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
     let index = catalog(ctx.registry())?.index();
@@ -491,7 +491,6 @@ pub(crate) fn import_run(
         .and_then(|import| Some((import.read.paths.first()?.1.clone(), import.read.limits)))
         .ok_or_else(internal)?;
     let text = read_existing(ctx, &path, &limits)?;
-    let dry_run = ctx.dry_run();
     let import = ctx
         .handed()
         .and_then(|handed| handed.downcast_mut::<ImportRead>())
@@ -503,20 +502,9 @@ pub(crate) fn import_run(
         text.content,
         (index, &import.read.own, &limits),
     )?;
-    let prepared = prepare_source(&SourceSnapshot::default(), parsed);
-    // In a dry run, the entries the reading refused, said whole; the end applied adds those the
-    // registry would refuse. A real run swaps the file in, whose answer gives every refusal,
-    // the reading's included: none is said twice.
-    result.refused = if dry_run {
-        prepared
-            .errors
-            .iter()
-            .map(|error| refused_entry(index, error))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    import.prepared = Some(Box::new(prepared));
+    // The swap of the end applied answers every refusal, the reading's included: none is said
+    // here, none twice. A dry run answers its plan: the file read, nothing counted.
+    import.prepared = Some(Box::new(prepare_source(&SourceSnapshot::default(), parsed)));
     Ok(JobStep::Done)
 }
 
@@ -551,63 +539,27 @@ pub(crate) fn import_apply(
     let Some(prepared) = import.prepared.filter(|_| finished) else {
         return Ok(JobStep::Done);
     };
+    // A dry run answers its plan, never this result: nothing to count, nothing to copy.
+    if ctx.dry_run() {
+        return Ok(JobStep::Done);
+    }
     let call = ctx.site().invocation();
-    let dry_run = ctx.dry_run();
     let (posed, refused) = ctx
         .with_module_state::<SettingsService, _>(|service| {
-            let registry = service.registry();
-            // Posed: an entry whose write changes the session (`Done`), the one rule of the
-            // imports and of the saves; each asks the registry first, nothing posed yet.
-            let mut posed = 0_u32;
-            let mut refused = Vec::new();
-            for (key, entry) in &prepared.snapshot.values {
-                let request = WriteRequest {
-                    target: SettingTarget::Name(Box::from(registry.name(*key))),
-                    value: entry.value.clone(),
-                    source: Source::Session,
-                    dry_run: true,
-                };
-                match registry.try_write(&request) {
-                    Ok(outcome) if outcome.status == WriteStatus::Done => posed += 1,
-                    Ok(_) => {}
-                    // The refusals of a dry run, said as the swap says them, at their line.
-                    Err(refusal) if dry_run => {
-                        let at = match entry.origin {
-                            ValueOrigin::File(at) => at,
-                            _ => Default::default(),
-                        };
-                        let error = refusal_error(registry, registry.name(*key), &refusal);
-                        refused.push(refused_entry(
-                            registry.decl_index(),
-                            &FileError {
-                                code: error.code(),
-                                at,
-                                message: error.to_string().into_boxed_str(),
-                                key: Some(*key),
-                            },
-                        ));
-                    }
-                    Err(_) => {}
-                }
-            }
-            if dry_run {
-                return Ok((posed, refused));
-            }
-            // The file swapped in: its answer gives every refusal, the reading's and the
-            // registry's, once each.
+            // The file swapped in: its answer gives what it posed, counted by the swap itself,
+            // and every refusal, the reading's and the registry's, once each.
             let ReplyOutcome::Swapped(swapped) =
                 service.apply_call(call, SettingsEntry::SwapSource(prepared))
             else {
                 return Err(internal());
             };
             let index = service.registry().decl_index();
-            refused.extend(
-                swapped
-                    .errors
-                    .iter()
-                    .map(|error| refused_entry(index, error)),
-            );
-            Ok((posed, refused))
+            let refused: Vec<RefusedEntry> = swapped
+                .errors
+                .iter()
+                .map(|error| refused_entry(index, error))
+                .collect();
+            Ok((swapped.posed, refused))
         })
         .map_err(|_| no_service())??;
     result.posed = posed;

@@ -341,25 +341,59 @@ fn file_list_names_the_file_of_the_player() -> Outcome {
 #[test]
 fn an_import_counts_each_refusal_once() -> Outcome {
     let mut host = Host::new(Start::default());
-    // One value posed, one its reading refuses (no number).
+    // One value posed, one its reading refuses (no number), one out of its bounds.
     let path = StoragePath::new(StorageRoot::User, "player/import.json").ok_or("a path")?;
-    let text = "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.title\":\"ok\",\"calls.steps\":\"x\"}}";
+    let text = "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.title\":\"ok\",\"calls.steps\":\"x\",\"calls.count\":900}}";
+    host.storage
+        .write(&path, text.as_bytes())
+        .map_err(|_| "the file is written")?;
+    let refused = |import: &ImportResult| {
+        let mut names: Vec<String> = import
+            .refused
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect();
+        names.sort();
+        names
+    };
+    let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
+    assert_eq!(import.posed, 1, "{import:?}");
+    assert_eq!(refused(import), ["calls.count", "calls.steps"], "{import:?}");
+    // The same file again: nothing changes, nothing is posed, each refusal said once again.
+    let again = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let again = again.result_as::<ImportResult>().ok_or("what was posed")?;
+    assert_eq!(again.posed, 0, "{again:?}");
+    assert_eq!(refused(again), ["calls.count", "calls.steps"], "{again:?}");
+    Ok(())
+}
+
+#[test]
+fn an_import_counts_what_its_swap_poses() -> Outcome {
+    let mut host = Host::new(Start::default());
+    // A value the swap of a file checks by its own rules, which a write by a command checks
+    // otherwise: a name of a profile for the selector.
+    let path = StoragePath::new(StorageRoot::User, "player/import.json").ok_or("a path")?;
+    let text = "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.tier\":\"nope\",\"calls.count\":7}}";
     host.storage
         .write(&path, text.as_bytes())
         .map_err(|_| "the file is written")?;
     let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
-    let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
-    assert_eq!(import.posed, 1, "{import:?}");
-    let names: Vec<&str> = import
-        .refused
+    let import = import.result_as::<ImportResult>().ok_or("what was posed")?.clone();
+    // What it says posed is what the session now gives, and what it refused is not there.
+    let get = host.run("setting.get", r#"{"names":["calls.tier","calls.count"]}"#);
+    let get = get.result_as::<GetResult>().ok_or("the states")?;
+    let from_session = get
+        .states
         .iter()
-        .map(|entry| entry.name.as_str())
-        .collect();
-    assert_eq!(names, ["calls.steps"], "{import:?}");
-    // The same file again: nothing changes, nothing is posed.
-    let again = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
-    let again = again.result_as::<ImportResult>().ok_or("what was posed")?;
-    assert_eq!(again.posed, 0, "{again:?}");
+        .filter(|state| state.position == "session")
+        .count();
+    assert_eq!(
+        usize::try_from(import.posed)?,
+        from_session,
+        "{import:?} {get:?}"
+    );
+    assert_eq!(import.refused.len() + from_session, 2, "{import:?}");
     Ok(())
 }
 
@@ -389,12 +423,22 @@ fn a_name_given_is_not_repeated_by_its_prefix() -> Outcome {
         r#"{"names":["calls.steps@0"],"prefix":"calls.steps"}"#,
     );
     let get = get.result_as::<GetResult>().ok_or("the states")?;
-    let world = get
-        .states
-        .iter()
-        .filter(|state| state.name == "calls.steps" && state.target == "@0")
-        .count();
-    assert_eq!(world, 1, "{get:?}");
+    // Every row of the setting, its common value included, each once: those the setting named
+    // alone gives.
+    let whole = host.run("setting.get", r#"{"names":["calls.steps"]}"#);
+    let whole = whole.result_as::<GetResult>().ok_or("the states")?;
+    let targets = |page: &GetResult| {
+        let mut targets: Vec<String> = page
+            .states
+            .iter()
+            .filter(|state| state.name == "calls.steps")
+            .map(|state| state.target.clone())
+            .collect();
+        targets.sort();
+        targets
+    };
+    assert!(targets(whole).len() > 1, "{whole:?}");
+    assert_eq!(targets(get), targets(whole), "{get:?}");
     Ok(())
 }
 

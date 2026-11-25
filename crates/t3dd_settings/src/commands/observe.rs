@@ -357,13 +357,19 @@ pub(crate) fn get_in(
     }
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states = Vec::new();
+    // A setting named without an address is given whole: the prefix skips it. One named with
+    // an address gives the row of its context: the prefix gives its other rows, that one left
+    // out. Each row comes once.
     let mut given = Vec::with_capacity(args.names.len());
+    let mut given_rows: Vec<(SettingKey, usize)> = Vec::new();
     for target in &args.names {
         let (key, address) = target_of(registry, target)?;
+        let from = states.len();
         states_of(registry, &mut texts, key, address, target, &mut states)?;
-        // A setting named, with an address or not, is not given again by the prefix: none
-        // of its rows is repeated.
-        given.push(key);
+        match address {
+            Address::Common => given.push(key),
+            _ => given_rows.extend((from..states.len()).map(|row| (key, row))),
+        }
     }
     let mut next = None;
     if let Some(prefix) = args.prefix.as_deref() {
@@ -381,6 +387,7 @@ pub(crate) fn get_in(
                 next = last.map(|key| String::from(registry.name(key)));
                 break;
             }
+            let from = states.len();
             states_of(
                 registry,
                 &mut texts,
@@ -389,6 +396,19 @@ pub(crate) fn get_in(
                 registry.name(key),
                 &mut states,
             )?;
+            if given_rows.iter().any(|(held, _)| *held == key) {
+                let mut at = from;
+                while at < states.len() {
+                    let repeated = given_rows
+                        .iter()
+                        .any(|(held, row)| *held == key && states[*row].target == states[at].target);
+                    if repeated {
+                        states.remove(at);
+                    } else {
+                        at += 1;
+                    }
+                }
+            }
             last = Some(key);
         }
     }
