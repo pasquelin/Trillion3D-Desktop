@@ -184,7 +184,7 @@ impl<'w> DeferredWriter<'w> {
         let pending = self.log.next_pending;
         self.log.next_pending = pending.saturating_add(1);
         let items = u32::try_from(self.log.items.len()).unwrap_or(u32::MAX);
-        let valid = self.stage(values);
+        let valid = self.stage(values, false);
         let count = u32::try_from(self.log.items.len())
             .unwrap_or(u32::MAX)
             .saturating_sub(items);
@@ -203,7 +203,9 @@ impl<'w> DeferredWriter<'w> {
         let pending = self.log.next_pending;
         self.log.next_pending = pending.saturating_add(n);
         let items = u32::try_from(self.log.items.len()).unwrap_or(u32::MAX);
-        let valid = self.stage(template);
+        // Each entity takes a copy: a value that does not copy refuses the whole record here,
+        // never at the replay of its store (amendment 23 point 3).
+        let valid = self.stage(template, true);
         let count = u32::try_from(self.log.items.len())
             .unwrap_or(u32::MAX)
             .saturating_sub(items);
@@ -222,11 +224,12 @@ impl<'w> DeferredWriter<'w> {
 
     /// Pushes the values of `values` in their queues and their items in the lane; whether
     /// every value was taken.
-    fn stage(&mut self, values: &mut dyn ComponentBundle) -> bool {
+    fn stage(&mut self, values: &mut dyn ComponentBundle, copied: bool) -> bool {
         let mut stage = Stage {
             lane: self.lane,
             types: self.types,
             items: &mut self.log.items,
+            copied,
             valid: true,
         };
         values.visit(&mut stage);
@@ -460,6 +463,8 @@ struct Stage<'a> {
     lane: &'a Lane,
     types: &'a FrozenTypes,
     items: &'a mut Vec<Item>,
+    /// Whether each value is copied at the application: a creation of many.
+    copied: bool,
     valid: bool,
 }
 
@@ -472,7 +477,11 @@ impl BundleVisitor for Stage<'_> {
             self.valid = false;
             return;
         };
+        let copied = self.copied;
         let pushed = DeferredWriter::with_queue(self.lane, self.types, key, |queue| {
+            if copied && !queue.copies() {
+                return Err(EcsError::NotCopyable);
+            }
             queue.push_source(value)
         });
         match pushed {

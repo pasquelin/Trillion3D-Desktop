@@ -325,9 +325,38 @@ impl World {
             check,
             clearing: None,
         };
-        planner.plan_writers(&table)?;
+        let planned = planner.plan_writers(&table);
         drop(table);
-        planner.finish()
+        // Even a plan stopped on its way gives its steps to the stores: the rows it moved in
+        // the layouts are moved in the columns too, by the nodes of the stores or by the end
+        // of the application (amendment 23 point 1).
+        let finished = planner.finish();
+        planned.and(finished)
+    }
+
+    /// Ends the application planned and not finished, if any: each store replays the steps
+    /// it has left, then the records go to the log and the observers. A store that fails keeps
+    /// its steps for the next call and the application waits (`Busy` when a store is read
+    /// elsewhere); with `force` (a step abandoned), the other stores are replayed all the same
+    /// and the application ends.
+    pub(crate) fn end_application(&mut self, force: bool) -> Result<ApplyReport, EcsError> {
+        if !self.apply.planned {
+            return Ok(ApplyReport::default());
+        }
+        let touched = core::mem::take(&mut self.apply.touched);
+        let mut replayed = Ok(());
+        for &key in &touched {
+            let outcome = self.cells.replay_store(key);
+            if replayed.is_ok() {
+                replayed = outcome;
+            }
+        }
+        self.apply.touched = touched;
+        if replayed.is_err() && !force {
+            return replayed.map(|()| ApplyReport::default());
+        }
+        let finished = self.finish_application();
+        replayed.and(finished)
     }
 
     /// The node "entities and log": the records of the application written to the structure
@@ -411,9 +440,14 @@ impl WorldCells {
             sink,
         };
         let version = self.deferred.version.load(Ordering::Acquire);
-        self.stores.replay(key, version, &ops, &mut source)?;
-        ops.clear();
-        Ok(())
+        let mut done = 0;
+        let replayed = self
+            .stores
+            .replay(key, version, &ops, &mut source, &mut done);
+        // The steps done leave, the others wait for the next replay: a replay that failed
+        // resumes where it stopped, never from the start (amendment 23 point 1).
+        ops.drain(..done);
+        replayed
     }
 
     /// The count of steps the last plan left the store of `key`: the cost a node of store
@@ -597,8 +631,10 @@ impl Planner<'_> {
             };
             for at in 0..count {
                 let rank = usize::try_from(first.saturating_add(at)).map_err(|_| EcsError::Full)?;
+                // The bound of the entities reached: this creation is refused and counted, the
+                // plan goes on (amendment 23 point 1).
                 let handle = if valid {
-                    self.entities.reserve()?
+                    self.entities.reserve().unwrap_or(EntityHandle::DANGLING)
                 } else {
                     EntityHandle::DANGLING
                 };

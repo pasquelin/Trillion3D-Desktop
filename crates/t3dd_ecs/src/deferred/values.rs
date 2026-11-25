@@ -29,6 +29,8 @@ pub(crate) trait ValueQueue: Any + Send + Sync {
     /// A copy of the value of rank `index` in the spare slot, returned as an `Option<T>`;
     /// `NotCopyable` unless the type copies.
     fn copy_to_spare(&mut self, index: u32) -> Result<&mut dyn Any, EcsError>;
+    /// Whether the type copies: what a creation of many checks when it is recorded.
+    fn copies(&self) -> bool;
     /// Empties the queue, its capacity kept.
     fn clear(&mut self);
     /// The bytes the queue holds.
@@ -126,6 +128,10 @@ impl<T: Reflected> ValueQueue for Values<T> {
             .ok_or(EcsError::NoComponent)?;
         self.spare = Some(clone(model));
         Ok(&mut self.spare)
+    }
+
+    fn copies(&self) -> bool {
+        self.clone.is_some()
     }
 
     fn clear(&mut self) {

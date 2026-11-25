@@ -338,14 +338,13 @@ impl RunInput for World {
 impl World {
     /// The three nodes of a point of application, one after the other, on this thread: what a
     /// system run alone and a tool call, with the same result as in the graph.
+    ///
+    /// An application a failed call left unfinished (a store read elsewhere) is ended first.
     pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError> {
-        self.plan_application()?;
-        let touched = core::mem::take(&mut self.apply.touched);
-        let replayed = touched
-            .iter()
-            .try_for_each(|&key| self.cells.replay_store(key));
-        self.apply.touched = touched;
-        replayed?;
-        self.finish_application()
+        self.end_application(false)?;
+        let planned = self.plan_application();
+        let ended = self.end_application(false);
+        planned?;
+        ended
     }
 }

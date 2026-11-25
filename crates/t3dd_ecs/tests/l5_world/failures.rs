@@ -1,0 +1,146 @@
+//! An application that fails on its way never leaves the world half changed (docs/design/
+//! ecs.md amendment 23 point 1): a reserve refused at the bound of the entities, a store busy
+//! at its replay, a value that does not copy.
+
+use t3dd_ecs::deferred::SystemId;
+use t3dd_ecs::{
+    BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
+    TypeRegistry, World,
+};
+use t3dd_reflect::Reflect;
+use t3dd_tasks::NodeRank;
+
+use crate::apply::deferred_world;
+use crate::script::Census;
+use crate::support::{Bundle, Outcome, Position, Velocity, key, layout, read};
+
+/// Every live entity of `census` reads its position: the layouts and the columns agree.
+fn whole(world: &World, census: &Census) -> Result<(), EcsError> {
+    for entity in census.live() {
+        read::<Position>(world, entity)?;
+    }
+    layout(world).map(drop)
+}
+
+#[test]
+fn a_plan_past_the_entity_bound_leaves_the_world_whole() -> Outcome {
+    let mut rules = crate::support::rules(4096);
+    rules.entity_max = 1024;
+    let mut world = World::new(&crate::support::types()?, &rules)?;
+    let (census, observer) = Census::new();
+    world.add_structure_observer(observer);
+    world.set_lanes(1)?;
+    let writers = [
+        world.add_writer(SystemId(NodeRank(1)))?,
+        world.add_writer(SystemId(NodeRank(2)))?,
+    ];
+    for at in 0..1000_u16 {
+        world.create_now(&mut Bundle::at(f32::from(at)))?;
+    }
+    let known = census.live();
+    // Each system moves rows and creates 20 entities: the second passes the bound.
+    for &writer in &writers {
+        world.begin_writes(writer, 1)?;
+        world.write_deferred(writer, 0, 0, &mut |deferred| {
+            for at in 0..20_u32 {
+                deferred.at_row(at);
+                deferred.insert(known[at as usize], Velocity { x: 1.0 });
+                deferred.create(&mut Bundle::at(at as f32));
+            }
+        })?;
+    }
+    let report = world.write_queued_now()?;
+    assert_eq!(report.created, 24);
+    assert_eq!(report.refused, 16);
+    assert_eq!(world.status()?.entities, 1024);
+    whole(&world, &census)?;
+    Ok(())
+}
+
+#[test]
+fn a_store_busy_at_its_replay_is_replayed_by_the_next_call() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 1, 1)?;
+    for at in 0..100_u16 {
+        world.create_now(&mut Bundle::at(f32::from(at)))?;
+    }
+    let known = census.live();
+    let share = world.storage_binding()?.share();
+    let position = key::<Position>(&world)?;
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.destroy(known[0]);
+        deferred.insert(known[1], Velocity { x: 1.0 });
+        deferred.create(&mut Bundle::at(5.0));
+    })?;
+    // The store of positions is read elsewhere while it should be replayed: the call fails.
+    {
+        let _reading = share.read_store(position)?;
+        assert_eq!(world.write_queued_now().err(), Some(EcsError::Busy));
+    }
+    // The next call ends the application left, then applies what waits: the world is whole.
+    world.write_queued_now()?;
+    assert_eq!(world.status()?.entities, 100);
+    whole(&world, &census)?;
+    assert_eq!(read::<Velocity>(&world, known[1])?, Velocity { x: 1.0 });
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.create(&mut Bundle::at(6.0));
+    })?;
+    assert_eq!(world.write_queued_now()?.created, 1);
+    whole(&world, &census)?;
+    Ok(())
+}
+
+/// A value that does not copy: declared by `ComponentDecl::of`, the default.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "game.unique")]
+pub struct Unique(pub u32);
+
+impl Component for Unique {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of::<Unique>();
+}
+
+/// The module `game`, a value that does not copy beside a position.
+static SOLO_TYPES: ComponentSet = ComponentSet {
+    module: "game",
+    components: &[Position::DECL, Unique::DECL],
+};
+
+/// A position and a value that does not copy.
+struct Pair(Option<Position>, Option<Unique>);
+
+impl ComponentBundle for Pair {
+    fn visit(&mut self, visitor: &mut dyn BundleVisitor) {
+        visitor.component(Position::DECL, BundleValue::Moved(&mut self.0));
+        visitor.component(Unique::DECL, BundleValue::Moved(&mut self.1));
+    }
+}
+
+#[test]
+fn create_many_of_a_value_that_does_not_copy_is_refused() -> Outcome {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&SOLO_TYPES);
+    let mut world = World::new(&registry.freeze()?, &crate::support::rules(4096))?;
+    let (census, observer) = Census::new();
+    world.add_structure_observer(observer);
+    world.set_lanes(1)?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create_n(&mut Pair(Some(Position::default()), Some(Unique(1))), 5);
+        deferred.create(&mut Pair(Some(Position::default()), Some(Unique(2))));
+    })?;
+    let report = world.write_queued_now()?;
+    // The five copies refused, counted; the single creation made; the world whole.
+    assert_eq!(report.created, 1);
+    assert_eq!(report.refused, 5);
+    whole(&world, &census)?;
+    // And the world applies again.
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.create(&mut Pair(Some(Position::default()), Some(Unique(3))));
+    })?;
+    assert_eq!(world.write_queued_now()?.created, 1);
+    whole(&world, &census)?;
+    Ok(())
+}

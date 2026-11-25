@@ -141,18 +141,25 @@ pub(crate) type SinkParts<'a> = (&'a mut dyn RemovedRowSink, &'a mut dyn Detache
 impl Stores {
     /// Replays `ops` on the store of `key`, taken in exclusive mode without waiting (`Busy`
     /// otherwise), its rows changed at `version`: a node of store of an application.
+    /// `done` counts the steps replayed: a replay that fails resumes at the first step not
+    /// done (amendment 23 point 1).
     pub(crate) fn replay(
         &self,
         key: ComponentKey,
         version: u64,
         ops: &[StoreOp],
         source: &mut dyn ReplaySource,
+        done: &mut usize,
     ) -> Result<(), EcsError> {
         if ops.is_empty() {
             return Ok(());
         }
         let mut store = self.store_mut(key)?;
-        replay_ops(&mut **store, key, version, ops, source)
+        for &op in ops {
+            replay_op(&mut **store, key, version, op, source)?;
+            *done += 1;
+        }
+        Ok(())
     }
 }
 
@@ -168,82 +175,80 @@ impl Change<'_> {
     ) -> Result<(), EcsError> {
         let version = self.version;
         let store = held_store(&mut self.held, self.stores, key)?;
-        replay_ops(store, key, version, &[op], source)
+        replay_op(store, key, version, op, source)
     }
 }
 
-/// Replays `ops` on `store`, the store of `key`.
-fn replay_ops(
+/// Replays `op` on `store`, the store of `key`.
+fn replay_op(
     store: &mut dyn ErasedColumns,
     key: ComponentKey,
     version: u64,
-    ops: &[StoreOp],
+    op: StoreOp,
     source: &mut dyn ReplaySource,
 ) -> Result<(), EcsError> {
-    for &op in ops {
-        match op {
-            StoreOp::Ensure { archetype, slot } => store.ensure_chunk(archetype, slot),
-            StoreOp::Take {
-                from,
-                hole,
-                last,
-                to,
-                entity,
-            } => match (to, source.sink()) {
-                (None, Some((sink, scratch))) => {
-                    scratch.clear();
-                    store.take_detached(from, hole, last, scratch)?;
-                    sink.take_row(entity, scratch, 0);
-                    scratch.clear();
-                }
-                _ => store.take_into(from, hole, last, to)?,
-            },
-            StoreOp::Push {
-                archetype,
-                row,
-                value,
-            } => {
-                let value = source.value(key, value)?;
-                store.push_value(archetype, row, version, value)?;
+    match op {
+        StoreOp::Ensure { archetype, slot } => store.ensure_chunk(archetype, slot),
+        StoreOp::Take {
+            from,
+            hole,
+            last,
+            to,
+            entity,
+        } => match (to, source.sink()) {
+            (None, Some((sink, scratch))) => {
+                scratch.clear();
+                store.take_detached(from, hole, last, scratch)?;
+                sink.take_row(entity, scratch, 0);
+                scratch.clear();
             }
-            StoreOp::PushCopy {
-                archetype,
-                row,
-                value,
-            } => {
-                let value = source.copy(key, value)?;
-                store.push_value(archetype, row, version, value)?;
-            }
-            StoreOp::Assign {
-                archetype,
-                row,
-                value,
-            } => {
-                let value = source.value(key, value)?;
-                store.assign_value(archetype, row, version, value)?;
-            }
-            StoreOp::AssignCopy {
-                archetype,
-                row,
-                value,
-            } => {
-                let value = source.copy(key, value)?;
-                store.assign_value(archetype, row, version, value)?;
-            }
-            StoreOp::SetRef {
-                archetype,
-                row,
-                path,
-                handle,
-            } => {
-                let path = source.path(path)?;
-                let value = store.value_mut(archetype, row).ok_or(EcsError::NoSuchRow)?;
-                set_entity(value, &path, handle)?;
-                store.mark_row(archetype, row, version)?;
-            }
-            StoreOp::Clear { archetype } => store.clear_column(archetype),
-            StoreOp::Swap { a, b } => store.swap_columns(a, b)?,
+            _ => store.take_into(from, hole, last, to)?,
+        },
+        StoreOp::Push {
+            archetype,
+            row,
+            value,
+        } => {
+            let value = source.value(key, value)?;
+            store.push_value(archetype, row, version, value)?;
         }
+        StoreOp::PushCopy {
+            archetype,
+            row,
+            value,
+        } => {
+            let value = source.copy(key, value)?;
+            store.push_value(archetype, row, version, value)?;
+        }
+        StoreOp::Assign {
+            archetype,
+            row,
+            value,
+        } => {
+            let value = source.value(key, value)?;
+            store.assign_value(archetype, row, version, value)?;
+        }
+        StoreOp::AssignCopy {
+            archetype,
+            row,
+            value,
+        } => {
+            let value = source.copy(key, value)?;
+            store.assign_value(archetype, row, version, value)?;
+        }
+        StoreOp::SetRef {
+            archetype,
+            row,
+            path,
+            handle,
+        } => {
+            let path = source.path(path)?;
+            let value = store.value_mut(archetype, row).ok_or(EcsError::NoSuchRow)?;
+            set_entity(value, &path, handle)?;
+            store.mark_row(archetype, row, version)?;
+        }
+        StoreOp::Clear { archetype } => store.clear_column(archetype),
+        StoreOp::Swap { a, b } => store.swap_columns(a, b)?,
     }
     Ok(())
 }

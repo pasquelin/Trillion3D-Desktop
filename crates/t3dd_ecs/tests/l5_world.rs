@@ -18,6 +18,9 @@ mod apply;
 #[path = "l5_world/graph.rs"]
 mod graph;
 
+#[path = "l5_world/failures.rs"]
+mod failures;
+
 #[path = "l5_world/batch.rs"]
 mod batch;
 
