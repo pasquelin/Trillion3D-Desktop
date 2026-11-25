@@ -559,55 +559,64 @@ impl WorldCells {
             .ok_or(EcsError::Full)?;
         let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let start = u32::try_from(log.records.len()).map_err(|_| EcsError::Full)?;
+        let next_pending = log.next_pending;
         let current = writer.round.load(Ordering::Acquire);
         let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
         let taken = cases
             .write(block, |span| {
                 // A second writer of the same block in the same round, on the same lane and
-                // just after the first, extends it; any other is a defect of the system.
+                // just after the first, extends it, going on from its row and its rank; any
+                // other is a defect of the system.
                 if span.round == current && span.participant == participant && span.end == start {
-                    true
+                    Some((span.start, span.row, span.seq, span.pending))
                 } else if span.round == current {
-                    false
+                    None
                 } else {
                     *span = BlockSpan {
                         round: current,
                         participant,
                         start,
                         end: start,
+                        row: 0,
+                        seq: 0,
+                        pending: next_pending,
                     };
-                    true
+                    Some((start, 0, 0, next_pending))
                 }
             })
             .map_err(|error| match error {
                 OutputError::OutOfRange { .. } => EcsError::NoSuchRow,
                 _ => EcsError::Busy,
             })?;
-        if !taken {
+        let Some((block_start, row, seq, pending_start)) = taken else {
             return Err(EcsError::Busy);
-        }
-        let pending_start = log.next_pending;
+        };
         let mut deferred = DeferredWriter {
             log: &mut log,
             lane,
             types: &self.types,
             sent: &writer.sent,
-            row: 0,
-            seq: 0,
+            row,
+            seq,
             unsorted: false,
             pending_start,
         };
         f(&mut deferred);
-        let unsorted = deferred.unsorted;
+        let (unsorted, row, seq) = (deferred.unsorted, deferred.row, deferred.seq);
         let end = u32::try_from(log.records.len()).map_err(|_| EcsError::Full)?;
         // A block written out of the order of its rows is sorted once, here, for its two
-        // readers: the node of plan and the drain of its commands (amendment 23 point 6).
-        // (row, rank in the block) is unique: an unstable sort, without allocation.
-        if unsorted && let Some(records) = log.records.get_mut(start as usize..end as usize) {
+        // readers: the node of plan and the drain of its commands (amendment 23 point 6); the
+        // whole block, an extension included, whatever the cut of the calls. (row, rank in
+        // the block) is unique: an unstable sort, without allocation.
+        if unsorted && let Some(records) = log.records.get_mut(block_start as usize..end as usize) {
             records.sort_unstable_by_key(|record| (record.row, record.seq));
         }
         cases
-            .write(block, |span| span.end = end)
+            .write(block, |span| {
+                span.end = end;
+                span.row = row;
+                span.seq = seq;
+            })
             .map_err(|_| EcsError::Busy)
     }
 }

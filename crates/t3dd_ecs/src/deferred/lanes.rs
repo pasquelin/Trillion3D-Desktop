@@ -331,6 +331,13 @@ pub(crate) struct BlockSpan {
     pub(crate) participant: u32,
     pub(crate) start: u32,
     pub(crate) end: u32,
+    /// The row the task was at, and the rank of its next record, when it closed the block:
+    /// a second writer of the block goes on from there, the key staying unique.
+    pub(crate) row: u32,
+    pub(crate) seq: u32,
+    /// The first pending entity of the block: a second writer of the block may aim at those
+    /// the first created.
+    pub(crate) pending: u32,
 }
 
 /// The state of the round of a writer.

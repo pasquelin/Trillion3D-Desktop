@@ -263,6 +263,40 @@ fn pending_entities_take_their_handles_in_order() -> Outcome {
 }
 
 #[test]
+fn a_block_written_in_two_calls_keeps_the_order_of_its_rows() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 1, 1)?;
+    let writer = writers[0];
+    world.begin_writes(writer, 1)?;
+    let mut first = None;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.at_row(3);
+        first = Some(deferred.create(&mut Bundle::at(3.0)));
+    })?;
+    let first = first.ok_or("first")?;
+    // The same block again, its rows before the first call's: sorted with it, whatever the
+    // cut of the calls; and the entity the first call created is of this block.
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.at_row(1);
+        deferred.create(&mut Bundle::at(1.0));
+        deferred.at_row(2);
+        deferred.create(&mut Bundle::at(2.0));
+        deferred.at_row(4);
+        deferred.insert(first, Velocity { x: 9.0 });
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!((report.created, report.refused), (3, 0));
+    let order: Vec<f32> = census
+        .live()
+        .into_iter()
+        .map(|entity| read::<Position>(&world, entity).map(|position| position.x))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(order, [1.0, 2.0, 3.0]);
+    let made = *census.live().last().ok_or("made")?;
+    assert_eq!(read::<Velocity>(&world, made)?, Velocity { x: 9.0 });
+    Ok(())
+}
+
+#[test]
 fn a_block_refused_leaves_nothing_in_its_lane() -> Outcome {
     let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
     let writer = writers[0];
