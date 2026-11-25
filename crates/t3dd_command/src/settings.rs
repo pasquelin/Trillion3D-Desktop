@@ -218,7 +218,10 @@ pub struct SearchSettings {
 impl Default for SearchSettings {
     fn default() -> Self {
         Self {
-            synonyms: Vec::new(),
+            // The table shipped with the engine. It always reads: the test
+            // `shipped_synonyms_read_and_bounded` proves it, so the empty table is never taken.
+            synonyms: crate::search::parse_synonyms(crate::search::SHIPPED_SYNONYMS)
+                .unwrap_or_default(),
             stemming: Stemming::Plural,
             stop_words: defaults::SEARCH_STOP_WORDS
                 .iter()

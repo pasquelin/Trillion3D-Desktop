@@ -124,8 +124,9 @@ pub(crate) struct ComponentOps {
     pub(crate) type_id: fn() -> TypeId,
     /// The bytes of one value.
     pub(crate) size: usize,
-    /// A store of dense columns of the type, with a switch per row when asked.
-    pub(crate) column: fn(bool, MemoryAccount) -> ColumnBox,
+    /// A store of dense columns of the type, with a switch per row when asked, marked row by
+    /// row when asked.
+    pub(crate) column: fn(bool, bool, MemoryAccount) -> ColumnBox,
     /// A store keyed by entity.
     pub(crate) keyed: fn(u32, MemoryAccount) -> Box<dyn KeyedColumn>,
     /// A store of pairs, for a type of link.

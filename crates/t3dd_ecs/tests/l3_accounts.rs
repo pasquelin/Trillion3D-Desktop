@@ -2,10 +2,13 @@
 //! counted in its account, and given back. A program of its own, with one test, so that no
 //! other world counts in the same accounts while it reads them.
 
+#[path = "common/machine.rs"]
+mod machine;
+
 use t3dd_alloc::{TrimReport, TrimScope, declare_account};
 use t3dd_ecs::{
-    Component, ComponentDecl, ComponentSet, ENTITIES_ACCOUNT, EcsFacts, EcsRules, ReflectedValues,
-    ReplicationGroup, STORAGE_ACCOUNT, Storage, TypeRegistry, World,
+    Component, ComponentDecl, ComponentSet, ENTITIES_ACCOUNT, ReflectedValues, ReplicationGroup,
+    STORAGE_ACCOUNT, Storage, TypeRegistry, World,
 };
 use t3dd_reflect::{
     Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor, boxed_default, value_as,
@@ -72,17 +75,10 @@ fn world_blocks_counted_in_their_accounts() -> Result<(), Box<dyn std::error::Er
     assert_eq!(storage.stats().name, "ecs.storage");
     assert_eq!(entities.stats().name, "ecs.entities");
     let (storage_before, entities_before) = (storage.stats(), entities.stats());
-    let facts = EcsFacts {
-        l1d_bytes: Some(64 * 1024),
-        page_bytes: 4096,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-    };
-    let mut rules = EcsRules::with_rules(facts);
-    // Chunks of 1024 rows of a `ReplicationGroup` (4 bytes).
-    rules.chunk_target_bytes = Some(4096);
+    // Chunks of 1024 rows of a `ReplicationGroup` (4 bytes), from the least rows of the rule:
+    // the machine of the tests, its target of chunk given, so that its cache counts for
+    // nothing.
+    let rules = machine::rules_with_chunk(4096, machine::rules().chunk_min_rows);
     let mut registry = TypeRegistry::new();
     registry.declare(&ACCOUNT_TYPES);
     let types = registry.freeze()?;

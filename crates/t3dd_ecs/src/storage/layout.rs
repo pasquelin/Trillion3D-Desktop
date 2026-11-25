@@ -1,5 +1,5 @@
 //! Where the rows of an archetype are: its chunks (slots shared by every column of the
-//! archetype), its groups (one suite of chunks per value of its group key; a single group
+//! archetype), its groups (one series of chunks per value of its group key; a single group
 //! when it carries none), and the entity of each row. A row is a slot and an offset packed in
 //! 32 bits; its rank in the archetype — (group, rank in the group) — never depends on the
 //! size of the chunks.
@@ -47,7 +47,12 @@ pub(super) struct ArchetypeLayout {
     /// The counts of rows of the groups, summed by ranges (a tree of partial sums, by the rank
     /// of the group): the rows of the groups before one, in a logarithmic count of reads, kept
     /// up to date by each row taken or freed.
-    sums: Vec<u32>,
+    row_sums: PartialSums,
+    /// The counts of chunks of the groups, summed the same way: where the chunk of a rank in
+    /// the order of the rows is, kept up to date by each chunk taken or freed.
+    chunk_sums: PartialSums,
+    /// The chunks that hold rows, kept up to date.
+    used_chunks: u32,
     slots: Vec<SlotState>,
     /// The free slots, kept in reserve: the last one is taken first.
     free_slots: Vec<u32>,
@@ -74,7 +79,9 @@ impl ArchetypeLayout {
         Self {
             shift,
             groups: Vec::new(),
-            sums: Vec::new(),
+            row_sums: PartialSums::default(),
+            chunk_sums: PartialSums::default(),
+            used_chunks: 0,
             slots: Vec::new(),
             free_slots: Vec::new(),
             entities: Vec::new(),
@@ -188,6 +195,8 @@ impl ArchetypeLayout {
         if let Some(group) = self.groups.get_mut(rank) {
             if needs_chunk {
                 group.chunks.push(slot);
+                self.chunk_sums.add(rank, true);
+                self.used_chunks += 1;
                 if let Some(state) = self.slots.get_mut(as_index(slot)) {
                     *state = SlotState::Used {
                         group: key,
@@ -198,7 +207,7 @@ impl ArchetypeLayout {
             group.len += 1;
         }
         self.len += 1;
-        self.add_to_sums(rank, true);
+        self.row_sums.add(rank, true);
         if let Some(entities) = self.entities.get_mut(as_index(slot)) {
             entities.push(entity);
         }
@@ -315,6 +324,7 @@ impl ArchetypeLayout {
         let group = self.groups.get_mut(rank).ok_or(EcsError::NoSuchRow)?;
         group.len -= 1;
         self.len -= 1;
+        let mut chunk_freed = false;
         if group.len % chunk_rows == 0
             && let Some(slot) = group.chunks.pop()
         {
@@ -322,56 +332,32 @@ impl ArchetypeLayout {
                 *state = SlotState::Free;
             }
             self.free_slots.push(slot);
+            self.used_chunks -= 1;
+            chunk_freed = true;
         }
         if group.len == 0 {
             let emptied = self.groups.remove(rank);
             self.spare_lists.push(emptied.chunks);
             self.rebuild_sums();
         } else {
-            self.add_to_sums(rank, false);
+            self.row_sums.add(rank, false);
+            if chunk_freed {
+                self.chunk_sums.add(rank, false);
+            }
         }
         Ok(moved)
     }
 
-    /// Adds one row to the group of `rank` in the partial sums (`grow`), or takes one away.
-    fn add_to_sums(&mut self, rank: usize, grow: bool) {
-        let mut at = rank.saturating_add(1);
-        while let Some(sum) = at.checked_sub(1).and_then(|index| self.sums.get_mut(index)) {
-            if grow {
-                *sum += 1;
-            } else {
-                *sum -= 1;
-            }
-            at += at.isolate_lowest_one();
-        }
-    }
-
-    /// The rows of the groups before the group of `rank`.
-    fn rows_before(&self, rank: usize) -> u32 {
-        let mut at = rank;
-        let mut total = 0_u32;
-        while at > 0 {
-            total += self.sums.get(at - 1).copied().unwrap_or(0);
-            at -= at.isolate_lowest_one();
-        }
-        total
-    }
-
-    /// Makes the partial sums again from the counts of the groups, when a group comes or goes.
-    /// Its room is kept: no allocation once the groups have come.
+    /// Makes the partial sums of rows and of chunks again from the groups, when a group comes
+    /// or goes. Their room is kept: no allocation once the groups have come.
     fn rebuild_sums(&mut self) {
-        self.sums.clear();
-        self.sums.extend(self.groups.iter().map(|group| group.len));
-        let count = self.sums.len();
-        for at in 1..=count {
-            let parent = at + at.isolate_lowest_one();
-            if parent <= count {
-                let child = self.sums.get(at - 1).copied().unwrap_or(0);
-                if let Some(sum) = self.sums.get_mut(parent - 1) {
-                    *sum += child;
-                }
-            }
-        }
+        self.row_sums
+            .rebuild(self.groups.iter().map(|group| group.len));
+        self.chunk_sums.rebuild(
+            self.groups
+                .iter()
+                .map(|group| u32::try_from(group.chunks.len()).unwrap_or(u32::MAX)),
+        );
     }
 
     /// The key of the group of `row`.
@@ -415,21 +401,16 @@ impl ArchetypeLayout {
             _ => return Err(EcsError::NoSuchRow),
         };
         let rank = self.group_rank(key).map_err(|_| EcsError::NoSuchRow)?;
-        Ok(self.rows_before(rank) + (position << self.shift) + place.offset)
+        Ok(self.row_sums.before(rank) + (position << self.shift) + place.offset)
     }
 
     /// The chunks in the order of the rows (groups by key, then their chunks), with the count
     /// of rows of each.
     pub(super) fn chunks_in_order(&self, f: &mut dyn FnMut(u32, u32)) {
-        let chunk_rows = self.chunk_rows();
-        for group in &self.groups {
-            let mut left = group.len;
-            for &slot in &group.chunks {
-                let rows = left.min(chunk_rows);
-                f(slot, rows);
-                left -= rows;
-            }
-        }
+        self.chunks_from(0, &mut |slot, rows| {
+            f(slot, rows);
+            true
+        });
     }
 
     /// The groups: their key and their count of rows, by key.
@@ -437,6 +418,79 @@ impl ArchetypeLayout {
         for group in &self.groups {
             f(group.key, group.len);
         }
+    }
+
+    /// The chunks that hold rows: the count of chunks of the groups, kept up to date.
+    pub(super) fn used_chunks(&self) -> u32 {
+        self.used_chunks
+    }
+
+    /// The chunks in the order of the rows from the chunk of rank `first` in that order, with
+    /// the count of rows of each, until `f` says to stop: the group of that chunk found in the
+    /// partial sums of chunks (a logarithmic count of reads), the groups before it never read.
+    pub(super) fn chunks_from(&self, first: u32, f: &mut dyn FnMut(u32, u32) -> bool) {
+        let chunk_rows = self.chunk_rows();
+        let (rank, before) = self.chunk_sums.find(first);
+        let mut skip = as_index(first.saturating_sub(before));
+        for group in self.groups.get(rank..).unwrap_or(&[]) {
+            let mut left = group.len.saturating_sub(
+                u32::try_from(skip)
+                    .unwrap_or(u32::MAX)
+                    .saturating_mul(chunk_rows),
+            );
+            for &slot in group.chunks.get(skip..).unwrap_or(&[]) {
+                let rows = left.min(chunk_rows);
+                if !f(slot, rows) {
+                    return;
+                }
+                left -= rows;
+            }
+            skip = 0;
+        }
+    }
+
+    /// The chunks of the group of key `key`, each with its rank in the order of the rows of
+    /// the archetype and its count of rows, until `f` says to stop; nothing when the archetype
+    /// has no such group.
+    pub(super) fn group_chunks(&self, key: u128, f: &mut dyn FnMut(u32, u32, u32) -> bool) {
+        let Ok(rank) = self.group_rank(key) else {
+            return;
+        };
+        let Some(group) = self.groups.get(rank) else {
+            return;
+        };
+        let chunk_rows = self.chunk_rows();
+        let mut left = group.len;
+        let mut at = self.chunk_sums.before(rank);
+        for &slot in &group.chunks {
+            let rows = left.min(chunk_rows);
+            if !f(at, slot, rows) {
+                return;
+            }
+            left -= rows;
+            at = at.saturating_add(1);
+        }
+    }
+
+    /// The first group of a key greater than `after` (any key when `None`), and its count of
+    /// rows: a search in the groups, sorted by key.
+    pub(super) fn next_group(&self, after: Option<u128>) -> Option<(u128, u32)> {
+        let at = match after {
+            None => 0,
+            Some(key) => self.groups.partition_point(|group| group.key <= key),
+        };
+        self.groups.get(at).map(|group| (group.key, group.len))
+    }
+
+    /// The count of rows of the group of key `key`, if the archetype has it.
+    pub(super) fn group_len(&self, key: u128) -> Option<u32> {
+        let rank = self.group_rank(key).ok()?;
+        self.groups.get(rank).map(|group| group.len)
+    }
+
+    /// The entities of the rows of the chunk `slot`, in the order of its rows.
+    pub(super) fn chunk_entities(&self, slot: u32) -> &[EntityHandle] {
+        self.entities.get(as_index(slot)).map_or(&[], Vec::as_slice)
     }
 
     /// Reserves `chunks` chunks for the group of key `group` (zero: the group of an archetype
@@ -481,7 +535,8 @@ impl ArchetypeLayout {
                 // Room for every group reserved and not made yet.
                 let pending = self.reserved_lists.len();
                 self.groups.reserve(pending);
-                self.sums.reserve(pending);
+                self.row_sums.reserve(pending);
+                self.chunk_sums.reserve(pending);
             }
         }
         Ok(())
@@ -517,6 +572,83 @@ impl ArchetypeLayout {
     }
 }
 
+/// Counts by rank, summed by ranges (a tree of partial sums): the sum of the counts before a
+/// rank, and the rank where a running sum passes a value, each in a logarithmic count of
+/// reads; one count changed by one in as many writes.
+#[derive(Debug, Default)]
+struct PartialSums(Vec<u32>);
+
+impl PartialSums {
+    /// Makes the sums again from the counts `counts`, by rank. The room is kept.
+    fn rebuild(&mut self, counts: impl Iterator<Item = u32>) {
+        self.0.clear();
+        self.0.extend(counts);
+        let count = self.0.len();
+        for at in 1..=count {
+            let parent = at + at.isolate_lowest_one();
+            if parent <= count {
+                let child = self.0.get(at - 1).copied().unwrap_or(0);
+                if let Some(sum) = self.0.get_mut(parent - 1) {
+                    *sum += child;
+                }
+            }
+        }
+    }
+
+    /// Room for `more` ranks, so that a rebuild with them allocates nothing.
+    fn reserve(&mut self, more: usize) {
+        self.0.reserve(more);
+    }
+
+    /// Adds one to the count of `rank` (`grow`), or takes one away.
+    fn add(&mut self, rank: usize, grow: bool) {
+        let mut at = rank.saturating_add(1);
+        while let Some(sum) = at.checked_sub(1).and_then(|index| self.0.get_mut(index)) {
+            if grow {
+                *sum += 1;
+            } else {
+                *sum -= 1;
+            }
+            at += at.isolate_lowest_one();
+        }
+    }
+
+    /// The sum of the counts of the ranks before `rank`.
+    fn before(&self, rank: usize) -> u32 {
+        let mut at = rank;
+        let mut total = 0_u32;
+        while at > 0 {
+            total += self.0.get(at - 1).copied().unwrap_or(0);
+            at -= at.isolate_lowest_one();
+        }
+        total
+    }
+
+    /// The rank whose count holds the unit of rank `target` in the running sum, and the sum
+    /// of the counts before it; past the last unit, the count of ranks.
+    fn find(&self, target: u32) -> (usize, u32) {
+        let count = self.0.len();
+        let mut rank = 0_usize;
+        let mut before = 0_u32;
+        let mut step = match count.checked_ilog2() {
+            Some(log) => 1_usize << log,
+            None => 0,
+        };
+        while step > 0 {
+            let next = rank + step;
+            if next <= count
+                && let Some(&sum) = self.0.get(next - 1)
+                && before + sum <= target
+            {
+                rank = next;
+                before += sum;
+            }
+            step >>= 1;
+        }
+        (rank, before)
+    }
+}
+
 /// The bytes of the lists kept for the groups that emptied.
 fn spare_lists_bytes(lists: &[Vec<u32>]) -> u64 {
     let bytes: usize = lists
@@ -536,5 +668,32 @@ impl Drop for ArchetypeLayout {
                 self.account.block_given_back(bytes);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_sums_find_the_rank_of_a_unit() {
+        let counts = [2_u32, 1, 3, 1, 1, 2, 4];
+        let mut sums = PartialSums::default();
+        sums.rebuild(counts.iter().copied());
+        // Each unit of the running sum, against a walk of the counts.
+        let mut target = 0_u32;
+        for (rank, &count) in counts.iter().enumerate() {
+            assert_eq!(sums.before(rank), target);
+            for _ in 0..count {
+                assert_eq!(sums.find(target), (rank, sums.before(rank)));
+                target += 1;
+            }
+        }
+        assert_eq!(sums.find(target), (counts.len(), target));
+        // One count changed: the sums after it follow.
+        sums.add(2, false);
+        assert_eq!(sums.before(3), 5);
+        assert_eq!(sums.find(5), (3, 5));
+        assert_eq!(PartialSums::default().find(0), (0, 0));
     }
 }
