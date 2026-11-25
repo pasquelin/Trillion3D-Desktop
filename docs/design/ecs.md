@@ -5404,6 +5404,7 @@ statut et le bloc « Validation » ne changent pas.
 | 14 | les commandes envoyées par les systèmes sont drainées au nœud 1 même si leur voie est encore à l'état `WRITTEN` | §3 |
 | 15 | fichiers hors de la liste d'`ecs-L5`, permis : les correctifs de L3 et L4 (`storage/**`, `registry/**`, `entity/**` dont `entity/pairs.rs` pour les liens ordonnés, `change/step.rs`, `lib.rs`, `Cargo.toml`, `tests/common/machine.rs`), le dossier `tests/l5_world/`, la dépendance de test `t3dd_topology`, la page `docs/manual/deferred-changes.md` | §14 |
 | 16 | `world_batch_cut_by_rows` tourne sans ordonnanceur (`apply_creation_batch` est exclusif) ; son invariance se prouve par la taille de bloc et la vitesse de la machine | §14 |
+| 17 | (DEC-080, demande de `scene-L8`) lecture typée publique de l'identité stable d'une entité : `World::stable_id_of(&self, EntityHandle) -> Result<Option<StableId>, EcsError>` (place de l'entité, puis la colonne d'identités en lecture partagée ; ni emprunt exclusif, ni réflexion, ni allocation), dans `entity/world.rs` (permis par le point 15) ; écrite par `ecs-L5` pendant sa relecture complète, avec un test (identité posée, entité sans identité, entité détruite) | §3, §4 |
 
 ## 16. Validation
 
