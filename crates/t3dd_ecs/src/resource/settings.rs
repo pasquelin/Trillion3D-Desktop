@@ -16,11 +16,13 @@ use crate::entity::world::World;
 use crate::registry::error::EcsError;
 
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
-/// fields the last version applied changed.
+/// fields the last version applied changed and the version of each copy: changing one set
+/// wakes only the systems that read it (amendment 23 point 7).
 #[derive(Default)]
 pub(crate) struct SettingsCopies {
     sets: Vec<Option<Box<dyn SettingSetValue>>>,
     changed: Vec<FieldBits>,
+    versions: Vec<u64>,
 }
 
 impl SettingsPublisher for World {
@@ -32,7 +34,11 @@ impl SettingsPublisher for World {
             // buffer stays, unapplied, and is applied at the next step.
             return;
         };
-        let SettingsCopies { sets, changed } = &mut *copies;
+        let SettingsCopies {
+            sets,
+            changed,
+            versions,
+        } = &mut *copies;
         for bits in changed.iter_mut() {
             bits.clear();
         }
@@ -44,7 +50,23 @@ impl SettingsPublisher for World {
             let (Some(Some(copy)), Some(bits)) = (sets.get_mut(at), changed.get_mut(at)) else {
                 continue;
             };
-            applied |= delta.apply_set(run, &mut **copy, bits).is_ok();
+            match delta.apply_set(run, &mut **copy, bits) {
+                Ok(()) => {
+                    applied = true;
+                    if let Some(version) = versions.get_mut(at) {
+                        *version = self.version;
+                    }
+                }
+                // A set refused (a value out of the bounds of this build): said, never lost
+                // in silence; the fields written before the refusal are marked changed.
+                Err(_) => {
+                    t3dd_journal::journal!(
+                        warn,
+                        "ecs",
+                        "world.settings_refused: a set of settings could not be applied to the world"
+                    );
+                }
+            }
         }
         if applied {
             self.cells
@@ -72,11 +94,37 @@ impl World {
             .cells
             .settings
             .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)? = SettingsCopies { sets, changed };
+            .map_err(|_| EcsError::Busy)? = SettingsCopies {
+            versions: vec![self.version; sets.len()],
+            sets,
+            changed,
+        };
         self.cells
             .settings_version
             .fetch_max(self.version, Ordering::AcqRel);
         Ok(())
+    }
+
+    /// The version of the copy of the settings of `set`: the version of the node that last
+    /// applied a change of it; `None` when the world does not read that set.
+    pub fn settings_version(
+        &self,
+        set: &'static SettingSetDecl,
+    ) -> Result<Option<crate::change::WorldVersion>, EcsError> {
+        let copies = self
+            .cells
+            .settings
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        Ok(copies
+            .sets
+            .iter()
+            .zip(copies.versions.iter())
+            .find(|(copy, _)| {
+                copy.as_ref()
+                    .is_some_and(|copy| core::ptr::eq(copy.decl(), set))
+            })
+            .map(|(_, &version)| crate::change::WorldVersion(version)))
     }
 
     /// Calls `f` with the copy of the settings of `set` and the fields the last version

@@ -110,7 +110,9 @@ fn written_in_ignores_a_resource_that_changes_every_step() -> Outcome {
     // Written outside the nodes, by a command at node 1 (a player who joins): written, even
     // when no node declares the resource (ecs.md amendment 23 point 8).
     let limits = t3dd_command::PlayLimits::with_rules(120);
-    world.insert_resource(t3dd_ecs::PlayersResource(t3dd_command::PlayerTable::new(&limits)))?;
+    world.insert_resource(t3dd_ecs::PlayersResource(t3dd_command::PlayerTable::new(
+        &limits,
+    )))?;
     world.open_step(step(25))?;
     world.enter_node(WorldVersion(25))?;
     t3dd_command::with_resource_mut::<t3dd_command::PlayerTable, _>(&mut world, |table| {
@@ -133,7 +135,10 @@ fn the_key_of_the_draws_follows_the_seed() -> Outcome {
     inserted.remove_resource::<WorldSeed>()?;
     assert_eq!(draw(&inserted), draw(&fresh));
     // Never written in place, where the key could not follow it.
-    assert_eq!(set.resource_mut::<WorldSeed>().err(), Some(EcsError::WrongType));
+    assert_eq!(
+        set.resource_mut::<WorldSeed>().err(),
+        Some(EcsError::WrongType)
+    );
     Ok(())
 }
 
@@ -266,10 +271,23 @@ pub struct GameSettings {
     pub lanes: u8,
 }
 
+/// Other settings of the module `game`, not changed by the test.
+#[derive(Clone, Debug, PartialEq, Settings, t3dd_reflect::Reflect)]
+#[reflect(name = "game.view_settings", version = 1, default)]
+#[settings(domain = "game", group = none)]
+pub struct ViewSettings {
+    /// A width.
+    #[reflect(range(1..=8), unit = "count(columns)")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a value of a test",
+              scope = track, sources = "project, session", writer = player)]
+    pub width: u8,
+}
+
 #[test]
 fn settings_copies_are_applied_at_their_version() -> Outcome {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
     builder.add_set(ModuleName("game"), GameSettings::DECL)?;
+    builder.add_set(ModuleName("game"), ViewSettings::DECL)?;
     let (mut registry, _) = builder.freeze()?;
     let track = TrackId::from_raw(0);
     let mut world = world(4096)?;
@@ -310,6 +328,15 @@ fn settings_copies_are_applied_at_their_version() -> Outcome {
     world.enter_node(WorldVersion(11))?;
     world.apply_delta(&mut delta);
     assert_eq!(read(&world)?, (SettingValue::Unsigned(6), true));
+    // One version per copy: only the set changed moves (ecs.md amendment 23 point 7).
+    assert_eq!(
+        world.settings_version(GameSettings::DECL)?,
+        Some(WorldVersion(11))
+    );
+    assert_eq!(
+        world.settings_version(ViewSettings::DECL)?,
+        Some(WorldVersion(0))
+    );
     assert!(world.written_in(step(10), &ran()));
     // The next step, without a version: nothing written.
     world.open_step(step(15))?;
