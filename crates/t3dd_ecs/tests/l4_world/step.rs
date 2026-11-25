@@ -11,7 +11,7 @@ use t3dd_ecs::{EcsError, EntityHandle, World};
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    Bundle, Outcome, Position, STRIDE, executed, in_node, nodes, share_of, step, world,
+    Bundle, Holds, Outcome, Position, STRIDE, executed, in_node, nodes, share_of, step, world,
 };
 
 #[test]
@@ -138,7 +138,7 @@ fn the_boundary_keeps_its_own_version() -> Outcome {
 fn a_reader_at_the_boundary_misses_nothing() -> Outcome {
     let mut world = world(4096)?;
     let position = world.types().key_of::<Position>().ok_or("position")?;
-    world.create_now(&mut Bundle::at(0.0))?;
+    let body = world.create_now(&mut Bundle::at(0.0))?;
     let mut cursor = world.version();
     let mut writer = QueryState::<&mut Position>::new(world.types())?;
     let mut base = 10;
@@ -149,9 +149,18 @@ fn a_reader_at_the_boundary_misses_nothing() -> Outcome {
             .for_each(|mut row| row.x += 1.0)?;
         world.create_now(&mut Bundle::at(1.0))?;
         world.written_in(nodes(base), &executed(&[2]));
-        // A command of the boundary creates, then the reader, which keeps the current version.
+        // Two commands of the boundary: one creates, one gives the first body a new position
+        // (a value replaced, no record); then the reader, which keeps the current version.
         let boundary = world.version();
         world.create_now(&mut Bundle::at(2.0))?;
+        world.insert_now(
+            body,
+            Position {
+                x: -1.0,
+                y: 0.0,
+                z: 0.0,
+            },
+        )?;
         let mut records = Vec::new();
         world.log_since(cursor, &mut |version, _| records.push(version))?;
         let rows = world
@@ -162,7 +171,8 @@ fn a_reader_at_the_boundary_misses_nothing() -> Outcome {
         // versions.
         assert_eq!(records, [WorldVersion(base + 2), boundary], "round {round}");
         // Before the step, one entity and two per round before: the step writes them all and
-        // creates one, the boundary creates one; each row counted once.
+        // creates one, the boundary creates one and writes the first body again; each row
+        // counted once.
         assert_eq!(rows, 3 + 2 * round, "round {round}");
         assert_eq!(world.version(), boundary);
         cursor = boundary;
@@ -520,9 +530,42 @@ fn reserve_rows_reserves_nothing_while_the_log_is_read() -> Outcome {
 fn the_reserve_of_the_log_stays_under_its_bound() -> Outcome {
     let mut world = small_log_world()?;
     let before = world.status()?.resident_bytes;
-    // Ten million records asked, 160 MB: the log never keeps more than its bound.
+    // Ten million records asked, 160 MB: the log never keeps more than its bound. The
+    // resident bytes count the room of the ring to the byte (its capacity times a record),
+    // so the bound holds to the records and the table of the segments.
     world.reserve_log(10_000_000)?;
     let grown = world.status()?.resident_bytes - before;
-    assert!(grown <= 2 << 20, "{grown} bytes for a bound of 1 MiB");
+    assert!(
+        grown <= (1 << 20) + 4096,
+        "{grown} bytes for a bound of 1 MiB"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_change_past_the_bound_out_of_a_step_never_grows_the_log_past_it() -> Outcome {
+    let mut world = small_log_world()?;
+    let holds = world.types().key_of::<Holds>().ok_or("holds")?;
+    // A step gone: the boundary is at 14, and a reader of the last node reads from 13.
+    world.open_step(nodes(10))?;
+    world.written_in(nodes(10), &executed(&[]));
+    let since = WorldVersion(13);
+    // A target held by 33 000 sources: its destruction undoes 33 000 links at once, 66 001
+    // records in one application, past the 65 536 the bound holds.
+    let target = world.create_now(&mut Bundle::at(0.0))?;
+    for _ in 0..33_000 {
+        let source = world.create_now(&mut Bundle::at(1.0))?;
+        world.relate_now(holds, source, target, &Holds)?;
+    }
+    let before = world.status()?.resident_bytes;
+    world.destroy_now(target)?;
+    // The ring only takes the end the bound keeps: it does not grow past it.
+    let grown = world.status()?.resident_bytes.saturating_sub(before);
+    assert!(grown <= 4096, "{grown} bytes grown past the bound");
+    // A reader older than the change receives a gap, counted, and the newest records.
+    let read = world.log_since(since, &mut |_, _| {})?;
+    assert!(read.gap.is_some());
+    assert!(read.records > 60_000, "{} records", read.records);
+    assert_eq!(world.status()?.log_gaps, 1);
     Ok(())
 }

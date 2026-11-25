@@ -2,6 +2,8 @@
 //! declare, filters, the ranges of the tasks, the versions of a run, the reads by handle, the
 //! groups, the rows changed; and the walks of a frame allocate nothing.
 
+use std::collections::BTreeMap;
+
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{
     AccessMode, AnyRowsChanged, Enabled, QueryRun, QueryState, RowAccess, RowFilter, RowsChanged,
@@ -540,27 +542,35 @@ fn groups_match_the_filter(target_bytes: u32) -> Outcome {
     assert_eq!(groups.len(), 310);
     assert!(groups.is_sorted_by(|before, after| before.0 < after.0));
     assert_eq!(groups.iter().map(|(_, rows)| rows).sum::<u32>(), 15_000);
+    // The rows of each key, by a filter on the key, in one walk.
+    let mut by_filter: BTreeMap<u128, Vec<EntityHandle>> = BTreeMap::new();
+    query.for_each_chunk(|view| {
+        let entities = view.entities();
+        let (cells, _) = view.split();
+        for (entity, cell) in entities.iter().zip(cells) {
+            by_filter
+                .entry(u128::from(cell.0))
+                .or_default()
+                .push(*entity);
+        }
+    })?;
     for (key, rows) in groups {
-        let mut by_filter = Vec::new();
-        query.for_each_chunk(|view| {
-            let entities = view.entities();
-            let (cells, _) = view.split();
-            for (entity, cell) in entities.iter().zip(cells) {
-                if u128::from(cell.0) == key {
-                    by_filter.push(*entity);
-                }
-            }
-        })?;
         let mut by_group = Vec::new();
-        query
-            .group(key)
-            .ok_or("group")?
-            .for_each_chunk(|view| by_group.extend_from_slice(view.entities()))?;
+        let mut chunks = 0;
+        query.group(key).ok_or("group")?.for_each_chunk(|view| {
+            chunks += 1;
+            by_group.extend_from_slice(view.entities());
+        })?;
         // Every row once: no row given twice by the group.
         assert_eq!(by_group.len(), usize::try_from(rows)?);
+        // The three large groups lie on several chunks.
+        if rows >= 3000 {
+            assert!(chunks > 1, "group {key}: {chunks} chunks");
+        }
         by_group.sort_unstable();
-        by_filter.sort_unstable();
-        assert_eq!(by_group, by_filter);
+        let filtered = by_filter.get_mut(&key).ok_or("key")?;
+        filtered.sort_unstable();
+        assert_eq!(&by_group, filtered);
     }
     assert!(query.group(1).is_none());
     Ok(())

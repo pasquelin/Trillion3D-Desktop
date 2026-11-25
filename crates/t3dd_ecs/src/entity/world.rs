@@ -1040,9 +1040,13 @@ impl World {
             return Err(EcsError::WrongType);
         }
         let records = usize::try_from(rows).map_err(|_| EcsError::Full)?;
-        // The log first: a reader that holds it refuses the reserve before any chunk is
-        // reserved, so that a loader that tries again reserves once.
-        let mut log = cells.log.exclusive()?;
+        // The log first, its room made at once: a reader that holds it, or memory refused,
+        // refuses the reserve before any chunk is reserved, so that a loader that tries again
+        // reserves the chunks once. The record each row writes when it is created: one reserve.
+        cells
+            .log
+            .exclusive()?
+            .reserve(records, cells.rules.log_max_bytes)?;
         let mut change = cells.stores.begin_change(self.version)?;
         let mut archetypes = cells.archetypes_mut()?;
         let mut archetype = EMPTY_ARCHETYPE;
@@ -1050,9 +1054,7 @@ impl World {
             archetype = step_archetype(cells, &mut change, &mut archetypes, archetype, key, true)?;
         }
         let columns = archetypes.get(archetype)?.columns();
-        change.reserve(archetype, columns, rows, group.unwrap_or(0))?;
-        // The record each row writes in the structure log when it is created: one reserve.
-        log.reserve(records, cells.rules.log_max_bytes)
+        change.reserve(archetype, columns, rows, group.unwrap_or(0))
     }
 
     /// What the world gives back at the step `trim` (S5): the emptied chunks of each column

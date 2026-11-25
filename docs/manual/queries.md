@@ -63,7 +63,7 @@ filter tests more than eight types it does not read.
 | `for_each_chunk`, `for_each_run` | the rows kept, by runs of consecutive rows: one run per chunk kept whole, one per stretch of consecutive rows switched on under `Enabled<T>` |
 | `for_each` | each row kept, one at a time |
 | `for_each_changed(since, …)` | each row where a type the query reads changed after `since` |
-| `get(entity)` | the row of one entity, by its handle: it checks that the entity's archetype matches the query (every type it requires, and a type of each test of its filter, so `AnyRowsChanged<(A, B)>` refuses an entity with neither), but it does not read the values the filter tests: a row switched off or unchanged is still given. It borrows nothing more for each call |
+| `get(entity)` | the row of one entity, by its handle: it checks that the entity's archetype matches the query (every type it requires, none of the types its filter excludes (`Without<T>`), and a type of each test of its filter, so `AnyRowsChanged<(A, B)>` refuses an entity with neither), but it does not read the values the filter tests: a row switched off or unchanged is still given. It borrows nothing more for each call |
 | `groups()` | the groups of the archetypes walked that group their rows by a key (declared with `ComponentDecl::with_group_key::<K>()`), each key once with its rows in all of them, in the order of the keys |
 | `group(key)` | the rows of one group only |
 
@@ -124,15 +124,17 @@ is written in the structure log, one record per change, with the version at whic
 `require_log_window` (65 536 steps at most), within `ecs.log.max_bytes`. That bound is not a
 hard ceiling: a step that alone passes it is kept whole until it ends, and counted then in
 `world.status` as `log_oversized_steps`. After it, its oldest records go first, only as many
-as the bound asks, so that a reader of the boundary still reads its newest ones. A reader older than what is
-kept is told the versions it lost: a gap, counted in `world.status` as `log_gaps`, never a
-silence.
+as the bound asks, so that a reader of the boundary still reads its newest ones; it goes
+whole when the next step opens. Out of a step, a change of more records than the bound
+holds (a destruction that undoes a great many links) keeps only its newest ones. A reader
+older than what is kept is told the versions it lost: a gap, counted in `world.status` as
+`log_gaps`, never a silence.
 
 Before a large batch of creations, a loader calls `world.reserve_rows(…)`: it makes room for
 the rows and for their records in the log, so the batch allocates nothing. For other changes
 of structure (destructions, components removed), `world.reserve_log(records)` makes room in
-the log alone. The room of the log is never made past `ecs.log.max_bytes`, and a refused
-allocation is `ecs.full`, never a crash.
+the log alone. A reserve never makes room for more records than `ecs.log.max_bytes` holds,
+and a refused allocation is `ecs.full`, never a crash.
 
 ## Observing without changing anything
 

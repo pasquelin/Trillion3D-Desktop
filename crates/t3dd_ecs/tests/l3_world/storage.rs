@@ -21,7 +21,14 @@ fn log_room(records: u32) -> Result<u64, EcsError> {
     let mut witness = World::new(&test_types()?, &rules_with_chunk(4096, 64))?;
     let before = witness.status()?.resident_bytes;
     witness.reserve_log(records)?;
-    Ok(witness.status()?.resident_bytes - before)
+    let room = witness.status()?.resident_bytes - before;
+    // The format of a record, 16 bytes (docs/design/ecs.md §9), and the mark of a segment:
+    // the witness never makes more room than that.
+    assert!(
+        room <= u64::from(records) * 16 + 256,
+        "{room} bytes for {records} records"
+    );
+    Ok(room)
 }
 
 /// Creates `count` entities with a position equal to their rank.

@@ -238,8 +238,9 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// The row of `entity`, read by its handle: the table of the entities (borrowed at the
     /// first call, then kept) and the layouts the query holds, then the chunk and the row; no
     /// other borrow. `NoComponent` when its archetype does not match the query: it must have
-    /// every type required and a type of each group of tests of the filter, but the values of
-    /// the tests are not read (a row switched off, or not changed, is still given). `Stale`
+    /// every type required, none of the types excluded (`Without<T>`), and a type of each group
+    /// of tests of the filter, but the values of the tests are not read (a row switched off,
+    /// or not changed, is still given). `Stale`
     /// for a handle whose entity is gone, `Busy` when its chunk is borrowed to write.
     pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError> {
         let entities = match self.entities.get() {

@@ -256,11 +256,20 @@ fn rebase_loses_nothing() -> Outcome {
     for rank in 0..800_u16 {
         bodies.push(world.create_now(&mut Bundle::at(f32::from(rank)))?);
     }
-    let (a, b) = (*bodies.first().ok_or("a")?, *bodies.get(1).ok_or("b")?);
+    let (a, b, d) = (
+        *bodies.first().ok_or("a")?,
+        *bodies.get(1).ok_or("b")?,
+        *bodies.get(2).ok_or("d")?,
+    );
     assert_eq!(world.place(a)?.block, world.place(b)?.block);
+    assert_eq!(world.place(a)?.block, world.place(d)?.block);
     let lengths = chunk_lengths(&mut world)?;
     let first_chunk = u64::try_from(*lengths.first().ok_or("chunk")?)?;
     assert!(lengths.len() >= 3, "{lengths:?}");
+    // Rows of a second archetype, never written: their column is skipped by its version.
+    for rank in 0..100_u16 {
+        world.create_now(&mut Bundle::at(f32::from(rank)).frozen())?;
+    }
     let mut state = QueryState::<&mut Position>::new(world.types())?;
     let mut write_one = |world: &mut World, base: u64, which: EntityHandle| -> Outcome {
         world.open_step(nodes(base))?;
@@ -287,14 +296,20 @@ fn rebase_loses_nothing() -> Outcome {
     assert_eq!(changed(&world, position, WorldVersion(at_a - 1))?, 2);
     assert_eq!(changed(&world, position, WorldVersion(at_a))?, 1);
     assert_eq!(changed(&world, position, WorldVersion(at_b))?, 0);
-    // A written again 2³² versions past the new epoch: a second rebase, B kept exact.
+    // D written between the two epochs, then A again 2³² versions past the new epoch: a
+    // second rebase, to B's version; D, kept strictly after it, stays exact.
+    let at_d = 10_u64 << 29;
     let at_c = 13_u64 << 29;
+    write_one(&mut world, at_d, d)?;
     write_one(&mut world, at_c, a)?;
-    assert_eq!(changed(&world, position, WorldVersion(at_b))?, 1);
+    assert_eq!(changed(&world, position, WorldVersion(at_d - 1))?, 2);
+    assert_eq!(changed(&world, position, WorldVersion(at_d))?, 1);
+    assert_eq!(changed(&world, position, WorldVersion(at_b))?, 2);
     assert_eq!(changed(&world, position, WorldVersion(at_c))?, 0);
     // The rows of the first chunk never written read as changed at its epoch, the version of
     // B, for an idle reader only; in the chunks never written, none of the rows reads as
-    // changed, whatever the reader. Every chunk of the column has its marks read.
+    // changed, whatever the reader. Every chunk of the column written has its marks read; the
+    // column of the archetype never written, none.
     assert_eq!(
         changed(&world, position, WorldVersion(at_b - 1))?,
         first_chunk
@@ -421,5 +436,30 @@ fn an_older_row_moved_into_a_chunk_taken_again_keeps_its_mark() -> Outcome {
     // A reader from 50 sees the creation only: the body moved in still dates from 3.
     assert_eq!(changed(&world, position, WorldVersion(50))?, 1);
     assert_eq!(changed(&world, position, WorldVersion(2))?, 2);
+    Ok(())
+}
+
+#[test]
+fn a_chunk_taken_again_keeps_marks_up_to_two_to_the_31_back() -> Outcome {
+    let mut world = world(4096)?;
+    let velocity = world.types().key_of::<Velocity>().ok_or("velocity")?;
+    let position = world.types().key_of::<Position>().ok_or("position")?;
+    // The same, far past 2³¹ versions: the body at 3 × 2³¹, the chunk taken again 2³⁰
+    // versions later. Its epoch starts 2³¹ before the creation, and the body stays exact.
+    let old_at = 3_u64 << 31;
+    let again_at = old_at + (1 << 30);
+    in_node(&mut world, old_at, 0)?;
+    let old = world.create_now(&mut Bundle::at(0.0).velocity(1.0))?;
+    world.written_in(nodes(old_at), &executed(&[]));
+    in_node(&mut world, old_at + 10, 0)?;
+    let gone = world.create_now(&mut Bundle::at(1.0))?;
+    world.destroy_now(gone)?;
+    world.written_in(nodes(old_at + 10), &executed(&[]));
+    in_node(&mut world, again_at, 0)?;
+    world.create_now(&mut Bundle::at(2.0))?;
+    world.remove_now(old, velocity)?;
+    world.written_in(nodes(again_at), &executed(&[]));
+    assert_eq!(changed(&world, position, WorldVersion(old_at + 1))?, 1);
+    assert_eq!(changed(&world, position, WorldVersion(old_at - 1))?, 2);
     Ok(())
 }

@@ -176,16 +176,26 @@ impl StructureLog {
     /// holds, which the log never keeps out of a step. `Full` when the memory is refused,
     /// never an end of the program.
     pub(crate) fn reserve(&mut self, records: usize, max_bytes: u64) -> Result<(), EcsError> {
-        let most = usize::try_from(max_bytes).unwrap_or(usize::MAX) / RECORD_BYTES;
-        let room = most.saturating_sub(self.records.len());
-        self.promised = self.promised.saturating_add(records).min(room);
+        // The table of the segments counts in the bound, the segment they may start with it.
+        let room = self
+            .most_records(max_bytes, self.segments.len().saturating_add(1))
+            .saturating_sub(self.records.len());
+        let promised = self.promised.saturating_add(records).min(room);
         self.records
-            .try_reserve_exact(self.promised)
+            .try_reserve_exact(promised)
             .map_err(|_| EcsError::Full)?;
         // And the mark of the segment they may start.
         self.segments.try_reserve(1).map_err(|_| EcsError::Full)?;
+        // Written once both are made: a refusal promises nothing.
+        self.promised = promised;
         self.count();
         Ok(())
+    }
+
+    /// The most records `max_bytes` holds beside a table of `segments` segments.
+    fn most_records(&self, max_bytes: u64, segments: usize) -> usize {
+        let table = bytes_of(segments, size_of::<Segment>());
+        usize::try_from(max_bytes.saturating_sub(table)).unwrap_or(usize::MAX) / RECORD_BYTES
     }
 
     /// The step under way ends: it is counted when its segment alone passed `max_bytes`. Read
@@ -235,8 +245,8 @@ impl StructureLog {
 
     /// Appends the records of one application, made at `version`: in the segment of the step
     /// (`bound` none); out of a step (`bound` given), in the segment of that version of the
-    /// boundary, made when there is none, then the oldest records past the bound go, one by
-    /// one when the segment is alone.
+    /// boundary, made when there is none, the bound held before they come: only the end of
+    /// them it keeps, and room made by the oldest records first.
     pub(crate) fn append(&mut self, version: u64, records: &[StructureRecord], bound: Option<u64>) {
         if records.is_empty() {
             return;
@@ -247,6 +257,35 @@ impl StructureLog {
                 .is_some_and(|node| u32::try_from(node).is_ok()),
             Some(_) => last.base == version && !last.step,
         });
+        let mut records = records;
+        if let Some(max_bytes) = bound {
+            // Out of a step, only the end the bound keeps comes in: the records before it are
+            // lost at once, their version said lost to the readers; and the oldest records go
+            // before the new come, so that the ring never grows past the bound.
+            let segments = self.segments.len().saturating_add(usize::from(!fits));
+            let most = self.most_records(max_bytes, segments);
+            if records.len() > most {
+                records = records.get(records.len() - most..).unwrap_or_default();
+                self.lost_until = self.lost_until.max(version.saturating_add(1));
+            }
+            let mark = if fits { 0 } else { size_of::<Segment>() };
+            let incoming = bytes_of(records.len(), RECORD_BYTES).saturating_add(bytes_of(1, mark));
+            self.bound_out_of_step(max_bytes.saturating_sub(incoming));
+            if records.is_empty() {
+                self.count();
+                return;
+            }
+            // The ring grows as it would, but never past the records the bound holds.
+            let needed = self.records.len().saturating_add(records.len());
+            if needed > self.records.capacity() {
+                let grown = self
+                    .records
+                    .capacity()
+                    .saturating_mul(2)
+                    .clamp(needed, most.max(needed));
+                self.records.reserve_exact(grown - self.records.len());
+            }
+        }
         if !fits {
             self.segments.push_back(Segment {
                 base: version,
