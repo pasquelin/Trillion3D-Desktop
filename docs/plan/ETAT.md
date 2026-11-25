@@ -19,7 +19,9 @@
 18 h (heure de Paris).** Trois agents se sont arrêtés au milieu de leur travail, gardé dans
 leur arbre ; on les reprend par un message (même agent), jamais par un agent neuf. Le
 mainteneur a choisi d'attendre la reprise : aucun code n'est écrit ni relu sur un autre modèle
-d'ici là (DEC-084 inchangée) :
+d'ici là (DEC-084 inchangée). **Reprise le 2026-11-25** à la demande du mainteneur (« je t'ai
+pas demandé de t'arrêter ») : les trois agents arrêtés sont repris par un message ; les autres
+lots suivent dès qu'une place se libère (cinq agents au plus) :
 
 | Lot | Où il en est | Reprise |
 |-----|--------------|---------|
