@@ -114,8 +114,7 @@ pub fn long_stages(stages: Stages) -> LongStages {
 }
 
 /// A try of a recording that shows every step, set up, before its first cycle: a track at
-/// 120 Hz under a quick master at 144 Hz and a recording at 60 Hz whose images are long; here,
-/// and in the real-time test of `wakes.rs`, which gives the images their length.
+/// 120 Hz under a quick master at 144 Hz and a recording at 60 Hz whose images are long.
 pub struct Recorded {
     /// The rig.
     pub rig: Rig,
@@ -179,8 +178,7 @@ pub fn shown_steps(images: &ImageProbe) -> u64 {
 }
 
 /// `tracks` tracks at 120 steps a second and a stage at 240 images a second, set up, before
-/// their first cycle; here, and in the real-time test of `wakes.rs`, which gives the steps and
-/// the images their length.
+/// their first cycle.
 pub struct ManyTracks {
     /// The rig.
     pub rig: Rig,

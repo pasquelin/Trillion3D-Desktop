@@ -6,7 +6,7 @@
 //! after the next pass of a stage, the same waits an image whatever the tracks. The rigs of
 //! each scenario are set up in `l2_common::scenarios`, for both.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{Nanos, Rate};
@@ -17,8 +17,8 @@ use crate::l2_common::scenarios::{
     LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
 };
 use crate::l2_common::{
-    Holding, ImageProbe, Lift, Probe, Rig, STEP_120, TestStage, idle_service, image_graph,
-    images_made, settle_but_held, wait_for, within,
+    ImageProbe, Lift, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, images_made,
+    settle_but_held, wait_for, within,
 };
 
 /// The cycles a long image is held: four steps at 120 Hz, about 33 ms, longer than the period
@@ -34,9 +34,21 @@ struct Long<'a> {
     images: &'a ImageProbe,
     /// The cycles its image in flight has been out.
     out_for: u32,
+    /// The images let go at the drop, even when an assertion fails first.
+    _lift: Lift<'a>,
 }
 
-impl Long<'_> {
+impl<'a> Long<'a> {
+    /// The stage `output`, whose images record in `images`: held from now on.
+    fn new(output: OutputId, images: &'a ImageProbe) -> Self {
+        Long {
+            output,
+            images,
+            out_for: 0,
+            _lift: Lift::holding(&images.hold),
+        }
+    }
+
     /// One cycle at `now`, every lot and image taken back but the long image while it is held:
     /// let go once it has been out `LONG_CYCLES` cycles, then waited for. The next image, were
     /// it to leave at this cycle, is held in its turn: every image of the stage is long.
@@ -47,7 +59,6 @@ impl Long<'_> {
         } else {
             self.out_for = 0;
         }
-        self.images.hold.store(true, Ordering::Release);
         if self.out_for >= LONG_CYCLES {
             self.images.hold.store(false, Ordering::Release);
             wait_for("the long image", || {
@@ -98,13 +109,7 @@ fn long_images_in_simulated_time(stages: Stages) {
     let Some(long_output) = long_output else {
         panic!("{stages:?}: the long stage");
     };
-    // A long image let go even when an assertion fails first.
-    let _lift = Lift::new(&long.hold, false);
-    let mut held = Long {
-        output: long_output,
-        images: &long,
-        out_for: 0,
-    };
+    let mut held = Long::new(long_output, &long);
     for step in 0..CYCLES {
         let now = Nanos(start.0 + step * STEP_120);
         held.cycle(&mut rig, now);
@@ -116,10 +121,7 @@ fn long_images_in_simulated_time(stages: Stages) {
         );
         // The loop would sleep at most to the next step, whatever image is out (points 19 and
         // 23): read after one more cycle at the same instant, which launches nothing.
-        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
-            Ok(report) => report,
-            Err(error) => panic!("{error}"),
-        };
+        let report = rig.cycle(now);
         let next_step = start.0 + (step + 1) * STEP_120;
         let (_, until) = rig.conductor.wakes_awaited(report.deadline);
         assert!(
@@ -179,13 +181,7 @@ fn every_step_in_simulated_time(settings: &FrameSettings) -> ConductorStatus {
         recorder,
         limit,
     } = recorded(settings);
-    // A long image let go even when an assertion fails first.
-    let _lift = Lift::new(&long.hold, false);
-    let mut held = Long {
-        output: recorder,
-        images: &long,
-        out_for: 0,
-    };
+    let mut held = Long::new(recorder, &long);
     let mut now = start.0;
     for _ in 0..CYCLES {
         held.cycle(&mut rig, Nanos(now));
@@ -251,9 +247,8 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
     let mut now = start;
     // The instant the image in flight comes back.
     let mut image_back: Option<Nanos> = None;
-    images.hold.store(true, Ordering::Release);
     // The image let go even when an assertion fails first.
-    let _lift = Lift::new(&images.hold, false);
+    let _lift = Lift::holding(&images.hold);
     while waits.images < 120 {
         // The image back by now: let go, then waited for at the port (the lots of steps of the
         // cycle before are there already), so that this cycle takes it back.
@@ -266,10 +261,7 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
             image_back = None;
         }
         let before = images_made(&rig, output);
-        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
-            Ok(report) => report,
-            Err(error) => panic!("{error}"),
-        };
+        let report = rig.cycle(now);
         if images_made(&rig, output) > before {
             image_back = Some(Nanos(now.0 + IMAGE_NS));
             waits.images += 1;
@@ -320,49 +312,25 @@ fn step_lots_do_not_wake_a_conductor_waiting_for_an_image_in_simulated_time() {
 /// 120 Hz, gives the loop a deadline long before B's next step.
 fn steps_awaited_with_a_lot_held(waiting: bool) -> bool {
     let mut rig = Rig::new(4, &FrameSettings::default());
-    let waiting_probe = Arc::new(Probe::default());
+    let probe = Arc::new(Probe::default());
     let awaited_probe = Arc::new(Probe::default());
-    let pacing_probe = Arc::new(Probe::default());
     let service = idle_service(&rig.scheduler);
-    let a = rig.add_track(
-        "l2.waiting",
-        Rate::whole(120),
-        false,
-        &waiting_probe,
-        service,
-    );
+    let a = rig.add_track("l2.waiting", Rate::whole(120), false, &probe, service);
     let service = idle_service(&rig.scheduler);
     let b = rig.add_track("l2.awaited", Rate::whole(1), false, &awaited_probe, service);
     let service = idle_service(&rig.scheduler);
-    let _c = rig.add_track("l2.pacing", Rate::whole(120), false, &pacing_probe, service);
+    let _c = rig.add_track("l2.pacing", Rate::whole(120), false, &probe, service);
     if waiting {
-        let Some(graph) = rig.conductor.track_slots(a).map(|slots| slots.step) else {
-            panic!("the slots");
-        };
-        let hook = Holding {
-            graph,
-            wake_on: b,
-            holding: Arc::new(AtomicBool::new(true)),
-        };
-        if let Err(error) = rig.conductor.set_track_hook(a, Some(Box::new(hook))) {
-            panic!("{error}");
-        }
+        rig.hold_at_home(a, b);
     }
-    awaited_probe.hold.store(true, Ordering::Release);
-    let _lift = Lift::new(&awaited_probe.hold, false);
+    let _lift = Lift::holding(&awaited_probe.hold);
     let start = rig.conductor.time();
     rig.cycle(start);
     // Every lot back but B's, then taken back: the deadline is the pacing track's next step.
     wait_for("every lot back but B's", || {
         rig.conductor.lots_back() + 1 >= rig.conductor.in_flight()
     });
-    let report = match rig
-        .conductor
-        .cycle(&rig.scheduler, &mut rig.services, start)
-    {
-        Ok(report) => report,
-        Err(error) => panic!("{error}"),
-    };
+    let report = rig.cycle(start);
     assert!(rig.conductor.in_flight_of(b), "B's lot out");
     assert_eq!(rig.conductor.in_flight(), 1, "B's lot alone");
     let (kinds, _) = rig.conductor.wakes_awaited(report.deadline);
@@ -391,17 +359,10 @@ fn image_awaited_with_a_stage_at(hz: u32) -> bool {
     let images = Arc::new(ImageProbe::default());
     let graph = rig.install(image_graph(&rig.scheduler, &images));
     let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, hz, start));
-    images.hold.store(true, Ordering::Release);
-    let _lift = Lift::new(&images.hold, false);
+    let _lift = Lift::holding(&images.hold);
     settle_but_held(&mut rig, start, output, &images);
     assert_eq!(images_made(&rig, output), 1, "the image out");
-    let report = match rig
-        .conductor
-        .cycle(&rig.scheduler, &mut rig.services, start)
-    {
-        Ok(report) => report,
-        Err(error) => panic!("{error}"),
-    };
+    let report = rig.cycle(start);
     let (kinds, _) = rig.conductor.wakes_awaited(report.deadline);
     kinds.has(LotKind::Image)
 }

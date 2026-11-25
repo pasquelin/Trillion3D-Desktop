@@ -2,19 +2,19 @@
 //! returns that move without allocation, the deadline of the service that wakes the conductor
 //! once, a paused track that takes its settings, and the back-pressure of a full mailbox.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, Rate};
+use t3dd_base::{Nanos, Rate, TrackId};
 use t3dd_frame::clock::{ClockMode, StepMode};
 use t3dd_frame::conductor::{FrameSettings, LockstepPhase, MAIN_OUTPUT};
 use t3dd_frame::track::TrackState;
 
 use crate::l2_common::settings::key;
 use crate::l2_common::{
-    Holding, ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
-    image_graph, locked, main_service, spec, wait_for, within,
+    ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
+    locked, main_service, spec, wait_for, within,
 };
 
 #[test]
@@ -77,31 +77,32 @@ fn settings_mailbox_moves_allocate_nothing() {
     });
 }
 
+/// A track at 120 Hz that falls asleep after each step, its service played by the script
+/// given back.
+fn asleep_track() -> (Rig, Arc<ServiceScript>, TrackId) {
+    let mut rig = Rig::new(2, &FrameSettings::default());
+    let probe = Arc::new(Probe::default());
+    probe.sleep_after.store(true, Ordering::Release);
+    let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+    let service = main_service(&rig.scheduler, &script);
+    let main = rig.add_track("l2.asleep", Rate::whole(120), false, &probe, service);
+    (rig, script, main)
+}
+
 /// The deadline of the settings service is the loop's deadline, once its track sleeps, and the
 /// lot of service leaves at it, not before (amendment 7, point 13), in simulated time: the
 /// cycles at given instants, one just before the deadline, one at it.
 #[test]
 fn service_due_is_the_deadline_in_simulated_time() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let probe = Arc::new(Probe::default());
-        probe.sleep_after.store(true, Ordering::Release);
-        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
-        let service = main_service(&rig.scheduler, &script);
-        let main = rig.add_track("l2.asleep", Rate::whole(120), false, &probe, service);
+        let (mut rig, script, main) = asleep_track();
         let start = rig.conductor.time();
         // The first lot of service gives a deadline 80 ms later; the second, none.
         let due = Nanos(start.0 + 80 * MS);
         locked(&script.dues).push_back(Some(due));
         rig.ask_service(main);
         rig.settle(start);
-        let report = match rig
-            .conductor
-            .cycle(&rig.scheduler, &mut rig.services, start)
-        {
-            Ok(report) => report,
-            Err(error) => panic!("{error}"),
-        };
+        let report = rig.cycle(start);
         assert!(matches!(
             rig.conductor.tracks().get(main).map(|track| track.state),
             Some(TrackState::Asleep { .. })
@@ -119,10 +120,7 @@ fn service_due_is_the_deadline_in_simulated_time() {
         assert_eq!(lots.len(), 2, "{lots:?}");
         assert_eq!(rig.conductor.status().service_due_lots, 1);
         // The second gave no deadline: none any more.
-        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, due) {
-            Ok(report) => report,
-            Err(error) => panic!("{error}"),
-        };
+        let report = rig.cycle(due);
         assert_eq!(report.deadline, None, "{report:?}");
     });
 }
@@ -131,12 +129,7 @@ fn service_due_is_the_deadline_in_simulated_time() {
 #[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn service_due_wakes_the_conductor_once() {
     within(|| {
-        let mut rig = Rig::new(2, &FrameSettings::default());
-        let probe = Arc::new(Probe::default());
-        probe.sleep_after.store(true, Ordering::Release);
-        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
-        let service = main_service(&rig.scheduler, &script);
-        let main = rig.add_track("l2.asleep", Rate::whole(120), false, &probe, service);
+        let (mut rig, script, main) = asleep_track();
         // The first lot of service gives a deadline 80 ms later; the second, none.
         let due = Nanos(rig.scheduler.clock().now().0 + 80 * MS);
         locked(&script.dues).push_back(Some(due));
@@ -230,18 +223,7 @@ fn full_mailbox_holds_back_the_main_service() {
         let service = idle_service(&rig.scheduler);
         let held = rig.add_track("l2.held", Rate::whole(120), false, &held_probe, service);
         let _ = locked(&script.settings).track_born(held, "held");
-        let holding = Arc::new(AtomicBool::new(true));
-        let Some(graph) = rig.conductor.track_slots(held).map(|slots| slots.step) else {
-            panic!("the slots");
-        };
-        let hook = Holding {
-            graph,
-            wake_on: main,
-            holding: Arc::clone(&holding),
-        };
-        if let Err(error) = rig.conductor.set_track_hook(held, Some(Box::new(hook))) {
-            panic!("{error}");
-        }
+        let holding = rig.hold_at_home(held, main);
         for value in 1..=6 {
             script.write("trial.track.weight@held", value);
         }
@@ -411,18 +393,7 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         let images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &images));
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
-        let Some(graph) = rig.conductor.track_slots(held).map(|slots| slots.step) else {
-            panic!("the slots");
-        };
-        let holding = Arc::new(AtomicBool::new(true));
-        let hook = Holding {
-            graph,
-            wake_on: main,
-            holding: Arc::clone(&holding),
-        };
-        if let Err(error) = rig.conductor.set_track_hook(held, Some(Box::new(hook))) {
-            panic!("{error}");
-        }
+        let holding = rig.hold_at_home(held, main);
         // The held track's mailbox fills, a third version waits on the route: the main
         // service is held back by the held track, not by the main one.
         for value in 1..=3 {
@@ -485,18 +456,7 @@ fn full_mailbox_of_the_master_never_blocks_lockstep() {
         let service = idle_service(&rig.scheduler);
         let other = rig.add_track("l2.other", Rate::whole(120), false, &other_probe, service);
         let _ = locked(&script.settings).track_born(other, "other");
-        let Some(graph) = rig.conductor.track_slots(other).map(|slots| slots.step) else {
-            panic!("the slots");
-        };
-        let holding = Arc::new(AtomicBool::new(true));
-        let hook = Holding {
-            graph,
-            wake_on: main,
-            holding: Arc::clone(&holding),
-        };
-        if let Err(error) = rig.conductor.set_track_hook(other, Some(Box::new(hook))) {
-            panic!("{error}");
-        }
+        let holding = rig.hold_at_home(other, main);
         let start = rig.conductor.time();
         let images = Arc::new(ImageProbe::default());
         let graph = rig.install(image_graph(&rig.scheduler, &images));

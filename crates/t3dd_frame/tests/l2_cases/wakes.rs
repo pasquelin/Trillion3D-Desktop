@@ -2,7 +2,7 @@
 //! in flight whatever the mode of the tracks, a lot another track waits on, never a service
 //! held back; and a lot that comes back just before a wait, for each way of waiting.
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,8 +20,8 @@ use crate::l2_common::scenarios::{
     LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
 };
 use crate::l2_common::{
-    Holding, ImageProbe, LotSeen, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config,
-    idle_service, image_graph, locked, main_service, spec, within, within_alone,
+    ImageProbe, LotSeen, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, idle_service,
+    image_graph, locked, main_service, spec, within, within_alone,
 };
 
 /// The bound of a loop of these tests: long past what each needs.
@@ -258,17 +258,7 @@ fn held_service_sleeps_instead_of_spinning() {
         let service = idle_service(&rig.scheduler);
         let held = rig.add_track("l2.held", Rate::whole(120), false, &held_probe, service);
         let _ = locked(&script.settings).track_born(held, "held");
-        let Some(graph) = rig.conductor.track_slots(held).map(|slots| slots.step) else {
-            panic!("the slots");
-        };
-        let hook = Holding {
-            graph,
-            wake_on: main,
-            holding: Arc::new(AtomicBool::new(true)),
-        };
-        if let Err(error) = rig.conductor.set_track_hook(held, Some(Box::new(hook))) {
-            panic!("{error}");
-        }
+        rig.hold_at_home(held, main);
         // Three versions for the held track: two fill its mailbox, the third waits on the
         // route; the third lot of service gives a deadline already past.
         for value in 1..=3 {

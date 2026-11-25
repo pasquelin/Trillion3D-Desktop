@@ -18,9 +18,9 @@ use t3dd_collections::intern;
 use t3dd_ecs::{EcsFacts, EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, FrameConductor, FrameSettings, ImageInput, ImageReport,
-    ImageRequest, LotChoice, NoServices, OutputId, OutputStage, ParkWaiter, TrackGraphs, TrackHook,
-    TrackLot,
+    ConductorDrive, ConductorWaiter, CycleReport, FrameConductor, FrameSettings, ImageInput,
+    ImageReport, ImageRequest, LotChoice, NoServices, OutputId, OutputStage, ParkWaiter,
+    TrackGraphs, TrackHook, TrackLot,
 };
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_settings::PublishedCopies;
@@ -62,6 +62,12 @@ impl<'a> Lift<'a> {
     /// Sets `flag` to `value` at the drop.
     pub fn new(flag: &'a AtomicBool, value: bool) -> Self {
         Self { flag, value }
+    }
+
+    /// Sets the hold `flag` now, and clears it at the drop.
+    pub fn holding(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::Release);
+        Self::new(flag, false)
     }
 }
 
@@ -783,13 +789,14 @@ impl Rig {
         slot
     }
 
-    /// One cycle at `now`.
-    pub fn cycle(&mut self, now: Nanos) {
-        if let Err(error) = self
+    /// One cycle at `now`, and what it did.
+    pub fn cycle(&mut self, now: Nanos) -> CycleReport {
+        match self
             .conductor
             .cycle(&self.scheduler, &mut self.services, now)
         {
-            panic!("a cycle failed: {error}");
+            Ok(report) => report,
+            Err(error) => panic!("a cycle failed: {error}"),
         }
     }
 
@@ -846,6 +853,24 @@ impl Rig {
         if let Some(lot) = self.conductor.track_lot(track) {
             lot.wants_service = true;
         }
+    }
+
+    /// Gives `track` a `Holding` hook: held at home, waiting on `wake_on`, while the flag it
+    /// gives back is set (set at first).
+    pub fn hold_at_home(&mut self, track: TrackId, wake_on: TrackId) -> Arc<AtomicBool> {
+        let Some(graph) = self.conductor.track_slots(track).map(|slots| slots.step) else {
+            panic!("the slots");
+        };
+        let holding = Arc::new(AtomicBool::new(true));
+        let hook = Holding {
+            graph,
+            wake_on,
+            holding: Arc::clone(&holding),
+        };
+        if let Err(error) = self.conductor.set_track_hook(track, Some(Box::new(hook))) {
+            panic!("{error}");
+        }
+        holding
     }
 }
 
