@@ -16,12 +16,12 @@ use t3dd_frame::conductor::{
 use t3dd_frame::ring::FrameRing;
 use t3dd_tasks::{GraphSlot, Scheduler};
 
+use crate::l2_common::scenarios::{
+    LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
+};
 use crate::l2_common::{
     Holding, ImageProbe, LotSeen, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config,
     idle_service, image_graph, locked, main_service, spec, within, within_alone,
-};
-use super::simulated::{
-    LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
 };
 
 /// The bound of a loop of these tests: long past what each needs.
@@ -431,24 +431,10 @@ fn long_images_try(stages: Stages) -> Result<(), String> {
         long,
         master,
         wall,
-        asked,
         ..
     } = long_stages(stages);
     long.spin_ns.store(30 * MS, Ordering::Release);
     let origin = (Instant::now(), rig.scheduler.clock().now());
-    if stages == Stages::MasterDeclaredSecond {
-        assert_eq!(
-            rig.conductor.phase_master().map(|(master, _)| master),
-            Some(master),
-            "the master, declared second"
-        );
-    }
-    // One step an image of 144 Hz: 1 + 1 + the stages, or what was asked when more.
-    let effective = (2 + rig.conductor.stage_count()).max(asked);
-    assert_eq!(
-        rig.conductor.pipeline_slots(track),
-        Some((asked, effective))
-    );
     let counting = Arc::clone(&probe);
     rig.run_until(BOUND, move || counting.count_of(track) >= 40);
     assert!(probe.count_of(track) >= 40);

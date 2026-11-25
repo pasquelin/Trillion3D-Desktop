@@ -181,8 +181,10 @@ profiler_capture() {
 }
 
 # The tests of the conductor (lot frame-L2) that bound a duration of real time: the timing of
-# the steps and of the waits on a machine at rest (frame.md amendment 9, point 34). Their
-# logic is proven in simulated time by the ordinary tests (`l2_cases::simulated`).
+# the steps and of the waits on a machine at rest (frame.md amendment 9, point 34). The logic
+# of the conductor is proven in simulated time by the ordinary tests (`l2_cases::simulated`);
+# the master leaving its newest slot when its images come back late (point 30) and the timing
+# of the waiters, only here.
 frame_realtime_tests="l2_cases::wakes::stage_faster_than_steps_keeps_its_rate
 l2_cases::wakes::returned_lot_wakes_the_conductor_in_run
 l2_cases::wakes::step_lots_do_not_wake_a_conductor_waiting_for_an_image
@@ -190,12 +192,25 @@ l2_cases::wakes::images_longer_than_their_period_never_delay_the_steps
 l2_cases::wakes::a_stage_of_every_step_skips_nothing
 l2_cases::wait::helper_sleep_waiter_wakes_early_and_on_time
 l2_cases::wait::helper_sleep_waiter_without_a_free_helper_keeps_its_deadline
-l2_cases::wait::sliced_helpers_keep_time_and_end_within_a_slice"
+l2_cases::wait::sliced_helpers_keep_time_and_end_within_a_slice
+l2_cases::settings::service_due_wakes_the_conductor_once"
+
+# The mark those tests carry in the sources of t3dd_frame, which leaves them out of a plain
+# `cargo test`.
+frame_realtime_mark='#[ignore = "real-time timing'
 
 # Runs each test of `frame_realtime_tests` alone, all of them even when one fails, and fails
-# at the end if one failed or did not run.
+# at the end if one failed or did not run. First, the list must count as many tests as the
+# sources carry marks: a test marked and left out of the list would run nowhere.
 frame_realtime() {
-    local test failed=""
+    local test failed="" listed marked
+    listed=$(($(printf '%s\n' "$frame_realtime_tests" | wc -l)))
+    marked=$(($(grep -rF "$frame_realtime_mark" crates/t3dd_frame | wc -l)))
+    if [ "$listed" -ne "$marked" ]; then
+        printf 'frame_realtime_tests lists %s tests, the sources of t3dd_frame mark %s\n' \
+            "$listed" "$marked" >&2
+        return 1
+    fi
     for test in $frame_realtime_tests; do
         run_ignored_test t3dd_frame "$test" --arg cargo_args --test --arg cargo_args l2_conductor \
             || failed="$failed $test"
@@ -287,7 +302,7 @@ step() {
             set -- profiler_capture ;;
         frame-realtime)
             description="the tests of the conductor that bound a duration of real time, each alone (a machine at rest)"
-            shown="cargo xtask call dev.ignored_test.run, each test of \$frame_realtime_tests of t3dd_frame (--test l2_conductor)"
+            shown="the list of tests counted against the marks of the sources, then cargo xtask call dev.ignored_test.run of t3dd_frame (--test l2_conductor), for each of: $(printf '%s' "$frame_realtime_tests" | tr '\n' ' ')"
             set -- frame_realtime ;;
         bench)
             description="the projects of bench/, outside the workspace: format, lints of their manifests, lints, tests, licences"

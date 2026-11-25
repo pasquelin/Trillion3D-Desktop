@@ -77,7 +77,58 @@ fn settings_mailbox_moves_allocate_nothing() {
     });
 }
 
+/// The deadline of the settings service is the loop's deadline, once its track sleeps, and the
+/// lot of service leaves at it, not before (amendment 7, point 13), in simulated time: the
+/// cycles at given instants, one just before the deadline, one at it.
 #[test]
+fn service_due_is_the_deadline_in_simulated_time() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        probe.sleep_after.store(true, Ordering::Release);
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.asleep", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        // The first lot of service gives a deadline 80 ms later; the second, none.
+        let due = Nanos(start.0 + 80 * MS);
+        locked(&script.dues).push_back(Some(due));
+        rig.ask_service(main);
+        rig.settle(start);
+        let report = match rig
+            .conductor
+            .cycle(&rig.scheduler, &mut rig.services, start)
+        {
+            Ok(report) => report,
+            Err(error) => panic!("{error}"),
+        };
+        assert!(matches!(
+            rig.conductor.tracks().get(main).map(|track| track.state),
+            Some(TrackState::Asleep { .. })
+        ));
+        assert_eq!(locked(&script.lots).len(), 1, "the lot asked");
+        assert_eq!(report.deadline, Some(due), "the deadline of the service");
+        // Nothing out: the loop would sleep to the deadline, woken by nothing.
+        assert_eq!(rig.conductor.in_flight(), 0);
+        assert_eq!(rig.conductor.wakes_awaited(report.deadline).1, Some(due));
+        // Just before it, no lot of service; at it, one.
+        rig.settle(Nanos(due.0 - 1));
+        assert_eq!(locked(&script.lots).len(), 1, "not before its deadline");
+        rig.settle(due);
+        let lots = locked(&script.lots).clone();
+        assert_eq!(lots.len(), 2, "{lots:?}");
+        assert_eq!(rig.conductor.status().service_due_lots, 1);
+        // The second gave no deadline: none any more.
+        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, due) {
+            Ok(report) => report,
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(report.deadline, None, "{report:?}");
+    });
+}
+
+#[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
 fn service_due_wakes_the_conductor_once() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());

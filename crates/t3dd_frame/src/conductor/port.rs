@@ -37,10 +37,20 @@ impl LotKind {
     }
 }
 
-/// A set of kinds of lots, one bit a kind: those whose return wakes the conductor
-/// (`FrameConductor::wakes_awaited`).
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+/// A set of kinds of lots, one bit a kind: those whose return would wake a sleep of the
+/// conductor (`FrameConductor::wakes_awaited`), which each port of end is given before the
+/// conductor sleeps, and filters the returns by (amendment 9, point 17).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct LotKinds(pub(crate) u8);
+
+impl core::fmt::Debug for LotKinds {
+    /// The kinds it holds, by name.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_set()
+            .entries(LotKind::ALL.into_iter().filter(|&kind| self.has(kind)))
+            .finish()
+    }
+}
 
 impl LotKinds {
     /// No kind.
@@ -193,8 +203,70 @@ impl CompletionPort for FrameCompletionPort {
             self.lost.fetch_add(1, Ordering::Relaxed);
         }
         let kinds = LotKinds(self.wake_on_return.load(Ordering::SeqCst));
-        if notify || kind.is_none_or(|kind| kinds.has(kind)) {
+        if wakes(kind, notify, kinds) {
             self.wake.wake();
         }
+    }
+}
+
+/// Whether a lot of `kind` that comes back wakes the conductor: it asked to at its launch
+/// (`notify`), or its kind is among `kinds`, those the conductor awaits; a lot of no kind
+/// known always does.
+#[inline]
+fn wakes(kind: Option<LotKind>, notify: bool, kinds: LotKinds) -> bool {
+    notify || kind.is_none_or(|kind| kinds.has(kind))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    use t3dd_settings::PublishedCopies;
+
+    use super::*;
+    use crate::conductor::output::OutputId;
+
+    /// The filter of the returns (amendment 9, point 17): a lot that did not ask to wake the
+    /// conductor wakes it only when its kind is awaited.
+    #[test]
+    fn a_return_wakes_only_when_asked_or_awaited() {
+        let images = LotKinds::NONE.with(LotKind::Image);
+        assert!(!wakes(Some(LotKind::Step), false, images));
+        assert!(!wakes(Some(LotKind::Service), false, images));
+        assert!(wakes(Some(LotKind::Image), false, images));
+        assert!(wakes(Some(LotKind::Step), true, images));
+        assert!(wakes(None, false, LotKinds::NONE));
+        for kind in LotKind::ALL {
+            assert!(wakes(Some(kind), false, LotKinds::ALL));
+            assert!(!wakes(Some(kind), false, LotKinds::NONE));
+        }
+        assert_eq!(format!("{images:?}"), "{Image}");
+        assert_eq!(format!("{:?}", LotKinds::ALL), "{Step, Service, Image}");
+    }
+
+    /// The port wakes the conductor by the kinds it was last given: an image that did not ask
+    /// to wake it wakes it only once images are awaited.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[test]
+    fn the_port_wakes_by_the_kinds_it_was_given() {
+        let woken = Arc::new(AtomicBool::new(false));
+        let Some(capacity) = core::num::NonZeroUsize::new(4) else {
+            panic!("a capacity");
+        };
+        let wake = WakeHandle::of_flagged_thread(Arc::clone(&woken));
+        let port = FrameCompletionPort::new(capacity, wake);
+        let image = || {
+            let mut input = ImageInput::new(OutputId(0), PublishedCopies::default(), 1, 1);
+            input.prepare(false);
+            Box::new(input)
+        };
+        port.set_wake_on_return(LotKinds::NONE.with(LotKind::Step));
+        port.finish(image(), &RunReport::default(), RunOutcome::Done);
+        assert!(!woken.load(Ordering::SeqCst), "an image not awaited");
+        port.set_wake_on_return(LotKinds::NONE.with(LotKind::Image));
+        port.finish(image(), &RunReport::default(), RunOutcome::Done);
+        assert!(woken.load(Ordering::SeqCst), "an image awaited");
+        assert_eq!(port.lost(), 0);
     }
 }

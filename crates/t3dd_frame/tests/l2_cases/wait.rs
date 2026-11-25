@@ -82,9 +82,12 @@ fn a_deadline_already_past_measures_nothing() {
         let helper = helpers(&scheduler, 2, 16);
         let waiters: [Box<dyn ConductorWaiter>; 2] = [Box::new(park), Box::new(helper)];
         for mut waiter in waiters {
-            wait_to(&mut *waiter, clock, Nanos(clock.now().0 + 2 * MS));
+            // One wake measured first: a deadline already past when the wait begins, the
+            // thread paused meanwhile, measures nothing, and is tried again.
+            while waiter.precision().samples == 0 {
+                wait_to(&mut *waiter, clock, Nanos(clock.now().0 + 2 * MS));
+            }
             let before = waiter.precision().samples;
-            assert!(before >= 1);
             assert_eq!(waiter.wait_until(Some(Nanos(0))), WakeCause::Deadline);
             assert_eq!(waiter.precision().samples, before, "nothing measured");
         }

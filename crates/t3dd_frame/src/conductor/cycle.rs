@@ -1371,7 +1371,8 @@ impl FrameConductor {
 
     /// What a sleep after the last cycle, until `deadline` (its `CycleReport::deadline`), would
     /// be woken by, read without sleeping (amendment 9, points 17 and 34): what the loop asks
-    /// before it sleeps, public so that its waits are proven in simulated time.
+    /// before it sleeps, public so that its waits are proven in simulated time. Read just after
+    /// a cycle: it is from the instant of the last one.
     ///
     /// The kinds of lots in flight whose return would change what the conductor does before
     /// `deadline`: a lot of service; a lot of steps whose next step is due by then or that

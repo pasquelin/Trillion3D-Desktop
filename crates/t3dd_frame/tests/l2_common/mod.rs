@@ -3,6 +3,7 @@
 //! stages made of one exclusive node each, a test stage at a cadence of its own, and the
 //! settings of the tests. The one test program of the lot uses all of it.
 
+pub mod scenarios;
 pub mod settings;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -848,16 +849,20 @@ impl Rig {
     }
 }
 
+/// The images of `output` launched so far.
+pub fn images_made(rig: &Rig, output: OutputId) -> u64 {
+    rig.conductor
+        .output_images(output)
+        .map_or(0, |(made, _)| made)
+}
+
 /// Cycles at `now` until every lot and image is back but a held image of `held`: what `now`
 /// makes due is played, and taken back.
 pub fn settle_but_held(rig: &mut Rig, now: Nanos, held: OutputId, held_images: &ImageProbe) {
     let started = Instant::now();
     rig.cycle(now);
     loop {
-        let made = rig
-            .conductor
-            .output_images(held)
-            .map_or(0, |(made, _)| made);
+        let made = images_made(rig, held);
         let out = made.saturating_sub(held_images.done.load(Ordering::Acquire));
         if rig.conductor.in_flight() as u64 <= out {
             return;

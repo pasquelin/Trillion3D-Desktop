@@ -4,19 +4,21 @@
 //! `wakes.rs` show of the timing on a machine at rest, these show of the rules on any machine:
 //! no blocking, a lot of steps leaves at the cycle of its step, no wake for a lot of steps due
 //! after the next pass of a stage, the same waits an image whatever the tracks. The rigs of
-//! each scenario are set up here, for both.
+//! each scenario are set up in `l2_common::scenarios`, for both.
 
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::{Nanos, Rate, TrackId};
+use t3dd_base::{Nanos, Rate};
 use t3dd_frame::conductor::{ConductorStatus, FrameSettings, LotKind, MAIN_OUTPUT, OutputId};
 use t3dd_frame::ring::FrameRing;
 
-use crate::l2_common::settings::key;
+use crate::l2_common::scenarios::{
+    LongStages, ManyTracks, Recorded, Stages, long_stages, many_tracks, recorded, shown_steps,
+};
 use crate::l2_common::{
-    ImageProbe, Lift, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, locked,
-    settle_but_held, wait_for, within,
+    Holding, ImageProbe, Lift, Probe, Rig, STEP_120, TestStage, idle_service, image_graph,
+    images_made, settle_but_held, wait_for, within,
 };
 
 /// The cycles a long image is held: four steps at 120 Hz, about 33 ms, longer than the period
@@ -36,115 +38,25 @@ struct Long<'a> {
 
 impl Long<'_> {
     /// One cycle at `now`, every lot and image taken back but the long image while it is held:
-    /// let go once it has been out `LONG_CYCLES` cycles, then waited for.
+    /// let go once it has been out `LONG_CYCLES` cycles, then waited for. The next image, were
+    /// it to leave at this cycle, is held in its turn: every image of the stage is long.
     fn cycle(&mut self, rig: &mut Rig, now: Nanos) {
-        let made = rig
-            .conductor
-            .output_images(self.output)
-            .map_or(0, |(made, _)| made);
+        let made = images_made(rig, self.output);
         if made > self.images.done.load(Ordering::Acquire) {
             self.out_for += 1;
         } else {
             self.out_for = 0;
         }
-        let held = self.out_for < LONG_CYCLES;
-        self.images.hold.store(held, Ordering::Release);
-        if !held {
+        self.images.hold.store(true, Ordering::Release);
+        if self.out_for >= LONG_CYCLES {
+            self.images.hold.store(false, Ordering::Release);
             wait_for("the long image", || {
                 self.images.done.load(Ordering::Acquire) >= made
             });
+            self.images.hold.store(true, Ordering::Release);
+            self.out_for = 0;
         }
         settle_but_held(rig, now, self.output, self.images);
-    }
-}
-
-/// The stages of a try with long images, under a track at 120 Hz: here, and in the real-time
-/// test of `wakes.rs`, which gives the images their length.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Stages {
-    /// One stage at 144 Hz, its images long, with `frame.pipeline.slots` asked.
-    One(usize),
-    /// The master at 144 Hz, its images long; a second at 60 Hz, quick.
-    MasterLong,
-    /// The master at 144 Hz, quick; a second at 60 Hz, its images long. When the master's
-    /// images come back late (in real time, on a loaded machine), the master leaves its newest
-    /// slot rather than let the track want one (amendment 9, point 30; without that rule, a
-    /// load of 70 to 100 blocked the track at every try).
-    SecondLong,
-    /// A stage at 144 Hz, quick, declared first; the master at 144 Hz, its images long,
-    /// declared second: it still reads first in the ring (amendment 9, point 29).
-    MasterDeclaredSecond,
-}
-
-/// A try of `Stages`, set up, before its first cycle.
-pub(super) struct LongStages {
-    /// The rig.
-    pub(super) rig: Rig,
-    /// What the steps of the track record.
-    pub(super) probe: Arc<Probe>,
-    /// The track, at 120 Hz.
-    pub(super) track: TrackId,
-    /// The time the track and the stages start from.
-    pub(super) start: Nanos,
-    /// What the images of the long stage record.
-    pub(super) long: Arc<ImageProbe>,
-    /// The master.
-    pub(super) master: OutputId,
-    /// The second stage, if any.
-    pub(super) wall: Option<OutputId>,
-    /// The slots asked (`frame.pipeline.slots`).
-    pub(super) asked: usize,
-}
-
-/// Sets up a try of `stages` under a track at 120 Hz, with room for the steps published while
-/// an image is long: no back-pressure holds them.
-pub(super) fn long_stages(stages: Stages) -> LongStages {
-    let defaults = FrameSettings::default();
-    let asked = match stages {
-        Stages::One(slots) => slots,
-        Stages::MasterLong | Stages::SecondLong | Stages::MasterDeclaredSecond => {
-            defaults.pipeline_slots
-        }
-    };
-    let settings = FrameSettings {
-        max_pending_ticks: Some(64),
-        max_backlog_ticks: Some(256),
-        pipeline_slots: asked,
-        ..defaults
-    };
-    let mut rig = Rig::new(4, &settings);
-    let probe = Arc::new(Probe::default());
-    let service = idle_service(&rig.scheduler);
-    let track = rig.add_track("l2.on_time", Rate::whole(120), false, &probe, service);
-    let start = rig.conductor.time();
-    let long = Arc::new(ImageProbe::default());
-    let quick = Arc::new(ImageProbe::default());
-    let (first, second) = match stages {
-        Stages::One(_) => (&long, None),
-        Stages::MasterLong | Stages::MasterDeclaredSecond => (&long, Some(&quick)),
-        Stages::SecondLong => (&quick, Some(&long)),
-    };
-    let declared_first = (stages == Stages::MasterDeclaredSecond).then(|| {
-        let graph = rig.install(image_graph(&rig.scheduler, &quick));
-        rig.add_stage(key("wall"), TestStage::new(graph, 144, start))
-    });
-    let graph = rig.install(image_graph(&rig.scheduler, first));
-    let master = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
-    let wall = declared_first.or_else(|| {
-        second.map(|images| {
-            let graph = rig.install(image_graph(&rig.scheduler, images));
-            rig.add_stage(key("wall"), TestStage::new(graph, 60, start))
-        })
-    });
-    LongStages {
-        rig,
-        probe,
-        track,
-        start,
-        long,
-        master,
-        wall,
-        asked,
     }
 }
 
@@ -194,12 +106,25 @@ fn long_images_in_simulated_time(stages: Stages) {
         out_for: 0,
     };
     for step in 0..CYCLES {
-        held.cycle(&mut rig, Nanos(start.0 + step * STEP_120));
+        let now = Nanos(start.0 + step * STEP_120);
+        held.cycle(&mut rig, now);
         // The lot of the step due left at this cycle, and came back: no step waits.
         assert_eq!(
             probe.count_of(track) as u64,
             step + 1,
             "{stages:?}: the step {step} at its cycle"
+        );
+        // The loop would sleep at most to the next step, whatever image is out (points 19 and
+        // 23): read after one more cycle at the same instant, which launches nothing.
+        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
+            Ok(report) => report,
+            Err(error) => panic!("{error}"),
+        };
+        let next_step = start.0 + (step + 1) * STEP_120;
+        let (_, until) = rig.conductor.wakes_awaited(report.deadline);
+        assert!(
+            until.is_some_and(|until| until.0 <= next_step),
+            "{stages:?}: at the step {step}, a sleep to {until:?}, the next step at {next_step}"
         );
     }
     assert!(long.images_count() >= 8, "{stages:?}: the long images left");
@@ -218,71 +143,6 @@ fn long_images_in_simulated_time(stages: Stages) {
             "{stages:?}: {skipped:?} steps skipped"
         );
     }
-}
-
-/// A try of a recording that shows every step, set up, before its first cycle: a track at
-/// 120 Hz under a quick master at 144 Hz and a recording at 60 Hz whose images are long; here,
-/// and in the real-time test of `wakes.rs`, which gives the images their length.
-pub(super) struct Recorded {
-    /// The rig.
-    pub(super) rig: Rig,
-    /// What the steps of the track record.
-    pub(super) probe: Arc<Probe>,
-    /// The track, at 120 Hz.
-    pub(super) track: TrackId,
-    /// The time the track and the stages start from.
-    pub(super) start: Nanos,
-    /// What the images of the recording record.
-    pub(super) long: Arc<ImageProbe>,
-    /// The recording.
-    pub(super) recorder: OutputId,
-    /// The steps pending at most, in force on the track's clock: the limit asked, if any.
-    pub(super) limit: u32,
-}
-
-/// Sets up a try of a recording that shows every step, with `settings`.
-pub(super) fn recorded(settings: &FrameSettings) -> Recorded {
-    let mut rig = Rig::new(4, settings);
-    let probe = Arc::new(Probe::default());
-    let service = idle_service(&rig.scheduler);
-    let track = rig.add_track("l2.recorded", Rate::whole(120), false, &probe, service);
-    let start = rig.conductor.time();
-    let quick = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &quick));
-    rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
-    let long = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &long));
-    let mut recording = TestStage::new(graph, 60, start);
-    recording.every_step = true;
-    let recorder = rig.add_stage(key("recording"), recording);
-    let limit = rig
-        .conductor
-        .tracks()
-        .get(track)
-        .map(|track| track.clock.limits().max_pending_ticks);
-    let Some(limit) = limit else {
-        panic!("the track");
-    };
-    if let Some(asked) = settings.max_pending_ticks {
-        assert_eq!(limit, asked, "the limit asked is the one in force");
-    }
-    Recorded {
-        rig,
-        probe,
-        track,
-        start,
-        long,
-        recorder,
-        limit,
-    }
-}
-
-/// The steps the images of `images` showed, all told.
-pub(super) fn shown_steps(images: &ImageProbe) -> u64 {
-    locked(&images.images)
-        .iter()
-        .map(|image| u64::from(image.ticks()))
-        .sum()
 }
 
 /// A stage that must show every step never skips one, in simulated time (`frame.md`
@@ -360,51 +220,6 @@ fn every_step_in_simulated_time(settings: &FrameSettings) -> ConductorStatus {
     status
 }
 
-/// `tracks` tracks at 120 steps a second and a stage at 240 images a second, set up, before
-/// their first cycle; here, and in the real-time test of `wakes.rs`, which gives the steps and
-/// the images their length.
-pub(super) struct ManyTracks {
-    /// The rig.
-    pub(super) rig: Rig,
-    /// What the steps of the tracks record.
-    pub(super) probe: Arc<Probe>,
-    /// The time the tracks and the stage start from.
-    pub(super) start: Nanos,
-    /// What the images of the stage record.
-    pub(super) images: Arc<ImageProbe>,
-    /// The stage, which still asks for a late image rather than skip it.
-    pub(super) output: OutputId,
-}
-
-/// Sets up `tracks` tracks at 120 steps a second under a stage at 240 images a second.
-pub(super) fn many_tracks(tracks: u16) -> ManyTracks {
-    let mut rig = Rig::new(4, &FrameSettings::default());
-    let probe = Arc::new(Probe::default());
-    for rank in 0..tracks {
-        let service = idle_service(&rig.scheduler);
-        let _ = rig.add_track(
-            &format!("l2.many{rank}"),
-            Rate::whole(120),
-            false,
-            &probe,
-            service,
-        );
-    }
-    let start = rig.conductor.time();
-    let images = Arc::new(ImageProbe::default());
-    let graph = rig.install(image_graph(&rig.scheduler, &images));
-    let mut stage = TestStage::new(graph, 240, start);
-    stage.catch_up = true;
-    let output = rig.add_stage(MAIN_OUTPUT, stage);
-    ManyTracks {
-        rig,
-        probe,
-        start,
-        images,
-        output,
-    }
-}
-
 /// The length of an image of `wakes_in_simulated_time`: 2 ms, less than the period of its
 /// stage at 240 images a second.
 const IMAGE_NS: u64 = 2_000_000;
@@ -432,31 +247,30 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
         output,
         ..
     } = many_tracks(tracks);
-    let made = |rig: &Rig| {
-        rig.conductor
-            .output_images(output)
-            .map_or(0, |(made, _)| made)
-    };
     let mut waits = Waits::default();
     let mut now = start;
     // The instant the image in flight comes back.
     let mut image_back: Option<Nanos> = None;
     images.hold.store(true, Ordering::Release);
+    // The image let go even when an assertion fails first.
+    let _lift = Lift::new(&images.hold, false);
     while waits.images < 120 {
-        // The image back by now: let go, waited for, taken back by this cycle.
+        // The image back by now: let go, then waited for at the port (the lots of steps of the
+        // cycle before are there already), so that this cycle takes it back.
         if image_back.is_some_and(|back| back <= now) {
             images.hold.store(false, Ordering::Release);
-            let out = made(&rig);
-            wait_for("the image", || images.done.load(Ordering::Acquire) >= out);
+            wait_for("the image", || {
+                rig.conductor.lots_back() >= rig.conductor.in_flight()
+            });
             images.hold.store(true, Ordering::Release);
             image_back = None;
         }
-        let before = made(&rig);
+        let before = images_made(&rig, output);
         let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
             Ok(report) => report,
             Err(error) => panic!("{error}"),
         };
-        if made(&rig) > before {
+        if images_made(&rig, output) > before {
             image_back = Some(Nanos(now.0 + IMAGE_NS));
             waits.images += 1;
         }
@@ -481,7 +295,6 @@ fn wakes_in_simulated_time(tracks: u16) -> Waits {
         };
         now = Nanos(next.0.max(now.0 + 1));
     }
-    images.hold.store(false, Ordering::Release);
     waits
 }
 
@@ -499,5 +312,113 @@ fn step_lots_do_not_wake_a_conductor_waiting_for_an_image_in_simulated_time() {
         assert_eq!(one.waits, eight.waits, "one track {one:?}, eight {eight:?}");
         // About two waits an image: to its return, then to the next pass of its stage.
         assert!(one.waits <= 3 * one.images, "{one:?}");
+    });
+}
+
+/// Whether, a lot of a track B at 1 Hz held out, the loop would be woken by the return of a lot
+/// of steps; `waiting`: a track A waits on B by its hook (« not yet »). A third track, at
+/// 120 Hz, gives the loop a deadline long before B's next step.
+fn steps_awaited_with_a_lot_held(waiting: bool) -> bool {
+    let mut rig = Rig::new(4, &FrameSettings::default());
+    let waiting_probe = Arc::new(Probe::default());
+    let awaited_probe = Arc::new(Probe::default());
+    let pacing_probe = Arc::new(Probe::default());
+    let service = idle_service(&rig.scheduler);
+    let a = rig.add_track(
+        "l2.waiting",
+        Rate::whole(120),
+        false,
+        &waiting_probe,
+        service,
+    );
+    let service = idle_service(&rig.scheduler);
+    let b = rig.add_track("l2.awaited", Rate::whole(1), false, &awaited_probe, service);
+    let service = idle_service(&rig.scheduler);
+    let _c = rig.add_track("l2.pacing", Rate::whole(120), false, &pacing_probe, service);
+    if waiting {
+        let Some(graph) = rig.conductor.track_slots(a).map(|slots| slots.step) else {
+            panic!("the slots");
+        };
+        let hook = Holding {
+            graph,
+            wake_on: b,
+            holding: Arc::new(AtomicBool::new(true)),
+        };
+        if let Err(error) = rig.conductor.set_track_hook(a, Some(Box::new(hook))) {
+            panic!("{error}");
+        }
+    }
+    awaited_probe.hold.store(true, Ordering::Release);
+    let _lift = Lift::new(&awaited_probe.hold, false);
+    let start = rig.conductor.time();
+    rig.cycle(start);
+    // Every lot back but B's, then taken back: the deadline is the pacing track's next step.
+    wait_for("every lot back but B's", || {
+        rig.conductor.lots_back() + 1 >= rig.conductor.in_flight()
+    });
+    let report = match rig
+        .conductor
+        .cycle(&rig.scheduler, &mut rig.services, start)
+    {
+        Ok(report) => report,
+        Err(error) => panic!("{error}"),
+    };
+    assert!(rig.conductor.in_flight_of(b), "B's lot out");
+    assert_eq!(rig.conductor.in_flight(), 1, "B's lot alone");
+    let (kinds, _) = rig.conductor.wakes_awaited(report.deadline);
+    kinds.has(LotKind::Step)
+}
+
+/// A lot another track waits on wakes the loop by its return, even when its own next step is
+/// due long after the deadline (`frame.md` amendment 9, point 2), in simulated time; not
+/// awaited when no track waits on it.
+#[test]
+fn a_lot_another_track_waits_on_is_awaited_in_simulated_time() {
+    within(|| {
+        assert!(steps_awaited_with_a_lot_held(true), "waited on: awaited");
+        assert!(!steps_awaited_with_a_lot_held(false), "waited on by none");
+    });
+}
+
+/// Whether, an image of a stage at `hz` held out under a track at 30 Hz, the loop would be
+/// woken by its return.
+fn image_awaited_with_a_stage_at(hz: u32) -> bool {
+    let mut rig = Rig::new(4, &FrameSettings::default());
+    let probe = Arc::new(Probe::default());
+    let service = idle_service(&rig.scheduler);
+    let _track = rig.add_track("l2.slow", Rate::whole(30), false, &probe, service);
+    let start = rig.conductor.time();
+    let images = Arc::new(ImageProbe::default());
+    let graph = rig.install(image_graph(&rig.scheduler, &images));
+    let output = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, hz, start));
+    images.hold.store(true, Ordering::Release);
+    let _lift = Lift::new(&images.hold, false);
+    settle_but_held(&mut rig, start, output, &images);
+    assert_eq!(images_made(&rig, output), 1, "the image out");
+    let report = match rig
+        .conductor
+        .cycle(&rig.scheduler, &mut rig.services, start)
+    {
+        Ok(report) => report,
+        Err(error) => panic!("{error}"),
+    };
+    let (kinds, _) = rig.conductor.wakes_awaited(report.deadline);
+    kinds.has(LotKind::Image)
+}
+
+/// An image in flight whose stage is due again before the deadline wakes the loop by its
+/// return (`frame.md` amendment 9, point 1), in simulated time: a stage at 240 images a second
+/// under a track at 30 Hz; not one due again only after the deadline, at 10 images a second.
+#[test]
+fn an_image_due_again_before_the_deadline_is_awaited_in_simulated_time() {
+    within(|| {
+        assert!(
+            image_awaited_with_a_stage_at(240),
+            "due again before the deadline"
+        );
+        assert!(
+            !image_awaited_with_a_stage_at(10),
+            "due again after the deadline"
+        );
     });
 }

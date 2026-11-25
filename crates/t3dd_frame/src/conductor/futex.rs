@@ -150,14 +150,17 @@ mod tests {
         assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
         assert!(clock.now() < far);
         // At a deadline, without a wake: on time, and measured (a signal may end a wait
-        // early: it is waited again).
-        let near = Nanos(clock.now().0 + 2_000_000);
-        let mut cause = waiter.wait_until(Some(near));
-        while cause == WakeCause::Woken && clock.now() < near {
-            cause = waiter.wait_until(Some(near));
+        // early: it is waited again). A deadline already past when the wait begins, the thread
+        // paused meanwhile, measures nothing: tried again until one is measured.
+        while waiter.precision().samples == 0 {
+            let near = Nanos(clock.now().0 + 2_000_000);
+            let mut cause = waiter.wait_until(Some(near));
+            while cause == WakeCause::Woken && clock.now() < near {
+                cause = waiter.wait_until(Some(near));
+            }
+            assert_eq!(cause, WakeCause::Deadline);
+            assert!(clock.now() >= near);
         }
-        assert_eq!(cause, WakeCause::Deadline);
-        assert!(clock.now() >= near);
         assert_eq!(waiter.precision().samples, 1);
         assert_eq!(waiter.precision().method, WaitMethod::FutexDeadline);
     }
