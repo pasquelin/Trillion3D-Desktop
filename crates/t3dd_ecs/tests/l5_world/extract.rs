@@ -5,30 +5,13 @@
 
 use t3dd_base::StableId;
 use t3dd_ecs::{
-    BatchOrigin, Component, ComponentDecl, ComponentSet, CreationBatch, EcsError, EntityHandle,
-    ExtractMode, ExtractSelection, FingerprintForm, FrozenTypes, StableIdentity, TypeRegistry,
-    World,
+    BatchOrigin, Component, ComponentSet, CreationBatch, EcsError, EntityHandle, ExtractMode,
+    ExtractSelection, FingerprintForm, FrozenTypes, StableIdentity, TypeRegistry, World,
 };
 
 use crate::support::{
     Aims, Bundle, ChildOf, Health, Heavy, Holds, Mood, Outcome, PartOf, Position, Remembers,
     Velocity, key, read, rules,
-};
-
-/// A type of another module, declared before the module `game`: every key of the world of
-/// arrival differs.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect)]
-#[reflect(name = "other.tag")]
-pub struct Tag(pub u32);
-
-impl Component for Tag {
-    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Tag>();
-}
-
-/// The module `other`.
-static OTHER_TYPES: ComponentSet = ComponentSet {
-    module: "other",
-    components: &[Tag::DECL],
 };
 
 /// The module `game` without the mood and without the link `Remembers`.
@@ -114,7 +97,7 @@ fn extract_apply_roundtrip() -> Outcome {
     let part_of = key::<PartOf>(&from)?;
     // Only the parts' identities and their authored content, before.
     let before = from.fingerprint(FingerprintForm::Content)?;
-    let mut to = world_of(&[&OTHER_TYPES, &crate::support::GAME_TYPES])?;
+    let mut to = world_of(&[&crate::support::OTHER_TYPES, &crate::support::GAME_TYPES])?;
     let mut batch = CreationBatch::new(to.types());
     // The whole and its subtree (the sources of its links `PartOf`).
     let report = from.extract(

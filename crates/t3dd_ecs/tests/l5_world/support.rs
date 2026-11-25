@@ -234,9 +234,33 @@ pub static GAME_RESOURCES: ResourceSet = ResourceSet {
     events: &[Ping::DECL],
 };
 
+/// A type of another module, declared before the module `game` in a second set of modules:
+/// every key of type of that world differs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "other.tag")]
+pub struct Tag(pub u32);
+
+impl Component for Tag {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Tag>();
+}
+
+/// The module `other`.
+pub static OTHER_TYPES: ComponentSet = ComponentSet {
+    module: "other",
+    components: &[Tag::DECL],
+};
+
 /// The frozen types of the module `game`.
 pub fn types() -> Result<FrozenTypes, EcsError> {
+    types_with(false)
+}
+
+/// The frozen types of the module `game`, after the module `other` when `other_first`.
+pub fn types_with(other_first: bool) -> Result<FrozenTypes, EcsError> {
     let mut registry = TypeRegistry::new();
+    if other_first {
+        registry.declare(&OTHER_TYPES);
+    }
     registry.declare(&GAME_TYPES);
     registry.declare_resources(&GAME_RESOURCES);
     registry.freeze()

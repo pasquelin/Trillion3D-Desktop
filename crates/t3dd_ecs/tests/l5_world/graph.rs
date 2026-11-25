@@ -27,7 +27,7 @@ use t3dd_tasks::{
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
-use crate::apply::{Shape, deferred_world, item_of, write_step};
+use crate::apply::{Shape, deferred_world, deferred_world_of, item_of, write_step};
 use crate::script::{Census, Keys, Mix, act, drawn, record};
 use crate::support::{CHUNK_SIZES, Outcome, layout};
 
@@ -283,6 +283,51 @@ impl Runner {
     }
 }
 
+/// The node that opens the step: its versions run from its own to the node `last`, the one
+/// that closes it; the rank of the step taken from `played`.
+fn open_node(last: u32, step: Arc<AtomicU64>, played: Arc<AtomicU64>) -> NodeSpec {
+    NodeSpec::new(
+        "test.open",
+        MODULE,
+        NodeKind::Exclusive(Box::new(Excl(Box::new(move |ctx, input| {
+            let world = world_of(input)?;
+            world
+                .open_step(VersionRange {
+                    start: WorldVersion(ctx.version()),
+                    end: WorldVersion(ctx.version() + u64::from(last)),
+                })
+                .map_err(fault)?;
+            step.store(played.load(Ordering::Acquire), Ordering::Release);
+            Ok(ExclusiveOutcome::Continue)
+        })))),
+    )
+}
+
+/// The node of the system of rank `1 + system`, which writes the script of `setup`.
+fn script_node(
+    world: &mut World,
+    system: u32,
+    setup: Setup,
+    census: &Census,
+    step: &Arc<AtomicU64>,
+) -> Result<NodeSpec, Box<dyn std::error::Error>> {
+    let writer = world.add_writer(SystemId(NodeRank(1 + system)))?;
+    Ok(NodeSpec::new(
+        "test.script",
+        MODULE,
+        NodeKind::Parallel(Box::new(ScriptNode {
+            world: world.id(),
+            writer,
+            system,
+            shape: setup.shape,
+            keys: Keys::of(world)?,
+            census: census.clone(),
+            step: Arc::clone(step),
+            share: None,
+        })),
+    ))
+}
+
 /// A world played by a scheduler: its graph installed, its lots run from the test thread.
 pub struct Machine {
     runner: Runner,
@@ -306,6 +351,8 @@ pub struct Setup {
     pub shape: Shape,
     pub systems: u32,
     pub world_seed: WorldSeed,
+    /// Whether the world declares the module `other` before `game`: its keys all differ.
+    pub other_modules: bool,
 }
 
 impl Machine {
@@ -313,10 +360,10 @@ impl Machine {
     /// node per system, the nodes of application, and the node that closes the step.
     pub fn new(setup: Setup) -> Result<Self, Box<dyn std::error::Error>> {
         let runner = Runner::start(setup.workers, setup.seed)?;
-        let (mut world, census, _) = deferred_world(setup.chunk, 0, 1)?;
+        let types = crate::support::types_with(setup.other_modules)?;
+        let (mut world, census, _) = deferred_world_of(&types, setup.chunk, 0, 1)?;
         world.set_world_seed(setup.world_seed)?;
         world.set_lanes(runner.lanes()?)?;
-        let keys = Keys::of(&world)?;
         let step = Arc::new(AtomicU64::new(0));
         let played = Arc::new(AtomicU64::new(0));
         let until = Arc::new(AtomicU64::new(0));
@@ -325,39 +372,11 @@ impl Machine {
         let types = world.types().clone();
         let apply = apply_nodes(world.id(), &types, ApplyPoint::AfterSimulate);
         let last = 1 + setup.systems + 1 + u32::try_from(apply.stores.len())? + 1;
-        let open_step = Arc::clone(&step);
-        let open_played = Arc::clone(&played);
-        spec.nodes.push(NodeSpec::new(
-            "test.open",
-            MODULE,
-            NodeKind::Exclusive(Box::new(Excl(Box::new(move |ctx, input| {
-                let world = world_of(input)?;
-                world
-                    .open_step(VersionRange {
-                        start: WorldVersion(ctx.version()),
-                        end: WorldVersion(ctx.version() + u64::from(last)),
-                    })
-                    .map_err(fault)?;
-                open_step.store(open_played.load(Ordering::Acquire), Ordering::Release);
-                Ok(ExclusiveOutcome::Continue)
-            })))),
-        ));
+        spec.nodes
+            .push(open_node(last, Arc::clone(&step), Arc::clone(&played)));
         for system in 0..setup.systems {
-            let writer = world.add_writer(SystemId(NodeRank(1 + system)))?;
-            spec.nodes.push(NodeSpec::new(
-                "test.script",
-                MODULE,
-                NodeKind::Parallel(Box::new(ScriptNode {
-                    world: world.id(),
-                    writer,
-                    system,
-                    shape: setup.shape,
-                    keys,
-                    census: census.clone(),
-                    step: Arc::clone(&step),
-                    share: None,
-                })),
-            ));
+            spec.nodes
+                .push(script_node(&mut world, system, setup, &census, &step)?);
         }
         apply.append_to(&mut spec);
         let mut ran = NodeSet::with_capacity(last + 1);
@@ -485,6 +504,7 @@ fn setup(workers: u32) -> Setup {
         },
         systems: 2,
         world_seed: WorldSeed([7, 11]),
+        other_modules: false,
     }
 }
 
@@ -602,9 +622,13 @@ fn relation_cleanup_same_any_machine() -> Outcome {
     base.shape.mix = Mix::Links;
     let expected = reference(base, STEPS)?;
     for workers in [1, 2, 3, 8, 64] {
-        let mut setup = base;
-        setup.workers = workers;
-        assert_eq!(played(setup, STEPS)?, expected, "{workers} workers");
+        // Two sets of modules: the keys of the types differ, the world does not.
+        for other_modules in [false, true] {
+            let mut setup = base;
+            setup.workers = workers;
+            setup.other_modules = other_modules;
+            assert_eq!(played(setup, STEPS)?, expected, "{workers} workers");
+        }
     }
     Ok(())
 }
@@ -676,5 +700,46 @@ fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
     let back = runner.lot(slot, 20, input)?;
     assert!(matches!(back.outcome, RunOutcome::Done));
     assert_eq!(trim.given_back(), 0);
+    Ok(())
+}
+
+#[test]
+fn an_abandoned_step_ends_the_application_it_planned() -> Outcome {
+    let setup = setup(2);
+    let expected = reference(setup, 1)?;
+    let mut runner = Runner::start(setup.workers, None)?;
+    let (mut world, census, _) = deferred_world(setup.chunk, 0, 1)?;
+    world.set_world_seed(setup.world_seed)?;
+    world.set_lanes(runner.lanes()?)?;
+    let step = Arc::new(AtomicU64::new(0));
+    let types = world.types().clone();
+    let apply = apply_nodes(world.id(), &types, ApplyPoint::AfterSimulate);
+    // The open node, the systems, the node of plan, then a node that fails: the stores and
+    // the log of the application are never reached by the graph.
+    let last = 1 + setup.systems + 1;
+    let mut spec = GraphSpec { nodes: Vec::new() };
+    spec.nodes
+        .push(open_node(last, step.clone(), Arc::new(AtomicU64::new(0))));
+    for system in 0..setup.systems {
+        spec.nodes
+            .push(script_node(&mut world, system, setup, &census, &step)?);
+    }
+    spec.nodes.push(apply.plan);
+    spec.nodes.push(NodeSpec::new(
+        "test.fail",
+        MODULE,
+        NodeKind::Exclusive(Box::new(Excl(Box::new(|_, _| Err(fault(EcsError::Busy)))))),
+    ));
+    let slot = runner.install(spec, &world)?;
+    let back = runner.lot(slot, 10, Box::new(world))?;
+    assert!(matches!(back.outcome, RunOutcome::Failed { .. }));
+    let mut input = back.input;
+    let world = input
+        .as_any_mut()
+        .downcast_mut::<World>()
+        .ok_or("the world")?;
+    // The step is left: the application it planned ends, whole.
+    world.abandon_step();
+    assert_eq!(sight(world, &census)?, expected);
     Ok(())
 }

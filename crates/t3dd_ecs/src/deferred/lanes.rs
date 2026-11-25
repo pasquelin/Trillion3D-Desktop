@@ -437,8 +437,24 @@ impl World {
     }
 
     /// Drops every deferred change that waits, and every command sent: a step left after a
-    /// fault (`abandon_step`). The lanes keep their capacity.
+    /// fault (`abandon_step`). The lanes keep their capacity. A plan already made has moved
+    /// the rows of the layouts and of the table of the entities: its stores are replayed and
+    /// its records written first, so that the world stays whole.
     pub(crate) fn drop_deferred(&mut self) {
+        if self.apply.planned {
+            let touched = core::mem::take(&mut self.apply.touched);
+            let replayed = touched
+                .iter()
+                .try_for_each(|&key| self.cells.replay_store(key));
+            self.apply.touched = touched;
+            if replayed.and_then(|()| self.finish_application()).is_err() {
+                t3dd_journal::journal!(
+                    error,
+                    "ecs",
+                    "world.apply_unfinished: the application a failed step had planned could not end"
+                );
+            }
+        }
         if let Ok(table) = self.cells.deferred.writers.try_borrow() {
             for writer in &table.writers {
                 for lane in &writer.lanes {
