@@ -34,6 +34,10 @@ use crate::support::{CHUNK_SIZES, Outcome, layout};
 /// The bound of time of a lot.
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// The pause of the test thread when it finds nothing to run while a lot goes on: it leaves
+/// its core to the workers instead of turning empty.
+const IDLE_PAUSE: Duration = Duration::from_micros(50);
+
 /// The module of the nodes of the tests.
 const MODULE: ModuleName = ModuleName("test");
 
@@ -270,21 +274,25 @@ impl Runner {
         // Pumped by slices, never a wait without end: a lot that hangs fails the test with its
         // message within the bound.
         while self.me.is_done(ticket).is_none() {
-            self.me.pump(NanoDuration(1_000_000));
+            let pumped = self.me.pump(NanoDuration(1_000_000));
             if started.elapsed() > LIMIT {
                 return Err("the lot never ended".into());
             }
-            std::thread::yield_now();
+            if pumped.idle {
+                std::thread::sleep(IDLE_PAUSE);
+            }
         }
         loop {
             if let Some(back) = self.keep.back.pop() {
                 return Ok(back);
             }
-            self.me.pump(NanoDuration(10_000));
+            let pumped = self.me.pump(NanoDuration(10_000));
             if started.elapsed() > LIMIT {
                 return Err("the port never received the lot".into());
             }
-            std::thread::yield_now();
+            if pumped.idle {
+                std::thread::sleep(IDLE_PAUSE);
+            }
         }
     }
 }
