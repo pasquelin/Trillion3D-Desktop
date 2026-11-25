@@ -313,24 +313,7 @@ fn suspended_system_listed_and_resumed() {
             Ok(slot) => slot,
             Err(error) => panic!("{error}"),
         };
-        let compiled = match scheduler.compile_graph(GraphSpec::new(
-            "test.systems",
-            vec![NodeSpec::new(
-                "test.failing",
-                MODULE,
-                NodeKind::Parallel(Box::new(Panics)),
-            )],
-        )) {
-            Ok(compiled) => compiled,
-            Err(error) => panic!("{error}"),
-        };
-        let bound = match compiled.bind(&mut ()) {
-            Ok(bound) => bound,
-            Err(refused) => panic!("{}", refused.node),
-        };
-        if let Err(refused) = scheduler.install_graph(slot, bound) {
-            panic!("{}", refused.error);
-        }
+        install_panicking(&scheduler, slot, "test.systems", "test.failing");
         let run = |me: &mut t3dd_tasks::AttachedThread| {
             let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
                 Ok(ticket) => ticket,

@@ -519,11 +519,7 @@ pub(crate) fn run_task(
         // a panic in it is one of the node's (amendment 14 points 2 and 3).
         let of_node = exec.node_of(node);
         if let Some(payload) = run_pooled(shared, place, band, scratch, pooled, of_node) {
-            // Its stack first: nothing that runs after can put another in its place.
-            let stack = crate::diagnostics::take_panic_stack();
-            if exec.panicked(node) {
-                exec.report_panic(node, panic_message(payload.as_ref()), stack);
-            }
+            exec.caught_panic(node, payload.as_ref());
         }
     }
     exec.run_chain(task);
@@ -941,11 +937,7 @@ impl<'a> Exec<'a> {
                 body.nodes.get(node as usize).map(|body| &body.task)
             && let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| task.finish()))
         {
-            // Its stack first: nothing that runs after can put another in its place.
-            let stack = crate::diagnostics::take_panic_stack();
-            if self.panicked(node) {
-                self.report_panic(node, panic_message(payload.as_ref()), stack);
-            }
+            self.caught_panic(node, payload.as_ref());
         }
         body.reset(node);
         let run = &self.state.run;
@@ -1155,12 +1147,7 @@ impl<'a> Exec<'a> {
                 let plan = match std::panic::catch_unwind(AssertUnwindSafe(|| task.plan(&input))) {
                     Ok(plan) => plan,
                     Err(payload) => {
-                        // Its stack first: nothing that runs after can put another in its
-                        // place.
-                        let stack = crate::diagnostics::take_panic_stack();
-                        if self.panicked(node) {
-                            self.report_panic(node, panic_message(payload.as_ref()), stack);
-                        }
+                        self.caught_panic(node, payload.as_ref());
                         self.end_node(node, false);
                         return;
                     }
@@ -1398,13 +1385,7 @@ impl<'a> Exec<'a> {
         match result {
             Ok(Ok(())) => {}
             Ok(Err(fault)) => self.fail(node, fault.code),
-            Err(payload) => {
-                // Its stack first: nothing that runs after can put another in its place.
-                let stack = crate::diagnostics::take_panic_stack();
-                if self.panicked(node) {
-                    self.report_panic(node, panic_message(payload.as_ref()), stack);
-                }
-            }
+            Err(payload) => self.caught_panic(node, payload.as_ref()),
         }
     }
 
@@ -1447,6 +1428,15 @@ impl<'a> Exec<'a> {
         state
             .cost_per_row
             .store(learnt.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Node `node` panicked with `payload`: its stack taken first — nothing that runs after
+    /// can put another in its place — then the panic handled and, the first time, written.
+    fn caught_panic(&mut self, node: u32, payload: &(dyn Any + Send)) {
+        let stack = crate::diagnostics::take_panic_stack();
+        if self.panicked(node) {
+            self.report_panic(node, panic_message(payload), stack);
+        }
     }
 
     /// A node panicked (§3.24 point 1): a node of the template, or any system under
@@ -1557,11 +1547,7 @@ impl<'a> Exec<'a> {
                 OUTCOME_CONTINUE
             }
             Some(Err(payload)) => {
-                // Its stack first: nothing that runs after can put another in its place.
-                let stack = crate::diagnostics::take_panic_stack();
-                if self.panicked(node) {
-                    self.report_panic(node, panic_message(payload.as_ref()), stack);
-                }
+                self.caught_panic(node, payload.as_ref());
                 OUTCOME_CONTINUE
             }
             Some(Ok(Err(fault))) => {

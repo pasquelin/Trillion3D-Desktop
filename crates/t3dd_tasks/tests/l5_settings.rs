@@ -3,8 +3,7 @@
 //! follow the facts, its combinations are checked, and what the facade passes the scheduler is
 //! an author's value or the scheduler's rule.
 
-use t3dd_base::NanoDuration;
-use t3dd_base::{HostKind, HostProfile};
+use t3dd_base::{HostKind, HostProfile, NanoDuration};
 use t3dd_settings::{
     Address, CombinationError, FactSet, FactValue, Lookup, SettingSetDecl, SettingSetValue,
     SettingType, SettingValue, SettingsBuilder, SettingsRegistry, synthetic_machines,

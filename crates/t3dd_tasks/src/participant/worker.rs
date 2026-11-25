@@ -96,6 +96,14 @@ pub(crate) fn run_pooled(
     panicked
 }
 
+/// Shows the calling worker in the profiler by its family and its place (§3.17), at its
+/// start and when it changes family; nothing made without instrumentation.
+fn name_for_profiler(family: Family, place: usize) {
+    if t3dd_profiling::INSTRUMENTED {
+        t3dd_profiling::name_current_thread(&format!("t3dd {} worker {place}", family.name()));
+    }
+}
+
 /// Runs on the spot a task that found every queue full (`Placed::RunNow`), on participant
 /// `place`, marking it as the task it runs so that the probe sees it in flight; the band it
 /// ran before, if it was inside a task, is marked again after.
@@ -296,11 +304,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // Its panics are captured by the switch of its scheduler (amendment 25 point 13).
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     let mut family = start.family;
-    // The profiler shows the thread by its family and place (§3.17); nothing made without
-    // instrumentation.
-    if t3dd_profiling::INSTRUMENTED {
-        t3dd_profiling::name_current_thread(&format!("t3dd {} worker {place}", family.name()));
-    }
+    name_for_profiler(family, place);
     take_class(shared, start.thread_place, shared.tunables.class_of(family));
     if family == Family::Service {
         take_timer_slack(shared, start.thread_place);
@@ -363,12 +367,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         if now_class != class_epoch {
             class_epoch = now_class;
             if let Some(now_family) = slot.occupant().family() {
-                if now_family != family && t3dd_profiling::INSTRUMENTED {
-                    // The profiler shows it by its family of now.
-                    t3dd_profiling::name_current_thread(&format!(
-                        "t3dd {} worker {place}",
-                        now_family.name()
-                    ));
+                if now_family != family {
+                    name_for_profiler(now_family, place);
                 }
                 family = now_family;
                 seeker = super::Seeker::new(place, slot.occupant());

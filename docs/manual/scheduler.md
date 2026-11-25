@@ -50,8 +50,8 @@ change and changes nothing:
 The scheduler also tells what changes, as topics you subscribe to with `event.subscribe`:
 `task.system_suspended` and `task.system_resumed`, `task.thread.class_refused` (the system
 did not give a thread the class asked; its first number is the thread's place in
-`task.thread.list`, which shows why, and the class taken instead), `task.topology.changed`, `task.workers.changed`, `task.graph.installed`,
-`task.run.failed`, and, at most once per `task.overflow_report_interval_ms` each,
+`task.thread.list`, which shows why, and the class taken instead), `task.topology.changed`,
+`task.workers.changed`, `task.graph.installed`, `task.run.failed`, and, at most once per `task.overflow_report_interval_ms` each,
 `task.batch_overran` (once per node and per run), `task.step_overran` and
 `task.overflowed`. An event carries numbers only; the commands above give the names. An
 event about a node of a graph replaced since names no node.
