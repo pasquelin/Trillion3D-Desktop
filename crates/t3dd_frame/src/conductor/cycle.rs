@@ -383,16 +383,6 @@ impl Retry {
             Self::OnWake => false,
         }
     }
-
-    /// Whether its instant came at `now`: never for a retry at the next wake, which no
-    /// deadline brings.
-    #[inline]
-    fn elapsed(self, now: Nanos) -> bool {
-        match self {
-            Self::At(at) => at <= now,
-            Self::OnWake => false,
-        }
-    }
 }
 
 /// What `launch_steps` did, for the turn of a track between its steps and its service
@@ -685,8 +675,9 @@ impl FrameConductor {
         self.waiter.precision()
     }
 
-    /// The period of an image given to the scheduler: the shortest of the stages, or the
-    /// nominal step of the main track without a stage.
+    /// The period of an image given to the scheduler: the shortest period of the stages, or
+    /// without a stage of a cadence the nominal step of the main track, or without it the
+    /// shortest step of the tracks.
     pub fn target_frame_period(&self) -> Option<NanoDuration> {
         self.target_period
     }
@@ -1514,8 +1505,9 @@ impl FrameConductor {
             returned: self.take_back(scheduler, services, now),
             ..CycleReport::default()
         };
-        if report.returned > 0 && !self.stages.is_empty() {
-            // A stage may have taken another cadence from its settings.
+        if report.returned > 0 {
+            // A stage may have taken another cadence from its settings, the main track may
+            // have changed: the scheduler is told only when the period changes.
             self.retarget(scheduler);
         }
         self.follow_source(now);
@@ -2757,16 +2749,20 @@ impl FrameConductor {
             }
         }
         // A service held back is not due: the lots that hold it wake the conductor
-        // (amendment 9, point 3). Nor while a lot of the main track refused waits for its
-        // retry, read above: its lot of service would go to the same full queue, and a
-        // deadline already past would spin the loop.
+        // (amendment 9, point 3).
         if let Some(due) = self.service_due
             && !self.service_held
             && let Some(main) = self.main_track.and_then(|main| self.entry(main))
             && main.flight.is_none()
-            && main.retry_at.is_none_or(|retry| retry.elapsed(now))
         {
-            deadline = earlier(deadline, due.max(now));
+            // A lot of the main track refused: its service waits for the same retry, never
+            // sooner (the queue is full, a deadline past would spin the loop), never dropped
+            // (nothing else may wake it, a track waiting for a slot among them).
+            let at = match main.retry_at {
+                Some(Retry::At(retry)) => due.max(retry),
+                Some(Retry::OnWake) | None => due,
+            };
+            deadline = earlier(deadline, at.max(now));
         }
         if let Some(loss) = self
             .source

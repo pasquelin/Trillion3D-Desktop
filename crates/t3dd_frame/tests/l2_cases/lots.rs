@@ -1158,3 +1158,118 @@ fn a_service_due_never_spins_the_loop_on_a_full_queue() {
         assert_eq!(locked(&script.lots).len(), 1, "no lot of service left");
     });
 }
+
+/// Without a stage, the period of an image given to the scheduler is the step of the main
+/// track: another main track, of another step, gives its own once a lot is back.
+#[test]
+fn the_period_follows_a_new_main_track() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let first = rig.add_track("l2.first_main", Rate::whole(120), false, &probe, service);
+        let service = idle_service(&rig.scheduler);
+        let second = rig.add_track("l2.second_main", Rate::whole(30), false, &probe, service);
+        let step_of = |rig: &Rig, track| {
+            rig.conductor
+                .tracks()
+                .get(track)
+                .map(|track| track.clock.step().duration_ns)
+        };
+        let period = |rig: &Rig| rig.conductor.target_frame_period().map(|period| period.0);
+        assert_eq!(period(&rig), step_of(&rig, first));
+        if let Err(error) = rig.conductor.set_main_track(second) {
+            panic!("{error}");
+        }
+        let start = rig.conductor.time();
+        rig.settle(start);
+        assert!(probe.count_of(first) >= 1, "a lot back");
+        assert_eq!(period(&rig), step_of(&rig, second));
+        assert_ne!(step_of(&rig, first), step_of(&rig, second));
+    });
+}
+
+/// A service due, refused by a full queue while the main track waits for a slot, is tried
+/// again by its deadline, put off to the retry, never dropped: in lockstep, the track waiting
+/// for a slot gives none, the master follows the steps, and the stage that holds the slots is
+/// stopped.
+#[test]
+fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
+    within(|| {
+        let config = short_queues();
+        let settings = FrameSettings {
+            clock_mode: ClockMode::Lockstep,
+            lockstep_substeps: Some(1),
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::with(&config, &settings, ConductorDrive::Owned);
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.due_no_slot", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        // A second stage that shows every step, stopped: every slot the master read ends up
+        // waiting for it.
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let recorded = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &recorded));
+        let mut recording = TestStage::new(graph, 120, start);
+        recording.every_step = true;
+        recording.stalled.store(true, Ordering::Release);
+        rig.add_stage(key("recording"), recording);
+        let mut now = start.0;
+        while rig
+            .conductor
+            .ring(main)
+            .is_some_and(|ring| ring.free_slots() > 0)
+        {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+            assert!(now < start.0 + 64 * STEP_120, "the ring never filled");
+        }
+        for _ in 0..4 {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+        }
+        assert_eq!(
+            rig.conductor.lockstep_phase(),
+            LockstepPhase::Steps,
+            "the turn waits for a slot"
+        );
+        // A lot of service, back, whose deadline is the next instant: the steps go first after
+        // it (point 33), and find no slot.
+        locked(&script.dues).push_back(Some(Nanos(now + 1)));
+        rig.ask_service(main);
+        rig.settle(Nanos(now));
+        assert_eq!(locked(&script.lots).len(), 1);
+        let played = probe.count_of(main);
+        // Every worker held, every queue full: the service due is refused.
+        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let _lift = Lift::new(&release, true);
+        jam(&rig, &release, &config, &[Band::Frame]);
+        let at = Nanos(now + STEP_120);
+        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, at) {
+            Ok(report) => report,
+            Err(error) => panic!("{error}"),
+        };
+        let status = rig.conductor.status();
+        assert!(
+            status.run_refused[1] >= 1,
+            "the service refused: {status:?}"
+        );
+        assert!(
+            status.slot_blocked >= 1,
+            "no slot for the steps: {status:?}"
+        );
+        assert_eq!(probe.count_of(main), played, "no step");
+        // Tried again within a step at the latest, not sooner.
+        assert!(
+            report
+                .deadline
+                .is_some_and(|deadline| deadline > at && deadline.0 <= at.0 + STEP_120),
+            "{report:?}"
+        );
+    });
+}
