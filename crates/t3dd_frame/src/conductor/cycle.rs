@@ -2540,25 +2540,21 @@ impl FrameConductor {
             over_half = input.returns.over_half();
             input.image = FrameIndex(stage.next_image);
             input.request = request;
-            for (place, entry) in self.entries.iter_mut().enumerate() {
-                let Some(entry) = entry else {
+            let mut take = |slot| {
+                if input.taken.len() < input.taken.capacity() {
+                    input.taken.push(slot);
+                    Ok(())
+                } else {
+                    Err(slot)
+                }
+            };
+            for (id, track) in self.tracks.iter() {
+                let Some(entry) = entry_in(&mut self.entries, id) else {
                     continue;
-                };
-                let mut take = |slot| {
-                    if input.taken.len() < input.taken.capacity() {
-                        input.taken.push(slot);
-                        Ok(())
-                    } else {
-                        Err(slot)
-                    }
                 };
                 // A track in lockstep waits for the image: the master leaves it nothing
                 // (amendment 9, point 32).
-                let in_lockstep = u16::try_from(place)
-                    .ok()
-                    .and_then(|raw| self.tracks.get(TrackId::from_raw(raw)))
-                    .is_some_and(|track| track.clock.mode() == ClockMode::Lockstep);
-                let older = if in_lockstep {
+                let older = if track.clock.mode() == ClockMode::Lockstep {
                     entry.ring.take_for_lockstep_image(in_ring, &mut take)
                 } else {
                     entry.ring.take_for_image(in_ring, &mut take)
