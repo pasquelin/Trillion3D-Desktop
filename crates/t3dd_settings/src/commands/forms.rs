@@ -33,8 +33,7 @@ pub(crate) const SEARCH_BYTES: u32 = 1024;
 pub(crate) const PATH_BYTES: u32 = 4096;
 
 /// The greatest number of a world: that of its identity (`TrackId`, on 16 bits).
-pub(crate) const TRACK_MAX: u32 = 65_535;
-const _: () = assert!(TRACK_MAX as usize == u16::MAX as usize);
+pub(crate) const TRACK_MAX: u32 = u16::MAX as u32;
 
 /// The arguments of a command that reads or changes some settings: by name, by prefix, or all.
 #[t3dd_command::command_args]

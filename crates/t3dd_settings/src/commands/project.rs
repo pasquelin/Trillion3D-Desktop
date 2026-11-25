@@ -685,7 +685,6 @@ fn profile_file<'r>(
         return Ok((FileLayer::Project, path, Some(&registry.project)));
     }
     if !crate::commands::edit::is_project_profiles_file(&path) {
-        // The text of the path, for the message alone.
         return Err(failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
             format!(

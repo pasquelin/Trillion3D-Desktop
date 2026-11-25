@@ -2,6 +2,8 @@
 //! sent by a system, the texts of their results marked, their order kept among the global
 //! commands, a write read back.
 
+use std::collections::BTreeSet;
+
 use t3dd_command::{
     CallTicket, CommandId, Registry, SentCommandSink, Status, StepSink, WorldAccess,
     catalog_to_openapi, not_sendable, run_sent_erased, unclassified_text_fields,
@@ -264,10 +266,10 @@ fn untrusted<T: Reflected>(name: &str) -> bool {
 /// holds it and its own, with whether it is marked untrusted: the marks of every field, read
 /// as the schema reads them (an item of a list or an optional value takes the mark of its
 /// field).
-fn text_marks() -> std::collections::BTreeSet<(&'static str, &'static str, bool)> {
+fn text_marks() -> BTreeSet<(&'static str, &'static str, bool)> {
     fn visit_type(
         desc: &'static t3dd_reflect::TypeDesc,
-        out: &mut std::collections::BTreeSet<(&'static str, &'static str, bool)>,
+        out: &mut BTreeSet<(&'static str, &'static str, bool)>,
         depth: usize,
     ) {
         if depth > 32 {
@@ -306,7 +308,7 @@ fn text_marks() -> std::collections::BTreeSet<(&'static str, &'static str, bool)
             }
         }
     }
-    let mut marks = std::collections::BTreeSet::new();
+    let mut marks = BTreeSet::new();
     for decl in SETTING_COMMANDS.commands {
         visit_type(decl.result, &mut marks, 0);
     }
@@ -463,8 +465,7 @@ fn export_marks_file_texts_untrusted() {
     assert!(untrusted::<SelectorRow>("departing"));
     assert!(untrusted::<SelectorRow>("source"));
     // Every text field, its mark: not only that it has one.
-    let expected: std::collections::BTreeSet<(&str, &str, bool)> =
-        TEXT_MARKS.iter().copied().collect();
+    let expected: BTreeSet<(&str, &str, bool)> = TEXT_MARKS.iter().copied().collect();
     let marks = text_marks();
     let wrong: Vec<_> = marks.symmetric_difference(&expected).collect();
     assert!(wrong.is_empty(), "marks not as expected: {wrong:?}");
