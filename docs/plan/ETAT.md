@@ -19,14 +19,13 @@
 reprise le 2026-11-25 à la demande du mainteneur (« je t'ai pas demandé de t'arrêter ») : les
 agents arrêtés ont été repris par un message. **`ecs-L4` est fusionné** (`647f2d12`), après trois
 tours de relecture et deux passages de conformité (le second sur un trou du journal qui pouvait
-disparaître). **`commandes-L10` est fusionné** (`a20ce17b`) : 366 paires, la table livrée est vraiment le défaut ; ce que sa conformité a laissé va à `commandes-L10b` (amendement 29). **`commandes-L4` est fusionné** (`571c4ef6`) : le serveur MCP, après trois tours de relecture et quatre passages de conformité (amendement 30, points 1 à 12 ; ce qui revient à `commandes-L6` est sur sa ligne). Les autres lots :
+disparaître). **`commandes-L10` est fusionné** (`a20ce17b`) : 366 paires, la table livrée est vraiment le défaut ; ce que sa conformité a laissé va à `commandes-L10b` (amendement 29). **`commandes-L4` est fusionné** (`571c4ef6`) : le serveur MCP, après trois tours de relecture et quatre passages de conformité (amendement 30, points 1 à 12 ; ce qui revient à `commandes-L6` est sur sa ligne). **`scene-L8` est fusionné** (`56d21130`) : la comparaison, après quatre tours de relecture (le quatrième propre) et trois passages de conformité ; la lecture de l'identité par `World::stable_id_of` revient à `scene-L7` (`scene.md` amendement 18 point 10, `ecs.md` amendement 22 point 17). **Règle rappelée : la relecture complète continue jusqu'à un tour sans défaut réel** (`docs/agents/README.md`), pas de plafond de trois tours. Les autres lots :
 
 | Lot | Où il en est | Suite |
 |-----|--------------|-------|
-| `frame-L2` | trois tours de relecture ; conformité : amendement 9 points 27 à 30 codés ; contrôles en échec seulement par des tests de temps sur une machine saturée | seconde conformité, contrôles sur une machine calme, fusion |
-| `reglages-L4b` | amendement 17 écrit (`6cf9c62e`), sauf le retrait avec copie gardée, à faire avec les corrections ; relecture complète prête en cinq zones (`fr-r4b/zone-*.diff`) | lancer la relecture |
-| `scene-L8` | trois tours de relecture (`scene.md` amendement 18) ; dernières corrections en cours | conformité, fusion |
-| `ecs-L5` | lancé le 2026-11-25 | relecture complète, conformité, fusion |
+| `frame-L2` | cinq tours de relecture ; amendement 9 points 27 à 32 ; corrections du tour 5 en cours (bascule de l'image en `lockstep`, point 32 corrigé) | tour 6, conformité, contrôles sur une machine calme (et L2 ×20), fusion |
+| `reglages-L4b` | relecture complète tour 1 faite (98 constats, `reglages.md` amendement 18) ; corrections en cours, avec le retrait avec copie gardée (amendement 17 point 8) | tour 2, conformité, fusion |
+| `ecs-L5` | relecture complète tour 1 en cours (neuf zones, `fr-e5/zone-*.diff`) ; `ecs.md` amendement 22 (points 3, 13 et 17 à faire aux corrections) | corrections, tours, conformité, fusion |
 
 Les dossiers `fr-*` sont dans le scratchpad de la session ; ils se perdent si la machine
 redémarre : dans ce cas, réécrire les diffs depuis les commits ci-dessus.
