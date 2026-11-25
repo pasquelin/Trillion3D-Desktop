@@ -208,18 +208,32 @@ fn a_profile_never_written_keeps_its_values_on_a_reading() -> Outcome {
 
 #[test]
 fn a_change_of_a_profile_made_while_it_is_read_stays() -> Outcome {
-    let (mut host, _) = guest_written()?;
-    let first = other(&guest_follows(&mut host)?);
+    let (mut host, path) = guest_written()?;
+    // The file of the profile holds no value: taken in, it would give the value back to what
+    // the platform says.
+    host.storage
+        .write(&path, b"{\"format\":\"t3dd.settings.v1\",\"values\":{}}")
+        .map_err(|_| "the file is written")?;
+    let read = host.run(
+        "setting.file.reload",
+        &format!(r#"{{"path":"{}"}}"#, path.to_text()),
+    );
+    assert_eq!(read.status, Status::Done, "{read:?}");
+    let platform = guest_follows(&mut host)?;
+    // The profile's only setting given its own entry, at the value it already runs: the
+    // effective value stays, the entry is new, a change is due. (No other setting has a value
+    // per user profile.)
     let set = host.run(
         "setting.user.set",
-        &format!(r#"{{"name":"setting.user.follow_platform@user:guest","value":"{first}"}}"#),
+        &format!(r#"{{"name":"setting.user.follow_platform@user:guest","value":"{platform}"}}"#),
     );
-    assert_eq!(set.status, Status::Done, "{set:?}");
+    assert_ne!(set.status, Status::Failed, "{set:?}");
+    assert!(!host.lent.service().user_saves().is_empty());
     // The reading prepared with that change due, then a change of the same profile before its
-    // end is applied.
+    // end is applied: the other value, which the file, taken in, would not give.
     let reload = queued(host.call("setting.file.reload", "{}"));
     host.lot();
-    let second = other(first);
+    let second = other(&platform);
     let again = queued(host.call(
         "setting.user.set",
         &format!(r#"{{"name":"setting.user.follow_platform@user:guest","value":"{second}"}}"#),

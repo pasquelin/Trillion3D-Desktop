@@ -138,8 +138,9 @@ pub(crate) struct FileWork {
     pub(crate) swaps: bool,
     /// For a file of the player, the count of changes not written of its profile when the
     /// work was prepared (0: none). Not 0, the file is read again or migrated whole, whatever
-    /// its hash, present or not; once read, its write is forgotten, unless the count rose
-    /// meanwhile (`docs/design/reglages.md`, amendment 18, point 13).
+    /// its hash, present or not; once read, its write is forgotten. If the count rose
+    /// meanwhile, 0 at the start or not, the file is not taken in (`docs/design/reglages.md`,
+    /// amendment 18, point 13).
     pub(crate) pending: u64,
 }
 
@@ -724,19 +725,31 @@ pub(crate) fn apply(
             // point 13).
             if finished {
                 let AuthorWork {
-                    files, prepared, ..
+                    files,
+                    prepared,
+                    changed_on_disk,
+                    ..
                 } = &mut *work;
                 for (file, source) in files.iter().zip(prepared.iter_mut()) {
-                    let Some(profile) = file.player_file().filter(|_| file.pending != 0) else {
+                    // Every file of the player, a write due at the start or not: a change made
+                    // during the work is never undone.
+                    let Some(profile) = file.player_file() else {
                         continue;
                     };
                     if service.user_generation(profile) == file.pending {
-                        service.forget_user_change(profile);
+                        if file.pending != 0 {
+                            service.forget_user_change(profile);
+                        }
                     } else if let Some(source) = source.take() {
                         let skipped = u32::try_from(source.changed.len()).unwrap_or(u32::MAX);
                         result.changed = result.changed.saturating_sub(skipped);
                         service.release_prepared(source);
                         changed_during_read = true;
+                        // Not taken in, its change on the disk is not either: a migration has
+                        // this file alone, a reading never says it.
+                        if !matches!(file.change, FileChange::Reload) {
+                            *changed_on_disk = false;
+                        }
                     }
                 }
             }

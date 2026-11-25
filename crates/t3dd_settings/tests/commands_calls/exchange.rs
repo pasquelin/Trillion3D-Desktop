@@ -581,6 +581,115 @@ fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
     Ok(())
 }
 
+/// A host whose player's file is written, then changed by hand to `calls.count: 5`: nothing
+/// is due, the registry holds what it wrote.
+fn player_file_changed_by_hand() -> Result<Host, Box<dyn std::error::Error>> {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    let path = StoragePath::new(StorageRoot::User, "player/settings.json").ok_or("a path")?;
+    host.storage
+        .write(
+            &path,
+            b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":5}}",
+        )
+        .map_err(|_| "the file is written")?;
+    assert!(host.lent.service().user_saves().is_empty());
+    Ok(host)
+}
+
+/// `name` called with `args`, prepared; then `setting.user.set` of `calls.detail` to 6 before
+/// its end is applied; every call answered. Gives the answer of the first.
+fn with_a_change_during(host: &mut Host, name: &str, args: &str) -> t3dd_command::Envelope {
+    let first = queued(host.call(name, args));
+    host.lot();
+    let change = queued(host.call("setting.user.set", r#"{"name":"calls.detail","value":"6"}"#));
+    host.lot();
+    host.settle();
+    assert_eq!(host.answer(change).status, Status::Done);
+    host.answer(first)
+}
+
+#[test]
+fn a_change_made_while_a_player_file_with_nothing_due_is_read_stays() -> Outcome {
+    let mut host = player_file_changed_by_hand()?;
+    let reload = with_a_change_during(&mut host, "setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert!(
+        reload
+            .warnings
+            .codes()
+            .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        "{reload:?}"
+    );
+    // The most recent change wins: the file is not taken in.
+    assert_eq!(value(&mut host, "calls.detail")?, "6");
+    assert_eq!(value(&mut host, "calls.count")?, "6");
+    assert!(!host.lent.service().user_saves().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_change_made_while_a_player_file_with_nothing_due_is_migrated_stays() -> Outcome {
+    let mut host = player_file_changed_by_hand()?;
+    let migrate = with_a_change_during(
+        &mut host,
+        "setting.file.migrate",
+        r#"{"path":"user:player/settings.json"}"#,
+    );
+    assert_eq!(migrate.status, Status::Done, "{migrate:?}");
+    assert!(
+        migrate
+            .warnings
+            .codes()
+            .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        "{migrate:?}"
+    );
+    assert_eq!(value(&mut host, "calls.detail")?, "6");
+    assert!(!host.lent.service().user_saves().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_migration_dropped_for_a_change_during_it_says_it_once() -> Outcome {
+    let mut host = player_file_changed_by_hand()?;
+    // A write due as well: the file is migrated whole, against nothing.
+    let due = host.run(
+        "setting.user.set",
+        r#"{"name":"calls.quality","value":"3"}"#,
+    );
+    assert_eq!(due.status, Status::Done, "{due:?}");
+    let migrate = with_a_change_during(
+        &mut host,
+        "setting.file.migrate",
+        r#"{"path":"user:player/settings.json"}"#,
+    );
+    assert_eq!(migrate.status, Status::Done, "{migrate:?}");
+    let codes = migrate.warnings.codes();
+    // Not taken in: neither is its change on the disk.
+    assert!(
+        codes.contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        "{migrate:?}"
+    );
+    assert!(
+        !codes.contains(&t3dd_settings::codes::warnings::FILE_CHANGED_ON_DISK),
+        "{migrate:?}"
+    );
+    let report = migrate
+        .result_as::<t3dd_settings::commands::forms::MigrateResult>()
+        .ok_or("the report")?;
+    assert_eq!(report.file.changed, 0, "{report:?}");
+    assert_eq!(value(&mut host, "calls.quality")?, "3");
+    assert_eq!(value(&mut host, "calls.detail")?, "6");
+    assert!(!host.lent.service().user_saves().is_empty());
+    Ok(())
+}
+
 #[test]
 fn a_name_given_is_not_repeated_by_its_prefix() -> Outcome {
     let mut host = Host::new(Start::default());

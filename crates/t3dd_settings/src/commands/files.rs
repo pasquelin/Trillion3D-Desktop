@@ -209,7 +209,14 @@ fn author_files(registry: &SettingsRegistry) -> impl Iterator<Item = (FileLayer,
         )
 }
 
-/// The path of the file a source was read from.
+/// Whether `text`, a path as an origin writes it (`root:relative`), names `path`: read in
+/// place, nothing made.
+fn names_path(text: &str, path: &StoragePath) -> bool {
+    text.split_once(':')
+        .is_some_and(|(root, relative)| root == path.root.as_str() && relative == path.relative)
+}
+
+/// The path of the file a source was read from, when it was one.
 fn path_of(snapshot: &SourceSnapshot) -> Option<StoragePath> {
     snapshot
         .origin
@@ -1059,7 +1066,17 @@ fn known_files(
     let registry = service.registry();
     let mut files = Vec::new();
     let mut add = |layer: FileLayer, snapshot: &SourceSnapshot| {
-        if let Some(path) = path_of(snapshot).filter(|path| only.is_none_or(|only| only == path)) {
+        // With `only`, a file of another path is passed by its text: no path is made for it.
+        let wanted = only.is_none_or(|only| {
+            snapshot
+                .origin
+                .as_ref()
+                .is_some_and(|origin| names_path(&origin.path, only))
+        });
+        if !wanted {
+            return;
+        }
+        if let Some(path) = path_of(snapshot) {
             files.push(FileWork::of(
                 layer,
                 path,
