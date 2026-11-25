@@ -576,7 +576,6 @@ impl Planner<'_> {
                     span.participant,
                     lane,
                     (span.start, span.end),
-                    span.unsorted,
                 )?;
             }
             // Every record of the round counted, with those refused when they were written.
@@ -591,8 +590,8 @@ impl Planner<'_> {
         Ok(())
     }
 
-    /// Plans the records `range` of `lane`: sorted on their rows first when the task wrote
-    /// them out of order; the handles of the entities it creates taken first, in order, so
+    /// Plans the records `range` of `lane`, in the order of their key (sorted when the task
+    /// closed the block); the handles of the entities it creates taken first, in order, so
     /// that a reference to one made in the block finds it.
     fn plan_block(
         &mut self,
@@ -601,7 +600,6 @@ impl Planner<'_> {
         lane_rank: u32,
         lane: &Lane,
         (start, end): (u32, u32),
-        unsorted: bool,
     ) -> Result<(), EcsError> {
         let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let LaneLog {
@@ -613,11 +611,7 @@ impl Planner<'_> {
         } = &mut *log;
         let start = usize::try_from(start).map_err(|_| EcsError::Full)?;
         let end = usize::try_from(end).map_err(|_| EcsError::Full)?;
-        let records = records.get_mut(start..end).ok_or(EcsError::NoSuchRow)?;
-        if unsorted {
-            // (row, rank in the block): unique, so an unstable sort, without allocation.
-            records.sort_unstable_by_key(|record| (record.row, record.seq));
-        }
+        let records = records.get(start..end).ok_or(EcsError::NoSuchRow)?;
         let mut pending = lane.pending.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let wanted = usize::try_from(*next_pending).map_err(|_| EcsError::Full)?;
         if pending.len() < wanted {

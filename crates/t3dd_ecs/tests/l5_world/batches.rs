@@ -64,7 +64,9 @@ fn local_references_keep_their_rows_whatever_the_order_of_the_sections() -> Outc
             x: 2.0,
             y: row as f32,
         })?;
-        batch.column(parts, aims)?.push_reflected(&Aims { target })?;
+        batch
+            .column(parts, aims)?
+            .push_reflected(&Aims { target })?;
         batch.link(part_of, (parts, row), (whole, 0), &PartOf)?;
     }
     batch
@@ -167,8 +169,12 @@ fn a_cancelled_batch_gives_its_handles_back() -> Outcome {
     let section = batch.section(&[position, aims])?;
     for row in 0..5 {
         let target = batch.local_reference(section, (row + 1) % 5)?;
-        batch.column(section, position)?.push_reflected(&Position::default())?;
-        batch.column(section, aims)?.push_reflected(&Aims { target })?;
+        batch
+            .column(section, position)?
+            .push_reflected(&Position::default())?;
+        batch
+            .column(section, aims)?
+            .push_reflected(&Aims { target })?;
         batch.group(&[(section, row, 1)])?;
     }
     // One row applied, every handle reserved.
@@ -177,7 +183,11 @@ fn a_cancelled_batch_gives_its_handles_back() -> Outcome {
     assert_eq!(world.cancel_creation_batch(&mut batch)?, 4);
     assert_eq!(world.status()?.reserved, 0);
     assert_eq!(world.status()?.entities, 1);
-    assert!(world.apply_creation_batch(&mut batch, BatchOrigin::World)?.done());
+    assert!(
+        world
+            .apply_creation_batch(&mut batch, BatchOrigin::World)?
+            .done()
+    );
     Ok(())
 }
 
@@ -189,31 +199,43 @@ fn a_batch_the_world_cannot_take_is_refused_before_any_row() -> Outcome {
     // Made for the types of another freeze.
     let mut foreign = CreationBatch::new(other.types());
     let section = foreign.section(&[position])?;
-    foreign.column(section, position)?.push_reflected(&Position::default())?;
+    foreign
+        .column(section, position)?
+        .push_reflected(&Position::default())?;
     foreign.group(&[(section, 0, 1)])?;
     assert_eq!(
-        world.apply_creation_batch(&mut foreign, BatchOrigin::World).err(),
+        world
+            .apply_creation_batch(&mut foreign, BatchOrigin::World)
+            .err(),
         Some(EcsError::WrongType)
     );
     // Columns of unequal lengths.
     let velocity = key::<Velocity>(&world)?;
     let mut uneven = CreationBatch::new(world.types());
     let section = uneven.section(&[position, velocity])?;
-    uneven.column(section, position)?.push_reflected(&Position::default())?;
+    uneven
+        .column(section, position)?
+        .push_reflected(&Position::default())?;
     uneven.group(&[(section, 0, 1)])?;
     assert_eq!(
-        world.apply_creation_batch(&mut uneven, BatchOrigin::World).err(),
+        world
+            .apply_creation_batch(&mut uneven, BatchOrigin::World)
+            .err(),
         Some(EcsError::WrongType)
     );
     // A row in no group.
     let mut loose = CreationBatch::new(world.types());
     let section = loose.section(&[position])?;
     for _ in 0..2 {
-        loose.column(section, position)?.push_reflected(&Position::default())?;
+        loose
+            .column(section, position)?
+            .push_reflected(&Position::default())?;
     }
     loose.group(&[(section, 0, 1)])?;
     assert_eq!(
-        world.apply_creation_batch(&mut loose, BatchOrigin::World).err(),
+        world
+            .apply_creation_batch(&mut loose, BatchOrigin::World)
+            .err(),
         Some(EcsError::NoSuchRow)
     );
     assert_eq!(world.status()?.entities, 0);
@@ -237,7 +259,9 @@ fn a_link_to_a_refused_row_is_given_up_and_counted() -> Outcome {
     let mut batch = CreationBatch::new(world.types());
     let parts = batch.section(&[position])?;
     let wholes = batch.section(&[stable])?;
-    batch.column(parts, position)?.push_reflected(&Position::default())?;
+    batch
+        .column(parts, position)?
+        .push_reflected(&Position::default())?;
     batch.column(wholes, stable)?.push_reflected(&held)?;
     batch.link(part_of, (parts, 0), (wholes, 0), &PartOf)?;
     batch.group(&[(parts, 0, 1), (wholes, 0, 1)])?;
@@ -256,7 +280,9 @@ fn a_service_group_past_the_clock_is_counted() -> Outcome {
     let mut batch = CreationBatch::new(world.types());
     let section = batch.section(&[position])?;
     for _ in 0..1000 {
-        batch.column(section, position)?.push_reflected(&Position::default())?;
+        batch
+            .column(section, position)?
+            .push_reflected(&Position::default())?;
     }
     batch.group(&[(section, 0, 1000)])?;
     let progress = world.apply_creation_batch(
@@ -314,7 +340,11 @@ fn extract_moves_closes_by_destroy_source_and_counts_what_it_leaves() -> Outcome
     assert_eq!(report.incoming_links_dropped, 1);
     assert!(from.contains(watcher) && !from.contains(part));
     // One notice for the whole passage.
-    let seen = notices.0.read().map(|seen| seen.clone()).unwrap_or_default();
+    let seen = notices
+        .0
+        .read()
+        .map(|seen| seen.clone())
+        .unwrap_or_default();
     assert_eq!(seen, [AppliedFrom::Immediate]);
     apply_all(&mut to, &mut batch)?;
     // The values travel, the column ones and the keyed ones.

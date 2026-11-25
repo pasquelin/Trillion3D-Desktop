@@ -562,6 +562,12 @@ impl WorldCells {
         f(&mut deferred);
         let unsorted = deferred.unsorted;
         let end = u32::try_from(log.records.len()).map_err(|_| EcsError::Full)?;
+        // A block written out of the order of its rows is sorted once, here, for its two
+        // readers: the node of plan and the drain of its commands (amendment 23 point 6).
+        // (row, rank in the block) is unique: an unstable sort, without allocation.
+        if unsorted && let Some(records) = log.records.get_mut(start as usize..end as usize) {
+            records.sort_unstable_by_key(|record| (record.row, record.seq));
+        }
         let current = writer.round.load(Ordering::Acquire);
         let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
         cases
@@ -570,7 +576,6 @@ impl WorldCells {
                 // just after the first, extends it; any other is a defect of the system.
                 if span.round == current && span.participant == participant && span.end == start {
                     span.end = end;
-                    span.unsorted |= unsorted;
                     true
                 } else if span.round == current {
                     false
@@ -580,7 +585,6 @@ impl WorldCells {
                         participant,
                         start,
                         end,
-                        unsorted,
                     };
                     true
                 }

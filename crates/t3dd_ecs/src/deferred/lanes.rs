@@ -291,9 +291,6 @@ pub(crate) struct BlockSpan {
     pub(crate) participant: u32,
     pub(crate) start: u32,
     pub(crate) end: u32,
-    /// Whether the task wrote the rows of the block out of their order: the block is sorted
-    /// on its rows before it is applied.
-    pub(crate) unsorted: bool,
 }
 
 /// The state of the round of a writer.
