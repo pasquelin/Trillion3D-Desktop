@@ -253,22 +253,33 @@ pub(crate) fn clear(
     Ok(Cleared { removed, states })
 }
 
+/// The entries each clear of `args` would remove from `source`, nothing removed: `each` is
+/// called with the name a clear speaks of and its count; the whole count is answered.
+fn try_clears(
+    registry: &SettingsRegistry,
+    args: &NamesArgs,
+    source: Source,
+    mut each: impl FnMut(&str, u32),
+) -> Result<u32, CommandError> {
+    let mut removed = 0_u32;
+    for request in clear_requests(args, source)? {
+        let count = registry
+            .try_clear(&request)
+            .map_err(|refusal| refusal_error(registry, clear_name(&request), &refusal))?
+            .removed;
+        each(clear_name(&request), count);
+        removed = removed.saturating_add(count);
+    }
+    Ok(removed)
+}
+
 /// The entries the clears of `args` would remove from `source`, nothing removed.
 pub(crate) fn clear_count(
     registry: &SettingsRegistry,
     args: &NamesArgs,
     source: Source,
 ) -> Result<u32, CommandError> {
-    let mut removed = 0_u32;
-    for request in clear_requests(args, source)? {
-        removed = removed.saturating_add(
-            registry
-                .try_clear(&request)
-                .map_err(|refusal| refusal_error(registry, clear_name(&request), &refusal))?
-                .removed,
-        );
-    }
-    Ok(removed)
+    try_clears(registry, args, source, |_, _| {})
 }
 
 /// The plan of the clears of `args` in `source`: the entries each would remove.
@@ -277,16 +288,10 @@ pub(crate) fn clear_plan(
     args: &NamesArgs,
     source: Source,
 ) -> Result<Plan, CommandError> {
-    let mut removed = 0;
     let mut changes = Vec::new();
-    for request in clear_requests(args, source)? {
-        let count = registry
-            .try_clear(&request)
-            .map_err(|refusal| refusal_error(registry, clear_name(&request), &refusal))?
-            .removed;
-        removed += count;
-        changes.push(format!("{}: {count} entries removed", clear_name(&request)));
-    }
+    let removed = try_clears(registry, args, source, |name, count| {
+        changes.push(format!("{name}: {count} entries removed"));
+    })?;
     Ok(Plan {
         summary: format!("{removed} entries removed from the {}", source.as_str()),
         changes,
@@ -393,7 +398,9 @@ pub(crate) fn clear_facts_plan(service: &SettingsService, names: &[String]) -> P
 /// The plan of facts that change: each, and the settings whose rule reads it.
 fn facts_plan<'n>(registry: &SettingsRegistry, names: impl Iterator<Item = &'n str>) -> Plan {
     let mut changes = Vec::new();
+    let mut given = 0_usize;
     for name in names {
+        given += 1;
         changes.push(format!("fact {name}"));
         changes.extend(
             registry
@@ -404,13 +411,7 @@ fn facts_plan<'n>(registry: &SettingsRegistry, names: impl Iterator<Item = &'n s
         );
     }
     Plan {
-        summary: format!(
-            "{} facts given",
-            changes
-                .iter()
-                .filter(|line| line.starts_with("fact "))
-                .count()
-        ),
+        summary: format!("{given} facts given"),
         changes,
         ..Plan::default()
     }

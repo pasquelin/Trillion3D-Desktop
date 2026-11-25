@@ -5,7 +5,7 @@
 //! (`edit.rs`); a build without the files of the author has none of them.
 
 use t3dd_base::NameKey;
-use t3dd_collections::intern;
+use t3dd_collections::find_name;
 use t3dd_command::{CommandError, StoragePath, StorageRoot};
 
 use crate::codes;
@@ -339,13 +339,8 @@ pub(crate) fn platform_clear(
 
 /// A condition on a fact, as a call gives it: the fact must be known.
 fn condition(registry: &SettingsRegistry, given: &ConditionArg) -> Result<FileEdit, CommandError> {
-    let known = KNOWN_FACTS.iter().any(|fact| {
-        fact.name == given.fact
-            || fact
-                .name
-                .strip_suffix('*')
-                .is_some_and(|family| given.fact.starts_with(family))
-    }) || registry
+    let known = crate::fact::known_fact(&given.fact).is_some()
+        || registry
         .derived_facts
         .iter()
         .any(|(name, _)| *name == given.fact);
@@ -872,7 +867,8 @@ pub(crate) fn profile_clear(
 /// extend it.
 fn users_of(registry: &SettingsRegistry, selector: SettingKey, profile: NameKey) -> Vec<String> {
     let mut users = Vec::new();
-    let chosen = intern(profile.as_str()).ok().map(SettingValue::Name);
+    // Looked up, never interned at S2: a name no table holds is chosen by no value.
+    let chosen = find_name(profile.as_str()).map(SettingValue::Name);
     let chooses = |entry: Option<&crate::source::SourceEntry>| {
         entry.is_some_and(|entry| matches!(&entry.value, EntryValue::Value(value) if Some(value) == chosen.as_ref()))
     };

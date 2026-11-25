@@ -11,7 +11,7 @@
 
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, InvocationId, JobCtx, JobState, JobStep,
-    Prepared, StoragePath, StorageRoot, published,
+    Prepared, StoragePath, StorageRoot,
 };
 
 use crate::address::{Address, UserProfileId};
@@ -20,6 +20,7 @@ use crate::commands::answer::{
     ValueTexts, catalog, failure, no_service, refusal_error, settings_file_error,
 };
 use crate::commands::edit::name_key;
+use crate::commands::files::published_place;
 use crate::commands::forms::{
     Cleared, NamesArgs, SaveArgs, SetArgs, UserArgs, UserCreateArgs, UserCreated, UserSaved,
     Written,
@@ -72,12 +73,6 @@ pub(crate) fn user_place(
             "the place of the files of the player is not published: the facade publishes it with the registry of commands",
         ),
     ))
-}
-
-/// The place of the files of the player the facade published, copied out of the registry of
-/// commands before the service is reached.
-fn published_place(ctx: &ControlCtx<'_>) -> Option<UserFilePlace> {
-    published::<UserFilePlace>(ctx.registry()).cloned()
 }
 
 /// The answer of a write of the user source, prepared at S2: posed in the pass and answered at

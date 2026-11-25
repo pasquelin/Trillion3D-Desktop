@@ -239,11 +239,6 @@ impl<'i> ValueTexts<'i> {
     }
 }
 
-/// The name of a source, as the commands and the files write it.
-pub(crate) fn source_text(source: Source) -> String {
-    String::from(source.as_str())
-}
-
 /// What gives a value: its source, the platform, the profile, the default.
 pub(crate) fn position_text(registry: &SettingsRegistry, position: Position) -> String {
     match position {
@@ -263,7 +258,7 @@ pub(crate) fn position_text(registry: &SettingsRegistry, position: Position) -> 
                         || String::from("platform"),
                         |state| format!("platform {}", state.name),
                     ),
-                other => source_text(other),
+                other => String::from(other.as_str()),
             };
             if addressed {
                 text.push_str(", its own entry");

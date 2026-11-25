@@ -4,20 +4,13 @@
 
 use t3dd_command::Status;
 use t3dd_settings::codes;
-use t3dd_settings::commands::forms::{FileWritten, GetResult};
+use t3dd_settings::commands::forms::FileWritten;
 
-use crate::host::{Host, Outcome, PROJECT_FILE, Start, project_path, queued};
+use crate::host::{Host, Outcome, PROJECT_FILE, Start, project_path, queued, value};
 
 /// The project file the tests start from.
 const PROJECT: &str =
     "format = \"t3dd.settings.v1\"\n\n# The count of the project.\n[values]\n\"calls.count\" = 7\n";
-
-/// The value of `name` the registry runs, as text.
-fn value(host: &mut Host, name: &str) -> Result<String, Box<dyn std::error::Error>> {
-    let envelope = host.run("setting.get", &format!(r#"{{"names":["{name}"]}}"#));
-    let states = envelope.result_as::<GetResult>().ok_or("a state")?;
-    Ok(states.states.first().ok_or("one state")?.value.clone())
-}
 
 #[test]
 fn project_set_edits_the_file_and_applies_it() -> Outcome {
@@ -37,13 +30,14 @@ fn project_set_edits_the_file_and_applies_it() -> Outcome {
     assert!(text.contains("# The count of the project."), "{text}");
     assert!(text.contains("\"calls.count\" = 9"), "{text}");
     assert_eq!(value(&mut host, "calls.count")?, "9");
-    // The compiler came back.
-    let compiler = host
-        .lent
-        .service()
-        .take_compiler()
-        .ok_or("the compiler is back")?;
-    host.lent.service().give_back_compiler(compiler);
+    compiler_is_home(&mut host, "the compiler is back")
+}
+
+/// Whether the compiler of the profiles is in the service, left where it was; `why` otherwise.
+fn compiler_is_home(host: &mut Host, why: &'static str) -> Outcome {
+    let service = host.lent.service();
+    let compiler = service.take_compiler().ok_or(why)?;
+    service.give_back_compiler(compiler);
     Ok(())
 }
 
@@ -98,12 +92,7 @@ fn failed_author_file_job_gives_the_compiler_back() -> Outcome {
     );
     assert_eq!(envelope.status, Status::Failed, "{envelope:?}");
     assert_eq!(envelope.error_code(), Some(codes::FILE_VERSION_TOO_NEW));
-    let compiler = host
-        .lent
-        .service()
-        .take_compiler()
-        .ok_or("the end applied gave the compiler back")?;
-    host.lent.service().give_back_compiler(compiler);
+    compiler_is_home(&mut host, "the end applied gave the compiler back")?;
     assert_eq!(value(&mut host, "calls.count")?, "7");
     Ok(())
 }
@@ -201,12 +190,7 @@ fn dry_run_of_a_file_command_writes_nothing() -> Outcome {
     assert_ne!(envelope.status, Status::Failed, "{envelope:?}");
     assert_eq!(host.storage.snapshot(), before, "no file touched");
     assert_eq!(value(&mut host, "calls.count")?, "7");
-    let compiler = host
-        .lent
-        .service()
-        .take_compiler()
-        .ok_or("the compiler stayed")?;
-    host.lent.service().give_back_compiler(compiler);
+    compiler_is_home(&mut host, "the compiler stayed")?;
     // A value the registry refuses is refused by the dry run too.
     let refused = host.run_dry(
         "setting.project.set",

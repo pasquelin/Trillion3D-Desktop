@@ -5,9 +5,9 @@
 use t3dd_base::Nanos;
 use t3dd_command::persist::copies_of;
 use t3dd_command::{Status, StorageCalls, StoragePath, StorageRoot};
-use t3dd_settings::commands::forms::{GetResult, UserList, UserSaved};
+use t3dd_settings::commands::forms::{UserList, UserSaved};
 
-use crate::host::{Host, Outcome, Start, queued};
+use crate::host::{Host, Outcome, Start, queued, value};
 
 /// Nanoseconds in a millisecond.
 const NS_PER_MS: u64 = 1_000_000;
@@ -48,11 +48,7 @@ fn user_file_written_once_after_the_delay() -> Outcome {
         assert_eq!(envelope.status, Status::Done, "{envelope:?}");
         host.now = Nanos(host.now.0 + delay / 4);
     }
-    let get = host.run("setting.get", r#"{"names":["calls.count"]}"#);
-    assert_eq!(
-        get.result_as::<GetResult>().ok_or("a state")?.states[0].value,
-        "3"
-    );
+    assert_eq!(value(&mut host, "calls.count")?, "3");
     // Before the delay after the last change, nothing is written.
     host.settle();
     assert_eq!(host.spawned("setting.user.save"), 0);

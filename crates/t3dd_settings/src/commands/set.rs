@@ -18,20 +18,17 @@
 //! the module that does the work; a system never sends one of them (their scope is `global`,
 //! `SystemSendable` is not theirs).
 
-use t3dd_command::{CommandSet, TopicDecl};
+use t3dd_command::CommandSet;
 
 use crate::commands::topics::TOPICS;
 
-/// The commands and the topics of the domain `setting`: what the facade adds to the registry
-/// of commands at its step `declare`.
+/// The commands and the topics of the domain `setting` (emitted by the service at the end of a
+/// pass): what the facade adds to the registry of commands at its step `declare`.
 pub static SETTING_COMMANDS: CommandSet = CommandSet {
     module: None,
     commands: commands::SET.commands,
-    topics: SETTING_TOPICS,
+    topics: TOPICS,
 };
-
-/// The topics of the domain, emitted by the service at the end of a pass.
-const SETTING_TOPICS: &[&TopicDecl] = TOPICS;
 
 /// Answers a work on the files of the author prepared by `make`; a build without them refuses
 /// it before anything is made.

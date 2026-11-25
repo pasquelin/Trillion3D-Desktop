@@ -304,6 +304,12 @@ pub(crate) fn get_in(
     names: &[String],
     prefix: Option<&str>,
 ) -> Result<GetResult, CommandError> {
+    if names.is_empty() && prefix.is_none() {
+        return Err(failure(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            String::from("name the settings: `names` or `prefix`"),
+        ));
+    }
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states = Vec::new();
     for target in names {
@@ -322,12 +328,6 @@ pub(crate) fn get_in(
                 &mut states,
             )?;
         }
-    }
-    if names.is_empty() && prefix.is_none() {
-        return Err(failure(
-            t3dd_command::codes::INVALID_ARGUMENTS,
-            String::from("name the settings: `names` or `prefix`"),
-        ));
     }
     Ok(GetResult { states })
 }
@@ -413,14 +413,11 @@ pub(crate) fn pending_list(service: &SettingsService) -> PendingResult {
 }
 
 /// Every profile definition of the files of the author, with its file: the project's first.
-fn profile_defs(registry: &SettingsRegistry) -> Vec<(&ProfileDef, String)> {
-    let file_of = |snapshot: &SourceSnapshot| {
-        snapshot
-            .origin
-            .as_ref()
-            .map_or_else(String::new, |origin| String::from(&*origin.path))
-    };
-    let mut defs: Vec<(&ProfileDef, String)> = registry
+/// The files are borrowed: only the rows answered copy theirs.
+fn profile_defs(registry: &SettingsRegistry) -> Vec<(&ProfileDef, &str)> {
+    let file_of =
+        |snapshot: &SourceSnapshot| snapshot.origin.as_ref().map_or("", |origin| &*origin.path);
+    let mut defs: Vec<(&ProfileDef, &str)> = registry
         .project
         .profiles
         .iter()
@@ -454,11 +451,11 @@ fn compiled(
 }
 
 /// The row of a profile definition.
-fn profile_row(registry: &SettingsRegistry, def: &ProfileDef, file: String) -> ProfileRow {
+fn profile_row(registry: &SettingsRegistry, def: &ProfileDef, file: &str) -> ProfileRow {
     ProfileRow {
         selector: String::from(registry.name(def.selector)),
         profile: String::from(def.name.as_str()),
-        file,
+        file: String::from(file),
         extends: def.extends.map(|parent| String::from(parent.as_str())),
         after: def
             .after
@@ -795,7 +792,9 @@ pub(crate) fn platform_list(service: &SettingsService) -> PlatformList {
                 .collect(),
         })
         .collect();
-    platforms.sort_by_key(|row| (row.rank.is_none(), row.rank, row.platform.clone()));
+    platforms.sort_by(|a, b| {
+        (a.rank.is_none(), a.rank, &a.platform).cmp(&(b.rank.is_none(), b.rank, &b.platform))
+    });
     PlatformList { platforms }
 }
 

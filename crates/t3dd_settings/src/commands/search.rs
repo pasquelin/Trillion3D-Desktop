@@ -52,6 +52,7 @@ impl SettingsSearch {
     ) -> Self {
         let document: Value = serde_json::from_slice(&catalog.schema().full).unwrap_or_default();
         let empty = Map::new();
+        let null = Value::Null;
         let defs = document
             .get("$defs")
             .and_then(Value::as_object)
@@ -61,7 +62,8 @@ impl SettingsSearch {
         let mut words = Vec::with_capacity(index.len());
         for key in (0..index.len()).filter_map(crate::registry::key_at) {
             let name = index.name(key);
-            let schema = defs.get(name).cloned().unwrap_or_default();
+            // Borrowed, not copied: each schema is written once, below.
+            let schema = defs.get(name).unwrap_or(&null);
             let text = |field: &str| schema.get(field).and_then(Value::as_str).unwrap_or("");
             let description = text("description").split_whitespace().collect::<Vec<_>>();
             let description = description.join(" ");

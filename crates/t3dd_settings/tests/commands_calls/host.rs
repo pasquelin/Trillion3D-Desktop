@@ -222,7 +222,7 @@ fn host_facts() -> HostFacts {
         capabilities: Capabilities::NONE,
         caller_may_wait: true,
         session_seed: SessionSeed(0xca11),
-        steps_per_second: 120,
+        steps_per_second: STEPS_PER_SECOND,
         project_fingerprint: 0xca11,
     }
 }
@@ -459,36 +459,30 @@ impl Host {
 
     /// The final answer of `invocation`, taken from those kept.
     pub fn answer(&mut self, invocation: InvocationId) -> Envelope {
-        let finals: Vec<usize> = self
-            .answers
-            .iter()
-            .enumerate()
-            .filter(|(_, envelope)| {
-                envelope.invocation == invocation
-                    && envelope.status != t3dd_command::Status::Pending
-            })
-            .map(|(at, _)| at)
-            .collect();
-        match finals.last() {
-            Some(at) => self.answers.remove(*at),
+        let last = self.answers.iter().rposition(|envelope| {
+            envelope.invocation == invocation && envelope.status != t3dd_command::Status::Pending
+        });
+        match last {
+            Some(at) => self.answers.remove(at),
             None => panic!("no final answer for {invocation:?}: {:?}", self.answers),
         }
     }
 
     /// Calls, settles, and gives the final answer.
     pub fn run(&mut self, name: &str, args: &str) -> Envelope {
-        match self.call(name, args) {
-            CallTicket::Ready(envelope) => *envelope,
-            CallTicket::Queued(invocation) => {
-                self.settle();
-                self.answer(invocation)
-            }
-        }
+        let ticket = self.call(name, args);
+        self.settled(ticket)
     }
 
     /// A dry run, settled, and its final answer.
     pub fn run_dry(&mut self, name: &str, args: &str) -> Envelope {
-        match self.dry(name, args) {
+        let ticket = self.dry(name, args);
+        self.settled(ticket)
+    }
+
+    /// The final answer of a call: at once, or once everything settled.
+    fn settled(&mut self, ticket: CallTicket) -> Envelope {
+        match ticket {
             CallTicket::Ready(envelope) => *envelope,
             CallTicket::Queued(invocation) => {
                 self.settle();
@@ -530,6 +524,15 @@ impl Host {
             t3dd_command::Grants::interface().grant_all(),
         )
     }
+}
+
+/// The value of `name` the registry runs, as text: the first state `setting.get` answers.
+pub fn value(host: &mut Host, name: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let envelope = host.run("setting.get", &format!(r#"{{"names":["{name}"]}}"#));
+    let states = envelope
+        .result_as::<t3dd_settings::commands::forms::GetResult>()
+        .ok_or("a state")?;
+    Ok(states.states.first().ok_or("one state")?.value.clone())
 }
 
 /// The invocation of a queued call.

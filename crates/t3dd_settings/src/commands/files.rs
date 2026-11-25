@@ -137,8 +137,13 @@ fn read_existing(
 
 // ----- setting.export ----------------------------------------------------------------------
 
-/// The values `setting.export` gives: every effective value, or those a source writes, by name.
-fn exported(registry: &SettingsRegistry, args: &ExportArgs) -> (Vec<Exported>, SourceSnapshot) {
+/// The values `setting.export` gives: every effective value, or those a source writes, by name;
+/// as rows answered, or as the source a file is written from (`to_file`), never both.
+fn exported(
+    registry: &SettingsRegistry,
+    args: &ExportArgs,
+    to_file: bool,
+) -> (Vec<Exported>, SourceSnapshot) {
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut keys: Vec<SettingKey> = (0..registry.len())
         .filter_map(crate::registry::key_at)
@@ -155,13 +160,16 @@ fn exported(registry: &SettingsRegistry, args: &ExportArgs) -> (Vec<Exported>, S
         {
             continue;
         }
-        values.push(Exported {
-            name: String::from(registry.name(key)),
-            value: texts.value(key, &resolved.value),
-            position: args
-                .with_provenance
-                .then(|| position_text(registry, resolved.position)),
-        });
+        if !to_file {
+            values.push(Exported {
+                name: String::from(registry.name(key)),
+                value: texts.value(key, &resolved.value),
+                position: args
+                    .with_provenance
+                    .then(|| position_text(registry, resolved.position)),
+            });
+            continue;
+        }
         // A setting fixed by the build is read, never written in a file.
         let built = registry.info(key).is_some_and(|info| {
             matches!(
@@ -211,7 +219,9 @@ pub(crate) fn export_prepare(
         ));
     }
     let (values, snapshot) = ctx
-        .with_module_state::<SettingsService, _>(|service| exported(service.registry(), args))
+        .with_module_state::<SettingsService, _>(|service| {
+            exported(service.registry(), args, path.is_some())
+        })
         .map_err(|_| no_service())?;
     Ok(match path {
         None => {
@@ -553,13 +563,20 @@ pub(crate) fn diff_prepare(
             })
         })
         .map_err(|_| no_service())??;
-    if let (Side::Values(a), Side::Values(b)) = (&work.a, &work.b) {
-        *result = DiffResult {
-            differences: differences(a.iter().cloned(), b.iter().cloned()),
-        };
-        return Ok(Prepared::Answered(Applied::Done));
-    }
-    Ok(Prepared::Job(Box::new(work)))
+    Ok(match work {
+        // Both sides read now: compared at once, their texts moved, not copied.
+        DiffWork {
+            a: Side::Values(a),
+            b: Side::Values(b),
+            ..
+        } => {
+            *result = DiffResult {
+                differences: differences(a, b),
+            };
+            Prepared::Answered(Applied::Done)
+        }
+        work => Prepared::Job(Box::new(work)),
+    })
 }
 
 /// The values of a file, by name, as text.
@@ -601,12 +618,14 @@ pub(crate) fn diff_run(
         .and_then(|handed| handed.downcast_mut::<DiffWork>())
         .map(core::mem::take)
         .ok_or_else(internal)?;
-    let side = |side: &Side, ctx: &mut JobCtx<'_>| match side {
-        Side::Values(values) => Ok(values.clone()),
-        Side::File(path) => file_values(ctx, path, &work.read, &index),
+    // The work was taken out of the job: the values given are moved, not copied.
+    let DiffWork { a, b, read } = work;
+    let side = |side: Side, ctx: &mut JobCtx<'_>| match side {
+        Side::Values(values) => Ok(values),
+        Side::File(path) => file_values(ctx, &path, &read, &index),
     };
-    let a = side(&work.a, ctx)?;
-    let b = side(&work.b, ctx)?;
+    let a = side(a, ctx)?;
+    let b = side(b, ctx)?;
     result.differences = differences(a, b);
     Ok(JobStep::Done)
 }
@@ -1059,18 +1078,28 @@ impl MachineWork {
         prefix: Option<String>,
     ) -> Self {
         let registry = service.registry();
-        let files = known_files(registry, None)
-            .into_iter()
-            .filter(|file| {
-                matches!(
-                    file.layer,
-                    FileLayer::Project
-                        | FileLayer::Platform(_)
-                        | FileLayer::EngineProfiles
-                        | FileLayer::ProjectProfiles
-                )
-            })
-            .map(|file| (file.layer, file.path))
+        // Only the layer and the path of each file of the form: nothing else of it is copied
+        // at S2.
+        let path_of = |snapshot: &SourceSnapshot| {
+            snapshot
+                .origin
+                .as_ref()
+                .and_then(|origin| StoragePath::parse(&origin.path))
+        };
+        let files = core::iter::once((FileLayer::Project, &registry.project))
+            .chain(
+                registry
+                    .platforms
+                    .iter()
+                    .map(|platform| (FileLayer::Platform(platform.name), &platform.snapshot)),
+            )
+            .chain(
+                registry
+                    .profile_files
+                    .iter()
+                    .map(|(layer, snapshot)| (*layer, snapshot)),
+            )
+            .filter_map(|(layer, snapshot)| Some((layer, path_of(snapshot)?)))
             .collect();
         Self {
             machines,

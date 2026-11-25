@@ -8,7 +8,7 @@ use t3dd_settings::commands::forms::{
 };
 use t3dd_settings::{FactValue, synthetic_machines};
 
-use crate::host::{Host, Outcome, Start, queued};
+use crate::host::{Host, Outcome, Start, queued, value};
 
 #[test]
 fn export_import_and_diff_go_round() -> Outcome {
@@ -46,11 +46,7 @@ fn export_import_and_diff_go_round() -> Outcome {
         .result_as::<ImportResult>()
         .ok_or("what was posed")?;
     assert!(result.refused.is_empty(), "{result:?}");
-    let get = host.run("setting.get", r#"{"names":["calls.count"]}"#);
-    assert_eq!(
-        get.result_as::<GetResult>().ok_or("a state")?.states[0].value,
-        "21"
-    );
+    assert_eq!(value(&mut host, "calls.count")?, "21");
     // The file and the effective values agree on every value the file holds.
     let diff = host.run(
         "setting.diff",
