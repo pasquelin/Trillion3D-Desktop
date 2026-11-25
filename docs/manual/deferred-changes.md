@@ -36,7 +36,7 @@ What a writer records:
 | `destroy(entity)` | a destruction, with the cascade its links ask for |
 | `insert(target, value)` | a component given (or replaced); the target may be pending |
 | `remove(entity, key)` | a component taken away |
-| `set_ref(entity, key, field, pending)` | a field of an existing entity pointed at a pending one |
+| `set_ref(entity, key, field, pending)` | a field of an existing entity pointed at a pending one; a `field` that cannot lead to a reference to an entity in that type is refused and counted |
 | `relate(source, target, payload)` / `unrelate::<R>(source, target)` | a link made or undone |
 | `destroy_matching(&FILTER)` | every entity a filter matches, destroyed |
 | `insert_matching(&FILTER, value)` / `remove_matching(&FILTER, key)` | a component given to, or taken from, every entity of a filter; the value given is a copy, so its type is `Copy` |
@@ -155,9 +155,11 @@ identity the world already holds is refused and counted, and so is a link to it
 
 The first application checks the whole batch before any row: a batch made for the types of
 another world, columns of a section of unequal lengths, or a row that belongs to no group is
-refused. A section of entities without a component says its count of rows with
-`batch.rows(section, n)`. A loading cancelled half way gives back the handles it reserved
-with `world.cancel_creation_batch(&mut batch)`.
+refused. From then on the batch takes nothing more: adding a section, a group, a link or a
+reference refuses (`ecs.busy`). A section of entities without a component says its count of
+rows with `batch.rows(section, n)`. A row given a handle in advance (`use_reserved`) that is
+no longer reserved is refused and counted (`handles_refused`). A loading cancelled half way
+gives back the handles it reserved with `world.cancel_creation_batch(&mut batch)`.
 
 The observers of structure receive, for each application of a batch, its origin and the
 range of its births (`AppliedFrom::Batch`); an ordinary point of application is
@@ -251,9 +253,13 @@ its readers have something to read.
 
 A system may send a command of its track (`send::<C>(args)`): its arguments wait in the lane,
 and the command runs on the world at the start of the next step, in the order of the records,
-without being serialized. A command of a round whose changes were not applied yet runs
-before them: an entity created before it in the same task does not exist yet. A command of scope `global` (a setting, a file) cannot be sent by a
-system: the build refuses it.
+without being serialized.
+
+A command of a round whose changes were not applied yet runs before them: an entity created
+before it in the same task does not exist yet.
+
+A command of scope `global` (a setting, a file) cannot be sent by a system: the build refuses
+it.
 
 ## Worlds that do not own every entity
 

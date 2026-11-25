@@ -7,12 +7,16 @@
 //! makes the systems that read it run at each step, and never counts as a write of the game
 //! in the step's write summary.
 //!
-//! The foundation makes three with each world: `WorldSeed` (the seed of the world, from which
-//! the one key of the generator of the world is computed once, `Random`), `PlayerTable` (the
-//! players of the world) and `BoundaryReads` (the table of the reads of the boundary), the
-//! last two resources by themselves (amendment 23 point 10); the conductor of the track places the last two, sized by the settings of the
-//! commands it reads. The copies of the settings a world reads are resources too, written at
-//! step 1c by `SettingsPublisher::apply_delta`.
+//! The foundation makes three with each world:
+//! - `WorldSeed`, the seed of the world: the one key of the generator of the world (`Random`)
+//!   is computed from it at each write of the seed, which only `set_world_seed` and
+//!   `insert_resource` make;
+//! - `PlayerTable`, the players of the world, and `BoundaryReads`, the table of the reads of
+//!   the boundary: resources by themselves (amendment 23 point 10), placed by the conductor of
+//!   the track, sized by the settings of the commands it reads.
+//!
+//! The copies of the settings a world reads are resources too, written at step 1c by
+//! `SettingsPublisher::apply_delta`.
 
 mod access;
 mod settings;
