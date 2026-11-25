@@ -138,9 +138,7 @@ impl<T: Reflected> KeyedColumn for KeyedStore<T> {
         entity: EntityHandle,
         out: &mut dyn DetachedColumn,
     ) -> Result<bool, EcsError> {
-        let out = (out as &mut dyn Any)
-            .downcast_mut::<DetachedVec<T>>()
-            .ok_or(EcsError::WrongType)?;
+        let out = DetachedVec::<T>::of(out)?;
         let Some(rank) = self.rank(entity) else {
             return Ok(false);
         };
@@ -175,10 +173,7 @@ impl<T: Reflected> KeyedColumn for KeyedStore<T> {
         from: &mut dyn DetachedColumn,
         source: u32,
     ) -> Result<bool, EcsError> {
-        let from = (from as &mut dyn Any)
-            .downcast_mut::<DetachedVec<T>>()
-            .ok_or(EcsError::WrongType)?;
-        let value = from.take_row(source)?;
+        let value = DetachedVec::<T>::of(from)?.take_row(source)?;
         self.put(entity, value)
     }
 

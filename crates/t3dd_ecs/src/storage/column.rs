@@ -20,7 +20,7 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::change::marks::{ChunkMarks, WORD_ROWS, bit_rank};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::BundleValue;
-use crate::registry::detached::{DetachedColumn, DetachedVec, value_from_source};
+use crate::registry::detached::{DetachedColumn, DetachedVec, taken_value, value_from_source};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::storage::{Row, as_index};
 
@@ -214,6 +214,25 @@ impl<T: Reflected> DenseStore<T> {
         if switched {
             chunk.meta.set_switch(offset, true);
         }
+        raise(column_version, version);
+        Ok(())
+    }
+
+    /// Replaces the value at `row` by `value`, changed at `version`.
+    fn assign_at(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+        value: T,
+    ) -> Result<(), EcsError> {
+        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
+        let slot = chunk
+            .rows
+            .get_mut(as_index(offset))
+            .ok_or(EcsError::NoSuchRow)?;
+        *slot = value;
+        chunk.meta.marks.mark(as_index(offset), version);
         raise(column_version, version);
         Ok(())
     }
@@ -520,22 +539,8 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         row: Row,
         version: u64,
     ) -> Result<(), EcsError> {
-        let switched = self.switched;
         let value = self.staged.take().ok_or(EcsError::NoComponent)?;
-        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
-        if as_index(offset) != chunk.rows.len() {
-            return Err(EcsError::NoSuchRow);
-        }
-        if chunk.rows.is_empty() {
-            chunk.meta.marks.restart(version);
-        }
-        chunk.rows.push(value);
-        chunk.meta.marks.push(version);
-        if switched {
-            chunk.meta.set_switch(offset, true);
-        }
-        raise(column_version, version);
-        Ok(())
+        self.push_at(archetype, row, version, value)
     }
 
     fn take_into(
@@ -588,15 +593,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         version: u64,
     ) -> Result<(), EcsError> {
         let value = self.staged.take().ok_or(EcsError::NoComponent)?;
-        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
-        let slot = chunk
-            .rows
-            .get_mut(as_index(offset))
-            .ok_or(EcsError::NoSuchRow)?;
-        *slot = value;
-        chunk.meta.marks.mark(as_index(offset), version);
-        raise(column_version, version);
-        Ok(())
+        self.assign_at(archetype, row, version, value)
     }
 
     fn value_mut(&mut self, archetype: ArchetypeId, row: Row) -> Option<&mut dyn Reflect> {
@@ -714,11 +711,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         version: u64,
         value: &mut dyn Any,
     ) -> Result<(), EcsError> {
-        let value = value
-            .downcast_mut::<Option<T>>()
-            .and_then(Option::take)
-            .ok_or(EcsError::WrongType)?;
-        self.push_at(archetype, row, version, value)
+        self.push_at(archetype, row, version, taken_value(value)?)
     }
 
     fn assign_value(
@@ -728,19 +721,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         version: u64,
         value: &mut dyn Any,
     ) -> Result<(), EcsError> {
-        let value = value
-            .downcast_mut::<Option<T>>()
-            .and_then(Option::take)
-            .ok_or(EcsError::WrongType)?;
-        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
-        let slot = chunk
-            .rows
-            .get_mut(as_index(offset))
-            .ok_or(EcsError::NoSuchRow)?;
-        *slot = value;
-        chunk.meta.marks.mark(as_index(offset), version);
-        raise(column_version, version);
-        Ok(())
+        self.assign_at(archetype, row, version, taken_value(value)?)
     }
 
     fn push_detached(
@@ -751,10 +732,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         from: &mut dyn DetachedColumn,
         source: u32,
     ) -> Result<(), EcsError> {
-        let from = (from as &mut dyn Any)
-            .downcast_mut::<DetachedVec<T>>()
-            .ok_or(EcsError::WrongType)?;
-        let value = from.take_row(source)?;
+        let value = DetachedVec::<T>::of(from)?.take_row(source)?;
         self.push_at(archetype, row, version, value)
     }
 
@@ -765,9 +743,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         last: Row,
         out: &mut dyn DetachedColumn,
     ) -> Result<(), EcsError> {
-        let out = (out as &mut dyn Any)
-            .downcast_mut::<DetachedVec<T>>()
-            .ok_or(EcsError::WrongType)?;
+        let out = DetachedVec::<T>::of(out)?;
         let at = self.column_index(from)?;
         let switched = self.switched;
         let column = self.columns.get_mut(at).ok_or(EcsError::NoComponent)?;
