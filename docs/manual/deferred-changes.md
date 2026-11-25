@@ -36,7 +36,7 @@ What a writer records:
 | `destroy(entity)` | a destruction, with the cascade its links ask for |
 | `insert(target, value)` | a component given (or replaced); the target may be pending |
 | `remove(entity, key)` | a component taken away |
-| `set_ref(entity, key, field, pending)` | a field of an existing entity pointed at a pending one; a `field` that cannot lead to a reference to an entity in that type is refused and counted |
+| `set_ref(entity, key, field, pending)` | a field of an existing entity pointed at a pending one; a `field` that cannot lead to a reference to an entity in that type, or that is read only, is refused and counted |
 | `relate(source, target, payload)` / `unrelate::<R>(source, target)` | a link made or undone |
 | `destroy_matching(&FILTER)` | every entity a filter matches, destroyed |
 | `insert_matching(&FILTER, value)` / `remove_matching(&FILTER, key)` | a component given to, or taken from, every entity of a filter; the value given is a copy, so its type is `Copy` |
@@ -78,7 +78,12 @@ A change that cannot apply (a change aimed at a destroyed entity other than its
 destruction, a value refused, a link to an entity gone, the bound of the entities reached)
 is skipped and counted in `refused`, and in `world.status().deferred_refused`. An
 application never leaves the world half changed: one that fails on its way (a store read
-elsewhere) is ended by the next call, or when the step is abandoned.
+elsewhere) is ended by the next call, or when the step is abandoned. A call that ends in an
+error has still applied what it could: `world.last_apply_report()` says what.
+
+A `set_ref` whose field the value does not have at the moment it is applied (an enumeration
+in another variant, a list too short) writes nothing and is counted in `refused`; the
+version of the type does not rise for it.
 
 ## Operations on many entities
 
@@ -155,10 +160,11 @@ identity the world already holds is refused and counted, and so is a link to it
 
 The first application checks the whole batch before any row: a batch made for the types of
 another world, columns of a section of unequal lengths, or a row that belongs to no group is
-refused. From then on the batch takes nothing more: adding a section, a group, a link or a
-reference refuses (`ecs.busy`). A section of entities without a component says its count of
-rows with `batch.rows(section, n)`. A row given a handle in advance (`use_reserved`) that is
-no longer reserved is refused and counted (`handles_refused`). A loading cancelled half way
+refused. From then on the batch takes nothing more: no section, value (`column`), count of
+rows (`rows`), group, link, reference or handle given in advance (`use_reserved`) is added
+(`ecs.busy`). Before it, a section of entities without a component says its count of rows
+with `batch.rows(section, n)`. A row given a handle in advance (`use_reserved`) that is no
+longer reserved is refused and counted (`handles_refused`). A loading cancelled half way
 gives back the handles it reserved with `world.cancel_creation_batch(&mut batch)`.
 
 The observers of structure receive, for each application of a batch, its origin and the
