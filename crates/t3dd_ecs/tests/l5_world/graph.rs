@@ -8,13 +8,13 @@ use core::num::NonZeroUsize;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
 use t3dd_collections::{BoundedQueue, ContentHash};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
-use t3dd_ecs::deferred::SystemId;
+use t3dd_ecs::deferred::{ReduceInOrder, SystemId};
 use t3dd_ecs::{
     ApplyPoint, EcsError, EntityHandle, FingerprintForm, StorageBinding, StorageShare, World,
     WorldId, WorldSeed, WriterId, apply_nodes, trim_nodes,
@@ -860,5 +860,189 @@ fn trim_nodes_keep_the_chunks_a_reservation_promised() -> Outcome {
         promised < without,
         "{promised} given back, {without} without a reservation"
     );
+    Ok(())
+}
+
+/// One block of a sum in order: the archetype, the group and the rank of its chunk, its rows,
+/// and the room its rows are added in.
+struct SumBlock {
+    archetype: t3dd_ecs::ArchetypeId,
+    group: u128,
+    chunk: u32,
+    rows: Vec<f32>,
+    room: RwLock<Vec<f32>>,
+}
+
+/// A node that sums the rows of its blocks in order (`ReduceInOrder`), one block per task.
+struct SumNode {
+    sum: Arc<RwLock<ReduceInOrder<f32>>>,
+    blocks: Arc<Vec<SumBlock>>,
+}
+
+impl FrameTask for SumNode {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        let blocks = u32::try_from(self.blocks.len()).unwrap_or(0);
+        let begun = self
+            .sum
+            .write()
+            .is_ok_and(|mut sum| sum.begin(blocks).is_ok());
+        WorkPlan {
+            blocks: if begun { blocks } else { 0 },
+            rows: None,
+        }
+    }
+
+    fn run(&self, _ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
+        let sum = self.sum.read().map_err(|_| fault(EcsError::Busy))?;
+        for block in blocks {
+            let at = usize::try_from(block).map_err(|_| fault(EcsError::Full))?;
+            let this = self.blocks.get(at).ok_or(fault(EcsError::NoSuchRow))?;
+            let mut room = this.room.write().map_err(|_| fault(EcsError::Busy))?;
+            room.copy_from_slice(&this.rows);
+            sum.write_block(block, this.archetype, this.group, this.chunk, &mut room)
+                .map_err(fault)?;
+        }
+        Ok(())
+    }
+}
+
+/// The blocks of a sum over three archetypes of `world`, two groups each, some chunks
+/// skipped (a filtered query), each of 16 rows.
+fn sum_blocks(world: &mut World) -> Result<Vec<SumBlock>, Box<dyn std::error::Error>> {
+    let shapes = [
+        crate::support::Bundle::at(0.0),
+        crate::support::Bundle {
+            velocity: Some(crate::support::Velocity { x: 1.0 }),
+            ..crate::support::Bundle::at(0.0)
+        },
+        crate::support::Bundle {
+            cell: Some(crate::support::Cell(1)),
+            ..crate::support::Bundle::at(0.0)
+        },
+    ];
+    let mut blocks = Vec::new();
+    let mut seed = 0x2545_f491_u32;
+    for mut shape in shapes {
+        let entity = world.create_now(&mut shape)?;
+        let archetype = world.place(entity)?.archetype;
+        for group in [3_u128, 9] {
+            for chunk in [0_u32, 1, 2, 5, 6, 11, 12, 13, 40] {
+                let rows = (0..16)
+                    .map(|_| {
+                        seed ^= seed << 13;
+                        seed ^= seed >> 17;
+                        seed ^= seed << 5;
+                        f32::from(u16::try_from(seed >> 16).unwrap_or(0)) * 1e-3 + 1e-7
+                    })
+                    .collect::<Vec<f32>>();
+                blocks.push(SumBlock {
+                    archetype,
+                    group,
+                    chunk,
+                    room: RwLock::new(rows.clone()),
+                    rows,
+                });
+            }
+        }
+    }
+    Ok(blocks)
+}
+
+/// The sum of `blocks` written level by level over every rank, without the tree of
+/// `ReduceInOrder`: each group its own tree, the groups added in their order.
+fn sum_by_levels(blocks: &[SumBlock]) -> Option<f32> {
+    let mut total: Option<f32> = None;
+    let mut at = 0;
+    while let Some(first) = blocks.get(at) {
+        let same = blocks
+            .iter()
+            .skip(at)
+            .take_while(|block| block.archetype == first.archetype && block.group == first.group)
+            .count();
+        let group = blocks.get(at..at + same).unwrap_or(&[]);
+        let ranks = group.last().map_or(0, |block| block.chunk as usize + 1);
+        let mut level = vec![None; ranks];
+        for block in group {
+            if let Some(slot) = level.get_mut(block.chunk as usize) {
+                *slot = t3dd_ecs::deferred::pairwise(&mut block.rows.clone());
+            }
+        }
+        if let Some(sum) = t3dd_ecs::deferred::pairwise_present(&mut level) {
+            total = Some(total.map_or(sum, |total| total + sum));
+        }
+        at += same;
+    }
+    total
+}
+
+#[test]
+fn reduce_in_order_same_in_a_graph_at_any_count_of_workers() -> Outcome {
+    let mut expected = None;
+    for workers in [0_u32, 1, 8, 64] {
+        let mut runner = Runner::start(workers, None)?;
+        let mut world = crate::support::world(CHUNK_SIZES[0])?;
+        let blocks = Arc::new(sum_blocks(&mut world)?);
+        let wanted = sum_by_levels(&blocks).ok_or("a sum")?;
+        // The rows added one after the other give another float: the order counts here.
+        let in_a_row = blocks
+            .iter()
+            .flat_map(|block| block.rows.iter())
+            .fold(0.0_f32, |total, row| total + row);
+        assert_ne!(in_a_row.to_bits(), wanted.to_bits());
+        let count = u32::try_from(blocks.len())?;
+        let sum = Arc::new(RwLock::new(ReduceInOrder::<f32>::with_capacity(count)));
+        let ended = Arc::new(AtomicU64::new(0));
+        let end_sum = Arc::clone(&sum);
+        let end_bits = Arc::clone(&ended);
+        let spec = GraphSpec {
+            nodes: vec![
+                NodeSpec::new(
+                    "test.sum",
+                    MODULE,
+                    NodeKind::Parallel(Box::new(SumNode {
+                        sum: Arc::clone(&sum),
+                        blocks: Arc::clone(&blocks),
+                    })),
+                ),
+                NodeSpec::new(
+                    "test.sum.end",
+                    MODULE,
+                    NodeKind::Exclusive(Box::new(Excl(Box::new(move |_, _| {
+                        let mut sum = end_sum.write().map_err(|_| fault(EcsError::Busy))?;
+                        let total = sum.finish().map_err(fault)?.ok_or(fault(EcsError::Full))?;
+                        end_bits.store(u64::from(total.to_bits()) | 1 << 32, Ordering::Release);
+                        Ok(ExclusiveOutcome::Continue)
+                    })))),
+                ),
+            ],
+        };
+        let slot = runner.install(spec, &world)?;
+        let mut input: Box<dyn RunInput> = Box::new(world);
+        let mut base = 10;
+        // Warm: the second lot runs on the room of the first.
+        for lot in 0..2 {
+            ended.store(0, Ordering::Release);
+            let mut back = None;
+            let allocations = allocation_counter::measure(|| {
+                back = Some(runner.lot(slot, base, input));
+            })
+            .count_total;
+            let back = back.ok_or("a lot")??;
+            assert!(matches!(back.outcome, RunOutcome::Done));
+            base = back.report.version_base_end.0;
+            input = back.input;
+            let bits = ended.load(Ordering::Acquire);
+            assert_eq!(bits >> 32, 1, "{workers} workers: the sum ended");
+            let total = u32::try_from(bits & u64::from(u32::MAX))?;
+            // The same to the bit as the tree written level by level, at any count of workers.
+            assert_eq!(total, wanted.to_bits(), "{workers} workers");
+            assert_eq!(*expected.get_or_insert(total), total);
+            // On zero workers every task runs on this thread: a warm sum allocates nothing.
+            if workers == 0 && lot == 1 {
+                assert_eq!(allocations, 0);
+            }
+        }
+        runner.release(slot)?;
+    }
     Ok(())
 }
