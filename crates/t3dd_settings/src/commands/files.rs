@@ -1050,12 +1050,16 @@ pub(crate) fn merge_check(
 // ----- setting.file.migrate and setting.file.reload ----------------------------------------
 
 /// The files the registry reads, each with its layer, its path and what it holds; the file of
-/// the user from the place the facade published.
-fn known_files(service: &SettingsService, place: Option<&UserFilePlace>) -> Vec<FileWork> {
+/// the user from the place the facade published. With `only`, that file alone is made.
+fn known_files(
+    service: &SettingsService,
+    place: Option<&UserFilePlace>,
+    only: Option<&StoragePath>,
+) -> Vec<FileWork> {
     let registry = service.registry();
     let mut files = Vec::new();
     let mut add = |layer: FileLayer, snapshot: &SourceSnapshot| {
-        if let Some(path) = path_of(snapshot) {
+        if let Some(path) = path_of(snapshot).filter(|path| only.is_none_or(|only| only == path)) {
             files.push(FileWork::of(
                 layer,
                 path,
@@ -1072,7 +1076,7 @@ fn known_files(service: &SettingsService, place: Option<&UserFilePlace>) -> Vec<
             add(FileLayer::UserProfile(id), &context.own);
         }
     }
-    if let Some(place) = place {
+    if let Some(place) = place.filter(|place| only.is_none_or(|only| only == place.file())) {
         let mut user = FileWork::of(
             FileLayer::User,
             place.file().clone(),
@@ -1101,7 +1105,7 @@ fn known_files(service: &SettingsService, place: Option<&UserFilePlace>) -> Vec<
     // amendment 18, points 8 and 13).
     for file in &mut files {
         if let Some(profile) = file.player_file() {
-            file.pending = service.user_generation(profile) != 0;
+            file.pending = service.user_generation(profile);
         }
     }
     files
@@ -1115,16 +1119,15 @@ pub(crate) fn reload_work(
 ) -> Result<AuthorWork, CommandError> {
     // A user profile that never had a file is not read: its starting values stay, and the
     // write due makes its file (`docs/design/reglages.md`, amendment 18, point 13).
-    let mut files = known_files(service, place);
-    if let Some(path) = &args.path {
-        let wanted = storage_path(path)?;
-        files.retain(|file| file.path == wanted);
-        if files.is_empty() {
-            return Err(failure(
-                t3dd_command::codes::NOT_FOUND,
-                format!("{path}: no file the registry reads; setting.file.list lists them"),
-            ));
-        }
+    let wanted = args.path.as_deref().map(storage_path).transpose()?;
+    let files = known_files(service, place, wanted.as_ref());
+    if let Some(path) = &args.path
+        && files.is_empty()
+    {
+        return Err(failure(
+            t3dd_command::codes::NOT_FOUND,
+            format!("{path}: no file the registry reads; setting.file.list lists them"),
+        ));
     }
     Ok(AuthorWork::new(service, files))
 }
@@ -1137,9 +1140,7 @@ pub(crate) fn migrate_work(
     place: Option<&UserFilePlace>,
 ) -> Result<AuthorWork, CommandError> {
     let path = storage_path(args.path.as_deref().unwrap_or_default())?;
-    let known = known_files(service, place)
-        .into_iter()
-        .find(|file| file.path == path);
+    let known = known_files(service, place, Some(&path)).into_iter().next();
     let file = match known {
         Some(mut file) => {
             file.change = FileChange::Migrate;

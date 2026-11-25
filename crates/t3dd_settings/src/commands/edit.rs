@@ -136,9 +136,11 @@ pub(crate) struct FileWork {
     /// Whether the registry takes it in once written: a file it does not read (a file migrated
     /// that no source holds) is only written.
     pub(crate) swaps: bool,
-    /// A file of the player whose profile has a change not written yet: read again, it swaps
-    /// whatever its hash, present or not.
-    pub(crate) pending: bool,
+    /// For a file of the player, the count of changes not written of its profile when the
+    /// work was prepared (0: none). Not 0, the file is read again or migrated whole, whatever
+    /// its hash, present or not; once read, its write is forgotten, unless the count rose
+    /// meanwhile (`docs/design/reglages.md`, amendment 18, point 13).
+    pub(crate) pending: u64,
 }
 
 impl FileWork {
@@ -163,7 +165,7 @@ impl FileWork {
             }),
             change,
             swaps: true,
-            pending: false,
+            pending: 0,
         }
     }
 
@@ -551,7 +553,7 @@ fn run_work(
         // the registry refused before and admits now is taken back.
         let edited = !file.change.reads_again() && !file.change.removes();
         let unchanged =
-            file.change.reads_again() && text.is_none() && held == file.held && !file.pending;
+            file.change.reads_again() && text.is_none() && held == file.held && file.pending == 0;
         if !file.swaps || unchanged {
             prepared.push(None);
             continue;
@@ -567,7 +569,7 @@ fn run_work(
         // A file of the player with a change not written yet never is: the registry holds
         // more than it says.
         let against_read =
-            held.is_some() && held == file.held && (text.is_some() || edited) && !file.pending;
+            held.is_some() && held == file.held && (text.is_some() || edited) && file.pending == 0;
         // Edited to the very text the registry holds: read once, nothing changed but the
         // settings the registry does not hold (`beyond_held`).
         let same_text = against_read && text.is_none();
@@ -709,22 +711,33 @@ pub(crate) fn apply(
     let call = ctx.site().invocation();
     let compiler = work.compiler.take();
     let held_users = core::mem::take(&mut work.held_users);
+    let mut changed_during_read = false;
     let refused = ctx
         .with_module_state::<SettingsService, _>(|service| {
             if let Some(compiler) = compiler {
                 service.give_back_compiler(compiler);
             }
             // A file of the player read again with a change not written yet: the registry
-            // takes what the file says, the change goes, and nothing is due for it any more
-            // (`docs/design/reglages.md`, amendment 18, point 13).
+            // takes what the file says, the change goes, and nothing is due for it any more.
+            // Changed in the registry while it was read, it is not taken in: the most recent
+            // change wins and its write stays due (`docs/design/reglages.md`, amendment 18,
+            // point 13).
             if finished {
-                for profile in work
-                    .files
-                    .iter()
-                    .filter(|file| file.pending && file.change.reads_again())
-                    .filter_map(FileWork::player_file)
-                {
-                    service.forget_user_change(profile);
+                let AuthorWork {
+                    files, prepared, ..
+                } = &mut *work;
+                for (file, source) in files.iter().zip(prepared.iter_mut()) {
+                    let Some(profile) = file.player_file().filter(|_| file.pending != 0) else {
+                        continue;
+                    };
+                    if service.user_generation(profile) == file.pending {
+                        service.forget_user_change(profile);
+                    } else if let Some(source) = source.take() {
+                        let skipped = u32::try_from(source.changed.len()).unwrap_or(u32::MAX);
+                        result.changed = result.changed.saturating_sub(skipped);
+                        service.release_prepared(source);
+                        changed_during_read = true;
+                    }
                 }
             }
             for profile in held_users {
@@ -742,6 +755,9 @@ pub(crate) fn apply(
     }
     if work.changed_on_disk {
         ctx.site().warn(codes::warnings::FILE_CHANGED_ON_DISK);
+    }
+    if changed_during_read {
+        ctx.site().warn(codes::warnings::CHANGED_DURING_READ);
     }
     if !refused.is_empty() {
         return Err(failure(

@@ -535,8 +535,49 @@ fn a_player_file_named_as_an_author_file_is_read_in_a_build_without_them() -> Ou
     assert_eq!(set.status, Status::Done, "{set:?}");
     let save = host.run("setting.user.save", "{}");
     assert_eq!(save.status, Status::Done, "{save:?}");
+    // Changed by hand on the disk: read again, as JSON.
+    let path = StoragePath::new(StorageRoot::User, "player/settings.toml").ok_or("a path")?;
+    host.storage
+        .write(
+            &path,
+            b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":9}}",
+        )
+        .map_err(|_| "the file is written")?;
     let reload = host.run("setting.file.reload", "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert_eq!(value(&mut host, "calls.count")?, "9");
+    Ok(())
+}
+
+#[test]
+fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let first = host.run("setting.user.set", r#"{"name":"calls.count","value":"7"}"#);
+    assert_eq!(first.status, Status::Done, "{first:?}");
+    // The reading prepared with that change due, then a change of another setting before its
+    // end is applied.
+    let reload = queued(host.call("setting.file.reload", "{}"));
+    host.lot();
+    let second = queued(host.call("setting.user.set", r#"{"name":"calls.detail","value":"6"}"#));
+    host.lot();
+    host.settle();
+    let reload = host.answer(reload);
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert!(
+        reload
+            .warnings
+            .codes()
+            .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        "{reload:?}"
+    );
+    assert_eq!(host.answer(second).status, Status::Done);
+    // The most recent change wins: nothing is dropped, the write stays due.
+    assert_eq!(value(&mut host, "calls.detail")?, "6");
+    assert_eq!(value(&mut host, "calls.count")?, "7");
+    assert!(!host.lent.service().user_saves().is_empty());
     Ok(())
 }
 

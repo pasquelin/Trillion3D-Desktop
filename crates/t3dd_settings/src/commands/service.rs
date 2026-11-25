@@ -502,6 +502,11 @@ impl SettingsService {
         }
     }
 
+    /// Node S2, a source prepared and not swapped in: it goes off the frame.
+    pub(crate) fn release_prepared(&mut self, prepared: Box<crate::source::PreparedSource>) {
+        self.out.released_prepared.push(prepared);
+    }
+
     /// Node S2, a reading of the file of `profile` took what the file says in place of a
     /// change not written yet: nothing is due for it any more; let go, it is forgotten.
     pub(crate) fn forget_user_change(&mut self, profile: Option<UserProfileId>) {

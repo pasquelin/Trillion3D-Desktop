@@ -199,7 +199,45 @@ fn a_profile_never_written_keeps_its_values_on_a_reading() -> Outcome {
     let written = saved.result_as::<UserSaved>().ok_or("the file written")?;
     let path = StoragePath::parse(&written.path).ok_or("a path")?;
     let text = host.file(&path).ok_or("the file of the profile")?;
-    assert!(text.contains("setting.user.follow_platform"), "{text}");
+    assert!(
+        text.contains(&format!("\"setting.user.follow_platform\": {chosen}")),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_change_of_a_profile_made_while_it_is_read_stays() -> Outcome {
+    let (mut host, _) = guest_written()?;
+    let first = other(&guest_follows(&mut host)?);
+    let set = host.run(
+        "setting.user.set",
+        &format!(r#"{{"name":"setting.user.follow_platform@user:guest","value":"{first}"}}"#),
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    // The reading prepared with that change due, then a change of the same profile before its
+    // end is applied.
+    let reload = queued(host.call("setting.file.reload", "{}"));
+    host.lot();
+    let second = other(first);
+    let again = queued(host.call(
+        "setting.user.set",
+        &format!(r#"{{"name":"setting.user.follow_platform@user:guest","value":"{second}"}}"#),
+    ));
+    host.lot();
+    host.settle();
+    let reload = host.answer(reload);
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert!(
+        reload
+            .warnings
+            .codes()
+            .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        "{reload:?}"
+    );
+    assert_eq!(host.answer(again).status, Status::Done);
+    assert_eq!(guest_follows(&mut host)?, second);
+    assert!(!host.lent.service().user_saves().is_empty());
     Ok(())
 }
 
@@ -240,6 +278,8 @@ fn a_migration_of_a_profile_with_a_change_due_takes_the_file() -> Outcome {
         "the migration rewrites it"
     );
     assert_eq!(guest_follows(&mut host)?, held);
+    // The change dropped, its write is forgotten.
+    assert!(host.lent.service().user_saves().is_empty());
     Ok(())
 }
 

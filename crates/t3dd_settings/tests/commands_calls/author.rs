@@ -407,8 +407,7 @@ fn a_write_of_the_same_text_says_the_faults_of_the_file() -> Outcome {
         )],
         ..Start::default()
     });
-    // A dry run answers its plan, never the files: what it would refuse cannot differ from
-    // the real call's.
+    // A dry run answers its plan alone, with no faults.
     let dry = host.run_dry(
         "setting.platform.set",
         r#"{"platform":"small","name":"calls.count","value":"3"}"#,
