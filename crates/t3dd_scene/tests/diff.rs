@@ -1,10 +1,9 @@
 //! The tests of the comparison (docs/design/scene.md §3.11, §3.19, §9, §12; lot scene-L8):
 //! the walk the merge shares, pairing two or three trees by identity, table and key, without
-//! the engine; the semantic entries, a move one entry per key changed (parent, rank) and never a
-//! removal and an addition,
-//! with the readable paths of each side; their text form, the same bytes for the same trees;
-//! the validation of a file, its remarks judged, its conflicts and its canonical form; the
-//! fields a world holds otherwise than its document.
+//! the engine; the semantic entries, a move one entry per key changed (parent, rank) and never
+//! a removal and an addition, with the readable paths of each side; their text form, the same
+//! bytes for the same trees; the validation of a file, its remarks judged, its conflicts and
+//! its canonical form; the fields a world holds otherwise than its document.
 
 mod common;
 

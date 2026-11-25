@@ -285,9 +285,9 @@ impl ProjectionDiff {
             ids,
             used: Cell::new(false),
         };
-        let in_world = self
-            .writer
-            .write_component(&*held, &stand_in, &mut self.world);
+        self.writer
+            .write_component(&*held, &stand_in, &mut self.world)
+            .ok()?;
         // Only then, and only when a stand-in served, the fields that hold one: said
         // `Unwritable` by the walk, never compared.
         if stand_in.used.get() {
@@ -308,7 +308,7 @@ impl ProjectionDiff {
                 },
             );
         }
-        in_world.is_ok().then_some(())
+        Some(())
     }
 }
 
