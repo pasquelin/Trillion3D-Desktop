@@ -73,6 +73,13 @@ pub trait OutputStage: Send {
     /// An image came back: what it reports, and the copies of its settings, which the
     /// image's root node may have changed (its cadence, its redraw).
     fn image_done(&mut self, report: &ImageReport, copies: &t3dd_settings::PublishedCopies);
+    /// Whether it must show every step (a recording): read when it is added. Its slots are
+    /// never taken back, and its steps count in `max_pending_ticks`, the one back-pressure
+    /// (`frame.md` amendment 9, point 28). No by default: a stage beyond the first may skip
+    /// steps rather than hold the track.
+    fn every_step(&self) -> bool {
+        false
+    }
 }
 
 /// Which side limits a stage's images.

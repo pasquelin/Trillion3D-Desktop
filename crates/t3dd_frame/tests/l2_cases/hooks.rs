@@ -281,10 +281,14 @@ fn markers_of_one_image_carry_its_number() {
         let probe = Arc::new(Probe::default());
         let images = Arc::new(ImageProbe::default());
         let service = idle_service(&rig.scheduler);
-        let _track = rig.add_track("l2.marked", Rate::whole(120), false, &probe, service);
+        let track = rig.add_track("l2.marked", Rate::whole(120), false, &probe, service);
         let start = rig.conductor.time();
         let graph = rig.install(image_graph(&rig.scheduler, &images));
         rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        // 120 Hz under 60 Hz: two steps an image, so 1 + 2 + 1 slots, past the 3 asked; with
+        // them, the slot in reserve never hides a step done from the image that leaves
+        // (`frame.md` amendment 9, point 27).
+        assert_eq!(rig.conductor.pipeline_slots(track), Some((3, 4)));
         let marks = Arc::new(Mutex::new(Vec::new()));
         rig.conductor
             .set_pacing_markers(Some(Box::new(Counting(Arc::clone(&marks)))));

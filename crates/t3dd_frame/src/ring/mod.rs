@@ -206,6 +206,30 @@ impl FrameRing {
         Some(waiting.slot)
     }
 
+    /// Without a free slot nor one to continue: the oldest slot waiting for a stage of rank
+    /// `from` or beyond, and not yet taken, emptied for a lot from `first` (amendment 9,
+    /// point 28). That stage and the ones after it skip its steps; gives the slot, the rank
+    /// of the stage it waited for, and the steps skipped. `from` is never the first stage
+    /// nor beyond a stage that must show every step: the caller says so.
+    #[inline]
+    pub fn take_back_for_steps(
+        &mut self,
+        first: TickIndex,
+        from: u16,
+    ) -> Option<(FrameSlot, u16, u32)> {
+        let at = self
+            .waiting
+            .iter()
+            .position(|waiting| waiting.stage >= from.max(1))?;
+        let waiting = self.waiting.remove(at)?;
+        let ticks = waiting.slot.ticks();
+        // Its steps counted as pending until the last stage took them: not any more.
+        self.pending_ticks = self.pending_ticks.saturating_sub(ticks);
+        let mut slot = waiting.slot;
+        slot.restart(first);
+        Some((slot, waiting.stage, ticks))
+    }
+
     /// A free slot, emptied for a lot from `first`.
     #[inline]
     fn take_free(&mut self, first: TickIndex) -> Option<FrameSlot> {
@@ -235,15 +259,42 @@ impl FrameRing {
     /// The slots that wait for stage `stage`, oldest first, given to `take` one by one: an
     /// image takes them. Their steps leave the count of pending ones when the last stage
     /// takes them.
+    ///
+    /// When the stages from `from` may skip steps and `stage` is one of them (amendment 9,
+    /// point 28), and the image would leave the track no slot it can count on (none free, none
+    /// another stage that may skip could give back: a slot waiting for an earlier stage is
+    /// that stage's to take), its newest slot stays behind, for the track to take back if it
+    /// must; otherwise the next image of the stage takes it, so that the stage still reads its
+    /// steps in their order.
     #[inline]
     pub fn take_for_image(
         &mut self,
         stage: u16,
         stages: usize,
+        from: Option<u16>,
         mut take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
     ) {
+        let spare = from.is_some_and(|from| {
+            stage >= from.max(1)
+                && self.free.is_empty()
+                && !self
+                    .waiting
+                    .iter()
+                    .any(|waiting| waiting.stage >= from && waiting.stage != stage)
+        });
+        // The slots this image takes: all of them, or all but the newest.
+        let mut left = if spare {
+            let waits = self
+                .waiting
+                .iter()
+                .filter(|waiting| waiting.stage == stage)
+                .count();
+            waits.saturating_sub(1)
+        } else {
+            usize::MAX
+        };
         let mut at = 0;
-        while at < self.waiting.len() {
+        while left > 0 && at < self.waiting.len() {
             let waits = self
                 .waiting
                 .get(at)
@@ -252,6 +303,7 @@ impl FrameRing {
                 at += 1;
                 continue;
             }
+            left -= 1;
             let Some(waiting) = self.waiting.remove(at) else {
                 return;
             };
@@ -317,7 +369,7 @@ mod tests {
         ring.publish(slot, 2);
         assert_eq!(ring.pending_ticks(), 4);
         let mut read = Vec::new();
-        ring.take_for_image(0, 2, |slot| {
+        ring.take_for_image(0, 2, None, |slot| {
             read.push(slot);
             Ok(())
         });
@@ -326,7 +378,7 @@ mod tests {
             ring.read_by(slot, 0, 2);
         }
         assert!(ring.has_for(1));
-        ring.take_for_image(1, 2, |slot| {
+        ring.take_for_image(1, 2, None, |slot| {
             read.push(slot);
             Ok(())
         });
@@ -378,7 +430,7 @@ mod tests {
         ring.publish(older, 2);
         // The first stage takes the older slot; the newer is published while its image runs.
         let mut read = Vec::new();
-        ring.take_for_image(0, 2, |slot| {
+        ring.take_for_image(0, 2, None, |slot| {
             read.push(slot);
             Ok(())
         });
@@ -426,7 +478,7 @@ mod tests {
         assert_eq!(ring.free_slots(), 1);
         // A long image takes both; the next lot finds the reserve.
         let mut taken = Vec::new();
-        ring.take_for_image(0, 1, |slot| {
+        ring.take_for_image(0, 1, None, |slot| {
             taken.push(slot);
             Ok(())
         });
@@ -437,5 +489,106 @@ mod tests {
         ring.grow_to(4);
         assert_eq!(ring.slots(), 4);
         assert_eq!(ring.free_slots(), 4);
+    }
+
+    /// No slot free nor to continue, a slot waiting for the second stage: it is taken back,
+    /// the second stage skips its steps (`frame.md` amendment 9, point 28).
+    #[test]
+    fn a_slot_waiting_for_a_later_stage_is_taken_back() {
+        let mut ring = FrameRing::new(TRACK, 2, 16);
+        let Some(mut slot) = ring.take_for_steps(TickIndex(0)) else {
+            panic!("a free slot");
+        };
+        assert!(slot.close_tick(1).is_ok());
+        ring.publish(slot, 2);
+        // The first stage reads it: it waits for the second.
+        let mut read = Vec::new();
+        ring.take_for_image(0, 2, None, |slot| {
+            read.push(slot);
+            Ok(())
+        });
+        for slot in read.drain(..) {
+            ring.read_by(slot, 0, 2);
+        }
+        // The other slot in a lot: nothing free, nothing to continue.
+        let Some(_writing) = ring.take_for_steps(TickIndex(1)) else {
+            panic!("the reserve");
+        };
+        assert!(ring.take_for_steps(TickIndex(2)).is_none());
+        assert_eq!(ring.pending_ticks(), 1);
+        // Never from the first stage; from the second, the slot comes back emptied.
+        let Some((slot, stage, skipped)) = ring.take_back_for_steps(TickIndex(2), 1) else {
+            panic!("the slot waiting for the second stage");
+        };
+        assert_eq!(
+            (slot.first(), slot.ticks(), stage, skipped),
+            (TickIndex(2), 0, 1, 1)
+        );
+        assert_eq!(ring.pending_ticks(), 0);
+        assert!(!ring.has_for(1));
+    }
+
+    /// An image of a stage that may skip leaves its newest slot behind when it would leave
+    /// the track nothing to write in (`frame.md` amendment 9, point 28).
+    #[test]
+    fn an_image_of_a_later_stage_spares_the_last_slot() {
+        let mut ring = FrameRing::new(TRACK, 3, 16);
+        // Two slots read by the first stage, waiting for the second; the third in a lot.
+        for first in 0..2 {
+            let Some(mut slot) = ring.take_for_steps(TickIndex(first * 10)) else {
+                panic!("a free slot");
+            };
+            assert!(slot.close_tick(1).is_ok());
+            ring.publish(slot, 2);
+            let mut read = Vec::new();
+            ring.take_for_image(0, 2, None, |slot| {
+                read.push(slot);
+                Ok(())
+            });
+            for slot in read.drain(..) {
+                ring.read_by(slot, 0, 2);
+            }
+        }
+        let Some(mut writing) = ring.take_for_steps(TickIndex(30)) else {
+            panic!("the reserve");
+        };
+        // The second stage may skip: its image takes the older slot, the newer stays.
+        let mut taken = Vec::new();
+        ring.take_for_image(1, 2, Some(1), |slot| {
+            taken.push(slot.first());
+            Ok(())
+        });
+        assert_eq!(taken, vec![TickIndex(0)]);
+        assert!(ring.has_for(1), "the newer stays behind");
+        // The lot published, its slot waits for the first stage: that stage's, not the track's.
+        assert!(writing.close_tick(1).is_ok());
+        ring.publish(writing, 2);
+        taken.clear();
+        ring.take_for_image(1, 2, Some(1), |slot| {
+            taken.push(slot.first());
+            Ok(())
+        });
+        assert!(taken.is_empty(), "the newer still stays");
+        // Read by the first stage, it waits for the second: the next image takes the older of
+        // the two, in order, and leaves the newer.
+        let mut read = Vec::new();
+        ring.take_for_image(0, 2, None, |slot| {
+            read.push(slot);
+            Ok(())
+        });
+        for slot in read.drain(..) {
+            ring.read_by(slot, 0, 2);
+        }
+        ring.take_for_image(1, 2, Some(1), |slot| {
+            taken.push(slot.first());
+            Ok(())
+        });
+        assert_eq!(taken, vec![TickIndex(10)]);
+        let taken_back = ring.take_back_for_steps(TickIndex(31), 1);
+        assert_eq!(
+            taken_back.map(|(_, stage, ticks)| (stage, ticks)),
+            Some((1, 1))
+        );
+        assert!(!ring.has_for(1));
     }
 }

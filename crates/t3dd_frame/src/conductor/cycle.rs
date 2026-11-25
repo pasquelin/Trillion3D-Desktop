@@ -128,6 +128,11 @@ struct StageEntry {
     launched_stages: usize,
     /// After an image refused, the instant it is tried again at the latest.
     retry_at: Option<Nanos>,
+    /// Whether it must show every step: its slots are never taken back.
+    every_step: bool,
+    /// The steps it skipped: slots taken back for a track that found no other (amendment 9,
+    /// point 28).
+    skipped: u64,
 }
 
 /// Where the lockstep cycle is (§3.16 point 2): the steps of an image, then the image, then
@@ -272,6 +277,9 @@ pub struct FrameConductor {
     sim_started: bool,
     /// Whether `close` ran: dropped without it, the conductor says so in the journal.
     closed: bool,
+    /// The first rank from which every stage may skip steps (none is the phase master, none
+    /// must show every step, never the first): what a track without a slot may take back.
+    skip_from: Option<u16>,
     tracks: TrackTable,
     entries: Vec<Option<TrackEntry>>,
     main_track: Option<TrackId>,
@@ -395,6 +403,7 @@ impl FrameConductor {
             main_steps_held: false,
             sim_started: false,
             closed: false,
+            skip_from: None,
             tracks: TrackTable::new(settings.tracks_initial, settings.tracks_limit),
             entries: Vec::with_capacity(settings.tracks_initial),
             main_track: None,
@@ -592,6 +601,28 @@ impl FrameConductor {
         Some((stage.images, stage.refused))
     }
 
+    /// The steps `output` skipped (`frame.output.steps_skipped`, amendment 9 point 28;
+    /// `frame.status` shows it at frame-L6).
+    pub fn steps_skipped(&self, output: OutputId) -> Option<u64> {
+        Some(self.stages.get(usize::from(output.0))?.skipped)
+    }
+
+    /// The first rank from which every stage may skip steps: past the first, after the phase
+    /// master, after every stage that must show every step. When a stage is added.
+    fn find_skip_from(&self) -> Option<u16> {
+        let master = self.master.map(|(master, _)| usize::from(master.0));
+        let mut from = None;
+        for rank in (1..self.stages.len()).rev() {
+            let skips = master != Some(rank)
+                && self.stages.get(rank).is_some_and(|stage| !stage.every_step);
+            if !skips {
+                break;
+            }
+            from = u16::try_from(rank).ok();
+        }
+        from
+    }
+
     /// The load of `output` at its last image, read without a lock.
     pub fn frame_load(&self, output: OutputId) -> Option<FrameLoad> {
         Some(self.stages.get(usize::from(output.0))?.load.read())
@@ -700,6 +731,7 @@ impl FrameConductor {
         let master = self.master_rate();
         let settings = self.settings.clock_settings(spec.rate, master);
         let raise = self.settings.lockstep_raise(spec.rate, master);
+        let spec_rate = spec.rate;
         let mut sim = SimTrack::new(spec, settings, self.last_now);
         let mut fell_back = false;
         if let Some(source) = &self.source {
@@ -735,7 +767,7 @@ impl FrameConductor {
         let entry = TrackEntry {
             carrier: Some(carrier),
             slots,
-            ring: FrameRing::new(id, self.pipeline_slots().1, pending),
+            ring: FrameRing::new(id, self.slots_for(spec_rate), pending),
             version_base: VersionBase::default(),
             flight: None,
             hook: None,
@@ -856,9 +888,15 @@ impl FrameConductor {
 
     /// The slots one image may take: every slot of as many tracks as the table holds.
     fn image_slots(&self) -> usize {
-        self.tracks
-            .capacity()
-            .saturating_mul(self.pipeline_slots().1)
+        let most = self
+            .entries
+            .iter()
+            .flatten()
+            .map(|entry| entry.ring.slots())
+            .max()
+            .unwrap_or(self.settings.pipeline_slots)
+            .max(2);
+        self.tracks.capacity().saturating_mul(most)
     }
 
     /// Room for every track and stage in what the main service lot and the images carry:
@@ -899,6 +937,7 @@ impl FrameConductor {
     ) -> Result<OutputId, FrameError> {
         let raw = u16::try_from(self.stages.len()).map_err(|_| errors::unknown_output(u16::MAX))?;
         let output = OutputId(raw);
+        let every_step = stage.every_step();
         // The port first: refused, nothing of the stage is made.
         self.ensure_port(scheduler, self.stages.len().saturating_add(1))?;
         let copies = self
@@ -928,16 +967,13 @@ impl FrameConductor {
             left_over_half: false,
             launched_stages: 0,
             retry_at: None,
+            every_step,
+            skipped: 0,
         });
         self.master = self.find_phase_master();
-        // One slot more per stage: the rings grow now, off the frame (amendment 9, point 27).
-        let slots = self.pipeline_slots().1;
-        for entry in self.entries.iter_mut().flatten() {
-            entry.ring.grow_to(slots);
-            if let Some((_, ring)) = entry.pending_raise.as_mut() {
-                ring.grow_to(slots);
-            }
-        }
+        self.skip_from = self.find_skip_from();
+        // The rings grow now, off the frame, to their effective count (amendment 9, point 27).
+        self.grow_rings();
         self.spare_returns.push(SettingsReturns::new(
             self.settings.settings_mailbox_slots.saturating_mul(2),
         ));
@@ -1079,12 +1115,50 @@ impl FrameConductor {
         self.stages.len()
     }
 
-    /// The slots of the ring of each track: the value of `frame.pipeline.slots` asked, and
-    /// the value in effect, at least 2 + the stages (amendment 9, point 27: one slot stays in
-    /// reserve, one more per stage beyond the first). `frame.status` (frame-L6) shows both.
-    pub fn pipeline_slots(&self) -> (usize, usize) {
-        let asked = self.settings.pipeline_slots;
-        (asked, asked.max(2usize.saturating_add(self.stages.len())))
+    /// The slots of the ring of `track`: the value of `frame.pipeline.slots` asked, and the
+    /// value in effect (amendment 9, point 27). `frame.status` (frame-L6) shows both.
+    pub fn pipeline_slots(&self, track: TrackId) -> Option<(usize, usize)> {
+        let entry = self.entry(track)?;
+        Some((self.settings.pipeline_slots, entry.ring.slots()))
+    }
+
+    /// The slots the ring of a track at `rate` needs (amendment 9, point 27): at least one
+    /// free in reserve, the steps of one image of the phase master, and one per stage, so that
+    /// the reserve never delays an image in steady state; the value asked is a floor. Without
+    /// a stage, the slot is free again as soon as it is published: the value asked.
+    fn slots_for(&self, rate: Rate) -> usize {
+        let asked = self.settings.pipeline_slots.max(2);
+        let Some(master) = self.master_rate() else {
+            return asked;
+        };
+        // Steps per image: the ceiling of the track's cadence over the master's.
+        let image = period_of(master).0;
+        let step = period_of(rate).0;
+        let per_image = usize::try_from(image.div_ceil(step)).unwrap_or(usize::MAX);
+        asked.max(
+            1usize
+                .saturating_add(per_image)
+                .saturating_add(self.stages.len()),
+        )
+    }
+
+    /// Grows the ring of every track to the slots its cadence needs under the phase master,
+    /// off the frame: when a stage is added. A change of cadence in a reload grows them at the
+    /// reload (frame-L6).
+    fn grow_rings(&mut self) {
+        let wanted: Vec<(TrackId, usize)> = self
+            .tracks
+            .iter()
+            .map(|(id, track)| (id, self.slots_for(track.clock.rate())))
+            .collect();
+        for (id, slots) in wanted {
+            if let Some(entry) = self.entry_mut(id) {
+                entry.ring.grow_to(slots);
+                if let Some((_, ring)) = entry.pending_raise.as_mut() {
+                    ring.grow_to(slots);
+                }
+            }
+        }
     }
 
     /// The port of end the conductor registered at its start.
@@ -2039,10 +2113,25 @@ impl FrameConductor {
         }
         // The slot first: without one, nothing is planned, the hook is not asked, and the
         // clock keeps its step.
-        let Some(slot) = entry.ring.take_for_steps(sim.clock.next_tick()) else {
-            entry.blocked = Blocked::Slot;
-            self.status.slot_blocked += 1;
-            return;
+        let first = sim.clock.next_tick();
+        let slot = match entry.ring.take_for_steps(first) {
+            Some(slot) => slot,
+            None => {
+                // A stage beyond the first never holds the track: it skips the steps of the
+                // oldest slot waiting for it (amendment 9, point 28).
+                let taken_back = self
+                    .skip_from
+                    .and_then(|from| entry.ring.take_back_for_steps(first, from));
+                let Some((slot, stage, skipped)) = taken_back else {
+                    entry.blocked = Blocked::Slot;
+                    self.status.slot_blocked += 1;
+                    return;
+                };
+                for later in self.stages.iter_mut().skip(usize::from(stage)) {
+                    later.skipped = later.skipped.saturating_add(u64::from(skipped));
+                }
+                slot
+            }
         };
         let mut graph = entry.slots.step;
         let mut cap = u32::MAX;
@@ -2267,6 +2356,7 @@ impl FrameConductor {
         now: Nanos,
         report: &mut CycleReport,
     ) {
+        let skip_from = self.skip_from;
         let stages = self.stages.len();
         let lockstep = self.lockstep == LockstepPhase::Image;
         let blocked = self.any_blocked();
@@ -2284,14 +2374,16 @@ impl FrameConductor {
             input.image = FrameIndex(stage.next_image);
             input.request = request;
             for entry in self.entries.iter_mut().flatten() {
-                entry.ring.take_for_image(output.0, stages, |slot| {
-                    if input.taken.len() < input.taken.capacity() {
-                        input.taken.push(slot);
-                        Ok(())
-                    } else {
-                        Err(slot)
-                    }
-                });
+                entry
+                    .ring
+                    .take_for_image(output.0, stages, skip_from, |slot| {
+                        if input.taken.len() < input.taken.capacity() {
+                            input.taken.push(slot);
+                            Ok(())
+                        } else {
+                            Err(slot)
+                        }
+                    });
             }
         }
         match self.attached.run_graph_owned(

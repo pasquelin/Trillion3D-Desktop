@@ -8,7 +8,7 @@ pub mod settings;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::ThreadId;
 use std::time::Instant;
 
@@ -77,11 +77,32 @@ pub const MS: u64 = 1_000_000;
 /// synthetic time by.
 pub const STEP_120: u64 = 8_333_334;
 
+/// Held to read by every test, to write by a test of real time: such a test runs with no
+/// other of the program beside it, for their load on the cores not to make its lots late.
+static REAL_TIME: RwLock<()> = RwLock::new(());
+
 /// Runs `body` on a thread of its own, and fails if it does not end within `LIMIT`.
 pub fn within<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    within_as(false, body)
+}
+
+/// The same for a test of real time: it runs alone among the tests of the program.
+pub fn within_alone<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    within_as(true, body)
+}
+
+/// Runs `body` on a thread of its own, alone or beside the others, within `LIMIT`.
+fn within_as<T: Send + 'static>(alone: bool, body: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = mpsc::channel();
     let thread = std::thread::spawn(move || {
-        let _ = sender.send(body());
+        let value = if alone {
+            let _alone = REAL_TIME.write().unwrap_or_else(PoisonError::into_inner);
+            body()
+        } else {
+            let _beside = REAL_TIME.read().unwrap_or_else(PoisonError::into_inner);
+            body()
+        };
+        let _ = sender.send(value);
     });
     match receiver.recv_timeout(LIMIT) {
         Ok(value) => value,
@@ -573,6 +594,8 @@ pub struct TestStage {
     /// Whether a late image is still asked for, one period after the other, rather than
     /// skipped: its images then count periods, whatever the load of the machine.
     pub catch_up: bool,
+    /// Whether it must show every step (`OutputStage::every_step`).
+    pub every_step: bool,
 }
 
 impl TestStage {
@@ -585,6 +608,7 @@ impl TestStage {
             stalled: Arc::new(AtomicBool::new(false)),
             redraw: false,
             catch_up: false,
+            every_step: false,
         }
     }
 }
@@ -617,6 +641,10 @@ impl OutputStage for TestStage {
 
     fn graph(&self) -> GraphSlot {
         self.graph
+    }
+
+    fn every_step(&self) -> bool {
+        self.every_step
     }
 
     fn image_done(&mut self, _: &ImageReport, copies: &PublishedCopies) {
