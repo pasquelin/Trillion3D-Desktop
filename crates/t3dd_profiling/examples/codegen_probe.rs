@@ -71,7 +71,8 @@ fn instrumented_frames(frames: u32, seed: u64) -> Result<u64, GpuTimelineError> 
     let mut timeline = GpuTimeline::new("probe queue", GpuApi::Metal, CLOCK)?;
     let mut state = seed;
     for frame in 0..frames {
-        let _frame_zone = cpu_zone!("probe frame");
+        let frame_zone = cpu_zone!("probe frame");
+        frame_zone.attach_text("probe text");
         let begin = timeline.begin_zone(zone_site!("probe pass"));
         state = advance(state, frame);
         let end = timeline.end_zone();

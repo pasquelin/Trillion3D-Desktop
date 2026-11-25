@@ -59,6 +59,11 @@ impl CpuZone {
             _span: Client::start().span(site.location, NO_CALL_STACK),
         }
     }
+
+    pub fn attach_text(&self, text: &str) {
+        let end = text.floor_char_boundary(crate::ZONE_TEXT_MAX_BYTES);
+        self._span.emit_text(text.get(..end).unwrap_or_default());
+    }
 }
 
 #[inline]
