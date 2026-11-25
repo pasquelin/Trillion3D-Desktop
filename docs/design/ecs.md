@@ -5406,6 +5406,20 @@ statut et le bloc « Validation » ne changent pas.
 | 16 | `world_batch_cut_by_rows` tourne sans ordonnanceur (`apply_creation_batch` est exclusif) ; son invariance se prouve par la taille de bloc et la vitesse de la machine | §14 |
 | 17 | (DEC-080, demande de `scene-L8`) lecture typée publique de l'identité stable d'une entité : `World::stable_id_of(&self, EntityHandle) -> Result<Option<StableId>, EcsError>` (place de l'entité, puis la colonne d'identités en lecture partagée ; ni emprunt exclusif, ni réflexion, ni allocation), dans `entity/world.rs` (permis par le point 15) ; écrite par `ecs-L5` pendant sa relecture complète, avec un test (identité posée, entité sans identité, entité détruite) | §3, §4 |
 
+**Amendement 23 (2026-11-25, validé par DEC-233)** : ce que la première relecture complète d'`ecs-L5` a tranché. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | **un plan d'application ne laisse jamais le monde à moitié changé** : une réserve d'entité refusée (`ecs.entity.max` atteint) rend la création refusée et comptée, le plan continue ; si le plan rend quand même une erreur, les pas déjà planifiés vont aux magasins (`finish`) avant l'erreur, et l'abandon du pas les rejoue ; tout ce qui peut échouer au rejeu d'un magasin (valeur copiable, valeur présente) se vérifie au plan, et un rejeu qui échoue au milieu reprend au premier pas non fait, les magasins suivants rejoués quand même, la fin de l'application faite | §3 (application) |
+| 2 | en `remote`, les opérations en masse (`destroy_matching`, `insert_matching`, `remove_matching`) et la cascade `DestroySource` contrôlent l'autorité entité par entité : un changement d'une entité étrangère est retiré et compté, comme les changements d'une seule entité (§3.17.1) | §3.17.1 |
+| 3 | `create_n` d'un type dont la file de valeurs ne copie pas est refusé au rédacteur (création multiple entière, comptée), jamais au magasin | §4 |
+| 4 | **`CreationBatch`** : un handle local porte sa section et sa ligne (jamais un rang global qui dépend du remplissage) ; chaque section tient son nombre de lignes, fixé à la préparation et figé ensuite (une entité sans colonne compte une ligne) ; `extract` prend ses références locales au lot (une seule numérotation) ; un lot fait pour d'autres types que ceux du monde (`FrozenTypes::stamp`), ou aux colonnes inégales, est refusé avant toute ligne (`WrongType`) ; `World::cancel_creation_batch` rend les handles réservés non appliqués (chargement annulé) ; une ligne hors de tout groupe est refusée au premier appel ; un lien dont une extrémité est refusée est compté et retiré ; les liens faits sortent de la liste | §3 (lots) |
+| 5 | `extract` en `Move` **déplace** (point 22.3, `take_detached`) et ferme d'office la sélection par les liens `DestroySource` vers une entité choisie (ces entités partiraient de toute façon), comptées dans le rapport ; les liens entrants d'une entité hors sélection, perdus, sont comptés (`incoming_links_dropped`) ; une seule application signalée aux observateurs pour toute l'extraction | §3 (extraction) |
+| 6 | le drainage d'une voie encore `WRITTEN` (point 22.14) joue les commandes dans l'ordre de la clé (ligne, rang) : le bloc est trié une fois, à sa fermeture, pour ses deux lecteurs | §3 |
+| 7 | **une version par copie de réglages** (§3.10 tel qu'écrit) : changer un jeu de réglages ne réveille que les systèmes qui le lisent, et `written_in` ne compte que lui | §3.10 |
+| 8 | la clé du générateur suit `WorldSeed` à chaque écriture (insertion, retrait, restauration du retour en arrière), pas seulement `set_world_seed` ; `resources_written_in` voit aussi une ressource écrite hors des nœuds (commande au nœud 1, table des joueurs) | §3.16 |
+| 9 | le vidage S5 d'un magasin garde au moins les morceaux promis par une réserve (`promised`) ; le compte de mémoire tenue (`held`) de l'application compte toutes ses listes, et `trim` rend `doomed`, `touched`, et rien tant qu'un plan est en attente | §3, §9 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
