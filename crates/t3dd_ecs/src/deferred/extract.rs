@@ -275,10 +275,26 @@ impl World {
             }
             // One change for the whole passage: every entity moved, never copied.
             ExtractMode::Move => {
+                // The markers of each section, found once: their rows take their starting value.
+                let mut markers: Vec<Vec<(&'static ComponentDecl, ComponentKey)>> =
+                    Vec::with_capacity(section_keys.len());
+                for keys in &section_keys {
+                    let mut found = Vec::new();
+                    for &(key, there) in keys {
+                        let decl = self.cells.types.decl(key)?;
+                        if matches!(decl.storage, Storage::Dense)
+                            && !self.cells.stores.has_store(key)
+                        {
+                            found.push((decl, there));
+                        }
+                    }
+                    markers.push(found);
+                }
                 let mut all = MoveAll {
                     placed: &placed,
                     section_ids: &section_ids,
                     section_keys: &section_keys,
+                    markers: &markers,
                     out,
                     local: &local,
                     dangling: &mut dangling,
@@ -427,6 +443,8 @@ struct MoveAll<'a> {
     placed: &'a [Placed],
     section_ids: &'a [SectionId],
     section_keys: &'a [Vec<(ComponentKey, ComponentKey)>],
+    /// The markers of each section, with their key in the world of arrival.
+    markers: &'a [Vec<(&'static ComponentDecl, ComponentKey)>],
     out: &'a mut CreationBatch,
     local: &'a dyn Fn(EntityHandle) -> Option<(SectionId, u32)>,
     dangling: &'a mut u32,
@@ -457,15 +475,11 @@ impl TakeOutAll for MoveAll<'_> {
         self.placed.get(at).map(|placed| placed.entity)
     }
 
-    fn target(&mut self, cells: &WorldCells, at: usize) -> Result<&mut dyn RowTarget, EcsError> {
+    fn target(&mut self, at: usize) -> Result<&mut dyn RowTarget, EcsError> {
         let (section, rank) = self.section_of(at)?;
-        let keys = self.section_keys.get(rank).ok_or(EcsError::NoSuchRow)?;
         // A marker has no value in the world: its row takes its starting value.
-        for &(key, there) in keys {
-            let decl = cells.types.decl(key)?;
-            if matches!(decl.storage, Storage::Dense) && !cells.stores.has_store(key) {
-                push_default(decl, self.out.column(section, there)?)?;
-            }
+        for &(decl, there) in self.markers.get(rank).ok_or(EcsError::NoSuchRow)? {
+            push_default(decl, self.out.column(section, there)?)?;
         }
         self.current = Some((section, rank));
         Ok(self)

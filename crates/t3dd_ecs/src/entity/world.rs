@@ -949,7 +949,7 @@ impl World {
                 change.hold(archetypes.get(location.archetype)?.columns())?;
                 held = Some(location.archetype);
             }
-            let target = all.target(cells, at)?;
+            let target = all.target(at)?;
             destroy_one(
                 cells,
                 &mut change,

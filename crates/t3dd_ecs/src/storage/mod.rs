@@ -502,11 +502,7 @@ pub(crate) trait TakeOutAll {
     /// The entity of rank `at`.
     fn entity(&self, at: usize) -> Option<crate::entity::EntityHandle>;
     /// Where the values of the entity of rank `at` go, made ready before it leaves.
-    fn target(
-        &mut self,
-        cells: &crate::entity::world::WorldCells,
-        at: usize,
-    ) -> Result<&mut dyn RowTarget, EcsError>;
+    fn target(&mut self, at: usize) -> Result<&mut dyn RowTarget, EcsError>;
     /// The entity whose values `target` last took has left, its values moved.
     fn left(&mut self, cells: &crate::entity::world::WorldCells) -> Result<(), EcsError>;
 }

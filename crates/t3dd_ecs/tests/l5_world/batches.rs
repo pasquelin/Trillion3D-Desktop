@@ -389,6 +389,8 @@ fn extract_moves_a_value_the_reflection_cannot_make() -> Outcome {
     let mut from = World::new(&types, &rules(16_384))?;
     let entity = from.create_now(&mut Bundle::at(1.0))?;
     from.insert_now(entity, Sealed { owner: entity })?;
+    // And a marker, which has no value in the world: its row takes its starting value.
+    from.insert_now(entity, crate::support::Frozen)?;
     // A copy goes through the reflection: refused for this value.
     let mut copy = CreationBatch::new(from.types());
     let copied = from.extract(
@@ -396,7 +398,10 @@ fn extract_moves_a_value_the_reflection_cannot_make() -> Outcome {
         ExtractMode::Copy,
         &mut copy,
     );
-    assert!(copied.is_err());
+    assert_eq!(
+        copied.err(),
+        Some(EcsError::Reflect(t3dd_reflect::ReflectError::TypeMismatch))
+    );
     // A move takes the value itself, never a copy: it arrives, its reference made local.
     let mut to = World::new(&types, &rules(16_384))?;
     let (census, observer) = Census::new();
@@ -411,6 +416,7 @@ fn extract_moves_a_value_the_reflection_cannot_make() -> Outcome {
     apply_all(&mut to, &mut batch, BatchOrigin::World)?;
     let arrived = *census.live().first().ok_or("arrived")?;
     assert_eq!(read::<Sealed>(&to, arrived)?.owner, arrived);
+    assert!(to.has(arrived, key::<crate::support::Frozen>(&to)?)?);
     Ok(())
 }
 
