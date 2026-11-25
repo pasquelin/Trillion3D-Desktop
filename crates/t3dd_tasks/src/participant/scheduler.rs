@@ -14,9 +14,8 @@ use t3dd_alloc::{CacheAligned, declare_account};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
-    CpuTopology, EnergyState, FAST_LEVEL_MIN_CAPACITY, LevelRatioReading, Placement, SystemKind,
-    ThreadClass, WorkerPlan, WorkerRules, level_ratio_participants, placement_rule, plan_workers,
-    worker_placement,
+    CpuTopology, EnergyState, LevelRatioReading, Placement, SystemKind, ThreadClass, WorkerPlan,
+    WorkerRules, level_ratio_participants, placement_rule, plan_workers, worker_placement,
 };
 
 use super::attached::{AttachedRole, AttachedThread, attach};
@@ -197,24 +196,6 @@ fn per_place(count: Count, places: usize, per: u32, least: u32) -> NonZeroUsize 
     NonZeroUsize::new(wanted as usize).unwrap_or(NonZeroUsize::MIN)
 }
 
-/// Whether the service family steals in the bands of a frame (`service_helps_rule`): its
-/// cores are fast — one level, or levels of known capacity all near the fastest.
-fn service_helps_rule(topology: &CpuTopology) -> bool {
-    if topology.levels_in_use() <= 1 {
-        return true;
-    }
-    topology.capacities_given()
-        && topology
-            .levels()
-            .iter()
-            .filter(|level| level.cores_permitted > 0)
-            .all(|level| {
-                level
-                    .capacity
-                    .is_some_and(|capacity| capacity >= FAST_LEVEL_MIN_CAPACITY)
-            })
-}
-
 /// A choice: `Auto` gives `rule`.
 fn choose(choice: Choice, rule: bool) -> bool {
     match choice {
@@ -262,7 +243,10 @@ fn resolve_all(
         )
     };
     let blocking = resolve(config.max_blocking, plan.blocking).max(1);
-    let service_helps = choose(config.service_helps_frame, service_helps_rule(topology));
+    let service_helps = choose(
+        config.service_helps_frame,
+        crate::commands::service_helps_on(topology),
+    );
     let rule = placement_rule(SystemKind::current(), topology);
     let placement = config.pin_workers.unwrap_or(rule);
     Resolved {
@@ -273,18 +257,11 @@ fn resolve_all(
         },
         service_class: config.service_class.unwrap_or_else(|| {
             // One rule, written once with the settings (amendment 25 point 6).
-            crate::commands::service_class_rule(
-                SystemKind::current(),
-                usize::try_from(topology.levels_in_use()).unwrap_or(usize::MAX),
-            )
+            crate::commands::service_class_rule(SystemKind::current(), topology.levels_in_use())
         }),
         spin_ratio_service: config
             .spin_ratio_service
-            .unwrap_or(if topology.levels_in_use() >= 2 {
-                0.0
-            } else {
-                1.0
-            }),
+            .unwrap_or_else(|| crate::commands::service_spin_ratio(topology.levels_in_use())),
         service_helps,
         tail_fast_only: choose(
             config.tail_fast_only,

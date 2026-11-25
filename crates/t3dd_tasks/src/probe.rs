@@ -49,7 +49,7 @@ pub struct ProbeStatus {
 mod built {
     use std::sync::{Mutex, OnceLock, PoisonError};
 
-    use t3dd_alloc::counting::CountingAllocator;
+    use t3dd_alloc::counting::{AllocationWindow, CountingAllocator};
 
     use super::ProbedTask;
 
@@ -67,19 +67,20 @@ mod built {
         ALLOCATOR.set(allocator).is_ok()
     }
 
-    /// The count before a task, when the probe counts.
+    /// The window around a task, when the probe counts.
     #[inline]
-    pub(crate) fn open() -> Option<usize> {
-        ALLOCATOR.get().map(|allocator| allocator.total_allocated())
+    pub(crate) fn open() -> Option<AllocationWindow> {
+        ALLOCATOR.get().copied().map(AllocationWindow::open)
     }
 
-    /// The count after the task `name`: when it moved, the task is named, with its bytes.
+    /// The window of the task `name` closed: when the count moved, the task is named, with
+    /// its bytes.
     #[inline]
-    pub(crate) fn close(before: Option<usize>, name: &'static str) {
-        let (Some(before), Some(allocator)) = (before, ALLOCATOR.get()) else {
+    pub(crate) fn close(window: Option<AllocationWindow>, name: &'static str) {
+        let Some(window) = window else {
             return;
         };
-        let bytes = allocator.total_allocated().saturating_sub(before);
+        let bytes = window.allocated_bytes();
         if bytes > 0 {
             record(name, u64::try_from(bytes).unwrap_or(u64::MAX));
         }

@@ -38,7 +38,7 @@ t3dd call task.graph.get --args '{"slot":"0v1"}'
 
 A slot of graph is written `<index>v<generation>`, as `task.graph.list` gives it.
 
-Two commands change the state of the session. Both take a dry run, which says what would
+Three commands change the state of the session. Each takes a dry run, which says what would
 change and changes nothing:
 
 | Command | Effect |

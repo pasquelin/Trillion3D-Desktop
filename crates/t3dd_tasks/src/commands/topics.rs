@@ -14,7 +14,9 @@
 //! heap: a name travels as the first bytes of the hash of its text; the client reads the rest
 //! by a command (`task.status`, `task.topology.get`).
 
-use t3dd_base::{Nanos, TickIndex, TrackId};
+use core::sync::atomic::Ordering;
+
+use t3dd_base::{Nanos, TickIndex};
 use t3dd_collections::ContentHash;
 use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry, TopicId};
 
@@ -61,7 +63,7 @@ pub(crate) fn system_words(system: &SuspendedSystem) -> Words {
     ]
 }
 
-/// Emits `task.system_resumed` for `system`: one atomic read when nobody listens.
+/// Emits `task.system_resumed` for `system`: a lookup of the topic, on the path of the command.
 pub(crate) fn system_resumed(registry: &Registry, system: &SuspendedSystem) {
     if let Some(topic) = registry.topic(SYSTEM_RESUMED.name) {
         registry.emit(
@@ -102,7 +104,6 @@ pub(crate) fn throttle_words(reading: &ThrottleReading) -> Words {
 pub struct ThrottleEvents {
     throttled: Option<TopicId>,
     unthrottled: Option<TopicId>,
-    track: TrackId,
     last: Option<bool>,
 }
 
@@ -112,7 +113,6 @@ impl ThrottleEvents {
         Self {
             throttled: registry.topic(THROTTLED.name),
             unthrottled: registry.topic(UNTHROTTLED.name),
-            track: t3dd_command::MAIN_TRACK,
             last: None,
         }
     }
@@ -133,7 +133,7 @@ impl ThrottleEvents {
         topic.is_some_and(|topic| {
             registry.emit(
                 topic,
-                self.track,
+                t3dd_command::MAIN_TRACK,
                 TickIndex(0),
                 InvocationId::NONE,
                 throttle_words(reading),
@@ -227,22 +227,24 @@ impl TaskEvents {
     pub fn observe(&mut self, registry: &Registry, scheduler: &Scheduler) -> u32 {
         let shared = &scheduler.shared;
         let jobs = shared.jobs.status();
-        let now = shared.clock.now();
         let interval = shared.signals.report_interval();
+        // The clock is read only when a spaced topic changed.
+        let mut now = None;
         let mut emitted = 0;
         for (at, (topic, _)) in STATE_TOPICS.iter().enumerate() {
             let (count, word) = generation(scheduler, *topic, &jobs);
             if count == self.seen[at] {
                 continue;
             }
-            if topic.spaced()
-                && self.told_at[at].is_some_and(|told| now.saturating_since(told).0 < interval.0)
-            {
-                // Told within the interval: the change waits, counted, for the next one.
-                continue;
+            if topic.spaced() {
+                let now = *now.get_or_insert_with(|| shared.clock.now());
+                if self.told_at[at].is_some_and(|told| now.saturating_since(told).0 < interval.0) {
+                    // Told within the interval: the change waits, counted, for the next one.
+                    continue;
+                }
+                self.told_at[at] = Some(now);
             }
             self.seen[at] = count;
-            self.told_at[at] = Some(now);
             let Some(id) = self.topics[at] else {
                 continue;
             };
@@ -279,9 +281,7 @@ fn node_words(scheduler: &Scheduler, index: u32, node: u32) -> (u64, [u64; 4]) {
     let Some(state) = scheduler.shared.graphs.slot(index) else {
         return (0, [0; 4]);
     };
-    let generation = state
-        .reservation
-        .load(core::sync::atomic::Ordering::Acquire);
+    let generation = state.reservation.load(Ordering::Acquire);
     let Ok(body) = state.body.try_borrow() else {
         return (generation, [0; 4]);
     };
@@ -292,14 +292,13 @@ fn node_words(scheduler: &Scheduler, index: u32, node: u32) -> (u64, [u64; 4]) {
     let (Some(spec), Some(node_state)) = (body.nodes.get(at), body.state.get(at)) else {
         return (generation, [0; 4]);
     };
-    let relaxed = core::sync::atomic::Ordering::Relaxed;
     (
         generation,
         [
             name_head(spec.name),
             name_head(spec.module.0),
-            node_state.suspended_step.load(relaxed),
-            node_state.longest_ns.load(relaxed),
+            node_state.suspended_step.load(Ordering::Relaxed),
+            node_state.longest_ns.load(Ordering::Relaxed),
         ],
     )
 }
@@ -357,10 +356,8 @@ fn state_words(
                 .slot(u32::try_from(word).unwrap_or(u32::MAX))
                 .map_or((0, 0), |state| {
                     (
-                        state
-                            .reservation
-                            .load(core::sync::atomic::Ordering::Acquire),
-                        state.version.load(core::sync::atomic::Ordering::Acquire),
+                        state.reservation.load(Ordering::Acquire),
+                        state.version.load(Ordering::Acquire),
                     )
                 });
             [word, version.0, version.1, 0, 0, 0]

@@ -449,7 +449,6 @@ pub struct StatusReport {
 /// `task.status`, read off the frame.
 pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
     let status = scheduler.status();
-    let shared = &scheduler.shared;
     let jobs = status.jobs;
     let mut paused_for = Vec::new();
     if jobs.paused_for_low_power {
@@ -469,11 +468,7 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         service_searching: status.searching[1],
         counters: counter_values(|counter| status.counter(counter)),
         counters_on: status.counters_on,
-        node_timing: shared
-            .graphs
-            .tunables
-            .node_timing
-            .load(core::sync::atomic::Ordering::Relaxed),
+        node_timing: node_timing_on(scheduler),
         pool_in_use: wide(status.pool_in_use),
         pool_capacity: wide(status.pool_capacity),
         global_queue_slots: wide(status.global_queue_slots),
@@ -504,6 +499,16 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         timers_fired: status.timers.fired,
         timer_periods_skipped: status.timers.skipped_periods,
     }
+}
+
+/// Whether every batch is timed (`task.node_timing`).
+fn node_timing_on(scheduler: &Scheduler) -> bool {
+    scheduler
+        .shared
+        .graphs
+        .tunables
+        .node_timing
+        .load(Ordering::Relaxed)
 }
 
 /// A count of places, as a command writes it.
@@ -828,10 +833,8 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
     let reading = status.throttle;
     let probes_run = status.counter(Counter::ProbesRun);
     let level = status.calibration.level;
-    let main_attached = shared
-        .main_participant
-        .load(core::sync::atomic::Ordering::Acquire)
-        != 0;
+    let last = level.last.as_ref();
+    let main_attached = shared.main_participant.load(Ordering::Acquire) != 0;
     let levels_in_use = topology.levels_in_use();
     TopologyReport {
         source: match topology.source() {
@@ -911,10 +914,8 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
         level_measure: LevelMeasureEntry {
             launched: level.launched,
             cut: level.cut,
-            ratio: level.last.as_ref().and_then(|last| last.ratio),
-            absent: level
-                .last
-                .as_ref()
+            ratio: last.and_then(|last| last.ratio),
+            absent: last
                 .map(|last| {
                     last.absent
                         .iter()
@@ -922,9 +923,9 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
                         .collect()
                 })
                 .unwrap_or_default(),
-            groups: level.last.as_ref().map_or(0, |last| last.groups),
-            durations_kept: level.last.as_ref().map_or(0, |last| last.durations_kept),
-            loops_interrupted: level.last.as_ref().map_or(0, |last| last.loops_interrupted),
+            groups: last.map_or(0, |last| last.groups),
+            durations_kept: last.map_or(0, |last| last.durations_kept),
+            loops_interrupted: last.map_or(0, |last| last.loops_interrupted),
             participants: if topology.hardware_threads_told() {
                 String::new()
             } else {
@@ -1119,18 +1120,14 @@ fn occupant_name(occupant: Occupant) -> Option<&'static str> {
     }
 }
 
-/// The entry of the participant at `place`, with its thread among `threads`.
+/// The entry of the participant at `place`, with its thread when it is listed.
 fn worker_entry(
     place: usize,
     slot: &ParticipantSlot,
     role: &str,
-    threads: &[ThreadRecord],
+    thread: Option<&ThreadRecord>,
 ) -> WorkerEntry {
-    use core::sync::atomic::Ordering;
     let state = &slot.state;
-    let thread = threads
-        .iter()
-        .find(|record| record.participant.is_some_and(|index| index.0 == place));
     let domain = state.domain.load(Ordering::Relaxed);
     // A place of a queue holds a reference of a task: one word.
     let entry_bytes = u64::from(u64::BITS / u8::BITS);
@@ -1161,17 +1158,28 @@ fn worker_entry(
 /// `task.worker.list`, read off the frame: the participants of `family`, or all.
 pub(crate) fn workers_of(scheduler: &Scheduler, family: Option<Family>) -> WorkerList {
     let threads = scheduler.thread_list();
+    let slots = &scheduler.shared.slots;
+    // The thread of each place, found in one pass rather than once per place.
+    let mut thread_of: Vec<Option<&ThreadRecord>> = vec![None; slots.len()];
+    // Backwards, so that the first record of a place is the one kept.
+    for record in threads.iter().rev() {
+        if let Some(found) = record
+            .participant
+            .and_then(|index| thread_of.get_mut(index.0))
+        {
+            *found = Some(record);
+        }
+    }
     WorkerList {
-        workers: scheduler
-            .shared
-            .slots
+        workers: slots
             .iter()
+            .zip(thread_of)
             .enumerate()
-            .filter_map(|(place, slot)| {
+            .filter_map(|(place, (slot, thread))| {
                 let occupant = slot.occupant();
                 let role = occupant_name(occupant)?;
                 (family.is_none() || occupant.family() == family)
-                    .then(|| worker_entry(place, slot, role, &threads))
+                    .then(|| worker_entry(place, slot, role, thread))
             })
             .collect(),
     }
@@ -1208,7 +1216,6 @@ pub struct GraphList {
 /// `task.graph.list`, read off the frame: a body held an instant by an installation reads as
 /// no graph.
 pub(crate) fn graphs_of(scheduler: &Scheduler) -> GraphList {
-    use core::sync::atomic::Ordering;
     let mut graphs = Vec::new();
     scheduler.shared.graphs.each_slot(|index, state| {
         let Ok(body) = state.body.try_borrow() else {
@@ -1339,12 +1346,7 @@ pub(crate) fn graph_of(scheduler: &Scheduler, slot: GraphSlot) -> Result<GraphRe
     let nodes = scheduler.graph_nodes(slot)?;
     Ok(GraphReport {
         slot: slot_text(slot),
-        node_timing: scheduler
-            .shared
-            .graphs
-            .tunables
-            .node_timing
-            .load(core::sync::atomic::Ordering::Relaxed),
+        node_timing: node_timing_on(scheduler),
         nodes: nodes.iter().map(NodeEntry::of).collect(),
     })
 }

@@ -76,7 +76,7 @@ fn given(description: TopologyDescription) -> CpuTopology {
     }
 }
 
-/// The settings of a test: two workers of each family, the probe off.
+/// The settings of a test: two frame workers, one service worker, the probe off.
 fn quiet() -> SchedulerConfig {
     SchedulerConfig {
         frame_workers: Count::Set(2),

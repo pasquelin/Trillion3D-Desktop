@@ -10,16 +10,16 @@
 //! itself (amendment 5 point 6): the facade passes it an author's value, never the value of a
 //! rule, through `TaskSettingSets::apply_to`.
 
-use t3dd_base::HostKind;
+use t3dd_base::{HostKind, NanoDuration};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
     CombinationError, FactView, SettingSetValue, SettingType, SettingValue, Settings,
     SettingsBuilder, SettingsError,
 };
 use t3dd_topology::{
-    CpuQuota, CpuTopology, LevelDescription, LevelLabel, Placement, SystemKind, ThermalLevel,
-    ThreadClass, TopologyDescription, WorkerPlan, WorkerRules, level_ratio_rule, placement_rule,
-    plan_workers, release_factor_rule, throttle_factor_rule,
+    CpuQuota, CpuTopology, FAST_LEVEL_MIN_CAPACITY, LevelDescription, LevelLabel, Placement,
+    SystemKind, ThermalLevel, ThreadClass, TopologyDescription, WorkerPlan, WorkerRules,
+    level_ratio_rule, placement_rule, plan_workers, release_factor_rule, throttle_factor_rule,
 };
 
 use crate::graph::PanicPolicy;
@@ -29,7 +29,6 @@ use crate::participant::{
     GLOBAL_SLOTS_MIN, GLOBAL_SLOTS_PER_PARTICIPANT, PROBE_AGE_INTERVALS, SchedulerConfig,
     WakePolicy, fraction_of,
 };
-use t3dd_base::NanoDuration;
 
 /// The module that declares the settings `task.*`: the foundation's domain `task`.
 pub const TASK_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("task");
@@ -129,12 +128,15 @@ fn plan_of_facts(view: &FactView<'_>) -> WorkerPlan {
     }
 }
 
-/// The levels the process may use: at least one unit permitted.
-fn levels_in_use(view: &FactView<'_>) -> usize {
-    view.levels(LEVELS)
+/// The levels the process may use, as `topology_of_facts` describes them: at least one core
+/// permitted.
+fn levels_in_use(view: &FactView<'_>) -> u32 {
+    let used = view
+        .levels(LEVELS)
         .iter()
-        .filter(|level| level.available > 0)
-        .count()
+        .filter(|level| level.available.min(level.max) > 0)
+        .count();
+    u32::try_from(used).unwrap_or(u32::MAX)
 }
 
 /// The participants the process may ever have: the most units of every level.
@@ -202,7 +204,7 @@ fn job_slots_rule(view: &FactView<'_>) -> SettingValue {
 /// The class of the service family on `system` with `levels` levels in use (`service_class_rule`,
 /// TM-1): `standard` on one level; with slower levels, `idle` under macOS, where the measure
 /// read it, `economy` elsewhere (designed, not measured).
-pub fn service_class_rule(system: SystemKind, levels: usize) -> ThreadClass {
+pub fn service_class_rule(system: SystemKind, levels: u32) -> ThreadClass {
     if levels <= 1 {
         ThreadClass::Standard
     } else if system == SystemKind::MacOs {
@@ -217,10 +219,29 @@ fn service_class_setting_rule(view: &FactView<'_>) -> SettingValue {
     ServiceClass::of(service_class_rule(system_of(view), levels_in_use(view))).to_value()
 }
 
-/// `task.service_helps_frame`: `steal` where the cores of the service are fast — one level;
-/// the facts do not carry the capacity of several levels, so `never` there.
+/// Whether the service family steals in the bands of a frame on `topology`: its cores are
+/// fast — one level, or levels of known capacity all near the fastest. One rule for the
+/// setting and for the scheduler.
+pub(crate) fn service_helps_on(topology: &CpuTopology) -> bool {
+    topology.levels_in_use() <= 1
+        || topology
+            .levels()
+            .iter()
+            .filter(|level| level.cores_permitted > 0)
+            .all(|level| {
+                level
+                    .capacity
+                    .is_some_and(|capacity| capacity >= FAST_LEVEL_MIN_CAPACITY)
+            })
+}
+
+/// `task.service_helps_frame`: `steal` where the cores of the service are fast; the facts
+/// carry no capacity yet, so several levels give `never`.
 fn service_helps_rule(view: &FactView<'_>) -> SettingValue {
-    if levels_in_use(view) <= 1 {
+    let helps = topology_of_facts(view).map_or(levels_in_use(view) <= 1, |topology| {
+        service_helps_on(&topology)
+    });
+    if helps {
         ServiceHelps::Steal.to_value()
     } else {
         ServiceHelps::Never.to_value()
@@ -235,10 +256,16 @@ fn pin_rule(view: &FactView<'_>) -> SettingValue {
     PinWorkers::of(placement).to_value()
 }
 
-/// `task.spin_before_sleep_ratio.service`: 0 with slower levels (one sleeps at once there),
-/// 1 otherwise (§3.25 point 4).
+/// The spinning of a service worker before sleep with `levels` levels in use, in calibrated
+/// wakes: 0 with slower levels (one sleeps at once there), 1 otherwise (§3.25 point 4). One
+/// rule for the setting and for the scheduler.
+pub(crate) fn service_spin_ratio(levels: u32) -> f64 {
+    if levels >= 2 { 0.0 } else { 1.0 }
+}
+
+/// `task.spin_before_sleep_ratio.service`.
 fn service_spin_rule(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Float(if levels_in_use(view) >= 2 { 0.0 } else { 1.0 })
+    SettingValue::Float(service_spin_ratio(levels_in_use(view)))
 }
 
 /// The name of `task.throttle.level_ratio`.
@@ -291,15 +318,16 @@ fn probe_age_rule(view: &FactView<'_>) -> SettingValue {
     let interval = view
         .setting(REREAD_INTERVAL)
         .and_then(SettingValue::as_unsigned)
-        .unwrap_or(DEFAULT_REREAD_INTERVAL_MS);
+        .unwrap_or(u64::from(DEFAULT_REREAD_INTERVAL_MS));
     SettingValue::Unsigned(interval.saturating_mul(PROBE_AGE_INTERVALS))
 }
 
 /// The default of `task.throttle.factor_margin`, which the rule of the factor reads when the
 /// registry gives none: written once, here and in the attribute of the field through it.
 const DEFAULT_FACTOR_MARGIN: f64 = 0.25;
-/// The default of `task.topology.reread_interval_ms`.
-const DEFAULT_REREAD_INTERVAL_MS: u64 = 2_000;
+/// The default of `task.topology.reread_interval_ms`, which the rule of the age reads when
+/// the registry gives none: written once, like the margin.
+const DEFAULT_REREAD_INTERVAL_MS: u32 = 2_000;
 
 // ----- the closed choices ------------------------------------------------------------------
 
@@ -1253,7 +1281,7 @@ pub struct TaskPanicSettings {
 pub struct TaskTopologySettings {
     /// The interval of the rereading of the topology and of the speed probe; 0 runs neither.
     #[reflect(range(0..=600000), unit = "ms")]
-    #[setting(default = 2_000, machine = none,
+    #[setting(default = DEFAULT_REREAD_INTERVAL_MS, machine = none,
               origin = "measure: prep-ordonnanceur E, commit 51bdf39: a reread in 2.96 us at p99",
               sources = "platform", writer = author)]
     pub reread_interval_ms: u32,
@@ -1491,16 +1519,12 @@ impl TaskSettingSets {
             probe.most_iterations = iterations;
         }
         probe.min_resolution_multiple = throttle.min_resolution_multiple;
-        probe.slowdown_factor = authored(SLOWDOWN_FACTOR)
-            .then_some(throttle.slowdown_factor)
-            .flatten();
-        probe.release_factor = authored(RELEASE_FACTOR)
-            .then_some(throttle.release_factor)
-            .flatten();
+        probe.slowdown_factor =
+            authored_or(authored(SLOWDOWN_FACTOR), throttle.slowdown_factor).flatten();
+        probe.release_factor =
+            authored_or(authored(RELEASE_FACTOR), throttle.release_factor).flatten();
         probe.factor_margin = throttle.factor_margin;
-        probe.level_ratio = authored(LEVEL_RATIO)
-            .then_some(throttle.level_ratio)
-            .flatten();
+        probe.level_ratio = authored_or(authored(LEVEL_RATIO), throttle.level_ratio).flatten();
         probe.level_calibration = NanoDuration(u64::from(throttle.level_calibration_ms) * MS);
         probe.level_interrupt_factor = throttle.level_interrupt_factor;
         probe.level_least_durations = throttle.level_least_durations;

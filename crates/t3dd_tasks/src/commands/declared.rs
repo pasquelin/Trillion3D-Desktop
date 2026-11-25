@@ -1,7 +1,7 @@
 //! The commands `task.*` (`docs/design/ordonnanceur.md` §9): global, immediate, read on the
 //! caller's thread, off the frame, through the scheduler the facade publishes
-//! (`SchedulerHandle`). Two change the state of the session: `task.system.resume` and
-//! `task.counter.clear`, each with its plan.
+//! (`SchedulerHandle`). Three change the state of the session, each with its plan:
+//! `task.system.resume`, `task.counter.clear` and `task.topology.reread`.
 
 pub use set::{SET, SYSTEM_RESUMED, SimulateArgs, SimulatedLevel, THROTTLED, UNTHROTTLED};
 

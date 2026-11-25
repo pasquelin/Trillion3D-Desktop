@@ -21,6 +21,7 @@ pub use settings::{
     TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, WakeChoice, declare_sets,
     service_class_rule,
 };
+pub(crate) use settings::{service_helps_on, service_spin_ratio};
 pub use topics::{TaskEventWords, TaskEvents, ThrottleEvents};
 
 use t3dd_base::ErrorCode;
