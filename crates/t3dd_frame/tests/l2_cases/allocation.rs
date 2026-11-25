@@ -445,3 +445,80 @@ fn a_service_lot_back_with_its_lists_allocates_nothing() {
         );
     });
 }
+
+/// The master's list of returns, gathered when its image comes back and poured into the next
+/// lot of service (`frame.md` amendment 9, point 32), allocates nothing: at each round a lot of
+/// service puts a version in the master's mailbox, the master's image applies it and comes
+/// back with its list, gathered at once (the master's own list is then empty), and the next
+/// lot of service gives the buffer back.
+#[test]
+fn the_gathered_returns_of_the_master_allocate_nothing() {
+    within(|| {
+        const ROUNDS: u64 = 8;
+        const MEASURED: u64 = 6;
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track(
+            "l2.alloc_gathered",
+            Rate::whole(120),
+            false,
+            &probe,
+            service,
+        );
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let copies = locked(&script.settings).output_born("main");
+        if let Some(input) = rig.conductor.image_input(stage) {
+            input.copies = copies;
+        }
+        for value in 0..ROUNDS {
+            script.write("trial.output.rate", 50 + value);
+        }
+        let now = Cell::new(start.0);
+        let gathered = Cell::new(0_u64);
+        let round = |rig: &mut Rig| {
+            // A lot of service: the version reaches the master's mailbox, and the list gathered
+            // at the round before goes back. The master's image applies it, and comes back with
+            // its list: gathered at once.
+            let applied = images.applied_count();
+            rig.ask_service(main);
+            for _ in 0..8 {
+                now.set(now.get() + STEP_120);
+                rig.settle(Nanos(now.get()));
+                if images.applied_count() > applied {
+                    break;
+                }
+            }
+            if images.applied_count() > applied
+                && rig
+                    .conductor
+                    .image_input(stage)
+                    .is_some_and(|input| input.returns.is_empty())
+            {
+                gathered.set(gathered.get() + 1);
+            }
+        };
+        for _ in 0..ROUNDS - MEASURED {
+            round(&mut rig);
+        }
+        let (given_back, before) = (script.given_back.load(Ordering::Acquire), gathered.get());
+        let allocations = allocation_counter::measure(|| {
+            for _ in 0..MEASURED {
+                round(&mut rig);
+            }
+        });
+        assert_eq!(
+            allocations.count_total, 0,
+            "the gathered returns of the master allocate nothing"
+        );
+        assert_eq!(gathered.get() - before, MEASURED, "gathered at each image");
+        assert!(
+            script.given_back.load(Ordering::Acquire) >= given_back + MEASURED,
+            "the gathered lists went back"
+        );
+    });
+}
