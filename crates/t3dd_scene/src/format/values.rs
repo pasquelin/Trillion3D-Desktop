@@ -467,13 +467,14 @@ impl ValueVisitor for Visitor<'_, '_, '_> {
     }
 
     fn entity(&mut self, value: RawHandle) {
+        // A field that is not saved is skipped before its reference is resolved: it costs no
+        // lookup (written by the lot scene-L8, docs/design/scene.md amendment 18 point 9).
+        if self.skipping(false, false) {
+            return;
+        }
         match self.entities.id_of(value) {
             Some(id) => self.stable_id(id),
-            None => {
-                if !self.skipping(false, false) {
-                    self.fail(Unwritable::EntityOutsideDocument);
-                }
-            }
+            None => self.fail(Unwritable::EntityOutsideDocument),
         }
     }
 

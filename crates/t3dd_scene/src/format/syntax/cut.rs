@@ -72,6 +72,22 @@ pub(crate) fn cut_header(text: &str) -> usize {
     end
 }
 
+/// The start of the last block of `text` — the last object, or the header when it has none —
+/// as `cut_blocks` would cut it, without keeping the others: where the tables that end a file
+/// lie (written by the lot scene-L8, docs/design/scene.md amendment 18 point 9).
+/// It searches from the end, so that it costs the last block, not the whole file.
+#[cfg(feature = "engine")]
+pub(crate) fn last_block_start(text: &str) -> usize {
+    let (_, header_start) = schema_line(text);
+    let bytes = text.as_bytes();
+    memmem::rfind_iter(bytes.get(header_start..).unwrap_or_default(), OBJECT_SEARCH)
+        .map(|found| header_start + found + 1)
+        .find(|&line| line_ends_after_object(bytes, line))
+        // No line of an object after the first: the last block starts with the header, or
+        // with the object the file opens with, which `each_block_start` starts there too.
+        .map_or(header_start, |line| comments_above(bytes, line, header_start))
+}
+
 /// The schema directive of `text`, its line break excluded, when it has one; and where the
 /// header starts, after it.
 fn schema_line(text: &str) -> (Option<Range<usize>>, usize) {
@@ -172,6 +188,27 @@ mod tests {
         assert_eq!(&text[..cut_header(text)], "#:schema s.json\nid = \"x\"\n");
         assert_eq!(cut_header("id = \"x\"\n"), 9);
         assert_eq!(cut_header("[[object]]\n"), 0);
+    }
+
+    #[cfg(feature = "engine")]
+    #[test]
+    fn the_last_block_starts_where_the_cut_puts_it() {
+        for text in [
+            "#:schema s.json\nformat = \"t3dd.scene.v1\"\n\n# a crate\n[[object]]\nid = \"x\"\n\n# end\n[[object]]\nid = \"y\"\n",
+            "#:schema s.json\nformat = \"t3dd.scene.v1\"\n",
+            "[[object]]\nid = \"x\"\n",
+            "a = 1\n[[object]]x\n[[objects]]\n",
+            // The last `\n[[object]]` is no line of an object: the block before it is last.
+            "a = 1\n\n# a crate\n[[object]]\nid = \"x\"\n[[object]]x\n",
+            "[[object]]\nid = \"x\"\n\n# b\n[[object]]\nid = \"y\"\n[[object]]y = 1\n",
+            "[[object]]\nid = \"x\"\n[[object]]x\n",
+            "",
+        ] {
+            let mut blocks = Blocks::new();
+            cut_blocks(text, &mut blocks);
+            let last = blocks.objects.last().unwrap_or(&blocks.header).start;
+            assert_eq!(last_block_start(text), last, "{text:?}");
+        }
     }
 
     #[test]
