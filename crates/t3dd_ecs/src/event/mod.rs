@@ -156,6 +156,10 @@ impl FrozenEvents {
 pub(crate) trait EventValues: Any + Send + Sync {
     /// Empties the queue, its capacity kept.
     fn clear(&mut self);
+    /// The bytes the queue holds.
+    fn held(&self) -> u64;
+    /// Gives back the capacity of the queue; returns the bytes given back.
+    fn trim(&mut self) -> u64;
 }
 
 /// The events of `E` a lane recorded.
@@ -181,6 +185,17 @@ impl<E: Reflected> EventValues for EventQueue<E> {
     fn clear(&mut self) {
         self.rows.clear();
     }
+
+    fn held(&self) -> u64 {
+        let bytes = self.rows.capacity().saturating_mul(size_of::<Option<E>>());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
+    fn trim(&mut self) -> u64 {
+        let held = self.held();
+        self.rows = Vec::new();
+        held
+    }
 }
 
 /// The ring of the queues by step of one type of event, behind `Any`.
@@ -203,6 +218,10 @@ pub(crate) trait EventRing: Any + Send + Sync {
     fn lengths(&self, f: &mut dyn FnMut(usize));
     /// The events lost by every reader.
     fn lost(&self) -> u64;
+    /// The bytes the ring holds.
+    fn held(&self) -> u64;
+    /// Gives back the room of its queues past their events; returns the bytes given back.
+    fn trim(&mut self) -> u64;
 }
 
 /// One reader of a type of event: its cursor (the number of the next event it reads) and its
@@ -290,6 +309,21 @@ impl<E: Reflected> Ring<E> {
 }
 
 impl<E: Reflected> EventRing for Ring<E> {
+    fn held(&self) -> u64 {
+        let bytes = self.queues.iter().fold(0_usize, |sum, queue| {
+            sum.saturating_add(queue.values.capacity().saturating_mul(size_of::<E>()))
+        });
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
+    fn trim(&mut self) -> u64 {
+        let before = self.held();
+        for queue in &mut self.queues {
+            queue.values.shrink_to_fit();
+        }
+        before.saturating_sub(self.held())
+    }
+
     fn take_from(&mut self, lane: &mut dyn EventValues, index: u32) -> Result<(), EcsError> {
         let value = (lane as &mut dyn Any)
             .downcast_mut::<EventQueue<E>>()
@@ -382,6 +416,25 @@ impl EventCells {
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?
             .take_from(lane, index)
+    }
+
+    /// The bytes the rings hold.
+    pub(crate) fn held(&self) -> u64 {
+        self.rings
+            .iter()
+            .filter_map(|ring| ring.try_borrow().ok())
+            .map(|ring| ring.held())
+            .fold(0, u64::saturating_add)
+    }
+
+    /// Gives back the room of the queues past their events (the step `trim`); returns the
+    /// bytes given back.
+    pub(crate) fn trim(&self) -> u64 {
+        self.rings
+            .iter()
+            .filter_map(|ring| ring.try_borrow_mut().ok())
+            .map(|mut ring| ring.trim())
+            .fold(0, u64::saturating_add)
     }
 
     /// The step ends: every ring turns.

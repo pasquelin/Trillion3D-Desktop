@@ -402,3 +402,29 @@ fn stable_id_of_reads_the_identity_of_an_entity() -> Outcome {
     assert_eq!(world.stable_id_of(named), Err(EcsError::Stale));
     Ok(())
 }
+
+#[test]
+fn the_room_of_lanes_and_events_is_counted_and_given_back() -> Outcome {
+    let mut world = world(1024 * 1024)?;
+    world.set_lanes(1)?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    world.add_event_reader::<Ping>("test.reader")?;
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        for value in 0..100_000 {
+            deferred.emit(Ping { value });
+        }
+    })?;
+    world.write_queued_now()?;
+    let before = world.status()?.resident_bytes;
+    let mut report = t3dd_alloc::TrimReport::new();
+    world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
+    let after = world.status()?.resident_bytes;
+    // The queue of the 100 000 events of the lane, at least: counted while held, given back
+    // by the trim (first review of L5, C2 and E1).
+    assert!(
+        before.saturating_sub(after) >= 100_000 * 6,
+        "{before} before the trim, {after} after"
+    );
+    Ok(())
+}

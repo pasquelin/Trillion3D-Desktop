@@ -268,7 +268,7 @@ fn removed_rows_reach_their_sink_and_indexes_are_held() -> Outcome {
     let (mut world, _, writers) = deferred_world(CHUNK_SIZES[0], 1, 1)?;
     let grave = Grave::default();
     let position = key::<Position>(&world)?;
-    world.set_removed_row_sink(position, Box::new(grave.clone()))?;
+    world.set_removed_row_sink(position, Some(Box::new(grave.clone())))?;
     let made: Vec<EntityHandle> = (0..4_u16)
         .map(|at| world.create_now(&mut Bundle::at(f32::from(at))))
         .collect::<Result<_, _>>()?;
@@ -298,6 +298,23 @@ fn removed_rows_reach_their_sink_and_indexes_are_held() -> Outcome {
         .map(|made| made.map(|made| made.raw().index()))
         .collect::<Result<_, _>>()?;
     assert!(reused.contains(&index));
+    // A store the plan replays at once takes no sink.
+    let stable = key::<t3dd_ecs::StableIdentity>(&world)?;
+    assert_eq!(
+        world
+            .set_removed_row_sink(stable, Some(Box::new(Grave::default())))
+            .err(),
+        Some(t3dd_ecs::EcsError::WrongType)
+    );
+    // Unplugged, the last sink gives the fast path back: a whole archetype emptied at once.
+    world.set_removed_row_sink(position, None)?;
+    static ALL: t3dd_ecs::QueryFilter = t3dd_ecs::QueryFilter::new(&[Position::DECL], &[]);
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.destroy_matching(&ALL)
+    })?;
+    let report = world.write_queued_now()?;
+    assert!(report.cleared_archetypes > 0, "{report:?}");
     Ok(())
 }
 

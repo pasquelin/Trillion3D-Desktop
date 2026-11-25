@@ -217,8 +217,16 @@ impl LaneLog {
             .capacity()
             .saturating_mul(size_of::<Record>())
             .saturating_add(self.items.capacity().saturating_mul(size_of::<Item>()))
-            .saturating_add(self.paths.capacity().saturating_mul(size_of::<FieldPath>()));
-        u64::try_from(bytes).unwrap_or(u64::MAX)
+            .saturating_add(self.paths.capacity().saturating_mul(size_of::<FieldPath>()))
+            .saturating_add(
+                self.commands
+                    .capacity()
+                    .saturating_mul(size_of::<SentQueue>()),
+            );
+        self.commands.iter().map(SentQueue::held).fold(
+            u64::try_from(bytes).unwrap_or(u64::MAX),
+            u64::saturating_add,
+        )
     }
 }
 
@@ -278,7 +286,17 @@ impl Lane {
                 bytes = bytes.saturating_add(queue.held());
             }
         }
-        bytes
+        for cell in self.events.iter() {
+            if let Ok(queue) = cell.try_borrow()
+                && let Some(queue) = queue.as_ref()
+            {
+                bytes = bytes.saturating_add(queue.held());
+            }
+        }
+        let pending = self.pending.try_borrow().map_or(0, |pending| {
+            pending.capacity().saturating_mul(size_of::<EntityHandle>())
+        });
+        bytes.saturating_add(u64::try_from(pending).unwrap_or(u64::MAX))
     }
 }
 
@@ -354,16 +372,22 @@ impl DeferredCells {
         }
     }
 
-    /// The bytes the lanes hold.
+    /// The bytes the lanes and the steps of the stores hold.
     pub(crate) fn held(&self) -> u64 {
-        self.writers.try_borrow().map_or(0, |table| {
+        let lanes = self.writers.try_borrow().map_or(0, |table| {
             table
                 .writers
                 .iter()
                 .flat_map(|writer| writer.lanes.iter())
                 .map(Lane::held)
                 .fold(0, u64::saturating_add)
-        })
+        });
+        self.store_ops
+            .iter()
+            .filter_map(|ops| ops.try_borrow().ok())
+            .map(|ops| u64::try_from(ops.capacity().saturating_mul(size_of::<StoreOp>())))
+            .map(|bytes| bytes.unwrap_or(u64::MAX))
+            .fold(lanes, u64::saturating_add)
     }
 
     /// Gives back the room of the lanes of the writers that wait for nothing (`World::trim`,
@@ -383,6 +407,9 @@ impl DeferredCells {
                     log.records = Vec::new();
                     log.items = Vec::new();
                     log.paths = Vec::new();
+                    for queue in &mut log.commands {
+                        queue.trim();
+                    }
                 }
                 for cell in lane.values.iter() {
                     if let Ok(mut queue) = cell.try_borrow_mut()
@@ -391,6 +418,27 @@ impl DeferredCells {
                         given_back = given_back.saturating_add(queue.trim());
                     }
                 }
+                for cell in lane.events.iter() {
+                    if let Ok(mut queue) = cell.try_borrow_mut()
+                        && let Some(queue) = queue.as_mut()
+                    {
+                        given_back = given_back.saturating_add(queue.trim());
+                    }
+                }
+                if let Ok(mut pending) = lane.pending.try_borrow_mut() {
+                    let bytes = pending.capacity().saturating_mul(size_of::<EntityHandle>());
+                    given_back = given_back.saturating_add(u64::try_from(bytes).unwrap_or(0));
+                    *pending = Vec::new();
+                }
+            }
+        }
+        for ops in self.store_ops.iter() {
+            if let Ok(mut ops) = ops.try_borrow_mut()
+                && ops.is_empty()
+            {
+                let bytes = ops.capacity().saturating_mul(size_of::<StoreOp>());
+                given_back = given_back.saturating_add(u64::try_from(bytes).unwrap_or(0));
+                *ops = Vec::new();
             }
         }
         given_back

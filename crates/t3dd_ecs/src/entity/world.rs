@@ -1201,6 +1201,7 @@ impl World {
             // by its declaration.
             given_back = given_back.saturating_add(self.apply.trim());
             given_back = given_back.saturating_add(self.cells.deferred.trim());
+            given_back = given_back.saturating_add(self.cells.events.trim());
             self.trim_resources(report);
             // The structure log, unless a reader holds it now: its room goes at the next
             // trim. Counted in its own account.
@@ -1273,6 +1274,7 @@ impl World {
         bytes
             .saturating_add(cells.log.try_borrow().map_or(0, |log| log.held()))
             .saturating_add(cells.deferred.held())
+            .saturating_add(cells.events.held())
             .saturating_add(self.apply.held())
     }
 

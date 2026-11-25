@@ -146,18 +146,25 @@ impl World {
         self.hooks.authority = mode;
     }
 
-    /// Plugs the sink of the rows the store of `store` drops: out of a step, in the service
-    /// batch. `WrongType` for a type without a column.
+    /// Plugs the sink of the rows the store of `store` drops (or unplugs it, `None`): out of a
+    /// step. The deferred changes hand it their rows; a change made at once (`destroy_now`, a
+    /// command of the boundary, `extract`) does not. The stores the node of plan replays at
+    /// once (the stable identities, the authority, the switch of the predicted entities)
+    /// take none: `WrongType`.
     pub fn set_removed_row_sink(
         &mut self,
         store: ComponentKey,
-        sink: Box<dyn RemovedRowSink>,
+        sink: Option<Box<dyn RemovedRowSink>>,
     ) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
         let decl = self.cells.types.decl(store)?;
-        if !self.cells.stores.has_store(store) {
+        let types = &self.cells.types;
+        let replayed_at_once = Some(store) == self.cells.stable_key
+            || Some(store) == types.key_of::<crate::identity::Authority>()
+            || Some(store) == types.key_of::<crate::identity::Predicted>();
+        if !self.cells.stores.has_store(store) || replayed_at_once {
             return Err(EcsError::WrongType);
         }
         let slot = self
@@ -166,11 +173,17 @@ impl World {
             .sinks
             .get(store.index())
             .ok_or(EcsError::UnknownType)?;
-        *slot.try_borrow_mut().map_err(|_| EcsError::Busy)? = Some(SinkSlot {
+        *slot.try_borrow_mut().map_err(|_| EcsError::Busy)? = sink.map(|sink| SinkSlot {
             sink,
             scratch: decl.detached(),
         });
-        self.hooks.any_sink = true;
+        // A sink unplugged gives the fast paths back when it was the last one.
+        self.hooks.any_sink = self
+            .cells
+            .deferred
+            .sinks
+            .iter()
+            .any(|slot| slot.try_borrow().map_or(true, |slot| slot.is_some()));
         Ok(())
     }
 

@@ -28,6 +28,10 @@ trait SentArgs: Any + Send + Sync {
     fn run(&self, index: u32, world: &mut World, sink: &mut dyn SentCommandSink);
     /// Empties the queue, its capacity kept.
     fn clear(&mut self);
+    /// The bytes the queue holds.
+    fn held(&self) -> u64;
+    /// Gives back the capacity of the queue; returns the bytes given back.
+    fn trim(&mut self) -> u64;
 }
 
 /// The arguments of `C`.
@@ -45,6 +49,17 @@ impl<C: SystemSendable> SentArgs for Args<C> {
 
     fn clear(&mut self) {
         self.args.clear();
+    }
+
+    fn held(&self) -> u64 {
+        let bytes = self.args.capacity().saturating_mul(size_of::<C::Args>());
+        u64::try_from(bytes).unwrap_or(u64::MAX)
+    }
+
+    fn trim(&mut self) -> u64 {
+        let held = self.held();
+        self.args = Vec::new();
+        held
     }
 }
 
@@ -73,6 +88,16 @@ impl SentQueue {
         let rank = u32::try_from(queue.args.len()).map_err(|_| EcsError::Full)?;
         queue.args.push(args);
         Ok(rank)
+    }
+
+    /// The bytes the queue holds.
+    pub(crate) fn held(&self) -> u64 {
+        self.args.held()
+    }
+
+    /// Gives back the capacity of the queue; returns the bytes given back.
+    pub(crate) fn trim(&mut self) -> u64 {
+        self.args.trim()
     }
 
     /// Empties the queue, its capacity kept.
