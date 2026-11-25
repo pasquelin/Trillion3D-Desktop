@@ -1524,7 +1524,9 @@ pub mod commands {
 
     // ----- S2, then a job that answers -----------------------------------------------------
 
-    /// Give every value, or those a source writes, or write them in a file of the player.
+    /// Give every value, or those a source writes, or write them in a JSON file.
+    ///
+    /// The file is written at the path given, in the form of the player's file.
     #[command(name = "setting.export", effect = persist, scope = global,
               prepared_at_boundary = export_prepare, checked_by = export_check,
               example(args = "{}"),

@@ -210,13 +210,13 @@ fn author_files(registry: &SettingsRegistry) -> impl Iterator<Item = (FileLayer,
 
 /// Whether `text`, a path as an origin writes it (`root:relative`), names `path`: read in
 /// place, nothing made.
-fn names_path(text: &str, path: &StoragePath) -> bool {
+pub(crate) fn names_path(text: &str, path: &StoragePath) -> bool {
     text.split_once(':')
         .is_some_and(|(root, relative)| root == path.root.as_str() && relative == path.relative)
 }
 
 /// The path of the file a source was read from, when it was one.
-fn path_of(snapshot: &SourceSnapshot) -> Option<StoragePath> {
+pub(crate) fn path_of(snapshot: &SourceSnapshot) -> Option<StoragePath> {
     snapshot
         .origin
         .as_ref()

@@ -441,7 +441,14 @@ impl CommandAttrs {
             // `errors = FAMILY`: a constant `&[&ErrorCode]` written once for the commands that
             // share it; `errors(code, …)`: the codes one by one.
             let errors = if meta.input.peek(Token![=]) {
-                ErrorsAttr::Family(meta.value()?.call(Path::parse_mod_style)?)
+                let family = meta.value()?.call(Path::parse_mod_style).map_err(|error| {
+                    syn::Error::new(
+                        error.span(),
+                        "a family of codes is the path of a constant `&[&ErrorCode]`: \
+                         `errors = FAMILY`",
+                    )
+                })?;
+                ErrorsAttr::Family(family)
             } else {
                 ErrorsAttr::Codes(paths_list(meta)?)
             };

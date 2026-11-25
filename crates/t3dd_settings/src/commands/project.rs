@@ -681,24 +681,25 @@ fn profile_file<'r>(
         Some(text) => storage_path(text)?,
         None => project_path(&format!("{PROFILES_FOLDER}/{selector}{AUTHOR_EXTENSION}"))?,
     };
-    let text = path.to_text();
     if path.root == StorageRoot::Project && path.relative == PROJECT_FILE {
         return Ok((FileLayer::Project, path, Some(&registry.project)));
     }
     if !crate::commands::edit::is_project_profiles_file(&path) {
+        // The text of the path, for the message alone.
         return Err(failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
             format!(
-                "{text}: a profile of the project is written in `project:{PROFILES_FOLDER}/<name>{AUTHOR_EXTENSION}` or in `project:{PROJECT_FILE}`"
+                "{path}: a profile of the project is written in `project:{PROFILES_FOLDER}/<name>{AUTHOR_EXTENSION}` or in `project:{PROJECT_FILE}`"
             ),
         ));
     }
+    // Compared in place: no text is made for the path.
     let held = registry.profile_files.iter().find_map(|(layer, snapshot)| {
         (*layer == FileLayer::ProjectProfiles
             && snapshot
                 .origin
                 .as_ref()
-                .is_some_and(|origin| *origin.path == *text))
+                .is_some_and(|origin| crate::commands::files::names_path(&origin.path, &path)))
         .then_some(snapshot)
     });
     Ok((FileLayer::ProjectProfiles, path, held))
@@ -818,16 +819,9 @@ pub(crate) fn profile_set(
         let (layer, path, held) = profile_file(registry, &args.selector, args.file.as_deref())?;
         (layer, path, held.cloned())
     } else {
-        let path = snapshot
-            .origin
-            .as_ref()
-            .and_then(|origin| t3dd_command::StoragePath::parse(&origin.path))
-            .ok_or_else(|| {
-                crate::commands::observe::unknown_profile(
-                    args.selector.as_str(),
-                    args.profile.as_str(),
-                )
-            })?;
+        let path = crate::commands::files::path_of(snapshot).ok_or_else(|| {
+            crate::commands::observe::unknown_profile(args.selector.as_str(), args.profile.as_str())
+        })?;
         (layer, path, Some(snapshot.clone()))
     };
     // A profile of the engine is replaced whole: the profile of the project takes every value
@@ -897,10 +891,7 @@ fn editable_profile<'r>(
     let (def, layer, snapshot) = profile_def(registry, selector, profile)
         .filter(|(_, layer, _)| *layer != FileLayer::EngineProfiles)
         .ok_or_else(|| crate::commands::observe::unknown_profile(names.0, names.1))?;
-    let path = snapshot
-        .origin
-        .as_ref()
-        .and_then(|origin| t3dd_command::StoragePath::parse(&origin.path))
+    let path = crate::commands::files::path_of(snapshot)
         .ok_or_else(|| crate::commands::observe::unknown_profile(names.0, names.1))?;
     Ok((def, layer, snapshot, path))
 }
