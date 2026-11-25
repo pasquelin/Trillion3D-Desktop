@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread;
 
 use t3dd_base::StableId;
+use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::{BlockIndex, EcsError, EntityHandle, StableIdentity, StorageShare, World};
 
 use crate::support::{
@@ -77,7 +78,9 @@ fn tasks_write_their_chunks_and_read_another_store_at_once() -> Outcome {
             thread::spawn(move || -> Result<usize, EcsError> {
                 let positions = share.read_store(position)?;
                 let velocities = share.read_store(velocity)?;
-                let mut written = positions.block_mut::<Position>(archetype, block)?;
+                // Out of a step, the version of the boundary: 0 in a world that never stepped.
+                let mut written =
+                    positions.block_mut::<Position>(archetype, block, WorldVersion(0))?;
                 let read = velocities.block::<Velocity>(archetype, block)?;
                 let mut rows = 0;
                 for (place, speed) in written.iter_mut().zip(read.iter()) {
@@ -122,11 +125,11 @@ fn conflicting_borrows_refused_without_waiting() -> Outcome {
     let share = binding.share();
     let other = binding.share();
     let store = share.read_store(position)?;
-    let written = store.block_mut::<Position>(archetype, BlockIndex(0))?;
+    let written = store.block_mut::<Position>(archetype, BlockIndex(0), WorldVersion(0))?;
     // A second writer of the chunk, and a reader of it: refused at once.
     let again = other.read_store(position)?;
     assert!(matches!(
-        again.block_mut::<Position>(archetype, BlockIndex(0)),
+        again.block_mut::<Position>(archetype, BlockIndex(0), WorldVersion(0)),
         Err(EcsError::Busy)
     ));
     assert!(matches!(
@@ -282,7 +285,7 @@ fn identities_written_by_the_world_only() -> Outcome {
     let share = binding.share();
     let store = share.read_store(stable)?;
     assert!(matches!(
-        store.block_mut::<StableIdentity>(archetype, BlockIndex(0)),
+        store.block_mut::<StableIdentity>(archetype, BlockIndex(0), WorldVersion(0)),
         Err(EcsError::WrongType)
     ));
     let read = store.block::<StableIdentity>(archetype, BlockIndex(0))?;

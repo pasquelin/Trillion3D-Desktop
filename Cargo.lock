@@ -1224,6 +1224,7 @@ dependencies = [
  "t3dd_journal",
  "t3dd_math",
  "t3dd_reflect",
+ "t3dd_tasks",
 ]
 
 [[package]]
