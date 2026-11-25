@@ -275,6 +275,10 @@ pub(crate) struct ResourceSlot {
 /// The resources of a world, by key.
 pub(crate) struct ResourceCells {
     slots: Box<[CacheAligned<ResourceSlot>]>,
+    /// The latest version a resource was written at outside the nodes that declare it (an
+    /// insertion, a removal, a command at node 1), the resources that change at each step
+    /// apart: what `written_in` reads besides the nodes (amendment 23 point 8).
+    written_out: CacheAligned<AtomicU64>,
 }
 
 impl ResourceCells {
@@ -289,6 +293,18 @@ impl ResourceCells {
                     })
                 })
                 .collect(),
+            written_out: CacheAligned(AtomicU64::new(0)),
+        }
+    }
+
+    /// Notes a write of the resource of `key` at `version` outside its nodes, unless it
+    /// changes at each step.
+    fn written_out(&self, resources: &FrozenResources, key: ResourceKey, version: u64) {
+        let every_step = resources
+            .decl(key)
+            .is_some_and(|decl| decl.changes_every_step);
+        if !every_step {
+            self.written_out.0.fetch_max(version, Ordering::AcqRel);
         }
     }
 
@@ -357,10 +373,10 @@ impl WorldCells {
         let Some((slot, wraps)) = self.found(id) else {
             return false;
         };
-        let Ok(mut value) = slot.value.try_borrow_mut() else {
+        let Ok(mut guard) = slot.value.try_borrow_mut() else {
             return false;
         };
-        let Some(value) = value.as_deref_mut() else {
+        let Some(value) = guard.as_deref_mut() else {
             return false;
         };
         let value: &mut dyn Any = value;
@@ -372,8 +388,26 @@ impl WorldCells {
             None => value,
         };
         f(value);
+        // Released before the seed is read again.
+        drop(guard);
         slot.version.fetch_max(version, Ordering::AcqRel);
+        if let Some((key, _)) = self.types.resources().find(id) {
+            self.resources
+                .written_out(self.types.resources(), key, version);
+            self.follow_seed(key);
+        }
         true
+    }
+
+    /// The key of the generator follows the resource `WorldSeed` after each write of `key`
+    /// (amendment 23 point 8): the seed of the world zero when it has none.
+    pub(crate) fn follow_seed(&self, key: ResourceKey) {
+        if self.types.resources().key_of::<WorldSeed>() != Some(key) {
+            return;
+        }
+        let seed = self.read_resource::<WorldSeed>().ok().map(|seed| *seed);
+        let draw_key = seed.map_or_else(first_draw_key, |seed| draw::key_from_seed(seed.bits()));
+        self.draw_key.store(draw_key, Ordering::Release);
     }
 
     /// The resource `T`, borrowed in shared mode, without waiting.
@@ -427,6 +461,8 @@ impl<T> Deref for ResourceRead<'_, T> {
 pub struct ResourceWrite<'w, T> {
     value: AtomicRefMut<'w, T>,
     version_cell: &'w AtomicU64,
+    /// Where a write outside the nodes that declare the resource is noted, for `written_in`.
+    out: Option<&'w AtomicU64>,
     version: u64,
     marked: bool,
 }
@@ -444,6 +480,9 @@ impl<T> DerefMut for ResourceWrite<'_, T> {
         if !self.marked {
             self.marked = true;
             self.version_cell.fetch_max(self.version, Ordering::AcqRel);
+            if let Some(out) = self.out {
+                out.fetch_max(self.version, Ordering::AcqRel);
+            }
         }
         &mut self.value
     }
@@ -469,6 +508,7 @@ impl StorageShare {
         Ok(ResourceWrite {
             value,
             version_cell,
+            out: None,
             version: version.0,
             marked: false,
         })
@@ -506,6 +546,10 @@ impl World {
         let slot = self.cells.resources.slot(key)?;
         *slot.value.try_borrow_mut().map_err(|_| EcsError::Busy)? = Some(Box::new(value));
         slot.version.fetch_max(self.version, Ordering::AcqRel);
+        self.cells
+            .resources
+            .written_out(self.cells.types.resources(), key, self.version);
+        self.cells.follow_seed(key);
         Ok(())
     }
 
@@ -524,6 +568,10 @@ impl World {
             .map_err(|_| EcsError::Busy)?
             .take();
         slot.version.fetch_max(self.version, Ordering::AcqRel);
+        self.cells
+            .resources
+            .written_out(self.cells.types.resources(), key, self.version);
+        self.cells.follow_seed(key);
         Ok(taken
             .and_then(|value| (value as Box<dyn Any>).downcast::<T>().ok())
             .map(|value| *value))
@@ -536,13 +584,25 @@ impl World {
         })
     }
 
-    /// The resource `T`, to write at the current version (an exclusive node).
+    /// The resource `T`, to write at the current version (an exclusive node, a command): its
+    /// write is seen by `written_in` whatever node makes it. `WrongType` for `WorldSeed`,
+    /// which `set_world_seed` and `insert_resource` write, so that the key of the generator
+    /// follows it.
     pub fn resource_mut<T: Resource>(&mut self) -> Result<ResourceWrite<'_, T>, EcsError> {
+        let resources = self.cells.types.resources();
+        let key = resources.key_of::<T>().ok_or(EcsError::UnknownType)?;
+        if resources.key_of::<WorldSeed>() == Some(key) {
+            return Err(EcsError::WrongType);
+        }
+        let every_step = resources
+            .decl(key)
+            .is_some_and(|decl| decl.changes_every_step);
         let version = self.version;
         let (value, version_cell) = self.cells.write_resource::<T>()?;
         Ok(ResourceWrite {
             value,
             version_cell,
+            out: (!every_step).then_some(&self.cells.resources.written_out.0),
             version,
             marked: false,
         })
@@ -632,6 +692,8 @@ impl World {
             }
         }
         step.contains(WorldVersion(
+            self.cells.resources.written_out.0.load(Ordering::Acquire),
+        )) || step.contains(WorldVersion(
             self.cells.settings_version.load(Ordering::Acquire),
         ))
     }
@@ -653,14 +715,10 @@ impl World {
     }
 
     /// Sets the seed of the world (from the seed of the session and the rank of creation of
-    /// the world, the same on replay): the resource `WorldSeed`, and the key of the generator
-    /// of the world, computed once here and never stored apart from the seed.
+    /// the world, the same on replay): the resource `WorldSeed`; the key of the generator
+    /// follows it, as after any write of it.
     pub fn set_world_seed(&mut self, seed: WorldSeed) -> Result<(), EcsError> {
-        self.insert_resource(seed)?;
-        self.cells
-            .draw_key
-            .store(draw::key_from_seed(seed.bits()), Ordering::Release);
-        Ok(())
+        self.insert_resource(seed)
     }
 
     /// The generator of the world.

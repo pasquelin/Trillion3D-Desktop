@@ -100,13 +100,40 @@ fn written_in_ignores_a_resource_that_changes_every_step() -> Outcome {
     world.enter_node(WorldVersion(17))?;
     world.resource_mut::<Score>()?.points += 1;
     assert!(world.written_in(step(15), &ran()));
-    // Written by a node that did not run this step: not this step's.
+    // Written by a task of a node that did not run this step: not this step's.
+    let share = world.storage_binding()?.share();
     world.open_step(step(20))?;
-    world.enter_node(WorldVersion(22))?;
-    world.resource_mut::<Score>()?.points += 1;
+    share.resource_write::<Score>(WorldVersion(22))?.points += 1;
     let mut only_first = NodeSet::with_capacity(4);
     only_first.insert(NodeRank(1));
     assert!(!world.written_in(step(20), &only_first));
+    // Written outside the nodes, by a command at node 1 (a player who joins): written, even
+    // when no node declares the resource (ecs.md amendment 23 point 8).
+    let limits = t3dd_command::PlayLimits::with_rules(120);
+    world.insert_resource(t3dd_ecs::PlayersResource(t3dd_command::PlayerTable::new(&limits)))?;
+    world.open_step(step(25))?;
+    world.enter_node(WorldVersion(25))?;
+    t3dd_command::with_resource_mut::<t3dd_command::PlayerTable, _>(&mut world, |table| {
+        table.add(true)
+    })?;
+    assert!(world.written_in(step(25), &only_first));
+    Ok(())
+}
+
+#[test]
+fn the_key_of_the_draws_follows_the_seed() -> Outcome {
+    let mut set = world(4096)?;
+    let mut inserted = world(4096)?;
+    set.set_world_seed(WorldSeed([5, 6]))?;
+    inserted.insert_resource(WorldSeed([5, 6]))?;
+    let draw = |world: &World| world.random().draw(1, TickIndex(2), 3);
+    assert_eq!(draw(&inserted), draw(&set));
+    // The seed taken away: the draws of a world of the seed zero.
+    let fresh = world(4096)?;
+    inserted.remove_resource::<WorldSeed>()?;
+    assert_eq!(draw(&inserted), draw(&fresh));
+    // Never written in place, where the key could not follow it.
+    assert_eq!(set.resource_mut::<WorldSeed>().err(), Some(EcsError::WrongType));
     Ok(())
 }
 
