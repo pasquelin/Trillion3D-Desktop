@@ -175,15 +175,9 @@ fn derived_defaults_follow_the_rule_of_the_workers() {
             HostProfile::Development,
             reference_facts().with("os", FactValue::Text(os.into())),
         );
-        let expected = match service_class_rule(system, 2) {
-            ThreadClass::Idle => ServiceClass::Idle,
-            ThreadClass::Economy => ServiceClass::Economy,
-            ThreadClass::Standard => ServiceClass::Standard,
-            other => panic!("a class of the service: {other:?}"),
-        };
         assert_eq!(
-            value(&on, "task.service_class"),
-            expected.to_value(),
+            ServiceClass::from_value(&value(&on, "task.service_class")).map(ServiceClass::class),
+            Ok(service_class_rule(system, 2)),
             "{os}"
         );
     }

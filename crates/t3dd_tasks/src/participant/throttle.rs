@@ -363,13 +363,12 @@ impl Throttle {
         let release = config
             .release_factor
             .or_rule(|| release_factor_rule(factor));
-        let posed_empty = |value: ProbeValue| value == ProbeValue::Empty;
         let blocked = match (factor, release) {
             (Some(_), Some(_)) => None,
             (None, _)
-                if posed_empty(config.slowdown_factor)
+                if config.slowdown_factor == ProbeValue::Empty
                     || (config.slowdown_factor == ProbeValue::Rule
-                        && posed_empty(config.level_ratio)) =>
+                        && config.level_ratio == ProbeValue::Empty) =>
             {
                 Some(ProbeBlocked::ValuePosedEmpty)
             }
