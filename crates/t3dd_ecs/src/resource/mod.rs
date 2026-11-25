@@ -16,6 +16,7 @@
 
 mod access;
 mod settings;
+pub(crate) mod table;
 
 use core::any::{Any, TypeId};
 use core::marker::PhantomData;
@@ -25,7 +26,6 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_alloc::{CacheAligned, TrimReport};
 use t3dd_base::TickIndex;
-use t3dd_collections::FastMap;
 use t3dd_command::{BoundaryReads, PlayerTable};
 use t3dd_math::draw;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc, ValueKind};
@@ -36,6 +36,7 @@ use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::event::EventDecl;
 use crate::identity::WorldSeed;
 use crate::registry::error::EcsError;
+use crate::resource::table::{Declared, FrozenTable};
 
 pub(crate) use settings::SettingsCopies;
 
@@ -200,87 +201,70 @@ impl ResourceKey {
 /// The types of resources of a build, frozen with the types of components.
 #[derive(Clone, Default, Debug)]
 pub struct FrozenResources {
-    entries: Vec<(&'static ResourceDecl, &'static str)>,
-    /// The key of each type, and of the type a wrapper of the foundation wraps (`true`).
-    by_type: FastMap<TypeId, (ResourceKey, bool)>,
+    table: FrozenTable<ResourceDecl>,
+}
+
+impl Declared for ResourceDecl {
+    fn desc(&self) -> &'static TypeDesc {
+        self.desc
+    }
+
+    fn value_type(&self) -> TypeId {
+        ResourceDecl::value_type(self)
+    }
+
+    fn found_by(&self) -> Option<TypeId> {
+        self.ops.wraps.map(|wrapped| (wrapped.type_id)())
+    }
 }
 
 impl FrozenResources {
-    /// The resources of `entries` (declaration, module), in this order.
+    /// The resources of `entries` (declaration, module), in this order: the same type, the
+    /// same name, or a type a wrapper of the foundation is found by, twice is refused, naming
+    /// the module of the first and of the second.
     pub(crate) fn new(
         entries: Vec<(&'static ResourceDecl, &'static str)>,
     ) -> Result<Self, EcsError> {
-        let mut by_type: FastMap<TypeId, (ResourceKey, bool)> = FastMap::default();
-        for (rank, &(decl, module)) in entries.iter().enumerate() {
-            let key = ResourceKey(u16::try_from(rank).map_err(|_| EcsError::Full)?);
-            // The same type twice, the same name twice, or a type a wrapper of the foundation
-            // finds already: refused, naming the module of the first and of the second.
-            let types = [
-                Some(decl.value_type()),
-                decl.ops.wraps.map(|wrapped| (wrapped.type_id)()),
-            ];
-            let first = types
-                .iter()
-                .flatten()
-                .find_map(|id| by_type.get(id))
-                .map(|(first, _)| first.index())
-                .or_else(|| {
-                    entries
-                        .iter()
-                        .take(rank)
-                        .position(|(other, _)| other.desc.stable_name == decl.desc.stable_name)
-                });
-            if let Some(first) = first {
-                return Err(EcsError::DuplicateType {
-                    name: decl.desc.stable_name,
-                    first: entries.get(first).map_or("", |(_, module)| module),
-                    second: module,
-                });
-            }
-            by_type.insert(decl.value_type(), (key, false));
-            if let Some(wrapped) = decl.ops.wraps {
-                by_type.insert((wrapped.type_id)(), (key, true));
-            }
-        }
-        Ok(Self { entries, by_type })
+        Ok(Self {
+            table: FrozenTable::new(entries)?,
+        })
     }
 
     /// The count of types of resources.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.table.len()
     }
 
     /// Whether no resource is declared.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.table.len() == 0
     }
 
     /// The key of `T` in this build.
     pub fn key_of<T: Resource>(&self) -> Option<ResourceKey> {
-        self.by_type
-            .get(&TypeId::of::<T>())
-            .filter(|(_, wrapped)| !wrapped)
-            .map(|(key, _)| *key)
+        self.table.rank_of(TypeId::of::<T>()).map(ResourceKey)
     }
 
     /// The declaration of the resource of `key`.
     pub fn decl(&self, key: ResourceKey) -> Option<&'static ResourceDecl> {
-        self.entries.get(key.index()).map(|(decl, _)| *decl)
+        self.table.decl(key.index())
     }
 
     /// The module that declared the resource of `key`.
     pub fn module(&self, key: ResourceKey) -> Option<&'static str> {
-        self.entries.get(key.index()).map(|(_, module)| *module)
+        self.table.module(key.index())
     }
 
     /// Every key, in order.
     pub fn keys(&self) -> impl Iterator<Item = ResourceKey> + '_ {
-        (0..self.entries.len()).filter_map(|at| u16::try_from(at).ok().map(ResourceKey))
+        self.table.ranks().map(ResourceKey)
     }
 
     /// The key found by `id`, and whether it is the type a wrapper wraps.
     fn find(&self, id: TypeId) -> Option<(ResourceKey, bool)> {
-        self.by_type.get(&id).copied()
+        self.table
+            .find(id)
+            .map(|(rank, wrapped)| (ResourceKey(rank), wrapped))
     }
 }
 

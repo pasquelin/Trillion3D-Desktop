@@ -16,12 +16,12 @@ use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
-use t3dd_collections::FastMap;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
 use crate::deferred::DeferredWriter;
 use crate::entity::world::{StorageShare, World};
 use crate::registry::error::EcsError;
+use crate::resource::table::{Declared, FrozenTable};
 
 /// A type of event: a reflected type with its declaration.
 #[diagnostic::on_unimplemented(
@@ -100,66 +100,56 @@ impl EventKey {
 /// The types of events of a build, frozen with the types of components.
 #[derive(Clone, Default, Debug)]
 pub struct FrozenEvents {
-    entries: Vec<(&'static EventDecl, &'static str)>,
-    by_type: FastMap<TypeId, EventKey>,
+    table: FrozenTable<EventDecl>,
+}
+
+impl Declared for EventDecl {
+    fn desc(&self) -> &'static TypeDesc {
+        self.desc
+    }
+
+    fn value_type(&self) -> TypeId {
+        EventDecl::value_type(self)
+    }
 }
 
 impl FrozenEvents {
-    /// The events of `entries` (declaration, module), in this order.
+    /// The events of `entries` (declaration, module), in this order: the same type or the
+    /// same name twice is refused, naming both modules.
     pub(crate) fn new(entries: Vec<(&'static EventDecl, &'static str)>) -> Result<Self, EcsError> {
-        let mut by_type = FastMap::default();
-        for (rank, &(decl, module)) in entries.iter().enumerate() {
-            let key = EventKey(u16::try_from(rank).map_err(|_| EcsError::Full)?);
-            // The same type or the same name twice: refused, naming both modules.
-            let first = by_type
-                .get(&decl.value_type())
-                .map(|first: &EventKey| usize::from(first.0))
-                .or_else(|| {
-                    entries
-                        .iter()
-                        .take(rank)
-                        .position(|(other, _)| other.desc.stable_name == decl.desc.stable_name)
-                });
-            if let Some(first) = first {
-                return Err(EcsError::DuplicateType {
-                    name: decl.desc.stable_name,
-                    first: entries.get(first).map_or("", |(_, module)| module),
-                    second: module,
-                });
-            }
-            by_type.insert(decl.value_type(), key);
-        }
-        Ok(Self { entries, by_type })
+        Ok(Self {
+            table: FrozenTable::new(entries)?,
+        })
     }
 
     /// The count of types of events.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.table.len()
     }
 
     /// Whether no type of event is declared.
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.table.len() == 0
     }
 
     /// The key of `E` in this build.
     pub fn key_of<E: Event>(&self) -> Option<EventKey> {
-        self.by_type.get(&TypeId::of::<E>()).copied()
+        self.table.rank_of(TypeId::of::<E>()).map(EventKey)
     }
 
     /// The declaration of the type of `key`.
     pub fn decl(&self, key: EventKey) -> Option<&'static EventDecl> {
-        self.entries.get(key.index()).map(|(decl, _)| *decl)
+        self.table.decl(key.index())
     }
 
     /// The module that declared the type of `key`.
     pub fn module(&self, key: EventKey) -> Option<&'static str> {
-        self.entries.get(key.index()).map(|(_, module)| *module)
+        self.table.module(key.index())
     }
 
     /// Every key, in order.
     pub fn keys(&self) -> impl Iterator<Item = EventKey> + '_ {
-        (0..self.entries.len()).filter_map(|at| u16::try_from(at).ok().map(EventKey))
+        self.table.ranks().map(EventKey)
     }
 }
 
@@ -409,9 +399,9 @@ impl EventCells {
     pub(crate) fn new(events: &FrozenEvents, steps: u32) -> Self {
         Self {
             rings: events
-                .entries
-                .iter()
-                .map(|(decl, _)| AtomicRefCell::new((decl.ops.ring)(steps)))
+                .table
+                .decls()
+                .map(|decl| AtomicRefCell::new((decl.ops.ring)(steps)))
                 .collect(),
             ranged: AtomicU64::new(0),
         }
