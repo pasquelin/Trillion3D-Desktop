@@ -560,17 +560,9 @@ impl Shared {
     /// Whether work of a frame is in flight (§3.25 point 3): a run of a frame band open, a
     /// task of a frame queued, or a participant that holds one.
     pub(crate) fn frame_in_flight(&self) -> bool {
-        self.runs_open.load(Ordering::Acquire) > 0 || self.frame_queued() || self.frame_running()
-    }
-
-    /// Whether an image runs: a run of a frame band open, or a participant that runs a task
-    /// of a frame — what a task that panics would hold up (amendment 25 point 15).
-    pub(crate) fn image_running(&self) -> bool {
-        self.runs_open.load(Ordering::Acquire) > 0 || self.frame_running()
-    }
-
-    /// Whether a participant runs a task of a frame band.
-    fn frame_running(&self) -> bool {
+        if self.runs_open.load(Ordering::Acquire) > 0 || self.frame_queued() {
+            return true;
+        }
         self.slots.iter().any(|slot| {
             let running = slot.state.running.load(Ordering::Acquire);
             running != 0
@@ -580,14 +572,12 @@ impl Shared {
         })
     }
 
-    /// Whether a task of a frame waits in a queue: the masks and the global queues of the
-    /// two bands of a frame.
+    /// Whether a task of a frame waits in a queue of the two bands of a frame: a participant's,
+    /// read behind the bit of its mask — a bit stays posed when its owner took back the last
+    /// task of its own queue, and says nothing then — or a global one.
     #[inline]
     pub(crate) fn frame_queued(&self) -> bool {
-        [Band::Urgent, Band::Frame].iter().any(|band| {
-            !self.band_masks[band.index()].is_empty(Ordering::Acquire)
-                || self.globals.len(crate::queue::Shelf::Band(*band)) > 0
-        })
+        take::band_has(self, Band::Urgent) || take::band_has(self, Band::Frame)
     }
 
     /// The workers wanted in `family`: one relaxed read.

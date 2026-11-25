@@ -808,16 +808,18 @@ impl Scheduler {
         // order of every reader (the plan, then the topology): a worker that reads the
         // topology at the same moment never loses the new one, and a reader of both never
         // sees the topology of one call with the plan of another.
-        // The plan copied before the locks: under them, only the writes.
+        // The plan and the topology copied before the locks: under them, one comparison and
+        // the writes.
         let plan_now = resolved.plan.clone();
+        let topology_now = topology.clone();
         let topology_changed = {
             let mut plan = lock(&shared.plan);
             let mut current = lock(&shared.topology);
             // Judged as the dry run of `task.topology.reread` judges it: the same machine,
-            // wherever it came from; the new value is kept all the same, its source with it.
-            let changed = !current.same_machine(topology);
-            if *current != *topology {
-                *current = topology.clone();
+            // wherever it came from; a new source is kept all the same.
+            let changed = !current.same_machine(&topology_now);
+            if changed || current.source() != topology_now.source() {
+                *current = topology_now;
             }
             *plan = plan_now;
             changed

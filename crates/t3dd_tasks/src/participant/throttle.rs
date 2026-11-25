@@ -380,6 +380,9 @@ impl Throttle {
         state.factor = factor;
         state.release = release;
         match blocked {
+            // A clock too coarse, found by the calibration, stays: no value of the author
+            // lifts it, and no other reason takes its place.
+            _ if state.blocked == Some(ProbeBlocked::ClockTooCoarse) => {}
             Some(blocked) => state.blocked = Some(blocked),
             None if matches!(
                 state.blocked,

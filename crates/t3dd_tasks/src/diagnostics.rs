@@ -1148,7 +1148,8 @@ pub struct ThreadEntry {
     /// Whether the timer slack asked for it was refused.
     pub slack_refused: bool,
     /// Why the system refused the class asked (`unavailable_on_platform`, `not_permitted`,
-    /// `system_failed`); empty when it took it or did not say.
+    /// `system_failed`, `taken_lower` when it took a lower class); empty when it took the
+    /// class asked: a refusal always says why.
     #[reflect(trusted)]
     pub refusal: String,
     /// The class taken instead of a real-time class of sound refused; empty for none.

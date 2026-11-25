@@ -624,4 +624,47 @@ mod tests {
         drop(held);
         assert_eq!(scheduler.release_graph_slot(slot), Ok(()));
     }
+
+    /// A parallel node of eight blocks that does nothing.
+    struct Halves;
+
+    impl FrameTask for Halves {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 8,
+                rows: None,
+            }
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            Ok(())
+        }
+    }
+
+    /// A run played to its end by the attached thread alone: it cuts its node in halves, puts
+    /// them in its own queue and takes the last one back itself — the bit of its queue may
+    /// stay in the mask. Nothing of a frame is in flight after: the speed probe and the
+    /// measure of the levels may run at the next sleep of a frame worker.
+    #[test]
+    fn nothing_of_a_frame_in_flight_after_a_run_on_the_attached_thread() {
+        let (scheduler, mut me) = started(0);
+        let Ok(slot) = scheduler.reserve_graph_slot() else {
+            panic!("no slot");
+        };
+        install_in(
+            &scheduler,
+            slot,
+            GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
+                    "halves",
+                    t3dd_base::ModuleName("test"),
+                    NodeKind::Parallel(Box::new(Halves)),
+                )],
+            ),
+        );
+        run_once(&mut me, slot);
+        assert!(!scheduler.shared.frame_queued(), "no task of a frame waits");
+        assert!(!scheduler.shared.frame_in_flight());
+    }
 }

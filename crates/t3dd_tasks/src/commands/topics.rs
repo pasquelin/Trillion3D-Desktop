@@ -229,7 +229,7 @@ impl TaskEvents {
         // never waits behind it (amendment 25 point 15). Seen only once every one is written.
         let kept = shared.signals.stacks_kept();
         if kept != self.stacks_seen
-            && !shared.image_running()
+            && !shared.frame_in_flight()
             && !shared.graphs.any_run_in_flight()
             && write_panic_stacks(scheduler)
         {

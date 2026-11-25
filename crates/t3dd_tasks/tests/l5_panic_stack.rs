@@ -159,6 +159,12 @@ fn the_stack_of_a_panic_is_written_at_the_service_point() {
         // Written once.
         events.observe(&registry, &scheduler);
         assert_eq!(stack_lines().len(), lines.len());
+        // The system of the graph installed panics in its turn, the capture on: its stack,
+        // kept in the body still installed, is written at the next service point.
+        run_once(&mut me, slot);
+        events.observe(&registry, &scheduler);
+        let written = stack_lines().len();
+        assert!(written > lines.len(), "the stack of the body installed");
         // The capture off: a panic nobody reports while it was on leaves nothing for the
         // system that panics after.
         assert!(std::panic::catch_unwind(panic_nobody_reports).is_err());
@@ -166,13 +172,14 @@ fn the_stack_of_a_panic_is_written_at_the_service_point() {
         if let Err(error) = scheduler.apply(&config, &one_level(2)) {
             panic!("{error}");
         }
+        for system in scheduler.suspended_systems() {
+            if let Err(error) = scheduler.resume_system(system.slot, system.node) {
+                panic!("{error}");
+            }
+        }
         run_once(&mut me, slot);
         events.observe(&registry, &scheduler);
-        assert_eq!(
-            stack_lines().len(),
-            lines.len(),
-            "nothing captured when off"
-        );
+        assert_eq!(stack_lines().len(), written, "nothing captured when off");
         drop(me);
     });
 }

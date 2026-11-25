@@ -229,6 +229,33 @@ fn absent_facts_are_reported() {
 }
 
 #[test]
+fn a_clock_too_coarse_stays_the_reason() {
+    within(|| {
+        // A loop that cannot last long enough for the clock: the calibration blocks the probe.
+        let mut config = quiet();
+        config.throttle.probe = true;
+        config.throttle.least_iterations = 1;
+        config.throttle.most_iterations = 1;
+        config.throttle.min_resolution_multiple = u32::MAX;
+        let scheduler = start(&config, &one_level(2));
+        let registry = registry(Some(&scheduler));
+        let blocked = || {
+            let topology: TopologyReport = result(&registry, "task.topology.get", "{}");
+            topology.probe.blocked
+        };
+        assert_eq!(blocked(), "clock_too_coarse");
+        // A threshold of return posed empty, then given back: the clock stays the reason.
+        for release in [ProbeValue::Empty, ProbeValue::Rule] {
+            config.throttle.release_factor = release;
+            if let Err(error) = scheduler.apply(&config, &one_level(2)) {
+                panic!("{error}");
+            }
+            assert_eq!(blocked(), "clock_too_coarse", "{release:?}");
+        }
+    });
+}
+
+#[test]
 fn a_value_of_the_probe_posed_empty_blocks_it_and_says_so() {
     within(|| {
         // A threshold of return posed empty: the probe is blocked, and why.
@@ -746,12 +773,19 @@ fn realtime_audio_refusal_is_visible() {
         // The topic tells it, by the place of the thread in `task.thread.list`: the record is
         // written before the signal is raised, so the pump may see it a little later; another
         // thread whose class the system refused may be told too.
+        let naming_the_sound = |sorter: &mut t3dd_command::EventSorter| {
+            payloads(&registry, sorter, topic)
+                .iter()
+                .filter(|words| words[0] == entry.place)
+                .count()
+        };
         assert!(until(|| {
             events.observe(&registry, &scheduler);
-            payloads(&registry, &mut sorter, topic)
-                .iter()
-                .any(|words| words[0] == entry.place)
+            naming_the_sound(&mut sorter) > 0
         }));
+        // Told once: the next service point says nothing more of it.
+        events.observe(&registry, &scheduler);
+        assert_eq!(naming_the_sound(&mut sorter), 1, "told once");
         thread.request_stop();
         assert!(until(|| thread.is_finished()));
     });

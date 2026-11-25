@@ -286,8 +286,9 @@ pub(crate) fn between_runs(shared: &Shared) -> bool {
         && shared.runs_open.load(Ordering::Acquire) == 0
 }
 
-/// Whether a task of `band` waits: in a participant's queue or on the global shelf.
-fn band_has(shared: &Shared, band: Band) -> bool {
+/// Whether a task of `band` waits: in a participant's queue or on the global shelf. A bit of
+/// the mask says only that a queue may hold one: the queue behind it is read.
+pub(crate) fn band_has(shared: &Shared, band: Band) -> bool {
     let mask = &shared.band_masks[band.index()];
     let mut found = false;
     if !mask.is_empty(Ordering::SeqCst) {
