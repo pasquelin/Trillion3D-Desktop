@@ -1412,6 +1412,141 @@ fn next_copy(
     Ok((next, existing.into_iter().take(drop_count).collect()))
 }
 
+/// The interrupted writes of `paths` resumed, then their orphan temporaries removed: what a
+/// write or a removal of these files does first. A record met there that was not read
+/// (another process wrote it since): `pending/` is listed again, once, and its files resumed
+/// like the others; a file a record names is never written over, nor removed, while that
+/// record waits. The writes resumed, and the records that could not be read.
+fn settle_interrupted(
+    storage: &mut StorageCalls<'_>,
+    paths: &[&StoragePath],
+    options: &PersistOptions,
+) -> Result<(Vec<ResumeOutcome>, Vec<String>), CommandError> {
+    let mut resumed = Vec::new();
+    let mut relist = false;
+    loop {
+        let (waiting, unreadable) = records_and_unreadable(storage, relist)?;
+        let mut named = Vec::new();
+        for record in waiting.values() {
+            named.extend(record.lines.iter().map(|line| line.temp.clone()));
+            if record
+                .lines
+                .iter()
+                .any(|line| paths.iter().any(|path| **path == line.path))
+            {
+                // A temporary still locked: the write of another process goes on; never
+                // resumed under it, the call is asked again later.
+                for line in &record.lines {
+                    if storage.exists(&line.temp).map_err(io)?
+                        && !storage.lock_is_free(&line.temp).map_err(io)?
+                    {
+                        return Err(CommandError::new(
+                            codes::BUSY,
+                            t3dd_base::message!("another process is writing these files"; hint = "ask again once its write ends"),
+                        ));
+                    }
+                }
+                let outcome = resume_record(storage, record, false, options)?;
+                if outcome.kind == ResumeKind::Torn {
+                    return Err(torn(&outcome.batch));
+                }
+                resumed.push(outcome);
+            }
+        }
+        // A record that cannot be read names temporaries no one knows: none is removed then.
+        if !unreadable.is_empty() {
+            return Ok((resumed, unreadable));
+        }
+        let mut listed = Vec::new();
+        let mut unknown = false;
+        for path in paths {
+            unknown |= remove_orphans(storage, path, &named, &mut listed)?;
+        }
+        if !unknown || relist {
+            return Ok((resumed, unreadable));
+        }
+        relist = true;
+    }
+}
+
+/// A file removed by `remove_files`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RemovedFile {
+    /// The path.
+    pub path: StoragePath,
+    /// The kept copy of its last version.
+    pub backup: Option<StoragePath>,
+}
+
+/// What a removal of files did.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct RemovedFiles {
+    /// The files removed; a path that held no file is not among them.
+    pub files: Vec<RemovedFile>,
+    /// The interrupted writes resumed on the way.
+    pub resumed: Vec<ResumeOutcome>,
+    /// The resume records that could not be read: their temporaries are kept.
+    pub unreadable_records: Vec<String>,
+    /// The old kept copies that could not be removed once the removal held: a warning.
+    pub copies_left: Vec<StoragePath>,
+    /// A dry run: nothing was removed; `files` are those the removal names (no kept copy is
+    /// known).
+    pub dry_run: bool,
+}
+
+/// Removes `paths`, keeping the last version of each in the common store of copies
+/// (docs/design/commandes.md §3.4.1, the class `persist`): `backup.list` lists it and
+/// `backup.restore` gives it back. In a job only, like `replace_files`. The interrupted writes
+/// of these files are resumed first (a write resumed later would bring a removed file back);
+/// each file is then linked or copied into its next kept copy, the folders of the copies
+/// synced per `persist.sync`, and only then removed: cut, a removal leaves the file and its
+/// copy, never the file gone without its copy. The oldest copies past `persist.backups_kept`
+/// go once every file is removed. A path that holds no file is passed over.
+pub fn remove_files(
+    storage: &mut StorageCalls<'_>,
+    paths: &[&StoragePath],
+    options: &PersistOptions,
+) -> Result<RemovedFiles, CommandError> {
+    let sync = options.sync == PersistSync::Full;
+    let (resumed, unreadable_records) = settle_interrupted(storage, paths, options)?;
+    let mut removed = RemovedFiles {
+        resumed,
+        unreadable_records,
+        ..RemovedFiles::default()
+    };
+    // 1. The kept copies, before anything is removed.
+    let mut dropped_copies = Vec::new();
+    for path in paths {
+        if !storage.exists(path).map_err(io)? {
+            continue;
+        }
+        let (copy, dropped) = next_copy(storage, path, options.backups_kept)?;
+        storage.link_or_copy(path, &copy, sync).map_err(io)?;
+        dropped_copies.extend(dropped);
+        removed.files.push(RemovedFile {
+            path: (*path).clone(),
+            backup: Some(copy),
+        });
+    }
+    sync_parents(
+        storage,
+        removed.files.iter().filter_map(|file| file.backup.as_ref()),
+        sync,
+    )?;
+    // 2. The files removed, then their folders.
+    for file in &removed.files {
+        storage.remove(&file.path).map_err(io)?;
+    }
+    sync_parents(storage, removed.files.iter().map(|file| &file.path), sync)?;
+    // 3. The oldest copies: the removal holds, a copy left is said, never a failure.
+    for old in dropped_copies {
+        if storage.remove(&old).is_err() {
+            removed.copies_left.push(old);
+        }
+    }
+    Ok(removed)
+}
+
 /// Writes `files` in one batch, keeping the previous versions (docs/design/commandes.md
 /// §3.4.1). In a job only: `storage` comes from the `files` of its context. A write that
 /// keeps no copy carries one file, written by `write_without_copy` after its folder is
@@ -1445,55 +1580,10 @@ pub fn replace_files(
     }
     let sync = options.sync == PersistSync::Full;
     let mut written = WrittenFiles::default();
-    // Interrupted writes of these files first, then their orphans. A record met there that
-    // was not read (another process wrote it since): `pending/` is listed again, once, and
-    // its files resumed like the others before any is written; a file a record names is
-    // never written over while that record waits.
-    let mut relist = false;
-    loop {
-        let (waiting, unreadable) = records_and_unreadable(storage, relist)?;
-        written.unreadable_records = unreadable;
-        let mut named = Vec::new();
-        for record in waiting.values() {
-            named.extend(record.lines.iter().map(|line| line.temp.clone()));
-            if record
-                .lines
-                .iter()
-                .any(|line| files.iter().any(|file| file.path == &line.path))
-            {
-                // A temporary still locked: the write of another process goes on; never
-                // resumed under it, the write is asked again later.
-                for line in &record.lines {
-                    if storage.exists(&line.temp).map_err(io)?
-                        && !storage.lock_is_free(&line.temp).map_err(io)?
-                    {
-                        return Err(CommandError::new(
-                            codes::BUSY,
-                            t3dd_base::message!("another process is writing these files"; hint = "ask again once its write ends"),
-                        ));
-                    }
-                }
-                let outcome = resume_record(storage, record, false, options)?;
-                if outcome.kind == ResumeKind::Torn {
-                    return Err(torn(&outcome.batch));
-                }
-                written.resumed.push(outcome);
-            }
-        }
-        // A record that cannot be read names temporaries no one knows: none is removed then.
-        if !written.unreadable_records.is_empty() {
-            break;
-        }
-        let mut listed = Vec::new();
-        let mut unknown = false;
-        for file in files {
-            unknown |= remove_orphans(storage, file.path, &named, &mut listed)?;
-        }
-        if !unknown || relist {
-            break;
-        }
-        relist = true;
-    }
+    let paths: Vec<&StoragePath> = files.iter().map(|file| file.path).collect();
+    let (resumed, unreadable) = settle_interrupted(storage, &paths, options)?;
+    written.resumed = resumed;
+    written.unreadable_records = unreadable;
     let batch = storage.batch_name();
     // 1. Temporaries, locked until the end of the batch.
     let mut lines = Vec::with_capacity(files.len());
@@ -2661,6 +2751,44 @@ mod tests {
             let copies = copies_of(&mut StorageCalls::immediate(storage.as_ref()), &a)?;
             assert_eq!(copies.len(), 2);
             assert_eq!(read_now(storage.as_ref(), &copies[1])?, b"two");
+            clean(folder);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn remove_keeps_the_last_version() -> Outcome {
+        for (storage, folder) in backends() {
+            let (a, b) = (path("a.toml")?, path("b.toml")?);
+            let mut kept = options(PersistSync::Full, None);
+            kept.backups_kept = 1;
+            for version in [&b"one"[..], b"two"] {
+                replace_files(
+                    &mut StorageCalls::immediate(storage.as_ref()),
+                    &[FileWrite {
+                        path: &a,
+                        bytes: version,
+                    }],
+                    &kept,
+                )?;
+            }
+            // `b` holds no file: passed over.
+            let removed = remove_files(
+                &mut StorageCalls::immediate(storage.as_ref()),
+                &[&a, &b],
+                &kept,
+            )?;
+            assert_eq!(removed.files.len(), 1);
+            assert!(
+                !StorageCalls::immediate(storage.as_ref())
+                    .exists(&a)
+                    .map_err(io)?
+            );
+            // The last version kept, the oldest past `backups_kept` gone.
+            let copies = copies_of(&mut StorageCalls::immediate(storage.as_ref()), &a)?;
+            assert_eq!(copies.len(), 1);
+            assert_eq!(removed.files[0].backup.as_ref(), copies.last());
+            assert_eq!(read_now(storage.as_ref(), &copies[0])?, b"two");
             clean(folder);
         }
         Ok(())

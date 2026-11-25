@@ -491,6 +491,7 @@ impl SettingsRegistry {
             scoped_order: [Vec::new(), Vec::new(), Vec::new()],
             session: Vec::new(),
             user: Vec::new(),
+            user_origin: None,
             project: SourceSnapshot::default(),
             platforms: Vec::new(),
             applying: Vec::new(),
@@ -840,7 +841,10 @@ impl SettingsRegistry {
                 FileLayer::EngineProfiles | FileLayer::ProjectProfiles => {
                     self.profile_files.push((prepared.layer, snapshot));
                 }
-                FileLayer::User => fill_dense(&mut self.user, snapshot),
+                FileLayer::User => {
+                    self.user_origin.clone_from(&snapshot.origin);
+                    fill_dense(&mut self.user, snapshot);
+                }
                 FileLayer::Session => fill_dense(&mut self.session, snapshot),
                 FileLayer::Scene(_) | FileLayer::UserProfile(_) => report.notes.push(Note {
                     code: codes::FILE_INVALID,

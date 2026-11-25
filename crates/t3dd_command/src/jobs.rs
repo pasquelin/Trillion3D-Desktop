@@ -2573,6 +2573,15 @@ impl Registry {
         persist::replace_files(calls, files, &self.persist_options())
     }
 
+    /// Removes files the one way a command does, their last versions kept.
+    pub(crate) fn remove_files(
+        &self,
+        calls: &mut StorageCalls<'_>,
+        paths: &[&persist::StoragePath],
+    ) -> Result<persist::RemovedFiles, CommandError> {
+        persist::remove_files(calls, paths, &self.persist_options())
+    }
+
     /// Collects the operations of storage that ended and takes their jobs again: what the
     /// host calls when the backend wakes it (and the service lot at each pass). Never
     /// blocks. The number of jobs taken again.

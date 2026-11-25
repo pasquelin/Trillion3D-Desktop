@@ -10,9 +10,10 @@ use t3dd_command::CommandError;
 
 use crate::address::{Address, split_address};
 use crate::commands::answer::{
-    ValueTexts, effect_text, failure, kind_text, named_keys, position_text, refusal_error,
-    reload_text, target_text,
+    ValueTexts, effect_text, failure, kind_text, position_text, refusal_error, reload_text,
+    target_text,
 };
+use crate::commands::catalog::SettingsCatalog;
 use crate::commands::forms::{
     CandidateRow, CheckResult, Description, DiffResult, Difference, FactList, FactRow, FileList,
     FileRow, Finding, FingerprintArgs, FingerprintResult, GetArgs, GetResult, ListArgs, ListResult,
@@ -23,16 +24,13 @@ use crate::commands::forms::{
 use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
-use crate::fact::KNOWN_FACTS;
 use crate::index::{Lookup, SettingKey};
 use crate::own::RegistrySettings;
 use crate::registry::ProfileCompiler;
 use crate::registry::profiles::CompiledProfile;
-use crate::registry::types::{Candidate, ProvenanceRow, Refusal};
+use crate::registry::types::{Candidate, Position, ProvenanceRow, Refusal};
 use crate::registry::{ContextName, Ctx, SettingsRegistry};
-use crate::source::{
-    ConditionTest, FileLayer, PreparedSource, ProfileDef, SourceSnapshot, ValueOrigin,
-};
+use crate::source::{ConditionTest, FileLayer, ProfileDef, SourceSnapshot, ValueOrigin};
 use crate::value::SettingValue;
 
 /// The key of the setting `name` (without its address), or the refusal the registry gives.
@@ -146,30 +144,32 @@ fn unknown_context(address: Address) -> Refusal {
 
 /// `setting.list`: a page of the settings, in the order of their names, with their effective
 /// value and the source that gives it.
-pub(crate) fn list(service: &SettingsService, args: &ListArgs) -> ListResult {
+pub(crate) fn list(
+    service: &SettingsService,
+    by_name: &[SettingKey],
+    args: &ListArgs,
+) -> ListResult {
     let registry = service.registry();
     let index = registry.decl_index();
-    let mut keys: Vec<SettingKey> = (0..registry.len())
-        .filter_map(crate::registry::key_at)
-        .filter(|key| {
-            let name = registry.name(*key);
-            args.prefix
-                .as_deref()
-                .is_none_or(|prefix| name.starts_with(prefix))
-                && args.cursor.as_deref().is_none_or(|cursor| name > cursor)
-                && args
-                    .module
-                    .as_deref()
-                    .is_none_or(|module| index.module(*key).is_some_and(|held| held.0 == module))
-                && args.group.as_deref().is_none_or(|group| {
-                    registry.info(*key).is_some_and(
-                        |info| matches!(info.group, GroupName::Named(held) if held == group),
-                    )
-                })
-                && (!args.pending_only || registry.pending.iter().any(|held| held.key == *key))
-        })
-        .collect();
-    keys.sort_unstable_by(|a, b| registry.name(*a).cmp(registry.name(*b)));
+    // The order of the names frozen once: the page starts after the cursor, found by halves,
+    // and stops past the prefix.
+    let keys = page_keys(
+        registry,
+        by_name,
+        args.prefix.as_deref(),
+        args.cursor.as_deref(),
+    )
+    .filter(|key| {
+        args.module
+            .as_deref()
+            .is_none_or(|module| index.module(*key).is_some_and(|held| held.0 == module))
+            && args.group.as_deref().is_none_or(|group| {
+                registry.info(*key).is_some_and(
+                    |info| matches!(info.group, GroupName::Named(held) if held == group),
+                )
+            })
+            && (!args.pending_only || registry.pending.iter().any(|held| held.key == *key))
+    });
     let limit = match args.limit {
         0 => service.file_settings().list_page_size,
         limit => limit,
@@ -183,11 +183,14 @@ pub(crate) fn list(service: &SettingsService, args: &ListArgs) -> ListResult {
         let Some(resolved) = registry.resolved_at(key, Ctx::Common) else {
             continue;
         };
-        if args.changed_only {
+        // A value at the position of its default is its default: nothing to compute.
+        if args.changed_only && !matches!(resolved.position, Position::Default { .. }) {
             let (default, _) = registry.derive(key, Ctx::Common, &mut released);
             if default == resolved.value {
                 continue;
             }
+        } else if args.changed_only {
+            continue;
         }
         if rows.len() == limit {
             next = rows.last().map(|row: &SettingRow| row.name.clone());
@@ -207,10 +210,33 @@ pub(crate) fn list(service: &SettingsService, args: &ListArgs) -> ListResult {
     ListResult { rows, next }
 }
 
+/// The keys of `by_name` (every key, in the order of the names) after `cursor` and under
+/// `prefix`: the start found by halves, the walk stopped past the prefix.
+fn page_keys<'k>(
+    registry: &'k SettingsRegistry,
+    by_name: &'k [SettingKey],
+    prefix: Option<&'k str>,
+    cursor: Option<&'k str>,
+) -> impl Iterator<Item = SettingKey> + 'k {
+    let after_cursor = cursor.map_or(0, |cursor| {
+        by_name.partition_point(|key| registry.name(*key) <= cursor)
+    });
+    let at_prefix = prefix.map_or(0, |prefix| {
+        by_name.partition_point(|key| registry.name(*key) < prefix)
+    });
+    by_name
+        .get(after_cursor.max(at_prefix)..)
+        .unwrap_or_default()
+        .iter()
+        .copied()
+        .take_while(move |key| prefix.is_none_or(|prefix| registry.name(*key).starts_with(prefix)))
+}
+
 /// `setting.describe`: the declaration of a setting, and what applies to it on this device.
 pub(crate) fn describe(
     service: &SettingsService,
     search: &SettingsSearch,
+    catalog: &SettingsCatalog,
     args: &NameArgs,
 ) -> Result<Description, CommandError> {
     let registry = service.registry();
@@ -219,7 +245,8 @@ pub(crate) fn describe(
         .info(key)
         .ok_or_else(|| refusal_error(registry, &args.name, &registry.unknown(&args.name)))?;
     let decl = info.decl;
-    let schema: serde_json::Value = serde_json::from_str(search.schema_of(key)).unwrap_or_default();
+    let schema: serde_json::Value =
+        serde_json::from_str(catalog.schema_of(key)).unwrap_or_default();
     let text = |field: &str| {
         schema
             .get(field)
@@ -235,7 +262,7 @@ pub(crate) fn describe(
     Ok(Description {
         name: String::from(registry.name(key)),
         kind: kind_text(info.kind),
-        schema: String::from(search.schema_of(key)),
+        schema: String::from(catalog.schema_of(key)),
         default: schema
             .get("x-t3dd-default")
             .map(ToString::to_string)
@@ -293,18 +320,30 @@ pub(crate) fn describe(
 
 /// `setting.get`: the state of the settings named, or under a prefix: for a setting of a scope
 /// without an address, the common value then one per world, output or profile.
-pub(crate) fn get(service: &SettingsService, args: &GetArgs) -> Result<GetResult, CommandError> {
-    get_in(service.registry(), &args.names, args.prefix.as_deref())
+pub(crate) fn get(
+    service: &SettingsService,
+    by_name: &[SettingKey],
+    args: &GetArgs,
+) -> Result<GetResult, CommandError> {
+    get_in(
+        service.registry(),
+        by_name,
+        args,
+        service.file_settings().list_page_size,
+    )
 }
 
-/// The states of `names` and of the settings whose name starts with `prefix`, in `registry`:
-/// the registry of the service, or one frozen for a preview on another device.
+/// The states of the settings `args` names, in `registry` (the registry of the service, or one
+/// frozen for a preview on another device), whose keys in the order of their names are
+/// `by_name`: each name given, then the settings under the prefix, a page at a time
+/// (`limit`, `page_size` when 0, after `cursor`), a name given not repeated.
 pub(crate) fn get_in(
     registry: &SettingsRegistry,
-    names: &[String],
-    prefix: Option<&str>,
+    by_name: &[SettingKey],
+    args: &GetArgs,
+    page_size: u32,
 ) -> Result<GetResult, CommandError> {
-    if names.is_empty() && prefix.is_none() {
+    if args.names.is_empty() && args.prefix.is_none() {
         return Err(failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
             String::from("name the settings: `names` or `prefix`"),
@@ -312,24 +351,42 @@ pub(crate) fn get_in(
     }
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states = Vec::new();
-    for target in names {
+    let mut given = Vec::with_capacity(args.names.len());
+    for target in &args.names {
         let (key, address) = target_of(registry, target)?;
         states_of(registry, &mut texts, key, address, target, &mut states)?;
+        if address == Address::Common {
+            given.push(key);
+        }
     }
-    if let Some(prefix) = prefix {
-        for key in named_keys(registry, &[], Some(prefix))? {
-            let name = String::from(registry.name(key));
+    let mut next = None;
+    if let Some(prefix) = args.prefix.as_deref() {
+        let limit = match args.limit {
+            0 => page_size,
+            limit => limit,
+        };
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        let keys = page_keys(registry, by_name, Some(prefix), args.cursor.as_deref())
+            .filter(|key| !given.contains(key));
+        let mut last = None;
+        for (taken, key) in keys.enumerate() {
+            if taken == limit {
+                // The cursor names the last setting answered, as `setting.list`'s does.
+                next = last.map(|key| String::from(registry.name(key)));
+                break;
+            }
             states_of(
                 registry,
                 &mut texts,
                 key,
                 Address::Common,
-                &name,
+                registry.name(key),
                 &mut states,
             )?;
+            last = Some(key);
         }
     }
-    Ok(GetResult { states })
+    Ok(GetResult { states, next })
 }
 
 /// The text of where a value was posed.
@@ -443,10 +500,11 @@ fn compiled(
     name: NameKey,
 ) -> Option<&CompiledProfile> {
     match registry.info(selector)?.decl.selects? {
-        Selects::Group(_) => {
-            let id = t3dd_collections::intern(name.as_str()).ok()?;
-            registry.book.find(selector, id)
-        }
+        // Looked up, never interned: a name of a caller that no table holds is the name of
+        // no profile, and nothing is kept of it.
+        Selects::Group(_) => registry
+            .book
+            .find(selector, t3dd_collections::find_name(name.as_str())?),
         Selects::Free(_) => registry.book.free(selector),
     }
 }
@@ -488,9 +546,12 @@ pub(crate) fn profile_list(
     Ok(ProfileList { profiles })
 }
 
-/// The values of the profile `name` of `selector`, its parents resolved, as text.
+/// The values of the profile `name` of `selector`, its parents resolved, as text; the origin of
+/// each names the file it is written in, a value inherited from a profile of another file
+/// included.
 fn profile_values(
     registry: &SettingsRegistry,
+    defs: &[(&ProfileDef, &str)],
     texts: &mut ValueTexts<'_>,
     selector: SettingKey,
     name: NameKey,
@@ -499,13 +560,42 @@ fn profile_values(
         profile
             .values
             .iter()
-            .map(|(key, entry)| ProfileValue {
-                name: String::from(registry.name(*key)),
-                value: texts.entry(*key, &entry.value),
-                origin: origin_text(entry.origin),
+            .map(|(key, entry)| {
+                let origin = match entry.origin {
+                    // The profile of the selector whose line poses it.
+                    ValueOrigin::File(at) => defs
+                        .iter()
+                        .find(|(def, _)| {
+                            def.selector == selector
+                                && def
+                                    .values
+                                    .iter()
+                                    .any(|value| value.key == *key && value.at == at)
+                        })
+                        .map_or_else(
+                            || origin_text(entry.origin),
+                            |(_, file)| format!("{file}, line {}, column {}", at.line, at.column),
+                        ),
+                    other => origin_text(other),
+                };
+                ProfileValue {
+                    name: String::from(registry.name(*key)),
+                    value: texts.entry(*key, &entry.value),
+                    origin,
+                }
             })
             .collect()
     })
+}
+
+/// The refusal of a profile no file declares for `selector`.
+fn unknown_profile(selector: &str, profile: &str) -> CommandError {
+    failure(
+        crate::codes::PROFILE_UNKNOWN,
+        format!(
+            "{selector}: no profile {profile} of this selector; setting.profile.list lists them"
+        ),
+    )
 }
 
 /// The selector and the name of a profile named by a call.
@@ -542,21 +632,14 @@ pub(crate) fn profile_describe(
 ) -> Result<ProfileRow, CommandError> {
     let registry = service.registry();
     let (selector, name) = profile_named(registry, &args.selector, &args.profile)?;
-    let (def, file) = profile_defs(registry)
-        .into_iter()
+    let defs = profile_defs(registry);
+    let (def, file) = defs
+        .iter()
         .find(|(def, _)| def.selector == selector && def.name == name)
-        .ok_or_else(|| {
-            failure(
-                crate::codes::PROFILE_UNKNOWN,
-                format!(
-                    "{}: no profile {} of this selector; setting.profile.list lists them",
-                    args.selector, args.profile
-                ),
-            )
-        })?;
+        .ok_or_else(|| unknown_profile(&args.selector, &args.profile))?;
     let mut row = profile_row(registry, def, file);
     let mut texts = ValueTexts::new(registry.decl_index());
-    row.values = profile_values(registry, &mut texts, selector, name);
+    row.values = profile_values(registry, &defs, &mut texts, selector, name);
     Ok(row)
 }
 
@@ -569,14 +652,25 @@ pub(crate) fn profile_diff(
     let registry = service.registry();
     let (selector, a) = profile_named(registry, &args.selector, &args.a)?;
     let (_, b) = profile_named(registry, &args.selector, &args.b)?;
+    // Both must be declared: a profile no file declares is refused, never compared as empty.
+    let defs = profile_defs(registry);
+    for (name, text) in [(a, &args.a), (b, &args.b)] {
+        if !defs
+            .iter()
+            .any(|(def, _)| def.selector == selector && def.name == name)
+        {
+            return Err(unknown_profile(&args.selector, text));
+        }
+    }
     let mut texts = ValueTexts::new(registry.decl_index());
-    let left = profile_values(registry, &mut texts, selector, a);
-    let right = profile_values(registry, &mut texts, selector, b);
+    let left = profile_values(registry, &defs, &mut texts, selector, a);
+    let right = profile_values(registry, &defs, &mut texts, selector, b);
     Ok(DiffResult {
         differences: differences(
             left.into_iter().map(|value| (value.name, value.value)),
             right.into_iter().map(|value| (value.name, value.value)),
         ),
+        refused: Vec::new(),
     })
 }
 
@@ -638,19 +732,16 @@ pub(crate) fn differences(
 /// (`docs/design/reglages.md`, amendment 17, point 6).
 pub(crate) struct ProfileCheckWork {
     compiler: ProfileCompiler,
-    prepared: PreparedSource,
     own: RegistrySettings,
 }
 
 /// `setting.profile.check`, prepared at S2: the copies the job compiles.
 pub(crate) fn profile_check_work(service: &SettingsService) -> ProfileCheckWork {
     let registry = service.registry();
-    let mut prepared = PreparedSource::empty(FileLayer::Project);
-    prepared.snapshot = registry.project.clone();
-    prepared.shape_changed = true;
+    // The copy of the form of the files the compiler makes, and nothing more: the job compiles
+    // it again as it is.
     ProfileCheckWork {
         compiler: registry.profile_compiler(),
-        prepared,
         own: registry.registry_settings().clone(),
     }
 }
@@ -660,29 +751,18 @@ pub(crate) fn profile_check_work(service: &SettingsService) -> ProfileCheckWork 
 /// replace those of the engine), compiled again from the files the registry holds, on the
 /// copies made at S2.
 pub(crate) fn profile_check(work: &mut ProfileCheckWork) -> CheckResult {
-    let ProfileCheckWork {
-        compiler,
-        prepared,
-        own,
-    } = work;
-    compiler.compile(prepared, own);
-    let findings = prepared
-        .shape
-        .as_ref()
-        .map(|shape| {
-            shape
-                .notes()
-                .iter()
-                .map(|note| Finding {
-                    code: note.code.to_string(),
-                    file: String::new(),
-                    line: 0,
-                    column: 0,
-                    message: String::from(&*note.message),
-                })
-                .collect()
+    let shape = work.compiler.recompile(&work.own);
+    let findings = shape
+        .notes()
+        .iter()
+        .map(|note| Finding {
+            code: note.code.to_string(),
+            file: String::new(),
+            line: 0,
+            column: 0,
+            message: String::from(&*note.message),
         })
-        .unwrap_or_default();
+        .collect();
     CheckResult { findings }
 }
 
@@ -807,13 +887,7 @@ pub(crate) fn fact_list(service: &SettingsService) -> FactList {
         .facts()
         .iter()
         .map(|(name, value)| {
-            let known = KNOWN_FACTS.iter().find(|fact| {
-                fact.name == name
-                    || fact
-                        .name
-                        .strip_suffix('*')
-                        .is_some_and(|family| name.starts_with(family))
-            });
+            let known = crate::fact::known_fact(name);
             FactRow {
                 name: String::from(name),
                 value: value.to_string(),
@@ -832,22 +906,23 @@ pub(crate) fn fact_list(service: &SettingsService) -> FactList {
 
 /// The row of a file the registry read.
 fn file_row(source: &str, snapshot: &SourceSnapshot) -> Option<FileRow> {
-    let origin = snapshot.origin.as_ref()?;
-    let format = if origin.path.ends_with(".json") {
-        "json"
-    } else {
-        "toml"
+    let entries = snapshot.values.len() + snapshot.profiles.len() + snapshot.limits.len();
+    Some(origin_row(source, snapshot.origin.as_ref()?, entries))
+}
+
+/// The row of a file read from `origin`, which gave `entries` entries.
+fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) -> FileRow {
+    let format = match crate::file::settings_file_format(&origin.path, 0) {
+        Ok(crate::file::SettingsFileFormat::Json) => "json",
+        _ => "toml",
     };
-    Some(FileRow {
+    FileRow {
         source: String::from(source),
         path: String::from(&*origin.path),
         format: String::from(format),
         fingerprint: origin.content.to_string(),
-        entries: u32::try_from(
-            snapshot.values.len() + snapshot.profiles.len() + snapshot.limits.len(),
-        )
-        .unwrap_or(u32::MAX),
-    })
+        entries: u32::try_from(entries).unwrap_or(u32::MAX),
+    }
 }
 
 /// `setting.file.list`: the files the registry read, each with its source, its path and the
@@ -862,6 +937,11 @@ pub(crate) fn file_list(service: &SettingsService) -> FileList {
     }
     for (_, snapshot) in &registry.profile_files {
         files.extend(file_row("profiles", snapshot));
+    }
+    // The file of the user: its values are in the registry, its origin kept beside them.
+    if let Some(origin) = &registry.user_origin {
+        let entries = registry.user.iter().filter(|entry| entry.is_some()).count();
+        files.push(origin_row(Source::User.as_str(), origin, entries));
     }
     for context in &registry.users {
         files.extend(file_row(Source::User.as_str(), &context.own));

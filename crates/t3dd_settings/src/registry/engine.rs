@@ -1131,6 +1131,9 @@ impl SettingsRegistry {
                 Ctx::Common
             }
             FileLayer::User => {
+                // The origin moves in, the former one out with the snapshot, freed off the
+                // frame: nothing allocated.
+                core::mem::swap(&mut self.user_origin, &mut snapshot.origin);
                 // The entries the user wrote and did not save go with the former file: they
                 // are resolved again too.
                 // Each entry taken out leaves on its own to be freed off the frame: no list

@@ -68,11 +68,13 @@ macro_rules! author_work {
 pub mod commands {
     use t3dd_command::{
         Applied, CommandError, ControlCtx, EditCtx, HandlerResult, JobCtx, JobStep, ObserveCtx,
-        PersistCtx, Plan, Prepared, published,
+        PersistCtx, Plan, Prepared,
     };
 
     use crate::codes;
-    use crate::commands::answer::{catalog, failure, no_service, read_service};
+    use crate::commands::answer::{
+        catalog, failure, no_service, read_service, search as published_search,
+    };
     use crate::commands::forms::{
         CheckResult, Cleared, CoverageResult, Description, DiffArgs, DiffResult, ExportArgs,
         ExportResult, FactClearArgs, FactList, FactSimulateArgs, FactsResult, FileList,
@@ -86,22 +88,9 @@ pub mod commands {
         SearchArgs, SearchResult, SelectorList, SetArgs, UserArgs, UserCreateArgs, UserCreated,
         UserList, UserSaved, Written,
     };
-    use crate::commands::search::SettingsSearch;
     use crate::commands::service::SettingsService;
     use crate::commands::{files, observe, player, session};
     use crate::decl::Source;
-
-    /// The search published with the registry of commands.
-    fn search_of(commands: &t3dd_command::Registry) -> Result<&SettingsSearch, CommandError> {
-        published::<SettingsSearch>(commands).ok_or_else(|| {
-            failure(
-                t3dd_command::codes::UNAVAILABLE,
-                String::from(
-                    "the search of the settings is not published: the facade publishes it with the registry of commands",
-                ),
-            )
-        })
-    }
 
     /// The answer of the `persist` handlers of `setting.user.set`, `user.clear` and
     /// `user.create`, which are never called: the macro asks a handler of a `persist` command,
@@ -116,13 +105,22 @@ pub mod commands {
     }
 
     /// The plan of a command whose dry run prepares and plans at S2, its job writing nothing:
-    /// what it writes, said; the files are added by the job.
+    /// what it writes, said; the files are added by the job. Whether a job starts is the
+    /// gate's to say: it sets it when the preparation hands a job.
     fn file_plan(summary: String) -> Result<Plan, CommandError> {
         Ok(Plan {
             summary,
-            starts_job: true,
             ..Plan::default()
         })
+    }
+
+    /// What facts given did: nothing applied and nothing waiting changes nothing.
+    fn facts_applied(result: &FactsResult) -> Applied {
+        if result.applied == 0 && result.waiting == 0 {
+            Applied::Unchanged
+        } else {
+            Applied::Done
+        }
     }
 
     // ----- at once -------------------------------------------------------------------------
@@ -135,7 +133,7 @@ pub mod commands {
     #[command(name = "setting.search", effect = observe, phase = immediate,
               example(args = r#"{"query":"size of the shadow atlas"}"#))]
     fn search(args: &SearchArgs, ctx: &ObserveCtx<'_>) -> Result<SearchResult, CommandError> {
-        Ok(search_of(ctx.registry())?.search(&args.query, args.limit))
+        Ok(published_search(ctx.registry())?.search(&args.query, args.limit))
     }
 
     /// Give the schema of every setting, JSON Schema 2020-12, or only its fingerprint.
@@ -171,7 +169,7 @@ pub mod commands {
         _args: &t3dd_command::NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<CoverageResult, CommandError> {
-        Ok(search_of(ctx.registry())?.coverage().clone())
+        Ok(published_search(ctx.registry())?.coverage().clone())
     }
 
     /// Write the schema of the settings in the project, for the editors of TOML.
@@ -194,12 +192,17 @@ pub mod commands {
         args: &SchemaGenerateArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        file_plan(format!(
-            "writes the schema at {}",
-            args.path
-                .as_deref()
-                .unwrap_or(crate::commands::work::SCHEMA_PATH)
-        ))
+        // Not prepared: its job always starts.
+        Ok(Plan {
+            summary: format!(
+                "writes the schema at {}",
+                args.path
+                    .as_deref()
+                    .unwrap_or(crate::commands::work::SCHEMA_PATH)
+            ),
+            starts_job: true,
+            ..Plan::default()
+        })
     }
 
     // ----- S2, reading ---------------------------------------------------------------------
@@ -211,7 +214,8 @@ pub mod commands {
     #[command(name = "setting.list", effect = observe, scope = global,
               example(args = "{}"), example(args = r#"{"prefix":"setting.","limit":20}"#))]
     fn list(args: &ListArgs, ctx: &ObserveCtx<'_>) -> Result<ListResult, CommandError> {
-        read_service(ctx, |service| Ok(observe::list(service, args)))
+        let by_name = published_search(ctx.registry())?.by_name();
+        read_service(ctx, |service| Ok(observe::list(service, by_name, args)))
     }
 
     /// Describe a setting: its declaration, its default and why, its limits on this device.
@@ -219,8 +223,10 @@ pub mod commands {
               example(args = r#"{"name":"setting.list_page_size"}"#),
               errors(codes::UNKNOWN))]
     fn describe(args: &NameArgs, ctx: &ObserveCtx<'_>) -> Result<Description, CommandError> {
-        let search = search_of(ctx.registry())?;
-        read_service(ctx, |service| observe::describe(service, search, args))
+        let (search, catalog) = (published_search(ctx.registry())?, catalog(ctx.registry())?);
+        read_service(ctx, |service| {
+            observe::describe(service, search, catalog, args)
+        })
     }
 
     /// Read the state of settings: effective and running value, source, limits, rule.
@@ -467,7 +473,7 @@ pub mod commands {
                 session::simulate_facts(service, call, &args.facts)
             })
             .map_err(|_| no_service())??;
-        Ok(Applied::Done)
+        Ok(facts_applied(result))
     }
 
     /// The facts replaced and the settings that read them.
@@ -495,7 +501,7 @@ pub mod commands {
                 session::clear_facts(service, call, &args.names)
             })
             .map_err(|_| no_service())??;
-        Ok(Applied::Done)
+        Ok(facts_applied(result))
     }
 
     /// The facts given back and the settings that read them.
@@ -1240,10 +1246,12 @@ pub mod commands {
     /// The values moved and the file written.
     #[plan]
     fn save_plan(args: &SaveArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        file_plan(format!(
-            "moves values of the session to the {:?} file",
-            args.to
-        ))
+        let to = match args.to {
+            SaveTarget::User => "user",
+            SaveTarget::Project => "project",
+            SaveTarget::Platform => "platform",
+        };
+        file_plan(format!("moves values of the session to the {to} file"))
     }
 
     fn save_prepare(
@@ -1379,7 +1387,6 @@ pub mod commands {
                 Some(path) => format!("poses the values of {path} in the session"),
                 None => format!("poses {} values in the session", args.values.len()),
             },
-            starts_job: args.path.is_some(),
             ..Plan::default()
         })
     }
@@ -1423,7 +1430,6 @@ pub mod commands {
                 Some(path) => format!("writes the values in {path}"),
                 None => String::from("gives the values"),
             },
-            starts_job: args.path.is_some(),
             ..Plan::default()
         })
     }

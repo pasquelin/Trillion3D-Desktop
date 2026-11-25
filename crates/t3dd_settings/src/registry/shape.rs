@@ -114,6 +114,13 @@ impl ProfileCompiler {
         if !(new || prepared.shape_changed || prepared.moved) {
             return;
         }
+        prepared.shape = Some(Box::new(self.recompile(own)));
+    }
+
+    /// Compiles again the shape of the files it holds, as they are, no file taken in: what
+    /// `setting.profile.check` reads, off the frame, without a copy of a file.
+    pub fn recompile(&mut self, own: &RegistrySettings) -> CompiledShape {
+        let shadow = &mut self.shadow;
         shadow.own.clone_from(own);
         let mut notes = shadow.compile_profiles();
         notes.extend(shadow.rank_platforms());
@@ -122,12 +129,13 @@ impl ProfileCompiler {
             .iter()
             .map(|platform| (platform.name, platform.rank))
             .collect();
-        prepared.shape = Some(Box::new(CompiledShape {
+        let shape = CompiledShape {
             book: core::mem::take(&mut shadow.book),
             ranks,
             notes,
-        }));
+        };
         shadow.leaving.clear();
+        shape
     }
 }
 

@@ -252,6 +252,8 @@ pub struct SettingsRegistry {
     // The sources.
     pub(crate) session: Vec<Option<SourceEntry>>,
     pub(crate) user: Vec<Option<SourceEntry>>,
+    /// Where the file of the user was read from: `setting.file.list` lists it.
+    pub(crate) user_origin: Option<crate::source::FileOrigin>,
     pub(crate) project: SourceSnapshot,
     pub(crate) platforms: Vec<PlatformState>,
     /// The platforms that apply, by index, in the order of the project.

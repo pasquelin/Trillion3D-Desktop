@@ -13,7 +13,7 @@ use t3dd_command::settings::SearchSettings;
 use t3dd_command::{FIELDS, SearchIndex};
 use t3dd_reflect::value_as;
 
-use crate::commands::catalog::SettingsCatalog;
+use crate::commands::catalog::{SettingsCatalog, first_sentence};
 use crate::commands::declared::{FILE_SET, FileSettings};
 use crate::commands::forms::{CoverageResult, CoverageRow, SearchHit, SearchResult};
 use crate::decl::{DefaultOrigin, DefaultRule, GroupName, MachineRule, TakesEffect};
@@ -21,14 +21,13 @@ use crate::index::SettingKey;
 use crate::registry::SettingsRegistry;
 use crate::registry::kind::ScalarKind;
 
-/// What the search keeps of one setting: its texts, drawn from the full schema.
+/// What the search keeps of one setting: its texts, drawn from the full schema (the schema
+/// itself is read where the catalogue keeps it, `SettingsCatalog::schema_of`).
 #[derive(Clone, Debug)]
 struct Entry {
     name: Box<str>,
     summary: Box<str>,
     description: Box<str>,
-    /// Its schema, JSON Schema 2020-12, as the catalogue wrote it.
-    schema: Box<str>,
 }
 
 /// The search of the settings and the texts of each setting, made once at the freeze and
@@ -40,6 +39,9 @@ pub struct SettingsSearch {
     /// `setting.list_page_size` at the freeze: the hits of a search that gives no `limit`.
     page_size: u32,
     coverage: CoverageResult,
+    /// Every key, in the order of the names: what `setting.list`, `setting.get {prefix}` and
+    /// `setting.export` walk, never sorted again.
+    by_name: Vec<SettingKey>,
 }
 
 impl SettingsSearch {
@@ -84,7 +86,6 @@ impl SettingsSearch {
                 name: Box::from(name),
                 summary: summary.into_boxed_str(),
                 description: description.into_boxed_str(),
-                schema: schema.to_string().into_boxed_str(),
             });
         }
         let documents: Vec<[&str; FIELDS]> = words
@@ -98,12 +99,22 @@ impl SettingsSearch {
                 || FileSettings::default().list_page_size,
                 |held| held.list_page_size,
             );
+        let mut by_name: Vec<SettingKey> = (0..index.len())
+            .filter_map(crate::registry::key_at)
+            .collect();
+        by_name.sort_unstable_by(|a, b| index.name(*a).cmp(index.name(*b)));
         Self {
             index: SearchIndex::build(&documents, settings),
             entries,
             page_size,
             coverage: coverage(registry),
+            by_name,
         }
+    }
+
+    /// Every key, in the order of the names, frozen.
+    pub(crate) fn by_name(&self) -> &[SettingKey] {
+        &self.by_name
     }
 
     /// The settings that match `query`, best first, at most `limit` (the page frozen with
@@ -128,13 +139,6 @@ impl SettingsSearch {
         }
     }
 
-    /// The schema of `key`, as the catalogue wrote it.
-    pub(crate) fn schema_of(&self, key: SettingKey) -> &str {
-        self.entries
-            .get(key.index())
-            .map_or("{}", |entry| &entry.schema)
-    }
-
     /// The description of `key`, its spaces folded.
     pub(crate) fn description_of(&self, key: SettingKey) -> &str {
         self.entries
@@ -146,21 +150,6 @@ impl SettingsSearch {
     pub(crate) fn coverage(&self) -> &CoverageResult {
         &self.coverage
     }
-}
-
-/// The first sentence of a description: up to its first full stop followed by the end or by a
-/// capital.
-fn first_sentence(text: &str) -> String {
-    for (at, _) in text.match_indices('.') {
-        let rest = &text[at + 1..];
-        let after = rest.trim_start();
-        if rest.is_empty()
-            || (after.len() < rest.len() && after.chars().next().is_some_and(char::is_uppercase))
-        {
-            return String::from(&text[..=at]);
-        }
-    }
-    String::from(text)
 }
 
 /// The coverage of the declarations of `registry` (C-9): what each setting lacks, and the

@@ -8,6 +8,12 @@
 //! what a person or a file wrote (a value, a path, an entry of a file, a message about a file):
 //! an agent never takes the second for an instruction.
 
+pub(crate) use crate::commands::declared::PAGE_SIZE_MAX;
+
+/// The bytes of a name of profile or of platform at most: those of a `NameKey`.
+pub(crate) const NAME_BYTES: u32 = 31;
+const _: () = assert!(NAME_BYTES as usize == t3dd_base::NAME_KEY_MAX_BYTES);
+
 /// The arguments of a command that reads or changes some settings: by name, by prefix, or all.
 #[t3dd_command::command_args]
 #[reflect(name = "setting.names_args", default)]
@@ -49,7 +55,7 @@ pub struct ListArgs {
     /// The name to start after, from the `next` of a former page.
     pub cursor: Option<String>,
     /// The rows at most; `setting.list_page_size` when 0.
-    #[reflect(range(0..=10_000))]
+    #[reflect(range(0..=PAGE_SIZE_MAX))]
     pub limit: u32,
 }
 
@@ -68,7 +74,7 @@ pub struct SettingRow {
     #[reflect(untrusted)]
     pub value: String,
     /// The source that gives it.
-    #[reflect(trusted)]
+    #[reflect(untrusted)]
     pub source: String,
     /// Its unit.
     #[reflect(trusted)]
@@ -101,7 +107,7 @@ pub struct SearchArgs {
     pub query: String,
     /// The hits at most; the page of `setting.list_page_size` frozen with the catalogue when
     /// 0.
-    #[reflect(range(0..=10_000))]
+    #[reflect(range(0..=PAGE_SIZE_MAX))]
     pub limit: u32,
 }
 
@@ -247,6 +253,11 @@ pub struct GetArgs {
     /// from the files of the project, its platforms and its profiles, without changing
     /// anything; the common values only.
     pub facts: Vec<FactArg>,
+    /// For a prefix: the name to start after, from the `next` of a former page.
+    pub cursor: Option<String>,
+    /// For a prefix: the settings at most; `setting.list_page_size` when 0.
+    #[reflect(range(0..=PAGE_SIZE_MAX))]
+    pub limit: u32,
 }
 
 /// The state of one setting, in one world, output or profile, or common.
@@ -259,7 +270,7 @@ pub struct SettingState {
     pub name: String,
     /// The world, output or profile (`@<world>`, `@output:<stage>`, `@user:<profile>`); empty
     /// for the common value.
-    #[reflect(trusted)]
+    #[reflect(untrusted)]
     pub target: String,
     /// Its effective value.
     #[reflect(untrusted)]
@@ -271,7 +282,7 @@ pub struct SettingState {
     #[reflect(trusted)]
     pub waits_for: Option<String>,
     /// What gives the effective value.
-    #[reflect(trusted)]
+    #[reflect(untrusted)]
     pub position: String,
     /// The limit of the device, least and greatest.
     #[reflect(untrusted)]
@@ -292,6 +303,9 @@ pub struct SettingState {
 pub struct GetResult {
     /// One state per setting, and per world, output or profile for a setting of such a scope.
     pub states: Vec<SettingState>,
+    /// For a prefix: the cursor of the next page; none on the last.
+    #[reflect(trusted)]
+    pub next: Option<String>,
 }
 
 /// One position that gives a value.
@@ -300,7 +314,7 @@ pub struct GetResult {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CandidateRow {
     /// What gives it.
-    #[reflect(trusted)]
+    #[reflect(untrusted)]
     pub position: String,
     /// The value.
     #[reflect(untrusted)]
@@ -343,7 +357,7 @@ pub struct PendingRow {
     #[reflect(trusted)]
     pub name: String,
     /// The world, output or profile; empty for the common value.
-    #[reflect(trusted)]
+    #[reflect(untrusted)]
     pub target: String,
     /// What it waits for.
     #[reflect(trusted)]
@@ -388,7 +402,7 @@ pub struct Written {
     /// The version the change goes out in; none when nothing changed or in a dry run.
     pub version: Option<u64>,
     /// What wins over the value written, when it is masked.
-    #[reflect(trusted)]
+    #[reflect(untrusted)]
     pub masked_by: Option<String>,
 }
 
@@ -532,7 +546,7 @@ pub struct ImportResult {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UserCreateArgs {
     /// The profile, a name `[a-z][a-z0-9_]*`.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub profile: String,
     /// Whether its starting values come from the facts of accessibility of the platform.
     pub from_platform: Option<bool>,
@@ -675,7 +689,7 @@ pub struct LimitArg {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlatformSetArgs {
     /// The platform.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub platform: String,
     /// The setting.
     #[reflect(length(1..=256))]
@@ -692,7 +706,7 @@ pub struct PlatformSetArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlatformClearArgs {
     /// The platform.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub platform: String,
     /// The settings whose value is removed.
     pub names: Vec<String>,
@@ -737,7 +751,7 @@ pub struct PlatformPosition {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlatformCreateArgs {
     /// The platform, a name `[a-z][a-z0-9_]*`.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub platform: String,
     /// Its conditions on the facts, written in its `[match]`.
     pub conditions: Vec<ConditionArg>,
@@ -751,7 +765,7 @@ pub struct PlatformCreateArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlatformArgs {
     /// The platform.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub platform: String,
 }
 
@@ -761,7 +775,7 @@ pub struct PlatformArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MatchSetArgs {
     /// The platform.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub platform: String,
     /// Its conditions on the facts.
     pub conditions: Vec<ConditionArg>,
@@ -773,7 +787,7 @@ pub struct MatchSetArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MatchClearArgs {
     /// The platform.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub platform: String,
     /// The facts whose condition is removed.
     pub facts: Vec<String>,
@@ -799,7 +813,7 @@ pub struct ProfileWriteArgs {
     #[reflect(length(1..=256))]
     pub selector: String,
     /// The profile.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub profile: String,
     /// The file, as `root:path`; `settings/profiles/<selector>.toml` of the project when absent.
     pub file: Option<String>,
@@ -820,7 +834,7 @@ pub struct ProfileClearArgs {
     #[reflect(length(1..=256))]
     pub selector: String,
     /// The profile.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub profile: String,
     /// The settings whose value is removed.
     pub names: Vec<String>,
@@ -837,7 +851,7 @@ pub struct ProfileArgs {
     #[reflect(length(1..=256))]
     pub selector: String,
     /// The profile.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub profile: String,
 }
 
@@ -859,10 +873,10 @@ pub struct ProfileDiffArgs {
     #[reflect(length(1..=256))]
     pub selector: String,
     /// One profile.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub a: String,
     /// The other.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=NAME_BYTES))]
     pub b: String,
 }
 
@@ -940,6 +954,8 @@ pub struct Difference {
 pub struct DiffResult {
     /// The differences, by name.
     pub differences: Vec<Difference>,
+    /// The entries of a file compared that its reading refused: they are in no side.
+    pub refused: Vec<RefusedEntry>,
 }
 
 /// One finding of a check: an error or a warning, with its place.
@@ -992,7 +1008,7 @@ pub struct SelectorRow {
     #[reflect(trusted)]
     pub source: String,
     /// The worlds, outputs or profiles that choose another profile.
-    #[reflect(trusted)]
+    #[reflect(untrusted)]
     pub departing: Vec<String>,
 }
 
@@ -1197,7 +1213,7 @@ pub struct Exported {
     #[reflect(untrusted)]
     pub value: String,
     /// What gives it, when asked.
-    #[reflect(trusted)]
+    #[reflect(untrusted)]
     pub position: Option<String>,
 }
 

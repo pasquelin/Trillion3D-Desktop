@@ -10,9 +10,11 @@
 
 use t3dd_base::{ErrorCode, MessageTemplate};
 use t3dd_command::{CommandError, ObserveCtx, Registry, published};
+use t3dd_reflect::{Admitted, NumericRange};
 
 use crate::codes;
 use crate::commands::catalog::SettingsCatalog;
+use crate::commands::search::SettingsSearch;
 use crate::commands::service::SettingsService;
 use crate::decl::{ReloadTarget, Source, TakesEffect};
 use crate::file::{ValueReader, json_value, read_command_line};
@@ -40,11 +42,6 @@ pub(crate) fn shipped(registry: &SettingsRegistry) -> bool {
     registry.profile == t3dd_base::HostProfile::ShippedGame
 }
 
-/// The error of a failure of the storage.
-pub(crate) fn storage_error(error: t3dd_command::StorageError) -> CommandError {
-    settings_file_error(&crate::file::SettingsFileError::Storage(error))
-}
-
 /// The error of a state the lot does not lend: never seen once the facade lends the service.
 pub(crate) fn no_service() -> CommandError {
     failure(
@@ -55,16 +52,30 @@ pub(crate) fn no_service() -> CommandError {
     )
 }
 
-/// The catalogue the facade published with the registry of commands.
-pub(crate) fn catalog(commands: &Registry) -> Result<&SettingsCatalog, CommandError> {
-    published::<SettingsCatalog>(commands).ok_or_else(|| {
+/// The state `T` the facade published with the registry of commands, `what` for a person;
+/// unavailable before it does.
+pub(crate) fn published_or_unavailable<'r, T: core::any::Any + Send + Sync>(
+    commands: &'r Registry,
+    what: &str,
+) -> Result<&'r T, CommandError> {
+    published::<T>(commands).ok_or_else(|| {
         failure(
             t3dd_command::codes::UNAVAILABLE,
-            String::from(
-                "the catalogue of the settings is not published: the facade publishes it with the registry of commands",
+            format!(
+                "the {what} of the settings is not published: the facade publishes it with the registry of commands"
             ),
         )
     })
+}
+
+/// The catalogue the facade published with the registry of commands.
+pub(crate) fn catalog(commands: &Registry) -> Result<&SettingsCatalog, CommandError> {
+    published_or_unavailable(commands, "catalogue")
+}
+
+/// The search the facade published with the registry of commands.
+pub(crate) fn search(commands: &Registry) -> Result<&SettingsSearch, CommandError> {
+    published_or_unavailable(commands, "search")
 }
 
 /// Calls `f` with the service the lot lends, to read: a command that observes, at S2.
@@ -109,7 +120,10 @@ pub(crate) fn refusal_error(
             kind_text(*expected)
         ),
         Refusal::OutOfRange { admitted } => {
-            format!("{name}: out of its bounds; it admits {admitted:?}")
+            format!(
+                "{name}: out of its bounds; it admits {}",
+                admitted_text(*admitted)
+            )
         }
         Refusal::NotInChoices => {
             format!("{name}: not one of its choices; setting.describe lists them")
@@ -150,6 +164,19 @@ pub(crate) fn refusal_error(
     failure(code, text)
 }
 
+/// What a field admits, for a person: `1 to 64`, `a length of 1 to 256`, `a text matching …`.
+fn admitted_text(admitted: Admitted) -> String {
+    match admitted {
+        Admitted::Range(NumericRange::Signed { min, max }) => format!("{min} to {max}"),
+        Admitted::Range(NumericRange::Unsigned { min, max }) => format!("{min} to {max}"),
+        Admitted::Range(NumericRange::Float { min, max }) => format!("{min} to {max}"),
+        Admitted::Length(length) => format!("a length of {} to {}", length.min, length.max),
+        Admitted::Pattern(pattern) => format!("a text matching {pattern}"),
+        Admitted::Form(form) => String::from(form),
+        Admitted::Kind(_) | Admitted::Nothing => String::from("what its kind holds"),
+    }
+}
+
 /// The error of an error of a file, with its place.
 pub(crate) fn file_error(error: &FileError) -> CommandError {
     failure(
@@ -166,13 +193,14 @@ pub(crate) fn settings_file_error(error: &crate::file::SettingsFileError) -> Com
     failure(error.code(), error.to_string())
 }
 
+/// What a build without the files of the author says of them.
+pub(crate) const AUTHOR_FILES_ABSENT_TEXT: &str = "this build reads no author file (setting.author_files = false); the player file is the only settings file";
+
 /// The refusal of a build without the files of the author (`setting.author_files = false`).
 pub(crate) fn author_files_absent() -> CommandError {
     failure(
         codes::AUTHOR_FILES_ABSENT,
-        String::from(
-            "this build reads no author file (setting.author_files = false); the player file is the only settings file",
-        ),
+        String::from(AUTHOR_FILES_ABSENT_TEXT),
     )
 }
 
@@ -299,10 +327,18 @@ pub(crate) fn reload_text(target: ReloadTarget) -> String {
     }
 }
 
-/// When a new value takes effect.
+/// When a new value takes effect, in the words of the manual of the settings.
 pub(crate) fn effect_text(effect: TakesEffect) -> String {
     match effect {
         TakesEffect::NextBoundary => String::from("next step"),
+        TakesEffect::Reload {
+            target: ReloadTarget::Host,
+            ..
+        } => String::from("restart of the program"),
+        TakesEffect::Reload {
+            target: ReloadTarget::Resource(name),
+            ..
+        } => format!("reload of the {}", name.replace('_', " ")),
         TakesEffect::Reload { target, .. } => format!("reload of the {}", reload_text(target)),
         TakesEffect::Build { .. } => String::from("build"),
     }
@@ -329,7 +365,8 @@ pub(crate) fn kind_text(kind: SettingKind) -> String {
 }
 
 /// The settings `names` and `prefix` name, in the order of the registry: each name looked up
-/// (a refusal for an unknown one), then every setting under the prefix.
+/// (a refusal for an unknown one), then every setting under the prefix. These are common
+/// values: a name with an address (`name@1`) is refused.
 pub(crate) fn named_keys(
     registry: &SettingsRegistry,
     names: &[String],
@@ -337,7 +374,15 @@ pub(crate) fn named_keys(
 ) -> Result<Vec<SettingKey>, CommandError> {
     let mut keys = Vec::with_capacity(names.len());
     for name in names {
-        let bare = name.split_once('@').map_or(name.as_str(), |(bare, _)| bare);
+        if name.contains('@') {
+            return Err(failure(
+                codes::ADDRESS_INVALID,
+                format!(
+                    "{name}: the call moves the common values of the session; name it without `@`"
+                ),
+            ));
+        }
+        let bare = name.as_str();
         match registry.decl_index().lookup(bare) {
             crate::index::Lookup::Found { key, .. } => keys.push(key),
             crate::index::Lookup::ModuleAbsent(module) => {

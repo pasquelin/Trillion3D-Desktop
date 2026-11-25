@@ -10,32 +10,27 @@ use t3dd_command::{CommandError, StoragePath, StorageRoot};
 
 use crate::codes;
 use crate::commands::answer::{failure, read_value, refusal_error};
+pub(crate) use crate::commands::edit::PLATFORMS_FOLDER;
 use crate::commands::edit::{
-    AUTHOR_EXTENSION, AuthorWork, FileChange, FileWork, name_key, storage_path,
+    AUTHOR_EXTENSION, AuthorWork, FileChange, FileWork, PROFILES_FOLDER, PROJECT_FILE, name_key,
+    storage_path,
 };
 use crate::commands::forms::{
-    ConditionArg, MatchClearArgs, MatchSetArgs, NamesArgs, OrderArgs, PlatformArgs,
+    ConditionArg, FactArg, MatchClearArgs, MatchSetArgs, NamesArgs, OrderArgs, PlatformArgs,
     PlatformClearArgs, PlatformCreateArgs, PlatformSetArgs, ProfileArgs, ProfileClearArgs,
     ProfileWriteArgs, ProjectSetArgs, SaveArgs, SaveTarget,
 };
 use crate::commands::observe::key_named;
 use crate::commands::service::SettingsService;
-use crate::commands::session::session_keys;
+use crate::commands::session::{facts_of, session_keys};
 use crate::decl::{Selects, Source, TakesEffect, Writer};
-use crate::fact::{FactValue, KNOWN_FACTS};
+use crate::fact::FactValue;
 use crate::file::{FileEdit, FileSection};
 use crate::index::SettingKey;
 use crate::registry::types::Refusal;
 use crate::registry::{Ctx, SettingsRegistry};
 use crate::source::{ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot};
 use crate::value::SettingValue;
-
-/// The file of the project, in the project: a name of format, the one every project has.
-pub(crate) const PROJECT_FILE: &str = "settings/project.toml";
-/// The folder of the platform files, in the project.
-pub(crate) const PLATFORMS_FOLDER: &str = "settings/platforms";
-/// The folder of the files of profiles of the project.
-pub(crate) const PROFILES_FOLDER: &str = "settings/profiles";
 
 /// The path of a file of the project.
 pub(crate) fn project_path(relative: &str) -> Result<StoragePath, CommandError> {
@@ -66,6 +61,41 @@ pub(crate) fn checked_value(
     source: Source,
     direct: bool,
 ) -> Result<(SettingKey, EntryValue), CommandError> {
+    let key = writable_key(registry, name, source)?;
+    let value = read_value(
+        registry.decl_index(),
+        registry.registry_settings(),
+        name,
+        text,
+    )?;
+    let value = checked_entry(registry, key, name, value, direct)?;
+    Ok((key, value))
+}
+
+/// The value `value` of `key` checked by the registry (its kind, its bounds, the limits of
+/// the device, the check of the set when `direct`); `auto` passes.
+fn checked_entry(
+    registry: &mut SettingsRegistry,
+    key: SettingKey,
+    name: &str,
+    mut value: EntryValue,
+    direct: bool,
+) -> Result<EntryValue, CommandError> {
+    if let EntryValue::Value(value) = &mut value {
+        registry
+            .check_value(key, Ctx::Common, value, direct)
+            .map_err(|refusal| refusal_error(registry, name, &refusal))?;
+    }
+    Ok(value)
+}
+
+/// The setting `name`, which a file of `source` may write: a common value, the source admits
+/// it, the build does not fix it, and a shipped game writes no value of the author.
+fn writable_key(
+    registry: &SettingsRegistry,
+    name: &str,
+    source: Source,
+) -> Result<SettingKey, CommandError> {
     if name.contains('@') {
         return Err(failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
@@ -94,18 +124,7 @@ pub(crate) fn checked_value(
     if crate::commands::answer::shipped(registry) && decl.writer == Writer::Author {
         return Err(refusal_error(registry, name, &Refusal::NotWritableByPlayer));
     }
-    let mut value = read_value(
-        registry.decl_index(),
-        registry.registry_settings(),
-        name,
-        text,
-    )?;
-    if let EntryValue::Value(value) = &mut value {
-        registry
-            .check_value(key, Ctx::Common, value, direct)
-            .map_err(|refusal| refusal_error(registry, name, &refusal))?;
-    }
-    Ok((key, value))
+    Ok(key)
 }
 
 /// The section of a file that holds `key`: `[select]` for a selector, `[values]` otherwise.
@@ -292,9 +311,24 @@ pub(crate) fn platform_set(
     }
     let registry = service.registry();
     if let Some(limit) = &args.limit {
-        let key = key_named(registry, &args.name)?;
+        // The checks of a value first: the source of a platform admits it, the build does
+        // not fix it, the game is not shipped for a setting of the author.
+        let key = writable_key(registry, &args.name, Source::Platform)?;
         let min = limit_value(registry, &args.name, limit.min.as_deref())?;
         let max = limit_value(registry, &args.name, limit.max.as_deref())?;
+        if let (Some(least), Some(greatest)) = (
+            min.as_ref().and_then(SettingValue::as_float),
+            max.as_ref().and_then(SettingValue::as_float),
+        ) && least > greatest
+        {
+            return Err(failure(
+                codes::OUT_OF_RANGE,
+                format!(
+                    "{}: a limit whose least value passes its greatest",
+                    args.name
+                ),
+            ));
+        }
         change.push(FileEdit::SetLimit { key, min, max });
     }
     if change.is_empty() {
@@ -354,11 +388,24 @@ fn condition(registry: &SettingsRegistry, given: &ConditionArg) -> Result<FileEd
         ));
     }
     let test = match &given.equals {
-        Some(text) => ConditionTest::Equals(fact_value(text)),
-        None if given.min.is_some() || given.max.is_some() => ConditionTest::Within {
-            min: given.min,
-            max: given.max,
-        },
+        Some(text) => ConditionTest::Equals(fact_value(registry, &given.fact, text)?),
+        None if given.min.is_some() || given.max.is_some() => {
+            if let (Some(min), Some(max)) = (given.min, given.max)
+                && min > max
+            {
+                return Err(failure(
+                    t3dd_command::codes::INVALID_ARGUMENTS,
+                    format!(
+                        "{}: a condition whose least value passes its greatest holds on no machine",
+                        given.fact
+                    ),
+                ));
+            }
+            ConditionTest::Within {
+                min: given.min,
+                max: given.max,
+            }
+        }
         None => {
             return Err(failure(
                 t3dd_command::codes::INVALID_ARGUMENTS,
@@ -372,30 +419,27 @@ fn condition(registry: &SettingsRegistry, given: &ConditionArg) -> Result<FileEd
     })
 }
 
-/// A value of a fact given as text: a boolean, a count, a real, or a text.
-fn fact_value(text: &str) -> FactValue {
-    match text {
-        "true" => FactValue::Bool(true),
-        "false" => FactValue::Bool(false),
-        _ => text
-            .parse::<u64>()
-            .map(FactValue::Unsigned)
-            .unwrap_or_else(|_| {
-                text.parse::<f64>()
-                    .ok()
-                    .filter(|value| value.is_finite())
-                    .map_or_else(|| FactValue::Text(Box::from(text)), FactValue::Float)
-            }),
-    }
+/// The value of the fact `fact` a condition gives as text, read as `--fact` reads it (one
+/// reading of a fact): a boolean, a count, a real, `"14"` a text.
+fn fact_value(
+    registry: &SettingsRegistry,
+    fact: &str,
+    text: &str,
+) -> Result<FactValue, CommandError> {
+    let given = [FactArg {
+        name: String::from(fact),
+        value: String::from(text),
+    }];
+    let set = facts_of(registry, &given)?;
+    Ok(set.get(fact).clone())
 }
 
-/// Whether every condition is on a fact that names a machine rather than describes it.
+/// Whether every condition is on a fact that names a machine rather than describes it, as the
+/// registry ranks the platforms (`known_fact`, which knows the families of facts).
 fn by_name_only(conditions: &[ConditionArg]) -> bool {
     !conditions.is_empty()
         && conditions.iter().all(|given| {
-            KNOWN_FACTS
-                .iter()
-                .any(|fact| fact.name == given.fact && fact.names_machine)
+            crate::fact::known_fact(&given.fact).is_some_and(|fact| fact.names_machine)
         })
 }
 
@@ -554,6 +598,12 @@ pub(crate) fn order_set(
     for name in &args.order {
         let platform = name_key(name)?;
         platform_snapshot(registry, platform)?;
+        if order.contains(&platform) {
+            return Err(failure(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                format!("{platform}: given twice in the order; each platform comes once"),
+            ));
+        }
         order.push(platform);
     }
     let missing: Vec<&str> = registry
@@ -644,8 +694,26 @@ fn profile_file<'r>(
         None => project_path(&format!("{PROFILES_FOLDER}/{selector}{AUTHOR_EXTENSION}"))?,
     };
     let text = path.to_text();
-    if path.relative == PROJECT_FILE {
+    if path.root == StorageRoot::Project && path.relative == PROJECT_FILE {
         return Ok((FileLayer::Project, path, Some(&registry.project)));
+    }
+    let in_profiles = path.root == StorageRoot::Project
+        && path
+            .relative
+            .strip_prefix(PROFILES_FOLDER)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|name| {
+                !name.contains('/')
+                    && name.len() > AUTHOR_EXTENSION.len()
+                    && name.ends_with(AUTHOR_EXTENSION)
+            });
+    if !in_profiles {
+        return Err(failure(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            format!(
+                "{text}: a profile of the project is written in `project:{PROFILES_FOLDER}/<name>{AUTHOR_EXTENSION}` or in `project:{PROJECT_FILE}`"
+            ),
+        ));
     }
     let held = registry.profile_files.iter().find_map(|(layer, snapshot)| {
         (*layer == FileLayer::ProjectProfiles
@@ -778,6 +846,16 @@ pub(crate) fn profile_set(
             .ok_or_else(|| unknown_profile(args.selector.as_str(), args.profile.as_str()))?;
         (layer, path, Some(snapshot.clone()))
     };
+    // A profile of the engine is replaced whole: the profile of the project takes every value
+    // of it first, then those of the call.
+    let inherited: Vec<(SettingKey, EntryValue)> = if replaced {
+        def.values
+            .iter()
+            .map(|entry| (entry.key, entry.value.clone()))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut change = vec![FileEdit::SetProfileLinks {
         selector: Box::from(args.selector.as_str()),
         name: profile,
@@ -785,6 +863,19 @@ pub(crate) fn profile_set(
         after,
     }];
     let (values, keys) = profile_values(service, named, &args.selector, &args.values)?;
+    change.extend(
+        inherited
+            .into_iter()
+            .filter(|(key, _)| !keys.contains(key))
+            .map(|(key, value)| FileEdit::Set {
+                section: FileSection::Profile {
+                    selector: Box::from(args.selector.as_str()),
+                    name: profile,
+                },
+                key,
+                value,
+            }),
+    );
     change.extend(values);
     let file = FileWork::of(layer, path, held.as_ref(), edits(change, true));
     let mut work = AuthorWork::new(service, vec![file]).writes(keys);
@@ -915,6 +1006,9 @@ fn users_of(registry: &SettingsRegistry, selector: SettingKey, profile: NameKey)
         if def.selector == selector && def.extends == Some(profile) {
             users.push(format!("the profile {} extends it", def.name));
         }
+        if def.after.contains(&profile) {
+            users.push(format!("the profile {} comes after it", def.name));
+        }
     }
     users
 }
@@ -965,40 +1059,32 @@ pub(crate) fn save_to_file(
     service: &mut SettingsService,
     args: &SaveArgs,
 ) -> Result<AuthorWork, CommandError> {
-    let keys = session_keys(service.registry(), args)?;
     let source = match args.to {
         SaveTarget::Platform => Source::Platform,
-        SaveTarget::Project | SaveTarget::User => Source::Project,
+        SaveTarget::Project => Source::Project,
+        // `setting.save {to: user}` poses at S2 (`player.rs`), never here.
+        SaveTarget::User => return Err(crate::commands::session::internal()),
     };
+    let keys = session_keys(service.registry(), args)?;
     let mut change = Vec::with_capacity(keys.len());
+    let mut moved = Vec::with_capacity(keys.len());
     for key in &keys {
         let registry = service.registry();
-        let name = String::from(registry.name(*key));
         let Some(entry) = registry.session.get(key.index()).and_then(Option::as_ref) else {
             continue;
         };
-        let mut value = entry.value.clone();
-        let decl = registry.info(*key).map(|info| info.decl);
-        if decl.is_none_or(|decl| !decl.sources.contains(source)) {
-            return Err(refusal_error(
-                registry,
-                &name,
-                &crate::registry::types::Refusal::SourceNotAllowed {
-                    allowed: decl.map_or(crate::decl::SourceSet::NONE, |decl| decl.sources),
-                },
-            ));
-        }
-        if let EntryValue::Value(held) = &mut value {
-            service
-                .registry_mut()
-                .check_value(*key, crate::registry::Ctx::Common, held, true)
-                .map_err(|refusal| refusal_error(service.registry(), &name, &refusal))?;
-        }
+        let held = entry.value.clone();
+        let name = String::from(registry.name(*key));
+        // The checks a value written by a command passes: the source, the build, the author,
+        // the kind and the bounds.
+        writable_key(registry, &name, source)?;
+        let value = checked_entry(service.registry_mut(), *key, &name, held.clone(), true)?;
         change.push(FileEdit::Set {
             section: section_of(service.registry(), *key),
             key: *key,
             value,
         });
+        moved.push((*key, held));
     }
     let registry = service.registry();
     let file = match args.to {
@@ -1011,14 +1097,12 @@ pub(crate) fn save_to_file(
             })?;
             platform_file(registry, name_key(platform)?, change)?
         }
-        SaveTarget::Project | SaveTarget::User => project_file(registry, change)?,
+        _ => project_file(registry, change)?,
     };
-    let clear = if args.keep_in_session {
-        Vec::new()
-    } else {
-        keys.clone()
-    };
+    if args.keep_in_session {
+        moved.clear();
+    }
     Ok(AuthorWork::new(service, vec![file])
         .writes(keys)
-        .then_clear_session(clear))
+        .then_clear_session(moved))
 }

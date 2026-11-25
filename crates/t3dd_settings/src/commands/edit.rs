@@ -9,11 +9,15 @@
 //!    work on the files at a time, without a lock; when another holds it, the command waits for
 //!    it (`Prepared::Later`).
 //! 2. **The job** reads each text (a bounded read), edits it keeping its form, writes every
-//!    file of the call in one batch by `replace_files` (the former versions kept), reads each
-//!    back as a source and prepares its swap: against the text read when its hash is the one
-//!    handed, otherwise (the file changed by hand without being read again) every setting of
-//!    both is taken as changed, and the answer says `setting.file_changed_on_disk`. The job
-//!    compiles the shape.
+//!    file of the call in one batch by `replace_files` (the former versions kept; a text that
+//!    did not change is not written again), removes the files a call removes by
+//!    `remove_files` (their last versions kept), reads each back as a source and prepares its
+//!    swap: against the text read when its hash is the one handed, otherwise (the file changed
+//!    by hand without being read again) every setting of both is taken as changed, and the
+//!    answer says `setting.file_changed_on_disk`; a file read again whose hash is the one the
+//!    registry holds swaps nothing. The job compiles the shape. A step run again from its
+//!    start (an operation of storage that answers later) finds its work whole: nothing is
+//!    taken out of it before the last read.
 //! 3. **At S2, the end applied**: the sources swapped in the pass, the compiler given back, the
 //!    state read back. It runs even when the job failed or was cancelled: it gives the compiler
 //!    back then, and the envelope keeps the failure. A value refused once written (the state
@@ -33,6 +37,7 @@ use t3dd_command::{
     Prepared, StoragePath,
 };
 
+use crate::address::UserProfileId;
 use crate::codes;
 use crate::commands::answer::{
     ValueTexts, author_files_absent, catalog, failure, file_error, no_service, settings_file_error,
@@ -50,12 +55,18 @@ use crate::own::RegistrySettings;
 use crate::registry::ProfileCompiler;
 use crate::registry::types::{ClearRequest, ClearWhat, ReplyOutcome, SettingTarget, SettingsEntry};
 use crate::source::{
-    FileError, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, PreparedSource,
+    EntryValue, FileError, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, PreparedSource,
     SourceSnapshot, prepare_source,
 };
 
 /// The extension of a file of the author.
 pub(crate) const AUTHOR_EXTENSION: &str = ".toml";
+/// The file of the project, in the project: a name of format, the one every project has.
+pub(crate) const PROJECT_FILE: &str = "settings/project.toml";
+/// The folder of the platform files, in the project.
+pub(crate) const PLATFORMS_FOLDER: &str = "settings/platforms";
+/// The folder of the files of profiles of the project.
+pub(crate) const PROFILES_FOLDER: &str = "settings/profiles";
 
 /// What a call does to one file.
 pub(crate) enum FileChange {
@@ -147,9 +158,22 @@ impl FileWork {
     }
 
     /// Whether it is a file of the author (TOML), which a build without them neither reads nor
-    /// writes.
+    /// writes: by its extension, read as every file of settings is (`settings_file_format`).
     fn is_author_file(&self) -> bool {
-        self.path.relative.ends_with(AUTHOR_EXTENSION)
+        matches!(
+            settings_file_format(&self.path.relative, 0),
+            Ok(SettingsFileFormat::Toml)
+        )
+    }
+
+    /// The file of the player it is, by its source: `Some(None)` for the file of the user,
+    /// `Some(Some(profile))` for that of a user profile.
+    fn player_file(&self) -> Option<Option<UserProfileId>> {
+        match self.layer {
+            FileLayer::User => Some(None),
+            FileLayer::UserProfile(profile) => Some(Some(profile)),
+            _ => None,
+        }
     }
 }
 
@@ -178,8 +202,12 @@ pub(crate) struct AuthorWork {
     schema: Option<String>,
     /// The settings whose entries the call writes: refused once written, the answer says so.
     written: Vec<SettingKey>,
-    /// The entries of the session to clear once the files are in (`setting.save`).
-    clear_session: Vec<SettingKey>,
+    /// The entries of the session to clear once the files are in (`setting.save`), each with
+    /// the value written: an entry the session changed meanwhile stays.
+    clear_session: Vec<(SettingKey, EntryValue)>,
+    /// The files of the player this work holds (`None`: the file of the user), let go at its
+    /// end applied.
+    held_users: Vec<Option<UserProfileId>>,
     /// The warnings the preparation found.
     warnings: Vec<ErrorCode>,
     /// What the job made: the sources to swap, in order; none for a file the registry does not
@@ -214,10 +242,10 @@ impl AuthorWork {
         self
     }
 
-    /// The entries of the session to clear once the files are in.
+    /// The entries of the session to clear once the files are in, with the values written.
     #[cfg(feature = "author-files")]
-    pub(crate) fn then_clear_session(mut self, keys: Vec<SettingKey>) -> Self {
-        self.clear_session = keys;
+    pub(crate) fn then_clear_session(mut self, entries: Vec<(SettingKey, EntryValue)>) -> Self {
+        self.clear_session = entries;
         self
     }
 
@@ -244,7 +272,10 @@ pub(crate) fn name_key(text: &str) -> Result<NameKey, CommandError> {
     NameKey::new(text).map_err(|_| {
         failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
-            format!("{text}: a name is `[a-z][a-z0-9_]*`, 64 bytes at most"),
+            format!(
+                "{text}: a name is `[a-z][a-z0-9_]*`, {} bytes at most",
+                t3dd_base::NAME_KEY_MAX_BYTES
+            ),
         )
     })
 }
@@ -268,9 +299,26 @@ pub(crate) fn prepare(
                 return Ok((None, work.warnings));
             }
             if !dry_run {
+                // A file of the player is held while the work runs on it, as a write of it is
+                // (`docs/design/reglages.md`, amendment 18, point 3); held elsewhere, the call
+                // waits.
+                for profile in work.files.iter().filter_map(FileWork::player_file) {
+                    if !service.hold_user_file(profile) {
+                        for held in work.held_users.drain(..) {
+                            service.release_user_file(held);
+                        }
+                        return Ok((Some(None), Vec::new()));
+                    }
+                    work.held_users.push(profile);
+                }
                 match service.take_compiler() {
                     Some(compiler) => work.compiler = Some(compiler),
-                    None => return Ok((Some(None), Vec::new())),
+                    None => {
+                        for held in work.held_users.drain(..) {
+                            service.release_user_file(held);
+                        }
+                        return Ok((Some(None), Vec::new()));
+                    }
                 }
             }
             let warnings = core::mem::take(&mut work.warnings);
@@ -298,23 +346,19 @@ fn handed_work(
 }
 
 /// The job of a work on the files: reads, changes, writes in one batch, reads back as sources
-/// and compiles their shape. The work goes back to its place whatever the job does: the end
-/// applied gives its compiler back.
+/// and compiles their shape. The work stays where it was handed: a step run again from its
+/// start finds it whole, and the end applied gives its compiler back.
 pub(crate) fn run(result: &mut FileWritten, ctx: &mut JobCtx<'_>) -> Result<JobStep, CommandError> {
-    let index = catalog(ctx.registry())?.index().clone();
-    let mut work = core::mem::take(handed_work(ctx.handed())?);
-    let outcome = run_work(&mut work, &index, result, ctx);
-    *handed_work(ctx.handed())? = work;
-    outcome
+    let index = catalog(ctx.registry())?.index();
+    run_work(index, result, ctx)
 }
 
 /// The error of a file that does not exist.
 fn no_such_file(path: &StoragePath) -> SettingsFileError {
-    SettingsFileError::Invalid(FileError {
-        code: codes::FILE_INVALID,
-        at: FilePosition { line: 1, column: 1 },
-        message: format!("{}: no such file", path.to_text()).into_boxed_str(),
-    })
+    invalid(
+        codes::FILE_INVALID,
+        format!("{}: no such file", path.to_text()),
+    )
 }
 
 /// The edits of a file of the author applied to `read`, or a new file made of them.
@@ -353,11 +397,10 @@ fn migrate_author(
     _text: &str,
     _index: &DeclIndex,
 ) -> Result<(String, MigrationReport), SettingsFileError> {
-    Err(SettingsFileError::Invalid(FileError {
-        code: codes::AUTHOR_FILES_ABSENT,
-        at: FilePosition { line: 1, column: 1 },
-        message: Box::from("this build reads no author file (setting.author_files = false)"),
-    }))
+    Err(invalid(
+        codes::AUTHOR_FILES_ABSENT,
+        String::from(crate::commands::answer::AUTHOR_FILES_ABSENT_TEXT),
+    ))
 }
 
 /// A file of the author read as a source.
@@ -380,48 +423,63 @@ fn parse_author(
     _own: &RegistrySettings,
 ) -> ParsedSettingsFile {
     let mut parsed = ParsedSettingsFile::new(origin);
-    parsed.errors.push(FileError {
-        code: codes::AUTHOR_FILES_ABSENT,
-        at: FilePosition { line: 1, column: 1 },
-        message: Box::from("this build reads no author file (setting.author_files = false)"),
-    });
+    parsed.errors.push(at_start(
+        codes::AUTHOR_FILES_ABSENT,
+        String::from(crate::commands::answer::AUTHOR_FILES_ABSENT_TEXT),
+    ));
     parsed
 }
 
-/// The text a file gets from its change; none when the call writes nothing to it.
+/// What a file is read and written with: the settings `setting.*` of the moment, the schema a
+/// new file names.
+struct FileContext<'w> {
+    own: &'w RegistrySettings,
+    limits: &'w FileLimits,
+    #[cfg(feature = "author-files")]
+    schema: Option<&'w str>,
+}
+
+/// The text a file gets from its change; none when the call writes nothing to it. A migration
+/// says what it did in `report`.
 fn new_text(
     file: &FileWork,
     read: Option<&SettingsText>,
-    work: &mut AuthorWork,
+    context: &FileContext<'_>,
     index: &DeclIndex,
+    report: &mut MigrationReport,
 ) -> Result<Option<String>, SettingsFileError> {
     match &file.change {
         #[cfg(feature = "author-files")]
         FileChange::Edit { edits, create } => {
-            edited(file, edits, *create, read, work.schema.as_deref(), index).map(Some)
+            edited(file, edits, *create, read, context.schema, index).map(Some)
         }
         FileChange::Migrate => {
             let read = read.ok_or_else(|| no_such_file(&file.path))?;
             let format = settings_file_format(&file.path.relative, 0)
                 .map_err(|error| invalid(error.code, String::from(error.message)))?;
-            let (text, report) = match format {
-                SettingsFileFormat::Json => migrate_player_file(&read.text, index, &work.limits)?,
+            let (text, migrated) = match format {
+                SettingsFileFormat::Json => migrate_player_file(&read.text, index, context.limits)?,
                 SettingsFileFormat::Toml => migrate_author(&read.text, index)?,
             };
-            work.report = report;
+            *report = migrated;
             Ok(Some(text))
         }
         _ => Ok(None),
     }
 }
 
-/// A refusal of a file, at its start.
-fn invalid(code: ErrorCode, message: String) -> SettingsFileError {
-    SettingsFileError::Invalid(FileError {
+/// An error of a file, at its start.
+fn at_start(code: ErrorCode, message: String) -> FileError {
+    FileError {
         code,
         at: FilePosition { line: 1, column: 1 },
         message: message.into_boxed_str(),
-    })
+    }
+}
+
+/// A refusal of a file, at its start.
+fn invalid(code: ErrorCode, message: String) -> SettingsFileError {
+    SettingsFileError::Invalid(at_start(code, message))
 }
 
 /// The text `text` of `file` read as the source it feeds.
@@ -429,7 +487,7 @@ fn parse(
     file: &FileWork,
     text: &str,
     content: ContentHash,
-    work: &AuthorWork,
+    context: &FileContext<'_>,
     index: &DeclIndex,
 ) -> ParsedSettingsFile {
     let origin = FileOrigin {
@@ -438,69 +496,70 @@ fn parse(
         content,
     };
     if file.is_author_file() {
-        parse_author(text, origin, index, &work.own)
+        parse_author(text, origin, index, context.own)
     } else {
-        parse_player_file(text, origin, index, &work.own, &work.limits).0
+        parse_player_file(text, origin, index, context.own, context.limits).0
     }
 }
 
-/// The work of the job.
+/// The work of the job, on the work handed, borrowed: nothing is taken out of it, so that a
+/// step run again from its start finds it whole. What the job answers is set whole, never
+/// added to: a step run again answers once.
 fn run_work(
-    work: &mut AuthorWork,
     index: &DeclIndex,
     result: &mut FileWritten,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
-    let files = core::mem::take(&mut work.files);
-    // Every text first: a file that cannot be read or changed writes nothing of the call.
-    let mut reads: Vec<Option<SettingsText>> = Vec::with_capacity(files.len());
+    let work = handed_work(ctx.handed())?;
+    let paths: Vec<StoragePath> = work.files.iter().map(|file| file.path.clone()).collect();
+    let limits = work.limits;
+    // Every text first: a file that cannot be read writes nothing of the call.
+    let mut reads: Vec<Option<SettingsText>> = Vec::with_capacity(paths.len());
+    for path in &paths {
+        reads.push(
+            read_settings_text(&mut ctx.files(), path, &limits)
+                .map_err(|error| settings_file_error(&error))?,
+        );
+    }
+    let work = handed_work(ctx.handed())?;
+    let AuthorWork {
+        compiler,
+        files,
+        own,
+        limits,
+        #[cfg(feature = "author-files")]
+        schema,
+        prepared,
+        report,
+        changed_on_disk,
+        ..
+    } = work;
+    let context = FileContext {
+        own,
+        limits,
+        #[cfg(feature = "author-files")]
+        schema: schema.as_deref(),
+    };
+    // Then every new text: a file that cannot be changed writes nothing of the call either.
     let mut texts: Vec<Option<String>> = Vec::with_capacity(files.len());
-    for file in &files {
-        let read = read_settings_text(&mut ctx.files(), &file.path, &work.limits)
+    for (file, read) in files.iter().zip(&reads) {
+        let text = new_text(file, read.as_ref(), &context, index, report)
             .map_err(|error| settings_file_error(&error))?;
-        let text = new_text(file, read.as_ref(), work, index)
-            .map_err(|error| settings_file_error(&error))?;
-        reads.push(read);
-        texts.push(text);
+        // A text that did not change is not written again: no copy, no event.
+        texts.push(text.filter(|text| read.as_ref().is_none_or(|read| read.text != *text)));
     }
-    // A file removed keeps its last version: written again as it is, which keeps the former
-    // one in the common store of copies, then removed.
-    let mut writes: Vec<FileWrite<'_>> = Vec::new();
+    // Each file read back as the source it feeds, before anything is written: the work is
+    // made whole from the texts, then the files are written and removed at the end.
+    prepared.clear();
+    let mut changed = 0_u32;
+    let mut on_disk = false;
     for ((file, read), text) in files.iter().zip(&reads).zip(&texts) {
-        match (text, read) {
-            (Some(text), _) => writes.push(FileWrite {
-                path: &file.path,
-                bytes: text.as_bytes(),
-            }),
-            (None, Some(read)) if file.change.removes() => writes.push(FileWrite {
-                path: &file.path,
-                bytes: read.text.as_bytes(),
-            }),
-            _ => {}
-        }
-    }
-    if !writes.is_empty() {
-        let written = ctx.replace_files(&writes)?;
-        if !written.dry_run {
-            for (file, read) in files.iter().zip(&reads) {
-                if file.change.removes() && read.is_some() {
-                    ctx.files()
-                        .remove(&file.path)
-                        .map_err(crate::commands::answer::storage_error)?;
-                }
-            }
-        }
-        result.files = written
-            .files
-            .iter()
-            .map(|file| file.path.to_text())
-            .collect();
-    }
-    // Each file read back as the source it feeds.
-    work.prepared.clear();
-    for ((file, read), text) in files.iter().zip(&reads).zip(&texts) {
-        if !file.swaps {
-            work.prepared.push(None);
+        let held = read.as_ref().map(|read| read.content);
+        // A file read again unchanged (the hash the registry holds), or edited to the same
+        // text, swaps nothing.
+        let unchanged = text.is_none() && !file.change.removes() && held == file.held;
+        if !file.swaps || unchanged {
+            prepared.push(None);
             continue;
         }
         let now = match (text.as_deref(), read) {
@@ -509,18 +568,17 @@ fn run_work(
             (None, Some(read)) => Some((read.text.as_str(), read.content)),
             (None, None) => None,
         };
-        let held = read.as_ref().map(|read| read.content);
         // Against the text read when it is what the registry holds and the call changed it;
         // otherwise every setting of both is taken as changed.
         let against_read = held.is_some() && held == file.held && text.is_some();
-        let mut prepared = match now {
+        let mut source = match now {
             Some((now, content)) => {
-                let parsed = parse(file, now, content, work, index);
+                let parsed = parse(file, now, content, &context, index);
                 let old = match (against_read, read) {
                     (true, Some(read)) => {
                         prepare_source(
                             &SourceSnapshot::default(),
-                            parse(file, &read.text, read.content, work, index),
+                            parse(file, &read.text, read.content, &context, index),
                         )
                         .snapshot
                     }
@@ -530,23 +588,73 @@ fn run_work(
             }
             None => PreparedSource::empty(file.layer),
         };
-        if !against_read {
-            widen(&mut prepared, file);
-            work.changed_on_disk |= file.held.is_some()
+        if against_read {
+            // Compared to the source the registry holds: a setting it does not hold (refused
+            // before, admitted now) is changed though its line is not.
+            beyond_held(&mut source, file);
+        } else {
+            widen(&mut source, file);
+            on_disk |= file.held.is_some()
                 && held != file.held
                 && !matches!(file.change, FileChange::Reload)
                 && !file.change.removes();
         }
-        if let Some(compiler) = work.compiler.as_mut() {
-            compiler.compile(&mut prepared, &work.own);
+        if let Some(compiler) = compiler.as_mut() {
+            compiler.compile(&mut source, own);
         }
-        result.changed = result
-            .changed
-            .saturating_add(u32::try_from(prepared.changed.len()).unwrap_or(u32::MAX));
-        work.prepared.push(Some(Box::new(prepared)));
+        changed = changed.saturating_add(u32::try_from(source.changed.len()).unwrap_or(u32::MAX));
+        prepared.push(Some(Box::new(source)));
     }
-    work.files = files;
+    *changed_on_disk = on_disk;
+    result.changed = changed;
+    let removes: Vec<bool> = files
+        .iter()
+        .zip(&reads)
+        .map(|(file, read)| file.change.removes() && read.is_some())
+        .collect();
+    // The paths are the work's, copied: the work handed is borrowed no more.
+    let writes: Vec<FileWrite<'_>> = paths
+        .iter()
+        .zip(&texts)
+        .filter_map(|(path, text)| {
+            text.as_ref().map(|text| FileWrite {
+                path,
+                bytes: text.as_bytes(),
+            })
+        })
+        .collect();
+    let removed: Vec<&StoragePath> = paths
+        .iter()
+        .zip(&removes)
+        .filter_map(|(path, removes)| removes.then_some(path))
+        .collect();
+    let mut answered = Vec::new();
+    if !writes.is_empty() {
+        let written = ctx.replace_files(&writes)?;
+        answered.extend(written.files.iter().map(|file| file.path.to_text()));
+    }
+    if !removed.is_empty() {
+        // A file removed keeps its last version in the common store of copies.
+        let gone = ctx.remove_files(&removed)?;
+        answered.extend(gone.files.iter().map(|file| file.path.to_text()));
+    }
+    result.files = answered;
     Ok(JobStep::Done)
+}
+
+/// A source prepared against the text read: every setting it poses that the registry does not
+/// hold for the file (a line refused before and admitted now) is taken as changed too.
+fn beyond_held(prepared: &mut PreparedSource, file: &FileWork) {
+    let before = prepared.changed.len();
+    for key in keys_of(&prepared.snapshot) {
+        if file.names.binary_search(&key).is_err() {
+            prepared.changed.push(key);
+        }
+    }
+    if prepared.changed.len() > before {
+        prepared.changed.sort_unstable();
+        prepared.changed.dedup();
+    }
 }
 
 /// A source prepared against no former text: every setting the registry held for it is taken
@@ -579,10 +687,14 @@ pub(crate) fn apply(
     let finished = ctx.job_outcome() == JobState::Finished && !ctx.dry_run();
     let call = ctx.site().invocation();
     let compiler = work.compiler.take();
+    let held_users = core::mem::take(&mut work.held_users);
     let refused = ctx
         .with_module_state::<SettingsService, _>(|service| {
             if let Some(compiler) = compiler {
                 service.give_back_compiler(compiler);
+            }
+            for profile in held_users {
+                service.release_user_file(profile);
             }
             if finished {
                 pose(service, call, &mut work, result)
@@ -616,7 +728,7 @@ fn pose(
     work: &mut AuthorWork,
     result: &mut FileWritten,
 ) -> Result<Vec<String>, CommandError> {
-    let mut refused = Vec::new();
+    let mut refused: Vec<SettingKey> = Vec::new();
     for prepared in work.prepared.drain(..).flatten() {
         let ReplyOutcome::Swapped(swapped) =
             service.apply_call(call, SettingsEntry::SwapSource(prepared))
@@ -625,28 +737,46 @@ fn pose(
         };
         let registry = service.registry();
         for error in &swapped.errors {
+            // An entry the registry refused names its setting; another error (a line the
+            // file could not read, a shape not compiled) names none.
+            let key = match registry.decl_index().lookup(&error.message) {
+                crate::index::Lookup::Found { key, .. } => Some(key),
+                _ => None,
+            };
             result.refused.push(RefusedEntry {
-                name: String::from(&*error.message),
+                name: key.map_or_else(String::new, |key| String::from(registry.name(key))),
                 code: error.code.to_string(),
                 message: file_error(error).to_string(),
             });
-            if work
-                .written
-                .iter()
-                .any(|key| registry.name(*key) == &*error.message)
-            {
-                refused.push(String::from(&*error.message));
+            if let Some(key) = key.filter(|key| work.written.contains(key)) {
+                refused.push(key);
             }
         }
     }
-    for key in core::mem::take(&mut work.clear_session) {
-        let name = Box::from(service.registry().name(key));
+    // The session gives up only what was written, not refused, and still as written: an entry
+    // the session changed during the job stays (`docs/design/reglages.md`, amendment 18,
+    // point 5).
+    for (key, value) in core::mem::take(&mut work.clear_session) {
+        let registry = service.registry();
+        let still = registry
+            .session
+            .get(key.index())
+            .and_then(Option::as_ref)
+            .is_some_and(|entry| entry.value == value);
+        if !still || refused.contains(&key) {
+            continue;
+        }
+        let name = Box::from(registry.name(key));
         let request = ClearRequest {
             what: ClearWhat::One(SettingTarget::Name(name)),
             source: Source::Session,
         };
         let _ = service.apply_call(call, SettingsEntry::Clear(request));
     }
+    let refused: Vec<String> = refused
+        .iter()
+        .map(|key| String::from(service.registry().name(*key)))
+        .collect();
     let registry = service.registry();
     let mut texts = ValueTexts::new(registry.decl_index());
     let mut states: Vec<SettingState> = Vec::new();

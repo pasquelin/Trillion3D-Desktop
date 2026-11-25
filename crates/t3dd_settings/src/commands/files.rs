@@ -18,7 +18,8 @@ use t3dd_command::{
 use crate::address::Address;
 use crate::codes;
 use crate::commands::answer::{
-    ValueTexts, catalog, failure, no_service, position_text, read_value, settings_file_error,
+    ValueTexts, catalog, failure, no_service, position_text, read_value, refusal_error,
+    settings_file_error,
 };
 use crate::commands::edit::{AuthorWork, FileChange, FileWork, storage_path};
 use crate::commands::forms::{
@@ -33,12 +34,14 @@ use crate::commands::session::{facts_of, internal};
 use crate::commands::work::{merge_files, schema_file};
 use crate::decl::Source;
 use crate::file::{
-    FileLimits, KeptEntries, SettingsFileFormat, UserFilePlace, parse_player_file,
-    read_settings_text, settings_file_format, write_player_file,
+    FileLimits, KeptEntries, SettingsFileError, SettingsFileFormat, UserFilePlace,
+    parse_player_file, read_settings_text, settings_file_format, write_player_file,
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::RegistrySettings;
-use crate::registry::types::{Position, ReplyOutcome, SettingsEntry};
+use crate::registry::types::{
+    Position, ReplyOutcome, SettingTarget, SettingsEntry, WriteRequest, WriteStatus,
+};
 use crate::registry::{Ctx, SettingsRegistry};
 use crate::source::{
     EntryValue, FileError, FileLayer, FileOrigin, ParsedSettingsFile, PreparedSource, SourceEntry,
@@ -101,22 +104,108 @@ fn author_file(
     ParsedSettingsFile::new(origin)
 }
 
-/// What a job reads a file with: the settings `setting.*` of the moment.
+/// What a job reads a file with: the settings `setting.*` of the moment, and the source each
+/// file feeds.
+#[derive(Clone, Default)]
 pub(crate) struct FileRead {
-    paths: Vec<StoragePath>,
+    paths: Vec<(FileLayer, StoragePath)>,
     own: RegistrySettings,
     limits: FileLimits,
 }
 
 impl FileRead {
-    /// The reading of `paths` with the settings of `service`.
-    fn of(service: &SettingsService, paths: Vec<StoragePath>) -> Self {
+    /// The reading of `paths` with the settings of `service`, each read as the source the
+    /// registry gives it (`layer_of`).
+    fn of(
+        service: &SettingsService,
+        paths: Vec<StoragePath>,
+        place: Option<&UserFilePlace>,
+    ) -> Self {
+        let registry = service.registry();
         Self {
-            paths,
-            own: service.registry().registry_settings().clone(),
+            paths: paths
+                .into_iter()
+                .map(|path| (layer_of(registry, &path, place), path))
+                .collect(),
+            own: registry.registry_settings().clone(),
             limits: service.file_settings().file_limits(),
         }
     }
+}
+
+/// The source the file `path` feeds: the one the registry gives it when it reads it, otherwise
+/// the one of its folder (`settings/project.toml`, the project; `settings/platforms/<name>.toml`,
+/// a platform; `settings/profiles/`, the profiles of the project; a `.json`, the player);
+/// a file of no known place is read as the session (`docs/design/reglages.md`, amendment 18,
+/// point 1). The writes of the author and the checks read a file by this one rule.
+pub(crate) fn layer_of(
+    registry: &SettingsRegistry,
+    path: &StoragePath,
+    place: Option<&UserFilePlace>,
+) -> FileLayer {
+    let text = path.to_text();
+    let held = author_files(registry).find(|(_, snapshot)| {
+        snapshot
+            .origin
+            .as_ref()
+            .is_some_and(|origin| *origin.path == *text)
+    });
+    if let Some((layer, _)) = held {
+        return layer;
+    }
+    if place.is_some_and(|place| place.file() == path) {
+        return FileLayer::User;
+    }
+    let relative = path.relative.as_str();
+    if path.root == t3dd_command::StorageRoot::Project {
+        if relative == crate::commands::edit::PROJECT_FILE {
+            return FileLayer::Project;
+        }
+        if let Some(name) = relative
+            .strip_prefix(crate::commands::edit::PLATFORMS_FOLDER)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|rest| rest.strip_suffix(crate::commands::edit::AUTHOR_EXTENSION))
+            .and_then(|name| NameKey::new(name).ok())
+        {
+            return FileLayer::Platform(name);
+        }
+        if relative
+            .strip_prefix(crate::commands::edit::PROFILES_FOLDER)
+            .is_some_and(|rest| rest.starts_with('/'))
+        {
+            return FileLayer::ProjectProfiles;
+        }
+    }
+    match settings_file_format(relative, 0) {
+        Ok(SettingsFileFormat::Json) => FileLayer::User,
+        _ => FileLayer::Session,
+    }
+}
+
+/// The files of the author the registry reads, each with the source it feeds: the project, its
+/// platforms, the files of profiles.
+fn author_files(registry: &SettingsRegistry) -> impl Iterator<Item = (FileLayer, &SourceSnapshot)> {
+    core::iter::once((FileLayer::Project, &registry.project))
+        .chain(
+            registry
+                .platforms
+                .iter()
+                .map(|platform| (FileLayer::Platform(platform.name), &platform.snapshot)),
+        )
+        .chain(
+            registry
+                .profile_files
+                .iter()
+                .map(|(layer, snapshot)| (*layer, snapshot)),
+        )
+}
+
+/// The path of the file a source was read from.
+fn path_of(snapshot: &SourceSnapshot) -> Option<StoragePath> {
+    snapshot
+        .origin
+        .as_ref()
+        .and_then(|origin| StoragePath::parse(&origin.path))
 }
 
 /// The file `path` read whole, which must exist.
@@ -141,17 +230,14 @@ fn read_existing(
 /// as rows answered, or as the source a file is written from (`to_file`), never both.
 fn exported(
     registry: &SettingsRegistry,
+    by_name: &[SettingKey],
     args: &ExportArgs,
     to_file: bool,
 ) -> (Vec<Exported>, SourceSnapshot) {
     let mut texts = ValueTexts::new(registry.decl_index());
-    let mut keys: Vec<SettingKey> = (0..registry.len())
-        .filter_map(crate::registry::key_at)
-        .collect();
-    keys.sort_unstable_by(|a, b| registry.name(*a).cmp(registry.name(*b)));
     let mut values = Vec::new();
     let mut snapshot = SourceSnapshot::default();
-    for key in keys {
+    for &key in by_name {
         let Some(resolved) = registry.resolved_at(key, Ctx::Common) else {
             continue;
         };
@@ -208,7 +294,10 @@ pub(crate) fn export_prepare(
 ) -> Result<Prepared, CommandError> {
     let path = args.path.as_deref().map(storage_path).transpose()?;
     if let Some(path) = &path
-        && !path.relative.ends_with(".json")
+        && !matches!(
+            settings_file_format(&path.relative, 0),
+            Ok(SettingsFileFormat::Json)
+        )
     {
         return Err(failure(
             codes::FILE_FORMAT_UNKNOWN,
@@ -218,9 +307,10 @@ pub(crate) fn export_prepare(
             ),
         ));
     }
+    let search = crate::commands::answer::search(ctx.registry())?;
     let (values, snapshot) = ctx
         .with_module_state::<SettingsService, _>(|service| {
-            exported(service.registry(), args, path.is_some())
+            exported(service.registry(), search.by_name(), args, path.is_some())
         })
         .map_err(|_| no_service())?;
     Ok(match path {
@@ -241,7 +331,7 @@ pub(crate) fn export_run(
     result: &mut ExportResult,
     ctx: &mut t3dd_command::PersistCtx<'_>,
 ) -> Result<Applied, CommandError> {
-    let index = catalog(ctx.site().registry())?.index().clone();
+    let index = catalog(ctx.site().registry())?.index();
     let write = ctx
         .handed()
         .and_then(|handed| handed.downcast_ref::<ExportWrite>())
@@ -249,7 +339,7 @@ pub(crate) fn export_run(
     let path = write.path.clone();
     let mut text = String::new();
     write_player_file(
-        &index,
+        index,
         &write.snapshot,
         &KeptEntries::default(),
         "",
@@ -311,9 +401,20 @@ pub(crate) fn import_prepare(
     let call = ctx.site().invocation();
     let dry_run = ctx.site().dry_run();
     if let Some(path) = &args.path {
+        if !args.values.is_empty() {
+            return Err(failure(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                String::from("give a `path` or `values`, not both"),
+            ));
+        }
         let path = storage_path(path)?;
+        // An import poses in the session whatever the file is: it is read as the session.
         let read = ctx
-            .with_module_state::<SettingsService, _>(|service| FileRead::of(service, vec![path]))
+            .with_module_state::<SettingsService, _>(|service| FileRead {
+                paths: vec![(FileLayer::Session, path)],
+                own: service.registry().registry_settings().clone(),
+                limits: service.file_settings().file_limits(),
+            })
             .map_err(|_| no_service())?;
         return Ok(Prepared::Job(Box::new(ImportRead {
             read,
@@ -364,38 +465,51 @@ pub(crate) fn import_run(
     result: &mut ImportResult,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
-    let index = catalog(ctx.registry())?.index().clone();
+    let index = catalog(ctx.registry())?.index();
+    let (path, limits) = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_ref::<ImportRead>())
+        .and_then(|import| Some((import.read.paths.first()?.1.clone(), import.read.limits)))
+        .ok_or_else(internal)?;
+    let text = read_existing(ctx, &path, &limits)?;
     let import = ctx
         .handed()
         .and_then(|handed| handed.downcast_mut::<ImportRead>())
         .ok_or_else(internal)?;
-    let path = import.read.paths.first().cloned().ok_or_else(internal)?;
-    let (own, limits) = (import.read.own.clone(), import.read.limits);
-    let text = read_existing(ctx, &path, &limits)?;
     let parsed = parse_file(
         &path,
         FileLayer::Session,
         &text.text,
         text.content,
-        (&index, &own, &limits),
+        (index, &import.read.own, &limits),
     )?;
     let prepared = prepare_source(&SourceSnapshot::default(), parsed);
-    // The entries refused are said by the end applied, which swaps the file in; a dry run has
-    // none, so its job says what the reading refused.
-    let dry_run = ctx.dry_run();
-    for error in prepared.errors.iter().filter(|_| dry_run) {
-        result.refused.push(RefusedEntry {
-            name: String::from(&*error.message),
-            code: error.code.to_string(),
-            message: finding(&path.to_text(), error).message,
-        });
-    }
-    let import = ctx
-        .handed()
-        .and_then(|handed| handed.downcast_mut::<ImportRead>())
-        .ok_or_else(internal)?;
+    // The entries the reading refused, said whole: the end applied adds those the registry
+    // refuses, or would refuse in a dry run.
+    result.refused = prepared
+        .errors
+        .iter()
+        .map(|error| refused_entry(index, error))
+        .collect();
     import.prepared = Some(Box::new(prepared));
     Ok(JobStep::Done)
+}
+
+/// An entry refused, from the error of a file: the setting it names (an entry the registry
+/// refused names its setting; another error names none), its code, its place.
+fn refused_entry(index: &DeclIndex, error: &FileError) -> RefusedEntry {
+    let name = match index.lookup(&error.message) {
+        crate::index::Lookup::Found { key, .. } => String::from(index.name(key)),
+        _ => String::new(),
+    };
+    RefusedEntry {
+        name,
+        code: error.code.to_string(),
+        message: format!(
+            "line {}, column {}: {}",
+            error.at.line, error.at.column, error.message
+        ),
+    }
 }
 
 /// The end applied of `setting.import {path}`: the file swapped into the session, in the pass.
@@ -409,30 +523,69 @@ pub(crate) fn import_apply(
     else {
         return Err(internal());
     };
-    let finished = ctx.job_outcome() == t3dd_command::JobState::Finished && !ctx.dry_run();
+    let finished = ctx.job_outcome() == t3dd_command::JobState::Finished;
     let Some(prepared) = import.prepared.filter(|_| finished) else {
         return Ok(JobStep::Done);
     };
     let call = ctx.site().invocation();
+    if ctx.dry_run() {
+        // What the import would pose: each entry read asks the registry, nothing posed.
+        let (posed, refused) = ctx
+            .with_module_state::<SettingsService, _>(|service| {
+                let registry = service.registry();
+                let mut posed = 0_u32;
+                let mut refused = Vec::new();
+                for (key, entry) in &prepared.snapshot.values {
+                    let name = registry.name(*key);
+                    let request = WriteRequest {
+                        target: SettingTarget::Name(Box::from(name)),
+                        value: entry.value.clone(),
+                        source: Source::Session,
+                        dry_run: true,
+                    };
+                    match registry.try_write(&request) {
+                        Ok(outcome) if outcome.status == WriteStatus::Done => posed += 1,
+                        Ok(_) => {}
+                        Err(refusal) => {
+                            let error = refusal_error(registry, name, &refusal);
+                            refused.push(RefusedEntry {
+                                name: String::from(name),
+                                code: error.code().to_string(),
+                                message: error.to_string(),
+                            });
+                        }
+                    }
+                }
+                (posed, refused)
+            })
+            .map_err(|_| no_service())?;
+        result.posed = posed;
+        result.refused.extend(refused);
+        return Ok(JobStep::Done);
+    }
     let swapped = ctx
         .with_module_state::<SettingsService, _>(|service| {
-            service.apply_call(call, SettingsEntry::SwapSource(prepared))
+            let swapped = service.apply_call(call, SettingsEntry::SwapSource(prepared));
+            let ReplyOutcome::Swapped(swapped) = swapped else {
+                return Err(internal());
+            };
+            let index = service.registry().decl_index();
+            let refused: Vec<RefusedEntry> = swapped
+                .errors
+                .iter()
+                .map(|error| refused_entry(index, error))
+                .collect();
+            Ok((swapped.changed, refused))
         })
-        .map_err(|_| no_service())?;
-    let ReplyOutcome::Swapped(swapped) = swapped else {
-        return Err(internal());
-    };
-    result.posed = swapped.changed;
-    for error in &swapped.errors {
-        result.refused.push(RefusedEntry {
-            name: String::from(&*error.message),
-            code: error.code.to_string(),
-            message: format!(
-                "line {}, column {}: {}",
-                error.at.line, error.at.column, error.message
-            ),
-        });
-    }
+        .map_err(|_| no_service())??;
+    let (changed, refused) = swapped;
+    // The entries the registry refused changed nothing: they are not counted as posed.
+    let refused_settings = refused
+        .iter()
+        .filter(|entry| !entry.name.is_empty())
+        .count();
+    result.posed = changed.saturating_sub(u32::try_from(refused_settings).unwrap_or(u32::MAX));
+    result.refused.extend(refused);
     Ok(JobStep::Done)
 }
 
@@ -442,8 +595,8 @@ pub(crate) fn import_apply(
 pub(crate) enum Side {
     /// Values read now.
     Values(Vec<(String, String)>),
-    /// A file, read by the job.
-    File(StoragePath),
+    /// A file, read by the job as the source it feeds.
+    File(FileLayer, StoragePath),
 }
 
 /// The values of a source of the registry, by name.
@@ -469,10 +622,12 @@ fn source_values(
             .iter()
             .enumerate()
             .filter_map(|(at, entry)| {
+                // An empty slot first: no name is made for it.
+                let entry = entry.as_ref()?;
                 let key = crate::registry::key_at(at)?;
                 Some((
                     String::from(registry.name(key)),
-                    texts.entry(key, &entry.as_ref()?.value),
+                    texts.entry(key, &entry.value),
                 ))
             })
             .collect::<Vec<_>>()
@@ -516,9 +671,14 @@ fn source_values(
 }
 
 /// One side of `setting.diff`, read at S2; a file is left to the job.
-fn side_of(registry: &SettingsRegistry, side: &DiffSide) -> Result<Side, CommandError> {
+fn side_of(
+    registry: &SettingsRegistry,
+    side: &DiffSide,
+    place: Option<&UserFilePlace>,
+) -> Result<Side, CommandError> {
     if let Some(file) = &side.file {
-        return Ok(Side::File(storage_path(file)?));
+        let path = storage_path(file)?;
+        return Ok(Side::File(layer_of(registry, &path, place), path));
     }
     if let Some(source) = &side.source {
         return Ok(Side::Values(source_values(registry, source)?));
@@ -548,19 +708,24 @@ pub(crate) struct DiffWork {
 }
 
 /// `setting.diff`, prepared at S2: two sources or exports compared at once; a file is read by a
-/// job.
+/// job, as the source the registry gives it.
 pub(crate) fn diff_prepare(
     args: &DiffArgs,
     result: &mut DiffResult,
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
+    let place = published_place(ctx);
     let work = ctx
         .with_module_state::<SettingsService, _>(|service| {
-            Ok::<_, CommandError>(DiffWork {
-                a: side_of(service.registry(), &args.a)?,
-                b: side_of(service.registry(), &args.b)?,
-                read: FileRead::of(service, Vec::new()),
-            })
+            let a = side_of(service.registry(), &args.a, place.as_ref())?;
+            let b = side_of(service.registry(), &args.b, place.as_ref())?;
+            // What a file is read with, only when a side is one.
+            let read = if matches!(a, Side::File(..)) || matches!(b, Side::File(..)) {
+                FileRead::of(service, Vec::new(), None)
+            } else {
+                FileRead::default()
+            };
+            Ok::<_, CommandError>(DiffWork { a, b, read })
         })
         .map_err(|_| no_service())??;
     Ok(match work {
@@ -572,6 +737,7 @@ pub(crate) fn diff_prepare(
         } => {
             *result = DiffResult {
                 differences: differences(a, b),
+                refused: Vec::new(),
             };
             Prepared::Answered(Applied::Done)
         }
@@ -579,23 +745,34 @@ pub(crate) fn diff_prepare(
     })
 }
 
-/// The values of a file, by name, as text.
+/// The text of a file read, as the job reads it before parsing.
+type ReadText = Option<crate::file::SettingsText>;
+
+/// The values of a side compared, by name, as text.
+type SideValues = Vec<(String, String)>;
+
+/// The values of a file read, by name, as text, and the entries its reading refused.
 fn file_values(
-    ctx: &mut JobCtx<'_>,
+    layer: FileLayer,
     path: &StoragePath,
+    text: &crate::file::SettingsText,
     read: &FileRead,
     index: &DeclIndex,
-) -> Result<Vec<(String, String)>, CommandError> {
-    let text = read_existing(ctx, path, &read.limits)?;
+) -> Result<(SideValues, Vec<RefusedEntry>), CommandError> {
     let parsed = parse_file(
         path,
-        FileLayer::Session,
+        layer,
         &text.text,
         text.content,
         (index, &read.own, &read.limits),
     )?;
+    let refused = parsed
+        .errors
+        .iter()
+        .map(|error| refused_entry(index, error))
+        .collect();
     let mut texts = ValueTexts::new(index);
-    Ok(parsed
+    let values = parsed
         .values
         .iter()
         .map(|entry| {
@@ -604,44 +781,55 @@ fn file_values(
                 texts.entry(entry.key, &entry.value),
             )
         })
-        .collect())
+        .collect();
+    Ok((values, refused))
 }
 
-/// The job of `setting.diff` with a file.
+/// The job of `setting.diff` with a file: each file read first, the work handed borrowed, so
+/// that a step run again from its start finds it whole.
 pub(crate) fn diff_run(
     result: &mut DiffResult,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
-    let index = catalog(ctx.registry())?.index().clone();
-    let work = ctx
+    let index = catalog(ctx.registry())?.index();
+    let (paths, limits) = ctx
         .handed()
-        .and_then(|handed| handed.downcast_mut::<DiffWork>())
-        .map(core::mem::take)
+        .and_then(|handed| handed.downcast_ref::<DiffWork>())
+        .map(|work| {
+            let path = |side: &Side| match side {
+                Side::File(_, path) => Some(path.clone()),
+                Side::Values(_) => None,
+            };
+            ([path(&work.a), path(&work.b)], work.read.limits)
+        })
         .ok_or_else(internal)?;
-    // The work was taken out of the job: the values given are moved, not copied.
-    let DiffWork { a, b, read } = work;
-    let side = |side: Side, ctx: &mut JobCtx<'_>| match side {
-        Side::Values(values) => Ok(values),
-        Side::File(path) => file_values(ctx, &path, &read, &index),
-    };
-    let a = side(a, ctx)?;
-    let b = side(b, ctx)?;
-    result.differences = differences(a, b);
-    Ok(JobStep::Done)
-}
-
-impl Default for DiffWork {
-    fn default() -> Self {
-        Self {
-            a: Side::Values(Vec::new()),
-            b: Side::Values(Vec::new()),
-            read: FileRead {
-                paths: Vec::new(),
-                own: RegistrySettings::default(),
-                limits: FileLimits::default(),
-            },
+    let mut texts: [ReadText; 2] = [None, None];
+    for (text, path) in texts.iter_mut().zip(&paths) {
+        if let Some(path) = path {
+            *text = Some(read_existing(ctx, path, &limits)?);
         }
     }
+    let work = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_ref::<DiffWork>())
+        .ok_or_else(internal)?;
+    let mut refused = Vec::new();
+    let mut side = |side: &Side, text: &ReadText| match (side, text) {
+        (Side::Values(values), _) => Ok(values.clone()),
+        (Side::File(layer, path), Some(text)) => {
+            let (values, errors) = file_values(*layer, path, text, &work.read, index)?;
+            refused.extend(errors);
+            Ok(values)
+        }
+        (Side::File(..), None) => Err(internal()),
+    };
+    let a = side(&work.a, &texts[0])?;
+    let b = side(&work.b, &texts[1])?;
+    *result = DiffResult {
+        differences: differences(a, b),
+        refused,
+    };
+    Ok(JobStep::Done)
 }
 
 // ----- setting.file.check ------------------------------------------------------------------
@@ -655,8 +843,11 @@ pub(crate) fn check_prepare(
 ) -> Result<Prepared, CommandError> {
     if let Some(path) = &args.path {
         let path = storage_path(path)?;
+        let place = published_place(ctx);
         let read = ctx
-            .with_module_state::<SettingsService, _>(|service| FileRead::of(service, vec![path]))
+            .with_module_state::<SettingsService, _>(|service| {
+                FileRead::of(service, vec![path], place.as_ref())
+            })
             .map_err(|_| no_service())?;
         return Ok(Prepared::Job(Box::new(read)));
     }
@@ -701,24 +892,21 @@ fn masked(registry: &SettingsRegistry) -> Vec<Finding> {
 }
 
 /// The job of `setting.file.check {path}`: every error with its line and column, the entries
-/// of absent modules kept, the conflicts of a merge left.
+/// of absent modules kept, the conflicts of a merge left; the file read as the source it feeds.
+/// The answer is set whole once the file is read: a step run again answers once, and a read
+/// that answers later is never a finding.
 pub(crate) fn check_run(
     result: &mut CheckResult,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
-    let index = catalog(ctx.registry())?.index().clone();
-    let read = ctx
+    let index = catalog(ctx.registry())?.index();
+    let ((layer, path), limits) = ctx
         .handed()
         .and_then(|handed| handed.downcast_ref::<FileRead>())
-        .map(|read| FileRead {
-            paths: read.paths.clone(),
-            own: read.own.clone(),
-            limits: read.limits,
-        })
+        .and_then(|read| Some((read.paths.first()?.clone(), read.limits)))
         .ok_or_else(internal)?;
-    let path = read.paths.first().cloned().ok_or_else(internal)?;
     let file = path.to_text();
-    let text = match read_settings_text(&mut ctx.files(), &path, &read.limits) {
+    let text = match read_settings_text(&mut ctx.files(), &path, &limits) {
         Ok(Some(text)) => text,
         Ok(None) => {
             return Err(failure(
@@ -726,27 +914,37 @@ pub(crate) fn check_run(
                 format!("{file}: no such file"),
             ));
         }
+        // The storage answers later: the step runs again once it has.
+        Err(SettingsFileError::Storage(error)) if error.waiting => {
+            return Err(settings_file_error(&SettingsFileError::Storage(error)));
+        }
         Err(error) => {
-            result.findings.push(Finding {
+            result.findings = vec![Finding {
                 code: error.code().to_string(),
                 file,
                 line: 0,
                 column: 0,
                 message: error.to_string(),
-            });
+            }];
             return Ok(JobStep::Done);
         }
     };
+    let read = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_ref::<FileRead>())
+        .ok_or_else(internal)?;
     let parsed = parse_file(
         &path,
-        FileLayer::Session,
+        layer,
         &text.text,
         text.content,
-        (&index, &read.own, &read.limits),
+        (index, &read.own, &read.limits),
     )?;
-    result
-        .findings
-        .extend(parsed.errors.iter().map(|error| finding(&file, error)));
+    result.findings = parsed
+        .errors
+        .iter()
+        .map(|error| finding(&file, error))
+        .collect();
     result
         .findings
         .extend(parsed.kept.iter().map(|kept| Finding {
@@ -881,11 +1079,7 @@ pub(crate) fn merge_check(
 fn known_files(registry: &SettingsRegistry, place: Option<&UserFilePlace>) -> Vec<FileWork> {
     let mut files = Vec::new();
     let mut add = |layer: FileLayer, snapshot: &SourceSnapshot| {
-        if let Some(path) = snapshot
-            .origin
-            .as_ref()
-            .and_then(|origin| StoragePath::parse(&origin.path))
-        {
+        if let Some(path) = path_of(snapshot) {
             files.push(FileWork::of(
                 layer,
                 path,
@@ -894,12 +1088,8 @@ fn known_files(registry: &SettingsRegistry, place: Option<&UserFilePlace>) -> Ve
             ));
         }
     };
-    add(FileLayer::Project, &registry.project);
-    for platform in &registry.platforms {
-        add(FileLayer::Platform(platform.name), &platform.snapshot);
-    }
-    for (layer, snapshot) in &registry.profile_files {
-        add(*layer, snapshot);
+    for (layer, snapshot) in author_files(registry) {
+        add(layer, snapshot);
     }
     for context in &registry.users {
         if let crate::registry::ContextName::User(id) = context.name {
@@ -960,7 +1150,10 @@ pub(crate) fn migrate_work(
             file.change = FileChange::Migrate;
             file
         }
-        None => FileWork::of(FileLayer::Session, path, None, FileChange::Migrate).unswapped(),
+        None => {
+            let layer = layer_of(service.registry(), &path, place);
+            FileWork::of(layer, path, None, FileChange::Migrate).unswapped()
+        }
     };
     Ok(AuthorWork::new(service, vec![file]))
 }
@@ -1080,25 +1273,7 @@ impl MachineWork {
         let registry = service.registry();
         // Only the layer and the path of each file of the form: nothing else of it is copied
         // at S2.
-        let path_of = |snapshot: &SourceSnapshot| {
-            snapshot
-                .origin
-                .as_ref()
-                .and_then(|origin| StoragePath::parse(&origin.path))
-        };
-        let files = core::iter::once((FileLayer::Project, &registry.project))
-            .chain(
-                registry
-                    .platforms
-                    .iter()
-                    .map(|platform| (FileLayer::Platform(platform.name), &platform.snapshot)),
-            )
-            .chain(
-                registry
-                    .profile_files
-                    .iter()
-                    .map(|(layer, snapshot)| (*layer, snapshot)),
-            )
+        let files = author_files(registry)
             .filter_map(|(layer, snapshot)| Some((layer, path_of(snapshot)?)))
             .collect();
         Self {
@@ -1107,47 +1282,102 @@ impl MachineWork {
             profile: registry.profile,
             derived: registry.derived_facts.clone(),
             files,
-            read: FileRead::of(service, Vec::new()),
+            read: FileRead::of(service, Vec::new(), None),
         }
     }
+}
 
-    /// The work handed to a job, taken out of it: the job then reads its files.
-    fn take(&mut self) -> Self {
-        Self {
-            machines: core::mem::take(&mut self.machines),
-            prefix: self.prefix.take(),
-            profile: self.profile,
-            derived: core::mem::take(&mut self.derived),
-            files: core::mem::take(&mut self.files),
-            read: FileRead {
-                paths: Vec::new(),
-                own: self.read.own.clone(),
-                limits: self.read.limits,
-            },
+/// The files of the form a job was handed (`form` finds it in what was handed), read then
+/// parsed: the form stays where it was handed, so that a step run again from its start finds
+/// it whole.
+fn read_form_files(
+    ctx: &mut JobCtx<'_>,
+    index: &DeclIndex,
+    form: fn(&(dyn core::any::Any + Send)) -> Option<&MachineWork>,
+) -> Result<Vec<ParsedSettingsFile>, CommandError> {
+    let (paths, limits) = ctx
+        .handed()
+        .and_then(|handed| form(handed))
+        .map(|work| (work.files.clone(), work.read.limits))
+        .ok_or_else(internal)?;
+    let mut texts = Vec::with_capacity(paths.len());
+    for (layer, path) in &paths {
+        if let Some(text) = read_settings_text(&mut ctx.files(), path, &limits)
+            .map_err(|error| settings_file_error(&error))?
+        {
+            texts.push((*layer, path, text));
         }
     }
+    let work = ctx
+        .handed()
+        .and_then(|handed| form(handed))
+        .ok_or_else(internal)?;
+    texts
+        .iter()
+        .map(|(layer, path, text)| {
+            parse_file(
+                path,
+                *layer,
+                &text.text,
+                text.content,
+                (index, &work.read.own, &work.read.limits),
+            )
+        })
+        .collect()
+}
 
-    /// The files of the form, read and parsed by the job.
-    fn read_files(
-        &self,
-        ctx: &mut JobCtx<'_>,
-        index: &DeclIndex,
-    ) -> Result<Vec<ParsedSettingsFile>, CommandError> {
-        let mut files = Vec::with_capacity(self.files.len());
-        for (layer, path) in &self.files {
-            if let Some(text) = read_settings_text(&mut ctx.files(), path, &self.read.limits)
-                .map_err(|error| settings_file_error(&error))?
-            {
-                files.push(parse_file(
-                    path,
-                    *layer,
-                    &text.text,
-                    text.content,
-                    (index, &self.read.own, &self.read.limits),
-                )?);
+/// What every registry of a check is declared with, the same for each machine: made once per
+/// job.
+struct FreezeForm {
+    /// The sets of keys, from the names of the settings per key.
+    key_sets: Vec<(&'static str, Vec<NameKey>)>,
+    /// The sets declared, each once, with their module.
+    sets: Vec<(t3dd_base::ModuleName, &'static crate::decl::SettingSetDecl)>,
+}
+
+impl FreezeForm {
+    /// The form of the declarations of `index`.
+    fn of(index: &DeclIndex) -> Self {
+        let mut key_sets: Vec<(&'static str, Vec<NameKey>)> = Vec::new();
+        for key in (0..index.len()).filter_map(crate::registry::key_at) {
+            let (Some(decl), Some(_)) = (index.decl(key), index.key_slot(key)) else {
+                continue;
+            };
+            let (Some(set_name), Some(stem)) = (decl.keys, decl.name.strip_suffix('*')) else {
+                continue;
+            };
+            let Some(own) = index
+                .name(key)
+                .strip_prefix(stem)
+                .and_then(|name| NameKey::new(name).ok())
+            else {
+                continue;
+            };
+            match key_sets.iter_mut().find(|(held, _)| *held == set_name) {
+                Some((_, keys)) => keys.push(own),
+                None => key_sets.push((set_name, vec![own])),
             }
         }
-        Ok(files)
+        // The sets added, by the address of their static declaration: the set of the registry
+        // is added by the builder itself.
+        let own_set = core::ptr::from_ref(crate::registry::own_set()).addr();
+        let mut sets: Vec<(t3dd_base::ModuleName, &'static crate::decl::SettingSetDecl)> =
+            Vec::new();
+        for key in (0..index.len()).filter_map(crate::registry::key_at) {
+            let (Some((set, _)), Some(module)) = (index.location(key), index.module(key)) else {
+                continue;
+            };
+            let address = core::ptr::from_ref(set).addr();
+            if address == own_set
+                || sets
+                    .iter()
+                    .any(|(_, held)| core::ptr::from_ref(*held).addr() == address)
+            {
+                continue;
+            }
+            sets.push((module, set));
+        }
+        Self { key_sets, sets }
     }
 }
 
@@ -1159,6 +1389,7 @@ static NO_DIRECTORY: &[KnownModule] = &[];
 /// facts of the machine.
 fn freeze_for(
     index: &DeclIndex,
+    form: &FreezeForm,
     work: &MachineWork,
     machine: &crate::synthetic::SyntheticMachine,
     files: &[ParsedSettingsFile],
@@ -1167,46 +1398,14 @@ fn freeze_for(
         .host()
         .map_or(t3dd_base::HostKind::Game, |host| host.host);
     let mut builder = crate::registry::SettingsBuilder::new(NO_DIRECTORY, host, work.profile);
-    // The sets of keys, from the names of the settings per key.
-    let mut key_sets: Vec<(&'static str, Vec<NameKey>)> = Vec::new();
-    for key in (0..index.len()).filter_map(crate::registry::key_at) {
-        let (Some(decl), Some(_)) = (index.decl(key), index.key_slot(key)) else {
-            continue;
-        };
-        let (Some(set_name), Some(stem)) = (decl.keys, decl.name.strip_suffix('*')) else {
-            continue;
-        };
-        let Some(own) = index
-            .name(key)
-            .strip_prefix(stem)
-            .and_then(|name| NameKey::new(name).ok())
-        else {
-            continue;
-        };
-        match key_sets.iter_mut().find(|(held, _)| *held == set_name) {
-            Some((_, keys)) => keys.push(own),
-            None => key_sets.push((set_name, vec![own])),
-        }
-    }
-    for (name, keys) in &key_sets {
+    for (name, keys) in &form.key_sets {
         builder.declare_keys(name, keys);
     }
     for (name, reads) in &work.derived {
         builder.declare_derived_fact(name, reads);
     }
-    // The sets added, by the address of their static declaration: the set of the registry is
-    // added by the builder itself.
-    let mut added: Vec<usize> = vec![core::ptr::from_ref(crate::registry::own_set()).addr()];
-    for key in (0..index.len()).filter_map(crate::registry::key_at) {
-        let (Some((set, _)), Some(module)) = (index.location(key), index.module(key)) else {
-            continue;
-        };
-        let address = core::ptr::from_ref(set).addr();
-        if added.contains(&address) {
-            continue;
-        }
-        added.push(address);
-        builder.add_set(module, set)?;
+    for (module, set) in &form.sets {
+        builder.add_set(*module, set)?;
     }
     builder.add_facts(machine.facts.clone());
     for file in files {
@@ -1221,19 +1420,20 @@ pub(crate) fn machine_run(
     result: &mut MachineCheck,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
-    let index = catalog(ctx.registry())?.index().clone();
+    let index = catalog(ctx.registry())?.index();
+    let files = read_form_files(ctx, index, |handed| handed.downcast_ref::<MachineWork>())?;
     let work = ctx
         .handed()
-        .and_then(|handed| handed.downcast_mut::<MachineWork>())
-        .map(MachineWork::take)
+        .and_then(|handed| handed.downcast_ref::<MachineWork>())
         .ok_or_else(internal)?;
-    let files = work.read_files(ctx, &index)?;
+    let form = FreezeForm::of(index);
+    let mut rows = Vec::with_capacity(work.machines.len());
     for machine in &work.machines {
         let mut row = MachineRow {
             machine: String::from(machine.name),
             ..MachineRow::default()
         };
-        match freeze_for(&index, &work, machine, &files) {
+        match freeze_for(index, &form, work, machine, &files) {
             Ok((registry, report)) => {
                 row.platforms = registry
                     .applying
@@ -1264,8 +1464,12 @@ pub(crate) fn machine_run(
                         row.clamped.push(String::from(registry.name(key)));
                     }
                 }
-                row.errors
-                    .extend(report.file_errors.iter().map(|error| finding("", error)));
+                row.errors.extend(
+                    report
+                        .file_errors
+                        .iter()
+                        .map(|error| finding(&error_file(index, &files, error), error)),
+                );
                 row.errors.extend(report.notes.iter().map(|note| Finding {
                     code: note.code.to_string(),
                     file: String::new(),
@@ -1284,9 +1488,26 @@ pub(crate) fn machine_run(
                 message: error.to_string(),
             }),
         }
-        result.machines.push(row);
+        rows.push(row);
     }
+    result.machines = rows;
     Ok(JobStep::Done)
+}
+
+/// The file an error of a freeze comes from, among the files read: the one whose reading gave
+/// it, or the one that writes the setting it names at its place; empty when none does.
+fn error_file(index: &DeclIndex, files: &[ParsedSettingsFile], error: &FileError) -> String {
+    let named = |file: &ParsedSettingsFile| {
+        file.errors.contains(error)
+            || file
+                .values
+                .iter()
+                .any(|entry| entry.at == error.at && index.name(entry.key) == &*error.message)
+    };
+    files
+        .iter()
+        .find(|file| named(file))
+        .map_or_else(String::new, |file| String::from(&*file.origin.path))
 }
 
 // ----- setting.get {facts} -----------------------------------------------------------------
@@ -1299,7 +1520,10 @@ const PREVIEW_MACHINE: &str = "preview";
 /// and the names asked.
 pub(crate) struct PreviewWork {
     form: MachineWork,
-    names: Vec<String>,
+    /// The call, without its facts: the names, the prefix, its page.
+    args: GetArgs,
+    /// `setting.list_page_size` of the moment.
+    page_size: u32,
 }
 
 /// `setting.get`, prepared at S2: without facts, the states answered at once from the
@@ -1312,8 +1536,9 @@ pub(crate) fn get_prepare(
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
     if args.facts.is_empty() {
+        let by_name = crate::commands::answer::search(ctx.registry())?.by_name();
         *result = ctx
-            .with_module_state::<SettingsService, _>(|service| observe::get(service, args))
+            .with_module_state::<SettingsService, _>(|service| observe::get(service, by_name, args))
             .map_err(|_| no_service())??;
         return Ok(Prepared::Answered(Applied::Unchanged));
     }
@@ -1337,7 +1562,11 @@ pub(crate) fn get_prepare(
             };
             Ok::<_, CommandError>(PreviewWork {
                 form: MachineWork::of(service, vec![machine], args.prefix.clone()),
-                names: args.names.clone(),
+                args: GetArgs {
+                    facts: Vec::new(),
+                    ..args.clone()
+                },
+                page_size: service.file_settings().list_page_size,
             })
         })
         .map_err(|_| no_service())??;
@@ -1350,23 +1579,30 @@ pub(crate) fn get_run(
     result: &mut GetResult,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
-    let index = catalog(ctx.registry())?.index().clone();
-    let (form, names) = ctx
+    let index = catalog(ctx.registry())?.index();
+    let files = read_form_files(ctx, index, |handed| {
+        handed.downcast_ref::<PreviewWork>().map(|work| &work.form)
+    })?;
+    let work = ctx
         .handed()
-        .and_then(|handed| handed.downcast_mut::<PreviewWork>())
-        .map(|work| (work.form.take(), core::mem::take(&mut work.names)))
+        .and_then(|handed| handed.downcast_ref::<PreviewWork>())
         .ok_or_else(internal)?;
-    let files = form.read_files(ctx, &index)?;
-    let [machine] = form.machines.as_slice() else {
+    let [machine] = work.form.machines.as_slice() else {
         return Err(internal());
     };
-    let (registry, _) = freeze_for(&index, &form, machine, &files).map_err(|error| {
+    let form = FreezeForm::of(index);
+    let (registry, _) = freeze_for(index, &form, &work.form, machine, &files).map_err(|error| {
         failure(
             error.code().unwrap_or(t3dd_command::codes::INTERNAL),
             format!("{PREVIEW_MACHINE}: {error}"),
         )
     })?;
-    *result = observe::get_in(&registry, &names, form.prefix.as_deref())?;
+    // The order of the names of the registry frozen here, made in the job.
+    let mut by_name: Vec<SettingKey> = (0..registry.len())
+        .filter_map(crate::registry::key_at)
+        .collect();
+    by_name.sort_unstable_by(|a, b| registry.name(*a).cmp(registry.name(*b)));
+    *result = observe::get_in(&registry, &by_name, &work.args, work.page_size)?;
     Ok(JobStep::Done)
 }
 

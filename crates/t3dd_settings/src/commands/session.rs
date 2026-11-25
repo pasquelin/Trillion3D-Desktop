@@ -50,7 +50,9 @@ pub(crate) fn write_request(
     })
 }
 
-/// The state a write reads back, and the version it goes out in.
+/// The state a write reads back, and the version it goes out in: the row `setting.get` gives
+/// for the context written (its target, its limit, what its rule reads), with the value, the
+/// position and the wait the write gives (a dry run's, which poses nothing, included).
 pub(crate) fn written(
     registry: &SettingsRegistry,
     target: &str,
@@ -58,15 +60,19 @@ pub(crate) fn written(
 ) -> Written {
     let mut texts = ValueTexts::new(registry.decl_index());
     let key = outcome.key;
-    let address = target.split_once('@').map_or("", |(_, address)| address);
+    let mut rows = Vec::new();
+    let read = target_of(registry, target).and_then(|(key, address)| {
+        states_of(registry, &mut texts, key, address, target, &mut rows)
+    });
+    let row = read.ok().and_then(|()| rows.into_iter().next());
+    let (target, limit, derived_reads) = row.map_or_else(
+        || (String::new(), Vec::new(), Vec::new()),
+        |row| (row.target, row.limit, row.derived_reads),
+    );
     Written {
         state: SettingState {
             name: String::from(registry.name(key)),
-            target: if address.is_empty() {
-                String::new()
-            } else {
-                format!("@{address}")
-            },
+            target,
             value: texts.value(key, &outcome.value),
             running: outcome
                 .running
@@ -74,9 +80,9 @@ pub(crate) fn written(
                 .map(|value| texts.value(key, value)),
             waits_for: outcome.pending.map(reload_text),
             position: position_text(registry, outcome.position),
-            limit: Vec::new(),
+            limit,
             clamped: outcome.clamped,
-            derived_reads: Vec::new(),
+            derived_reads,
             module_on: !outcome.module_off,
         },
         version: outcome.version,
@@ -147,7 +153,8 @@ pub(crate) fn write_plan(
         .map_or_else(String::new, |value| texts.value(key, value));
     let after = texts.value(key, &outcome.value);
     let mut changes = Vec::new();
-    if let Some(info) = registry.info(key) {
+    let changes_field = outcome.status == WriteStatus::Done && outcome.masked_by.is_none();
+    if let Some(info) = registry.info(key).filter(|_| changes_field) {
         let set = registry
             .sets
             .get(info.set)
@@ -199,17 +206,39 @@ pub(crate) fn clear_requests(
             source,
         })
         .collect();
+    if args.all {
+        // Every entry: the names and the prefix say nothing more.
+        requests.clear();
+        requests.push(ClearRequest {
+            what: ClearWhat::All,
+            source,
+        });
+        return Ok(requests);
+    }
     if let Some(prefix) = &args.prefix {
+        // A common name under the prefix is cleared by it: it is not counted twice.
+        requests.retain(|request| match &request.what {
+            ClearWhat::One(SettingTarget::Name(name)) => {
+                name.contains('@') || !name.starts_with(prefix.as_str())
+            }
+            _ => true,
+        });
         requests.push(ClearRequest {
             what: ClearWhat::Prefix(Box::from(prefix.as_str())),
             source,
         });
     }
-    if args.all {
-        requests.push(ClearRequest {
-            what: ClearWhat::All,
-            source,
-        });
+    // A name given twice is one clear.
+    let mut at = 0;
+    while at < requests.len() {
+        let twice = requests[..at]
+            .iter()
+            .any(|before| clear_name(before) == clear_name(&requests[at]));
+        if twice {
+            requests.remove(at);
+        } else {
+            at += 1;
+        }
     }
     if requests.is_empty() {
         return Err(nothing_named());
@@ -225,15 +254,24 @@ fn clear_name(request: &ClearRequest) -> &str {
     }
 }
 
-/// The clears of `args` in `source`, in the pass, and the values that show again.
+/// The clears of `args` in `source`, in the pass, and the values that show again: all or
+/// nothing, every clear checked by the registry before one is posed (`docs/design/reglages.md`,
+/// amendment 18, point 5).
 pub(crate) fn clear(
     service: &mut SettingsService,
     call: InvocationId,
     args: &NamesArgs,
     source: Source,
 ) -> Result<Cleared, CommandError> {
+    let requests = clear_requests(args, source)?;
+    let registry = service.registry();
+    for request in &requests {
+        registry
+            .try_clear(request)
+            .map_err(|refusal| refusal_error(registry, clear_name(request), &refusal))?;
+    }
     let mut removed = 0;
-    for request in clear_requests(args, source)? {
+    for request in requests {
         let name = String::from(clear_name(&request));
         match service.apply_call(call, SettingsEntry::Clear(request)) {
             ReplyOutcome::Cleared(Ok(ClearOutcome { removed: count })) => removed += count,
@@ -406,7 +444,7 @@ fn facts_plan<'n>(registry: &SettingsRegistry, names: impl Iterator<Item = &'n s
             registry
                 .fact_readers
                 .iter()
-                .filter(|(read, _)| *read == name)
+                .filter(|(read, _)| crate::fact::name_matches(read, name))
                 .map(|(_, key)| format!("reads it: {}", registry.name(*key))),
         );
     }

@@ -15,7 +15,9 @@ use crate::error::CommandError;
 use crate::history::StepSink;
 use crate::ids::{DocumentId, GestureId, StepScope};
 use crate::jobs::JobControl;
-use crate::persist::{FileWrite, StorageCalls, StorageLog, WrittenFiles};
+use crate::persist::{
+    FileWrite, RemovedFile, RemovedFiles, StorageCalls, StorageLog, StoragePath, WrittenFiles, io,
+};
 use crate::play::PlayStamp;
 use crate::registry::Registry;
 
@@ -149,7 +151,7 @@ pub struct CallSite<'a> {
     pub(crate) prepared: Option<&'a mut crate::envelope::PreparedCall>,
 }
 
-impl CallSite<'_> {
+impl<'a> CallSite<'a> {
     /// The files (docs/design/commandes.md §3.18.7). In a job, through the log of this
     /// handler; on a thread of a frame there are none: the call goes on as a job, where the
     /// handler runs again from its start. A handler therefore reaches its files before it
@@ -162,8 +164,10 @@ impl CallSite<'_> {
         }
     }
 
-    /// The registry, for the commands of the registry itself.
-    pub fn registry(&self) -> &Registry {
+    /// The registry, for the commands of the registry itself: for the whole life of the
+    /// call, what a handler reads of it (a state published) is borrowed while it also uses
+    /// its context.
+    pub fn registry(&self) -> &'a Registry {
         self.registry
     }
 
@@ -249,8 +253,8 @@ impl<'a> ControlCtx<'a> {
         &mut self.site
     }
 
-    /// The registry.
-    pub fn registry(&self) -> &Registry {
+    /// The registry, for the whole life of the call (see `CallSite::registry`).
+    pub fn registry(&self) -> &'a Registry {
         self.site.registry
     }
 
@@ -527,7 +531,7 @@ pub struct JobCtx<'a> {
     pub(crate) prepared: Option<&'a mut crate::envelope::PreparedCall>,
 }
 
-impl JobCtx<'_> {
+impl<'a> JobCtx<'a> {
     /// Whether a cancellation was asked: the job stops between two steps.
     pub fn is_cancelled(&self) -> bool {
         self.control.is_cancelled(self.registry)
@@ -632,8 +636,50 @@ impl JobCtx<'_> {
         Ok(written)
     }
 
-    /// The registry.
-    pub fn registry(&self) -> &Registry {
+    /// Removes files, for a job of class `persist`, the last version of each kept in the
+    /// common store of copies (`persist::remove_files`). In a dry run nothing is touched: the
+    /// answer names the files that exist, without copies (`RemovedFiles::dry_run`).
+    pub fn remove_files(&mut self, paths: &[&StoragePath]) -> Result<RemovedFiles, CommandError> {
+        if self.dry_run() {
+            let mut planned = RemovedFiles {
+                dry_run: true,
+                ..RemovedFiles::default()
+            };
+            for path in paths {
+                if self.files().exists(path).map_err(io)? {
+                    planned.files.push(RemovedFile {
+                        path: (*path).clone(),
+                        backup: None,
+                    });
+                }
+            }
+            return Ok(planned);
+        }
+        let registry = self.registry;
+        let removed = registry.remove_files(&mut self.files(), paths)?;
+        if !removed.resumed.is_empty() {
+            self.warnings.push(codes::WRITE_INTERRUPTED);
+        }
+        if !removed.unreadable_records.is_empty() {
+            self.warnings.push(codes::RECORD_UNREADABLE);
+        }
+        if !removed.copies_left.is_empty() {
+            self.warnings.push(codes::IO_FAILED);
+        }
+        for outcome in &removed.resumed {
+            registry.write_resumed(
+                self.control.track,
+                t3dd_base::TickIndex(0),
+                self.control.invocation,
+                outcome,
+            );
+        }
+        Ok(removed)
+    }
+
+    /// The registry, for the whole life of the context: what a job reads of it (a catalogue
+    /// published) is borrowed while the job also uses its files.
+    pub fn registry(&self) -> &'a Registry {
         self.registry
     }
 }
