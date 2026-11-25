@@ -358,7 +358,20 @@ fn a_batch_applied_once_takes_nothing_more() -> Outcome {
         batch.local_reference(section, 0).err(),
         Some(EcsError::Busy)
     );
-    assert!(batch.column(section, position).is_err());
+    assert_eq!(batch.column(section, position).err(), Some(EcsError::Busy));
+    let part_of = key::<PartOf>(&world)?;
+    assert_eq!(
+        batch
+            .link(part_of, (section, 0), (section, 1), &PartOf)
+            .err(),
+        Some(EcsError::Busy)
+    );
+    assert_eq!(
+        batch
+            .use_reserved(section, &[EntityHandle::DANGLING; 4])
+            .err(),
+        Some(EcsError::Busy)
+    );
     apply_all(&mut world, &mut batch, BatchOrigin::World)?;
     assert_eq!(world.status()?.entities, 4);
     Ok(())
@@ -403,9 +416,7 @@ fn extract_moves_a_value_the_reflection_cannot_make() -> Outcome {
         Some(EcsError::Reflect(t3dd_reflect::ReflectError::TypeMismatch))
     );
     // A move takes the value itself, never a copy: it arrives, its reference made local.
-    let mut to = World::new(&types, &rules(16_384))?;
-    let (census, observer) = Census::new();
-    to.add_structure_observer(observer);
+    let (mut to, census, _) = crate::apply::deferred_world_with(&types, &rules(16_384), 0, 1)?;
     let mut batch = CreationBatch::new(to.types());
     from.extract(
         &ExtractSelection::entities(&[entity], &[]),

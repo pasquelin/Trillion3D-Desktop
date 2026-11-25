@@ -733,12 +733,6 @@ fn store_replay_allocates_nothing() -> Outcome {
     Ok(())
 }
 
-/// A world of `rules` whose ten thousand rows were made, then destroyed: their chunks wait in
-/// each column.
-fn emptied_world(rules: &t3dd_ecs::EcsRules) -> Result<World, EcsError> {
-    emptied_world_of(rules, true)
-}
-
 /// A world of `rules` whose ten thousand rows, of a position and of a velocity when
 /// `velocity`, were made, then destroyed.
 fn emptied_world_of(rules: &t3dd_ecs::EcsRules, velocity: bool) -> Result<World, EcsError> {
@@ -760,7 +754,7 @@ fn emptied_world_of(rules: &t3dd_ecs::EcsRules, velocity: bool) -> Result<World,
 #[test]
 fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
     let mut runner = Runner::start(2, None)?;
-    let world = emptied_world(&crate::support::rules(CHUNK_SIZES[0]))?;
+    let world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), true)?;
     let before = world.status()?.resident_bytes;
     let types = world.types().clone();
     let mut trim = trim_nodes(world.id(), &types);
@@ -795,7 +789,7 @@ fn trim_nodes_keep_everything_where_memory_never_returns() -> Outcome {
     let mut runner = Runner::start(2, None)?;
     let mut rules = crate::support::rules(CHUNK_SIZES[0]);
     rules.facts.returns_to_system = false;
-    let world = emptied_world(&rules)?;
+    let world = emptied_world_of(&rules, true)?;
     let types = world.types().clone();
     let mut trim = trim_nodes(world.id(), &types);
     let nodes = trim.take_nodes();
@@ -859,7 +853,6 @@ fn trimmed_after(
     rows: u32,
     by_nodes: bool,
 ) -> Result<(u64, u64), Box<dyn std::error::Error>> {
-    let mut runner = Runner::start(2, None)?;
     let mut world = emptied_world_of(&crate::support::rules(CHUNK_SIZES[0]), false)?;
     let position = crate::support::key::<crate::support::Position>(&world)?;
     if promised > 0 {
@@ -868,6 +861,7 @@ fn trimmed_after(
     // The world the lot gives back is read where it is, never replaced by another.
     let mut input;
     let (given, world): (u64, &mut World) = if by_nodes {
+        let mut runner = Runner::start(2, None)?;
         let types = world.types().clone();
         let mut trim = trim_nodes(world.id(), &types);
         let slot = runner.install(
@@ -893,7 +887,7 @@ fn trimmed_after(
     let mut outcome = Ok(());
     let allocations = allocation_counter::measure(|| {
         outcome = (0..rows).try_for_each(|at| {
-            let x = f32::from(u16::try_from(at).unwrap_or(0));
+            let x = f32::from(u16::try_from(at).map_err(|_| EcsError::Full)?);
             world
                 .create_now(&mut crate::support::Bundle::at(x))
                 .map(drop)
@@ -1089,6 +1083,7 @@ fn reduce_in_order_same_in_a_graph_at_any_count_of_workers() -> Outcome {
         // Warm: the second lot runs on the room of the first.
         for lot in 0..2 {
             ended.store(0, Ordering::Release);
+            planned.store(0, Ordering::Release);
             let mut back = None;
             let allocations = allocation_counter::measure(|| {
                 back = Some(runner.lot(slot, base, input));

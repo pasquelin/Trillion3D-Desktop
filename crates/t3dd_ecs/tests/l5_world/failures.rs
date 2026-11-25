@@ -248,8 +248,8 @@ fn set_refs_then_apply(
 ) -> Result<t3dd_ecs::ApplyReport, Box<dyn std::error::Error>> {
     let keys = crate::script::Keys::of(world)?;
     let position = key::<Position>(world)?;
-    let mut first = t3dd_base::FieldPath::EMPTY;
-    first.push(0)?;
+    // The first field of each type: `Position.x`, `Mood.level`, `Aims.target`.
+    let first = keys.target;
     let mut absent = t3dd_base::FieldPath::EMPTY;
     absent.push(3)?;
     let range = step.map(|base| t3dd_ecs::change::VersionRange {
