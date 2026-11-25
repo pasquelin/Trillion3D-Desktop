@@ -1160,7 +1160,7 @@ fn a_service_due_never_spins_the_loop_on_a_full_queue() {
 }
 
 /// Without a stage, the period of an image given to the scheduler is the step of the main
-/// track: another main track, of another step, gives its own once a lot is back.
+/// track: another main track, of another step, gives its own at the next cycle.
 #[test]
 fn the_period_follows_a_new_main_track() {
     within(|| {
@@ -1259,11 +1259,18 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
             status.run_refused[1] >= 1,
             "the service refused: {status:?}"
         );
+        // By the rule of the conductor itself: no slot free, to continue or to take back.
+        let first = rig
+            .conductor
+            .tracks()
+            .get(main)
+            .map(|track| track.clock.next_tick());
         assert!(
-            rig.conductor
+            first.is_some_and(|first| rig
+                .conductor
                 .ring(main)
-                .is_some_and(|ring| ring.free_slots() == 0),
-            "no slot for the steps"
+                .is_some_and(|ring| !ring.can_take_for_steps(first))),
+            "no slot for the steps: {status:?}"
         );
         assert_eq!(probe.count_of(main), played, "no step");
         // Tried again within a step at the latest, not sooner.

@@ -66,7 +66,8 @@ pub trait OutputStage: Send {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest>;
     /// When its next image is due, for the conductor's sleep; `None`: only on news.
     fn next_due(&self) -> Option<Nanos>;
-    /// Its cadence (`frame.output.rate_hz` of its scope); `None`: no cadence of its own.
+    /// Its cadence (`frame.output.rate_hz` of its scope); `None`: no cadence of its own. It
+    /// changes only in `image_done`, where the conductor reads it again.
     fn rate(&self) -> Option<Rate>;
     /// The graph of its image.
     fn graph(&self) -> GraphSlot;

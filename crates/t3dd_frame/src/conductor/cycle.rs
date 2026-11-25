@@ -579,7 +579,7 @@ impl FrameConductor {
     }
 
     /// The main track: the first added unless set. Its service lot carries the settings
-    /// service.
+    /// service. Set, the period of an image follows it from the next cycle.
     ///
     /// # Errors
     ///
