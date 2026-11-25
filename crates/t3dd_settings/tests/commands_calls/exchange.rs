@@ -470,10 +470,16 @@ fn a_reading_drops_a_change_of_a_player_file_not_yet_made() -> Outcome {
     });
     let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"7"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
-    // Read again before the write: the file says nothing, the change goes.
+    // Read again before the write: the file says nothing, the change goes, and with it the
+    // write that was due.
     let reload = host.run("setting.file.reload", "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
     assert_eq!(value(&mut host, "calls.count")?, "4");
+    assert!(
+        host.lent.service().user_saves().is_empty(),
+        "{:?}",
+        host.lent.service().user_saves()
+    );
     Ok(())
 }
 
@@ -488,14 +494,49 @@ fn a_player_file_of_any_name_is_read_as_json() -> Outcome {
     assert_eq!(set.status, Status::Done, "{set:?}");
     let save = host.run("setting.user.save", "{}");
     assert_eq!(save.status, Status::Done, "{save:?}");
+    // Changed by hand on the disk: read again, as JSON, whatever its name.
+    let path = StoragePath::new(StorageRoot::User, "player/prefs.cfg").ok_or("a path")?;
+    host.storage
+        .write(
+            &path,
+            b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":9}}",
+        )
+        .map_err(|_| "the file is written")?;
     let reload = host.run("setting.file.reload", "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert_eq!(value(&mut host, "calls.count")?, "9");
     let migrate = host.run(
         "setting.file.migrate",
         r#"{"path":"user:player/prefs.cfg"}"#,
     );
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
-    assert_eq!(value(&mut host, "calls.count")?, "6");
+    assert_eq!(value(&mut host, "calls.count")?, "9");
+    // Listed as what it is.
+    let list = host.run("setting.file.list", "{}");
+    let list = list.result_as::<FileList>().ok_or("the files")?;
+    assert!(
+        list.files
+            .iter()
+            .any(|row| row.path == "user:player/prefs.cfg" && row.format == "json"),
+        "{list:?}"
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "author-files"))]
+#[test]
+fn a_player_file_named_as_an_author_file_is_read_in_a_build_without_them() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        user_file: Some("player/settings.toml"),
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
     Ok(())
 }
 

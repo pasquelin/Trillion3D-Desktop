@@ -48,7 +48,7 @@ use crate::commands::service::SettingsService;
 use crate::decl::Source;
 use crate::file::{
     FileLimits, MigrationReport, SettingsFileError, SettingsFileFormat, SettingsText,
-    migrate_player_file, read_settings_text, settings_file_format,
+    migrate_player_file, read_settings_text,
 };
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::RegistrySettings;
@@ -186,7 +186,7 @@ impl FileWork {
     /// writes: by its extension, read as every file of settings is (`settings_file_format`),
     /// which a build without them refuses by `AUTHOR_FILES_ABSENT`.
     fn is_author_file(&self) -> bool {
-        match settings_file_format(&self.path.relative, 0) {
+        match crate::commands::files::file_format(&self.path.relative, self.layer) {
             Ok(format) => matches!(format, SettingsFileFormat::Toml),
             Err(error) => error.code == codes::AUTHOR_FILES_ABSENT,
         }
@@ -437,7 +437,7 @@ fn new_text(
         }
         FileChange::Migrate => {
             let read = read.ok_or_else(|| no_such_file(&file.path))?;
-            let format = crate::commands::files::file_format(&file.path, file.layer)
+            let format = crate::commands::files::file_format(&file.path.relative, file.layer)
                 .map_err(|error| invalid(error.code, String::from(error.message)))?;
             let (text, migrated) = match format {
                 SettingsFileFormat::Json => migrate_player_file(&read.text, index, context.limits)?,
@@ -564,7 +564,12 @@ fn run_work(
         };
         // Against the text read when it is what the registry holds and the call changed it or
         // edited it; otherwise every setting of both is taken as changed.
-        let against_read = held.is_some() && held == file.held && (text.is_some() || edited);
+        // A file of the player with a change not written yet never is: the registry holds
+        // more than it says.
+        let against_read = held.is_some()
+            && held == file.held
+            && (text.is_some() || edited)
+            && !file.pending;
         // Edited to the very text the registry holds: read once, nothing changed but the
         // settings the registry does not hold (`beyond_held`).
         let same_text = against_read && text.is_none();
@@ -710,6 +715,19 @@ pub(crate) fn apply(
         .with_module_state::<SettingsService, _>(|service| {
             if let Some(compiler) = compiler {
                 service.give_back_compiler(compiler);
+            }
+            // A file of the player read again with a change not written yet: the registry
+            // takes what the file says, the change goes, and nothing is due for it any more
+            // (`docs/design/reglages.md`, amendment 18, point 13).
+            if finished {
+                for profile in work
+                    .files
+                    .iter()
+                    .filter(|file| file.pending && file.change.reads_again())
+                    .filter_map(FileWork::player_file)
+                {
+                    service.forget_user_change(profile);
+                }
             }
             for profile in held_users {
                 service.release_user_file(profile);

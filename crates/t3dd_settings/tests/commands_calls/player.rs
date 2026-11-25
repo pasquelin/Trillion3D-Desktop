@@ -166,6 +166,79 @@ fn guest_alive(host: &mut Host) -> Result<bool, Box<dyn std::error::Error>> {
         .any(|row| row.profile == "guest"))
 }
 
+/// The value of `setting.user.follow_platform` for the profile `guest`, as text.
+fn guest_follows(host: &mut Host) -> Result<String, Box<dyn std::error::Error>> {
+    value(host, "setting.user.follow_platform@user:guest")
+}
+
+/// The other value of a boolean, as text.
+fn other(text: &str) -> &'static str {
+    if text == "true" { "false" } else { "true" }
+}
+
+#[test]
+fn a_profile_never_written_keeps_its_values_on_a_reading() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let created = host.run("setting.user.create", r#"{"profile":"guest"}"#);
+    assert_eq!(created.status, Status::Done, "{created:?}");
+    let chosen = other(&guest_follows(&mut host)?);
+    let set = host.run(
+        "setting.user.set",
+        &format!(r#"{{"name":"setting.user.follow_platform@user:guest","value":"{chosen}"}}"#),
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    // Read again before its first write: the profile has no file, nothing to read.
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert_eq!(guest_follows(&mut host)?, chosen);
+    // The write due makes the file, with the value.
+    let saved = host.run("setting.user.save", r#"{"profile":"guest"}"#);
+    let written = saved.result_as::<UserSaved>().ok_or("the file written")?;
+    let path = StoragePath::parse(&written.path).ok_or("a path")?;
+    let text = host.file(&path).ok_or("the file of the profile")?;
+    assert!(text.contains("setting.user.follow_platform"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_migration_of_a_profile_with_a_change_due_takes_the_file() -> Outcome {
+    let (mut host, path) = guest_written()?;
+    // The file of the profile, written by hand in a form its migration rewrites, read in.
+    let held = other(&guest_follows(&mut host)?);
+    let text = format!(
+        "{{\"format\":\"t3dd.settings.v1\",\"values\":{{\"setting.user.follow_platform\":{held}}}}}"
+    );
+    host.storage
+        .write(&path, text.as_bytes())
+        .map_err(|_| "the file is written")?;
+    let reload = host.run(
+        "setting.file.reload",
+        &format!(r#"{{"path":"{}"}}"#, path.to_text()),
+    );
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert_eq!(guest_follows(&mut host)?, held);
+    // A change not written yet, then the file migrated: the registry takes what the file says.
+    let set = host.run(
+        "setting.user.set",
+        &format!(
+            r#"{{"name":"setting.user.follow_platform@user:guest","value":"{}"}}"#,
+            other(held)
+        ),
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let migrate = host.run(
+        "setting.file.migrate",
+        &format!(r#"{{"path":"{}"}}"#, path.to_text()),
+    );
+    assert_eq!(migrate.status, Status::Done, "{migrate:?}");
+    assert_ne!(host.file(&path).ok_or("the file")?, text, "the migration rewrites it");
+    assert_eq!(guest_follows(&mut host)?, held);
+    Ok(())
+}
+
 #[test]
 fn user_remove_takes_the_file_then_the_profile() -> Outcome {
     let (mut host, path) = guest_written()?;

@@ -986,7 +986,7 @@ fn file_row(source: &str, snapshot: &SourceSnapshot) -> Option<FileRow> {
 
 /// The row of a file read from `origin`, which gave `entries` entries.
 fn origin_row(source: &str, origin: &crate::source::FileOrigin, entries: usize) -> FileRow {
-    let format = match crate::file::settings_file_format(&origin.path, 0) {
+    let format = match crate::commands::files::file_format(&origin.path, origin.layer) {
         Ok(crate::file::SettingsFileFormat::Json) => "json",
         _ => "toml",
     };

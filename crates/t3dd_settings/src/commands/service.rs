@@ -502,6 +502,14 @@ impl SettingsService {
         }
     }
 
+    /// Node S2, a reading of the file of `profile` took what the file says in place of a
+    /// change not written yet: nothing is due for it any more; let go, it is forgotten.
+    pub(crate) fn forget_user_change(&mut self, profile: Option<UserProfileId>) {
+        if let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) {
+            save.generation = 0;
+        }
+    }
+
     /// Node S2, a call that held the file of `profile` stops before its work starts: the file
     /// is let go as it was, its change due when it was.
     pub(crate) fn unhold_user_file(&mut self, profile: Option<UserProfileId>) {

@@ -71,7 +71,7 @@ pub(crate) fn parse_file(
         path: path.to_text().into_boxed_str(),
         content,
     };
-    let format = file_format(path, layer)
+    let format = file_format(&path.relative, layer)
         .map_err(|error| failure(error.code, String::from(error.message)))?;
     Ok(match format {
         SettingsFileFormat::Json => parse_player_file(text, origin, index, own, limits).0,
@@ -87,12 +87,12 @@ pub(crate) fn parse_file(
 /// is JSON whatever its name (`setting.user_file` names it freely); any other file by its
 /// extension (`settings_file_format`).
 pub(crate) fn file_format(
-    path: &StoragePath,
+    path: &str,
     layer: FileLayer,
 ) -> Result<SettingsFileFormat, crate::file::ArgumentError> {
     match layer {
         FileLayer::User | FileLayer::UserProfile(_) => Ok(SettingsFileFormat::Json),
-        _ => settings_file_format(&path.relative, 0),
+        _ => settings_file_format(path, 0),
     }
 }
 
@@ -486,7 +486,7 @@ pub(crate) fn import_run(
     // A dry run answers its plan: the file read (an unreadable one, or one of no known
     // format, refuses the call), nothing prepared, nothing counted.
     if ctx.dry_run() {
-        file_format(&path, FileLayer::Session)
+        file_format(&path.relative, FileLayer::Session)
             .map_err(|error| failure(error.code, String::from(error.message)))?;
         return Ok(JobStep::Done);
     }
@@ -1051,7 +1051,8 @@ pub(crate) fn merge_check(
 
 /// The files the registry reads, each with its layer, its path and what it holds; the file of
 /// the user from the place the facade published.
-fn known_files(registry: &SettingsRegistry, place: Option<&UserFilePlace>) -> Vec<FileWork> {
+fn known_files(service: &SettingsService, place: Option<&UserFilePlace>) -> Vec<FileWork> {
+    let registry = service.registry();
     let mut files = Vec::new();
     let mut add = |layer: FileLayer, snapshot: &SourceSnapshot| {
         if let Some(path) = path_of(snapshot) {
@@ -1094,6 +1095,15 @@ fn known_files(registry: &SettingsRegistry, place: Option<&UserFilePlace>) -> Ve
             .collect();
         files.push(user);
     }
+    // A file of the player whose profile has a change not written yet: the registry holds
+    // more than the file says, an equal hash (or a file absent both times) proves nothing.
+    // Read or migrated, it is taken whole, as the file says it (`docs/design/reglages.md`,
+    // amendment 18, points 8 and 13).
+    for file in &mut files {
+        if let Some(profile) = file.player_file() {
+            file.pending = service.user_generation(profile) != 0;
+        }
+    }
     files
 }
 
@@ -1103,34 +1113,9 @@ pub(crate) fn reload_work(
     args: &PathArgs,
     place: Option<&UserFilePlace>,
 ) -> Result<AuthorWork, CommandError> {
-    let mut files = known_files(service.registry(), place);
-    // A user profile never written yet, with a change due: its file is read too (absent, it
-    // gives an empty source).
-    if let Some(place) = place {
-        for context in &service.registry().users {
-            if let crate::registry::ContextName::User(id) = context.name
-                && context.own.origin.is_none()
-                && service.user_generation(Some(id)) != 0
-                && let Some(path) = place.profile_file(id)
-            {
-                files.push(FileWork::of(
-                    FileLayer::UserProfile(id),
-                    path,
-                    Some(&context.own),
-                    FileChange::Reload,
-                ));
-            }
-        }
-    }
-    // A file of the player whose profile has a change not written yet: the registry holds
-    // more than the file says, an equal hash (or a file absent both times) proves nothing.
-    // Read again whole, as the file says it (`docs/design/reglages.md`, amendment 18,
-    // point 8).
-    for file in &mut files {
-        if let Some(profile) = file.player_file() {
-            file.pending = service.user_generation(profile) != 0;
-        }
-    }
+    // A user profile that never had a file is not read: its starting values stay, and the
+    // write due makes its file (`docs/design/reglages.md`, amendment 18, point 13).
+    let mut files = known_files(service, place);
     if let Some(path) = &args.path {
         let wanted = storage_path(path)?;
         files.retain(|file| file.path == wanted);
@@ -1152,7 +1137,7 @@ pub(crate) fn migrate_work(
     place: Option<&UserFilePlace>,
 ) -> Result<AuthorWork, CommandError> {
     let path = storage_path(args.path.as_deref().unwrap_or_default())?;
-    let known = known_files(service.registry(), place)
+    let known = known_files(service, place)
         .into_iter()
         .find(|file| file.path == path);
     let file = match known {

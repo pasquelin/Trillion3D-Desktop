@@ -407,14 +407,24 @@ fn a_write_of_the_same_text_says_the_faults_of_the_file() -> Outcome {
         )],
         ..Start::default()
     });
-    // The value it holds written again: the text does not change, the fault is said as when
-    // it does.
+    // A dry run answers its plan, never the files: what it would refuse cannot differ from
+    // the real call's.
+    let dry = host.run_dry(
+        "setting.platform.set",
+        r#"{"platform":"small","name":"calls.count","value":"3"}"#,
+    );
+    assert!(dry.result_as::<FileWritten>().is_none(), "{dry:?}");
+    assert!(dry.result_as::<t3dd_command::Plan>().is_some(), "{dry:?}");
+    // The value it holds written again: the text does not change, nothing is written nor
+    // swapped, the fault is said as when it does.
     let set = host.run(
         "setting.platform.set",
         r#"{"platform":"small","name":"calls.count","value":"3"}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
     let set = set.result_as::<FileWritten>().ok_or("the files")?;
+    assert!(set.files.is_empty(), "{set:?}");
+    assert_eq!(set.changed, 0, "{set:?}");
     assert!(
         set.refused
             .iter()
