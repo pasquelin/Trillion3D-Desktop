@@ -125,6 +125,9 @@ pub struct SearchIndex {
     /// The table of synonyms by left word: the words its right words cut into, each with
     /// its forms, each once. Cut once, at the build; a search only looks words up.
     synonyms: FastMap<String, Vec<Vec<String>>>,
+    /// The stop words that are left words of the table, found once at the build: a search
+    /// looks up only these, most often none.
+    stop_lefts: Vec<String>,
 }
 
 /// One hit of a search.
@@ -191,6 +194,12 @@ impl SearchIndex {
         }
         // A left word whose right words are all stop words widens nothing.
         synonyms.retain(|_, widened| !widened.is_empty());
+        let stop_lefts = rules
+            .stop_words
+            .iter()
+            .filter(|stop| synonyms.contains_key(stop.as_str()))
+            .cloned()
+            .collect();
         Self {
             documents: index_documents,
             averages,
@@ -200,6 +209,7 @@ impl SearchIndex {
             k1: settings.bm25_k1,
             b: settings.bm25_b,
             synonyms,
+            stop_lefts,
         }
     }
 
@@ -276,14 +286,11 @@ impl SearchIndex {
             }
         }
         // A stop word is no term of the query, but it may be a left word.
-        for stop in &self.rules.stop_words {
-            let Some(widened) = self.synonyms.get(stop.as_str()) else {
-                continue;
-            };
+        for stop in &self.stop_lefts {
             let written = query
                 .split(|c: char| !c.is_alphanumeric())
                 .any(|word| word.chars().flat_map(char::to_lowercase).eq(stop.chars()));
-            if written {
+            if written && let Some(widened) = self.synonyms.get(stop.as_str()) {
                 add(terms, widened);
             }
         }
