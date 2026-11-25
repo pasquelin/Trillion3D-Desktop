@@ -75,6 +75,25 @@ pub struct ApplyReport {
     pub refused: u32,
 }
 
+impl ApplyReport {
+    /// The two reports of two applications, added.
+    pub(crate) fn merged(self, other: Self) -> Self {
+        Self {
+            records: self.records.saturating_add(other.records),
+            created: self.created.saturating_add(other.created),
+            destroyed: self.destroyed.saturating_add(other.destroyed),
+            row_moves: self.row_moves.saturating_add(other.row_moves),
+            cleared_archetypes: self
+                .cleared_archetypes
+                .saturating_add(other.cleared_archetypes),
+            relabeled_archetypes: self
+                .relabeled_archetypes
+                .saturating_add(other.relabeled_archetypes),
+            refused: self.refused.saturating_add(other.refused),
+        }
+    }
+}
+
 /// The counters of the deferred changes a world keeps for `world.status`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct ApplyCounters {

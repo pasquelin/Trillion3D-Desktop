@@ -83,8 +83,10 @@ fn a_store_busy_at_its_replay_is_replayed_by_the_next_call() -> Outcome {
         let _reading = share.read_store(position)?;
         assert_eq!(world.write_queued_now().err(), Some(EcsError::Busy));
     }
-    // The next call ends the application left, then applies what waits: the world is whole.
-    world.write_queued_now()?;
+    // The next call ends the application left, then applies what waits: the world is whole,
+    // and the report says what the application left did.
+    let report = world.write_queued_now()?;
+    assert_eq!((report.created, report.destroyed), (1, 1));
     assert_eq!(world.status()?.entities, 101);
     whole(&world, &census)?;
     assert_eq!(read::<Velocity>(&world, known[1])?, Velocity { x: 1.0 });

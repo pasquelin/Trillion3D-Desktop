@@ -359,10 +359,11 @@ impl World {
     ///
     /// An application a failed call left unfinished (a store read elsewhere) is ended first.
     pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError> {
-        self.end_application(false)?;
+        // The report of the application left, and of the new one, added: neither is lost.
+        let left = self.end_application(false)?;
         let planned = self.plan_application();
         let ended = self.end_application(false);
         planned?;
-        ended
+        ended.map(|report| left.merged(report))
     }
 }
