@@ -1,7 +1,7 @@
 # État du projet
 
 > À lire avant toute action. À mettre à jour à la fin de chaque étape, par un seul agent à
-> la fois. Dernière mise à jour : 2026-11-19 (**P1 : les huit designs sont VALIDÉS par le
+> la fois. Dernière mise à jour : 2026-11-25 (lots) ; 2026-11-19 (**P1 : les huit designs sont VALIDÉS par le
 > mainteneur (DEC-225), sans attendre leurs bancs (DEC-223, DEC-224) ; le code de P1 démarre
 > après la série de mesures de nuit, lancée par l'agent ; la conduite se fait dans Claude Code, et l'agent
 > qui conduit lance lui-même la relecture complète** ; **P0 accepté par le mainteneur, porte
@@ -17,15 +17,17 @@
 
 **Lots en cours, le 2026-11-25.** Arrêt du 2026-11-24 sur la limite hebdomadaire d'`opus`, puis
 reprise le 2026-11-25 à la demande du mainteneur (« je t'ai pas demandé de t'arrêter ») : les
-agents arrêtés ont été repris par un message. **`ecs-L4` est fusionné** (`647f2d12`), après trois
+agents arrêtés ont été repris par un message. **`frame-L2` est fusionné** (`ccdaeefa`) : le conducteur d'images, après quatorze tours de relecture (le quatorzième propre) et deux passages de conformité ; sa logique se prouve en temps simulé, les 9 tests au chrono ne tournent que dans l'étape nommée `frame-realtime` (frame.md amendement 9 point 34) ; trois retouches vont à `frame-L3` (point 35 : deux tests sensibles à la charge, un commentaire, un nombre écrit en dur) ; restent ouverts E6 (attente par futex jamais compilée ici, la CI de fin de chantier la compilera) et E13 (réveil sous Windows jusqu'à 50 ms en retard). **`ecs-L4` est fusionné** (`647f2d12`), après trois
 tours de relecture et deux passages de conformité (le second sur un trou du journal qui pouvait
 disparaître). **`commandes-L10` est fusionné** (`a20ce17b`) : 366 paires, la table livrée est vraiment le défaut ; ce que sa conformité a laissé va à `commandes-L10b` (amendement 29). **`commandes-L4` est fusionné** (`571c4ef6`) : le serveur MCP, après trois tours de relecture et quatre passages de conformité (amendement 30, points 1 à 12 ; ce qui revient à `commandes-L6` est sur sa ligne). **`scene-L8` est fusionné** (`56d21130`) : la comparaison, après quatre tours de relecture (le quatrième propre) et trois passages de conformité ; la lecture de l'identité par `World::stable_id_of` revient à `scene-L7` (`scene.md` amendement 18 point 10, `ecs.md` amendement 22 point 17). **Règle rappelée : la relecture complète continue jusqu'à un tour sans défaut réel** (`docs/agents/README.md`), pas de plafond de trois tours. Les autres lots :
 
 | Lot | Où il en est | Suite |
 |-----|--------------|-------|
-| `frame-L2` | cinq tours de relecture ; amendement 9 points 27 à 32 ; corrections du tour 5 en cours (bascule de l'image en `lockstep`, point 32 corrigé) | tour 6, conformité, contrôles sur une machine calme (et L2 ×20), fusion |
-| `reglages-L4b` | relecture complète tour 1 faite (98 constats, `reglages.md` amendement 18) ; corrections en cours, avec le retrait avec copie gardée (amendement 17 point 8) | tour 2, conformité, fusion |
-| `ecs-L5` | relecture complète tour 1 en cours (neuf zones, `fr-e5/zone-*.diff`) ; `ecs.md` amendement 22 (points 3, 13 et 17 à faire aux corrections) | corrections, tours, conformité, fusion |
+| `reglages-L4b` | neuf tours de relecture, le neuvième propre (amendement 18 points 1 à 14 ; étape `settings-no-default`) ; conformité en cours ; un petit défaut de coût à corriger avec elle (`profile_file`) | corrections de conformité, fusion |
+| `ecs-L5` | cinq tours de relecture, le cinquième propre (amendement 23 points 1 à 12) ; conformité : quatre écarts, tranchés par l'amendement 23 point 13 (borne des entités, lien `ordered` refusé, tests d'allocation des événements et de la copie des réglages, test d'identité entre architectures) ; corrections en cours | court passage de relecture et de conformité, fusion ; puis `ecs-L6` |
+| `ordonnanceur-L5` | quatre tours de relecture (amendement 25 points 1 à 15) ; tour 5 en cours | tours jusqu'à un tour propre, conformité, fusion |
+
+À faire traiter : le test `the_opening_call_cancelled_gets_no_answer_at_the_end` de `t3dd_mcp` (lot `commandes-L4`, fusionné) a échoué deux fois sous charge dans `test-all-features`, puis passé relancé : il dépend de la charge de la machine.
 
 Les dossiers `fr-*` sont dans le scratchpad de la session ; ils se perdent si la machine
 redémarre : dans ce cas, réécrire les diffs depuis les commits ci-dessus.

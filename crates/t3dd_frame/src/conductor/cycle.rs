@@ -1,0 +1,2903 @@
+//! The conductor and its cycle (`docs/design/frame.md` §3.5): read the clock once, take back
+//! the lots that came back, launch the lots due, sleep until the next deadline.
+
+use core::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use t3dd_base::{
+    FrameIndex, MonotonicClock, NameKey, NanoDuration, Nanos, Rate, TickIndex, TrackId,
+};
+use t3dd_ecs::World;
+use t3dd_settings::commands::SettingsService;
+use t3dd_settings::{PublishTarget, PublishedCopies};
+use t3dd_tasks::{
+    AttachedThread, Band, BoundGraph, GraphError, GraphSlot, PortId, RunInput, RunOutcome,
+    RunReport, Scheduler, TaskError, VersionBase,
+};
+
+use super::config::{ConductorDrive, FrameSettings};
+use super::errors;
+use super::hook::{LotChoice, TrackHook};
+use super::lot::{ImageInput, MainServiceLoad, SleepRequest, SpareOwnerLists, TrackLot};
+use super::mail::{RouteEntry, SettingsReturns, reserve_total};
+use super::output::{FrameLoad, FrameLoadCell, ImageReport, ImageRequest, OutputId, OutputStage};
+use super::port::{FrameCompletionPort, LotKind, LotKinds, Returned, RunEndHook};
+use super::service::{ServiceDemand, ServiceSource};
+use super::waiter::{ConductorWaiter, WaitPrecision, WakeCause, WakeHandle};
+use crate::clock::{ClockMode, Due, LotPlan, StepMode};
+use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
+use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
+use crate::ring::{FrameRing, FrameSlot, MIN_RING_SLOTS, RingOrder};
+use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
+
+/// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
+/// and any other (the graph of resimulation of a predicting track): the conductor installs
+/// them all before the track's first lot. A track never exists without its graphs.
+pub struct TrackGraphs {
+    /// The graph of its steps.
+    pub step: BoundGraph,
+    /// The graph of its service lot.
+    pub service: BoundGraph,
+    /// Its other graphs, which its hook may name.
+    pub more: Vec<BoundGraph>,
+}
+
+/// The slots of the graphs of a track.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackSlots {
+    /// The graph of its steps.
+    pub step: GraphSlot,
+    /// The graph of its service lot.
+    pub service: GraphSlot,
+    /// Its other graphs, in the order they were given.
+    pub more: Vec<GraphSlot>,
+}
+
+impl TrackSlots {
+    /// Every slot: the step's, the service's, then the others.
+    fn all(&self) -> impl Iterator<Item = GraphSlot> {
+        [self.step, self.service]
+            .into_iter()
+            .chain(self.more.iter().copied())
+    }
+}
+
+/// A lot in flight.
+#[derive(Clone, Copy, Debug)]
+struct Flight {
+    kind: LotKind,
+    plan: LotPlan,
+}
+
+/// Why a track's steps wait for an image.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Blocked {
+    /// Its steps may leave.
+    No,
+    /// Its published steps fill `max_pending_ticks`: it plans again at the instant its lag
+    /// would pass `max_backlog_ticks`, to drop it, or when an image comes back.
+    Room,
+    /// Every slot of its ring is in a lot: it waits for an image to give one back.
+    Slot,
+}
+
+/// What the conductor keeps of a track beside its `SimTrack`.
+struct TrackEntry {
+    carrier: Option<Box<dyn RunInput>>,
+    slots: TrackSlots,
+    ring: FrameRing,
+    version_base: VersionBase,
+    flight: Option<Flight>,
+    hook: Option<Box<dyn TrackHook>>,
+    waits_on: Option<TrackId>,
+    fell_back: bool,
+    lockstep_done: bool,
+    variable_image: u64,
+    blocked: Blocked,
+    left_over_half: bool,
+    /// In lockstep, the raised `max_pending_ticks` and the ring reserved for it when a stage
+    /// was added, off the steady state: it takes the place of the ring once every slot of
+    /// that one is home.
+    pending_raise: Option<(u32, FrameRing)>,
+    /// The ring it replaced, kept until the next change off the frame drops it: no memory is
+    /// given back during a frame.
+    old_ring: Option<FrameRing>,
+    /// After a lot of steps refused, when it is tried again at the latest: the conductor
+    /// never spins on a full queue.
+    retry_at: Option<Retry>,
+    /// Whether its last lot was a lot of service: its next point of service comes after its
+    /// next lot of steps, if steps are due (§3.8).
+    served_last: bool,
+    lots: [u64; 2],
+    refused: [u64; 2],
+    steps: u64,
+}
+
+/// What the conductor keeps of an output stage.
+struct StageEntry {
+    name: NameKey,
+    stage: Box<dyn OutputStage>,
+    graph: GraphSlot,
+    carrier: Option<Box<dyn RunInput>>,
+    launched: Option<Nanos>,
+    next_image: u64,
+    last_start: Option<Nanos>,
+    load: Arc<FrameLoadCell>,
+    images: u64,
+    refused: u64,
+    left_over_half: bool,
+    /// After an image refused, when it is tried again at the latest.
+    retry_at: Option<Retry>,
+    /// A list of slots reserved off the frame while its image was out, for as many slots as
+    /// an image may take: the image that comes back takes it in exchange for its own, so that
+    /// nothing is reserved in a cycle (amendment 9, point 29).
+    spare_taken: Vec<FrameSlot>,
+    /// Whether it must show every step: its slots are never taken back.
+    every_step: bool,
+    /// The steps it skipped: slots taken back for a track that found no other (amendment 9,
+    /// point 28).
+    skipped: u64,
+}
+
+/// Where the lockstep cycle is (§3.16 point 2): the steps of an image, then the image, then
+/// the steps of the next.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum LockstepPhase {
+    /// The tracks in lockstep play their steps of the next image.
+    Steps,
+    /// The phase master shows them: no step leaves until it is back.
+    Image,
+}
+
+/// What one cycle did.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct CycleReport {
+    /// The lots taken back.
+    pub returned: u32,
+    /// The lots launched.
+    pub launched: u32,
+    /// The images launched.
+    pub images: u32,
+    /// The steps the lots launched will play.
+    pub steps: u32,
+    /// The instant to sleep until; `None`: until woken.
+    pub deadline: Option<Nanos>,
+}
+
+/// What `run_one_image` did: the image launched, if any, and the steps launched before it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ImageOutcome {
+    /// The image launched by the phase master; `None` when its last one was still in flight.
+    pub image: Option<FrameIndex>,
+    /// The steps the lots launched by this call will play.
+    pub steps: u32,
+    /// The lots taken back.
+    pub returned: u32,
+}
+
+/// The counts the conductor keeps, read by `frame.status` (frame-L6).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct ConductorStatus {
+    /// Its cycles.
+    pub cycles: u64,
+    /// Its wakes at a deadline.
+    pub wakes_at_deadline: u64,
+    /// Its wakes before a deadline.
+    pub wakes_woken: u64,
+    /// Its lots refused by the scheduler, by kind of lot (`frame.run_refused`).
+    pub run_refused: [u64; 3],
+    /// The cycles the main track's service lot was held back (`frame.settings.held_back`).
+    pub settings_held_back: u64,
+    /// The lots that failed, by kind (`frame.stage_failed`).
+    pub stage_failed: [u64; 3],
+    /// The lots of steps of no step launched for a paused track with settings to apply.
+    pub settings_only_lots: u64,
+    /// The sleeping tracks woken by settings.
+    pub woken_by_settings: u64,
+    /// The service lots launched for the deadline of the settings service.
+    pub service_due_lots: u64,
+    /// The questions to track hooks.
+    pub hook_calls: u64,
+    /// The pacing markers set.
+    pub markers: u64,
+    /// The waits of the conductor's own loop.
+    pub waits: u64,
+    /// The lots that found no slot of their track to write in: every slot in a lot, an image,
+    /// or waiting for a stage that never skips (amendment 9, point 30).
+    pub slot_blocked: u64,
+    /// The lots held back by `max_pending_ticks`: the steps not yet taken by the stages that
+    /// never skip filled it (amendment 9, points 29 and 30).
+    pub pending_blocked: u64,
+    /// The graphs of service a lot bound that the scheduler refused to install.
+    pub service_graphs_refused: u64,
+    /// The sleeps skipped because a lot was already back: a cycle follows at once.
+    pub sleeps_skipped: u64,
+}
+
+/// What a track at home may play at a cycle (amendment 9, point 16): the one rule of the
+/// passages of the fixed and of the variable steps.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum StepsRule {
+    /// Its steps, when they are due.
+    Play,
+    /// A lot of no step that empties its mailbox: the main track whose own full mailbox
+    /// holds its service back.
+    MailOnly,
+    /// Nothing: its service comes first.
+    Hold,
+}
+
+/// What paces the phase master's images in a cycle, read once per cycle: the steps in
+/// lockstep, the beats in `external`; otherwise its own schedule.
+#[derive(Clone, Copy)]
+struct Paced {
+    lockstep: bool,
+    beats: bool,
+}
+
+/// A port of end replaced by a larger one, kept until its lots in flight came back.
+struct RetiredPort {
+    port: Arc<FrameCompletionPort>,
+    id: PortId,
+    flight: usize,
+}
+
+/// The request to stop a conductor's loop, from any thread.
+#[derive(Clone, Debug)]
+pub struct ConductorStop {
+    flag: Arc<AtomicBool>,
+    wake: WakeHandle,
+}
+
+impl ConductorStop {
+    /// Asks the loop to stop: it takes back every lot in flight, then returns.
+    pub fn request(&self) {
+        self.flag.store(true, Ordering::Release);
+        self.wake.wake();
+    }
+}
+
+/// The conductor of the frame loop (§3.5): on the thread that calls `run`, attached to the
+/// scheduler as its conductor, presently asleep.
+pub struct FrameConductor {
+    settings: FrameSettings,
+    drive: ConductorDrive,
+    waiter: Box<dyn ConductorWaiter>,
+    attached: AttachedThread,
+    clock: MonotonicClock,
+    port: Arc<FrameCompletionPort>,
+    port_id: PortId,
+    /// The lots in flight that come back through `port`.
+    port_flight: usize,
+    /// Ports replaced by a larger one, until their lots came back.
+    retired: Vec<RetiredPort>,
+    /// The tracks and stages every container of the main service lot holds, and the slots an
+    /// image holds: reserved again when a lot that carries them comes back.
+    owners_target: usize,
+    slots_target: usize,
+    /// Whether the main service lot was asked and held back at the last cycle.
+    service_held: bool,
+    /// Whether the main track's steps wait for its service, held back, at the last cycle.
+    main_steps_held: bool,
+    /// Whether a lot of steps of the main track left at this cycle: its `SimStart` is set
+    /// once the images of the cycle left, with the image that shows it (amendment 9,
+    /// point 26).
+    sim_started: bool,
+    /// Whether `close` ran: dropped without it, the conductor says so in the journal.
+    closed: bool,
+    /// The order of the stages in the rings (amendment 9, point 29): the phase master first,
+    /// then the stages that must show every step, then those that may skip.
+    ring_order: RingOrder,
+    /// The rank in the rings of each stage, by its rank of declaration.
+    ring_rank: Vec<u16>,
+    /// The stage at each rank of the rings, by its rank of declaration.
+    ring_stages: Vec<u16>,
+    tracks: TrackTable,
+    entries: Vec<Option<TrackEntry>>,
+    main_track: Option<TrackId>,
+    main_load: Option<Box<MainServiceLoad>>,
+    service_due: Option<Nanos>,
+    stages: Vec<StageEntry>,
+    master: Option<(OutputId, bool)>,
+    spare_returns: Vec<SettingsReturns>,
+    /// The lists of returns of the master gathered when its image comes back (amendment 9,
+    /// point 32): poured into the next lot of service. Reserved off the frame.
+    gathered_returns: Vec<SettingsReturns>,
+    /// The lists of the main service state, reserved while it is out (amendment 9, point 30).
+    spare_owner_lists: SpareOwnerLists,
+    in_flight: usize,
+    source: Option<ExternalClockFeed>,
+    /// The image of the last beat of the external source not yet launched: in `external`,
+    /// the phase master's image leaves at the beat (§3.16 point 3).
+    beat_image: Option<ImageRequest>,
+    markers: Option<Box<dyn PacingMarkers>>,
+    presentation: Option<Box<dyn PresentationClock>>,
+    target_period: Option<NanoDuration>,
+    /// Whether the period of an image may have changed since it was computed: the main track
+    /// set, a stage that took another cadence as its image came back.
+    period_stale: bool,
+    lockstep: LockstepPhase,
+    host_anchored: bool,
+    last_now: Nanos,
+    stop: Arc<AtomicBool>,
+    status: ConductorStatus,
+}
+
+/// The input of a track's lots, from its carrier.
+#[inline]
+fn track_lot(carrier: &mut Option<Box<dyn RunInput>>) -> Option<&mut TrackLot> {
+    carrier.as_mut()?.as_any_mut().downcast_mut::<TrackLot>()
+}
+
+/// The input of a stage's images, from its carrier.
+#[inline]
+fn image_input(carrier: &mut Option<Box<dyn RunInput>>) -> Option<&mut ImageInput> {
+    carrier.as_mut()?.as_any_mut().downcast_mut::<ImageInput>()
+}
+
+/// The entry of `track` among `entries`: a borrow of the entries alone, beside the table of
+/// tracks or the stages.
+#[inline]
+fn entry_in(entries: &mut [Option<TrackEntry>], track: TrackId) -> Option<&mut TrackEntry> {
+    entries.get_mut(usize::from(track.to_raw()))?.as_mut()
+}
+
+/// The steps a run played, from how it ended.
+#[inline]
+fn steps_played(plan: &LotPlan, report: &RunReport, outcome: RunOutcome) -> u32 {
+    let played = match outcome {
+        RunOutcome::Done if plan.ticks > 0 => report.steps.saturating_add(1),
+        RunOutcome::Done => 0,
+        RunOutcome::Ended {
+            steps_completed, ..
+        } => steps_completed,
+        RunOutcome::Failed { .. } => report.steps,
+    };
+    played.min(plan.ticks)
+}
+
+/// The stages a pass of `launch_images` looks at (amendment 9, point 30).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ImagePass {
+    /// The phase master alone, before the lots of the cycle.
+    Master,
+    /// Every stage still at home, after the lots.
+    All,
+}
+
+/// When a lot or an image refused by the scheduler is tried again (amendment 9, points 21
+/// and 26).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Retry {
+    /// At this instant at the latest, or sooner when a lot comes back and wakes the loop.
+    At(Nanos),
+    /// At the next wake of the loop, by no deadline: without a step nor a period, nothing
+    /// says when.
+    OnWake,
+}
+
+impl Retry {
+    /// Whether it still holds back at `now`.
+    #[inline]
+    fn holds(self, now: Nanos) -> bool {
+        match self {
+            Self::At(at) => at > now,
+            Self::OnWake => false,
+        }
+    }
+}
+
+/// What `launch_steps` did, for the turn of a track between its steps and its service
+/// (amendment 9, point 33).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum StepsLaunch {
+    /// No lot: nothing due, or the track may not play.
+    Nothing,
+    /// A lot left.
+    Left,
+    /// Refused, the queue of the band full: a lot of service would be refused too.
+    QueueFull,
+    /// Refused for its graph (unknown, busy): a lot of service may still leave.
+    Refused,
+}
+
+/// When a lot refused by the scheduler is tried again (amendment 9, points 21 and 26): at the
+/// latest after the shortest of `step` and of `period`, the period of an image given to the
+/// scheduler; one rule for the three kinds of lots. Without either, at the next wake.
+#[inline]
+fn retry_at(now: Nanos, step: Option<NanoDuration>, period: Option<NanoDuration>) -> Retry {
+    let wait = match (step, period) {
+        (Some(step), Some(period)) => step.min(period),
+        (Some(wait), None) | (None, Some(wait)) => wait,
+        (None, None) => return Retry::OnWake,
+    };
+    Retry::At(Nanos(now.0.saturating_add(wait.0)))
+}
+
+/// A duration of no length is no duration: a step or a period unknown.
+#[inline]
+fn some_duration(ns: u64) -> Option<NanoDuration> {
+    (ns > 0).then_some(NanoDuration(ns))
+}
+
+/// The earlier of two deadlines.
+#[inline]
+fn earlier(deadline: Option<Nanos>, other: Nanos) -> Option<Nanos> {
+    Some(deadline.map_or(other, |deadline| deadline.min(other)))
+}
+
+/// The steps of a track at `rate` in one image of a master at `master`, at least one: the
+/// ceiling of the quotient of the two cadences, exact (amendment 9, point 27).
+fn steps_per_image(rate: Rate, master: Rate) -> usize {
+    // rate / master = (rate.num × master.den) / (rate.den × master.num).
+    let num = u64::from(rate.num()).saturating_mul(u64::from(master.den()));
+    let den = u64::from(rate.den()).saturating_mul(u64::from(master.num()));
+    if den == 0 {
+        return 1;
+    }
+    usize::try_from(num.div_ceil(den))
+        .unwrap_or(usize::MAX)
+        .max(1)
+}
+
+/// The period of `rate`, in nanoseconds.
+#[inline]
+fn period_of(rate: Rate) -> NanoDuration {
+    NanoDuration(u64::try_from(rate.instant_ns(1)).unwrap_or(u64::MAX).max(1))
+}
+
+impl FrameConductor {
+    /// A conductor on `attached`, the thread attached to `scheduler` as its conductor, that
+    /// sleeps by `waiter`: its port of end is registered now, for `frame.tracks.limit` lots
+    /// in flight plus one image (a larger port takes its place when stages are added); the
+    /// table of tracks has room for `frame.tracks.initial`.
+    ///
+    /// # Errors
+    ///
+    /// The table of ports is full (`task.port_table_full`).
+    pub fn new(
+        settings: &FrameSettings,
+        waiter: Box<dyn ConductorWaiter>,
+        attached: AttachedThread,
+        scheduler: &Scheduler,
+        drive: ConductorDrive,
+    ) -> Result<Self, FrameError> {
+        let wake = waiter.wake_handle();
+        let capacity =
+            NonZeroUsize::new(settings.tracks_limit.saturating_add(1)).unwrap_or(NonZeroUsize::MIN);
+        let port = Arc::new(FrameCompletionPort::new(capacity, wake.clone()));
+        let port_id = scheduler
+            .register_port(Arc::clone(&port) as Arc<dyn t3dd_tasks::CompletionPort>)
+            .map_err(|error| errors::graph(&error))?;
+        let clock = scheduler.clock();
+        let owners = settings.tracks_initial.saturating_add(1);
+        Ok(Self {
+            settings: *settings,
+            drive,
+            waiter,
+            attached,
+            clock,
+            port,
+            port_id,
+            port_flight: 0,
+            retired: Vec::new(),
+            owners_target: owners,
+            slots_target: 0,
+            service_held: false,
+            main_steps_held: false,
+            sim_started: false,
+            closed: false,
+            ring_order: RingOrder::default(),
+            ring_rank: Vec::new(),
+            ring_stages: Vec::new(),
+            tracks: TrackTable::new(settings.tracks_initial, settings.tracks_limit),
+            entries: Vec::with_capacity(settings.tracks_initial),
+            main_track: None,
+            main_load: Some(Box::new(MainServiceLoad::new(owners))),
+            service_due: None,
+            stages: Vec::new(),
+            master: None,
+            spare_returns: Vec::with_capacity(owners),
+            gathered_returns: Vec::with_capacity(owners),
+            spare_owner_lists: SpareOwnerLists::default(),
+            in_flight: 0,
+            source: None,
+            beat_image: None,
+            markers: None,
+            presentation: None,
+            target_period: None,
+            period_stale: false,
+            lockstep: LockstepPhase::Steps,
+            host_anchored: false,
+            last_now: clock.now(),
+            stop: Arc::new(AtomicBool::new(false)),
+            status: ConductorStatus::default(),
+        })
+    }
+
+    /// The time of the last cycle, or of the start: what a track added now is anchored at.
+    pub fn time(&self) -> Nanos {
+        self.last_now
+    }
+
+    /// The handle that wakes the conductor: for the commands, the journal, the sources.
+    pub fn wake_handle(&self) -> WakeHandle {
+        self.waiter.wake_handle()
+    }
+
+    /// The request that stops `run`.
+    pub fn stop_handle(&self) -> ConductorStop {
+        ConductorStop {
+            flag: Arc::clone(&self.stop),
+            wake: self.waiter.wake_handle(),
+        }
+    }
+
+    /// Places the hook of end of the runs of `kind` (frame-L3 places the lots of steps'):
+    /// once only, `false` when one is already placed.
+    pub fn set_run_end_hook(&mut self, kind: LotKind, hook: RunEndHook) -> bool {
+        // A port replaced keeps lots in flight: they end through the same hook.
+        for retired in &self.retired {
+            let _ = retired.port.set_hook(kind, hook);
+        }
+        self.port.set_hook(kind, hook)
+    }
+
+    /// The pacing markers; none by default.
+    pub fn set_pacing_markers(&mut self, markers: Option<Box<dyn PacingMarkers>>) {
+        self.markers = markers;
+    }
+
+    /// The presentation clock P2 fills, or the simulated one of the test stage; none by
+    /// default.
+    pub fn set_presentation_clock(&mut self, clock: Option<Box<dyn PresentationClock>>) {
+        self.presentation = clock;
+    }
+
+    /// The presentation clock, if one was given.
+    pub fn presentation_clock(&self) -> Option<&dyn PresentationClock> {
+        self.presentation.as_deref()
+    }
+
+    /// The hook of `track`; none removes it.
+    ///
+    /// # Errors
+    ///
+    /// `frame.unknown_track`.
+    pub fn set_track_hook(
+        &mut self,
+        track: TrackId,
+        hook: Option<Box<dyn TrackHook>>,
+    ) -> Result<(), FrameError> {
+        self.tracks.find(track)?;
+        if let Some(entry) = self.entry_mut(track) {
+            entry.hook = hook;
+            entry.waits_on = None;
+        }
+        Ok(())
+    }
+
+    /// The main track: the first added unless set. Its service lot carries the settings
+    /// service. Set, its step gives the period of an image from the next cycle, when no stage
+    /// has a cadence of its own.
+    ///
+    /// # Errors
+    ///
+    /// `frame.unknown_track`.
+    pub fn set_main_track(&mut self, track: TrackId) -> Result<(), FrameError> {
+        self.tracks.find(track)?;
+        self.main_track = Some(track);
+        // Its step may give the period: computed again at the next cycle.
+        self.period_stale = true;
+        Ok(())
+    }
+
+    /// The main track.
+    pub fn main_track(&self) -> Option<TrackId> {
+        self.main_track
+    }
+
+    /// The state of the main track's settings service, at home between two of its lots:
+    /// what frame-L3 fills before `run` (the service, the global ring of the record).
+    pub fn main_service_load(&mut self) -> Option<&mut MainServiceLoad> {
+        self.main_load.as_deref_mut()
+    }
+
+    /// The table of tracks.
+    pub fn tracks(&self) -> &TrackTable {
+        &self.tracks
+    }
+
+    /// The table of tracks, to change: pause, resume, groups.
+    pub fn tracks_mut(&mut self) -> &mut TrackTable {
+        &mut self.tracks
+    }
+
+    /// The slots of the graphs of `track`.
+    pub fn track_slots(&self, track: TrackId) -> Option<&TrackSlots> {
+        Some(&self.entry(track)?.slots)
+    }
+
+    /// The ring of `track`.
+    pub fn ring(&self, track: TrackId) -> Option<&FrameRing> {
+        Some(&self.entry(track)?.ring)
+    }
+
+    /// The input of `track`'s lots, when it is home.
+    pub fn track_lot(&mut self, track: TrackId) -> Option<&mut TrackLot> {
+        track_lot(&mut self.entry_mut(track)?.carrier)
+    }
+
+    /// The input of `output`'s images, when it is home.
+    pub fn image_input(&mut self, output: OutputId) -> Option<&mut ImageInput> {
+        image_input(&mut self.stages.get_mut(usize::from(output.0))?.carrier)
+    }
+
+    /// The lots of steps and of service launched for `track`, and those refused.
+    pub fn track_lots(&self, track: TrackId) -> Option<([u64; 2], [u64; 2])> {
+        let entry = self.entry(track)?;
+        Some((entry.lots, entry.refused))
+    }
+
+    /// The steps `track` played.
+    pub fn track_steps(&self, track: TrackId) -> Option<u64> {
+        Some(self.entry(track)?.steps)
+    }
+
+    /// Whether `track` has a lot in flight.
+    pub fn in_flight_of(&self, track: TrackId) -> bool {
+        self.entry(track)
+            .is_some_and(|entry| entry.flight.is_some())
+    }
+
+    /// The lots in flight.
+    pub fn in_flight(&self) -> usize {
+        self.in_flight
+    }
+
+    /// The lots back in the ports and not yet taken: a host that drives the conductor reads
+    /// it to know its lots ended, without waiting.
+    pub fn lots_back(&self) -> usize {
+        self.ports().map(FrameCompletionPort::waiting).sum()
+    }
+
+    /// Every port lots come back through: the port of end, then those it replaced.
+    fn ports(&self) -> impl Iterator<Item = &FrameCompletionPort> {
+        core::iter::once(&*self.port).chain(self.retired.iter().map(|retired| &*retired.port))
+    }
+
+    /// The lots the port of end holds: `frame.tracks.limit` plus one per stage.
+    pub fn port_capacity(&self) -> usize {
+        self.port.capacity()
+    }
+
+    /// The counts of the conductor.
+    pub fn status(&self) -> ConductorStatus {
+        self.status
+    }
+
+    /// The precision of its waits.
+    pub fn wait_precision(&self) -> WaitPrecision {
+        self.waiter.precision()
+    }
+
+    /// The period of an image given to the scheduler: the shortest period of the stages, or
+    /// without a stage of a cadence the nominal step of the main track, or without it the
+    /// shortest step of the tracks.
+    pub fn target_frame_period(&self) -> Option<NanoDuration> {
+        self.target_period
+    }
+
+    /// The images of `output` launched, and refused by the scheduler.
+    pub fn output_images(&self, output: OutputId) -> Option<(u64, u64)> {
+        let stage = self.stages.get(usize::from(output.0))?;
+        Some((stage.images, stage.refused))
+    }
+
+    /// The steps `output` skipped (`frame.output.steps_skipped`, amendment 9 point 28;
+    /// `frame.status` shows it at frame-L6).
+    pub fn steps_skipped(&self, output: OutputId) -> Option<u64> {
+        Some(self.stages.get(usize::from(output.0))?.skipped)
+    }
+
+    /// Orders the stages in the rings (amendment 9, point 29): the phase master first, then
+    /// the stages that must show every step, then those that may skip, each in the order they
+    /// were added. The slots waiting in the rings follow: each waits for the same stage at its
+    /// new rank. When a stage is added, off the frame; a change of the phase master in run is
+    /// frame-L6's.
+    fn order_stages(&mut self) {
+        let master = self.master.map(|(master, _)| master.0);
+        let ranks = || (0..self.stages.len()).filter_map(|rank| u16::try_from(rank).ok());
+        let mut order: Vec<u16> = Vec::with_capacity(self.stages.len());
+        order.extend(master);
+        order.extend(ranks().filter(|&rank| {
+            Some(rank) != master
+                && self
+                    .stages
+                    .get(usize::from(rank))
+                    .is_some_and(|stage| stage.every_step)
+        }));
+        let kept = u16::try_from(order.len()).unwrap_or(u16::MAX);
+        let skipping: Vec<u16> = ranks().filter(|rank| !order.contains(rank)).collect();
+        order.extend(skipping);
+        let stages = u16::try_from(order.len()).unwrap_or(u16::MAX);
+        let mut rank_of = vec![u16::MAX; order.len()];
+        for (at, &stage) in order.iter().enumerate() {
+            if let (Some(rank), Ok(at)) = (rank_of.get_mut(usize::from(stage)), u16::try_from(at)) {
+                *rank = at;
+            }
+        }
+        // A slot waiting for the stage at an old rank waits for it at its new rank.
+        let moved: Vec<u16> = self
+            .ring_stages
+            .iter()
+            .map(|&stage| rank_of.get(usize::from(stage)).copied().unwrap_or(u16::MAX))
+            .collect();
+        self.ring_order = RingOrder::new(stages, kept);
+        self.ring_stages = order;
+        self.ring_rank = rank_of;
+        let ring_order = self.ring_order;
+        for entry in self.entries.iter_mut().flatten() {
+            entry.ring.reorder(ring_order, &moved);
+            if let Some((_, ring)) = entry.pending_raise.as_mut() {
+                ring.reorder(ring_order, &moved);
+            }
+        }
+    }
+
+    /// The rank of `output` in the rings.
+    #[inline]
+    fn ring_rank(&self, output: OutputId) -> u16 {
+        self.ring_rank
+            .get(usize::from(output.0))
+            .copied()
+            .unwrap_or(u16::MAX)
+    }
+
+    /// The load of `output` at its last image, read without a lock.
+    pub fn frame_load(&self, output: OutputId) -> Option<FrameLoad> {
+        Some(self.stages.get(usize::from(output.0))?.load.read())
+    }
+
+    /// The stage that sets the phase of the simulation: the one `frame.output.phase_master`
+    /// names, `main` when it names none, the first stage when no stage is called `main`;
+    /// whether the name fell back (`frame.phase_master_fallback`).
+    pub fn phase_master(&self) -> Option<(OutputId, bool)> {
+        self.master
+    }
+
+    /// Finds the phase master among the stages: when a stage is added, off the steady state.
+    fn find_phase_master(&self) -> Option<(OutputId, bool)> {
+        let find = |name: NameKey| self.stages.iter().position(|stage| stage.name == name);
+        let (rank, fell_back) = match find(self.settings.phase_master) {
+            Some(rank) => (rank, false),
+            None => (find(super::config::MAIN_OUTPUT).unwrap_or(0), true),
+        };
+        let raw = u16::try_from(rank).ok()?;
+        (rank < self.stages.len()).then_some((OutputId(raw), fell_back))
+    }
+
+    /// Where the lockstep cycle is.
+    pub fn lockstep_phase(&self) -> LockstepPhase {
+        self.lockstep
+    }
+
+    /// The state of the external source, if one drives the loop.
+    pub fn clock_source(&self) -> Option<ClockSourceState> {
+        self.source.as_ref().map(ExternalClockFeed::state)
+    }
+
+    /// The lots that found the port full: zero, by construction.
+    pub fn port_lost(&self) -> u64 {
+        self.ports().map(FrameCompletionPort::lost).sum()
+    }
+
+    fn entry(&self, track: TrackId) -> Option<&TrackEntry> {
+        self.entries.get(usize::from(track.to_raw()))?.as_ref()
+    }
+
+    fn entry_mut(&mut self, track: TrackId) -> Option<&mut TrackEntry> {
+        entry_in(&mut self.entries, track)
+    }
+
+    /// The stage of the phase master, if there is a stage.
+    fn master_stage(&self) -> Option<&StageEntry> {
+        let (master, _) = self.phase_master()?;
+        self.stages.get(usize::from(master.0))
+    }
+
+    /// The rate of the phase master, if it has one.
+    fn master_rate(&self) -> Option<Rate> {
+        self.master_stage()?.stage.rate()
+    }
+
+    /// The number of the next image of the phase master, if there is a stage.
+    fn master_next_image(&self) -> Option<u64> {
+        self.master_stage().map(|stage| stage.next_image)
+    }
+
+    /// Whether a track is in lockstep, and whether one follows the external source while a
+    /// source is posed and not lost (amendment 9, point 18): one pass over the tracks, once
+    /// per cycle, after the beats are read.
+    fn paced(&self) -> Paced {
+        let mut paced = Paced {
+            lockstep: false,
+            beats: false,
+        };
+        for (_, track) in self.tracks.iter() {
+            match track.clock.mode() {
+                ClockMode::Lockstep => paced.lockstep = true,
+                ClockMode::External => paced.beats = true,
+                ClockMode::Realtime | ClockMode::AsFastAsPossible => {}
+            }
+        }
+        let beating = self.source.as_ref().is_some_and(|feed| !feed.state().lost);
+        paced.beats &= beating;
+        paced
+    }
+
+    /// Whether a track's steps wait for an image.
+    fn any_blocked(&self) -> bool {
+        self.entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.blocked != Blocked::No)
+    }
+
+    /// Adds a track with its `world` and its `graphs`, anchored at the time of the last
+    /// cycle: the table grows when it must, the graphs are installed in slots reserved now,
+    /// and its ring, its mailbox and its list of returns are reserved. Off the steady state:
+    /// a command adds a track, never a step.
+    ///
+    /// # Errors
+    ///
+    /// `frame.track_limit`; the scheduler refused a slot or an installation.
+    pub fn add_track(
+        &mut self,
+        scheduler: &Scheduler,
+        spec: TrackSpec,
+        world: World,
+        graphs: TrackGraphs,
+    ) -> Result<TrackId, FrameError> {
+        let master = self.master_rate();
+        let settings = self.settings.clock_settings(spec.rate, master);
+        let raise = self.settings.lockstep_raise(spec.rate, master);
+        let spec_rate = spec.rate;
+        let mut sim = SimTrack::new(spec, settings, self.last_now);
+        let mut fell_back = false;
+        if let Some(source) = &self.source {
+            let state = source.state();
+            sim.clock.set_external_source(state.cadence);
+            if state.lost && sim.clock.mode() == ClockMode::External {
+                // Born while the source is lost: in real time like the others, back to the
+                // source at its return (amendment 9, point 18).
+                sim.clock.set_mode(ClockMode::Realtime, self.last_now);
+                fell_back = true;
+            }
+        }
+        let anchor = sim.clock.anchor();
+        let step = sim.clock.step();
+        let pending = usize::try_from(settings.limits.max_pending_ticks).unwrap_or(usize::MAX);
+        let id = self.tracks.add(sim)?;
+        // A failure gives back all it took: the track, and the slots of graph reserved.
+        let slots = match Self::install_all(scheduler, graphs) {
+            Ok(slots) => slots,
+            Err(error) => {
+                let _ = self.tracks.remove(id);
+                return Err(error);
+            }
+        };
+        if let Err(error) = self.ensure_port(scheduler, self.stages.len()) {
+            Self::release_slots(scheduler, slots.all());
+            let _ = self.tracks.remove(id);
+            return Err(error);
+        }
+        let mailbox_slots = self.settings.settings_mailbox_slots;
+        let carrier: Box<dyn RunInput> =
+            Box::new(TrackLot::new(id, world, anchor, step, mailbox_slots));
+        let entry = TrackEntry {
+            carrier: Some(carrier),
+            slots,
+            ring: FrameRing::new(id, self.slots_for(spec_rate), pending, self.ring_order),
+            version_base: VersionBase::default(),
+            flight: None,
+            hook: None,
+            waits_on: None,
+            fell_back,
+            lockstep_done: false,
+            variable_image: 0,
+            blocked: Blocked::No,
+            left_over_half: false,
+            pending_raise: None,
+            old_ring: None,
+            retry_at: None,
+            served_last: false,
+            lots: [0; 2],
+            refused: [0; 2],
+            steps: 0,
+        };
+        let place = usize::from(id.to_raw());
+        while self.entries.len() <= place {
+            self.entries.push(None);
+        }
+        if let Some(slot) = self.entries.get_mut(place) {
+            *slot = Some(entry);
+        }
+        self.spare_returns
+            .push(SettingsReturns::new(mailbox_slots.saturating_mul(2)));
+        self.reserve_owners();
+        if self.main_track.is_none() {
+            self.main_track = Some(id);
+        }
+        self.retarget(scheduler);
+        if let Some((asked, raised)) = raise {
+            // Off the frame, once the track exists: a command adds a track, never a step.
+            journal_raise(asked, raised, true);
+        }
+        Ok(id)
+    }
+
+    /// Gives back the slots of graph `slots` to the scheduler; one already given back, or
+    /// refused, is passed over.
+    fn release_slots(scheduler: &Scheduler, slots: impl IntoIterator<Item = GraphSlot>) {
+        for slot in slots {
+            let _ = scheduler.release_graph_slot(slot);
+        }
+    }
+
+    /// A port of end of `frame.tracks.limit` lots plus one per stage, for `stages` stages
+    /// (amendment 9, point 4): when it is smaller, a larger one takes its place; the smaller
+    /// one stays until its lots came back, then is unregistered. Off the steady state.
+    fn ensure_port(&mut self, scheduler: &Scheduler, stages: usize) -> Result<(), FrameError> {
+        let wanted = self.tracks.limit().saturating_add(stages.max(1));
+        if self.port.capacity() >= wanted {
+            return Ok(());
+        }
+        let capacity = NonZeroUsize::new(wanted).unwrap_or(NonZeroUsize::MIN);
+        let port = Arc::new(FrameCompletionPort::with_hooks_of(
+            capacity,
+            self.waiter.wake_handle(),
+            &self.port,
+        ));
+        let id = scheduler
+            .register_port(Arc::clone(&port) as Arc<dyn t3dd_tasks::CompletionPort>)
+            .map_err(|error| errors::graph(&error))?;
+        let old = core::mem::replace(&mut self.port, port);
+        let old_id = core::mem::replace(&mut self.port_id, id);
+        let flight = core::mem::take(&mut self.port_flight);
+        // Unregistered now if nothing can come back through it any more (a lot waiting in it
+        // still counts in `flight`); otherwise, or while a worker still ends a lot through it
+        // (`task.graph_busy`), when its lots are back.
+        let free = flight == 0 && scheduler.unregister_port(old_id).is_ok();
+        if !free {
+            self.retired.push(RetiredPort {
+                port: old,
+                id: old_id,
+                flight,
+            });
+        }
+        Ok(())
+    }
+
+    /// Reserves slots for `graphs` and installs them; on a refusal, every slot it reserved is
+    /// given back before the error.
+    fn install_all(scheduler: &Scheduler, graphs: TrackGraphs) -> Result<TrackSlots, FrameError> {
+        let mut taken = Vec::with_capacity(graphs.more.len() + 2);
+        let installed = Self::install_each(scheduler, graphs, &mut taken);
+        if installed.is_err() {
+            Self::release_slots(scheduler, taken);
+        }
+        installed
+    }
+
+    /// Reserves a slot for each of `graphs` and installs it there, in order, up to the first
+    /// refusal: every slot reserved, installed or not, is noted in `taken`.
+    fn install_each(
+        scheduler: &Scheduler,
+        graphs: TrackGraphs,
+        taken: &mut Vec<GraphSlot>,
+    ) -> Result<TrackSlots, FrameError> {
+        let mut install = |graph: BoundGraph| -> Result<GraphSlot, FrameError> {
+            let slot = scheduler
+                .reserve_graph_slot()
+                .map_err(|error| errors::graph(&error))?;
+            taken.push(slot);
+            scheduler
+                .install_graph(slot, graph)
+                .map_err(|refused| errors::graph(&refused.error))?;
+            Ok(slot)
+        };
+        Ok(TrackSlots {
+            step: install(graphs.step)?,
+            service: install(graphs.service)?,
+            more: graphs
+                .more
+                .into_iter()
+                .map(install)
+                .collect::<Result<_, _>>()?,
+        })
+    }
+
+    /// The slots one image may take: every slot of as many tracks as the table holds.
+    fn image_slots(&self) -> usize {
+        let most = self
+            .entries
+            .iter()
+            .flatten()
+            .map(|entry| entry.ring.slots())
+            .max()
+            .unwrap_or(self.settings.pipeline_slots)
+            .max(MIN_RING_SLOTS);
+        self.tracks.capacity().saturating_mul(most)
+    }
+
+    /// Room for every track and stage in what the main service lot and the images carry:
+    /// when a track or a stage is added, off the steady state.
+    ///
+    /// What is out gets its room now too, in lists it takes in exchange when it comes back:
+    /// an image its list of slots (amendment 9, point 29), the main service state its lists
+    /// (point 30). Nothing is reserved in a cycle.
+    fn reserve_owners(&mut self) {
+        // The rings replaced since the last change are dropped here, off the frame.
+        for entry in self.entries.iter_mut().flatten() {
+            entry.old_ring = None;
+        }
+        self.owners_target = self.tracks.capacity().saturating_add(self.stages.len());
+        // The spare lists of returns, and those gathered from the master: never grown when a
+        // lot of service brings its lists back (amendment 9, point 32).
+        reserve_total(&mut self.spare_returns, self.owners_target);
+        reserve_total(&mut self.gathered_returns, self.owners_target);
+        self.slots_target = self.image_slots();
+        if let Some(load) = self.main_load.as_deref_mut() {
+            load.reserve_for(self.owners_target);
+            // Home: the lists left from an exchange are dropped now, off the frame.
+            self.spare_owner_lists = SpareOwnerLists::default();
+        } else {
+            // Out in a lot of service: the lists it takes in exchange when it comes back.
+            self.spare_owner_lists.reserve_for(self.owners_target);
+        }
+        let slots = self.slots_target;
+        for stage in &mut self.stages {
+            if let Some(input) = image_input(&mut stage.carrier) {
+                reserve_total(&mut input.taken, slots);
+                // Home: the list left from an exchange is dropped now, off the frame.
+                stage.spare_taken = Vec::new();
+            } else if stage.spare_taken.capacity() < slots {
+                // Its image is out: the list it will take in exchange when it comes back.
+                stage.spare_taken = Vec::with_capacity(slots);
+            }
+        }
+    }
+
+    /// Adds an output stage named `name`: the copies of the settings of its scope are made
+    /// now (`output_born`) by the settings service the conductor holds, if any; its mailbox
+    /// and list of returns are reserved. Off the steady state.
+    ///
+    /// # Errors
+    ///
+    /// The scheduler refused the larger port the stage needs (`task.port_table_full`):
+    /// nothing is added.
+    pub fn add_output_stage(
+        &mut self,
+        scheduler: &Scheduler,
+        name: NameKey,
+        stage: Box<dyn OutputStage>,
+    ) -> Result<OutputId, FrameError> {
+        let raw = u16::try_from(self.stages.len()).map_err(|_| errors::unknown_output(u16::MAX))?;
+        let output = OutputId(raw);
+        let every_step = stage.every_step();
+        // The port first: refused, nothing of the stage is made.
+        self.ensure_port(scheduler, self.stages.len().saturating_add(1))?;
+        let copies = self
+            .main_load
+            .as_deref_mut()
+            .and_then(|load| load.settings.as_deref_mut())
+            .map_or_else(PublishedCopies::default, |service: &mut SettingsService| {
+                service.registry_mut().output_born(name)
+            });
+        let input = ImageInput::new(
+            output,
+            copies,
+            self.settings.settings_mailbox_slots,
+            self.image_slots(),
+        );
+        self.stages.push(StageEntry {
+            name,
+            graph: stage.graph(),
+            stage,
+            carrier: Some(Box::new(input)),
+            launched: None,
+            next_image: 0,
+            last_start: None,
+            load: Arc::new(FrameLoadCell::default()),
+            images: 0,
+            refused: 0,
+            left_over_half: false,
+            retry_at: None,
+            spare_taken: Vec::new(),
+            every_step,
+            skipped: 0,
+        });
+        self.master = self.find_phase_master();
+        self.order_stages();
+        // The rings grow now, off the frame, to their effective count (amendment 9, point 27).
+        self.grow_rings();
+        self.spare_returns.push(SettingsReturns::new(
+            self.settings.settings_mailbox_slots.saturating_mul(2),
+        ));
+        self.reserve_owners();
+        self.retarget(scheduler);
+        self.follow_master_in_lockstep();
+        Ok(output)
+    }
+
+    /// In lockstep, the steps per image of each track follow the phase master when a stage is
+    /// added (amendment 9, point 5): a track added before its stage does not run at a
+    /// fraction of its speed. `max_pending_ticks` is raised with them, once the ring of the
+    /// track is home (its slots are reserved again then), and the journal says so.
+    fn follow_master_in_lockstep(&mut self) {
+        let master = self.master_rate();
+        let order = self.ring_order;
+        for (id, track) in self.tracks.iter_mut() {
+            if track.clock.mode() != ClockMode::Lockstep {
+                continue;
+            }
+            let substeps = self.settings.substeps(track.clock.rate(), master);
+            track.clock.set_lockstep_substeps(substeps);
+            let pending = track.clock.limits().max_pending_ticks;
+            if substeps > pending
+                && let Some(entry) = entry_in(&mut self.entries, id)
+            {
+                let raised = usize::try_from(substeps).unwrap_or(usize::MAX);
+                let ring = FrameRing::new(id, entry.ring.slots(), raised, order);
+                entry.pending_raise = Some((substeps, ring));
+                take_raised_ring(track, entry);
+                // Replaced here, off the frame: the old ring goes at once.
+                entry.old_ring = None;
+                journal_raise(pending, substeps, entry.pending_raise.is_none());
+            }
+        }
+    }
+
+    /// Drives the tracks in the external mode by `source`, started now on a peripheral
+    /// thread; replaces the source in place.
+    ///
+    /// # Errors
+    ///
+    /// The scheduler refused the thread.
+    pub fn set_clock_source(
+        &mut self,
+        scheduler: &Scheduler,
+        source: Box<dyn ExternalClockSource>,
+    ) -> Result<(), FrameError> {
+        // The delay of loss counts from now, in the conductor's own time: the host's when it
+        // drives (amendment 9, point 9).
+        let now = match self.drive {
+            ConductorDrive::Owned => self.clock.now(),
+            ConductorDrive::Host => self.last_now,
+        };
+        let feed = ExternalClockFeed::start(
+            scheduler,
+            source,
+            self.waiter.wake_handle(),
+            self.settings.external_timeout_periods,
+            now,
+        )?;
+        let cadence = feed.state().cadence;
+        self.source = Some(feed);
+        // The beat of a source replaced is spent; the tracks that fell back to real time
+        // follow the new source.
+        self.beat_image = None;
+        for (id, track) in self.tracks.iter_mut() {
+            track.clock.set_external_source(cadence);
+            if let Some(entry) = entry_in(&mut self.entries, id)
+                && core::mem::take(&mut entry.fell_back)
+            {
+                track.clock.set_mode(ClockMode::External, now);
+            }
+        }
+        Ok(())
+    }
+
+    /// Recomputes the period of an image given to the scheduler, and gives it when it
+    /// changed: the shortest period of the stages, or the nominal step of the main track, or
+    /// without it the shortest step of the tracks. With a track, never none: a lot refused,
+    /// an image of the master in lockstep among them, always has its retry by a deadline.
+    fn retarget(&mut self, scheduler: &Scheduler) {
+        let shortest = self
+            .stages
+            .iter()
+            .filter_map(|stage| stage.stage.rate())
+            .map(period_of)
+            .min();
+        let step = |track: &SimTrack| NanoDuration(track.clock.step().duration_ns.max(1));
+        let period = shortest
+            .or_else(|| self.tracks.get(self.main_track?).map(step))
+            .or_else(|| self.tracks.iter().map(|(_, track)| step(track)).min());
+        if period != self.target_period {
+            self.target_period = period;
+            if let Some(period) = period {
+                scheduler.set_target_frame_period(period);
+            }
+        }
+    }
+
+    /// The loop of a conductor that owns it: cycles and sleeps until `stop_handle` asks it to
+    /// stop, then takes back every lot in flight and returns.
+    ///
+    /// # Errors
+    ///
+    /// `frame.wrong_drive` for a conductor a host drives; `frame.lockstep_needs_output`.
+    pub fn run(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+    ) -> Result<ConductorStatus, FrameError> {
+        if self.drive != ConductorDrive::Owned {
+            return Err(errors::wrong_drive());
+        }
+        while !self.stop.load(Ordering::Acquire) {
+            let now = self.clock.now();
+            let report = self.cycle(scheduler, services, now)?;
+            self.sleep(report.deadline);
+        }
+        self.drain(scheduler, services);
+        // The stop is spent once the loop ended: a run after it starts again, and a stop asked
+        // before a run is kept (amendment 9, point 6).
+        self.stop.store(false, Ordering::Release);
+        Ok(self.status)
+    }
+
+    /// Takes back every lot in flight, sleeping until each comes back: what the end of the
+    /// loop and `close` do, off the frame.
+    fn drain(&mut self, scheduler: &Scheduler, services: &mut dyn ServiceSource) {
+        self.stop.store(true, Ordering::Release);
+        while self.in_flight > 0 {
+            let now = self.clock.now();
+            self.take_back(scheduler, services, now);
+            if self.in_flight > 0 {
+                self.sleep(None);
+            }
+        }
+    }
+
+    /// The output stages added.
+    pub fn stage_count(&self) -> usize {
+        self.stages.len()
+    }
+
+    /// The slots of the ring of `track`: the value of `frame.pipeline.slots` asked, and the
+    /// value in effect (amendment 9, point 27). `frame.status` (frame-L6) shows both.
+    pub fn pipeline_slots(&self, track: TrackId) -> Option<(usize, usize)> {
+        let entry = self.entry(track)?;
+        Some((self.settings.pipeline_slots, entry.ring.slots()))
+    }
+
+    /// The slots the ring of a track at `rate` needs (amendment 9, point 27): at least one
+    /// free in reserve, the steps of one image of the phase master, and one per stage, so that
+    /// the reserve never delays an image in steady state; the value asked is a floor. The
+    /// steps of an image come from the exact cadences; a master without a cadence counts one.
+    /// Without a stage, the slot is free again as soon as it is published: the value asked.
+    fn slots_for(&self, rate: Rate) -> usize {
+        let asked = self.settings.pipeline_slots.max(MIN_RING_SLOTS);
+        if self.stages.is_empty() {
+            return asked;
+        }
+        let per_image = self
+            .master_rate()
+            .map_or(1, |master| steps_per_image(rate, master));
+        asked.max(
+            1usize
+                .saturating_add(per_image)
+                .saturating_add(self.stages.len()),
+        )
+    }
+
+    /// Grows the ring of every track to the slots its cadence needs under the phase master,
+    /// off the frame: when a stage is added. A change of cadence in a reload grows them at the
+    /// reload (frame-L6).
+    fn grow_rings(&mut self) {
+        let wanted: Vec<(TrackId, usize)> = self
+            .tracks
+            .iter()
+            .map(|(id, track)| (id, self.slots_for(track.clock.rate())))
+            .collect();
+        for (id, slots) in wanted {
+            if let Some(entry) = self.entry_mut(id) {
+                entry.ring.grow_to(slots);
+                if let Some((_, ring)) = entry.pending_raise.as_mut() {
+                    ring.grow_to(slots);
+                }
+            }
+        }
+    }
+
+    /// The port of end the conductor registered at its start.
+    pub fn port_id(&self) -> PortId {
+        self.port_id
+    }
+
+    /// Closes the conductor (§3.5, amendment 8 point 3): every lot in flight is taken back
+    /// (waiting for it, off the frame), then its port of end is unregistered and the slots of
+    /// the graphs of its tracks are given back to the scheduler. The worlds go with the
+    /// conductor. Gives its last counts.
+    ///
+    /// # Errors
+    ///
+    /// The scheduler refused to unregister the port or to give back a slot (a run of it
+    /// still in flight, which the drain rules out).
+    pub fn close(
+        mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+    ) -> Result<ConductorStatus, FrameError> {
+        self.drain(scheduler, services);
+        self.closed = true;
+        // To the end, whatever is refused: every place it can give back is given back, and the
+        // first refusal is said.
+        let mut first = Ok(());
+        for retired in self.retired.drain(..) {
+            first = first.and(once_free(|| scheduler.unregister_port(retired.id)));
+        }
+        first = first.and(once_free(|| scheduler.unregister_port(self.port_id)));
+        for entry in self.entries.iter_mut().flatten() {
+            entry.old_ring = None;
+            for slot in entry.slots.all() {
+                first = first.and(once_free(|| scheduler.release_graph_slot(slot)));
+            }
+        }
+        first.map(|()| self.status)
+    }
+
+    /// Sleeps until `deadline`: before, it asks every lot that comes back to wake it if one
+    /// in flight would change what it does before then, and looks at the port once more, so
+    /// that a lot that came back meanwhile is never missed.
+    fn sleep(&mut self, deadline: Option<Nanos>) {
+        let (wanted, until) = self.wakes_awaited(deadline);
+        for port in self.ports() {
+            port.set_wake_on_return(wanted);
+        }
+        if self.ports().any(FrameCompletionPort::has_returned) {
+            self.status.sleeps_skipped += 1;
+            return;
+        }
+        self.status.waits += 1;
+        match self.waiter.wait_until(until) {
+            WakeCause::Deadline => self.status.wakes_at_deadline += 1,
+            WakeCause::Woken => self.status.wakes_woken += 1,
+        }
+    }
+
+    /// What a sleep after the last cycle, until `deadline` (its `CycleReport::deadline`), would
+    /// be woken by, read without sleeping (amendment 9, points 17 and 34): what the loop asks
+    /// before it sleeps, public so that its waits are proven in simulated time. Read just after
+    /// a cycle: it is from the instant of the last one.
+    ///
+    /// The kinds of lots in flight whose return would change what the conductor does before
+    /// `deadline`: a lot of service; a lot of steps whose next step is due by then or that
+    /// another track waits on; an image whose stage is due again by then (point 1), or that a
+    /// blocked track or a beat waits on; every kind while the main service lot is held back
+    /// (point 3), or when the loop stops. And the instant to sleep to: `deadline`, or sooner
+    /// the next pass of a stage whose image is awaited, past the last cycle (points 19 and
+    /// 23): an image longer than its period never delays the steps.
+    pub fn wakes_awaited(&self, deadline: Option<Nanos>) -> (LotKinds, Option<Nanos>) {
+        let now = self.last_now;
+        if self.stop.load(Ordering::Acquire) || (self.service_held && self.in_flight > 0) {
+            return (LotKinds::ALL, deadline);
+        }
+        let mut kinds = LotKinds::NONE;
+        // One pass over the images in flight: an image awaited wakes the loop by its return,
+        // before its stage is due again, so a lot of steps due only after that wakes nothing
+        // (point 17).
+        let mut images_flying = false;
+        let mut images_due = false;
+        let mut images_back = None;
+        for stage in self.stages.iter().filter(|stage| stage.launched.is_some()) {
+            images_flying = true;
+            if let Some(next) = stage.stage.next_due()
+                && deadline.is_none_or(|deadline| next <= deadline)
+            {
+                // Its return is awaited; only a pass still to come bounds the sleep and holds
+                // the lots of steps (point 23).
+                images_due = true;
+                if next > now {
+                    images_back = earlier(images_back, next);
+                }
+            }
+        }
+        // `images_back` is never after `deadline`.
+        let horizon = images_back.or(deadline);
+        for (id, track) in self.tracks.iter() {
+            let Some(flight) = self.entry(id).and_then(|entry| entry.flight) else {
+                continue;
+            };
+            let wakes = flight.kind == LotKind::Service
+                || track.clock.mode() != ClockMode::Realtime
+                || horizon.is_none_or(|horizon| track.clock.due_at(flight.plan.end()) <= horizon);
+            if wakes {
+                kinds = kinds.with(flight.kind);
+            }
+        }
+        // A lot of steps another track waits on: one pass over the waiting tracks.
+        let waited_on = self
+            .entries
+            .iter()
+            .flatten()
+            .filter_map(|entry| entry.waits_on)
+            .any(|track| self.in_flight_of(track));
+        if waited_on {
+            kinds = kinds.with(LotKind::Step);
+        }
+        // A blocked track, or a beat whose image waits, waits on any image in flight.
+        let blocked = self.any_blocked() || self.beat_image.is_some();
+        if images_flying && (blocked || deadline.is_none() || images_due) {
+            kinds = kinds.with(LotKind::Image);
+        }
+        // It sleeps at most to that pass: an image late past it no longer holds the steps.
+        (kinds, horizon)
+    }
+
+    /// One image, at the time `host_time` the host gives (§3.17 point 9): the lots that came
+    /// back are taken, the steps due by then leave, the phase master's image leaves, and the
+    /// call returns. It never waits.
+    ///
+    /// # Errors
+    ///
+    /// `frame.wrong_drive` for a conductor that owns its loop; `frame.lockstep_needs_output`.
+    pub fn run_one_image(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+        host_time: Nanos,
+        display_at: Option<Nanos>,
+    ) -> Result<ImageOutcome, FrameError> {
+        if self.drive != ConductorDrive::Host {
+            return Err(errors::wrong_drive());
+        }
+        if !self.host_anchored {
+            // The host's time has its own origin: the tracks start from its first call.
+            for (_, track) in self.tracks.iter_mut() {
+                track.clock.re_anchor(host_time);
+            }
+            // The delay of loss of a source posed before counts in the host's time too.
+            if let Some(feed) = self.source.as_mut() {
+                feed.count_loss_from(host_time);
+            }
+            self.host_anchored = true;
+        }
+        let image = self.master_next_image();
+        let request = ImageRequest {
+            at: host_time,
+            display_at,
+            redraw: true,
+        };
+        let report = self.cycle_with(scheduler, services, host_time, Some(request))?;
+        let launched = image.is_some() && self.master_next_image() != image;
+        Ok(ImageOutcome {
+            image: launched.then_some(FrameIndex(image.unwrap_or(0))),
+            steps: report.steps,
+            returned: report.returned,
+        })
+    }
+
+    /// One cycle at `now` (§3.5): what `run` does at each wake, without the sleep. A host or
+    /// a test may call it with its own time.
+    ///
+    /// # Errors
+    ///
+    /// `frame.lockstep_needs_output`.
+    pub fn cycle(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+        now: Nanos,
+    ) -> Result<CycleReport, FrameError> {
+        self.cycle_with(scheduler, services, now, None)
+    }
+
+    fn cycle_with(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+        now: Nanos,
+        forced: Option<ImageRequest>,
+    ) -> Result<CycleReport, FrameError> {
+        let _zone = t3dd_profiling::cpu_zone!("frame conductor cycle");
+        self.status.cycles += 1;
+        self.last_now = now;
+        if self.stages.is_empty()
+            && self
+                .tracks
+                .iter()
+                .any(|(_, track)| track.clock.mode() == ClockMode::Lockstep)
+        {
+            return Err(errors::lockstep_needs_output());
+        }
+        let mut report = CycleReport {
+            returned: self.take_back(scheduler, services, now),
+            ..CycleReport::default()
+        };
+        if core::mem::take(&mut self.period_stale) {
+            // A stage took another cadence from its settings, or the main track changed: the
+            // scheduler is told only when the period changes. Nothing changed, nothing is
+            // computed again.
+            self.retarget(scheduler);
+        }
+        self.follow_source(now);
+        // Read after the beats: a source lost at this cycle no longer paces the images.
+        let paced = self.paced();
+        if !paced.beats {
+            self.beat_image = None;
+        }
+        self.deliver_route(now);
+        // The master's image first: it takes what is published before the lots of the cycle
+        // take their slots, so that a lot never continues the slot it was about to read
+        // (amendment 9, point 30); it loses nothing, a lot of this cycle has published nothing
+        // yet.
+        self.launch_images(now, forced, paced, ImagePass::Master, &mut report);
+        // A variable step due as the master's image leaves goes with these lots (amendment 9,
+        // point 2); were the master's image to leave only in the second pass, the deadline of
+        // the cycle is then at once, and the step leaves at the next cycle, at the same instant.
+        self.launch_tracks(services, now, &mut report);
+        self.launch_images(now, forced, paced, ImagePass::All, &mut report);
+        if core::mem::take(&mut self.sim_started) {
+            // Set once the images of the cycle left: the next image of the master shows the
+            // steps launched at this cycle (amendment 9, point 26).
+            let image = self.next_shown();
+            self.mark(PacingMarker::SimStart, image);
+        }
+        report.deadline = self.deadline(now, paced);
+        Ok(report)
+    }
+
+    /// Whether `track` is at home: no lot in flight, its input here.
+    fn at_home(&self, track: TrackId) -> bool {
+        self.entry(track)
+            .is_some_and(|entry| entry.flight.is_none() && entry.carrier.is_some())
+    }
+
+    /// What `track`, at home and without a lot of service to launch now, may play
+    /// (amendment 9, points 3 and 16): nothing while its lot asks for its service, which comes
+    /// first, unless its last lot was a lot of service (§3.8: the next service then comes
+    /// after its steps); the main track held back that way plays a lot of no step when its
+    /// mailbox is not empty, so that its own buffers never hold its service for ever.
+    fn steps_rule(&mut self, track: TrackId) -> StepsRule {
+        let main_held = self.main_steps_held && self.main_track == Some(track);
+        let served_last = self.entry(track).is_some_and(|entry| entry.served_last);
+        let Some(lot) = self.track_lot(track) else {
+            return StepsRule::Hold;
+        };
+        if !lot.wants_service || (served_last && !main_held) {
+            StepsRule::Play
+        } else if main_held && !lot.mailbox.is_empty() {
+            StepsRule::MailOnly
+        } else {
+            StepsRule::Hold
+        }
+    }
+
+    /// Takes back every lot that came back.
+    fn take_back(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+        now: Nanos,
+    ) -> u32 {
+        let mut returned = 0;
+        while let Some(back) = self.port.take() {
+            returned += 1;
+            self.in_flight = self.in_flight.saturating_sub(1);
+            self.port_flight = self.port_flight.saturating_sub(1);
+            self.returned(scheduler, services, back, now);
+        }
+        let mut at = 0;
+        while let Some(retired) = self.retired.get_mut(at) {
+            if let Some(back) = retired.port.take() {
+                retired.flight = retired.flight.saturating_sub(1);
+                returned += 1;
+                self.in_flight = self.in_flight.saturating_sub(1);
+                self.returned(scheduler, services, back, now);
+            } else if retired.flight == 0 && scheduler.unregister_port(retired.id).is_ok() {
+                // A port replaced whose lots all came back is unregistered; kept while a lot is
+                // in flight, or while a worker still ends its last lot through it
+                // (`task.graph_busy`): asked again at the next cycle.
+                let _ = self.retired.swap_remove(at);
+            } else {
+                at += 1;
+            }
+        }
+        returned
+    }
+
+    /// A lot came back: its input goes home, its results are applied.
+    fn returned(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+        mut back: Returned,
+        now: Nanos,
+    ) {
+        let any = back.input.as_any_mut();
+        if let Some(lot) = any.downcast_mut::<TrackLot>() {
+            let track = lot.track();
+            match lot.kind() {
+                LotKind::Step => self.step_back(track, back),
+                LotKind::Service | LotKind::Image => {
+                    self.service_back(scheduler, services, track, back)
+                }
+            }
+        } else if let Some(image) = any.downcast_mut::<ImageInput>() {
+            let output = image.output();
+            self.image_back(output, back, now);
+        }
+    }
+
+    /// A lot of steps came back: its clock moves on, its slot is published, its queue goes
+    /// home, its sleep is applied.
+    fn step_back(&mut self, track: TrackId, mut back: Returned) {
+        let stages = self.stages.len();
+        let failed = matches!(back.outcome, RunOutcome::Failed { .. });
+        let markers = self.settings.pacing_markers;
+        let is_main = self.main_track == Some(track);
+        let Some(lot) = back.input.as_any_mut().downcast_mut::<TrackLot>() else {
+            return;
+        };
+        let (Some(sim), Some(entry)) = (
+            self.tracks.get_mut(track),
+            entry_in(&mut self.entries, track),
+        ) else {
+            return;
+        };
+        let Some(flight) = entry.flight.take() else {
+            return;
+        };
+        let played = steps_played(&flight.plan, &back.report, back.outcome);
+        sim.clock.complete_lot(&flight.plan, played);
+        core::mem::swap(&mut sim.queue, &mut lot.queue);
+        if let Some(slot) = lot.slot.take() {
+            entry.ring.publish(slot);
+        }
+        entry.version_base = back.report.version_base_end;
+        entry.steps = entry.steps.saturating_add(u64::from(played));
+        // A lot of no step plays none of the steps of the image (amendment 9, point 24).
+        let stepped = flight.plan.ticks > 0;
+        if stepped && sim.clock.mode() == ClockMode::Lockstep {
+            entry.lockstep_done = true;
+        }
+        let sleep = core::mem::take(&mut lot.sleep);
+        // A track paused meanwhile stays paused: only an awake track falls asleep.
+        match if sim.state == TrackState::Awake {
+            sleep
+        } else {
+            SleepRequest::Awake
+        } {
+            SleepRequest::Awake => {}
+            SleepRequest::Indefinitely => {
+                sim.state = TrackState::Asleep {
+                    since: sim.clock.next_tick(),
+                    until: None,
+                };
+            }
+            SleepRequest::Until(until) => {
+                sim.state = TrackState::Asleep {
+                    since: sim.clock.next_tick(),
+                    until: Some(until),
+                };
+            }
+        }
+        if failed {
+            self.status.stage_failed[LotKind::Step.rank()] += 1;
+            sim.pause();
+        }
+        entry.carrier = Some(back.input);
+        // Every track that waited on this one is asked again.
+        for other in self.entries.iter_mut().flatten() {
+            if other.waits_on == Some(track) {
+                other.waits_on = None;
+            }
+        }
+        if is_main {
+            if markers && stepped {
+                let image = self.next_shown();
+                self.mark(PacingMarker::SimEnd, image);
+            }
+            if stages == 0 {
+                // Without a stage, the profiler's frame is a step of the main track (§3.13).
+                t3dd_profiling::mark_frame();
+            }
+        }
+    }
+
+    /// A lot of service came back: its graph of service is installed, what the facade lent
+    /// goes back, and the main track's state comes home with its route and its deadline.
+    fn service_back(
+        &mut self,
+        scheduler: &Scheduler,
+        services: &mut dyn ServiceSource,
+        track: TrackId,
+        mut back: Returned,
+    ) {
+        let failed = matches!(back.outcome, RunOutcome::Failed { .. });
+        let Some(lot) = back.input.as_any_mut().downcast_mut::<TrackLot>() else {
+            return;
+        };
+        let bundle = lot.service.bundle.take();
+        let graph = lot.service.next_service_graph.take();
+        let main = lot.service.main.take();
+        let Some(entry) = entry_in(&mut self.entries, track) else {
+            return;
+        };
+        entry.flight = None;
+        // The base a lot reached is the base of the next, of steps or of service (§3.6).
+        entry.version_base = back.report.version_base_end;
+        if let Some(graph) = graph
+            && scheduler.install_graph(entry.slots.service, graph).is_err()
+        {
+            // Between two lots of the track no run of its graph of service is in flight; a
+            // refusal (a thread's inbox too small) keeps the graph before, and is counted.
+            self.status.service_graphs_refused += 1;
+        }
+        entry.carrier = Some(back.input);
+        if failed {
+            self.status.stage_failed[LotKind::Service.rank()] += 1;
+            if let Some(sim) = self.tracks.get_mut(track) {
+                sim.pause();
+            }
+        }
+        if let Some(bundle) = bundle {
+            services.give_back(bundle);
+        }
+        if let Some(mut load) = main {
+            self.service_due = load.due.0;
+            // The lists S1 emptied are spare again; one it left full waits for the next lot.
+            let mut kept = 0;
+            while kept < load.returned.len() {
+                if load
+                    .returned
+                    .get(kept)
+                    .is_some_and(SettingsReturns::is_empty)
+                {
+                    let spare = load.returned.swap_remove(kept);
+                    self.spare_returns.push(spare);
+                } else {
+                    kept += 1;
+                }
+            }
+            // Tracks or stages added while it was in flight: the lists reserved then, in
+            // exchange for its own (amendment 9, point 30).
+            load.exchange_room(&mut self.spare_owner_lists);
+            self.main_load = Some(load);
+        }
+    }
+
+    /// An image came back: its slots go on, its load is published, its stage is told.
+    fn image_back(&mut self, output: OutputId, mut back: Returned, now: Nanos) {
+        let failed = matches!(back.outcome, RunOutcome::Failed { .. });
+        let slots_target = self.slots_target;
+        let in_ring = self.ring_rank(output);
+        let Some(stage) = self.stages.get_mut(usize::from(output.0)) else {
+            return;
+        };
+        let Some(input) = back.input.as_any_mut().downcast_mut::<ImageInput>() else {
+            return;
+        };
+        // On through the rings in their order now: a stage added since it left reads them too.
+        for slot in input.taken.drain(..) {
+            if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
+                entry.ring.read_by(slot, in_ring);
+            }
+        }
+        if input.taken.capacity() < slots_target
+            && stage.spare_taken.capacity() > input.taken.capacity()
+        {
+            // A stage was added while it was out: the list reserved then, no allocation here;
+            // the one it had waits in `spare_taken`, dropped at the next track or stage added,
+            // off the frame.
+            core::mem::swap(&mut input.taken, &mut stage.spare_taken);
+        }
+        let image = input.image;
+        let launched = stage.launched.take().unwrap_or(now);
+        let load = FrameLoad {
+            cpu_ns: now.saturating_since(launched).0,
+            gpu_ns: input.gpu_ns,
+            period_ns: stage
+                .last_start
+                .map_or(0, |last| input.request.at.saturating_since(last).0),
+        };
+        stage.last_start = Some(input.request.at);
+        stage.load.publish(load);
+        let report = ImageReport {
+            image: input.image.0,
+            launched,
+            returned: now,
+            gpu_ns: input.gpu_ns,
+            settings_applied: input.applied(),
+            failed,
+        };
+        let rate = stage.stage.rate();
+        stage.stage.image_done(&report, &input.copies);
+        // Another cadence taken from its settings: the period is computed again.
+        self.period_stale |= stage.stage.rate() != rate;
+        if failed {
+            self.status.stage_failed[LotKind::Image.rank()] += 1;
+        }
+        let master = self.master.map(|(master, _)| master);
+        // The master is seldom home when the lot of service leaves (amendment 9, point 30): its
+        // list of returns is gathered now, for the next lot of service (point 32).
+        if master == Some(output)
+            && !input.returns.is_empty()
+            && self.gathered_returns.len() < self.gathered_returns.capacity()
+            && let Some(mut spare) = self.spare_returns.pop()
+        {
+            core::mem::swap(&mut input.returns, &mut spare);
+            self.gathered_returns.push(spare);
+        }
+        stage.carrier = Some(back.input);
+        if master == Some(output) {
+            // The profiler's frame is an image of the phase master (§3.13).
+            t3dd_profiling::mark_frame();
+            if self.lockstep == LockstepPhase::Image {
+                self.lockstep = LockstepPhase::Steps;
+                for entry in self.entries.iter_mut().flatten() {
+                    entry.lockstep_done = false;
+                }
+            }
+            if self.settings.pacing_markers {
+                self.mark(PacingMarker::RenderPrepEnd, image);
+            }
+        }
+        for entry in self.entries.iter_mut().flatten() {
+            entry.blocked = Blocked::No;
+        }
+    }
+
+    /// Sets a pacing marker for `image` (amendment 9, point 7).
+    fn mark(&mut self, marker: PacingMarker, image: FrameIndex) {
+        let Some(markers) = self.markers.as_deref() else {
+            return;
+        };
+        markers.mark(marker, image);
+        self.status.markers += 1;
+    }
+
+    /// The image the phase master shows next: what the simulation of now is shown in.
+    fn next_shown(&self) -> FrameIndex {
+        FrameIndex(self.master_next_image().unwrap_or(0))
+    }
+
+    /// Reads the beats of the external source and gives them to the tracks it drives; a
+    /// lost source sends them back to real time, visibly, and its return takes them again.
+    fn follow_source(&mut self, now: Nanos) {
+        let Some(feed) = self.source.as_mut() else {
+            return;
+        };
+        let mut beat = None;
+        while let Some((tick, change)) = feed.next_beat() {
+            if change == SourceChange::Restored {
+                for (id, track) in self.tracks.iter_mut() {
+                    let Some(entry) = entry_in(&mut self.entries, id) else {
+                        continue;
+                    };
+                    if core::mem::take(&mut entry.fell_back) {
+                        track.clock.set_mode(ClockMode::External, now);
+                    }
+                }
+            }
+            for (_, track) in self.tracks.iter_mut() {
+                if track.clock.mode() == ClockMode::External {
+                    track.clock.external_beat(tick.image);
+                }
+            }
+            beat = Some(tick);
+        }
+        if let Some(tick) = beat {
+            // Beats that came while an image was in flight make one image, at the last.
+            self.beat_image = Some(ImageRequest {
+                at: tick.at,
+                display_at: tick.display_at,
+                redraw: false,
+            });
+        }
+        if feed.check_loss(now) == SourceChange::Lost {
+            for (id, track) in self.tracks.iter_mut() {
+                if track.clock.mode() != ClockMode::External {
+                    continue;
+                }
+                track.clock.set_mode(ClockMode::Realtime, now);
+                if let Some(entry) = entry_in(&mut self.entries, id) {
+                    entry.fell_back = true;
+                }
+            }
+        }
+    }
+
+    /// Moves the buffers of the route into the mailboxes of their targets at home; a target in
+    /// flight takes its buffer when it comes back. A sleeping track that receives one wakes.
+    fn deliver_route(&mut self, now: Nanos) {
+        let Some(load) = self.main_load.as_deref_mut() else {
+            return;
+        };
+        if load.route.is_empty() {
+            return;
+        }
+        let tracks = &mut self.tracks;
+        let entries = &mut self.entries;
+        let stages = &mut self.stages;
+        let status = &mut self.status;
+        load.route.deliver(|entry: RouteEntry| match entry.target {
+            PublishTarget::Track(track) => {
+                let Some(lot) =
+                    entry_in(entries, track).and_then(|entry| track_lot(&mut entry.carrier))
+                else {
+                    return Some(entry);
+                };
+                match lot.mailbox.push(entry.delta, entry.at) {
+                    Ok(()) => {
+                        if let Some(sim) = tracks.get_mut(track)
+                            && matches!(sim.state, TrackState::Asleep { .. })
+                        {
+                            // A value changed may change what its systems do: it wakes, its
+                            // next step due now.
+                            sim.resume(now);
+                            status.woken_by_settings += 1;
+                        }
+                        None
+                    }
+                    Err((delta, at)) => Some(RouteEntry {
+                        target: entry.target,
+                        delta,
+                        at,
+                    }),
+                }
+            }
+            PublishTarget::Output(name) => {
+                let Some(input) = stages
+                    .iter_mut()
+                    .find(|stage| stage.name == name)
+                    .and_then(|stage| image_input(&mut stage.carrier))
+                else {
+                    return Some(entry);
+                };
+                match input.mailbox.push(entry.delta, entry.at) {
+                    Ok(()) => None,
+                    Err((delta, at)) => Some(RouteEntry {
+                        target: entry.target,
+                        delta,
+                        at,
+                    }),
+                }
+            }
+            PublishTarget::User(_) => Some(entry),
+        });
+    }
+
+    /// Whether a buffer of the route waits for a target that lives: the back-pressure of the
+    /// main service lot. A buffer for a profile, or for a target gone, goes back to the
+    /// service with the next lot and holds nothing back.
+    fn route_waits(&self) -> bool {
+        let Some(load) = self.main_load.as_deref() else {
+            return false;
+        };
+        load.route.targets().any(|target| match target {
+            PublishTarget::Track(track) => self.tracks.get(track).is_some(),
+            PublishTarget::Output(name) => self.stages.iter().any(|stage| stage.name == name),
+            PublishTarget::User(_) => false,
+        })
+    }
+
+    /// For each track at home, its lot of service if one waits, or its lot of steps if steps
+    /// are due.
+    fn launch_tracks(
+        &mut self,
+        services: &mut dyn ServiceSource,
+        now: Nanos,
+        report: &mut CycleReport,
+    ) {
+        let held_back = self.main_service_held_back();
+        self.service_held = false;
+        self.main_steps_held = false;
+        if held_back
+            && let Some(main) = self.main_track
+            && self.track_lot(main).is_some_and(|lot| lot.wants_service)
+        {
+            // The main track plays no step until its service leaves (amendment 9, point 3):
+            // a track that waits on its steps is asked again, or both would wait forever.
+            self.main_steps_held = true;
+            for entry in self.entries.iter_mut().flatten() {
+                if entry.waits_on == Some(main) {
+                    entry.waits_on = None;
+                }
+            }
+        }
+        let mut place = 0;
+        while place < self.entries.len() {
+            let Ok(raw) = u16::try_from(place) else {
+                break;
+            };
+            place += 1;
+            let track = TrackId::from_raw(raw);
+            if !self.at_home(track) || self.port_flight >= self.port.capacity() {
+                continue;
+            }
+            let demand = services.pending(track);
+            let is_main = self.main_track == Some(track);
+            let wants = self.track_lot(track).is_some_and(|lot| lot.wants_service);
+            let wanted = if is_main {
+                let due = self.service_due.is_some_and(|due| due <= now);
+                let asked = !demand.is_empty() || wants || due || self.returns_over_half_at_home();
+                if asked && held_back {
+                    self.status.settings_held_back += 1;
+                    self.service_held = true;
+                }
+                asked && !held_back
+            } else {
+                !demand.is_empty() || wants
+            };
+            // A point of service is between two lots of steps (§3.8): after a lot of service,
+            // the steps due go first, and what remains is served after them. The steps wait
+            // at most the budget of one lot of service, whatever asks for the next.
+            let served_last = self.entry(track).is_some_and(|entry| entry.served_last);
+            if wanted && served_last {
+                match self.launch_steps(track, now, report) {
+                    // Left, or refused for a full queue (a lot of service would be too): the
+                    // track is done for this cycle.
+                    StepsLaunch::Left | StepsLaunch::QueueFull => continue,
+                    // Refused for its graph, or nothing to play: the service leaves.
+                    StepsLaunch::Refused | StepsLaunch::Nothing => {}
+                }
+            }
+            if wanted {
+                self.launch_service(services, track, demand, report);
+            } else {
+                self.launch_steps(track, now, report);
+            }
+        }
+    }
+
+    /// Whether the main service lot is held back (amendment 7, point 3): a buffer of the
+    /// route waits for a place, or a track or stage in flight left with its list of returns
+    /// over half full.
+    fn main_service_held_back(&self) -> bool {
+        if self.route_waits() {
+            return true;
+        }
+        let tracks = self
+            .entries
+            .iter()
+            .flatten()
+            .any(|entry| entry.flight.is_some() && entry.left_over_half);
+        tracks
+            || self
+                .stages
+                .iter()
+                .any(|stage| stage.launched.is_some() && stage.left_over_half)
+    }
+
+    /// Whether a track or stage at home, or a list gathered from the master, has its list of
+    /// returns over half full.
+    fn returns_over_half_at_home(&mut self) -> bool {
+        let tracks =
+            self.entries.iter_mut().flatten().any(|entry| {
+                track_lot(&mut entry.carrier).is_some_and(|lot| lot.returns.over_half())
+            });
+        tracks
+            || self.stages.iter_mut().any(|stage| {
+                image_input(&mut stage.carrier).is_some_and(|input| input.returns.over_half())
+            })
+            || self.gathered_returns.iter().any(SettingsReturns::over_half)
+    }
+
+    /// Launches the service lot of `track`.
+    fn launch_service(
+        &mut self,
+        services: &mut dyn ServiceSource,
+        track: TrackId,
+        demand: ServiceDemand,
+        report: &mut CycleReport,
+    ) {
+        let is_main = self.main_track == Some(track);
+        if !self.at_home(track) {
+            return;
+        }
+        let period = self.target_period;
+        let step = self
+            .tracks
+            .get(track)
+            .and_then(|sim| some_duration(sim.clock.step().duration_ns));
+        let now = self.last_now;
+        // Counted when it leaves: a lot of service for the deadline of the settings service.
+        let for_due = is_main && self.service_due.is_some_and(|due| due <= now);
+        let bundle = services.take(track, demand);
+        let main = if is_main {
+            self.prepare_main_load(track)
+        } else {
+            None
+        };
+        let Some(entry) = entry_in(&mut self.entries, track) else {
+            return;
+        };
+        let slot = entry.slots.service;
+        let Some(mut carrier) = entry.carrier.take() else {
+            return;
+        };
+        let mut plan = None;
+        if let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() {
+            lot.prepare(LotKind::Service, true);
+            lot.wants_service = false;
+            lot.service.bundle = Some(bundle);
+            lot.service.main = main;
+            if let Some(sim) = self.tracks.get(track) {
+                lot.plan =
+                    LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());
+            }
+            plan = Some(lot.plan);
+        }
+        let Some(plan) = plan else {
+            entry.carrier = Some(carrier);
+            return;
+        };
+        match self.attached.run_graph_owned(
+            slot,
+            Band::Frame,
+            entry.version_base,
+            carrier,
+            self.port_id,
+        ) {
+            Ok(_) => {
+                entry.flight = Some(Flight {
+                    kind: LotKind::Service,
+                    plan,
+                });
+                entry.left_over_half = false;
+                entry.retry_at = None;
+                entry.lots[1] += 1;
+                entry.served_last = true;
+                if for_due {
+                    self.status.service_due_lots += 1;
+                }
+                self.in_flight += 1;
+                self.port_flight += 1;
+                report.launched += 1;
+            }
+            Err(refused) => {
+                entry.refused[1] += 1;
+                self.status.run_refused[LotKind::Service.rank()] += 1;
+                let mut input = refused.input;
+                if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
+                    // Retried at the next cycle: the lot still waits.
+                    lot.wants_service = true;
+                    if let Some(bundle) = lot.service.bundle.take() {
+                        services.give_back(bundle);
+                    }
+                    if let Some(load) = lot.service.main.take() {
+                        self.main_load = Some(load);
+                    }
+                }
+                entry.carrier = Some(input);
+                entry.retry_at = Some(retry_at(now, step, period));
+            }
+        }
+    }
+
+    /// The main service state, ready for a lot: the lists of returns of the tracks and stages
+    /// at home exchanged for spare ones, those gathered from the master, the first step not
+    /// planned of each track.
+    fn prepare_main_load(&mut self, main: TrackId) -> Option<Box<MainServiceLoad>> {
+        let mut load = self.main_load.take()?;
+        load.first_unplanned.clear();
+        for (id, sim) in self.tracks.iter() {
+            let Some(entry) = entry_in(&mut self.entries, id) else {
+                continue;
+            };
+            let first = match entry.flight {
+                Some(flight) if flight.kind == LotKind::Step => flight.plan.end(),
+                _ => sim.clock.next_tick(),
+            };
+            if load.first_unplanned.len() < load.first_unplanned.capacity() {
+                load.first_unplanned.push((id, first));
+            }
+            if id == main {
+                // The main track's own list travels in its own lot: S1 reads it there.
+                continue;
+            }
+            if let Some(lot) = track_lot(&mut entry.carrier)
+                && !lot.returns.is_empty()
+                && let Some(mut spare) = self.spare_returns.pop()
+            {
+                core::mem::swap(&mut lot.returns, &mut spare);
+                load.returned.push(spare);
+            }
+        }
+        for stage in &mut self.stages {
+            if let Some(input) = image_input(&mut stage.carrier)
+                && !input.returns.is_empty()
+                && let Some(mut spare) = self.spare_returns.pop()
+            {
+                core::mem::swap(&mut input.returns, &mut spare);
+                load.returned.push(spare);
+            }
+        }
+        // The lists gathered from the master when its images came back (amendment 9, point 32).
+        while load.returned.len() < load.returned.capacity()
+            && let Some(gathered) = self.gathered_returns.pop()
+        {
+            load.returned.push(gathered);
+        }
+        Some(load)
+    }
+
+    /// Launches the lot of steps of `track`, if steps are due and it may (`steps_rule`, the one
+    /// rule of the fixed and of the variable steps); when the rule says so, a lot of no step
+    /// that empties its mailbox, if it is not empty.
+    fn launch_steps(
+        &mut self,
+        track: TrackId,
+        now: Nanos,
+        report: &mut CycleReport,
+    ) -> StepsLaunch {
+        let mail_only = match self.steps_rule(track) {
+            StepsRule::Play => false,
+            StepsRule::MailOnly => true,
+            StepsRule::Hold => return StepsLaunch::Nothing,
+        };
+        let lockstep_phase = self.lockstep;
+        let period = self.target_period;
+        let master_image = self.master_next_image();
+        let markers = self.settings.pacing_markers;
+        let is_main = self.main_track == Some(track);
+        let Some(sim) = self.tracks.get_mut(track) else {
+            return StepsLaunch::Nothing;
+        };
+        let Some(entry) = entry_in(&mut self.entries, track) else {
+            return StepsLaunch::Nothing;
+        };
+        if entry.waits_on.is_some() {
+            return StepsLaunch::Nothing;
+        }
+        // A ring reserved when a stage was added in lockstep (amendment 9, point 5): a move,
+        // no allocation.
+        take_raised_ring(sim, entry);
+        let mailbox = track_lot(&mut entry.carrier).is_some_and(|lot| !lot.mailbox.is_empty());
+        // In lockstep, a track plays in its turn only, never after the image of the turn left
+        // (amendment 9, point 32).
+        let in_turn = lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done;
+        // What the track would play: steps due, or a lot of no step to apply its settings.
+        let due = match sim.state {
+            _ if mail_only => {
+                if !mailbox {
+                    return StepsLaunch::Nothing;
+                }
+                false
+            }
+            TrackState::Paused { .. } if mailbox => false,
+            TrackState::Paused { .. } => return StepsLaunch::Nothing,
+            TrackState::Asleep { until, .. } => {
+                let reached = until.is_some_and(|until| sim.clock.due_at(until) <= now);
+                // Buffers left in its mailbox wake it too: they apply at its next step.
+                if !reached && !mailbox {
+                    return StepsLaunch::Nothing;
+                }
+                // Out of its sleep: its next step is due now, without a burst (frame-L5 owns
+                // the jump over the steps proven empty); in lockstep, in its turn only.
+                sim.resume(now);
+                if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
+                    return StepsLaunch::Nothing;
+                }
+                true
+            }
+            TrackState::Awake => {
+                let due = match sim.clock.next_due() {
+                    Due::At(at) => at <= now,
+                    Due::Now => true,
+                    Due::NextBeat => false,
+                    Due::NextImage => match sim.clock.mode() {
+                        ClockMode::Lockstep => in_turn,
+                        // A variable step: one step per image of the phase master, once its
+                        // image left; without a stage, one per cycle.
+                        _ => master_image.is_none_or(|image| image > entry.variable_image),
+                    },
+                };
+                if !due {
+                    return StepsLaunch::Nothing;
+                }
+                true
+            }
+        };
+        // A slot for the steps first: without one, nothing is planned, the hook is not asked,
+        // and the clock keeps its step. A lot that will write no step needs none (amendment 9,
+        // point 29).
+        let first = sim.clock.next_tick();
+        if due && (entry.blocked == Blocked::Slot || !entry.ring.can_take_for_steps(first)) {
+            if entry.blocked != Blocked::Slot {
+                entry.blocked = Blocked::Slot;
+                self.status.slot_blocked += 1;
+            }
+            return StepsLaunch::Nothing;
+        }
+        let mut graph = entry.slots.step;
+        let mut cap = u32::MAX;
+        if due && let Some(hook) = entry.hook.as_deref_mut() {
+            self.status.hook_calls += 1;
+            match hook.next_lot(track) {
+                LotChoice::Run {
+                    graph: chosen,
+                    max_ticks,
+                } => {
+                    graph = chosen;
+                    cap = max_ticks.max(1);
+                }
+                LotChoice::NotYet { wake_on } => {
+                    entry.waits_on = Some(wake_on);
+                    return StepsLaunch::Nothing;
+                }
+            }
+        }
+        // The slot to be continued still counts its steps as pending, so that it never holds
+        // more than its segment index.
+        let pending = entry.ring.pending_ticks();
+        // The clock as it was: put back if the scheduler refuses the lot, so that the time a
+        // refused lot planned is not lost.
+        let clock_before = sim.clock;
+        let mut plan = if due {
+            sim.plan_lot(now, pending)
+        } else {
+            LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step())
+        };
+        plan.ticks = plan.ticks.min(cap);
+        let slot = if plan.ticks > 0 {
+            // Free, continued, or else taken back from a stage that may skip: that stage and
+            // the ones after it in the rings skip its steps, counted (amendment 9, point 28).
+            let taken = match entry.ring.take_for_steps(first) {
+                Some(slot) => Some(slot),
+                None => entry
+                    .ring
+                    .take_back_for_steps(first)
+                    .map(|(slot, in_ring, skipped)| {
+                        count_skipped(
+                            &self.ring_stages,
+                            &mut self.stages,
+                            in_ring,
+                            u64::from(skipped),
+                        );
+                        slot
+                    }),
+            };
+            let Some(slot) = taken else {
+                // Found above; never lost between: the clock as it was.
+                sim.clock = clock_before;
+                entry.blocked = Blocked::Slot;
+                self.status.slot_blocked += 1;
+                return StepsLaunch::Nothing;
+            };
+            Some(slot)
+        } else {
+            if due && pending >= sim.clock.limits().max_pending_ticks {
+                if entry.blocked != Blocked::Room {
+                    self.status.pending_blocked += 1;
+                }
+                entry.blocked = Blocked::Room;
+            }
+            if !mailbox {
+                return StepsLaunch::Nothing;
+            }
+            None
+        };
+        let notify = sim.clock.mode() != ClockMode::Realtime
+            || sim.clock.step_mode() == StepMode::Variable
+            || sim.clock.due_at(plan.end()) <= now;
+        // Never without its carrier at home (`at_home`): were it so, the slot goes back to
+        // the ring and the clock as it was, nothing lost.
+        let Some(mut carrier) = entry.carrier.take() else {
+            if let Some(slot) = slot {
+                entry.ring.publish(slot);
+            }
+            sim.clock = clock_before;
+            return StepsLaunch::Nothing;
+        };
+        let Some(lot) = carrier.as_any_mut().downcast_mut::<TrackLot>() else {
+            if let Some(slot) = slot {
+                entry.ring.publish(slot);
+            }
+            entry.carrier = Some(carrier);
+            sim.clock = clock_before;
+            return StepsLaunch::Nothing;
+        };
+        lot.prepare(LotKind::Step, notify);
+        lot.plan = plan;
+        lot.slot = slot;
+        core::mem::swap(&mut lot.queue, &mut sim.queue);
+        let over_half = lot.returns.over_half();
+        match self.attached.run_graph_owned(
+            graph,
+            Band::Frame,
+            entry.version_base,
+            carrier,
+            self.port_id,
+        ) {
+            Ok(_) => {
+                entry.flight = Some(Flight {
+                    kind: LotKind::Step,
+                    plan,
+                });
+                entry.left_over_half = over_half;
+                entry.blocked = Blocked::No;
+                entry.retry_at = None;
+                // A lot of no step does not spend the step of the image (amendment 9, point 24).
+                if plan.ticks > 0 && sim.clock.step_mode() == StepMode::Variable {
+                    entry.variable_image = master_image.unwrap_or(0);
+                }
+                entry.lots[0] += 1;
+                entry.served_last = false;
+                self.in_flight += 1;
+                self.port_flight += 1;
+                report.launched += 1;
+                report.steps = report.steps.saturating_add(plan.ticks);
+                if plan.ticks == 0 {
+                    self.status.settings_only_lots += 1;
+                }
+                if markers && is_main && plan.ticks > 0 {
+                    self.sim_started = true;
+                }
+                StepsLaunch::Left
+            }
+            Err(refused) => {
+                // The input comes back: the lot is late, retried at the next cycle, counted.
+                let full = matches!(refused.error, GraphError::Task(TaskError::QueueFull));
+                entry.refused[0] += 1;
+                self.status.run_refused[LotKind::Step.rank()] += 1;
+                let mut input = refused.input;
+                if let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>() {
+                    core::mem::swap(&mut lot.queue, &mut sim.queue);
+                    if let Some(slot) = lot.slot.take() {
+                        entry.ring.publish(slot);
+                    }
+                }
+                entry.carrier = Some(input);
+                sim.clock = clock_before;
+                // Tried again within a step or a period at the latest, or sooner when a lot
+                // comes back: never a spin on a full queue.
+                let step = some_duration(sim.clock.step().duration_ns);
+                entry.retry_at = Some(retry_at(now, step, period));
+                if full {
+                    StepsLaunch::QueueFull
+                } else {
+                    StepsLaunch::Refused
+                }
+            }
+        }
+    }
+
+    /// For each stage at home, its image if one is due with something new to show; in
+    /// lockstep, the phase master's image once the steps of the image are all back. `pass`
+    /// says which stages: the master alone, before the lots of the cycle, or every stage
+    /// still at home, after them.
+    fn launch_images(
+        &mut self,
+        now: Nanos,
+        forced: Option<ImageRequest>,
+        paced: Paced,
+        pass: ImagePass,
+        report: &mut CycleReport,
+    ) {
+        let lockstep = paced.lockstep;
+        let master = self.phase_master().map(|(master, _)| master);
+        // The switch to the image (amendment 9, point 32): in the master's pass, before any lot,
+        // once every track in lockstep has done its turn and is home, so that a service asked at
+        // every cycle never holds the image back; in the second pass too, where the hold of the
+        // main track counts, read from the lots of this cycle, never from the cycle before.
+        if lockstep && self.lockstep == LockstepPhase::Steps {
+            // The main track held back for its service, its mailbox empty, has done its steps
+            // of the image: what holds its service may be the master's own mailbox, which only
+            // this image empties (amendment 9, point 24).
+            let held = self.main_track.filter(|&main| {
+                pass == ImagePass::All
+                    && self.main_steps_held
+                    && self
+                        .track_lot(main)
+                        .is_some_and(|lot| lot.mailbox.is_empty())
+            });
+            // Between the two passes, only the lots launched may change, which never makes a
+            // track done: the second pass looks again only for the hold of the main track.
+            // A track that does not play (paused, asleep) holds no image back.
+            let all_done = (pass == ImagePass::Master || held.is_some())
+                && self.tracks.iter().all(|(id, track)| {
+                    track.clock.mode() != ClockMode::Lockstep
+                        || track.state != TrackState::Awake
+                        || self.entry(id).is_some_and(|entry| {
+                            entry.flight.is_none() && (entry.lockstep_done || held == Some(id))
+                        })
+                });
+            if all_done {
+                self.lockstep = LockstepPhase::Image;
+            }
+        }
+        let awake = self
+            .tracks
+            .iter()
+            .any(|(_, track)| track.state == TrackState::Awake);
+        // The master's pass looks at the master alone.
+        let ranks = match pass {
+            ImagePass::Master => master.map_or(0..0, |master| {
+                let rank = usize::from(master.0);
+                rank..rank.saturating_add(1)
+            }),
+            ImagePass::All => 0..self.stages.len(),
+        };
+        for rank in ranks {
+            let Ok(raw) = u16::try_from(rank) else {
+                break;
+            };
+            let output = OutputId(raw);
+            let in_ring = self.ring_rank(output);
+            let is_master = master == Some(output);
+            if self.port_flight >= self.port.capacity() {
+                return;
+            }
+            let Some(stage) = self.stages.get_mut(rank) else {
+                continue;
+            };
+            if stage.launched.is_some() || stage.carrier.is_none() {
+                continue;
+            }
+            if stage.retry_at.is_some_and(|retry| retry.holds(now)) {
+                // Refused a moment ago: tried again then, or when a lot comes back.
+                continue;
+            }
+            let from_beat = is_master && !lockstep && forced.is_none() && paced.beats;
+            let request = if lockstep && is_master {
+                if self.lockstep != LockstepPhase::Image {
+                    continue;
+                }
+                Some(forced.unwrap_or(ImageRequest {
+                    at: now,
+                    display_at: None,
+                    redraw: true,
+                }))
+            } else if is_master && forced.is_some() {
+                forced
+            } else if from_beat {
+                // In `external`, the master's image leaves at the beat, not at its schedule.
+                self.beat_image
+            } else {
+                stage.stage.image_due(now)
+            };
+            let Some(request) = request else {
+                continue;
+            };
+            let news = request.redraw
+                || awake
+                || image_input(&mut stage.carrier).is_some_and(|input| !input.mailbox.is_empty())
+                || self
+                    .entries
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.ring.has_for(in_ring));
+            if !news {
+                if from_beat {
+                    // Nothing to show at this beat: it is spent, the next one replaces it.
+                    self.beat_image = None;
+                }
+                continue;
+            }
+            self.launch_image(output, request, now, report);
+            if from_beat
+                && self
+                    .stages
+                    .get(rank)
+                    .is_some_and(|stage| stage.launched.is_some())
+            {
+                // Spent once it left; refused, the beat waits for the next cycle.
+                self.beat_image = None;
+            }
+        }
+    }
+
+    /// Launches an image of `output`: it takes every slot published for it.
+    fn launch_image(
+        &mut self,
+        output: OutputId,
+        request: ImageRequest,
+        now: Nanos,
+        report: &mut CycleReport,
+    ) {
+        let in_ring = self.ring_rank(output);
+        let lockstep = self.lockstep == LockstepPhase::Image;
+        let blocked = self.any_blocked();
+        let period = self.target_period;
+        let Some(stage) = self.stages.get_mut(usize::from(output.0)) else {
+            return;
+        };
+        let Some(mut carrier) = stage.carrier.take() else {
+            return;
+        };
+        let mut over_half = false;
+        // A stage that may skip takes only its newest slots: the steps of the older ones are
+        // skipped (amendment 9, point 31).
+        let mut skipped = 0_u64;
+        if let Some(input) = carrier.as_any_mut().downcast_mut::<ImageInput>() {
+            input.prepare(lockstep || blocked);
+            over_half = input.returns.over_half();
+            input.image = FrameIndex(stage.next_image);
+            input.request = request;
+            let mut take = |slot| {
+                if input.taken.len() < input.taken.capacity() {
+                    input.taken.push(slot);
+                    Ok(())
+                } else {
+                    Err(slot)
+                }
+            };
+            for (id, track) in self.tracks.iter() {
+                let Some(entry) = entry_in(&mut self.entries, id) else {
+                    continue;
+                };
+                // A track in lockstep waits for the image: the master leaves it nothing
+                // (amendment 9, point 32).
+                let older = if track.clock.mode() == ClockMode::Lockstep {
+                    entry.ring.take_for_lockstep_image(in_ring, &mut take)
+                } else {
+                    entry.ring.take_for_image(in_ring, &mut take)
+                };
+                skipped = skipped.saturating_add(u64::from(older));
+            }
+        }
+        match self.attached.run_graph_owned(
+            stage.graph,
+            Band::Urgent,
+            VersionBase::default(),
+            carrier,
+            self.port_id,
+        ) {
+            Ok(_) => {
+                let image = FrameIndex(stage.next_image);
+                stage.launched = Some(now);
+                stage.retry_at = None;
+                stage.left_over_half = over_half;
+                stage.next_image += 1;
+                stage.images += 1;
+                self.in_flight += 1;
+                self.port_flight += 1;
+                report.launched += 1;
+                report.images += 1;
+                let master = self.phase_master().map(|(master, _)| master);
+                if self.settings.pacing_markers && master == Some(output) {
+                    self.mark(PacingMarker::RenderPrepStart, image);
+                }
+            }
+            Err(refused) => {
+                stage.refused += 1;
+                let own = stage.stage.rate().map(period_of);
+                stage.retry_at = Some(retry_at(now, own, period));
+                self.status.run_refused[LotKind::Image.rank()] += 1;
+                let mut input = refused.input;
+                if let Some(image) = input.as_any_mut().downcast_mut::<ImageInput>() {
+                    // The slots wait again for this stage, in their tracks' rings, each put
+                    // back first: newest first, so that they stand in their order.
+                    for slot in image.taken.drain(..).rev() {
+                        if let Some(entry) = entry_in(&mut self.entries, slot.track()) {
+                            entry.ring.give_back_unread(slot, in_ring);
+                        }
+                    }
+                }
+                stage.carrier = Some(input);
+            }
+        }
+        if skipped > 0 {
+            count_skipped(&self.ring_stages, &mut self.stages, in_ring, skipped);
+        }
+    }
+
+    /// The next deadline: the earliest step due of a track at home that may play, image of a
+    /// stage at home, deadline of the settings service, loss of the external source; now when
+    /// something is due at once.
+    fn deadline(&self, now: Nanos, paced: Paced) -> Option<Nanos> {
+        let mut deadline = None;
+        let master_image = self.master_next_image();
+        for (id, track) in self.tracks.iter() {
+            let Some(entry) = self.entry(id) else {
+                continue;
+            };
+            if entry.flight.is_some() || entry.waits_on.is_some() || entry.blocked == Blocked::Slot
+            {
+                continue;
+            }
+            // Read before the main track held back is passed over: its lot of no step, refused,
+            // is tried again too (amendment 9, point 24).
+            match entry.retry_at {
+                Some(Retry::At(retry)) if retry > now => {
+                    // A lot refused: tried again then, or when a lot comes back.
+                    deadline = earlier(deadline, retry);
+                    continue;
+                }
+                // Refused without a step nor a period: tried again at the next wake.
+                Some(Retry::OnWake) => continue,
+                Some(Retry::At(_)) | None => {}
+            }
+            if self.main_steps_held && self.main_track == Some(id) {
+                continue;
+            }
+            if entry.blocked == Blocked::Room {
+                // It plans again when its lag would pass `max_backlog_ticks`, to drop it.
+                let limit = u64::from(track.clock.limits().max_backlog_ticks);
+                let drop_at = TickIndex(track.clock.next_tick().0.saturating_add(limit));
+                deadline = earlier(deadline, track.clock.due_at(drop_at).max(now));
+                continue;
+            }
+            match track.state {
+                TrackState::Awake => match track.clock.next_due() {
+                    Due::At(at) => deadline = earlier(deadline, at.max(now)),
+                    Due::Now => deadline = earlier(deadline, now),
+                    // A variable step due since the master's image left.
+                    Due::NextImage
+                        if track.clock.mode() != ClockMode::Lockstep
+                            && master_image.is_some_and(|image| image > entry.variable_image) =>
+                    {
+                        deadline = earlier(deadline, now);
+                    }
+                    Due::NextImage | Due::NextBeat => {}
+                },
+                TrackState::Asleep {
+                    until: Some(until), ..
+                } => {
+                    deadline = earlier(deadline, track.clock.due_at(until).max(now));
+                }
+                TrackState::Asleep { until: None, .. } | TrackState::Paused { .. } => {}
+            }
+        }
+        // In lockstep, the phase master's images follow the steps, not its schedule; in
+        // `external`, the beats, which wake the conductor themselves. Refused, it is still tried
+        // again by its deadline, or nothing would wake the conductor.
+        let master = self.phase_master().map(|(master, _)| usize::from(master.0));
+        for (rank, stage) in self.stages.iter().enumerate() {
+            if stage.launched.is_some() {
+                continue;
+            }
+            let paced_master = (paced.lockstep || paced.beats) && master == Some(rank);
+            match stage.retry_at {
+                Some(Retry::At(retry)) if retry > now => deadline = earlier(deadline, retry),
+                // Refused without a cadence nor a period: tried again at the next wake.
+                Some(Retry::OnWake) => {}
+                Some(Retry::At(_)) | None => {
+                    if !paced_master && let Some(next) = stage.stage.next_due() {
+                        deadline = earlier(deadline, next.max(now));
+                    }
+                }
+            }
+        }
+        // A service held back is not due: the lots that hold it wake the conductor
+        // (amendment 9, point 3).
+        if let Some(due) = self.service_due
+            && !self.service_held
+            && let Some(main) = self.main_track.and_then(|main| self.entry(main))
+            && main.flight.is_none()
+        {
+            // A lot of the main track refused: its service waits for the same retry, never
+            // sooner (the queue may be full, a deadline past would spin the loop), never dropped
+            // (nothing else may wake it, a track waiting for a slot among them).
+            let at = match main.retry_at {
+                Some(Retry::At(retry)) => due.max(retry),
+                Some(Retry::OnWake) | None => due,
+            };
+            deadline = earlier(deadline, at.max(now));
+        }
+        if let Some(loss) = self
+            .source
+            .as_ref()
+            .and_then(ExternalClockFeed::loss_deadline)
+        {
+            deadline = earlier(deadline, loss.max(now));
+        }
+        deadline
+    }
+}
+
+/// Counts `ticks` steps skipped by the stage of rank `from` in the rings and by every stage
+/// after it: none of them will show them (amendment 9, points 28 and 31).
+fn count_skipped(ring_stages: &[u16], stages: &mut [StageEntry], from: u16, ticks: u64) {
+    for &stage in ring_stages.iter().skip(usize::from(from)) {
+        if let Some(later) = stages.get_mut(usize::from(stage)) {
+            later.skipped = later.skipped.saturating_add(ticks);
+        }
+    }
+}
+
+/// Says in the journal that lockstep raised `max_pending_ticks` from `asked` to `raised`, at
+/// once or once the slots of the track are home (`now`): off the frame, when a track or a
+/// stage is added (amendment 8, point 9).
+fn journal_raise(asked: u32, raised: u32, now: bool) {
+    if now {
+        t3dd_journal::journal!(
+            info,
+            "frame",
+            "lockstep: frame.pipeline.max_pending_ticks raised from {} to {}, the steps of one image",
+            asked,
+            raised
+        );
+    } else {
+        t3dd_journal::journal!(
+            info,
+            "frame",
+            "lockstep: frame.pipeline.max_pending_ticks will be raised from {} to {}, the steps of one image, once the slots of the track are home",
+            asked,
+            raised
+        );
+    }
+}
+
+/// Gives `entry` the ring reserved for its raised `max_pending_ticks`, and the clock its new
+/// bound, once every slot of its ring is home; before, nothing.
+fn take_raised_ring(sim: &mut SimTrack, entry: &mut TrackEntry) {
+    if entry.pending_raise.is_none() || entry.ring.free_slots() != entry.ring.slots() {
+        return;
+    }
+    let Some((raised, ring)) = entry.pending_raise.take() else {
+        return;
+    };
+    // The ring replaced is kept: dropped off the frame, at the next change.
+    entry.old_ring = Some(core::mem::replace(&mut entry.ring, ring));
+    let mut limits = sim.clock.limits();
+    limits.max_pending_ticks = limits.max_pending_ticks.max(raised);
+    sim.clock.reload_limits(limits);
+}
+
+/// Runs `call` until the scheduler no longer says the graph or the port is busy: a worker that
+/// ended a lot through the port may still hold it an instant after the lot came back. Off the
+/// frame: `close` only.
+fn once_free(mut call: impl FnMut() -> Result<(), GraphError>) -> Result<(), FrameError> {
+    loop {
+        match call() {
+            Ok(()) => return Ok(()),
+            Err(GraphError::Busy) => std::thread::yield_now(),
+            Err(error) => return Err(errors::graph(&error)),
+        }
+    }
+}
+
+impl Drop for FrameConductor {
+    fn drop(&mut self) {
+        if !self.closed {
+            // The conductor keeps no scheduler: it cannot give back its port and its slots of
+            // graph alone (amendment 9, point 11).
+            t3dd_journal::journal!(
+                warn,
+                "frame",
+                "a frame conductor was dropped without close: its port of end and the slots of the graphs of its {} tracks stay taken in the scheduler",
+                self.tracks.len()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without a step nor a period, a refused lot waits for the next wake, by no deadline
+    /// (amendment 9, points 21 and 26); with them, the shortest.
+    #[test]
+    fn a_refused_lot_without_a_step_nor_a_period_waits_for_a_wake() {
+        let now = Nanos(1_000);
+        assert_eq!(retry_at(now, None, None), Retry::OnWake);
+        assert_eq!(some_duration(0), None);
+        let step = some_duration(8);
+        let period = some_duration(5);
+        assert_eq!(retry_at(now, step, period), Retry::At(Nanos(1_005)));
+        assert_eq!(retry_at(now, step, None), Retry::At(Nanos(1_008)));
+        assert!(Retry::At(Nanos(1_005)).holds(now));
+        assert!(!Retry::OnWake.holds(now));
+    }
+
+    /// The steps of an image come from the exact cadences, not from periods rounded to the
+    /// nanosecond (amendment 9, point 27).
+    #[test]
+    fn steps_per_image_are_exact() {
+        // 7 Hz under 1 Hz: the periods rounded give 1 000 000 000 / 142 857 142 > 7.
+        assert_eq!(steps_per_image(Rate::whole(7), Rate::whole(1)), 7);
+        assert_eq!(steps_per_image(Rate::whole(120), Rate::whole(60)), 2);
+        assert_eq!(steps_per_image(Rate::whole(120), Rate::whole(144)), 1);
+        assert_eq!(steps_per_image(Rate::whole(240), Rate::whole(144)), 2);
+        let ntsc = |num| Rate::new(num, 1_001).unwrap_or(Rate::whole(1));
+        assert_eq!(steps_per_image(ntsc(120_000), ntsc(60_000)), 2);
+    }
+}

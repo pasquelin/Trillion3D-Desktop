@@ -1,0 +1,256 @@
+//! The waits of the conductor: the precision of its wakes, measured and reported, and the
+//! safe fallback of Windows, whose helpers wake it at the deadline or sooner on demand.
+
+use core::time::Duration;
+use std::time::Instant;
+
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
+use t3dd_frame::conductor::{
+    ConductorWaiter, FrameSettings, HelperSleep, HelperSleepWaiter, ParkWaiter, WaitMethod,
+    WakeCause,
+};
+use t3dd_tasks::Scheduler;
+
+use crate::l2_common::{MS, config, one_level, wait_for, within};
+
+/// A waiter of `helpers` helpers on `scheduler`, at the slice of the defaults.
+fn helpers(scheduler: &Scheduler, helpers: u32, window: usize) -> HelperSleepWaiter {
+    let slice = FrameSettings::default().helper_slice();
+    match HelperSleepWaiter::new(scheduler, helpers, slice, window) {
+        Ok(waiter) => waiter,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// Waits to `deadline`, again when a wake comes first: what a wait at its deadline gives.
+fn wait_to(waiter: &mut dyn ConductorWaiter, clock: MonotonicClock, deadline: Nanos) {
+    while waiter.wait_until(Some(deadline)) == WakeCause::Woken && clock.now() < deadline {}
+    assert!(clock.now() >= deadline);
+}
+
+/// The wakes measured: fewer under Windows, whose timer of 1 to 15.6 ms makes each wait
+/// longer, so that the test stays under its bound everywhere.
+#[cfg(not(windows))]
+const WAKES: u32 = 10_000;
+#[cfg(windows)]
+const WAKES: u32 = 200;
+
+#[test]
+fn waiter_precision_is_reported() {
+    within(|| {
+        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("{error}"),
+        };
+        let clock = scheduler.clock();
+        let window = usize::try_from(WAKES).unwrap_or(usize::MAX);
+        let mut waiter = ParkWaiter::new(clock, NanoDuration(0), window);
+        assert_eq!(waiter.precision().samples, 0);
+        // Only the waits that slept count: one whose deadline passed before it began, or
+        // woken before, measures nothing.
+        while waiter.precision().samples < WAKES {
+            let deadline = Nanos(clock.now().0 + 50_000);
+            if waiter.wait_until(Some(deadline)) == WakeCause::Deadline {
+                assert!(clock.now() >= deadline);
+            }
+        }
+        let precision = waiter.precision();
+        assert_eq!(precision.method, WaitMethod::Park);
+        assert_eq!(precision.samples, WAKES);
+        assert!(precision.p999_ns >= precision.p99_ns);
+        assert!(
+            precision.p99_ns > 0,
+            "a park is never early, and never exactly on time"
+        );
+        // A margin of spin is said as such.
+        let spinning = ParkWaiter::new(clock, NanoDuration(MS), 16);
+        assert_eq!(spinning.precision().method, WaitMethod::ParkThenSpin);
+    });
+}
+
+/// A wait whose deadline passed before it began measures nothing: only real wakes make the
+/// precision published (`frame.md` amendment 9, point 8).
+#[test]
+fn a_deadline_already_past_measures_nothing() {
+    within(|| {
+        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("{error}"),
+        };
+        let clock = scheduler.clock();
+        let park = ParkWaiter::new(clock, NanoDuration(0), 16);
+        let helper = helpers(&scheduler, 2, 16);
+        let waiters: [Box<dyn ConductorWaiter>; 2] = [Box::new(park), Box::new(helper)];
+        for mut waiter in waiters {
+            // One wake measured first: a deadline already past when the wait begins, the
+            // thread paused meanwhile, measures nothing, and is tried again.
+            while waiter.precision().samples == 0 {
+                wait_to(&mut *waiter, clock, Nanos(clock.now().0 + 2 * MS));
+            }
+            let before = waiter.precision().samples;
+            assert_eq!(waiter.wait_until(Some(Nanos(0))), WakeCause::Deadline);
+            assert_eq!(waiter.precision().samples, before, "nothing measured");
+        }
+    });
+}
+
+#[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
+fn helper_sleep_waiter_wakes_early_and_on_time() {
+    within(|| {
+        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("{error}"),
+        };
+        let clock = scheduler.clock();
+        let mut waiter = helpers(&scheduler, 2, 64);
+        assert_eq!(waiter.precision().method, WaitMethod::HelperSleep);
+        // On time: no wake, the helper wakes it at the deadline.
+        for _ in 0..5 {
+            wait_to(&mut waiter, clock, Nanos(clock.now().0 + 20 * MS));
+        }
+        assert_eq!(waiter.precision().samples, 5);
+        // Early: woken by its handle well before a far deadline, and not before the handle
+        // woke it: no helper of an earlier wait leaves a token that would end it at once.
+        wait_for("both helpers free", || waiter.helpers_idle() == 2);
+        let handle = waiter.wake_handle();
+        let started = Instant::now();
+        let waker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(20));
+            handle.wake();
+        });
+        let deadline = Nanos(clock.now().0 + 2_000 * MS);
+        assert_eq!(waiter.wait_until(Some(deadline)), WakeCause::Woken);
+        assert!(started.elapsed() >= Duration::from_millis(20));
+        assert!(started.elapsed() < Duration::from_millis(1_500));
+        assert!(waker.join().is_ok());
+        // A deadline brought forward: one helper still sleeps toward the far one, the other
+        // takes the near one at once.
+        let near = Nanos(clock.now().0 + 30 * MS);
+        let started = Instant::now();
+        wait_to(&mut waiter, clock, near);
+        assert!(
+            started.elapsed() < Duration::from_millis(1_500),
+            "not the far deadline"
+        );
+    });
+}
+
+/// A wake received while the conductor is awake ends its next wait at once, for each wait
+/// (`frame.md` amendment 9, point 8; the futex has its own test, under Linux and Android).
+#[test]
+fn wake_before_wait_returns_at_once() {
+    within(|| {
+        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("{error}"),
+        };
+        let clock = scheduler.clock();
+        let helper = helpers(&scheduler, 2, 16);
+        let waiters: [Box<dyn ConductorWaiter>; 2] = [
+            Box::new(ParkWaiter::new(clock, NanoDuration(0), 16)),
+            Box::new(helper),
+        ];
+        for mut waiter in waiters {
+            let far = Nanos(clock.now().0 + 30_000 * MS);
+            waiter.wake_handle().wake();
+            let started = Instant::now();
+            assert_eq!(waiter.wait_until(None), WakeCause::Woken);
+            waiter.wake_handle().wake();
+            assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
+            assert!(started.elapsed() < Duration::from_secs(10));
+            assert_eq!(waiter.precision().samples, 0, "no wake at a deadline");
+        }
+    });
+}
+
+/// Without a free helper, the conductor waits to its deadline on its own thread: three
+/// deadlines brought forward in a row are each kept (`frame.md` amendment 9, point 8).
+#[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
+fn helper_sleep_waiter_without_a_free_helper_keeps_its_deadline() {
+    within(|| {
+        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("{error}"),
+        };
+        let clock = scheduler.clock();
+        // One helper, whose slices are long: once busy, it stays so a while.
+        let slice = NanoDuration(1_000 * MS);
+        let mut waiter =
+            match HelperSleepWaiter::with_sleep(&scheduler, 1, HelperSleep::Slices, slice, 16) {
+                Ok(waiter) => waiter,
+                Err(error) => panic!("{error}"),
+            };
+        // The one helper is free, and serves a short wait.
+        wait_for("the helper free", || waiter.helpers_idle() == 1);
+        wait_to(&mut waiter, clock, Nanos(clock.now().0 + 5 * MS));
+        assert_eq!(waiter.helper_wakes(), 1, "the helper served it");
+        // It sleeps toward a far deadline; the wait is ended early by the handle.
+        wait_for("the helper free", || waiter.helpers_idle() == 1);
+        let handle = waiter.wake_handle();
+        let waker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(10));
+            handle.wake();
+        });
+        let far = Nanos(clock.now().0 + 30_000 * MS);
+        assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
+        assert!(waker.join().is_ok());
+        // A near deadline, the helper still in its slice: the conductor keeps it alone, by
+        // the helpers' rule (amendment 9, point 25).
+        assert_eq!(waiter.helpers_idle(), 0, "no helper free");
+        let near = Nanos(clock.now().0 + 20 * MS);
+        let started = Instant::now();
+        wait_to(&mut waiter, clock, near);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "not the slice of the helper, nor the far deadline: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(waiter.helper_wakes(), 1, "kept by the conductor itself");
+    });
+}
+
+/// The way of Windows and Xbox, played here: a helper sleeps in slices, on time, and ends
+/// within a slice of the stop even while it sleeps toward a far deadline (`frame.md`
+/// amendment 9, point 15).
+#[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
+fn sliced_helpers_keep_time_and_end_within_a_slice() {
+    within(|| {
+        let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("{error}"),
+        };
+        let clock = scheduler.clock();
+        let slice = NanoDuration(20 * MS);
+        let mut waiter =
+            match HelperSleepWaiter::with_sleep(&scheduler, 1, HelperSleep::Slices, slice, 16) {
+                Ok(waiter) => waiter,
+                Err(error) => panic!("{error}"),
+            };
+        // On time across several slices, served by the helper.
+        wait_for("the helper free", || waiter.helpers_idle() == 1);
+        wait_to(&mut waiter, clock, Nanos(clock.now().0 + 70 * MS));
+        assert_eq!(waiter.precision().samples, 1);
+        assert_eq!(waiter.helper_wakes(), 1, "the helper served it");
+        wait_for("the helper free", || waiter.helpers_idle() == 1);
+        // The helper sleeps toward a far deadline; the wait ends early, then the helpers stop.
+        let handle = waiter.wake_handle();
+        let waker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            handle.wake();
+        });
+        let far = Nanos(clock.now().0 + 30_000 * MS);
+        assert_eq!(waiter.wait_until(Some(far)), WakeCause::Woken);
+        assert!(waker.join().is_ok());
+        let stopped = Instant::now();
+        waiter.stop();
+        wait_for("the helper ended", || waiter.helpers_ended());
+        assert!(
+            stopped.elapsed() < Duration::from_millis(500),
+            "within a slice, not at the far deadline: {:?}",
+            stopped.elapsed()
+        );
+    });
+}

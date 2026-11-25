@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Every check of the workspace, in one place. What a lot passes before its merge is what
-# the CI runs at each gate, with five differences:
+# the CI runs at each gate, with these differences:
 #   - `advisories` runs only when named: it reads live data;
 #   - `build-time-tool` runs only when named: it builds the workspace three times and
 #     holds the machine;
@@ -14,6 +14,9 @@
 #     without them it says so, naming both, before it compiles anything;
 #   - `profiler-capture` runs only when named, never in the CI: it needs the capture tools
 #     of Tracy, which the tooling does not install;
+#   - `frame-realtime` runs only when named, never in the CI: the tests of the conductor
+#     that bound a duration of real time, played on a machine at rest (frame.md amendment 9,
+#     point 34); a loaded machine would fail them for no fault of the code;
 #   - the CI also runs on Linux and Windows, which only it sees.
 # The CI calls this script step by step; it does not restate the command lines. A step that is
 # not a command of Cargo is a call of a command of the tooling, `cargo xtask call dev.<name>`
@@ -59,8 +62,8 @@ default_steps="fmt clippy clippy-all-features test test-all-features doc profili
 # library of Trillion3D, present on the machine of the maintainer only. `web-target` and
 # `mobile-targets` need targets that only the CI installs, and `mobile-targets` the C
 # compiler of the Android kit (see the head of this file). `profiler-capture` needs the
-# capture tools of Tracy on the PATH.
-on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture"
+# capture tools of Tracy on the PATH. `frame-realtime` needs a machine at rest.
+on_demand_steps="advisories build-time-tool bench web-target mobile-targets profiler-capture frame-realtime"
 
 # The measures `build-time-tool` runs, one trial each, as the argument `mode` of
 # `dev.build_time.measure` names them. Their results are not measures.
@@ -177,6 +180,47 @@ profiler_capture() {
         --arg cargo_args --features --arg cargo_args "$capture_features"
 }
 
+# The tests of the conductor (lot frame-L2) that bound a duration of real time: the timing of
+# the steps and of the waits on a machine at rest (frame.md amendment 9, point 34). The logic
+# of the conductor is proven in simulated time by the ordinary tests (`l2_cases::simulated`);
+# the master leaving its newest slot when its images come back late (point 30) and the timing
+# of the waiters, only here.
+frame_realtime_tests="l2_cases::wakes::stage_faster_than_steps_keeps_its_rate
+l2_cases::wakes::returned_lot_wakes_the_conductor_in_run
+l2_cases::wakes::step_lots_do_not_wake_a_conductor_waiting_for_an_image
+l2_cases::wakes::images_longer_than_their_period_never_delay_the_steps
+l2_cases::wakes::a_stage_of_every_step_skips_nothing
+l2_cases::wait::helper_sleep_waiter_wakes_early_and_on_time
+l2_cases::wait::helper_sleep_waiter_without_a_free_helper_keeps_its_deadline
+l2_cases::wait::sliced_helpers_keep_time_and_end_within_a_slice
+l2_cases::settings::service_due_wakes_the_conductor_once"
+
+# The mark that leaves a test out of a plain `cargo test`. Every test of t3dd_frame that carries
+# it, whatever its reason, is one of `frame_realtime_tests`.
+frame_realtime_mark='#[ignore'
+
+# Runs each test of `frame_realtime_tests` alone, all of them even when one fails, and fails
+# at the end if one failed or did not run. First, the list must count as many tests as the
+# sources of t3dd_frame carry marks: a test marked and left out of the list would run nowhere.
+frame_realtime() {
+    local test failed="" listed marked
+    listed=$(($(printf '%s\n' "$frame_realtime_tests" | wc -l)))
+    marked=$(($(grep -rF "$frame_realtime_mark" crates/t3dd_frame | wc -l)))
+    if [ "$listed" -ne "$marked" ]; then
+        printf 'frame_realtime_tests lists %s tests, the sources of t3dd_frame mark %s\n' \
+            "$listed" "$marked" >&2
+        return 1
+    fi
+    for test in $frame_realtime_tests; do
+        run_ignored_test t3dd_frame "$test" --arg cargo_args --test --arg cargo_args l2_conductor \
+            || failed="$failed $test"
+    done
+    if [ -n "$failed" ]; then
+        printf 'the real-time tests of the conductor failed:%s\n' "$failed" >&2
+        return 1
+    fi
+}
+
 # The parity of the commands of the tooling: the catalogue follows its schema
 # (crates/t3dd_command/schema/catalog-v1.schema.json), each command is in it, in its help and
 # in its gate (criterion C-8; docs/design/workspace.md §15.8, request D2). The parity tests of the
@@ -256,6 +300,10 @@ step() {
             description="a capture by tracy-capture started after the start of a run that records on demand receives zones (tracy-capture and tracy-csvexport on the PATH)"
             shown="cargo xtask call dev.ignored_test.run, test capture_after_start::a_capture_started_after_the_start_receives_zones of p0-profilage (--test run --features $capture_features)"
             set -- profiler_capture ;;
+        frame-realtime)
+            description="the tests of the conductor that bound a duration of real time, each alone (a machine at rest)"
+            shown="the list of tests counted against the marks of the sources, then cargo xtask call dev.ignored_test.run of t3dd_frame (--test l2_conductor), for each of: $(printf '%s' "$frame_realtime_tests" | tr '\n' ' ')"
+            set -- frame_realtime ;;
         bench)
             description="the projects of bench/, outside the workspace: format, lints of their manifests, lints, tests, licences"
             set -- cargo xtask call dev.bench.check ;;

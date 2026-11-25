@@ -1,0 +1,394 @@
+//! How the conductor sleeps and how it is woken (`docs/design/frame.md` §3.5, §3.16 point 7):
+//! the handle that wakes it, the waiters, and the precision of their wakes.
+
+use std::sync::Arc;
+use std::task::{Wake, Waker};
+use std::thread::Thread;
+
+use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
+
+/// Why the conductor's wait returned.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum WakeCause {
+    /// Its deadline passed.
+    Deadline,
+    /// It was woken before: a lot that asked for it ended, a command came, a source beat;
+    /// or the system woke it for nothing, which costs one empty cycle.
+    Woken,
+}
+
+/// How the conductor waits: the value of `frame.wait.method`, read in `frame.status`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum WaitMethod {
+    /// A park of the thread until the deadline (`ParkWaiter`).
+    Park,
+    /// A park until a margin before the deadline, then a spin (`ParkWaiter` with a margin).
+    ParkThenSpin,
+    /// Helpers sleep to the deadline and wake the conductor, which parks without a deadline
+    /// (`HelperSleepWaiter`): the safe fallback of Windows.
+    HelperSleep,
+    /// A futex wait with an absolute deadline on the monotonic clock of the system
+    /// (`FutexDeadlineWaiter`): Linux and Android.
+    FutexDeadline,
+}
+
+/// What the conductor's waits are worth: the lateness of its wakes past their deadline, at
+/// the 99th and 99.9th centiles of a sliding window, and how it waits. A wake late moves the
+/// start of a step, never what it computes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct WaitPrecision {
+    /// The lateness at the 99th centile, in nanoseconds, rounded up to its class.
+    pub p99_ns: u64,
+    /// The lateness at the 99.9th centile, in nanoseconds, rounded up to its class.
+    pub p999_ns: u64,
+    /// How it waits.
+    pub method: WaitMethod,
+    /// The wakes at a deadline in the window.
+    pub samples: u32,
+}
+
+/// The handle that wakes the conductor: lock-free, it never allocates. Waking a conductor
+/// that does not sleep costs one exchange; one that sleeps, the signal of its semaphore.
+#[derive(Clone, Debug)]
+pub struct WakeHandle {
+    target: Arc<WakeTarget>,
+}
+
+/// What a wake reaches: the conductor's thread, or the word its futex wait sleeps on.
+#[derive(Debug)]
+enum WakeTarget {
+    /// The thread, unparked.
+    Thread(Thread),
+    /// The thread, unparked after its flag is set: a wait that loops on its flag tells a wake
+    /// from a token left by anyone else (the waiter with helpers, absent where the host
+    /// drives).
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    Flagged {
+        /// The thread.
+        thread: Thread,
+        /// Set by a wake, taken by the wait.
+        woken: Arc<std::sync::atomic::AtomicBool>,
+    },
+    /// The word of a futex wait (Linux, Android).
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    Futex(Arc<super::futex::FutexWord>),
+}
+
+impl WakeTarget {
+    /// Wakes what it reaches.
+    #[inline]
+    fn wake_now(&self) {
+        match self {
+            Self::Thread(thread) => thread.unpark(),
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            Self::Flagged { thread, woken } => {
+                woken.store(true, std::sync::atomic::Ordering::SeqCst);
+                thread.unpark();
+            }
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            Self::Futex(word) => word.wake(),
+        }
+    }
+}
+
+impl Wake for WakeTarget {
+    fn wake(self: Arc<Self>) {
+        self.wake_now();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.wake_now();
+    }
+}
+
+impl WakeHandle {
+    /// The handle of the thread that calls it: made on the conductor's thread.
+    pub fn of_current_thread() -> Self {
+        Self {
+            target: Arc::new(WakeTarget::Thread(std::thread::current())),
+        }
+    }
+
+    /// The handle of the calling thread, which sets `woken` before it unparks the thread.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub(crate) fn of_flagged_thread(woken: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            target: Arc::new(WakeTarget::Flagged {
+                thread: std::thread::current(),
+                woken,
+            }),
+        }
+    }
+
+    /// The handle of the word a futex wait sleeps on.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub(crate) fn of_futex(word: Arc<super::futex::FutexWord>) -> Self {
+        Self {
+            target: Arc::new(WakeTarget::Futex(word)),
+        }
+    }
+
+    /// Wakes the conductor; a wake that comes while it is awake makes its next wait return
+    /// at once, so that no wake is lost.
+    #[inline]
+    pub fn wake(&self) {
+        self.target.wake_now();
+    }
+
+    /// The handle as a `Waker`, for the journal, which wakes the loop at rest: one count of
+    /// a shared pointer, no allocation.
+    pub fn to_waker(&self) -> Waker {
+        Waker::from(Arc::clone(&self.target))
+    }
+}
+
+/// How the conductor sleeps, so that the work package of presentation may replace it.
+pub trait ConductorWaiter: Send {
+    /// Sleeps until `deadline`, or without end; returns earlier when woken. A spurious
+    /// return is allowed: it costs one empty cycle.
+    fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause;
+    /// The handle that wakes it.
+    fn wake_handle(&self) -> WakeHandle;
+    /// The lateness of its wakes past their deadlines, and how it waits.
+    fn precision(&self) -> WaitPrecision;
+}
+
+/// The classes of the lateness of a wake: four per power of two, so that a class covers at
+/// most a quarter of its value. A resolution of the measure, not a behaviour: the centiles it
+/// gives are rounded up to the top of their class, and the range covers every `u64`.
+const CLASSES_PER_OCTAVE_BITS: u32 = 2;
+/// The classes of an octave: four.
+const CLASSES_PER_OCTAVE: u64 = 1 << CLASSES_PER_OCTAVE_BITS;
+/// The classes of the lateness: four below four nanoseconds, then four per octave.
+const CLASSES: usize = (u64::BITS as usize + 1) << CLASSES_PER_OCTAVE_BITS;
+
+/// The class of `value`: its octave, then its two bits below the leading one.
+#[inline]
+fn class_of(value: u64) -> usize {
+    if value < CLASSES_PER_OCTAVE {
+        // The values below four have classes of their own.
+        return usize::try_from(value).unwrap_or(0);
+    }
+    let octave = u64::BITS - 1 - value.leading_zeros();
+    let shift = octave - CLASSES_PER_OCTAVE_BITS;
+    let sub = (value >> shift) & (CLASSES_PER_OCTAVE - 1);
+    let class = (u64::from(octave - CLASSES_PER_OCTAVE_BITS + 1) << CLASSES_PER_OCTAVE_BITS) + sub;
+    usize::try_from(class).unwrap_or(CLASSES - 1)
+}
+
+/// The largest value of `class`: what a centile in it is rounded up to.
+#[inline]
+fn class_top(class: usize) -> u64 {
+    let class = u64::try_from(class).unwrap_or(u64::MAX);
+    if class < CLASSES_PER_OCTAVE {
+        return class;
+    }
+    let octave = u32::try_from(class >> CLASSES_PER_OCTAVE_BITS).unwrap_or(u32::MAX)
+        + CLASSES_PER_OCTAVE_BITS
+        - 1;
+    let sub = class & (CLASSES_PER_OCTAVE - 1);
+    let shift = octave - CLASSES_PER_OCTAVE_BITS;
+    // The first value of the next class, less one; past the top octave, the shift drops the
+    // leading bit and gives 0: the top class ends at `u64::MAX`.
+    match (CLASSES_PER_OCTAVE + sub + 1).checked_shl(shift) {
+        Some(next) if next > 0 => next - 1,
+        _ => u64::MAX,
+    }
+}
+
+/// The lateness of the last wakes at a deadline: a ring of `window` values reserved once,
+/// and a histogram of fixed classes over them, so that a centile is read in a constant time
+/// and nothing is allocated per wake.
+#[derive(Debug)]
+pub(crate) struct LatenessWindow {
+    values: Vec<u64>,
+    next: usize,
+    filled: usize,
+    counts: [u32; CLASSES],
+}
+
+impl LatenessWindow {
+    /// A window of `window` wakes, at least one: `frame.wait.precision_window`.
+    pub(crate) fn new(window: usize) -> Self {
+        let window = window.max(1);
+        Self {
+            values: vec![0; window],
+            next: 0,
+            filled: 0,
+            counts: [0; CLASSES],
+        }
+    }
+
+    /// Says why a wait returned at `after`: at its `deadline`, whose lateness it records, or
+    /// woken before.
+    #[inline]
+    pub(crate) fn outcome(&mut self, after: Nanos, deadline: Option<Nanos>) -> WakeCause {
+        match deadline {
+            Some(deadline) if after >= deadline => {
+                self.record(after.0 - deadline.0);
+                WakeCause::Deadline
+            }
+            _ => WakeCause::Woken,
+        }
+    }
+
+    /// Records a wake `late_ns` past its deadline; the oldest leaves the window.
+    #[inline]
+    pub(crate) fn record(&mut self, late_ns: u64) {
+        let window = self.values.len();
+        if self.filled == window {
+            if let Some(old) = self.values.get(self.next).copied()
+                && let Some(count) = self.counts.get_mut(class_of(old))
+            {
+                *count = count.saturating_sub(1);
+            }
+        } else {
+            self.filled += 1;
+        }
+        if let Some(slot) = self.values.get_mut(self.next) {
+            *slot = late_ns;
+        }
+        if let Some(count) = self.counts.get_mut(class_of(late_ns)) {
+            *count = count.saturating_add(1);
+        }
+        self.next = (self.next + 1) % window;
+    }
+
+    /// The lateness at the `permille`-th thousandth, rounded up to its class; 0 when empty.
+    pub(crate) fn centile(&self, permille: u64) -> u64 {
+        let filled = u64::try_from(self.filled).unwrap_or(u64::MAX);
+        if filled == 0 {
+            return 0;
+        }
+        let rank = (filled * permille).div_ceil(1_000).max(1);
+        let mut seen = 0_u64;
+        for (class, count) in self.counts.iter().enumerate() {
+            seen += u64::from(*count);
+            if seen >= rank {
+                return class_top(class);
+            }
+        }
+        u64::MAX
+    }
+
+    /// The precision the window gives, for `method`: the centiles the design names, 99 and
+    /// 99.9, in thousandths.
+    pub(crate) fn precision(&self, method: WaitMethod) -> WaitPrecision {
+        WaitPrecision {
+            p99_ns: self.centile(990),
+            p999_ns: self.centile(999),
+            method,
+            samples: u32::try_from(self.filled).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// The wait of P1 on every platform but Windows and Xbox: a park of the conductor's thread
+/// until the deadline (`std::thread::park_timeout`; under macOS, a semaphore of libdispatch
+/// with a relative delay: no lock, no allocation, no yield of the core), woken by an unpark.
+/// With a margin (`frame.wait.spin_margin_us`, 0 by default), it parks until the margin
+/// before the deadline, then spins to it.
+#[derive(Debug)]
+pub struct ParkWaiter {
+    clock: MonotonicClock,
+    handle: WakeHandle,
+    spin_margin_ns: u64,
+    window: LatenessWindow,
+}
+
+impl ParkWaiter {
+    /// A waiter for the calling thread, which must be the conductor's: `clock` is the
+    /// engine's, `spin_margin` the value of `frame.wait.spin_margin_us`, `window` the wakes
+    /// its precision is measured over.
+    pub fn new(clock: MonotonicClock, spin_margin: NanoDuration, window: usize) -> Self {
+        Self {
+            clock,
+            handle: WakeHandle::of_current_thread(),
+            spin_margin_ns: spin_margin.0,
+            window: LatenessWindow::new(window),
+        }
+    }
+
+    fn method(&self) -> WaitMethod {
+        if self.spin_margin_ns == 0 {
+            WaitMethod::Park
+        } else {
+            WaitMethod::ParkThenSpin
+        }
+    }
+}
+
+impl ConductorWaiter for ParkWaiter {
+    fn wait_until(&mut self, deadline: Option<Nanos>) -> WakeCause {
+        let Some(deadline) = deadline else {
+            std::thread::park();
+            return WakeCause::Woken;
+        };
+        let now = self.clock.now();
+        if now >= deadline {
+            // No wait took place: nothing to measure (`frame.md` amendment 9, point 8).
+            return WakeCause::Deadline;
+        }
+        let margin_start = Nanos(deadline.0.saturating_sub(self.spin_margin_ns));
+        let mut after = now;
+        if margin_start > now {
+            std::thread::park_timeout(core::time::Duration::from_nanos(margin_start.0 - now.0));
+            after = self.clock.now();
+            if after < margin_start {
+                // Woken before the margin: back at once.
+                return WakeCause::Woken;
+            }
+        }
+        // Inside the margin, it spins to the deadline. A wake that comes during the spin is
+        // kept in the token of the thread and makes the next wait return at once: it is
+        // served at most one margin late.
+        while after < deadline {
+            core::hint::spin_loop();
+            after = self.clock.now();
+        }
+        self.window.outcome(after, Some(deadline))
+    }
+
+    fn wake_handle(&self) -> WakeHandle {
+        self.handle.clone()
+    }
+
+    fn precision(&self) -> WaitPrecision {
+        self.window.precision(self.method())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classes_cover_their_values_within_a_quarter() {
+        let mut value = 0_u64;
+        while value < (1 << 40) {
+            let class = class_of(value);
+            let top = class_top(class);
+            assert!(top >= value, "{value} in class {class}, top {top}");
+            assert!(top - value <= value / 3 + 1, "{value}: top {top}");
+            if class > 0 {
+                assert!(class_top(class - 1) < value, "{value}: below");
+            }
+            value = value * 9 / 8 + 1;
+        }
+        assert_eq!(class_top(class_of(u64::MAX)), u64::MAX);
+    }
+
+    #[test]
+    fn window_forgets_its_oldest() {
+        let mut window = LatenessWindow::new(100);
+        for _ in 0..100 {
+            window.record(1_000_000);
+        }
+        assert!(window.centile(990) >= 1_000_000);
+        for _ in 0..100 {
+            window.record(10);
+        }
+        assert!(window.centile(990) < 16);
+        assert_eq!(window.precision(WaitMethod::Park).samples, 100);
+    }
+}
