@@ -71,7 +71,7 @@ pub(crate) fn parse_file(
         path: path.to_text().into_boxed_str(),
         content,
     };
-    let format = settings_file_format(&path.relative, 0)
+    let format = file_format(path, layer)
         .map_err(|error| failure(error.code, String::from(error.message)))?;
     Ok(match format {
         SettingsFileFormat::Json => parse_player_file(text, origin, index, own, limits).0,
@@ -81,6 +81,19 @@ pub(crate) fn parse_file(
         #[cfg(not(feature = "author-files"))]
         SettingsFileFormat::Toml => ParsedSettingsFile::new(origin),
     })
+}
+
+/// The format of the file `path` that feeds `layer`: a file of the player or of a user profile
+/// is JSON whatever its name (`setting.user_file` names it freely); any other file by its
+/// extension (`settings_file_format`).
+pub(crate) fn file_format(
+    path: &StoragePath,
+    layer: FileLayer,
+) -> Result<SettingsFileFormat, crate::file::ArgumentError> {
+    match layer {
+        FileLayer::User | FileLayer::UserProfile(_) => Ok(SettingsFileFormat::Json),
+        _ => settings_file_format(&path.relative, 0),
+    }
 }
 
 /// What a job reads a file with: the settings `setting.*` of the moment, and the source each
@@ -470,6 +483,13 @@ pub(crate) fn import_run(
         .and_then(|import| Some((import.read.paths.first()?.1.clone(), import.read.limits)))
         .ok_or_else(internal)?;
     let text = read_existing(ctx, &path, &limits)?;
+    // A dry run answers its plan: the file read (an unreadable one, or one of no known
+    // format, refuses the call), nothing prepared, nothing counted.
+    if ctx.dry_run() {
+        file_format(&path, FileLayer::Session)
+            .map_err(|error| failure(error.code, String::from(error.message)))?;
+        return Ok(JobStep::Done);
+    }
     let import = ctx
         .handed()
         .and_then(|handed| handed.downcast_mut::<ImportRead>())
@@ -482,7 +502,7 @@ pub(crate) fn import_run(
         (index, &import.read.own, &limits),
     )?;
     // The swap of the end applied answers every refusal, the reading's included: none is said
-    // here, none twice. A dry run answers its plan: the file read, nothing counted.
+    // here, none twice.
     import.prepared = Some(Box::new(prepare_source(&SourceSnapshot::default(), parsed)));
     Ok(JobStep::Done)
 }
@@ -1087,14 +1107,31 @@ pub(crate) fn reload_work(
     place: Option<&UserFilePlace>,
 ) -> Result<AuthorWork, CommandError> {
     let mut files = known_files(service.registry(), place);
+    // A user profile never written yet, with a change due: its file is read too (absent, it
+    // gives an empty source).
+    if let Some(place) = place {
+        for context in &service.registry().users {
+            if let crate::registry::ContextName::User(id) = context.name
+                && context.own.origin.is_none()
+                && service.user_generation(Some(id)) != 0
+                && let Some(path) = place.profile_file(id)
+            {
+                files.push(FileWork::of(
+                    FileLayer::UserProfile(id),
+                    path,
+                    Some(&context.own),
+                    FileChange::Reload,
+                ));
+            }
+        }
+    }
     // A file of the player whose profile has a change not written yet: the registry holds
-    // more than the file says, an equal hash proves nothing. Read again whole, as the file
-    // says it (`docs/design/reglages.md`, amendment 18, point 8).
+    // more than the file says, an equal hash (or a file absent both times) proves nothing.
+    // Read again whole, as the file says it (`docs/design/reglages.md`, amendment 18,
+    // point 8).
     for file in &mut files {
-        if let Some(profile) = file.player_file()
-            && service.user_generation(profile) != 0
-        {
-            file.held = None;
+        if let Some(profile) = file.player_file() {
+            file.pending = service.user_generation(profile) != 0;
         }
     }
     if let Some(path) = &args.path {

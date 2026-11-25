@@ -314,13 +314,14 @@ pub struct Host {
 
 /// What a host starts from: the text of the project file, other files of the project (a path
 /// under the project, its text), a file of profiles of the engine, the place of the files of
-/// the player.
+/// the player, and the name of the player's file there (`player/settings.json` by default).
 #[derive(Default)]
 pub struct Start {
     pub project: Option<&'static str>,
     pub files: &'static [(&'static str, &'static str)],
     pub engine: Option<&'static str>,
     pub user_place: bool,
+    pub user_file: Option<&'static str>,
 }
 
 /// Where the profiles of the engine of the tests are read from.
@@ -402,7 +403,10 @@ impl Host {
         commands.publish(Box::new(catalog))?;
         commands.publish(Box::new(search))?;
         if start.user_place
-            && let Some(file) = StoragePath::new(StorageRoot::User, "player/settings.json")
+            && let Some(file) = StoragePath::new(
+                StorageRoot::User,
+                start.user_file.unwrap_or("player/settings.json"),
+            )
         {
             commands.publish(Box::new(UserFilePlace::at(file)))?;
         }

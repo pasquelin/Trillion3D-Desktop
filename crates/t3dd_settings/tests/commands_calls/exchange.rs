@@ -462,6 +462,41 @@ fn a_reading_of_the_player_file_drops_what_was_not_written() -> Outcome {
 }
 
 #[test]
+fn a_reading_drops_a_change_of_a_player_file_not_yet_made() -> Outcome {
+    // A first start: no file of the player yet.
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"7"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    // Read again before the write: the file says nothing, the change goes.
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert_eq!(value(&mut host, "calls.count")?, "4");
+    Ok(())
+}
+
+#[test]
+fn a_player_file_of_any_name_is_read_as_json() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        user_file: Some("player/prefs.cfg"),
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    let migrate = host.run("setting.file.migrate", r#"{"path":"user:player/prefs.cfg"}"#);
+    assert_eq!(migrate.status, Status::Done, "{migrate:?}");
+    assert_eq!(value(&mut host, "calls.count")?, "6");
+    Ok(())
+}
+
+#[test]
 fn a_name_given_is_not_repeated_by_its_prefix() -> Outcome {
     let mut host = Host::new(Start::default());
     host.main_world_born();

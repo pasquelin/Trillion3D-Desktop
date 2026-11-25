@@ -136,6 +136,9 @@ pub(crate) struct FileWork {
     /// Whether the registry takes it in once written: a file it does not read (a file migrated
     /// that no source holds) is only written.
     pub(crate) swaps: bool,
+    /// A file of the player whose profile has a change not written yet: read again, it swaps
+    /// whatever its hash, present or not.
+    pub(crate) pending: bool,
 }
 
 impl FileWork {
@@ -160,6 +163,7 @@ impl FileWork {
             }),
             change,
             swaps: true,
+            pending: false,
         }
     }
 
@@ -433,7 +437,7 @@ fn new_text(
         }
         FileChange::Migrate => {
             let read = read.ok_or_else(|| no_such_file(&file.path))?;
-            let format = settings_file_format(&file.path.relative, 0)
+            let format = crate::commands::files::file_format(&file.path, file.layer)
                 .map_err(|error| invalid(error.code, String::from(error.message)))?;
             let (text, migrated) = match format {
                 SettingsFileFormat::Json => migrate_player_file(&read.text, index, context.limits)?,
@@ -538,13 +542,16 @@ fn run_work(
     prepared.clear();
     let mut changed = 0_u32;
     let mut on_disk = false;
+    // The faults of a file whose swap is skipped; the swaps of the end applied add theirs.
+    let mut refused = Vec::new();
     for ((file, read), text) in files.iter().zip(&reads).zip(&texts) {
         let held = read.as_ref().map(|read| read.content);
         // A file read again unchanged (the hash the registry holds) swaps nothing. A file
         // edited to the same text is not written, but is swapped against the text read: a line
         // the registry refused before and admits now is taken back.
         let edited = !file.change.reads_again() && !file.change.removes();
-        let unchanged = file.change.reads_again() && text.is_none() && held == file.held;
+        let unchanged =
+            file.change.reads_again() && text.is_none() && held == file.held && !file.pending;
         if !file.swaps || unchanged {
             prepared.push(None);
             continue;
@@ -592,8 +599,15 @@ fn run_work(
             // Compared to the source the registry holds: a setting it does not hold (refused
             // before, admitted now) is changed though its line is not.
             beyond_held(&mut source, file);
-            // The same text, every line held already: nothing to swap.
+            // The same text, every line held already: nothing to swap. The faults of its
+            // reading are said all the same, as a swap would say them.
             if same_text && source.changed.is_empty() {
+                refused.extend(
+                    source
+                        .errors
+                        .iter()
+                        .map(|error| crate::commands::files::refused_entry(index, error)),
+                );
                 prepared.push(None);
                 continue;
             }
@@ -612,6 +626,7 @@ fn run_work(
     }
     *changed_on_disk = on_disk;
     result.changed = changed;
+    result.refused = refused;
     // The paths are the work's, copied: the work handed is borrowed no more once these are
     // made.
     let removed: Vec<&StoragePath> = paths

@@ -386,6 +386,70 @@ fn a_fault_of_the_reading_is_no_refusal_of_a_value_written() -> Outcome {
         r#"{"platform":"small","name":"calls.quality","value":"3"}"#,
     );
     assert_eq!(set.status, Status::Done, "{set:?}");
+    let set = set.result_as::<FileWritten>().ok_or("the files")?;
+    assert!(
+        set.refused
+            .iter()
+            .any(|entry| entry.name == "calls.quality" && entry.message.starts_with("line 4")),
+        "{set:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_write_of_the_same_text_says_the_faults_of_the_file() -> Outcome {
+    // A platform file with a value and a faulty line beside it.
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n\n[platforms]\norder = [\"small\"]\n"),
+        files: &[(
+            "settings/platforms/small.toml",
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 3\n\n[limits]\n\"calls.quality\" = { max = \"x\" }\n",
+        )],
+        ..Start::default()
+    });
+    // The value it holds written again: the text does not change, the fault is said as when
+    // it does.
+    let set = host.run(
+        "setting.platform.set",
+        r#"{"platform":"small","name":"calls.count","value":"3"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let set = set.result_as::<FileWritten>().ok_or("the files")?;
+    assert!(
+        set.refused.iter().any(|entry| entry.name == "calls.quality"),
+        "{set:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn each_fault_of_a_limit_names_its_setting() -> Outcome {
+    // Three limits read wrong: a number, `auto`, a bound of no name.
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n\n[platforms]\norder = [\"small\"]\n"),
+        files: &[(
+            "settings/platforms/small.toml",
+            "format = \"t3dd.settings.v1\"\n\n[limits]\n\"calls.quality\" = 5\n\"calls.detail\" = { max = \"auto\" }\n\"calls.count\" = { least = 1 }\n",
+        )],
+        ..Start::default()
+    });
+    let set = host.run(
+        "setting.platform.set",
+        r#"{"platform":"small","name":"calls.count","value":"3"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let set = set.result_as::<FileWritten>().ok_or("the files")?;
+    let mut names: Vec<&str> = set
+        .refused
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["calls.count", "calls.detail", "calls.quality"],
+        "{set:?}"
+    );
     Ok(())
 }
 
