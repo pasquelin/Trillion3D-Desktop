@@ -138,11 +138,11 @@ player's file that cannot be read (too big, not text) is set aside under the suf
 `setting.unreadable_user_file_suffix` and the date, then written anew. `setting.user.remove`
 removes the file of the profile first, its last version kept, then the profile: if the file
 cannot be removed, the profile stays and the answer says why. `setting.file.reload` gives the
-player's values back as the file says them: a change not written yet is dropped, and so does
+player's values back as the file says them: a change not written yet is dropped, as it is by
 `setting.file.migrate` of a player's file. A user profile that never had a file is not read
 again: its values stay, and its first write makes the file. A change made while the file is
-being read again wins: that file is not taken in, its write stays due, and the answer warns
-`setting.changed_during_read`.
+being read again or migrated wins: that file is not taken in, its write stays due, and the
+answer warns `setting.changed_during_read`.
 
 **Checks that take time run in the background.** `setting.machine.check`, `setting.profile.check`
 and a preview by `setting.get` with `facts` work on a copy, away from the frame; the answer

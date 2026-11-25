@@ -32,7 +32,7 @@ use crate::registry::types::{
     VersionOut, WriteStatus,
 };
 use crate::registry::{NS_PER_MS, ProfileCompiler, SettingsError, SettingsRegistry};
-use crate::source::{FileLayer, FileOrigin, SourceSnapshot};
+use crate::source::{FileLayer, FileOrigin, PreparedSource, SourceSnapshot};
 use crate::value::SettingValue;
 
 /// The command that writes the file of the player or of one of its profiles.
@@ -503,7 +503,7 @@ impl SettingsService {
     }
 
     /// Node S2, a source prepared and not swapped in: it goes off the frame.
-    pub(crate) fn release_prepared(&mut self, prepared: Box<crate::source::PreparedSource>) {
+    pub(crate) fn release_prepared(&mut self, prepared: Box<PreparedSource>) {
         self.out.released_prepared.push(prepared);
     }
 

@@ -262,8 +262,8 @@ pub mod warnings {
         pub FILE_CHANGED_ON_DISK = "setting.file_changed_on_disk"
     );
     t3dd_base::error_code!(
-        /// A file of the player changed in the registry while it was read again: it was not
-        /// taken in, the most recent change wins and its write stays due.
+        /// A file of the player changed in the registry while it was read again or migrated:
+        /// it was not taken in, the most recent change wins and its write stays due.
         pub CHANGED_DURING_READ = "setting.changed_during_read"
     );
 
