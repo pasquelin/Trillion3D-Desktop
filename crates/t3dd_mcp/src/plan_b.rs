@@ -399,13 +399,11 @@ fn dispatch(
         }
         true
     });
-    while !waiting.is_empty() {
-        let Some(place) = places.try_take() else {
-            break;
-        };
-        if let Some(call) = waiting.pop_front() {
-            group.give(Task::Call(call, Some(place)));
-        }
+    while !waiting.is_empty()
+        && let Some(place) = places.try_take()
+        && let Some(call) = waiting.pop_front()
+    {
+        group.give(Task::Call(call, Some(place)));
     }
     let mut rank = 0;
     while rank < waiting.len() {

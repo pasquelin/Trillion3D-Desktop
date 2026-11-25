@@ -13,7 +13,7 @@ use t3dd_command::{CALL_BY_NAME, RUN_BATCH, codes};
 use crate::host::{HostCall, McpHost, TraceContext};
 use crate::pages::{Catalogue, UnknownCursor};
 use crate::places::Places;
-use crate::result::{ToolAnswer, bounded, mirror};
+use crate::result::{Bounded, ToolAnswer, mirror};
 use crate::settings::McpSettings;
 
 /// The revision of MCP this server aims at: sessionless, `server/discover`, metadata in each
@@ -624,9 +624,7 @@ impl McpServer {
             error.data = Some(envelope);
             return Err(error);
         }
-        if let Some(job) = envelope["job"].as_str()
-            && envelope["status"] == "pending"
-        {
+        if let Some(job) = pending_job(&envelope) {
             self.follow(call.id.clone(), job.to_owned());
         }
         if call.elicits && code == Some(NEEDS_CONFIRMATION) {
@@ -686,12 +684,17 @@ impl McpServer {
     }
 }
 
-/// The job an envelope says its call launched (`pending` with its ticket).
+/// The job `envelope` says its call launched (`pending` with its ticket).
+fn pending_job(envelope: &Value) -> Option<&str> {
+    (envelope["status"] == "pending")
+        .then(|| envelope["job"].as_str())
+        .flatten()
+}
+
+/// The job the envelope `answered` says its call launched.
 fn launched_job(answered: &[u8]) -> Option<String> {
     let envelope: Value = serde_json::from_slice(answered).ok()?;
-    (envelope["status"] == "pending")
-        .then(|| envelope["job"].as_str().map(str::to_owned))
-        .flatten()
+    pending_job(&envelope).map(str::to_owned)
 }
 
 /// The catalogue of one generation, read from the host and built: what a server held under a
@@ -789,7 +792,7 @@ fn elicitation(call: &PreparedCall, token: &str, plan: &str) -> Value {
         "{} waits for a person to confirm it. What it would do: {}. A person confirms it \
          with `t3dd confirm {token}` or at the interface; answering here confirms nothing.",
         call.called(),
-        bounded(plan)
+        Bounded(plan)
     );
     json!({
         "resultType": "input_required",
@@ -815,7 +818,7 @@ fn progress_of(envelope: &Value) -> Option<(u32, u32)> {
         let done = u32::try_from(permille).map_or(PROGRESS_SCALE, |done| done.min(PROGRESS_SCALE));
         return Some((done, PROGRESS_SCALE));
     }
-    (envelope["status"] == "pending" && envelope["job"].is_string()).then_some((0, PROGRESS_SCALE))
+    pending_job(envelope).map(|_| (0, PROGRESS_SCALE))
 }
 
 /// The bytes of an answer of JSON-RPC carrying `result`, written straight from it: the

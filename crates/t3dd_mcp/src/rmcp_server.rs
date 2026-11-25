@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::future::{Future, poll_fn};
 use std::io;
-use std::pin::{Pin, pin};
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 
@@ -386,13 +386,7 @@ impl Unanswered {
             if self.ids().is_empty() {
                 return None;
             }
-            let ended = poll_fn(|context| {
-                if let Poll::Ready(ended) = Pin::new(&mut *running).poll(context) {
-                    return Poll::Ready(Some(ended));
-                }
-                emptied.as_mut().poll(context).map(|()| None)
-            })
-            .await;
+            let ended = first_of(&mut *running, emptied.as_mut()).await;
             if ended.is_some() {
                 return ended;
             }

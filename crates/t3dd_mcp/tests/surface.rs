@@ -610,8 +610,7 @@ fn progress_told_for_a_job_before_its_answer() -> Outcome {
 }
 
 /// The reply of HTTP that `step` comes to, each call served without the server, then finished.
-fn answered_http(step: HttpStep, server: &mut McpServer) -> HttpReply {
-    let mut step = step;
+fn answered_http(mut step: HttpStep, server: &mut McpServer) -> HttpReply {
     loop {
         match step {
             HttpStep::Answered(reply) => return reply,
@@ -620,7 +619,7 @@ fn answered_http(step: HttpStep, server: &mut McpServer) -> HttpReply {
     }
 }
 
-/// A `POST` of `message` to the server of HTTP.
+/// A `POST` of `body` to the server of HTTP.
 fn post(body: &[u8]) -> HttpExchange<'_> {
     HttpExchange {
         method: "POST",
@@ -640,9 +639,8 @@ fn http_of_the_plan_b() -> Outcome {
         mcp_name: None,
         body,
     };
-    let answered = answered_http;
     let step = answer_http(&mut server, &exchange("POST", Some("tools/list"), list));
-    let reply = answered(step, &mut server);
+    let reply = answered_http(step, &mut server);
     assert_eq!(reply.status, 200);
     assert_eq!(reply.content_type, Some("application/json"));
     let page: Value = serde_json::from_slice(&reply.body)?;
@@ -658,12 +656,12 @@ fn http_of_the_plan_b() -> Outcome {
     assert_eq!(answer["id"], 2);
     assert_eq!(answer["result"]["structuredContent"]["status"], "done");
     let step = answer_http(&mut server, &exchange("GET", None, b""));
-    assert_eq!(answered(step, &mut server).status, 405);
+    assert_eq!(answered_http(step, &mut server).status, 405);
     let step = answer_http(&mut server, &exchange("POST", Some("tools/call"), list));
-    assert_eq!(answered(step, &mut server).status, 400);
+    assert_eq!(answered_http(step, &mut server).status, 400);
     let notification = br#"{"jsonrpc": "2.0", "method": "notifications/initialized"}"#;
     let step = answer_http(&mut server, &exchange("POST", None, notification));
-    assert_eq!(answered(step, &mut server).status, 202);
+    assert_eq!(answered_http(step, &mut server).status, 202);
     // A body longer than `mcp.max_message_bytes` is refused unread.
     let mut small = McpServer::new(
         Box::new(Jobs::default()),
@@ -671,7 +669,7 @@ fn http_of_the_plan_b() -> Outcome {
     );
     let long = vec![b' '; usize::try_from(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)? + 1];
     let step = answer_http(&mut small, &exchange("POST", None, &long));
-    let reply = answered(step, &mut small);
+    let reply = answered_http(step, &mut small);
     assert_eq!(reply.status, 400);
     let refused: Value = serde_json::from_slice(&reply.body)?;
     assert_eq!(refused["error"]["code"], -32600);
@@ -1360,9 +1358,13 @@ fn a_text_called_through_command_call_is_bounded() -> Outcome {
 
 #[test]
 fn a_wait_written_just_before_the_end_is_answered() -> Outcome {
-    // Longer than the drain of `rmcp` after the end of its input (5 s in `rmcp` 3.11.0).
-    const LONG_WAIT_MS: u64 = 6_000;
     for served in BOTH {
+        // Under `rmcp`, longer than its drain after the end of its input (5 s in `rmcp`
+        // 3.11.0); the plan B has no drain, any wait shows it.
+        let wait_ms: u64 = match served {
+            Served::Rmcp => 6_000,
+            Served::PlanB => 300,
+        };
         let host = Jobs::default();
         let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
         let lines = written_then_closed(
@@ -1371,7 +1373,7 @@ fn a_wait_written_just_before_the_end_is_answered() -> Outcome {
             &[call_latest(
                 1,
                 "job.wait",
-                json!({"id": "1v1", "wait_ms": LONG_WAIT_MS}),
+                json!({"id": "1v1", "wait_ms": wait_ms}),
             )],
         )?;
         let answer = answer_to(&lines, &json!(1))?;

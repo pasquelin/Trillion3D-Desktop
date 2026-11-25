@@ -48,9 +48,10 @@ impl Display for Bounded<'_> {
     }
 }
 
-/// [`Bounded`], as a text of its own: for a message built with others.
-pub(crate) fn bounded(text: &str) -> String {
-    Bounded(text).to_string()
+impl Serialize for Bounded<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
 }
 
 /// What the text block marks against when there is no schema: nothing described, every text
@@ -109,12 +110,11 @@ pub(crate) fn mirror(
                 Some(code) => {
                     let message = error["message"].as_str().unwrap_or_default();
                     let cited = cited_by(error);
-                    let message = if cites(message, &cited) {
-                        bounded(message)
+                    if cites(message, &cited) {
+                        format!("{command} {status}: {code}: {}", Bounded(message))
                     } else {
-                        message.to_owned()
-                    };
-                    format!("{command} {status}: {code}: {message}")
+                        format!("{command} {status}: {code}: {message}")
+                    }
                 }
                 None => format!("{command} {status}"),
             })
@@ -190,7 +190,7 @@ impl Serialize for ErrorMarked<'_> {
         for (name, value) in fields {
             match (name.as_str(), value) {
                 ("message" | "hint", Value::String(text)) if cites(text, &cited) => {
-                    map.serialize_entry(name, &Collected(Bounded(text)))?;
+                    map.serialize_entry(name, &Bounded(text))?;
                 }
                 ("details", Value::Object(_)) => map.serialize_entry(name, &Details(value))?,
                 _ => map.serialize_entry(name, value)?,
@@ -223,15 +223,6 @@ impl Serialize for Details<'_> {
             }
             other => other.serialize(serializer),
         }
-    }
-}
-
-/// A value written as a text through `collect_str`, never copied first.
-struct Collected<T>(T);
-
-impl<T: Display> Serialize for Collected<T> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0)
     }
 }
 
