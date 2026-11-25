@@ -228,3 +228,23 @@ fn drain_sent_commands_allocates_nothing() -> Outcome {
     assert_eq!(world.resource::<Score>()?.points, 12_478);
     Ok(())
 }
+
+#[test]
+fn a_trim_counts_only_what_it_gives_back_of_the_lanes() -> Outcome {
+    let registry = registry()?;
+    let mut sink = sink(&registry)?;
+    let (mut world, writers) = scored()?;
+    send_digits(&mut world, writers)?;
+    world.write_queued_now()?;
+    world.drain_sent_commands(&mut sink)?;
+    let trim = |world: &mut World| -> Result<u64, EcsError> {
+        let mut report = t3dd_alloc::TrimReport::new();
+        world.trim(t3dd_alloc::TrimScope::Buffers, &mut report)?;
+        Ok(report.total_bytes())
+    };
+    assert!(trim(&mut world)? > 0);
+    // Nothing more to give back: the list of the queues of commands, kept, is not counted
+    // as given back again.
+    assert_eq!(trim(&mut world)?, 0);
+    Ok(())
+}

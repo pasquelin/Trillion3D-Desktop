@@ -236,6 +236,20 @@ impl LaneLog {
             u64::saturating_add,
         )
     }
+
+    /// Gives back the room of the records, the items, the paths and the arguments of the
+    /// commands; the list of the queues of commands stays. Returns the bytes given back: what
+    /// it held before less what it holds after, never what it keeps.
+    fn trim(&mut self) -> u64 {
+        let before = self.held();
+        self.records = Vec::new();
+        self.items = Vec::new();
+        self.paths = Vec::new();
+        for queue in &mut self.commands {
+            queue.trim();
+        }
+        before.saturating_sub(self.held())
+    }
 }
 
 /// The queue of the values of one type in a lane, made at its first use.
@@ -416,13 +430,7 @@ impl DeferredCells {
             }
             for lane in &writer.lanes {
                 if let Ok(mut log) = lane.log.try_borrow_mut() {
-                    given_back = given_back.saturating_add(log.held());
-                    log.records = Vec::new();
-                    log.items = Vec::new();
-                    log.paths = Vec::new();
-                    for queue in &mut log.commands {
-                        queue.trim();
-                    }
+                    given_back = given_back.saturating_add(log.trim());
                 }
                 for cell in lane.values.iter() {
                     if let Ok(mut queue) = cell.try_borrow_mut()
