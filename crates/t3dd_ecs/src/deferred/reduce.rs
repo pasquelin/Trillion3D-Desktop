@@ -45,8 +45,6 @@ impl<V> Default for BlockNode<V> {
 /// A sum by pairs aligned on the rank of the rows, the same for any machine.
 pub struct ReduceInOrder<V> {
     cases: BlockOutput<BlockNode<V>>,
-    /// The nodes of one group, ended level by level: its room kept.
-    level: Vec<Option<V>>,
 }
 
 impl<V: PairwiseSum> ReduceInOrder<V> {
@@ -54,7 +52,6 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
     pub fn with_capacity(blocks: u32) -> Self {
         Self {
             cases: BlockOutput::with_capacity(blocks, BlockNode::default),
-            level: Vec::with_capacity(usize::try_from(blocks).unwrap_or(0)),
         }
     }
 
@@ -63,11 +60,6 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
     pub fn begin(&mut self, blocks: u32) -> Result<(), EcsError> {
         if self.cases.capacity() < blocks {
             self.cases.grow(blocks, BlockNode::default);
-            self.level.reserve(
-                usize::try_from(blocks)
-                    .unwrap_or(0)
-                    .saturating_sub(self.level.len()),
-            );
         }
         self.cases.begin(blocks).map_err(output_error)
     }
@@ -123,29 +115,125 @@ impl<V: PairwiseSum> ReduceInOrder<V> {
     }
 
     /// Ends the tree, after every block wrote: the nodes of each group, in the order of the
-    /// blocks, added by pairs level by level, then the groups and the archetypes in their
-    /// order. `None` when no row counted.
-    pub fn finish(&mut self) -> Option<V> {
-        let Self { cases, level } = self;
+    /// blocks, added by pairs aligned on the rank of their chunk, then the groups and the
+    /// archetypes in their order. `None` when no row counted. The tree of a group holds one
+    /// node per level, never one per rank: a plan that skips chunks allocates nothing.
+    /// `NoSuchRow` when the ranks of the chunks of a group do not rise in the order of the
+    /// blocks (two blocks of one chunk, or blocks out of order): their place in the tree is
+    /// not known.
+    pub fn finish(&mut self) -> Result<Option<V>, EcsError> {
         let mut total: Option<V> = None;
         let mut current: Option<(u32, u128)> = None;
-        level.clear();
-        for case in cases.read_in_order() {
+        let mut tree = GroupTree::new();
+        for case in self.cases.read_in_order() {
             let Some(node) = case.value().copied().filter(|_| case.written) else {
                 continue;
             };
             if current != Some((node.archetype, node.group)) {
-                total = add_present(total, end_group(level));
+                total = add_present(total, tree.end());
                 current = Some((node.archetype, node.group));
             }
-            let chunk = usize::try_from(node.chunk).unwrap_or(usize::MAX);
-            while level.len() < chunk {
-                level.push(None);
-            }
-            level.push(node.value);
+            tree.push(node.chunk, node.value)?;
         }
-        add_present(total, end_group(level))
+        Ok(add_present(total, tree.end()))
     }
+}
+
+/// The most nodes the tree of one group waits on: one per level of a rank of chunk, and the
+/// leaf that comes.
+const TREE_NODES: usize = u32::BITS as usize + 2;
+
+/// A node of the tree of one group, waiting for a neighbour on its right: the first rank it
+/// covers, and the sum of its present leaves.
+#[derive(Clone, Copy)]
+struct WaitingNode<V> {
+    start: u64,
+    value: V,
+}
+
+/// The tree of one group, ended as its leaves come in the order of their ranks: a node waits
+/// until a leaf past its parent comes, then joins its left neighbour. The same additions, in
+/// the same order, as the tree written level by level over every rank (an absent leaf lets the
+/// other branch pass), on a fixed room.
+struct GroupTree<V> {
+    nodes: [Option<WaitingNode<V>>; TREE_NODES],
+    len: usize,
+    /// The rank of the last leaf: the next must be higher.
+    last: Option<u64>,
+}
+
+impl<V: PairwiseSum> GroupTree<V> {
+    fn new() -> Self {
+        Self {
+            nodes: [None; TREE_NODES],
+            len: 0,
+            last: None,
+        }
+    }
+
+    /// The node on top of the stack, `back` places down.
+    fn peek(&self, back: usize) -> Option<WaitingNode<V>> {
+        self.len
+            .checked_sub(back + 1)
+            .and_then(|at| self.nodes.get(at).copied().flatten())
+    }
+
+    /// Joins the two nodes on top of the stack into their common parent.
+    fn join_top(&mut self) {
+        if let (Some(right), Some(left)) = (self.peek(0), self.peek(1)) {
+            let level = common_level(left.start, right.start);
+            self.len -= 1;
+            if let Some(slot) = self
+                .len
+                .checked_sub(1)
+                .and_then(|at| self.nodes.get_mut(at))
+            {
+                *slot = Some(WaitingNode {
+                    start: left.start & !((1_u64 << level) - 1),
+                    value: left.value + right.value,
+                });
+            }
+        }
+    }
+
+    /// The leaf of the chunk of rank `chunk`, absent when no row of its block counted.
+    fn push(&mut self, chunk: u32, value: Option<V>) -> Result<(), EcsError> {
+        let start = u64::from(chunk);
+        if self.last.is_some_and(|last| start <= last) {
+            return Err(EcsError::NoSuchRow);
+        }
+        self.last = Some(start);
+        let Some(value) = value else {
+            return Ok(());
+        };
+        // The nodes on the left whose parent lies below the one this leaf joins are complete.
+        while let (Some(top), Some(below)) = (self.peek(0), self.peek(1)) {
+            if common_level(below.start, top.start) >= common_level(top.start, start) {
+                break;
+            }
+            self.join_top();
+        }
+        let slot = self.nodes.get_mut(self.len).ok_or(EcsError::Full)?;
+        *slot = Some(WaitingNode { start, value });
+        self.len += 1;
+        Ok(())
+    }
+
+    /// The sum of the group; the tree is emptied for the next.
+    fn end(&mut self) -> Option<V> {
+        while self.len > 1 {
+            self.join_top();
+        }
+        let total = self.peek(0).map(|node| node.value);
+        self.len = 0;
+        self.last = None;
+        total
+    }
+}
+
+/// The level of the lowest node of the tree that covers both ranks `a` and `b`.
+fn common_level(a: u64, b: u64) -> u32 {
+    u64::BITS - (a ^ b).leading_zeros()
 }
 
 /// The error of an output ranged by block, in the world's terms.
@@ -155,13 +243,6 @@ fn output_error(error: OutputError) -> EcsError {
         OutputError::Busy => EcsError::Busy,
         OutputError::OutOfRange { .. } => EcsError::NoSuchRow,
     }
-}
-
-/// The sum of the nodes of one group, by pairs level by level; the nodes are emptied.
-fn end_group<V: PairwiseSum>(level: &mut Vec<Option<V>>) -> Option<V> {
-    let total = pairwise_present(level);
-    level.clear();
-    total
 }
 
 /// `a + b`, an absent side letting the other pass.
@@ -241,10 +322,80 @@ mod tests {
                 sum.write_block(block, ArchetypeId(0), 0, block, &mut chunk.to_vec())?;
             }
             assert_eq!(
-                sum.finish().map(f32::to_bits),
+                sum.finish()?.map(f32::to_bits),
                 whole.map(f32::to_bits),
                 "chunks of {chunk_rows} rows"
             );
+        }
+        Ok(())
+    }
+
+    /// A plan that skips chunks (a filtered query) ends the tree as if every rank were there,
+    /// absent ranks letting the other branch pass, without room for the ranks it skips.
+    #[test]
+    fn skipped_chunks_end_the_same_tree() -> Result<(), EcsError> {
+        let ranks: [u32; 9] = [0, 3, 4, 5, 9, 17, 18, 1000, 70_000];
+        let value = |rank: u32| 1.0 / (f64::from(rank) + 3.0) + f64::from(rank) * 1e-7;
+        let mut dense = vec![None; 70_001];
+        for &rank in &ranks {
+            if let Some(slot) = dense.get_mut(usize::try_from(rank).unwrap_or(usize::MAX)) {
+                *slot = Some(value(rank));
+            }
+        }
+        let whole = pairwise_present(&mut dense);
+        let blocks = u32::try_from(ranks.len()).unwrap_or(0);
+        let mut sum = ReduceInOrder::<f64>::with_capacity(blocks);
+        sum.begin(blocks)?;
+        for (block, &rank) in (0_u32..).zip(&ranks) {
+            sum.write_block(block, ArchetypeId(0), 0, rank, &mut [value(rank)])?;
+        }
+        let mut ended = Ok(None);
+        let allocations = allocation_counter::measure(|| ended = sum.finish()).count_total;
+        assert_eq!(ended?.map(f64::to_bits), whole.map(f64::to_bits));
+        assert_eq!(allocations, 0, "the end of the tree allocates nothing");
+        Ok(())
+    }
+
+    /// Every subset of 64 ranks drawn from a fixed sequence ends the same tree as the ranks
+    /// written level by level.
+    #[test]
+    fn any_subset_of_ranks_ends_the_same_tree() -> Result<(), EcsError> {
+        let mut draw = 0x9e37_79b9_7f4a_7c15_u64;
+        for _ in 0..500 {
+            draw = draw
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let mut dense = [None; 64];
+            let mut sum = ReduceInOrder::<f32>::with_capacity(64);
+            sum.begin(64)?;
+            let mut block = 0;
+            for (rank, slot) in (0_u32..).zip(dense.iter_mut()) {
+                if draw >> rank & 1 == 1 {
+                    let value = 1.0 / (f32::from(u16::try_from(rank).unwrap_or(0)) + 0.7);
+                    *slot = Some(value);
+                    sum.write_block(block, ArchetypeId(0), 0, rank, &mut [value])?;
+                    block += 1;
+                }
+            }
+            assert_eq!(
+                sum.finish()?.map(f32::to_bits),
+                pairwise_present(&mut dense).map(f32::to_bits),
+                "ranks {draw:#x}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Two blocks of one chunk, or ranks that go down, have no place in the tree: refused.
+    #[test]
+    fn ranks_that_do_not_rise_are_refused() -> Result<(), EcsError> {
+        for ranks in [[2_u32, 2], [5, 1]] {
+            let mut sum = ReduceInOrder::<f32>::with_capacity(2);
+            sum.begin(2)?;
+            for (block, &rank) in (0_u32..).zip(&ranks) {
+                sum.write_block(block, ArchetypeId(0), 0, rank, &mut [1.0])?;
+            }
+            assert_eq!(sum.finish(), Err(EcsError::NoSuchRow), "{ranks:?}");
         }
         Ok(())
     }
