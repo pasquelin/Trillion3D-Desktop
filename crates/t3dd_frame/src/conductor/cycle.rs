@@ -298,6 +298,9 @@ pub struct FrameConductor {
     stages: Vec<StageEntry>,
     master: Option<(OutputId, bool)>,
     spare_returns: Vec<SettingsReturns>,
+    /// The lists of returns of the master gathered when its image comes back (amendment 9,
+    /// point 32): poured into the next lot of service. Reserved off the frame.
+    gathered_returns: Vec<SettingsReturns>,
     /// The lists of the main service state, reserved while it is out (amendment 9, point 30).
     spare_owner_lists: SpareOwnerLists,
     in_flight: usize,
@@ -476,6 +479,7 @@ impl FrameConductor {
             stages: Vec::new(),
             master: None,
             spare_returns: Vec::with_capacity(owners),
+            gathered_returns: Vec::with_capacity(owners),
             spare_owner_lists: SpareOwnerLists::default(),
             in_flight: 0,
             source: None,
@@ -1014,6 +1018,10 @@ impl FrameConductor {
             entry.old_ring = None;
         }
         self.owners_target = self.tracks.capacity().saturating_add(self.stages.len());
+        // The spare lists of returns, and those gathered from the master: never grown when a
+        // lot of service brings its lists back (amendment 9, point 32).
+        reserve_total(&mut self.spare_returns, self.owners_target);
+        reserve_total(&mut self.gathered_returns, self.owners_target);
         self.slots_target = self.image_slots();
         if let Some(load) = self.main_load.as_deref_mut() {
             load.reserve_for(self.owners_target);
@@ -1773,8 +1781,18 @@ impl FrameConductor {
         if failed {
             self.status.stage_failed[LotKind::Image.rank()] += 1;
         }
+        let master = self.master.map(|(master, _)| master);
+        // The master is seldom home when the lot of service leaves (amendment 9, point 30): its
+        // list of returns is gathered now, for the next lot of service (point 32).
+        if master == Some(output)
+            && !input.returns.is_empty()
+            && self.gathered_returns.len() < self.gathered_returns.capacity()
+            && let Some(mut spare) = self.spare_returns.pop()
+        {
+            core::mem::swap(&mut input.returns, &mut spare);
+            self.gathered_returns.push(spare);
+        }
         stage.carrier = Some(back.input);
-        let master = self.phase_master().map(|(master, _)| master);
         if master == Some(output) {
             // The profiler's frame is an image of the phase master (§3.13).
             t3dd_profiling::mark_frame();
@@ -2005,7 +2023,8 @@ impl FrameConductor {
                 .any(|stage| stage.launched.is_some() && stage.left_over_half)
     }
 
-    /// Whether a track or stage at home has its list of returns over half full.
+    /// Whether a track or stage at home, or a list gathered from the master, has its list of
+    /// returns over half full.
     fn returns_over_half_at_home(&mut self) -> bool {
         let tracks =
             self.entries.iter_mut().flatten().any(|entry| {
@@ -2015,6 +2034,7 @@ impl FrameConductor {
             || self.stages.iter_mut().any(|stage| {
                 image_input(&mut stage.carrier).is_some_and(|input| input.returns.over_half())
             })
+            || self.gathered_returns.iter().any(SettingsReturns::over_half)
     }
 
     /// Launches the service lot of `track`.
@@ -2104,7 +2124,8 @@ impl FrameConductor {
     }
 
     /// The main service state, ready for a lot: the lists of returns of the tracks and stages
-    /// at home exchanged for spare ones, the first step not planned of each track.
+    /// at home exchanged for spare ones, those gathered from the master, the first step not
+    /// planned of each track.
     fn prepare_main_load(&mut self, main: TrackId) -> Option<Box<MainServiceLoad>> {
         let mut load = self.main_load.take()?;
         load.first_unplanned.clear();
@@ -2139,6 +2160,12 @@ impl FrameConductor {
                 core::mem::swap(&mut input.returns, &mut spare);
                 load.returned.push(spare);
             }
+        }
+        // The lists gathered from the master when its images came back (amendment 9, point 32).
+        while load.returned.len() < load.returned.capacity()
+            && let Some(gathered) = self.gathered_returns.pop()
+        {
+            load.returned.push(gathered);
         }
         Some(load)
     }
@@ -2381,7 +2408,9 @@ impl FrameConductor {
     ) {
         let lockstep = paced.lockstep;
         let master = self.phase_master().map(|(master, _)| master);
-        if lockstep && self.lockstep == LockstepPhase::Steps {
+        // The switch to the image is decided once every lot of the cycle is known, in the
+        // second pass: never on a hold read at the cycle before (amendment 9, point 32).
+        if lockstep && pass == ImagePass::All && self.lockstep == LockstepPhase::Steps {
             // The main track held back for its service, its mailbox empty, has done its steps
             // of the image: what holds its service may be the master's own mailbox, which only
             // this image empties (amendment 9, point 24).
@@ -2407,17 +2436,21 @@ impl FrameConductor {
             .tracks
             .iter()
             .any(|(_, track)| track.state == TrackState::Awake);
-        let stages = self.stages.len();
-        for rank in 0..stages {
+        // The master's pass looks at the master alone.
+        let ranks = match pass {
+            ImagePass::Master => master.map_or(0..0, |master| {
+                let rank = usize::from(master.0);
+                rank..rank.saturating_add(1)
+            }),
+            ImagePass::All => 0..self.stages.len(),
+        };
+        for rank in ranks {
             let Ok(raw) = u16::try_from(rank) else {
                 break;
             };
             let output = OutputId(raw);
             let in_ring = self.ring_rank(output);
             let is_master = master == Some(output);
-            if pass == ImagePass::Master && !is_master {
-                continue;
-            }
             if self.port_flight >= self.port.capacity() {
                 return;
             }
@@ -2507,15 +2540,29 @@ impl FrameConductor {
             over_half = input.returns.over_half();
             input.image = FrameIndex(stage.next_image);
             input.request = request;
-            for entry in self.entries.iter_mut().flatten() {
-                let older = entry.ring.take_for_image(in_ring, |slot| {
+            for (place, entry) in self.entries.iter_mut().enumerate() {
+                let Some(entry) = entry else {
+                    continue;
+                };
+                let mut take = |slot| {
                     if input.taken.len() < input.taken.capacity() {
                         input.taken.push(slot);
                         Ok(())
                     } else {
                         Err(slot)
                     }
-                });
+                };
+                // A track in lockstep waits for the image: the master leaves it nothing
+                // (amendment 9, point 32).
+                let in_lockstep = u16::try_from(place)
+                    .ok()
+                    .and_then(|raw| self.tracks.get(TrackId::from_raw(raw)))
+                    .is_some_and(|track| track.clock.mode() == ClockMode::Lockstep);
+                let older = if in_lockstep {
+                    entry.ring.take_for_lockstep_image(in_ring, &mut take)
+                } else {
+                    entry.ring.take_for_image(in_ring, &mut take)
+                };
                 skipped = skipped.saturating_add(u64::from(older));
             }
         }

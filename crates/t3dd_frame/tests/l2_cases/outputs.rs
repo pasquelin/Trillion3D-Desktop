@@ -123,12 +123,15 @@ fn output_settings_apply_at_image_start() {
                 .iter()
                 .all(|image| image.rate_setting != SettingValue::Unsigned(77))
         );
-        // The buffer went back to the service with the next lot of service of the main track.
+        // The master's list of returns was gathered when its image came back (`frame.md`
+        // amendment 9, point 32); the buffer goes back to the service with the next lot of
+        // service of the main track.
         assert!(
             rig.conductor
                 .image_input(main)
-                .is_some_and(|input| input.returns.len() == 1)
+                .is_some_and(|input| input.returns.is_empty())
         );
+        assert_eq!(script.given_back.load(Ordering::Acquire), 0);
         rig.ask_service(track);
         rig.settle(Nanos(start.0 + 4 * STEP_120));
         assert_eq!(script.given_back.load(Ordering::Acquire), 1);

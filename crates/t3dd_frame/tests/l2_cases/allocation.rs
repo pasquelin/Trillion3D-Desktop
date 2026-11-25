@@ -2,6 +2,7 @@
 //! do, a lot launched and taken back, a slot published and read, an image, a pause and a
 //! resume, catching up and dropping time — allocate nothing on its thread in a steady state.
 
+use core::cell::Cell;
 use core::sync::atomic::Ordering;
 use core::time::Duration;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use t3dd_frame::track::TrackState;
 
 use crate::l2_common::settings::key;
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
+    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph, locked,
     main_service, settle_but_held, within,
 };
 
@@ -89,10 +90,11 @@ fn conductor_passages_allocate_nothing() {
     });
 }
 
-/// C-2 for the passages of two stages (`frame.md` amendment 9, points 28 and 29): a slot read
+/// C-2 for the passages of two stages (`frame.md` amendment 9, points 28 to 31): a slot read
 /// by the master passes on to the second stage, a lot that finds nothing takes back a slot of
-/// the second stage, which skips its steps, and an image of the second stage leaves its newest
-/// slot: none allocates on the conductor's thread.
+/// the second stage, which skips its steps, and an image of the second stage takes only its
+/// newest slot, its older ones free at once (point 31), or leaves it when the track would have
+/// nothing: none allocates on the conductor's thread.
 #[test]
 fn two_stages_that_skip_allocate_nothing() {
     within(|| {
@@ -233,20 +235,22 @@ fn a_stage_added_while_slots_are_out_allocates_nothing_at_their_return() {
 }
 
 /// C-2 for the ring itself: every passage of a slot (taken, continued, published, read on to
-/// a second stage, given back unread, taken back from a stage that may skip, left by an image)
-/// allocates nothing.
+/// a second stage, given back unread, taken back from a stage that may skip, freed by an image
+/// of that stage which takes only its newest, point 31) allocates nothing.
 #[test]
 fn ring_passages_allocate_nothing() {
     let mut ring = FrameRing::new(TrackId::from_raw(0), 4, 16, RingOrder::new(2, 1));
     let mut taken: Vec<FrameSlot> = Vec::with_capacity(8);
-    let mut skipped = 0_u32;
-    let mut round = |ring: &mut FrameRing, taken: &mut Vec<FrameSlot>, first: u64| {
+    // The steps of the slots taken back by the lots, and of those freed by the second stage.
+    let skipped = Cell::new(0_u32);
+    let freed = Cell::new(0_u32);
+    let round = |ring: &mut FrameRing, taken: &mut Vec<FrameSlot>, first: u64| {
         // Two lots, the second continuing the first while no image took it.
         for at in [first, first + 1] {
             let slot = ring.take_for_steps(TickIndex(at)).or_else(|| {
                 ring.take_back_for_steps(TickIndex(at))
                     .map(|(slot, _, ticks)| {
-                        skipped += ticks;
+                        skipped.set(skipped.get() + ticks);
                         slot
                     })
             });
@@ -271,13 +275,14 @@ fn ring_passages_allocate_nothing() {
         for slot in taken.drain(..) {
             ring.read_by(slot, 0);
         }
-        // The second stage reads only now and then, leaving its newest slot when the ring is
-        // short.
+        // The second stage reads only now and then: it takes its newest slot, and frees the
+        // older ones (amendment 9, point 31).
         if first.is_multiple_of(8) {
-            ring.take_for_image(1, |slot| {
+            let older = ring.take_for_image(1, |slot| {
                 taken.push(slot);
                 Ok(())
             });
+            freed.set(freed.get() + older);
             for slot in taken.drain(..) {
                 ring.read_by(slot, 1);
             }
@@ -286,13 +291,19 @@ fn ring_passages_allocate_nothing() {
     for at in 0..64 {
         round(&mut ring, &mut taken, at * 2);
     }
+    let (skipped_before, freed_before) = (skipped.get(), freed.get());
     let allocations = allocation_counter::measure(|| {
         for at in 64..4_096 {
             round(&mut ring, &mut taken, at * 2);
         }
     });
     assert_eq!(allocations.count_total, 0, "the ring allocates nothing");
-    assert!(skipped > 0, "slots were taken back");
+    // Each passage took place in the window measured.
+    assert!(skipped.get() > skipped_before, "slots were taken back");
+    assert!(
+        freed.get() > freed_before,
+        "slots were freed by the second stage"
+    );
 }
 
 /// C-2 when a stage is added while the main track's lot of service is out (`frame.md`
@@ -356,6 +367,81 @@ fn a_service_lot_back_after_an_adding_allocates_nothing() {
         assert!(
             rig.conductor.main_service_load().is_some(),
             "the state is home"
+        );
+    });
+}
+
+/// C-2 when stages are added while the lot of service is out with lists of returns
+/// (`frame.md` amendment 9, points 30 and 32): the spare lists of returns are reserved at the
+/// adding, past their first room, and the lists the lot brings back find their place without
+/// growing anything.
+#[test]
+fn a_service_lot_back_with_its_lists_allocates_nothing() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.alloc_lists", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        // Three stages that take the settings of the outputs: each fills its list of returns.
+        for name in ["main", "wall_a", "wall_b"] {
+            let graph = rig.install(image_graph(
+                &rig.scheduler,
+                &Arc::new(ImageProbe::default()),
+            ));
+            let output = rig.add_stage(key(name), TestStage::new(graph, 120, start));
+            let copies = locked(&script.settings).output_born(name);
+            if let Some(input) = rig.conductor.image_input(output) {
+                input.copies = copies;
+            }
+        }
+        let mut now = start.0;
+        script.write("trial.output.rate", 50);
+        rig.ask_service(main);
+        for _ in 0..6 {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+        }
+        // The lot of service held out, with the three lists of returns.
+        script.hold.store(true, Ordering::Release);
+        rig.ask_service(main);
+        let lots = |rig: &Rig| {
+            rig.conductor
+                .track_lots(main)
+                .map_or(0, |(lots, _)| lots[1])
+        };
+        let before = lots(&rig);
+        let started = Instant::now();
+        while lots(&rig) == before || !rig.conductor.in_flight_of(main) {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "no lot of service"
+            );
+            std::thread::yield_now();
+            now += STEP_120;
+            rig.cycle(Nanos(now));
+        }
+        // Stages while it is out, past the first room of the spare lists.
+        for name in ["late_a", "late_b", "late_c", "late_d"] {
+            let graph = rig.install(image_graph(
+                &rig.scheduler,
+                &Arc::new(ImageProbe::default()),
+            ));
+            rig.add_stage(key(name), TestStage::new(graph, 60, start));
+        }
+        let given_back = script.given_back.load(Ordering::Acquire);
+        let allocations = allocation_counter::measure(|| {
+            script.hold.store(false, Ordering::Release);
+            rig.settle(Nanos(now));
+        });
+        assert_eq!(
+            allocations.count_total, 0,
+            "the lot of service back with its lists allocates nothing"
+        );
+        assert!(
+            script.given_back.load(Ordering::Acquire) >= given_back + 3,
+            "the three lists went out with the lot"
         );
     });
 }

@@ -397,6 +397,29 @@ impl FrameRing {
     pub fn take_for_image(
         &mut self,
         stage: u16,
+        take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
+    ) -> u32 {
+        self.take_for_image_of(stage, true, take)
+    }
+
+    /// The same for a track in lockstep: it waits for the image anyway, so the master leaves no
+    /// slot behind, and each of its images shows the steps of its turn, never two turns at once
+    /// (amendment 9, point 32).
+    #[inline]
+    pub fn take_for_lockstep_image(
+        &mut self,
+        stage: u16,
+        take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
+    ) -> u32 {
+        self.take_for_image_of(stage, false, take)
+    }
+
+    /// `take_for_image`, the master leaving its newest slot behind when `master_spares`.
+    #[inline]
+    fn take_for_image_of(
+        &mut self,
+        stage: u16,
+        master_spares: bool,
         mut take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
     ) -> u32 {
         let order = self.order;
@@ -406,7 +429,7 @@ impl FrameRing {
         } else {
             0
         };
-        let spare = (skips || stage == 0)
+        let spare = (skips || (stage == 0 && master_spares))
             && self.free.is_empty()
             && !self
                 .waiting

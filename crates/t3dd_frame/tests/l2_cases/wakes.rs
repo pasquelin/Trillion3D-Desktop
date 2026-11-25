@@ -541,7 +541,10 @@ fn long_images_try(stages: Stages) -> Result<(), String> {
 fn a_stage_of_every_step_skips_nothing() {
     within_alone(|| {
         let defaults = FrameSettings::default();
-        let _ = every_step_try(&defaults);
+        // With the defaults, `max_pending_ticks` (16 steps at 120 Hz) never fills: the
+        // recording takes its steps sooner.
+        let status = every_step_try(&defaults);
+        assert_eq!(status.pending_blocked, 0, "{status:?}");
         let settings = FrameSettings {
             max_pending_ticks: Some(4),
             pipeline_slots: 16,
@@ -554,8 +557,9 @@ fn a_stage_of_every_step_skips_nothing() {
 }
 
 /// A track at 120 Hz under a quick master at 144 Hz and a recording at 60 Hz whose images
-/// last 30 ms, with `settings`: the recording skips nothing and shows every step played,
-/// never more than `max_pending_ticks` wait; gives what held the track.
+/// last 30 ms, with `settings`: the track goes on, the recording skips nothing and shows every
+/// step played, never more steps wait than the limit in force on the track's clock; gives what
+/// held the track.
 fn every_step_try(settings: &FrameSettings) -> ConductorStatus {
     let mut rig = Rig::new(4, settings);
     let probe = Arc::new(Probe::default());
@@ -573,13 +577,24 @@ fn every_step_try(settings: &FrameSettings) -> ConductorStatus {
     let recorder = rig.add_stage(crate::l2_common::settings::key("recording"), recording);
     let counting = Arc::clone(&probe);
     rig.run_until(BOUND, move || counting.count_of(track) >= 40);
+    assert!(probe.count_of(track) >= 40, "the track goes on");
     assert_eq!(
         rig.conductor.steps_skipped(recorder),
         Some(0),
         "nothing skipped"
     );
     let status = rig.conductor.status();
-    let limit = settings.max_pending_ticks.unwrap_or(u32::MAX);
+    let limit = rig
+        .conductor
+        .tracks()
+        .get(track)
+        .map(|track| track.clock.limits().max_pending_ticks);
+    let Some(limit) = limit else {
+        panic!("the track");
+    };
+    if let Some(asked) = settings.max_pending_ticks {
+        assert_eq!(limit, asked, "the limit asked is the one in force");
+    }
     let pending = rig.conductor.ring(track).map(FrameRing::pending_ticks);
     assert!(
         pending.is_some_and(|pending| pending <= limit),
@@ -602,4 +617,43 @@ fn every_step_try(settings: &FrameSettings) -> ConductorStatus {
     });
     assert_eq!(shown(&long), played, "every step, once");
     status
+}
+
+/// The master's list of returns is gathered when its image comes back (`frame.md` amendment 9,
+/// point 32): a master whose images last longer than its period leaves again as soon as it is
+/// back, before the lots of the cycle, and is never home when the lot of service leaves. Its
+/// returns still go back, and the service is never held back by them: twenty versions in a
+/// row, one a lot of service, are all published.
+#[test]
+fn the_returns_of_a_long_master_go_back() {
+    within_alone(|| {
+        let mut rig = Rig::new(4, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(crate::l2_common::ServiceScript::new(rig.scheduler.clock()));
+        let service = crate::l2_common::main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        images.spin_ns.store(30 * MS, Ordering::Release);
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
+        let copies = locked(&script.settings).output_born("main");
+        if let Some(input) = rig.conductor.image_input(stage) {
+            input.copies = copies;
+        }
+        for value in 0..20 {
+            script.write("trial.output.rate", 40 + value);
+        }
+        // Lots of service in a row, each asking for the next, each publishing one version.
+        script.ask_again.store(true, Ordering::Release);
+        rig.ask_service(main);
+        let versions = Arc::clone(&script);
+        rig.run_until(BOUND, move || locked(&versions.versions).len() >= 20);
+        assert_eq!(
+            locked(&script.versions).len(),
+            20,
+            "every version published"
+        );
+        assert!(images.images_count() >= 2);
+    });
 }

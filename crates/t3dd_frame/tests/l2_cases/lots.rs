@@ -830,3 +830,64 @@ fn a_slow_skipping_stage_never_starves_the_master() {
         }
     });
 }
+
+/// In lockstep, the master's image leaves no slot behind (`frame.md` amendment 9, point 32): a
+/// recording that must show every step holds its slots with long images, and still each image
+/// of the master shows the steps of its own turn, never two turns at once.
+#[test]
+fn in_lockstep_each_image_shows_its_own_turn() {
+    within(|| {
+        let settings = FrameSettings {
+            clock_mode: ClockMode::Lockstep,
+            lockstep_substeps: Some(2),
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.turns", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let recorded = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &recorded));
+        let mut recording = TestStage::new(graph, 60, start);
+        recording.every_step = true;
+        let recording = rig.add_stage(key("recording"), recording);
+        // The recording's images held 12 cycles each, while the steps and images go on.
+        let mut now = start.0;
+        let mut out_for = 0;
+        for _ in 0..600 {
+            now += STEP_120;
+            let made = rig
+                .conductor
+                .output_images(recording)
+                .map_or(0, |(made, _)| made);
+            if made > recorded.done.load(Ordering::Acquire) {
+                out_for += 1;
+            } else {
+                out_for = 0;
+            }
+            let held = out_for < 12;
+            recorded.hold.store(held, Ordering::Release);
+            if !held {
+                // Let go: wait for it to end, whatever the load of the machine.
+                wait_for("the recording's image", || {
+                    recorded.done.load(Ordering::Acquire) >= made
+                });
+            }
+            settle_but_held(&mut rig, Nanos(now), recording, &recorded);
+        }
+        recorded.hold.store(false, Ordering::Release);
+        rig.settle(Nanos(now));
+        assert!(probe.count_of(track) >= 40, "the track went on");
+        let seen: Vec<u32> = locked(&images.images)
+            .iter()
+            .map(crate::l2_common::ImageSeen::ticks)
+            .collect();
+        assert!(seen.len() >= 20, "{} images", seen.len());
+        assert!(seen.iter().all(|&ticks| ticks == 2), "{seen:?}");
+        assert_eq!(rig.conductor.steps_skipped(recording), Some(0));
+    });
+}
