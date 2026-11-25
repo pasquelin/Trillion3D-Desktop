@@ -637,14 +637,18 @@ fn a_change_made_while_a_player_file_with_nothing_due_is_migrated_stays() -> Out
         r#"{"path":"user:player/settings.json"}"#,
     );
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
+    let codes = migrate.warnings.codes();
     assert!(
-        migrate
-            .warnings
-            .codes()
-            .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        codes.contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        "{migrate:?}"
+    );
+    // Not taken in: neither is its change on the disk, the value of the file (5) is not run.
+    assert!(
+        !codes.contains(&t3dd_settings::codes::warnings::FILE_CHANGED_ON_DISK),
         "{migrate:?}"
     );
     assert_eq!(value(&mut host, "calls.detail")?, "6");
+    assert_eq!(value(&mut host, "calls.count")?, "6");
     assert!(!host.lent.service().user_saves().is_empty());
     Ok(())
 }

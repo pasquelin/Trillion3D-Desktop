@@ -140,12 +140,11 @@ pub(crate) fn layer_of(
     path: &StoragePath,
     place: Option<&UserFilePlace>,
 ) -> FileLayer {
-    let text = path.to_text();
     let held = author_files(registry).find(|(_, snapshot)| {
         snapshot
             .origin
             .as_ref()
-            .is_some_and(|origin| *origin.path == *text)
+            .is_some_and(|origin| names_path(&origin.path, path))
     });
     if let Some((layer, _)) = held {
         return layer;
@@ -160,7 +159,7 @@ pub(crate) fn layer_of(
                 .own
                 .origin
                 .as_ref()
-                .is_some_and(|origin| *origin.path == *text)
+                .is_some_and(|origin| names_path(&origin.path, path))
                 || place
                     .and_then(|place| place.profile_file(id))
                     .is_some_and(|file| file == *path))
@@ -1076,7 +1075,12 @@ fn known_files(
         if !wanted {
             return;
         }
-        if let Some(path) = path_of(snapshot) {
+        // The path wanted is in hand: it is not read again from the text.
+        let path = match only {
+            Some(only) => Some(only.clone()),
+            None => path_of(snapshot),
+        };
+        if let Some(path) = path {
             files.push(FileWork::of(
                 layer,
                 path,
@@ -1106,7 +1110,7 @@ fn known_files(
         user.held = registry
             .user_origin
             .as_ref()
-            .filter(|origin| *origin.path == *place.file().to_text())
+            .filter(|origin| names_path(&origin.path, place.file()))
             .map(|origin| origin.content);
         user.names = registry
             .user

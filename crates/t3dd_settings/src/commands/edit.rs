@@ -718,11 +718,11 @@ pub(crate) fn apply(
             if let Some(compiler) = compiler {
                 service.give_back_compiler(compiler);
             }
-            // A file of the player read again with a change not written yet: the registry
-            // takes what the file says, the change goes, and nothing is due for it any more.
-            // Changed in the registry while it was read, it is not taken in: the most recent
-            // change wins and its write stays due (`docs/design/reglages.md`, amendment 18,
-            // point 13).
+            // A file of the player read again or migrated: changed in the registry while it
+            // was read (its count of changes rose, from 0 or not), it is not taken in: the most
+            // recent change wins and its write stays due. Otherwise a change not written yet
+            // goes, and nothing is due for it any more (`docs/design/reglages.md`,
+            // amendment 18, point 13).
             if finished {
                 let AuthorWork {
                     files,
@@ -745,11 +745,9 @@ pub(crate) fn apply(
                         result.changed = result.changed.saturating_sub(skipped);
                         service.release_prepared(source);
                         changed_during_read = true;
-                        // Not taken in, its change on the disk is not either: a migration has
-                        // this file alone, a reading never says it.
-                        if !matches!(file.change, FileChange::Reload) {
-                            *changed_on_disk = false;
-                        }
+                        // Not taken in, its change on the disk is not either. Only a migration
+                        // says one (a reading never does), and it has this file alone.
+                        *changed_on_disk = false;
                     }
                 }
             }

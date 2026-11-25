@@ -222,13 +222,18 @@ fn a_change_of_a_profile_made_while_it_is_read_stays() -> Outcome {
     let platform = guest_follows(&mut host)?;
     // The profile's only setting given its own entry, at the value it already runs: the
     // effective value stays, the entry is new, a change is due. (No other setting has a value
-    // per user profile.)
+    // per user profile.) The answer says the value did not change; the profile is marked all
+    // the same, and nothing else is due.
     let set = host.run(
         "setting.user.set",
         &format!(r#"{{"name":"setting.user.follow_platform@user:guest","value":"{platform}"}}"#),
     );
-    assert_ne!(set.status, Status::Failed, "{set:?}");
-    assert!(!host.lent.service().user_saves().is_empty());
+    assert_eq!(set.status, Status::Unchanged, "{set:?}");
+    let saves = host.lent.service().user_saves();
+    assert!(
+        !saves.is_empty() && saves.iter().all(|save| save.profile.is_some()),
+        "{saves:?}"
+    );
     // The reading prepared with that change due, then a change of the same profile before its
     // end is applied: the other value, which the file, taken in, would not give.
     let reload = queued(host.call("setting.file.reload", "{}"));
