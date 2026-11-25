@@ -548,11 +548,7 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
             (tree_a, a.map(|table| Comments::of_table(&table))),
             (tree_b, b.map(|table| Comments::of_table(&table))),
         ) {
-            let mut entry = named(DiffEntryKind::CommentChanged);
-            if kind == TableKind::Curve {
-                entry.key = Some(CURVE);
-            }
-            self.emit(trees, entry, Written::Nothing);
+            self.emit(trees, named(DiffEntryKind::CommentChanged), Written::Nothing);
         }
         match kind {
             TableKind::Head
@@ -595,7 +591,6 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
                 _ => {
                     let mut named = named(one_sided(kind, a.is_some()));
                     if kind == TableKind::Curve {
-                        named.key = Some(CURVE);
                         named.before = a.and_then(|a| shown(tree_a, &a, CURVE_KIND));
                         named.after = b.and_then(|b| shown(tree_b, &b, CURVE_KIND));
                     } else {
@@ -624,6 +619,12 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
         );
         let before = a.map(|a| tree_a.value(&a));
         let after = b.map(|b| tree_b.value(&b));
+        // The key of an entry of a curve is written under `curve.`, whatever the entry says.
+        let keyed = if kind == TableKind::Curve {
+            Written::CurveKey
+        } else {
+            Written::Nothing
+        };
         let written = if before == after {
             None
         } else {
@@ -638,8 +639,7 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
                 {
                     None
                 }
-                TableKind::Curve => Some(Written::CurveKey),
-                _ => Some(Written::Nothing),
+                _ => Some(keyed),
             }
         };
         if !comments && written.is_none() {
@@ -658,12 +658,7 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
         }
         if comments {
             named.kind = DiffEntryKind::CommentChanged;
-            let key = if kind == TableKind::Curve {
-                Written::CurveKey
-            } else {
-                Written::Nothing
-            };
-            self.emit(trees, named, key);
+            self.emit(trees, named, keyed);
         }
         if let Some(written) = written {
             named.kind = changed(kind);
@@ -757,10 +752,12 @@ fn name_entry<'t>(
         TableKind::ObjectOverride | TableKind::Override | TableKind::Track => {
             address(tree, table, &mut entry);
         }
+        // An entry of the curve gives its own key (`curve.<key>`) in place of this one.
         TableKind::Curve => {
             if let Some((tree, track)) = owner {
                 address(tree, &track, &mut entry);
             }
+            entry.key = Some(CURVE);
         }
         TableKind::VariantOverride => {
             address(tree, table, &mut entry);

@@ -528,9 +528,14 @@ label = "box"
         Some(text.to_owned())
     }
 
-    /// The object of rank `rank` of the scenes of these tests.
+    /// The identity of the object of rank `rank` of the scenes of these tests.
+    fn id(rank: u64) -> StableId {
+        StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank)
+    }
+
+    /// The same, as an entry names its object.
     fn object(rank: u64) -> Option<StableId> {
-        Some(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank))
+        Some(id(rank))
     }
 
     #[test]
@@ -910,10 +915,7 @@ tags = []
         assert_eq!(conflicts.len(), 1);
         let conflict = conflicts.first().ok_or("the conflict")?;
         assert_eq!(open.remarks().subject(conflict), "field");
-        assert_eq!(
-            conflict.spot.object,
-            Some(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x2a))
-        );
+        assert_eq!(conflict.spot.object, object(0x2a));
         let line = conflicted
             .lines()
             .position(|line| line == "[[merge_conflict]]")
@@ -1061,29 +1063,12 @@ order = "a2"
     #[test]
     fn projection_diff_lists_the_authored_fields_the_world_changed() -> Outcome {
         let (types, migrations) = (types()?, migrations()?);
-        let document = document_of(PROJECTED, &context(&types, &migrations))?;
-        let key = document.key().ok_or("a document with an identity")?;
-        let sources = Sources(vec![document]);
-        let mut resolution = Resolution::new();
-        Resolver::new().resolve(
-            key,
-            &ResolveContext {
-                sources: &sources,
-                types: &types,
-                migrations: &migrations,
-                limits: ResolveLimits {
-                    max_depth: 32,
-                    decoded_keep_ratio: 1,
-                },
-                expanded: &[],
-            },
-            &mut resolution,
-        )?;
+        let (sources, resolution) = resolved(&types, &migrations)?;
         // The world: the crate pushed by the simulation and given a lamp; the shelf without
         // its placement; no entity for the last object.
         let mut world = World::new(&types, &rules())?;
-        let crate_id = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x2a);
-        let shelf_id = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x2b);
+        let crate_id = id(0x2a);
+        let shelf_id = id(0x2b);
         let pushed = Placement {
             position: [1.0, 2.0, 7.5],
             rotation: [0.0, 0.0, 0.0, 1.0],
@@ -1115,7 +1100,7 @@ order = "a2"
                 d.world.map(str::to_owned),
             ));
         })?;
-        let gone = StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x2c);
+        let gone = id(0x2c);
         let expected = vec![
             (
                 ProjectionDifferenceKind::FieldChanged,
@@ -1468,20 +1453,14 @@ supplier = "north"
             (Crate::DECL, &body),
             (Placement::DECL, &pushed),
         ]))?;
-        world.insert_now(
-            crate_entity,
-            StableIdentity(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x2a)),
-        )?;
+        world.insert_now(crate_entity, StableIdentity(id(0x2a)))?;
         let shelf = Placement {
             position: [0.0, 0.0, 0.0],
             rotation: [0.0, 0.0, 0.0, 1.0],
             scale: [1.0, 1.0, 1.0],
         };
         let shelf_entity = world.create_now(&mut ReflectedValues(&[(Placement::DECL, &shelf)]))?;
-        world.insert_now(
-            shelf_entity,
-            StableIdentity(StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, 0x2b)),
-        )?;
+        world.insert_now(shelf_entity, StableIdentity(id(0x2b)))?;
         Ok((world, crate_entity))
     }
 

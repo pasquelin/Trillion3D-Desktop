@@ -22,11 +22,11 @@
 use t3dd_base::{RawHandle, StableId};
 use t3dd_collections::FastMap;
 use t3dd_ecs::{ComponentKey, EntityHandle, Name, Role, StableIdentity, World};
-use t3dd_reflect::{Reflect, TypeDesc, value_as};
+use t3dd_reflect::{Reflect, value_as};
 
 use crate::compose::{ComposeError, CompositionSources, Resolution, ValueScratch};
 use crate::diff::tree::{EntrySides, ObjectSides, TableSides, TreeVisitor, TreeWalk};
-use crate::document::walk::{each_handle_at, holds_entities};
+use crate::document::walk::each_handle_at;
 use crate::format::syntax::tree::{SourceTree, TableKind};
 use crate::format::{ComponentWriter, EntityIds};
 
@@ -119,7 +119,6 @@ pub struct ProjectionDiff {
     /// The buffers of the walk of the references of a value.
     path: String,
     depths: Vec<usize>,
-    seen: Vec<&'static TypeDesc>,
 }
 
 impl ProjectionDiff {
@@ -148,7 +147,6 @@ impl ProjectionDiff {
         let mut ids = WorldIds {
             world,
             identity: derived[0],
-            stand_in: false,
         };
         let mut report = ProjectionDiffReport::default();
         let wanted = |key: ComponentKey| types.is_none_or(|types| types.contains(&key));
@@ -204,18 +202,20 @@ impl ProjectionDiff {
                 let Some(&key) = self.keys.get(at) else {
                     break;
                 };
-                let component = Some(frozen.name_of(key));
-                match world.has(entity, key) {
-                    Ok(true) => self.write_pair(&object, key, &mut ids, &mut given),
-                    Ok(false) => given(ProjectionDifference {
-                        component,
-                        ..difference(ProjectionDifferenceKind::ComponentMissing, id, Some(entity))
-                    }),
-                    Err(_) => given(ProjectionDifference {
-                        component,
-                        ..difference(ProjectionDifferenceKind::Unwritable, id, Some(entity))
-                    }),
-                }
+                let kind = match world.has(entity, key) {
+                    Ok(true) => {
+                        if self.write_pair(&object, key, &mut ids).is_some() {
+                            continue;
+                        }
+                        ProjectionDifferenceKind::Unwritable
+                    }
+                    Ok(false) => ProjectionDifferenceKind::ComponentMissing,
+                    Err(_) => ProjectionDifferenceKind::Unwritable,
+                };
+                given(ProjectionDifference {
+                    component: Some(frozen.name_of(key)),
+                    ..difference(kind, id, Some(entity))
+                });
             }
             for tree in [&mut self.document, &mut self.world] {
                 tree.end_object();
@@ -247,67 +247,47 @@ impl ProjectionDiff {
     }
 
     /// Writes the component `key` of `object` into the tree of the document, then that of its
-    /// entity into the tree of the world; a component either side cannot give is said
-    /// `Unwritable` and left out of the walk (a table one tree holds is not compared).
+    /// entity into the tree of the world; `None` when either side cannot give it, which is
+    /// then said `Unwritable` and left out of the walk (a table one tree holds is not
+    /// compared).
     fn write_pair(
         &mut self,
         object: &Compared<'_>,
         key: ComponentKey,
         ids: &mut WorldIds<'_>,
-        given: &mut dyn FnMut(ProjectionDifference<'_>),
-    ) {
+    ) -> Option<()> {
         let world = ids.world;
-        let unwritable = ProjectionDifference {
-            component: Some(world.types().name_of(key)),
-            ..difference(
-                ProjectionDifferenceKind::Unwritable,
-                object.id,
-                Some(object.entity),
-            )
-        };
-        let Some(make) = world
-            .types()
-            .decl(key)
-            .ok()
-            .and_then(|decl| decl.desc.default_value)
-        else {
-            given(unwritable);
-            return;
-        };
+        let make = world.types().decl(key).ok()?.desc.default_value?;
         let value = self.values.entry(key).or_insert_with(make);
-        let written = object.resolution.write_component(
-            object.index,
-            key,
-            object.sources,
-            &mut self.scratch,
-            &mut **value,
-            ids,
-        );
-        match written {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(_) => {
-                given(unwritable);
-                return;
-            }
+        let has = object
+            .resolution
+            .write_component(
+                object.index,
+                key,
+                object.sources,
+                &mut self.scratch,
+                &mut **value,
+                ids,
+            )
+            .ok()?;
+        if !has {
+            return Some(());
         }
         // A value the writer refuses leaves the tree as it was.
-        if self
-            .writer
+        self.writer
             .write_component(&**value, ids, &mut self.document)
-            .is_err()
-        {
-            given(unwritable);
-            return;
-        }
-        let Ok(held) = world.read_reflected(object.entity, key) else {
-            given(unwritable);
-            return;
-        };
+            .ok()?;
+        let held = world.read_reflected(object.entity, key).ok()?;
         // The fields that name an entity without identity: written with a stand-in, said
-        // `Unwritable` by the walk, never compared.
+        // `Unwritable` by the walk, never compared. The resolution knows, per type, whether
+        // a value can hold a reference; a type it does not know is walked.
         let desc = held.type_desc();
-        if holds_entities(desc, &mut self.seen) {
+        let holds = object
+            .resolution
+            .type_marks
+            .holds(usize::from(key.raw()))
+            .unwrap_or(true);
+        if holds {
             let unidentified = &mut self.unidentified;
             each_handle_at(
                 &*held,
@@ -324,12 +304,10 @@ impl ProjectionDiff {
                 },
             );
         }
-        ids.stand_in = true;
-        let in_world = self.writer.write_component(&*held, ids, &mut self.world);
-        ids.stand_in = false;
-        if in_world.is_err() {
-            given(unwritable);
-        }
+        self.writer
+            .write_component(&*held, &WithStandIn(ids), &mut self.world)
+            .is_ok()
+            .then_some(())
     }
 }
 
@@ -363,8 +341,6 @@ const fn difference<'d>(
 struct WorldIds<'w> {
     world: &'w World,
     identity: Option<ComponentKey>,
-    /// Whether an entity without identity is written as `STAND_IN` rather than refused.
-    stand_in: bool,
 }
 
 impl EntityIds for WorldIds<'_> {
@@ -373,15 +349,25 @@ impl EntityIds for WorldIds<'_> {
     }
 
     fn id_of(&self, handle: RawHandle) -> Option<StableId> {
-        let found = self
-            .identity
-            .and_then(|key| {
-                self.world
-                    .read_reflected(EntityHandle::from_raw(handle), key)
-                    .ok()
-            })
-            .and_then(|value| value_as::<StableIdentity>(&*value).map(|identity| identity.0));
-        found.or(self.stand_in.then_some(STAND_IN))
+        let value = self
+            .world
+            .read_reflected(EntityHandle::from_raw(handle), self.identity?)
+            .ok()?;
+        value_as::<StableIdentity>(&*value).map(|identity| identity.0)
+    }
+}
+
+/// The handles of a world, for its side of a comparison: an entity without identity is
+/// written as `STAND_IN` rather than refused.
+struct WithStandIn<'i, 'w>(&'i mut WorldIds<'w>);
+
+impl EntityIds for WithStandIn<'_, '_> {
+    fn handle_of(&mut self, id: StableId) -> Option<RawHandle> {
+        self.0.handle_of(id)
+    }
+
+    fn id_of(&self, handle: RawHandle) -> Option<StableId> {
+        self.0.id_of(handle).or(Some(STAND_IN))
     }
 }
 

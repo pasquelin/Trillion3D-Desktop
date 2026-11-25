@@ -57,8 +57,20 @@ pub(crate) const FIELD: &str = "field";
 /// component, the field.
 pub(crate) const ADDRESS_KEYS: [&str; 3] = [TARGET, COMPONENT, FIELD];
 
+/// The key of a conflict of a merge that names its sort.
+pub(crate) const CONFLICT_KIND: &str = "kind";
+
+/// The key of a conflict of a merge that names its object.
+pub(crate) const CONFLICT_OBJECT: &str = "object";
+
 /// The keys that name a conflict of a merge, after its path.
-const CONFLICT_KEYS: [&str; 4] = ["kind", "object", "component", "field"];
+const CONFLICT_KEYS: [&str; 4] = [CONFLICT_KIND, CONFLICT_OBJECT, COMPONENT, FIELD];
+
+/// Whether `table` of `tree` keeps a conflict of a merge: written as a list of tables or, by
+/// hand, as one table.
+pub(crate) fn is_merge_conflict(tree: &SourceTree, table: &Table) -> bool {
+    matches!(table.kind, TableKind::Other { .. }) && tree.name(table) == MERGE_CONFLICT_PATH
+}
 
 /// Where a table lies in its file.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -571,9 +583,7 @@ impl Side {
         let mut owner_of_override = NONE;
         for (index, table) in tables.iter().enumerate() {
             let at = to_u32(index);
-            // A conflict of a merge, written as a list of tables or, by hand, as one table.
-            let merge_conflict = matches!(table.kind, TableKind::Other { .. })
-                && tree.slice(table.name) == MERGE_CONFLICT_PATH;
+            let merge_conflict = is_merge_conflict(tree, table);
             let mut keyed = Keyed {
                 group: group_of(table.kind, merge_conflict),
                 sub: u8::from(is_child(table.kind)),

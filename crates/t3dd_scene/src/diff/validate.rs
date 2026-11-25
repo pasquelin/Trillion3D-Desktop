@@ -23,12 +23,11 @@
 use t3dd_base::{BaseError, ErrorCode, StableId, is_valid_error_code};
 
 use crate::compose::codes as compose_codes;
-use crate::diff::tree::MERGE_CONFLICT_PATH;
+use crate::diff::tree::{CONFLICT_KIND, CONFLICT_OBJECT, MERGE_CONFLICT_PATH, is_merge_conflict};
 use crate::document::{Document, DocumentRead, DocumentWriter};
 use crate::format::codes as format_codes;
 use crate::format::syntax::events::{DriveMode, Driver};
 use crate::format::syntax::position::{LineCursor, spot_at};
-use crate::format::syntax::tree::TableKind;
 use crate::format::syntax::value::{NodeKind, ROOT, ValueTree};
 use crate::format::syntax::{Blocks, SourceTree, cut_blocks};
 use crate::format::{ReadReport, RecordReader, Remark, Remarks, SceneError, SourceSpot};
@@ -196,9 +195,7 @@ impl Validation {
         let mut lines = LineCursor::new();
         let mut at = places.map(|(_, offsets)| offsets.iter());
         for table in head.trailer_tables() {
-            let conflict = matches!(table.kind(), TableKind::Other { .. })
-                && head.name(table) == MERGE_CONFLICT_PATH;
-            if !conflict {
+            if !is_merge_conflict(head, table) {
                 continue;
             }
             let decoded = |key: &str| head.entry(table, key).and_then(|entry| head.text(entry));
@@ -247,12 +244,6 @@ impl Validation {
         self.denied.len() == self.remarks.list().len() && !self.denied.contains(&true)
     }
 }
-
-/// The key of a conflict of a merge that names its sort.
-const CONFLICT_KIND: &str = "kind";
-
-/// The key of a conflict of a merge that names its object.
-const CONFLICT_OBJECT: &str = "object";
 
 /// The validation of scene files: its buffers kept from one file to the next.
 #[derive(Default)]
@@ -352,8 +343,12 @@ impl Validator {
             );
         }
         let head = self.document.head();
-        // The tables after the objects are read again only when there are some.
-        if !head.trailer_tables().is_empty() {
+        // The end of the file is read again only when it keeps a conflict.
+        if head
+            .trailer_tables()
+            .iter()
+            .any(|table| is_merge_conflict(head, table))
+        {
             self.conflicts.find(text);
             out.add_conflicts_at(head, Some((text, &self.conflicts.offsets)));
         }
