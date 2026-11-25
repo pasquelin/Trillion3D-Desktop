@@ -399,6 +399,9 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
     /// Gives back the memory of the chunk `slot` of the column of `archetype` (a free slot);
     /// returns the bytes given back.
     fn release_chunk(&mut self, archetype: ArchetypeId, slot: u32) -> u64;
+    /// Whether the chunk `slot` of the column of `archetype` holds memory (a chunk borrowed
+    /// elsewhere is taken to hold some).
+    fn holds_chunk(&self, archetype: ArchetypeId, slot: u32) -> bool;
     /// Makes sure the chunks of the free `slots` hold room for a whole chunk.
     fn reserve_free(&mut self, archetype: ArchetypeId, slots: &[u32]);
     /// The bytes the store holds.
@@ -833,6 +836,11 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         chunk.meta.switched_on = 0;
         chunk.meta.marks.release();
         given_back
+    }
+
+    fn holds_chunk(&self, archetype: ArchetypeId, slot: u32) -> bool {
+        self.chunk_cell(archetype, slot)
+            .is_ok_and(|cell| cell.try_borrow().map_or(true, |chunk| chunk.held() > 0))
     }
 
     fn reserve_free(&mut self, archetype: ArchetypeId, slots: &[u32]) {

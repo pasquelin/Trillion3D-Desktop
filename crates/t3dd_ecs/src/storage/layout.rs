@@ -118,14 +118,22 @@ impl ArchetypeLayout {
         self.slots.len()
     }
 
-    /// The free slots promised to the reservations not used yet.
-    pub(super) fn promised(&self) -> u32 {
-        self.promised
-    }
-
     /// The free slots, kept in reserve.
     pub(super) fn free_slots(&self) -> &[u32] {
         &self.free_slots
+    }
+
+    /// The free slots that hold memory past the reserve of `keep` (and at least the chunks a
+    /// reservation promised, `reserve_rows`), from the end of the list: the slots the next
+    /// rows take are kept. What the trim of one store may give back.
+    pub(super) fn spare_past(&self, keep: u32) -> impl Iterator<Item = u32> + '_ {
+        let keep = usize::try_from(keep.max(self.promised)).unwrap_or(usize::MAX);
+        self.free_slots
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&slot| self.holds_memory(slot))
+            .skip(keep)
     }
 
     /// The group of `key`, by its rank among the groups.

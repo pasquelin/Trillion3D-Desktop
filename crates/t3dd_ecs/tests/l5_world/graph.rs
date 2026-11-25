@@ -662,11 +662,10 @@ fn store_replay_allocates_nothing() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
-    let mut runner = Runner::start(2, None)?;
-    let mut world = crate::support::world(CHUNK_SIZES[0])?;
-    // Ten thousand rows made, then destroyed: their chunks wait in each column.
+/// A world of `rules` whose ten thousand rows were made, then destroyed: their chunks wait in
+/// each column.
+fn emptied_world(rules: &t3dd_ecs::EcsRules) -> Result<World, EcsError> {
+    let mut world = World::new(&crate::support::types()?, rules)?;
     let made: Vec<EntityHandle> = (0..10_000_u16)
         .map(|at| {
             world.create_now(&mut crate::support::Bundle {
@@ -678,15 +677,19 @@ fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
     for entity in made {
         world.destroy_now(entity)?;
     }
+    Ok(world)
+}
+
+#[test]
+fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
+    let mut runner = Runner::start(2, None)?;
+    let world = emptied_world(&crate::support::rules(CHUNK_SIZES[0]))?;
     let before = world.status()?.resident_bytes;
     let types = world.types().clone();
     let mut trim = trim_nodes(world.id(), &types);
-    let slot = runner.install(
-        GraphSpec {
-            nodes: trim.take_nodes(),
-        },
-        &world,
-    )?;
+    let nodes = trim.take_nodes();
+    let count = u32::try_from(nodes.len())?;
+    let slot = runner.install(GraphSpec { nodes }, &world)?;
     let back = runner.lot(slot, 10, Box::new(world))?;
     assert!(matches!(back.outcome, RunOutcome::Done));
     let next_base = back.report.version_base_end.0;
@@ -701,10 +704,32 @@ fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
         .checked_sub(given)
         .ok_or("given back more than held")?;
     assert!(world.status()?.resident_bytes <= left);
-    // Nothing left past the reserve: a second run gives back nothing.
+    // Nothing left past the reserve: a second run gives back nothing, and plans no block.
     let back = runner.lot(slot, next_base, input)?;
     assert!(matches!(back.outcome, RunOutcome::Done));
     assert_eq!(trim.given_back(), 0);
+    assert_eq!(back.report.nodes_run, 0);
+    assert_eq!(back.report.nodes_skipped, count);
+    Ok(())
+}
+
+#[test]
+fn trim_nodes_keep_everything_where_memory_never_returns() -> Outcome {
+    let mut runner = Runner::start(2, None)?;
+    let mut rules = crate::support::rules(CHUNK_SIZES[0]);
+    rules.facts.returns_to_system = false;
+    let world = emptied_world(&rules)?;
+    let types = world.types().clone();
+    let mut trim = trim_nodes(world.id(), &types);
+    let nodes = trim.take_nodes();
+    let count = u32::try_from(nodes.len())?;
+    let slot = runner.install(GraphSpec { nodes }, &world)?;
+    let back = runner.lot(slot, 10, Box::new(world))?;
+    assert!(matches!(back.outcome, RunOutcome::Done));
+    // A chunk given back would be made again: the nodes leave it to the trim of the world,
+    // which gives back only what passes the budget of the memory.
+    assert_eq!(trim.given_back(), 0);
+    assert_eq!(back.report.nodes_skipped, count);
     Ok(())
 }
 

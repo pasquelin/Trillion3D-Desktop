@@ -296,10 +296,28 @@ struct TrimNode {
     given_back: Arc<AtomicU64>,
 }
 
+impl TrimNode {
+    /// Whether the store has anything to give back. Where memory never returns to the
+    /// system, nothing: a chunk given back would be made again by a later step, and
+    /// `World::trim`, after these nodes, gives back what passes the budget of the memory.
+    fn has_work(&self) -> bool {
+        self.share.as_ref().is_some_and(|share| {
+            let rules = share.cells.rules;
+            rules.facts.returns_to_system
+                && share
+                    .cells
+                    .stores
+                    .has_spare(self.key, rules.chunk_spare_per_column)
+                    // A store that cannot be read now is planned: its run says why.
+                    .unwrap_or(true)
+        })
+    }
+}
+
 impl FrameTask for TrimNode {
     fn plan(&self, _input: &PlanInput) -> WorkPlan {
         WorkPlan {
-            blocks: u32::from(self.share.is_some()),
+            blocks: u32::from(self.has_work()),
             rows: None,
         }
     }

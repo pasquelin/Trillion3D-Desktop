@@ -399,29 +399,39 @@ impl Stores {
         let layouts = self.layouts()?;
         let mut store = self.store_mut(key)?;
         let mut given_back = 0_u64;
-        let keep = usize::try_from(keep).unwrap_or(usize::MAX);
         for (at, layout) in layouts.iter().enumerate() {
             let archetype = ArchetypeId(u32::try_from(at).map_err(|_| EcsError::Full)?);
             // An archetype without this column has nothing of this store to give back.
             if store.column_version(archetype).is_err() {
                 continue;
             }
-            // The reserve, and at least the chunks a reservation promised (`reserve_rows`):
-            // a batch applied later makes none in the frame (amendment 23 point 9).
-            let kept_here = keep.max(usize::try_from(layout.promised()).unwrap_or(usize::MAX));
-            let mut kept = 0_usize;
-            for &slot in layout.free_slots().iter().rev() {
-                if !layout.holds_memory(slot) {
-                    continue;
-                }
-                if kept < kept_here {
-                    kept += 1;
-                    continue;
-                }
+            // The reserve, and at least the chunks a reservation promised: a batch applied
+            // later makes none in the frame (amendment 23 point 9).
+            for slot in layout.spare_past(keep) {
                 given_back = given_back.saturating_add(store.release_chunk(archetype, slot));
             }
         }
         Ok(given_back)
+    }
+
+    /// Whether `trim_store(key, keep)` would give anything back: a chunk of the store past the
+    /// reserve that still holds memory. Stops at the first one found.
+    pub(crate) fn has_spare(&self, key: ComponentKey, keep: u32) -> Result<bool, EcsError> {
+        let layouts = self.layouts()?;
+        let store = self.cell(key)?.shared()?;
+        for (at, layout) in layouts.iter().enumerate() {
+            let archetype = ArchetypeId(u32::try_from(at).map_err(|_| EcsError::Full)?);
+            if store.column_version(archetype).is_err() {
+                continue;
+            }
+            if layout
+                .spare_past(keep)
+                .any(|slot| store.holds_chunk(archetype, slot))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The store of `key` borrowed in shared mode, without waiting: what a task takes before
