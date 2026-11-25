@@ -535,13 +535,10 @@ pub(crate) fn import_apply(
         return Err(internal());
     };
     let finished = ctx.job_outcome() == t3dd_command::JobState::Finished;
+    // Nothing prepared in a dry run (`import_run`): it answers its plan, never this result.
     let Some(prepared) = import.prepared.filter(|_| finished) else {
         return Ok(JobStep::Done);
     };
-    // A dry run answers its plan, never this result: nothing to count, nothing to copy.
-    if ctx.dry_run() {
-        return Ok(JobStep::Done);
-    }
     let call = ctx.site().invocation();
     ctx.with_module_state::<SettingsService, _>(|service| {
         // The file swapped in: its answer gives what it posed, counted by the swap itself, and
