@@ -241,6 +241,31 @@ fn plan_node_without_check_costs_the_same() -> Outcome {
     Ok(())
 }
 
+/// A check of the records that keeps everything, counting what it sees without allocating.
+#[derive(Clone, Default)]
+struct KeepAll(Arc<AtomicU64>);
+
+impl RecordCheck for KeepAll {
+    fn check(&mut self, _system: SystemId, _record: &DeferredRecord) -> RecordVerdict {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        RecordVerdict::Keep
+    }
+}
+
+#[test]
+fn plan_node_allocates_nothing_with_or_without_check() -> Outcome {
+    // Without a check: nothing allocated (design §12, "en off, aucune allocation").
+    let (without, report) = crate::apply::warm_application(None)?;
+    assert_eq!(without, 0);
+    // With a check that keeps everything: the same application, nothing allocated either.
+    let keeping = KeepAll::default();
+    let (with, checked) = crate::apply::warm_application(Some(Box::new(keeping.clone())))?;
+    assert_eq!(with, 0);
+    assert_eq!(checked, report);
+    assert!(keeping.0.load(Ordering::Acquire) > 0);
+    Ok(())
+}
+
 /// A sink that keeps the rows it receives and holds every index.
 #[derive(Clone, Default)]
 struct Grave {

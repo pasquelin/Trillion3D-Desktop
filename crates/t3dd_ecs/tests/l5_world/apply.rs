@@ -421,17 +421,20 @@ fn cycle(
     Ok(())
 }
 
-#[test]
-fn apply_plan_allocates_nothing() -> Outcome {
+/// The allocations of one application once the world is warm (the lanes, the steps of the
+/// stores, the chunks of each archetype at their size), with the check of the records `check`
+/// plugged; and what it applied.
+pub fn warm_application(
+    check: Option<Box<dyn t3dd_ecs::deferred::RecordCheck>>,
+) -> Result<(u64, t3dd_ecs::ApplyReport), Box<dyn std::error::Error>> {
     let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
+    world.set_record_check(check);
     let keys = Keys::of(&world)?;
     let writer = writers[0];
     for at in 0..256_u16 {
         world.create_now(&mut Bundle::at(f32::from(at)))?;
     }
     let mut known = Vec::with_capacity(1024);
-    // Warm up: the lanes, the steps of the stores, the chunks of each archetype reach their
-    // size.
     for round in 0..200 {
         cycle(&mut world, &keys, writer, &census, &mut known, round)?;
         world.write_queued_now()?;
@@ -442,7 +445,12 @@ fn apply_plan_allocates_nothing() -> Outcome {
         outcome = world.write_queued_now();
     })
     .count_total;
-    let report = outcome?;
+    Ok((allocations, outcome?))
+}
+
+#[test]
+fn apply_plan_allocates_nothing() -> Outcome {
+    let (allocations, report) = warm_application(None)?;
     assert!(report.created > 0 && report.destroyed > 0 && report.row_moves > 0);
     assert_eq!(allocations, 0);
     Ok(())
