@@ -1177,6 +1177,7 @@ fn the_period_follows_a_new_main_track() {
                 .map(|track| track.clock.step().duration_ns)
         };
         let period = |rig: &Rig| rig.conductor.target_frame_period().map(|period| period.0);
+        assert_ne!(step_of(&rig, first), step_of(&rig, second));
         assert_eq!(period(&rig), step_of(&rig, first));
         if let Err(error) = rig.conductor.set_main_track(second) {
             panic!("{error}");
@@ -1185,7 +1186,6 @@ fn the_period_follows_a_new_main_track() {
         rig.settle(start);
         assert!(probe.count_of(first) >= 1, "a lot back");
         assert_eq!(period(&rig), step_of(&rig, second));
-        assert_ne!(step_of(&rig, first), step_of(&rig, second));
     });
 }
 
