@@ -273,6 +273,33 @@ fn pending_entities_take_their_handles_in_order() -> Outcome {
 }
 
 #[test]
+fn a_block_extended_below_its_highest_row_is_sorted_whole() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 1, 1)?;
+    let writer = writers[0];
+    world.begin_writes(writer, 1)?;
+    // The first call goes down (5 then 1), the second stays above its last row but below
+    // its highest (3).
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.at_row(5);
+        deferred.create(&mut Bundle::at(5.0));
+        deferred.at_row(1);
+        deferred.create(&mut Bundle::at(1.0));
+    })?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.at_row(3);
+        deferred.create(&mut Bundle::at(3.0));
+    })?;
+    world.write_queued_now()?;
+    let order: Vec<f32> = census
+        .live()
+        .into_iter()
+        .map(|entity| read::<Position>(&world, entity).map(|position| position.x))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(order, [1.0, 3.0, 5.0]);
+    Ok(())
+}
+
+#[test]
 fn a_block_written_in_two_calls_keeps_the_order_of_its_rows() -> Outcome {
     let (mut world, census, writers) = deferred_world(4096, 1, 1)?;
     let writer = writers[0];

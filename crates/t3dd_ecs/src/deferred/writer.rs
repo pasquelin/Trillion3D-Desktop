@@ -606,9 +606,14 @@ impl WorldCells {
         let end = u32::try_from(log.records.len()).map_err(|_| EcsError::Full)?;
         // A block written out of the order of its rows is sorted once, here, for its two
         // readers: the node of plan and the drain of its commands (amendment 23 point 6); the
-        // whole block, an extension included, whatever the cut of the calls. (row, rank in
-        // the block) is unique: an unstable sort, without allocation.
-        if unsorted && let Some(records) = log.records.get_mut(taken.start as usize..end as usize) {
+        // whole block, an extension included, whatever the cut of the calls: an extension
+        // that goes on below the highest row of an earlier call is out of order too. (row,
+        // rank in the block) is unique: an unstable sort, without allocation.
+        let extension = taken.start < start;
+        if let Some(records) = log.records.get_mut(taken.start as usize..end as usize)
+            && (unsorted
+                || (extension && !records.is_sorted_by_key(|record| (record.row, record.seq))))
+        {
             records.sort_unstable_by_key(|record| (record.row, record.seq));
         }
         cases
