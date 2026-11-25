@@ -4,8 +4,8 @@
 
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
 
 use serde_json::{Value, json};
 use t3dd_command::{CALL_BY_NAME, RUN_BATCH, codes};
@@ -143,10 +143,12 @@ pub struct McpServer {
 }
 
 /// A call in flight: its request, its number, and whether its client cancelled it.
+/// The entry holds its flag weakly: a call dropped without its end (an exchange of HTTP
+/// abandoned, a task that failed) leaves no entry behind.
 struct InFlight {
     id: Value,
     number: u64,
-    cancelled: Arc<AtomicBool>,
+    cancelled: Weak<AtomicBool>,
 }
 
 /// How a call in flight ended.
@@ -293,14 +295,15 @@ fn positive_wait(args: &Value) -> bool {
     args[WAIT_ARGUMENT].as_u64().is_some_and(|wait| wait > 0)
 }
 
-/// The arguments the command `name` hands to other commands, in `args` (amendment 30, point 6).
-fn nested_args<'a>(name: &str, args: &'a Value) -> Vec<&'a Value> {
+/// Where the command `name` hands arguments to other commands, in its arguments `args`: the
+/// one description of that shape, as JSON pointers (amendment 30, point 6), for reading a wait
+/// and for setting it to 0. None for any other command (and no allocation).
+fn nested_pointers(name: &str, args: &Value) -> Vec<String> {
     match name {
-        CALL_BY_NAME => vec![&args["args"]],
-        RUN_BATCH => args["steps"]
-            .as_array()
-            .map(|steps| steps.iter().map(|step| &step["args"]).collect())
-            .unwrap_or_default(),
+        CALL_BY_NAME => vec!["/args".to_owned()],
+        RUN_BATCH => (0..args["steps"].as_array().map_or(0, Vec::len))
+            .map(|rank| format!("/steps/{rank}/args"))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -308,7 +311,10 @@ fn nested_args<'a>(name: &str, args: &'a Value) -> Vec<&'a Value> {
 /// Whether the arguments `args` of the command `name` ask for a wait: in its own arguments, or
 /// in the nested arguments it hands to other commands; never in data.
 fn asks_a_wait(name: &str, args: &Value) -> bool {
-    positive_wait(args) || nested_args(name, args).into_iter().any(positive_wait)
+    positive_wait(args)
+        || nested_pointers(name, args)
+            .iter()
+            .any(|pointer| args.pointer(pointer).is_some_and(positive_wait))
 }
 
 /// Sets the `wait_ms` of `args`, at one level, to 0.
@@ -324,22 +330,10 @@ fn zero_wait(args: &mut Value) {
 /// the nested arguments it hands to other commands; never a key of data.
 fn without_waits(name: &str, args: &mut Value) {
     zero_wait(args);
-    match name {
-        CALL_BY_NAME => {
-            if let Some(inner) = args.get_mut("args") {
-                zero_wait(inner);
-            }
+    for pointer in nested_pointers(name, args) {
+        if let Some(inner) = args.pointer_mut(&pointer) {
+            zero_wait(inner);
         }
-        RUN_BATCH => {
-            if let Some(steps) = args.get_mut("steps").and_then(Value::as_array_mut) {
-                for step in steps {
-                    if let Some(inner) = step.get_mut("args") {
-                        zero_wait(inner);
-                    }
-                }
-            }
-        }
-        _ => {}
     }
 }
 
@@ -410,6 +404,12 @@ impl McpServer {
         self.install(fetched)
     }
 
+    /// Whether the catalogue of the host is the one served (or one found unreadable): the
+    /// check of every request, under the lock, without reading the catalogue.
+    pub(crate) fn fresh(&self) -> bool {
+        !self.stale(self.host.generation())
+    }
+
     /// Whether the catalogue of `generation` is still to read: neither the one served nor one
     /// found unreadable.
     pub(crate) fn stale(&self, generation: u64) -> bool {
@@ -424,7 +424,9 @@ impl McpServer {
     /// Serves the catalogue `fetched`, unless one of its generation is served already. Whether
     /// the list changed for a client that saw the former one.
     pub(crate) fn install(&mut self, fetched: Fetched) -> Result<bool, RpcError> {
-        if !self.stale(fetched.generation) {
+        // Read out of the lock, it may be older than the host's now: never put in place over a
+        // newer one, and read again by the next request (amendment 30, F6).
+        if !self.stale(fetched.generation) || self.host.generation() != fetched.generation {
             return Ok(false);
         }
         match fetched.built {
@@ -545,16 +547,22 @@ impl McpServer {
     pub(crate) fn begin(&mut self, call: &mut PreparedCall) {
         self.next_call += 1;
         call.number = self.next_call;
+        // The entries of calls dropped without their end go first.
+        self.calls
+            .retain(|in_flight| in_flight.cancelled.strong_count() > 0);
         self.calls.push(InFlight {
             id: call.id.clone(),
             number: call.number,
-            cancelled: Arc::clone(&call.cancelled),
+            cancelled: Arc::downgrade(&call.cancelled),
         });
     }
 
     /// How many calls are in flight.
     pub(crate) fn calls_in_flight(&self) -> usize {
-        self.calls.len()
+        self.calls
+            .iter()
+            .filter(|in_flight| in_flight.cancelled.strong_count() > 0)
+            .count()
     }
 
     /// A `notifications/cancelled` of the request `id`: the call in flight of that request is
@@ -562,8 +570,16 @@ impl McpServer {
     /// without an answer; past its end, the job it launched, no longer followed, is given to
     /// cancel (`cancel_job`, out of any lock).
     pub(crate) fn cancel(&mut self, id: &Value) -> Option<String> {
-        if let Some(call) = self.calls.iter().rev().find(|call| call.id == *id) {
-            call.cancelled.store(true, Ordering::Release);
+        let marked = self
+            .calls
+            .iter()
+            .rev()
+            .filter(|call| call.id == *id)
+            .find_map(|call| call.cancelled.upgrade());
+        if let Some(cancelled) = marked {
+            cancelled.store(true, Ordering::Release);
+            // A thread that waits for a place for it leaves the line.
+            self.places.wake_threads();
             return None;
         }
         self.take_followed(id)
@@ -754,7 +770,10 @@ fn asked_again(
         })
         .filter(|confirmation| {
             confirmation["command"] == call.name.as_str()
-                || confirmation["command"].as_str() == call.inner.as_deref()
+                || call
+                    .inner
+                    .as_deref()
+                    .is_some_and(|inner| confirmation["command"] == inner)
         });
     match waiting {
         Some(confirmation) if call.latest => Ok(ToolOutcome::InputRequired(elicitation(
@@ -933,6 +952,52 @@ pub(crate) mod tests {
         let mut zeroed = batch;
         without_waits(RUN_BATCH, &mut zeroed);
         assert_eq!(zeroed["steps"][0]["args"]["wait_ms"], 0);
+    }
+
+    /// A host whose catalogue the test freezes again by hand.
+    struct Moving(Arc<std::sync::atomic::AtomicU64>);
+
+    impl McpHost for Moving {
+        fn generation(&self) -> u64 {
+            self.0.load(Ordering::Acquire)
+        }
+        fn catalog(&self) -> Vec<u8> {
+            br#"{"commands": []}"#.to_vec()
+        }
+        fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
+            br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#.to_vec()
+        }
+    }
+
+    #[test]
+    fn an_older_catalogue_never_replaces_a_newer_one() {
+        let generation = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let host = Moving(Arc::clone(&generation));
+        let settings = McpSettings::default();
+        // A slow read of the first generation, while the host froze a second one.
+        let older = fetch(&host, 1, &settings);
+        generation.store(2, Ordering::Release);
+        let newer = fetch(&host, 2, &settings);
+        let mut server = McpServer::new(Box::new(host), settings);
+        assert!(server.install(newer).is_ok());
+        assert!(matches!(server.install(older), Ok(false)));
+        assert_eq!(server.page_builds(), 1);
+        assert!(server.fresh());
+    }
+
+    #[test]
+    fn a_call_dropped_without_its_end_leaves_no_entry() -> Result<(), String> {
+        let mut server = McpServer::new(Box::new(One), McpSettings::default());
+        let params = json!({"name": "session.info", "arguments": {}});
+        let mut call = server
+            .prepare(&Value::from(4), &params)
+            .map_err(|error| error.message)?;
+        server.begin(&mut call);
+        assert_eq!(server.calls_in_flight(), 1);
+        // An exchange of HTTP abandoned, a task that failed: the call goes without its end.
+        drop(call);
+        assert_eq!(server.calls_in_flight(), 0);
+        Ok(())
     }
 
     #[test]

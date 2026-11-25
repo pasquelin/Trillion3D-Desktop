@@ -60,7 +60,7 @@ pub mod garden {
     /// The name of the first plant.
     #[command(name = "garden.plant.get", effect = observe, phase = immediate,
               example(args = "{}"))]
-    fn name(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<PlantName, CommandError> {
+    fn plant_name(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<PlantName, CommandError> {
         Ok(PlantName {
             name: PLANT_NAME.to_owned(),
         })
@@ -349,12 +349,11 @@ pub fn lines_of(written: &[u8]) -> Result<Vec<Value>, serde_json::Error> {
         .collect()
 }
 
-/// The bytes the plan B writes for `message` alone, as written; `server` is kept for the next
-/// one.
-fn plan_b_written(server: &mut McpServer, message: &Value) -> std::io::Result<Vec<u8>> {
-    let input = line_of(message);
+/// The bytes the plan B writes for `input`, read to its end, as written; `server` is kept for
+/// the next one.
+fn plan_b_written(server: &mut McpServer, input: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut written = Vec::new();
-    t3dd_mcp::serve_lines(server, &mut input.as_slice(), &mut written)?;
+    t3dd_mcp::serve_lines(server, &mut &*input, &mut written)?;
     Ok(written)
 }
 
@@ -364,7 +363,7 @@ pub fn plan_b_exchange(
     server: &mut McpServer,
     message: &Value,
 ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-    Ok(lines_of(&plan_b_written(server, message)?)?)
+    Ok(lines_of(&plan_b_written(server, &line_of(message))?)?)
 }
 
 /// The bytes a pipe of the tests holds.
@@ -410,12 +409,19 @@ impl RmcpClient {
         self.send(&line_of(message)).await
     }
 
-    /// The next line the server writes, as it wrote it.
+    /// The next line the server writes, as it wrote it; when the server stopped instead, its
+    /// own error.
     async fn next_line(&mut self) -> Result<String, Box<dyn std::error::Error>> {
         let line = tokio::time::timeout(ANSWER_WAIT, self.from_server.next_line())
             .await
             .map_err(|_| "no message in time")??;
-        Ok(line.ok_or("an answer")?)
+        match line {
+            Some(line) => Ok(line),
+            None => {
+                (&mut self.serving).await??;
+                Err("the server stopped before its answer".into())
+            }
+        }
     }
 
     /// The next message the server writes.
@@ -745,8 +751,13 @@ fn plan_b_steps(
     Ok(out)
 }
 
-/// The bytes a server wrote, line breaks counted, and the messages of each request.
-pub type Written = (usize, Vec<Vec<Value>>);
+/// What a server wrote for a few requests.
+pub struct Written {
+    /// The bytes, line breaks counted.
+    pub bytes: usize,
+    /// The messages of each request.
+    pub lines: Vec<Vec<Value>>,
+}
 
 /// The bytes `server` writes for `messages`, each request answered before the next is sent,
 /// as written (line breaks counted), and the messages of each.
@@ -761,11 +772,11 @@ pub fn written_bytes(
             let mut bytes = 0;
             let mut out = Vec::new();
             for message in messages {
-                let written = plan_b_written(&mut server, message)?;
+                let written = plan_b_written(&mut server, &line_of(message))?;
                 bytes += written.len();
                 out.push(lines_of(&written)?);
             }
-            Ok((bytes, out))
+            Ok(Written { bytes, lines: out })
         }
         Served::Rmcp => on_rmcp(async move {
             let mut client = RmcpClient::open(server);
@@ -787,7 +798,7 @@ pub fn written_bytes(
                 out.push(got);
             }
             client.close().await?;
-            Ok((bytes, out))
+            Ok(Written { bytes, lines: out })
         }),
     }
 }
@@ -802,9 +813,16 @@ pub fn written_then_closed(
     let input = input_of(messages);
     match served {
         Served::PlanB => {
-            let mut server = server;
-            let mut written = Vec::new();
-            t3dd_mcp::serve_lines(&mut server, &mut input.as_slice(), &mut written)?;
+            // On a thread of its own: a server that never ends fails the test in bounded time.
+            let (done, finished) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut server = server;
+                let _gone =
+                    done.send(plan_b_written(&mut server, &input).map_err(|e| e.to_string()));
+            });
+            let written = finished
+                .recv_timeout(ANSWER_WAIT)
+                .map_err(|_| "the server did not end in time")??;
             Ok(lines_of(&written)?)
         }
         Served::Rmcp => on_rmcp(async move {

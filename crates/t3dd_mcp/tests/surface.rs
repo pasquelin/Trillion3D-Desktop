@@ -21,8 +21,9 @@ use common::{
 use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
-    Exposure, HostCall, HttpExchange, HttpReply, HttpStep, McpHost, McpServer, McpSettings,
-    TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http, finish_http, serve_lines,
+    Exposure, HostCall, HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, McpHost,
+    McpServer, McpSettings, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http,
+    finish_http, serve_lines,
 };
 
 const BOTH: [Served; 2] = [Served::PlanB, Served::Rmcp];
@@ -485,7 +486,8 @@ fn mcp_search_mode_under_8k() -> Outcome {
                 Ok(McpServer::new(Box::new(Large { inner }), settings.clone()))
             };
             let settings = McpSettings::default();
-            let (bytes, lines) = written_bytes(served, large(&settings)?, exchange)?;
+            let written = written_bytes(served, large(&settings)?, exchange)?;
+            let (bytes, lines) = (written.bytes, written.lines);
             assert!(bytes <= SEARCH_INITIAL_BYTES, "{served:?}: {bytes} bytes");
             let tools = tools_of(answer_of(&lines[1])?)?;
             assert_eq!(tools.len(), t3dd_mcp::DEFAULT_PINNED.len(), "{served:?}");
@@ -619,26 +621,45 @@ fn answered_http(mut step: HttpStep, server: &mut McpServer) -> HttpReply {
     }
 }
 
-/// A `POST` of `body` to the server of HTTP.
-fn post(body: &[u8]) -> HttpExchange<'_> {
+/// An exchange of HTTP of `method`, its header `Mcp-Method` and its `body`.
+fn exchange<'a>(method: &'a str, mcp_method: Option<&'a str>, body: &'a [u8]) -> HttpExchange<'a> {
     HttpExchange {
-        method: "POST",
-        mcp_method: None,
+        method,
+        mcp_method,
         mcp_name: None,
         body,
     }
+}
+
+/// A `POST` of `body` to the server of HTTP.
+fn post(body: &[u8]) -> HttpExchange<'_> {
+    exchange("POST", None, body)
+}
+
+/// The host called for `call` on a thread of its own, as the server of HTTP does.
+fn call_in_thread(call: HttpCall) -> std::sync::mpsc::Receiver<HttpCalled> {
+    let (done, called) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _gone = done.send(call.call_host());
+    });
+    called
+}
+
+/// What the host answered on its thread, waited for at most `bound`: a call that never ends
+/// (a place that leaked) fails the test instead of holding it.
+fn called_within(
+    called: &std::sync::mpsc::Receiver<HttpCalled>,
+    bound: Duration,
+) -> Result<HttpCalled, Box<dyn std::error::Error>> {
+    Ok(called
+        .recv_timeout(bound)
+        .map_err(|_| "the call did not end in time")?)
 }
 
 #[test]
 fn http_of_the_plan_b() -> Outcome {
     let (mut server, _host) = mcp_over(&[], McpSettings::default())?;
     let list = br#"{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}"#;
-    let exchange = |method, mcp_method, body| HttpExchange {
-        method,
-        mcp_method,
-        mcp_name: None,
-        body,
-    };
     let step = answer_http(&mut server, &exchange("POST", Some("tools/list"), list));
     let reply = answered_http(step, &mut server);
     assert_eq!(reply.status, 200);
@@ -929,7 +950,8 @@ const ABSENCE_WAIT: Duration = Duration::from_millis(300);
 
 /// A host whose `bake.run` starts a job (`1v1`, `2v1`…), whose `job.wait` holds until
 /// `release.now` or the end of its `wait_ms`, whose `bake.hold` holds until `release.now` then
-/// starts a job, and which records each `job.cancel`. Any other name fails at once.
+/// starts a job, and which records each `job.cancel`; `command.call` is handed to the command
+/// it names. Any other name fails at once.
 #[derive(Clone, Default)]
 struct Jobs(Arc<(Mutex<JobsSeen>, Condvar)>);
 
@@ -1144,13 +1166,13 @@ fn followed_jobs_are_bounded() -> Outcome {
         let mut script: Vec<Step> = (1..=3)
             .map(|id| Step::Send(call_latest(id, "bake.run", json!({}))))
             .collect();
-        // The second, cancelled too, is the witness: once both are seen, a cancellation of the
-        // first, forgotten, would have come with them.
+        // Both servers end only once every cancellation is dealt with (amendment 30, point 8):
+        // a cancellation of the first, forgotten, would be seen here. The second is the witness
+        // that cancellations are seen at all.
         script.extend([
             Step::Post(cancel(1)),
             Step::Post(cancel(2)),
             Step::Post(cancel(3)),
-            host.step_until(|seen| seen.cancels.len() >= 2),
         ]);
         steps(served, server, script)?;
         let mut cancels = host.seen().cancels.clone();
@@ -1196,8 +1218,8 @@ fn release(host: &Jobs) -> Step {
 
 #[test]
 fn past_the_concurrent_calls_a_wait_does_not_wait() -> Outcome {
-    // One place: the first wait holds it; the second, at any depth, is served at once with a
-    // wait of 0, while the first still waits.
+    // One place: the first wait holds it; the next ones, direct or handed on by `command.call`,
+    // are served at once with a wait of 0, while the first still waits.
     for served in BOTH {
         let host = Jobs::default();
         let server = McpServer::new(
@@ -1220,15 +1242,22 @@ fn past_the_concurrent_calls_a_wait_does_not_wait() -> Outcome {
                     "command.call",
                     json!({"name": "job.wait", "args": {"id": "1v1", "wait_ms": 60_000}}),
                 )),
+                Step::Send(call_latest(
+                    3,
+                    "job.wait",
+                    json!({"id": "1v1", "wait_ms": 60_000}),
+                )),
                 release(&host),
             ],
         )?;
-        let second = answer_to(&lines[2], &json!(2))?;
-        assert_eq!(
-            second["result"]["structuredContent"]["result"],
-            json!({"released": false, "waited": false}),
-            "{served:?}: {second}"
-        );
+        for (rank, id) in [(2, 2), (3, 3)] {
+            let answer = answer_to(&lines[rank], &json!(id))?;
+            assert_eq!(
+                answer["result"]["structuredContent"]["result"],
+                json!({"released": false, "waited": false}),
+                "{served:?}: {answer}"
+            );
+        }
         assert_eq!(host.seen().holding, 0, "{served:?}");
     }
     Ok(())
@@ -1370,19 +1399,28 @@ fn a_wait_written_just_before_the_end_is_answered() -> Outcome {
         let lines = written_then_closed(
             served,
             server,
-            &[call_latest(
-                1,
-                "job.wait",
-                json!({"id": "1v1", "wait_ms": wait_ms}),
-            )],
+            &[
+                // A job launched and followed: the end of the input must not cancel it.
+                call_latest(1, "bake.run", json!({})),
+                call_latest(2, "job.wait", json!({"id": "1v1", "wait_ms": wait_ms})),
+            ],
         )?;
-        let answer = answer_to(&lines, &json!(1))?;
+        let launched = answer_to(&lines, &json!(1))?;
+        assert_eq!(
+            launched["result"]["structuredContent"]["job"], "1v1",
+            "{served:?}"
+        );
+        let answer = answer_to(&lines, &json!(2))?;
         assert_eq!(
             answer["result"]["structuredContent"]["result"]["waited"], true,
             "{served:?}: {answer}"
         );
         // The server stopping cancels nothing.
-        assert!(host.seen().cancels.is_empty(), "{served:?}");
+        assert!(
+            host.seen().cancels.is_empty(),
+            "{served:?}: {:?}",
+            host.seen().cancels
+        );
     }
     Ok(())
 }
@@ -1419,6 +1457,19 @@ fn an_elicitation_through_command_call_is_asked_again() -> Outcome {
         let again = &answer_of(&lines[0])?["result"];
         assert_eq!(again["resultType"], "input_required", "{served:?}: {again}");
         assert_eq!(again["requestState"], state);
+        // Asked again, nothing parked a second time.
+        let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+        let lines = session(
+            served,
+            server,
+            &[call_latest(3, "confirmation.list", json!({}))],
+        )?;
+        let waiting = &answer_of(&lines[0])?["result"]["structuredContent"]["result"];
+        assert_eq!(
+            waiting["confirmations"].as_array().map(Vec::len),
+            Some(1),
+            "{served:?}: {waiting}"
+        );
     }
     Ok(())
 }
@@ -1431,7 +1482,7 @@ fn http_a_cancel_during_the_call_cancels_the_job_it_launched() -> Outcome {
     let HttpStep::Call(call) = answer_http(&mut server, &post(hold.as_bytes())) else {
         return Err("a call to serve without the server".into());
     };
-    let calling = std::thread::spawn(move || call.call_host());
+    let calling = call_in_thread(call);
     drop(host.until(|seen| seen.holding > 0)?);
     let cancelled = cancel(1).to_string();
     let reply = answered_http(
@@ -1440,7 +1491,7 @@ fn http_a_cancel_during_the_call_cancels_the_job_it_launched() -> Outcome {
     );
     assert_eq!(reply.status, 202);
     host.release(&mut host.seen());
-    let called = calling.join().map_err(|_| "the call panicked")?;
+    let called = called_within(&calling, HELD_WAIT)?;
     let reply = answered_http(finish_http(&mut server, called), &mut server);
     // No answer to a cancelled call; the job it launched is cancelled.
     assert_eq!(
@@ -1464,20 +1515,20 @@ fn http_holds_the_bound_of_concurrent_calls() -> Outcome {
     let HttpStep::Call(first) = answer_http(&mut server, &post(hold.as_bytes())) else {
         return Err("a call to serve without the server".into());
     };
-    let first = std::thread::spawn(move || first.call_host());
+    let first = call_in_thread(first);
     drop(host.until(|seen| seen.holding > 0)?);
     let run = call_latest(2, "bake.run", json!({})).to_string();
     let HttpStep::Call(second) = answer_http(&mut server, &post(run.as_bytes())) else {
         return Err("a call to serve without the server".into());
     };
-    let second = std::thread::spawn(move || second.call_host());
+    let second = call_in_thread(second);
     // The one place is held: the second call does not reach the host meanwhile.
     let (seen, reached) = host.until_within(ABSENCE_WAIT, |seen| seen.started > 0);
     drop(seen);
     assert!(!reached, "a second call ran past mcp.concurrent_calls");
     host.release(&mut host.seen());
     for calling in [first, second] {
-        let called = calling.join().map_err(|_| "a call panicked")?;
+        let called = called_within(&calling, HELD_WAIT)?;
         let reply = answered_http(finish_http(&mut server, called), &mut server);
         assert_eq!(reply.status, 200);
     }
@@ -1597,6 +1648,8 @@ fn an_unreadable_catalogue_is_said_by_the_list() -> Outcome {
                 request(2, "tools/list", json!({"_meta": meta_latest()})),
             ],
         )?;
+        let called = answer_of(&lines[0])?;
+        assert_eq!(called["result"]["isError"], false, "{served:?}: {called}");
         let error = &answer_of(&lines[1])?["error"];
         assert!(
             error["message"]
@@ -1605,5 +1658,127 @@ fn an_unreadable_catalogue_is_said_by_the_list() -> Outcome {
             "{served:?}: {error}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_call_rmcp_refuses_lets_the_server_end() -> Outcome {
+    // Calls `rmcp` refuses or answers without their identifier: never waited for at the end.
+    let no_id = json!({"jsonrpc": "2.0", "id": null, "method": "tools/call",
+                       "params": {"name": "bake.run", "arguments": {}, "_meta": meta_latest()}});
+    let no_version = json!({"id": 9, "method": "tools/call",
+                            "params": {"name": "bake.run", "arguments": {}, "_meta": meta_latest()}});
+    for served in BOTH {
+        for refused in [&no_id, &no_version] {
+            let server = McpServer::new(Box::new(Jobs::default()), McpSettings::default());
+            // `written_then_closed` fails when the server does not end in time.
+            written_then_closed(
+                served,
+                server,
+                &[call_latest(1, "bake.run", json!({})), refused.clone()],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_job_cancelled_just_before_the_end_is_cancelled() -> Outcome {
+    // The cancellation races the end of the server: played many times.
+    const ROUNDS: u32 = 20;
+    for served in BOTH {
+        for round in 0..ROUNDS {
+            let host = Jobs::default();
+            let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+            steps(
+                served,
+                server,
+                vec![
+                    Step::Send(call_latest(1, "bake.run", json!({}))),
+                    // Cancelled, and the input closed at once.
+                    Step::Post(cancel(1)),
+                ],
+            )?;
+            assert_eq!(
+                host.seen().cancels,
+                [r#"{"id":"1v1"}"#],
+                "{served:?}, round {round}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn http_a_call_cancelled_while_it_waits_for_its_place_leaves_at_once() -> Outcome {
+    let host = Jobs::default();
+    let mut server = McpServer::new(
+        Box::new(host.clone()),
+        McpSettings::default().with_concurrent_calls(1)?,
+    );
+    let hold = call_latest(1, "bake.hold", json!({})).to_string();
+    let HttpStep::Call(first) = answer_http(&mut server, &post(hold.as_bytes())) else {
+        return Err("a call to serve without the server".into());
+    };
+    let first = call_in_thread(first);
+    drop(host.until(|seen| seen.holding > 0)?);
+    let run = call_latest(2, "bake.run", json!({})).to_string();
+    let HttpStep::Call(second) = answer_http(&mut server, &post(run.as_bytes())) else {
+        return Err("a call to serve without the server".into());
+    };
+    let second = call_in_thread(second);
+    let cancelled = cancel(2).to_string();
+    let reply = answered_http(
+        answer_http(&mut server, &post(cancelled.as_bytes())),
+        &mut server,
+    );
+    assert_eq!(reply.status, 202);
+    // Its thread comes back while the place is still held, the host never called.
+    let called = called_within(&second, HELD_WAIT)?;
+    assert_eq!(host.seen().holding, 1);
+    let reply = answered_http(finish_http(&mut server, called), &mut server);
+    assert_eq!(reply.status, 202);
+    host.release(&mut host.seen());
+    let called = called_within(&first, HELD_WAIT)?;
+    assert_eq!(
+        answered_http(finish_http(&mut server, called), &mut server).status,
+        200
+    );
+    // Only the held call started a job.
+    assert_eq!(host.seen().started, 1);
+    Ok(())
+}
+
+#[test]
+fn http_past_the_bound_a_wait_does_not_wait() -> Outcome {
+    let host = Jobs::default();
+    let mut server = McpServer::new(
+        Box::new(host.clone()),
+        McpSettings::default().with_concurrent_calls(1)?,
+    );
+    let hold = call_latest(1, "bake.hold", json!({})).to_string();
+    let HttpStep::Call(first) = answer_http(&mut server, &post(hold.as_bytes())) else {
+        return Err("a call to serve without the server".into());
+    };
+    let first = call_in_thread(first);
+    drop(host.until(|seen| seen.holding > 0)?);
+    let wait = call_latest(2, "job.wait", json!({"id": "1v1", "wait_ms": 60_000})).to_string();
+    let HttpStep::Call(waiting) = answer_http(&mut server, &post(wait.as_bytes())) else {
+        return Err("a call to serve without the server".into());
+    };
+    let called = called_within(&call_in_thread(waiting), HELD_WAIT)?;
+    let reply = answered_http(finish_http(&mut server, called), &mut server);
+    let answer: Value = serde_json::from_slice(&reply.body)?;
+    assert_eq!(
+        answer["result"]["structuredContent"]["result"],
+        json!({"released": false, "waited": false}),
+        "{answer}"
+    );
+    host.release(&mut host.seen());
+    let called = called_within(&first, HELD_WAIT)?;
+    assert_eq!(
+        answered_http(finish_http(&mut server, called), &mut server).status,
+        200
+    );
     Ok(())
 }

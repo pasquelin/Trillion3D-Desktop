@@ -581,7 +581,10 @@ impl HttpCall {
                 place,
                 wait_on,
             } => {
-                let place = place.or_else(|| wait_on.map(|places| places.take_blocking()));
+                // A call its client cancels while it waits leaves the line at once.
+                let place = place.or_else(|| {
+                    wait_on.and_then(|places| places.take_blocking(|| call.is_cancelled()))
+                });
                 let answered = served(self.host.as_ref(), &call, place);
                 HttpCalled(Some((call, answered)))
             }
@@ -706,19 +709,16 @@ pub fn finish_http(server: &mut McpServer, called: HttpCalled) -> HttpStep {
     let Some((call, answered)) = called.0 else {
         return HttpStep::Answered(empty_reply(HTTP_ACCEPTED));
     };
-    match server.complete(&call, answered) {
-        Completion::Answer(outcome) => {
-            let mut lines = Vec::new();
-            outcome_lines(&call.id, outcome, call.latest, &mut lines);
-            HttpStep::Answered(json_reply(
-                HTTP_OK,
-                lines.pop().map(Line::into_bytes).unwrap_or_default(),
-            ))
-        }
-        Completion::Cancelled(Some(job)) => HttpStep::Call(HttpCall {
+    let mut lines = Vec::new();
+    if let Some(job) = ended(server, &call, answered, &mut lines) {
+        return HttpStep::Call(HttpCall {
             work: HttpWork::Cancel(job),
             host: server.host(),
-        }),
-        Completion::Cancelled(None) => HttpStep::Answered(empty_reply(HTTP_ACCEPTED)),
+        });
     }
+    // The answer is the last line; a cancelled call has none.
+    HttpStep::Answered(match lines.pop() {
+        Some(answer) => json_reply(HTTP_OK, answer.into_bytes()),
+        None => empty_reply(HTTP_ACCEPTED),
+    })
 }
