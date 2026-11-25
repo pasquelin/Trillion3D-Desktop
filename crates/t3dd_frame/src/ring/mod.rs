@@ -382,19 +382,29 @@ impl FrameRing {
     /// `take` one by one: an image takes them. Their steps leave the count of pending ones
     /// when the last stage that never skips takes them.
     ///
-    /// When that stage may skip steps (amendment 9, point 28), or is the phase master (point
-    /// 30), and the image would leave the track no slot it can count on (none free, none
-    /// another stage that may skip could give back: a slot waiting for an earlier stage is that
-    /// stage's to take), its newest slot stays behind: the track takes it back (a stage that
-    /// may skip) or continues it (the master) if it must; otherwise the next image of the stage
-    /// takes it, so that the stage still reads its steps in their order.
+    /// A stage that may skip steps takes only its newest slot (amendment 9, point 31): the
+    /// older ones are free at once, their steps skipped; gives the steps so skipped. It never
+    /// holds more than one slot, and the track and the master always keep slots to write and
+    /// to read.
+    ///
+    /// When that stage may skip steps (point 28), or is the phase master (point 30), and the
+    /// image would leave the track no slot it can count on (none free, none another stage that
+    /// may skip could give back: a slot waiting for an earlier stage is that stage's to take),
+    /// its newest slot stays behind: the track takes it back (a stage that may skip) or
+    /// continues it (the master) if it must; otherwise the next image of the stage takes it,
+    /// so that the stage still reads its steps in their order.
     #[inline]
     pub fn take_for_image(
         &mut self,
         stage: u16,
         mut take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
-    ) {
+    ) -> u32 {
         let order = self.order;
+        let skipped = if order.skips(stage) {
+            self.free_all_but_newest(stage)
+        } else {
+            0
+        };
         let spare = (order.skips(stage) || stage == 0)
             && self.free.is_empty()
             && !self
@@ -426,16 +436,51 @@ impl FrameRing {
             }
             left -= 1;
             let Some(mut waiting) = self.waiting.remove(at) else {
-                return;
+                break;
             };
             let before = waiting.slot.counted;
             Self::count(&mut self.pending_ticks, &mut waiting.slot, counted);
             if let Err(mut slot) = take(waiting.slot) {
                 Self::count(&mut self.pending_ticks, &mut slot, before);
                 self.waiting.insert(at, Waiting { slot, stage });
-                return;
+                break;
             }
         }
+        skipped
+    }
+
+    /// Frees every slot waiting for the stage of rank `stage` but the newest: that stage skips
+    /// their steps (amendment 9, point 31). Gives the steps skipped.
+    #[inline]
+    fn free_all_but_newest(&mut self, stage: u16) -> u32 {
+        let Some(newest) = self
+            .waiting
+            .iter()
+            .rposition(|waiting| waiting.stage == stage)
+        else {
+            return 0;
+        };
+        let mut skipped = 0_u32;
+        let mut at = 0;
+        let mut end = newest;
+        while at < end {
+            let older = self
+                .waiting
+                .get(at)
+                .is_some_and(|waiting| waiting.stage == stage);
+            if !older {
+                at += 1;
+                continue;
+            }
+            let Some(mut waiting) = self.waiting.remove(at) else {
+                break;
+            };
+            skipped = skipped.saturating_add(waiting.slot.ticks());
+            Self::count(&mut self.pending_ticks, &mut waiting.slot, false);
+            self.free.push(waiting.slot);
+            end -= 1;
+        }
+        skipped
     }
 
     /// A slot an image of the stage of rank `stage` read: on to the next stage, or free after
@@ -647,10 +692,11 @@ mod tests {
         assert!(!ring.can_take_for_steps(TickIndex(2)));
     }
 
-    /// An image of a stage that may skip leaves its newest slot behind when it would leave
-    /// the track nothing to write in (`frame.md` amendment 9, point 28).
+    /// An image of a stage that may skip takes only its newest slot: the older ones are free
+    /// at once, their steps skipped (`frame.md` amendment 9, point 31). When even that one would
+    /// leave the track nothing to write in, it stays behind (point 28).
     #[test]
-    fn an_image_of_a_later_stage_spares_the_last_slot() {
+    fn an_image_of_a_later_stage_takes_only_its_newest_slot() {
         let mut ring = FrameRing::new(TRACK, 3, 16, SKIPPING);
         // Two slots read by the master, waiting for the second stage; the third in a lot.
         for first in 0..2 {
@@ -660,32 +706,31 @@ mod tests {
         let Some(mut writing) = ring.take_for_steps(TickIndex(30)) else {
             panic!("the reserve");
         };
-        // The second stage may skip: its image takes the older slot, the newer stays.
+        assert_eq!(ring.free_slots(), 0);
         let mut taken = Vec::new();
-        ring.take_for_image(1, |slot| {
+        let skipped = ring.take_for_image(1, |slot| {
             taken.push(slot.first());
             Ok(())
         });
-        assert_eq!(taken, vec![TickIndex(0)]);
-        assert!(ring.has_for(1), "the newer stays behind");
-        // The lot published, its slot waits for the master: the master's, not the track's.
+        assert_eq!((taken.clone(), skipped), (vec![TickIndex(10)], 1));
+        assert_eq!(ring.free_slots(), 1, "the older one, free at once");
+        // The lot published and read by the master; the next lot takes the free slot.
         assert!(writing.close_tick(1).is_ok());
         ring.publish(writing);
-        taken.clear();
-        ring.take_for_image(1, |slot| {
-            taken.push(slot.first());
-            Ok(())
-        });
-        assert!(taken.is_empty(), "the newer still stays");
-        // Read by the master, it waits for the second stage: the next image takes the older of
-        // the two, in order, and leaves the newer.
         assert_eq!(image(&mut ring, 0), vec![30]);
-        ring.take_for_image(1, |slot| {
+        let Some(_next) = ring.take_for_steps(TickIndex(40)) else {
+            panic!("the free slot");
+        };
+        assert_eq!(ring.free_slots(), 0);
+        // Its one slot is all the track could take back: it stays behind.
+        taken.clear();
+        let skipped = ring.take_for_image(1, |slot| {
             taken.push(slot.first());
             Ok(())
         });
-        assert_eq!(taken, vec![TickIndex(10)]);
-        let taken_back = ring.take_back_for_steps(TickIndex(31));
+        assert_eq!(skipped, 0);
+        assert!(taken.is_empty(), "the newest stays behind");
+        let taken_back = ring.take_back_for_steps(TickIndex(41));
         assert_eq!(
             taken_back.map(|(_, stage, ticks)| (stage, ticks)),
             Some((1, 1))

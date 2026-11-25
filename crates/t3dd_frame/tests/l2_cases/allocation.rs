@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
-use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT, OutputId};
+use t3dd_frame::conductor::{FrameSettings, MAIN_OUTPUT};
 use t3dd_frame::ring::{FrameRing, FrameSlot, RingOrder};
 use t3dd_frame::track::TrackState;
 
 use crate::l2_common::settings::key;
 use crate::l2_common::{
     ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
-    main_service, within,
+    main_service, settle_but_held, within,
 };
 
 #[test]
@@ -87,29 +87,6 @@ fn conductor_passages_allocate_nothing() {
         assert!(!second.steps_of(b).is_empty());
         assert_eq!(rig.conductor.port_lost(), 0);
     });
-}
-
-/// Cycles at `now` until every lot and image is back but a held image of `held`: what `now`
-/// makes due is played, and taken back.
-fn settle_but_held(rig: &mut Rig, now: Nanos, held: OutputId, held_images: &ImageProbe) {
-    let started = Instant::now();
-    rig.cycle(now);
-    loop {
-        let made = rig
-            .conductor
-            .output_images(held)
-            .map_or(0, |(made, _)| made);
-        let out = made.saturating_sub(held_images.done.load(Ordering::Acquire));
-        if rig.conductor.in_flight() as u64 <= out {
-            return;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "lots never back"
-        );
-        std::thread::yield_now();
-        rig.cycle(now);
-    }
 }
 
 /// C-2 for the passages of two stages (`frame.md` amendment 9, points 28 and 29): a slot read

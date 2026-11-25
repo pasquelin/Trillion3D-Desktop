@@ -839,6 +839,31 @@ impl Rig {
     }
 }
 
+/// Cycles at `now` until every lot and image is back but a held image of `held`: what `now`
+/// makes due is played, and taken back.
+pub fn settle_but_held(
+    rig: &mut Rig,
+    now: Nanos,
+    held: t3dd_frame::conductor::OutputId,
+    held_images: &ImageProbe,
+) {
+    let started = Instant::now();
+    rig.cycle(now);
+    loop {
+        let made = rig
+            .conductor
+            .output_images(held)
+            .map_or(0, |(made, _)| made);
+        let out = made.saturating_sub(held_images.done.load(Ordering::Acquire));
+        if rig.conductor.in_flight() as u64 <= out {
+            return;
+        }
+        assert!(started.elapsed() < INNER_LIMIT, "lots never back");
+        std::thread::yield_now();
+        rig.cycle(now);
+    }
+}
+
 /// A hook that holds its track at home while `holding`, waiting on `wake_on`, then plays
 /// `graph`.
 pub struct Holding {

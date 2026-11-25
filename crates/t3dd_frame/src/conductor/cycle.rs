@@ -717,6 +717,16 @@ impl FrameConductor {
         }
     }
 
+    /// Counts `ticks` steps skipped by the stage of rank `from` in the rings and by every stage
+    /// after it: none of them will show them (amendment 9, points 28 and 31).
+    fn count_skipped(&mut self, from: u16, ticks: u64) {
+        for &stage in self.ring_stages.iter().skip(usize::from(from)) {
+            if let Some(later) = self.stages.get_mut(usize::from(stage)) {
+                later.skipped = later.skipped.saturating_add(ticks);
+            }
+        }
+    }
+
     /// The rank of `output` in the rings.
     #[inline]
     fn ring_rank(&self, output: OutputId) -> u16 {
@@ -1017,6 +1027,8 @@ impl FrameConductor {
         self.slots_target = self.image_slots();
         if let Some(load) = self.main_load.as_deref_mut() {
             load.reserve_for(self.owners_target);
+            // Home: the lists left from an exchange are dropped now, off the frame.
+            self.spare_owner_lists = SpareOwnerLists::default();
         } else {
             // Out in a lot of service: the lists it takes in exchange when it comes back.
             self.spare_owner_lists.reserve_for(self.owners_target);
@@ -1025,6 +1037,8 @@ impl FrameConductor {
         for stage in &mut self.stages {
             if let Some(input) = image_input(&mut stage.carrier) {
                 reserve_total(&mut input.taken, slots);
+                // Home: the list left from an exchange is dropped now, off the frame.
+                stage.spare_taken = Vec::new();
             } else if stage.spare_taken.capacity() < slots {
                 // Its image is out: the list it will take in exchange when it comes back.
                 stage.spare_taken = Vec::with_capacity(slots);
@@ -1488,14 +1502,11 @@ impl FrameConductor {
         // (amendment 9, point 30); it loses nothing, a lot of this cycle has published nothing
         // yet.
         self.launch_images(now, forced, paced, ImagePass::Master, &mut report);
+        // A variable step due as the master's image leaves goes with these lots (amendment 9,
+        // point 2); were the master's image to leave only in the second pass, the deadline of
+        // the cycle is then at once, and the step leaves at the next cycle, at the same instant.
         self.launch_tracks(services, now, &mut report);
-        let master_image = self.master_next_image();
         self.launch_images(now, forced, paced, ImagePass::All, &mut report);
-        if self.master_next_image() != master_image {
-            // A variable step is due as the master's image leaves, not one image later
-            // (amendment 9, point 2).
-            self.launch_variable_steps(now, &mut report);
-        }
         if core::mem::take(&mut self.sim_started) {
             // Set once the images of the cycle left: the next image of the master shows the
             // steps launched at this cycle (amendment 9, point 26).
@@ -1504,26 +1515,6 @@ impl FrameConductor {
         }
         report.deadline = self.deadline(now, paced);
         Ok(report)
-    }
-
-    /// Launches the lots of the tracks at a variable step that are home: their step became
-    /// due when the phase master's image left.
-    fn launch_variable_steps(&mut self, now: Nanos, report: &mut CycleReport) {
-        let mut place = 0;
-        while place < self.entries.len() {
-            let Ok(raw) = u16::try_from(place) else {
-                break;
-            };
-            place += 1;
-            let track = TrackId::from_raw(raw);
-            let variable = self
-                .tracks
-                .get(track)
-                .is_some_and(|track| track.clock.step_mode() == StepMode::Variable);
-            if variable && self.at_home(track) && self.port_flight < self.port.capacity() {
-                self.launch_steps(track, now, report);
-            }
-        }
     }
 
     /// Whether `track` is at home: no lot in flight, its input here.
@@ -1765,7 +1756,8 @@ impl FrameConductor {
             && stage.spare_taken.capacity() > input.taken.capacity()
         {
             // A stage was added while it was out: the list reserved then, no allocation here;
-            // the one it had is dropped at the next change, off the frame.
+            // the one it had waits in `spare_taken`, dropped at the next track or stage added,
+            // off the frame.
             core::mem::swap(&mut input.taken, &mut stage.spare_taken);
         }
         let image = input.image;
@@ -2516,13 +2508,16 @@ impl FrameConductor {
             return;
         };
         let mut over_half = false;
+        // A stage that may skip takes only its newest slots: the steps of the older ones are
+        // skipped (amendment 9, point 31).
+        let mut skipped = 0_u64;
         if let Some(input) = carrier.as_any_mut().downcast_mut::<ImageInput>() {
             input.prepare(lockstep || blocked);
             over_half = input.returns.over_half();
             input.image = FrameIndex(stage.next_image);
             input.request = request;
             for entry in self.entries.iter_mut().flatten() {
-                entry.ring.take_for_image(in_ring, |slot| {
+                let older = entry.ring.take_for_image(in_ring, |slot| {
                     if input.taken.len() < input.taken.capacity() {
                         input.taken.push(slot);
                         Ok(())
@@ -2530,6 +2525,7 @@ impl FrameConductor {
                         Err(slot)
                     }
                 });
+                skipped = skipped.saturating_add(u64::from(older));
             }
         }
         match self.attached.run_graph_owned(
@@ -2572,6 +2568,9 @@ impl FrameConductor {
                 }
                 stage.carrier = Some(input);
             }
+        }
+        if skipped > 0 {
+            self.count_skipped(in_ring, skipped);
         }
     }
 

@@ -18,7 +18,7 @@ use t3dd_tasks::{
 use crate::l2_common::settings::key;
 use crate::l2_common::{
     ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of,
-    idle_service, image_graph, locked, main_service, overlap, wait_for, within,
+    idle_service, image_graph, locked, main_service, overlap, settle_but_held, wait_for, within,
 };
 
 #[test]
@@ -755,5 +755,78 @@ fn the_master_sees_each_step_at_its_next_image() {
         assert!(seen.len() >= 50, "{} images", seen.len());
         assert!(seen.iter().all(|&ticks| ticks == 1), "{seen:?}");
         assert_eq!(rig.conductor.status().pending_blocked, 0);
+    });
+}
+
+/// A slow stage that may skip, with long images, never starves the master nor holds the track
+/// (`frame.md` amendment 9, point 31): its image takes only its newest slot. A master at 120
+/// Hz, a third of a step after the steps; a stage at 30 Hz, two thirds after them, so that it
+/// leaves while the lots and the master are home and every slot waits for it, its images
+/// 40 ms long, then 200 ms (5, then 24 steps): past the warm-up, each image of the master shows
+/// a new step, and the track is held neither for want of a slot nor by `max_pending_ticks`.
+/// Before the rule, the slow stage took every slot but one, and the master showed nothing for
+/// five images out of eight.
+#[test]
+fn a_slow_skipping_stage_never_starves_the_master() {
+    within(|| {
+        for steps_out in [5_u32, 24] {
+            let mut rig = Rig::new(2, &FrameSettings::default());
+            let probe = Arc::new(Probe::default());
+            let service = idle_service(&rig.scheduler);
+            let track = rig.add_track("l2.never_starved", Rate::whole(120), false, &probe, service);
+            let start = rig.conductor.time();
+            let master_images = Arc::new(ImageProbe::default());
+            let graph = rig.install(image_graph(&rig.scheduler, &master_images));
+            // A third of a step after the steps, the master; two thirds after, the slow stage.
+            let third = STEP_120 / 3;
+            let master = rig.add_stage(
+                MAIN_OUTPUT,
+                TestStage::new(graph, 120, Nanos(start.0 + third)),
+            );
+            let slow = Arc::new(ImageProbe::default());
+            let graph = rig.install(image_graph(&rig.scheduler, &slow));
+            let wall = rig.add_stage(
+                key("wall"),
+                TestStage::new(graph, 30, Nanos(start.0 + 2 * third)),
+            );
+            let mut now = start.0;
+            let mut out_for = 0;
+            // Three cycles a step: the step, the master, the slow stage.
+            for _ in 0..720 {
+                now += third;
+                // Each image of the slow stage stays out `steps_out` steps.
+                let made = rig
+                    .conductor
+                    .output_images(wall)
+                    .map_or(0, |(made, _)| made);
+                if made > slow.done.load(Ordering::Acquire) {
+                    out_for += 1;
+                } else {
+                    out_for = 0;
+                }
+                slow.hold.store(out_for < 3 * steps_out, Ordering::Release);
+                settle_but_held(&mut rig, Nanos(now), wall, &slow);
+            }
+            slow.hold.store(false, Ordering::Release);
+            rig.settle(Nanos(now));
+            let status = rig.conductor.status();
+            assert_eq!(status.slot_blocked, 0, "{steps_out}: {status:?}");
+            assert_eq!(status.pending_blocked, 0, "{steps_out}: {status:?}");
+            assert_eq!(rig.conductor.steps_skipped(master), Some(0));
+            assert!(
+                rig.conductor
+                    .steps_skipped(wall)
+                    .is_some_and(|skipped| skipped > 0)
+            );
+            assert!(slow.images_count() >= 4, "{steps_out}: the slow stage drew");
+            assert!(probe.count_of(track) >= 240);
+            // Past the warm-up, never an image of the master without a new step.
+            let seen: Vec<u32> = locked(&master_images.images)
+                .iter()
+                .skip(8)
+                .map(crate::l2_common::ImageSeen::ticks)
+                .collect();
+            assert!(!seen.contains(&0), "{steps_out}: {seen:?}");
+        }
     });
 }
