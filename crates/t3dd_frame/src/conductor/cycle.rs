@@ -315,7 +315,7 @@ pub struct FrameConductor {
     presentation: Option<Box<dyn PresentationClock>>,
     target_period: Option<NanoDuration>,
     /// Whether the period of an image may have changed since it was computed: the main track
-    /// set, an image back (its stage may have taken another cadence).
+    /// set, a stage that took another cadence as its image came back.
     period_stale: bool,
     lockstep: LockstepPhase,
     host_anchored: bool,
@@ -1512,9 +1512,9 @@ impl FrameConductor {
             ..CycleReport::default()
         };
         if core::mem::take(&mut self.period_stale) {
-            // A stage may have taken another cadence from its settings, the main track may
-            // have changed: the scheduler is told only when the period changes. Nothing changed,
-            // nothing is computed again.
+            // A stage took another cadence from its settings, or the main track changed: the
+            // scheduler is told only when the period changes. Nothing changed, nothing is
+            // computed again.
             self.retarget(scheduler);
         }
         self.follow_source(now);
@@ -1808,9 +1808,10 @@ impl FrameConductor {
             settings_applied: input.applied(),
             failed,
         };
+        let rate = stage.stage.rate();
         stage.stage.image_done(&report, &input.copies);
-        // It may have taken another cadence from its settings.
-        self.period_stale = true;
+        // Another cadence taken from its settings: the period is computed again.
+        self.period_stale |= stage.stage.rate() != rate;
         if failed {
             self.status.stage_failed[LotKind::Image.rank()] += 1;
         }
