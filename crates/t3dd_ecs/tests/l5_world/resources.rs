@@ -405,26 +405,38 @@ fn stable_id_of_reads_the_identity_of_an_entity() -> Outcome {
 
 #[test]
 fn the_room_of_lanes_and_events_is_counted_and_given_back() -> Outcome {
-    let mut world = world(1024 * 1024)?;
-    world.set_lanes(1)?;
-    let writer = world.add_writer(SystemId(NodeRank(1)))?;
-    world.add_event_reader::<Ping>("test.reader")?;
-    world.begin_writes(writer, 1)?;
-    world.write_deferred(writer, 0, 0, &mut |deferred| {
+    // What a trim gives back after one round of 100 000 records written by `f`.
+    let given_back =
+        |f: &mut dyn FnMut(&mut t3dd_ecs::DeferredWriter<'_>)| -> Result<u64, EcsError> {
+            let mut world = world(1024 * 1024)?;
+            world.set_lanes(1)?;
+            let writer = world.add_writer(SystemId(NodeRank(1)))?;
+            world.add_event_reader::<Ping>("test.reader")?;
+            world.begin_writes(writer, 1)?;
+            world.write_deferred(writer, 0, 0, f)?;
+            world.write_queued_now()?;
+            let before = world.status()?.resident_bytes;
+            let mut report = t3dd_alloc::TrimReport::new();
+            world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
+            Ok(before.saturating_sub(world.status()?.resident_bytes))
+        };
+    // 100 000 records alone (destructions of nothing), then 100 000 records that each
+    // carry an event: the second gives back the queue of the events of the lane as well,
+    // 8 bytes an event, which the memory of the world counted only once the first review of
+    // L5 was settled (C2 and E1).
+    let records = given_back(&mut |deferred| {
+        for _ in 0..100_000 {
+            deferred.destroy(t3dd_ecs::EntityHandle::DANGLING);
+        }
+    })?;
+    let events = given_back(&mut |deferred| {
         for value in 0..100_000 {
             deferred.emit(Ping { value });
         }
     })?;
-    world.write_queued_now()?;
-    let before = world.status()?.resident_bytes;
-    let mut report = t3dd_alloc::TrimReport::new();
-    world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
-    let after = world.status()?.resident_bytes;
-    // The queue of the 100 000 events of the lane, at least: counted while held, given back
-    // by the trim (first review of L5, C2 and E1).
     assert!(
-        before.saturating_sub(after) >= 100_000 * 6,
-        "{before} before the trim, {after} after"
+        events >= records + 100_000 * 8,
+        "{events} given back with the events, {records} with the records alone"
     );
     Ok(())
 }

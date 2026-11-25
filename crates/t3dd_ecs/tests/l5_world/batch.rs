@@ -59,6 +59,11 @@ fn world_with(rules: EcsRules) -> Result<World, EcsError> {
 
 /// Rules of chunks of `chunk` bytes, a batch of the game cut at `rows` rows and `bytes`
 /// bytes per step, a step of `step_nanos`.
+/// The length of one step on the test machine, read from its facts rather than written here.
+fn machine_step() -> u64 {
+    machine::facts(None).step_nanos
+}
+
 fn batch_rules(chunk: u32, rows: u32, bytes: u64, step_nanos: u64) -> EcsRules {
     let mut rules = machine::rules_with_chunk(chunk, 64);
     rules.world_batch_rows_per_step = rows;
@@ -165,7 +170,7 @@ fn light_cuts(
 #[test]
 fn world_batch_cut_by_rows() -> Outcome {
     // 10⁵ rows of 16 bytes, groups of 100, 16 384 rows per step: 163 whole groups per call.
-    let (expected, calls) = light_cuts(CHUNK_SIZES[0], 100_000, 100, 16_384, 8_333_333)?;
+    let (expected, calls) = light_cuts(CHUNK_SIZES[0], 100_000, 100, 16_384, machine_step())?;
     assert_eq!(
         rows_per_call(&calls),
         [16_300, 16_300, 16_300, 16_300, 16_300, 16_300, 2_200]
@@ -181,7 +186,7 @@ fn world_batch_cut_by_rows() -> Outcome {
 
     // 10⁴ rows of 512 bytes at 2 MiB per step: the bytes are the smaller bound, 4 096 rows,
     // so 40 whole groups of 100.
-    let mut world = world_with(batch_rules(CHUNK_SIZES[0], 16_384, 2 << 20, 8_333_333))?;
+    let mut world = world_with(batch_rules(CHUNK_SIZES[0], 16_384, 2 << 20, machine_step()))?;
     let mut batch = heavy_batch(&world, 10_000, 100)?;
     let calls = apply_all(&mut world, &mut batch, BatchOrigin::World)?;
     assert_eq!(rows_per_call(&calls), [4_000, 4_000, 2_000]);
@@ -198,7 +203,7 @@ fn world_batch_cut_by_rows() -> Outcome {
 
 #[test]
 fn creation_batch_never_cuts_groups() -> Outcome {
-    let mut world = world_with(batch_rules(CHUNK_SIZES[0], 500, 1 << 30, 8_333_333))?;
+    let mut world = world_with(batch_rules(CHUNK_SIZES[0], 500, 1 << 30, machine_step()))?;
     let (seen, observer) = Seen::new();
     world.add_structure_observer(observer);
     let mut batch = CreationBatch::new(world.types());
@@ -269,7 +274,7 @@ fn creation_batch_never_cuts_groups() -> Outcome {
 /// A world and its observer, a batch of `rows` light rows applied by `origin`, then a point of
 /// application of a step that creates one entity.
 fn origins(origin: BatchOrigin, rows: u32) -> Result<Vec<(AppliedFrom, u32)>, EcsError> {
-    let mut world = world_with(batch_rules(CHUNK_SIZES[0], 100, 1 << 30, 8_333_333))?;
+    let mut world = world_with(batch_rules(CHUNK_SIZES[0], 100, 1 << 30, machine_step()))?;
     let (seen, observer) = Seen::new();
     world.add_structure_observer(observer);
     let mut batch = light_batch(&world, rows, 10)?;
@@ -376,7 +381,7 @@ fn cell_batch_cut_by_counts_same_any_machine() -> Outcome {
     let mut seen: Option<(ContentHash, Vec<u32>)> = None;
     // Two sizes of chunk, a fast and a very slow step: the same cuts, the same world.
     for chunk in CHUNK_SIZES {
-        for step_nanos in [8_333_333, 1] {
+        for step_nanos in [machine_step(), 1] {
             let mut world = world_with(batch_rules(chunk, 1_000, 1 << 30, step_nanos))?;
             let mut batch = light_batch(&world, 10_000, 30)?;
             let calls = apply_all(&mut world, &mut batch, origin)?;
@@ -393,7 +398,7 @@ fn cell_batch_cut_by_counts_same_any_machine() -> Outcome {
 
 #[test]
 fn batch_rows_reference_each_other_and_link() -> Outcome {
-    let mut world = world_with(batch_rules(CHUNK_SIZES[0], 2, 1 << 30, 8_333_333))?;
+    let mut world = world_with(batch_rules(CHUNK_SIZES[0], 2, 1 << 30, machine_step()))?;
     let (census, observer) = crate::script::Census::new();
     world.add_structure_observer(observer);
     let mut batch = CreationBatch::new(world.types());
@@ -446,7 +451,7 @@ fn batch_rows_reference_each_other_and_link() -> Outcome {
 
 #[test]
 fn batch_refuses_an_identity_already_held() -> Outcome {
-    let mut world = world_with(batch_rules(CHUNK_SIZES[0], 100, 1 << 30, 8_333_333))?;
+    let mut world = world_with(batch_rules(CHUNK_SIZES[0], 100, 1 << 30, machine_step()))?;
     let stable = key::<StableIdentity>(&world)?;
     let held = StableIdentity(StableId::from_parts(1, 1));
     world.create_now(&mut crate::support::Bundle {
@@ -471,7 +476,7 @@ fn batch_refuses_an_identity_already_held() -> Outcome {
 /// A link is not a column of a section: it is made by `CreationBatch::link`.
 #[test]
 fn batch_section_refuses_a_link() -> Outcome {
-    let world = world_with(batch_rules(CHUNK_SIZES[0], 100, 1 << 30, 8_333_333))?;
+    let world = world_with(batch_rules(CHUNK_SIZES[0], 100, 1 << 30, machine_step()))?;
     let mut batch = CreationBatch::new(world.types());
     let part_of: ComponentKey = key::<PartOf>(&world)?;
     assert_eq!(batch.section(&[part_of]).err(), Some(EcsError::WrongType));
