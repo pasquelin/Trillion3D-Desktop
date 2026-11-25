@@ -250,6 +250,17 @@ impl McpSettings {
         self.concurrent_calls
     }
 
+    /// The threads of blocking of the executor that serves MCP on `rmcp` (amendment 30, point
+    /// 10): one per call served at once (`mcp.concurrent_calls`), one for the reading of the
+    /// standard input, one for the reading of the catalogue and the `job.cancel`. The tool
+    /// builds its executor `current_thread` with this many (`max_blocking_threads`), as the
+    /// tests do.
+    pub fn blocking_threads(&self) -> usize {
+        usize::try_from(self.concurrent_calls)
+            .unwrap_or(usize::MAX)
+            .saturating_add(2)
+    }
+
     /// `mcp.max_message_bytes`, refused out of
     /// [`MAX_MESSAGE_BYTES_MIN`]..=[`MAX_MESSAGE_BYTES_MAX`].
     pub fn with_max_message_bytes(mut self, bytes: u64) -> Result<Self, OutOfBounds> {
@@ -368,6 +379,10 @@ mod tests {
                 .is_err()
         );
         assert_eq!(settings.concurrent_calls(), DEFAULT_CONCURRENT_CALLS);
+        assert_eq!(
+            settings.blocking_threads(),
+            usize::try_from(DEFAULT_CONCURRENT_CALLS).unwrap_or_default() + 2
+        );
         assert_eq!(settings.max_message_bytes(), DEFAULT_MAX_MESSAGE_BYTES);
         assert_eq!(
             settings

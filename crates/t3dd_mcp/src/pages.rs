@@ -60,7 +60,8 @@ impl Catalogue {
                     .unwrap_or_default(),
             });
         }
-        // The catalogue is written in the order of names; the lookup by name relies on it.
+        // Sorted here for the lookup by name, whatever order the catalogue has; the pages keep
+        // the order of the catalogue, that of the names (§3.12.2).
         views.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(Self {
             generation,

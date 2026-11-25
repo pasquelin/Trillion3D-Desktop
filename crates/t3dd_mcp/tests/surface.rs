@@ -1782,3 +1782,43 @@ fn http_past_the_bound_a_wait_does_not_wait() -> Outcome {
     );
     Ok(())
 }
+
+#[test]
+fn a_notification_before_the_session_stops_nothing() -> Outcome {
+    for served in BOTH {
+        let (server, _host) = mcp_over(&[], McpSettings::default())?;
+        let lines = session(
+            served,
+            server,
+            &[
+                // Answered by the adapter alone: `rmcp` has no session yet.
+                request(1, "tools/list", json!({"_meta": meta_latest()})),
+                // Its cancellation, a notification before any session of `rmcp`.
+                cancel(1),
+                call_latest(2, "session.info", json!({})),
+            ],
+        )?;
+        let called = answer_of(&lines[2])?;
+        assert_eq!(
+            called["result"]["structuredContent"]["status"], "done",
+            "{served:?}: {called}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_request_named_like_the_ping_of_the_end_is_answered() -> Outcome {
+    for served in BOTH {
+        let server = McpServer::new(Box::new(Jobs::default()), McpSettings::default());
+        let mut named = call_latest(0, "job.wait", json!({"id": "1v1", "wait_ms": 300}));
+        named["id"] = json!("t3dd.end_of_input");
+        let lines = written_then_closed(served, server, &[named])?;
+        let answer = answer_to(&lines, &json!("t3dd.end_of_input"))?;
+        assert_eq!(
+            answer["result"]["structuredContent"]["result"]["waited"], true,
+            "{served:?}: {answer}"
+        );
+    }
+    Ok(())
+}

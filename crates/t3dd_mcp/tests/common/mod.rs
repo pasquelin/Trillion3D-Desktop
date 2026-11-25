@@ -457,11 +457,15 @@ impl RmcpClient {
     }
 }
 
-/// Runs `client` on a runtime of its own, as the tool runs `rmcp`.
+/// Runs `client` on a runtime of its own, built as the tool builds it (docs/design/
+/// commandes.md §10, amendment 30, point 10): `current_thread`, with the threads of blocking
+/// the settings of the server give (`blocking`, [`McpSettings::blocking_threads`]).
 fn on_rmcp<T>(
+    blocking: usize,
     client: impl Future<Output = Result<T, Box<dyn std::error::Error>>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
     tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(blocking)
         .enable_all()
         .build()?
         .block_on(client)
@@ -560,7 +564,7 @@ pub fn every_tool(
             }
             Err("more pages than the catalogue holds".into())
         }
-        Served::Rmcp => on_rmcp(async move {
+        Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let mut client = RmcpClient::open(server);
             for id in 1..=max_pages {
                 let page = list_page(id, cursor.as_deref());
@@ -600,7 +604,7 @@ pub fn steps(
 ) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
     match served {
         Served::PlanB => plan_b_steps(server, script),
-        Served::Rmcp => on_rmcp(async move {
+        Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let mut client = RmcpClient::open(server);
             let mut out = Vec::new();
             for step in script {
@@ -778,7 +782,7 @@ pub fn written_bytes(
             }
             Ok(Written { bytes, lines: out })
         }
-        Served::Rmcp => on_rmcp(async move {
+        Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let mut client = RmcpClient::open(server);
             let mut bytes = 0;
             let mut out = Vec::new();
@@ -825,7 +829,7 @@ pub fn written_then_closed(
                 .map_err(|_| "the server did not end in time")??;
             Ok(lines_of(&written)?)
         }
-        Served::Rmcp => on_rmcp(async move {
+        Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let RmcpClient {
                 mut to_server,
                 mut from_server,
@@ -868,7 +872,7 @@ pub fn session_unwaited(
                 .iter()
                 .filter(|&message| is_answer(message))
                 .count();
-            on_rmcp(async move {
+            on_rmcp(server.settings().blocking_threads(), async move {
                 let mut client = RmcpClient::open(server);
                 client.send(&input).await?;
                 let mut got = Vec::new();

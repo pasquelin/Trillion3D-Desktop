@@ -32,17 +32,21 @@ pub(crate) enum Line {
 }
 
 impl Line {
+    /// The pieces of the message, in order, without its line break: the page as it was
+    /// serialized, never copied into another buffer.
+    pub(crate) fn parts(&self) -> [&[u8]; 3] {
+        match self {
+            Self::Bytes(bytes) => [bytes, &[], &[]],
+            Self::List { head, page, latest } => [head, list_body(page, *latest), LIST_TAIL],
+        }
+    }
+
     /// Writes the message to `output`, without its line break: the page goes as it was
     /// serialized, never copied into another buffer first.
     pub(crate) fn write_to(&self, output: &mut dyn Write) -> io::Result<()> {
-        match self {
-            Self::Bytes(bytes) => output.write_all(bytes),
-            Self::List { head, page, latest } => {
-                output.write_all(head)?;
-                output.write_all(list_body(page, *latest))?;
-                output.write_all(LIST_TAIL)
-            }
-        }
+        self.parts()
+            .iter()
+            .try_for_each(|part| output.write_all(part))
     }
 
     /// The message, as one buffer: for an answer of HTTP, which goes whole.

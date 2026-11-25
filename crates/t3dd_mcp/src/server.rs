@@ -233,21 +233,34 @@ pub(crate) enum ToolOutcome {
     InputRequired(Value),
 }
 
-/// Opens the zone of profiling of a call, its context of trace attached as text. In the
-/// tests, what is attached is recorded too, on the thread of the call.
+/// Opens the zone of profiling of a call, its context of trace attached as text.
 fn call_zone(trace: Option<&TraceContext>) -> t3dd_profiling::CpuZone {
     let zone = t3dd_profiling::cpu_zone!("mcp.tools_call");
+    attach_trace(&zone, trace);
+    zone
+}
+
+/// A zone of profiling that takes a text: the zone of a call, or what a test reads.
+trait ZoneText {
+    /// Attaches `text` to the zone.
+    fn attach_text(&self, text: &str);
+}
+
+impl ZoneText for t3dd_profiling::CpuZone {
+    fn attach_text(&self, text: &str) {
+        t3dd_profiling::CpuZone::attach_text(self, text);
+    }
+}
+
+/// Attaches the context of trace of a call to its zone: the `traceparent`, then the
+/// `tracestate` when one was kept.
+fn attach_trace(zone: &impl ZoneText, trace: Option<&TraceContext>) {
     if let Some(trace) = trace {
         zone.attach_text(trace.traceparent());
-        #[cfg(test)]
-        tests::ATTACHED.with(|attached| attached.borrow_mut().push(trace.traceparent().to_owned()));
         if let Some(state) = trace.tracestate() {
             zone.attach_text(state);
-            #[cfg(test)]
-            tests::ATTACHED.with(|attached| attached.borrow_mut().push(state.to_owned()));
         }
     }
-    zone
 }
 
 /// Calls the host for `call`, inside the zone of the call, out of the reading loop: the
@@ -295,16 +308,23 @@ fn positive_wait(args: &Value) -> bool {
     args[WAIT_ARGUMENT].as_u64().is_some_and(|wait| wait > 0)
 }
 
-/// Where the command `name` hands arguments to other commands, in its arguments `args`: the
-/// one description of that shape, as JSON pointers (amendment 30, point 6), for reading a wait
-/// and for setting it to 0. None for any other command (and no allocation).
-fn nested_pointers(name: &str, args: &Value) -> Vec<String> {
+/// Where a command hands arguments to other commands (amendment 30, point 6): the one
+/// description of that shape, read and written by the two functions below, nothing allocated.
+enum Nested {
+    /// It hands none.
+    None,
+    /// In `args` (`command.call`).
+    Args,
+    /// In the `args` of each of its `steps` (`command.run_batch`).
+    StepArgs,
+}
+
+/// Where the command `name` hands arguments to other commands.
+fn nested(name: &str) -> Nested {
     match name {
-        CALL_BY_NAME => vec!["/args".to_owned()],
-        RUN_BATCH => (0..args["steps"].as_array().map_or(0, Vec::len))
-            .map(|rank| format!("/steps/{rank}/args"))
-            .collect(),
-        _ => Vec::new(),
+        CALL_BY_NAME => Nested::Args,
+        RUN_BATCH => Nested::StepArgs,
+        _ => Nested::None,
     }
 }
 
@@ -312,9 +332,13 @@ fn nested_pointers(name: &str, args: &Value) -> Vec<String> {
 /// in the nested arguments it hands to other commands; never in data.
 fn asks_a_wait(name: &str, args: &Value) -> bool {
     positive_wait(args)
-        || nested_pointers(name, args)
-            .iter()
-            .any(|pointer| args.pointer(pointer).is_some_and(positive_wait))
+        || match nested(name) {
+            Nested::None => false,
+            Nested::Args => positive_wait(&args["args"]),
+            Nested::StepArgs => args["steps"]
+                .as_array()
+                .is_some_and(|steps| steps.iter().any(|step| positive_wait(&step["args"]))),
+        }
 }
 
 /// Sets the `wait_ms` of `args`, at one level, to 0.
@@ -330,9 +354,21 @@ fn zero_wait(args: &mut Value) {
 /// the nested arguments it hands to other commands; never a key of data.
 fn without_waits(name: &str, args: &mut Value) {
     zero_wait(args);
-    for pointer in nested_pointers(name, args) {
-        if let Some(inner) = args.pointer_mut(&pointer) {
-            zero_wait(inner);
+    match nested(name) {
+        Nested::None => {}
+        Nested::Args => {
+            if let Some(inner) = args.get_mut("args") {
+                zero_wait(inner);
+            }
+        }
+        Nested::StepArgs => {
+            if let Some(steps) = args.get_mut("steps").and_then(Value::as_array_mut) {
+                for step in steps {
+                    if let Some(inner) = step.get_mut("args") {
+                        zero_wait(inner);
+                    }
+                }
+            }
         }
     }
 }
@@ -897,9 +933,14 @@ pub(crate) mod tests {
 
     use super::*;
 
-    thread_local! {
-        /// The texts attached to the zones of the calls of this thread.
-        pub(crate) static ATTACHED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// A zone that keeps the texts attached to it.
+    #[derive(Default)]
+    struct Recorded(RefCell<Vec<String>>);
+
+    impl ZoneText for Recorded {
+        fn attach_text(&self, text: &str) {
+            self.0.borrow_mut().push(text.to_owned());
+        }
     }
 
     /// A host that answers every call with an empty envelope.
@@ -926,9 +967,11 @@ pub(crate) mod tests {
         let call = server
             .prepare(&Value::from(1), &params)
             .map_err(|error| error.message)?;
-        perform(server.host().as_ref(), &call);
+        // What the zone of the call takes, read in the zone itself.
+        let zone = Recorded::default();
+        attach_trace(&zone, call.trace.as_ref());
         assert_eq!(
-            ATTACHED.with(|attached| attached.borrow().clone()),
+            zone.0.into_inner(),
             [PARENT.to_owned(), "t3dd=1".to_owned()]
         );
         Ok(())

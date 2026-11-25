@@ -54,9 +54,15 @@ impl<'a> HostCall<'a> {
     }
 }
 
-/// The length of a `traceparent` of version `00` (W3C Trace Context, level 1, §3.2):
-/// `00-<32 hex>-<16 hex>-<2 hex>`.
-const TRACEPARENT_LEN: usize = 55;
+/// The fields of a `traceparent` of version `00` (W3C Trace Context, level 1, §3.2):
+/// `00-<32 hex>-<16 hex>-<2 hex>`, each the range of its hexadecimal digits.
+const TRACE_ID: std::ops::Range<usize> = 3..35;
+/// The parent of the trace: 16 hexadecimal digits after the trace and its dash.
+const PARENT_ID: std::ops::Range<usize> = TRACE_ID.end + 1..TRACE_ID.end + 17;
+/// The flags: 2 hexadecimal digits after the parent and its dash.
+const TRACE_FLAGS: std::ops::Range<usize> = PARENT_ID.end + 1..PARENT_ID.end + 3;
+/// The length of a `traceparent` of version `00`.
+const TRACEPARENT_LEN: usize = TRACE_FLAGS.end;
 /// The longest `tracestate` kept: 512 characters, the length the recommendation asks a
 /// propagator to keep at least (W3C Trace Context, level 1, §3.3.1.5). A longer one keeps its
 /// first whole members that fit, as the recommendation advises, never a member cut.
@@ -109,8 +115,17 @@ impl TraceContext {
                 .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
         };
         let zeros = |range: std::ops::Range<usize>| bytes[range].iter().all(|byte| *byte == b'0');
-        let dashes = bytes[2] == b'-' && bytes[35] == b'-' && bytes[52] == b'-';
-        if !dashes || !hex(3..35) || !hex(36..52) || !hex(53..55) || zeros(3..35) || zeros(36..52) {
+        // The dash before each field, after the version.
+        let dashes = [TRACE_ID, PARENT_ID, TRACE_FLAGS]
+            .iter()
+            .all(|field| bytes[field.start - 1] == b'-');
+        if !dashes
+            || !hex(TRACE_ID)
+            || !hex(PARENT_ID)
+            || !hex(TRACE_FLAGS)
+            || zeros(TRACE_ID)
+            || zeros(PARENT_ID)
+        {
             return None;
         }
         Some(Self {
