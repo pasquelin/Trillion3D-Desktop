@@ -19,9 +19,9 @@ mod write;
 
 pub use cell::{CellBase, CellFingerprint};
 pub use class::{DocumentClass, DocumentFormat};
-#[cfg(feature = "engine")]
-pub(crate) use cut::cut_header;
 pub use cut::{Blocks, cut_blocks};
+#[cfg(feature = "engine")]
+pub(crate) use cut::{cut_header, last_block_start};
 pub use events::SyntaxEvent;
 pub use read::{
     KNOWN_CURVE_EDGES, KNOWN_CURVE_KINDS, RESERVED_HEAD_KEYS, RESERVED_INSTANCE_KEYS, SyntaxReader,
