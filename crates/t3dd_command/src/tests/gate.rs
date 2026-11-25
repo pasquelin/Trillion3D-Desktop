@@ -527,6 +527,8 @@ fn default_registry_widens_by_shipped_synonyms() -> Outcome {
             &mut interface(),
             CallRequest::json("command.search", "{\"query\":\"revert\"}"),
         ))?;
+        // A refused search would hold no `history.undo` either: the premise needs a done one.
+        assert_eq!(found.status, Status::Done, "{found:?}");
         Ok(found.to_json(registry).contains("history.undo"))
     };
     // Without synonyms, the same search does not find `history.undo`.

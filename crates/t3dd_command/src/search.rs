@@ -238,6 +238,10 @@ impl SearchIndex {
         // already holds adds nothing.
         let mut terms: Vec<Cow<'_, [String]>> = Vec::new();
         for word in words(query, &self.rules) {
+            // A word repeated as written is held already: no forms to make for it.
+            if terms.iter().any(|term| term[0] == word) {
+                continue;
+            }
             let forms = forms(&word, self.rules.stemming);
             if !held(terms.as_slice(), &forms) {
                 terms.push(Cow::Owned(forms));
@@ -514,6 +518,34 @@ mod tests {
         assert_eq!(index.search("view lists", 4), index.search("lists", 4));
         assert_eq!(index.search("step steps", 4), index.search("step", 4));
         assert_eq!(index.search("steps step", 4), index.search("steps", 4));
+    }
+
+    #[test]
+    fn right_word_kept_whatever_the_order_of_the_lines() {
+        // `list` and `lists` share a form, so one of them is kept for `view`; `lists` alone
+        // would score the second command higher, by its rarer form.
+        let documents = vec![
+            ["entity.list", "Give the entities.", "", ""],
+            ["frame.read", "Read the lists of the frame.", "", ""],
+            ["scene.read", "Read the scene.", "", ""],
+        ];
+        let pairs = [
+            ("view".to_owned(), "list".to_owned()),
+            ("view".to_owned(), "lists".to_owned()),
+        ];
+        let [first, second] =
+            [pairs.to_vec(), pairs.iter().rev().cloned().collect()].map(|synonyms| {
+                SearchIndex::build(
+                    &documents,
+                    &SearchSettings {
+                        synonyms,
+                        ..plain()
+                    },
+                )
+                .search("view", 3)
+            });
+        assert!(!first.is_empty());
+        assert_eq!(first, second);
     }
 
     #[test]
