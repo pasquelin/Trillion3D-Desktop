@@ -113,11 +113,11 @@ t3dd call setting.get --args '{"names": ["setting.list_page_size"]}'
 | To | Commands |
 |----|----------|
 | find a setting | `setting.search` (by its words), `setting.list` (a page at a time), `setting.describe` (its declaration, its default and why) |
-| read its state | `setting.get` (effective and running value, source, limits; `name@world` for one world), `setting.source.list` (every source that gives a value), `setting.pending.list` (values waiting for a reload) |
+| read its state | `setting.get` (effective and running value, source, limits; `name@world` for one world; a `prefix` a page at a time, `next` giving the `cursor` of the next page), `setting.source.list` (every source that gives a value), `setting.pending.list` (values waiting for a reload) |
 | try a value | `setting.set` and `setting.clear`: the session, lost when the program closes |
 | keep a player's choice | `setting.user.set`, `setting.user.clear`; user profiles: `setting.user.create`, `setting.user.list`, `setting.user.remove`; `setting.user.save` writes the file now |
 | change the project | `setting.project.set`, `setting.project.clear`; `setting.save` moves values of the session to a file |
-| describe a device | `setting.platform.list`, `setting.platform.create`, `setting.platform.set` (a value, or a limit of the device), `setting.platform.clear`, `setting.platform.remove`, `setting.platform.match.set` and `match.clear` (its conditions), `setting.platform.order.set` |
+| describe a device | `setting.platform.list`, `setting.platform.create`, `setting.platform.set` (a value, or a limit of the device), `setting.platform.clear`, `setting.platform.remove`, `setting.platform.match.set` and `setting.platform.match.clear` (its conditions), `setting.platform.order.set` |
 | edit the levels | `setting.selector.list`, `setting.profile.list`, `setting.profile.describe`, `setting.profile.diff`, `setting.profile.check`, `setting.profile.create`, `setting.profile.set`, `setting.profile.clear`, `setting.profile.remove` |
 | check another machine | `setting.fact.list`, `setting.machine.check` (what each synthetic machine would run), `setting.get` with `facts` (what another device would run: the facts you give in place of this machine's, nothing changed), `setting.fact.simulate` and `setting.fact.clear` (development only) |
 | look after the files | `setting.file.list`, `setting.file.check`, `setting.file.reload`, `setting.file.migrate`, `setting.file.merge`, `setting.schema.generate`, `setting.get_schema` |

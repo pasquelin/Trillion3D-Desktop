@@ -497,11 +497,20 @@ pub(crate) fn import_run(
 
 /// An entry refused, from the error of a file: the setting it names (an entry the registry
 /// refused names its setting; another error names none), its code, its place.
-fn refused_entry(index: &DeclIndex, error: &FileError) -> RefusedEntry {
-    let name = match index.lookup(&error.message) {
-        crate::index::Lookup::Found { key, .. } => String::from(index.name(key)),
-        _ => String::new(),
-    };
+pub(crate) fn refused_entry(index: &DeclIndex, error: &FileError) -> RefusedEntry {
+    // The registry's refusal is the name itself; the reading's names it first, in backticks.
+    let named = error
+        .message
+        .strip_prefix('`')
+        .and_then(|rest| rest.split_once('`'))
+        .map_or(&*error.message, |(name, _)| name);
+    let name = [&*error.message, named]
+        .into_iter()
+        .find_map(|text| match index.lookup(text) {
+            crate::index::Lookup::Found { key, .. } => Some(String::from(index.name(key))),
+            _ => None,
+        })
+        .unwrap_or_default();
     RefusedEntry {
         name,
         code: error.code.to_string(),

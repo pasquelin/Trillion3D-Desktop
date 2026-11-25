@@ -40,9 +40,9 @@ use t3dd_command::{
 use crate::address::UserProfileId;
 use crate::codes;
 use crate::commands::answer::{
-    ValueTexts, author_files_absent, catalog, failure, file_error, no_service, settings_file_error,
+    ValueTexts, author_files_absent, catalog, failure, no_service, settings_file_error,
 };
-use crate::commands::forms::{FileWritten, RefusedEntry, SettingState};
+use crate::commands::forms::{FileWritten, SettingState};
 use crate::commands::observe::states_of;
 use crate::commands::service::SettingsService;
 use crate::decl::Source;
@@ -743,11 +743,10 @@ fn pose(
                 crate::index::Lookup::Found { key, .. } => Some(key),
                 _ => None,
             };
-            result.refused.push(RefusedEntry {
-                name: key.map_or_else(String::new, |key| String::from(registry.name(key))),
-                code: error.code.to_string(),
-                message: file_error(error).to_string(),
-            });
+            result.refused.push(crate::commands::files::refused_entry(
+                registry.decl_index(),
+                error,
+            ));
             if let Some(key) = key.filter(|key| work.written.contains(key)) {
                 refused.push(key);
             }

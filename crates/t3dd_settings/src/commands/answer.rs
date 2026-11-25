@@ -24,7 +24,7 @@ use crate::registry::SettingsRegistry;
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::publish::PublishTarget;
 use crate::registry::types::{Position, Refusal};
-use crate::source::{EntryValue, FileError};
+use crate::source::EntryValue;
 use crate::value::SettingValue;
 
 /// The one template of the errors whose text a command builds, off the frame.
@@ -175,17 +175,6 @@ fn admitted_text(admitted: Admitted) -> String {
         Admitted::Form(form) => String::from(form),
         Admitted::Kind(_) | Admitted::Nothing => String::from("what its kind holds"),
     }
-}
-
-/// The error of an error of a file, with its place.
-pub(crate) fn file_error(error: &FileError) -> CommandError {
-    failure(
-        error.code,
-        format!(
-            "line {}, column {}: {}",
-            error.at.line, error.at.column, error.message
-        ),
-    )
 }
 
 /// The error of a file of settings that cannot be read, edited or written.

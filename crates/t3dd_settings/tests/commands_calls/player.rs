@@ -56,7 +56,6 @@ fn user_file_written_once_after_the_delay() -> Outcome {
     // Past it, one write.
     host.now = Nanos(host.now.0 + delay);
     host.settle();
-    host.settle();
     assert_eq!(host.spawned("setting.user.save"), 1);
     let text = host.file(&player_file()?).ok_or("the player's file")?;
     assert!(text.contains("\"calls.count\": 3"), "{text}");
@@ -126,7 +125,7 @@ fn user_write_by_call_allocates_nothing_in_steady_state() {
     let service = host.lent.service();
     let mut counts = Vec::new();
     for round in 0..8_u64 {
-        let (first, second) = (user_write(round % 50), user_write(round % 50 + 50));
+        let (first, second) = (user_write(round), user_write(round + 50));
         let mut version = None;
         let counted = allocation_counter::measure(|| {
             service.begin_lot(Nanos(round), commands);
@@ -200,5 +199,140 @@ fn user_remove_that_fails_keeps_the_profile() -> Outcome {
     let saved = host.run("setting.user.save", r#"{"profile":"guest"}"#);
     assert_eq!(saved.status, Status::Done, "{saved:?}");
     assert!(saved.result_as::<UserSaved>().ok_or("the answer")?.written);
+    Ok(())
+}
+
+#[test]
+fn a_save_of_any_caller_holds_the_file_from_a_removal() -> Outcome {
+    let (mut host, path) = guest_written()?;
+    let saves = host.spawned("setting.user.save");
+    // A save asked by a caller, not by the service: prepared, its job not run yet.
+    let save = queued(host.call("setting.user.save", r#"{"profile":"guest"}"#));
+    host.lot();
+    assert_eq!(host.spawned("setting.user.save"), saves + 1);
+    // The removal waits for the write that holds the file: no job of its own meanwhile.
+    let remove = queued(host.call("setting.user.remove", r#"{"profile":"guest"}"#));
+    host.lot();
+    assert_eq!(host.spawned("setting.user.remove"), 0);
+    host.settle();
+    assert_eq!(host.answer(save).status, Status::Done);
+    assert_eq!(host.answer(remove).status, Status::Done);
+    // The file went after the write, never brought back by it.
+    assert!(host.file(&path).is_none());
+    assert!(!guest_alive(&mut host)?);
+    Ok(())
+}
+
+#[test]
+fn a_replayed_removal_removes_nothing() -> Outcome {
+    let (mut host, path) = guest_written()?;
+    let mut replay = host.replay_source();
+    let remove =
+        queued(host.call_from(&mut replay, "setting.user.remove", r#"{"profile":"guest"}"#));
+    host.settle();
+    let envelope = host.answer(remove);
+    assert_eq!(envelope.status, Status::Unchanged, "{envelope:?}");
+    assert!(
+        !envelope
+            .result_as::<UserSaved>()
+            .ok_or("the answer")?
+            .written
+    );
+    assert_eq!(host.spawned("setting.user.remove"), 0);
+    assert!(host.file(&path).is_some());
+    assert!(guest_alive(&mut host)?);
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_file_of_the_player_is_set_aside() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    // Bytes that are no text: the file cannot be read.
+    if host
+        .storage
+        .write(&player_file()?, &[0xff, 0xfe, 0x00])
+        .is_err()
+    {
+        return Err("the file is written".into());
+    }
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"5"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    let text = host.file(&player_file()?).ok_or("the player's file")?;
+    assert!(text.contains("\"calls.count\": 5"), "{text}");
+    // The unreadable bytes kept beside it, under the suffix of the setting.
+    let aside = host
+        .storage
+        .snapshot()
+        .into_iter()
+        .find(|(path, _)| path.relative.starts_with("player/settings.json.unreadable"))
+        .ok_or("the file set aside")?;
+    assert_eq!(aside.1, [0xff, 0xfe, 0x00]);
+    Ok(())
+}
+
+#[test]
+fn writes_of_many_settings_go_all_or_nothing() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let count = host.run("setting.set", r#"{"name":"calls.count","value":"9"}"#);
+    assert_eq!(count.status, Status::Done, "{count:?}");
+    let title = host.run("setting.set", r#"{"name":"calls.title","value":"kept"}"#);
+    assert_eq!(title.status, Status::Done, "{title:?}");
+    // The user source does not admit the title: nothing is saved, the count stays in the
+    // session.
+    let save = host.run(
+        "setting.save",
+        r#"{"names":["calls.count","calls.title"],"to":"user"}"#,
+    );
+    assert_eq!(
+        save.error_code(),
+        Some(t3dd_settings::codes::SOURCE_NOT_ALLOWED),
+        "{save:?}"
+    );
+    assert!(host.lent.service().user_saves().is_empty());
+    assert_eq!(value(&mut host, "calls.count")?, "9");
+    // A clear of a name and of a world that does not live: nothing is cleared.
+    let clear = host.run(
+        "setting.clear",
+        r#"{"names":["calls.count","calls.steps@99"]}"#,
+    );
+    assert_eq!(clear.status, Status::Failed, "{clear:?}");
+    assert_eq!(value(&mut host, "calls.count")?, "9");
+    // A save names common values: an address is refused.
+    let addressed = host.run(
+        "setting.save",
+        r#"{"names":["calls.count@user:guest"],"to":"user"}"#,
+    );
+    assert_eq!(
+        addressed.error_code(),
+        Some(t3dd_settings::codes::ADDRESS_INVALID),
+        "{addressed:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_service_stops_its_writes_without_a_place() -> Outcome {
+    // No place of the files published: the write cannot start, and is not tried again until
+    // the next change.
+    let mut host = Host::new(Start::default());
+    let delay = u64::from(save_delay_ms(&mut host)?) * NS_PER_MS;
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"5"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    host.now = Nanos(host.now.0 + delay);
+    host.settle();
+    let [save] = *host.lent.service().user_saves() else {
+        return Err("one file".into());
+    };
+    assert!(!save.writing);
+    assert_eq!(save.due, Nanos(u64::MAX));
+    assert!(host.lent.service().next_due().is_none());
     Ok(())
 }

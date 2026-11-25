@@ -103,7 +103,7 @@ fn pose_refused_after_write_says_so() -> Outcome {
         project: Some(PROJECT),
         ..Start::default()
     });
-    // Prepared and written while texts of 4 096 bytes are admitted.
+    // Prepared (checked) while texts of 4 096 bytes are admitted; its job not run yet.
     let write = queued(host.call(
         "setting.project.set",
         r#"{"name":"calls.title","value":"a title of the project longer than sixteen bytes"}"#,
@@ -124,7 +124,19 @@ fn pose_refused_after_write_says_so() -> Outcome {
         &index,
         &t3dd_settings::RegistrySettings::default(),
     );
-    let prepared = t3dd_settings::prepare_source(&t3dd_settings::SourceSnapshot::default(), parsed);
+    // Prepared against the source the registry holds: the project as it was read.
+    let held = t3dd_settings::file::parse_settings_file(
+        PROJECT,
+        t3dd_settings::FileOrigin {
+            layer: t3dd_settings::FileLayer::Project,
+            path: project_path(PROJECT_FILE).to_text().into_boxed_str(),
+            content: t3dd_collections::ContentHash::of(PROJECT.as_bytes()),
+        },
+        &index,
+        &t3dd_settings::RegistrySettings::default(),
+    );
+    let held = t3dd_settings::prepare_source(&t3dd_settings::SourceSnapshot::default(), held);
+    let prepared = t3dd_settings::prepare_source(&held.snapshot, parsed);
     if host
         .lent
         .service()
@@ -133,6 +145,8 @@ fn pose_refused_after_write_says_so() -> Outcome {
     {
         panic!("the reload is taken");
     }
+    // The cap applies at the close of this pass; the job writes the file after it, and its end
+    // applied finds the value refused.
     host.lot();
     host.settle();
     let envelope = host.answer(write);

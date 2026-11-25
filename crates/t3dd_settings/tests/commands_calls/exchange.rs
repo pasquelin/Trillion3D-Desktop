@@ -6,7 +6,8 @@ use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{
     CheckResult, DiffResult, ExportResult, GetResult, ImportResult, MachineCheck, SettingState,
 };
-use t3dd_settings::{FactValue, synthetic_machines};
+use t3dd_settings::commands::forms::{FactList, FactsResult, FileList};
+use t3dd_settings::{FactSet, FactValue, SettingsEntry, synthetic_machines};
 
 use crate::host::{Host, Outcome, Start, queued, value};
 
@@ -95,13 +96,8 @@ fn machine_check_freezes_each_machine() -> Outcome {
                 .any(|value| value.name == "calls.count"),
             "{machine:?}"
         );
-        assert!(
-            machine
-                .errors
-                .iter()
-                .all(|error| !error.message.contains("freeze")),
-            "{machine:?}"
-        );
+        // Frozen without an error: the host has no file to refuse anything.
+        assert!(machine.errors.is_empty(), "{machine:?}");
     }
     Ok(())
 }
@@ -199,5 +195,130 @@ fn profile_check_compiles_in_a_job() -> Outcome {
     assert_eq!(envelope.status, Status::Done, "{envelope:?}");
     let check = envelope.result_as::<CheckResult>().ok_or("the findings")?;
     assert!(check.findings.is_empty(), "{check:?}");
+    Ok(())
+}
+
+/// The value of the fact `name` the registry runs.
+fn fact(host: &mut Host, name: &str) -> FactValue {
+    host.lent.service().registry().facts().get(name).clone()
+}
+
+#[test]
+fn a_simulated_fact_stays_until_cleared() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let simulate = host.run(
+        "setting.fact.simulate",
+        r#"{"facts":[{"name":"cpu.allowed_units","value":"2"}]}"#,
+    );
+    assert_eq!(simulate.status, Status::Done, "{simulate:?}");
+    // Meanwhile the provider pushes the value of the machine: the simulation stays.
+    let pushed = FactSet::new().with("cpu.allowed_units", FactValue::Unsigned(12));
+    if host
+        .lent
+        .service()
+        .push(SettingsEntry::Facts(pushed))
+        .is_err()
+    {
+        return Err("the facts are taken".into());
+    }
+    host.settle();
+    assert_eq!(fact(&mut host, "cpu.allowed_units"), FactValue::Unsigned(2));
+    let list = host.run("setting.fact.list", "{}");
+    let list = list.result_as::<FactList>().ok_or("the facts")?;
+    assert!(
+        list.facts
+            .iter()
+            .any(|row| row.name == "cpu.allowed_units" && row.simulated),
+        "{list:?}"
+    );
+    // Given back: the value the provider pushed, not the one before the simulation.
+    let clear = host.run("setting.fact.clear", "{}");
+    assert_eq!(clear.status, Status::Done, "{clear:?}");
+    // Units given back wait `setting.fact_settle_ms` before they apply.
+    host.now = t3dd_base::Nanos(host.now.0 + 60 * 1_000_000_000);
+    host.settle();
+    assert_eq!(
+        fact(&mut host, "cpu.allowed_units"),
+        FactValue::Unsigned(12)
+    );
+    // Nothing simulated: giving back changes nothing.
+    let again = host.run("setting.fact.clear", "{}");
+    assert_eq!(again.status, Status::Unchanged, "{again:?}");
+    Ok(())
+}
+
+#[test]
+fn an_unknown_fact_is_not_kept_simulated() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let simulate = host.run(
+        "setting.fact.simulate",
+        r#"{"facts":[{"name":"nope","value":"1"}]}"#,
+    );
+    let result = simulate.result_as::<FactsResult>().ok_or("the facts")?;
+    assert_eq!(result.unknown, ["nope"], "{result:?}");
+    assert_eq!(simulate.status, Status::Unchanged, "{simulate:?}");
+    assert!(host.lent.service().simulated_facts().is_empty());
+    Ok(())
+}
+
+#[test]
+fn get_pages_a_prefix() -> Outcome {
+    let mut host = Host::new(Start::default());
+    // A name given is not repeated by the prefix; the prefix goes a page at a time.
+    let first = host.run(
+        "setting.get",
+        r#"{"names":["calls.count"],"prefix":"calls.","limit":2}"#,
+    );
+    let first = first.result_as::<GetResult>().ok_or("a page")?.clone();
+    let names = |page: &GetResult| {
+        let mut names: Vec<String> = page.states.iter().map(|state| state.name.clone()).collect();
+        names.dedup();
+        names
+    };
+    let named = names(&first);
+    assert_eq!(named.len(), 3, "{named:?}");
+    assert_eq!(
+        named.iter().filter(|name| *name == "calls.count").count(),
+        1
+    );
+    let next = first.next.clone().ok_or("a next page")?;
+    let second = host.run(
+        "setting.get",
+        &json!({"prefix": "calls.", "limit": 2, "cursor": next}).to_string(),
+    );
+    let second = second.result_as::<GetResult>().ok_or("a page")?;
+    let more = names(second);
+    assert!(!more.is_empty());
+    assert!(
+        more.iter().all(|name| !named[1..].contains(name)),
+        "{more:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn file_list_names_the_file_of_the_player() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    // The file read again: the registry holds its origin.
+    let reload = host.run(
+        "setting.file.reload",
+        r#"{"path":"user:player/settings.json"}"#,
+    );
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    let list = host.run("setting.file.list", "{}");
+    let list = list.result_as::<FileList>().ok_or("the files")?;
+    assert!(
+        list.files
+            .iter()
+            .any(|row| row.source == "user" && row.path == "user:player/settings.json"),
+        "{list:?}"
+    );
     Ok(())
 }

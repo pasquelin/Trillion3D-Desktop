@@ -367,10 +367,11 @@ impl SettingsService {
         if !self.batch.entries.is_empty() || self.registry.has_imposed_work() {
             return Some(self.now);
         }
+        // A write stopped until the next change (`stall_user_save`) is due never.
         let save = self
             .users
             .iter()
-            .filter(|save| !save.writing)
+            .filter(|save| !save.writing && save.due < Nanos(u64::MAX))
             .map(|save| save.due)
             .min();
         match (self.registry.next_fact_due(), save) {

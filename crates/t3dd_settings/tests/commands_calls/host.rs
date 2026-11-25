@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::{HostKind, HostProfile, IdSource, ModuleName, Nanos, SessionSeed, TickIndex};
+use t3dd_collections::NameId;
 use t3dd_collections::SequencedRing;
 use t3dd_command::persist::StorageLock;
 use t3dd_command::{
@@ -29,7 +30,7 @@ use t3dd_settings::{FactView, SettingValue, Settings, SettingsBuilder};
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// The settings of the tests: a count the player writes everywhere, a title of the author,
-/// a step per world, workers by a rule on the machine.
+/// a step per world, workers by a rule on the machine, the choice of a tier of quality.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "calls.settings", version = 1, default)]
 #[settings(domain = "calls", group = none)]
@@ -57,6 +58,38 @@ pub struct CallSettings {
     #[setting(default = derived(half_units, reads = ["cpu.allowed_units"]),
               origin = "fact: cpu.allowed_units", sources = "project, session", writer = author)]
     pub workers: u32,
+
+    /// The tier of quality: the profile of the group `calls_tier` chosen.
+    #[setting(default = mid(), machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player,
+              selects = group("calls_tier"))]
+    pub tier: NameId,
+}
+
+/// The tier chosen when nothing chooses.
+fn mid() -> NameId {
+    match t3dd_collections::intern("mid") {
+        Ok(id) => id,
+        Err(error) => panic!("the name mid interns: {error:?}"),
+    }
+}
+
+/// What a tier of quality sets: a group of levels.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "calls.tier_settings", version = 1, default)]
+#[settings(domain = "calls", group = "calls_tier")]
+pub struct TierSettings {
+    /// A quality.
+    #[reflect(range(1..=8), unit = "count(levels)")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player)]
+    pub quality: u32,
+
+    /// A detail.
+    #[reflect(range(1..=8), unit = "count(levels)")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player)]
+    pub detail: u32,
 }
 
 /// Half the units the machine allows, one at least.
@@ -113,6 +146,9 @@ impl StorageBackend for Shared {
     fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
         self.0.create_locked(path)
     }
+    fn pending_names(&self) -> Option<&t3dd_command::persist::PendingNames> {
+        self.0.pending_names()
+    }
 }
 
 /// A runner of jobs that keeps them for the test to step.
@@ -127,11 +163,12 @@ pub struct SharedJobs(pub Arc<Jobs>);
 
 impl BackgroundRunner for SharedJobs {
     fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
-        if let Ok(mut spawned) = self.0.spawned.lock() {
-            spawned.push(job.command());
-        }
-        if let Ok(mut waiting) = self.0.waiting.lock() {
-            waiting.push_back(job);
+        match (self.0.spawned.lock(), self.0.waiting.lock()) {
+            (Ok(mut spawned), Ok(mut waiting)) => {
+                spawned.push(job.command());
+                waiting.push_back(job);
+            }
+            _ => panic!("a lock of the jobs of the test is poisoned"),
         }
         Ok(())
     }
@@ -231,7 +268,11 @@ fn host_facts() -> HostFacts {
 const STEPS_PER_SECOND: u32 = 120;
 
 /// The number of the source the service calls `setting.user.save` by.
-pub const SAVES_SOURCE: u32 = 90;
+const SAVES_SOURCE: u32 = 90;
+
+/// The service batches and the steps of jobs a test settles within: past them, something
+/// never calms, and the test fails.
+const SETTLE_ROUNDS: usize = 64;
 
 /// The host of the tests.
 pub struct Host {
@@ -253,17 +294,25 @@ pub struct Host {
     /// The envelopes answered so far, not yet read by the test.
     pub answers: Vec<Envelope>,
     pub now: Nanos,
-    pub source: CallSource,
+    source: CallSource,
+    /// The operations of storage answered later, since the host started.
+    answered_later: usize,
 }
 
-/// What a host starts from: the text of the project file, the place of the files of the
-/// player.
+/// What a host starts from: the text of the project file, other files of the project (a path
+/// under the project, its text), a file of profiles of the engine, the place of the files of
+/// the player.
 #[derive(Default)]
 pub struct Start {
     pub project: Option<&'static str>,
+    pub files: &'static [(&'static str, &'static str)],
+    pub engine: Option<&'static str>,
     pub user_place: bool,
-    pub settings: Option<CommandSettingsValues>,
 }
+
+/// Where the profiles of the engine of the tests are read from.
+#[cfg(feature = "author-files")]
+pub const ENGINE_PROFILES: &str = "engine/calls.toml";
 
 impl Host {
     /// A host with a project file when given, the place of the player's files published.
@@ -279,35 +328,54 @@ impl Host {
         let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
         declare_sets(&mut builder)?;
         builder.add_set(CALLS_MODULE, CallSettings::DECL)?;
-        // The project file, read as the facade reads it at the start; a build without the
-        // files of the author has none.
+        builder.add_set(CALLS_MODULE, TierSettings::DECL)?;
+        // The files of the author, read as the facade reads them at the start; a build
+        // without them has none.
         #[cfg(feature = "author-files")]
-        if let Some(text) = start.project {
-            let path = project_path(PROJECT_FILE);
-            storage
-                .write(&path, text.as_bytes())
-                .map_err(|error| error.path)?;
-            let origin = t3dd_settings::FileOrigin {
-                layer: t3dd_settings::FileLayer::Project,
-                path: path.to_text().into_boxed_str(),
-                content: t3dd_collections::ContentHash::of(text.as_bytes()),
-            };
-            let index = builder.decl_index().clone();
-            let parsed = t3dd_settings::file::parse_settings_file(
-                text,
-                origin,
-                &index,
-                &t3dd_settings::RegistrySettings::default(),
-            );
-            builder.add_source_file(parsed);
+        {
+            use t3dd_settings::FileLayer;
+            let mut files: Vec<(FileLayer, &str, &str)> = Vec::new();
+            if let Some(text) = start.project {
+                files.push((FileLayer::Project, PROJECT_FILE, text));
+            }
+            for (relative, text) in start.files {
+                let layer = match relative
+                    .strip_prefix("settings/platforms/")
+                    .and_then(|name| name.strip_suffix(".toml"))
+                {
+                    Some(name) => FileLayer::Platform(t3dd_base::NameKey::new(name)?),
+                    None => FileLayer::ProjectProfiles,
+                };
+                files.push((layer, relative, text));
+            }
+            if let Some(text) = start.engine {
+                files.push((FileLayer::EngineProfiles, ENGINE_PROFILES, text));
+            }
+            for (layer, relative, text) in files {
+                let path = project_path(relative);
+                storage
+                    .write(&path, text.as_bytes())
+                    .map_err(|error| error.path)?;
+                let origin = t3dd_settings::FileOrigin {
+                    layer,
+                    path: path.to_text().into_boxed_str(),
+                    content: t3dd_collections::ContentHash::of(text.as_bytes()),
+                };
+                let index = builder.decl_index().clone();
+                let parsed = t3dd_settings::file::parse_settings_file(
+                    text,
+                    origin,
+                    &index,
+                    &t3dd_settings::RegistrySettings::default(),
+                );
+                builder.add_source_file(parsed);
+            }
         }
         #[cfg(not(feature = "author-files"))]
-        let _ = start.project;
+        let _ = (start.project, start.files, start.engine);
         let (registry, _) = builder.freeze()?;
         let catalog = SettingsCatalog::freeze(&registry);
-        let settings = start
-            .settings
-            .unwrap_or_else(|| CommandSettingsValues::with_rules(None, 1 << 30));
+        let settings = CommandSettingsValues::with_rules(None, 1 << 30);
         let search = SettingsSearch::freeze(&registry, &catalog, &settings.search);
         let mut commands = RegistryBuilder::new(super::order::DIRECTORY, &settings, host_facts());
         commands.add_set(&t3dd_command::CORE_SET)?;
@@ -365,6 +433,7 @@ impl Host {
             answers: Vec::new(),
             now: Nanos(1_000),
             source,
+            answered_later: 0,
         })
     }
 
@@ -429,32 +498,66 @@ impl Host {
 
     /// Steps every job that waits, once each; how many ran.
     pub fn run_jobs(&mut self) -> usize {
-        let taken: Vec<JobTask> = self
-            .jobs
-            .waiting
-            .lock()
-            .map(|mut waiting| waiting.drain(..).collect())
-            .unwrap_or_default();
+        let taken: Vec<JobTask> = match self.jobs.waiting.lock() {
+            Ok(mut waiting) => waiting.drain(..).collect(),
+            Err(_) => panic!("the lock of the jobs of the test is poisoned"),
+        };
         let ran = taken.len();
         for task in taken {
-            if let JobPoll::Continue(task) = self.commands.step_job(task)
-                && let Ok(mut waiting) = self.jobs.waiting.lock()
-            {
-                waiting.push_back(task);
+            if let JobPoll::Continue(task) = self.commands.step_job(task) {
+                match self.jobs.waiting.lock() {
+                    Ok(mut waiting) => waiting.push_back(task),
+                    Err(_) => panic!("the lock of the jobs of the test is poisoned"),
+                }
             }
         }
         ran
     }
 
-    /// Service batches and jobs until nothing moves: every call answered.
+    /// Service batches, the operations of storage answered later and the jobs, until nothing
+    /// moves: every call answered. A test that never calms fails.
     pub fn settle(&mut self) {
-        for _ in 0..16 {
+        for _ in 0..SETTLE_ROUNDS {
             self.lot();
-            if self.run_jobs() == 0 && !self.commands.global_work() {
-                self.lot();
+            let released = self.storage.release();
+            self.answered_later += released;
+            let woken = self.commands.service_storage();
+            let ran = self.run_jobs();
+            if ran == 0
+                && released == 0
+                && woken == 0
+                && self.storage.held() == 0
+                && !self.commands.global_work()
+                && self.jobs_waiting() == 0
+            {
                 return;
             }
         }
+        panic!("the host does not calm within {SETTLE_ROUNDS} rounds");
+    }
+
+    /// The jobs that wait for a step.
+    fn jobs_waiting(&self) -> usize {
+        match self.jobs.waiting.lock() {
+            Ok(waiting) => waiting.len(),
+            Err(_) => panic!("the lock of the jobs of the test is poisoned"),
+        }
+    }
+
+    /// Calls `name` while every operation of storage answers later (a job runs each step
+    /// again from its start until its reads are answered), settles, and gives the final
+    /// answer.
+    pub fn run_later(&mut self, name: &str, args: &str) -> Envelope {
+        self.storage.answer_later(true);
+        let before = self.answered_later;
+        let ticket = self.call(name, args);
+        let envelope = self.settled(ticket);
+        self.storage.answer_later(false);
+        assert!(
+            self.answered_later > before,
+            "{name}: no operation of storage answered later"
+        );
+        envelope
     }
 
     /// The final answer of `invocation`, taken from those kept.
@@ -509,11 +612,10 @@ impl Host {
 
     /// The jobs spawned of `name`.
     pub fn spawned(&self, name: &str) -> usize {
-        self.jobs
-            .spawned
-            .lock()
-            .map(|spawned| spawned.iter().filter(|held| **held == name).count())
-            .unwrap_or_default()
+        match self.jobs.spawned.lock() {
+            Ok(spawned) => spawned.iter().filter(|held| **held == name).count(),
+            Err(_) => panic!("the lock of the jobs of the test is poisoned"),
+        }
     }
 
     /// A source made from a script replayed: what replays a recorded call.

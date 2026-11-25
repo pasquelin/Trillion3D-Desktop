@@ -6,11 +6,13 @@ use t3dd_command::{
     CallTicket, CommandId, Registry, SentCommandSink, Status, StepSink, WorldAccess,
     catalog_to_openapi, not_sendable, run_sent_erased, unclassified_text_fields,
 };
+use t3dd_command::{StoragePath, StorageRoot};
 use t3dd_reflect::{FieldFlags, Reflected};
 use t3dd_settings::codes;
 use t3dd_settings::commands::SETTING_COMMANDS;
 use t3dd_settings::commands::forms::{
-    Exported, GetResult, RefusedEntry, SearchResult, SetArgs, SettingRow, Written,
+    CandidateRow, Exported, GetResult, PendingRow, RefusedEntry, SearchResult, SelectorRow,
+    SetArgs, SettingRow, SettingState, Written,
 };
 
 use crate::host::{Host, Outcome, Start, queued};
@@ -109,16 +111,38 @@ impl SentCommandSink for Sink<'_> {
 }
 
 #[test]
-fn system_cannot_send_setting_command() {
-    // A command a system sends is of scope `track`: `DeferredWriter::send` takes only
-    // `SystemSendable`, which no command `setting.*` has (the compilation refused is proven by
-    // the documentation of `t3dd_settings::commands::commands`).
+fn system_cannot_send_setting_command() -> Outcome {
+    // Every command `setting.*` sent by a system, by the path the commands of a system take
+    // when their type is not known (`run_sent_erased`): the rule of `t3dd_command` refuses each
+    // (the compilation refused for a typed one is proven by the documentation of
+    // `t3dd_settings::commands::commands`).
+    let mut host = Host::new(Start::default());
+    let mut sink = Sink {
+        registry: &host.commands,
+        history: t3dd_command::HistoryStore::new(t3dd_command::HistoryBounds {
+            max_steps: 10,
+            max_bytes: 1 << 16,
+        }),
+        ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(4), 1)?,
+        outcomes: Vec::new(),
+    };
     for decl in SETTING_COMMANDS.commands {
-        let sendable = decl.scope == t3dd_command::Scope::Track
-            && decl.effect() == t3dd_command::Effect::Control
-            && decl.phase != t3dd_command::Phase::Background;
-        assert!(!sendable, "{} is not sendable by a system", decl.name);
+        let (Some(args), Some(result)) = (decl.args.default_value, decl.result.default_value)
+        else {
+            return Err(format!("{}: its forms have a starting value", decl.name).into());
+        };
+        let (args, mut result) = (args(), result());
+        let world: &mut dyn WorldAccess = &mut host.lent;
+        sink.outcomes.clear();
+        run_sent_erased(decl, args.as_ref(), result.as_mut(), world, &mut sink);
+        assert_eq!(
+            sink.outcomes,
+            [Status::Failed],
+            "{} sent by a system",
+            decl.name
+        );
     }
+    Ok(())
 }
 
 #[test]
@@ -177,11 +201,83 @@ fn export_marks_file_texts_untrusted() {
             decl.name
         );
     }
-    // What a file or a person wrote is never taken for an instruction.
+    // What a file or a person wrote is never taken for an instruction: a value, an entry of a
+    // file, a name of a user profile or of a platform, what masks a value, where a value comes
+    // from (a platform names it).
     assert!(untrusted::<Exported>("value"));
+    assert!(untrusted::<Exported>("position"));
     assert!(untrusted::<SettingRow>("value"));
+    assert!(untrusted::<SettingRow>("source"));
     assert!(untrusted::<RefusedEntry>("message"));
     assert!(untrusted::<RefusedEntry>("name"));
+    assert!(untrusted::<Written>("masked_by"));
+    assert!(untrusted::<SettingState>("target"));
+    assert!(untrusted::<SettingState>("position"));
+    assert!(untrusted::<CandidateRow>("position"));
+    assert!(untrusted::<PendingRow>("target"));
+    assert!(untrusted::<SelectorRow>("departing"));
+}
+
+#[test]
+fn every_error_a_command_answers_is_declared() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    // Calls that fail, each for a cause of its own: a name, a value, an address, a source, a
+    // profile, a file.
+    let path = StoragePath::new(StorageRoot::User, "player/broken.json").ok_or("a path")?;
+    if host.storage.write(&path, &[0xff]).is_err() {
+        return Err("the file is written".into());
+    }
+    let failing = [
+        ("setting.describe", r#"{"name":"calls.nope"}"#),
+        ("setting.get", r#"{"names":["calls.count@output:none"]}"#),
+        ("setting.source.list", r#"{"name":"calls.count@99"}"#),
+        ("setting.set", r#"{"name":"calls.count","value":"900"}"#),
+        ("setting.set", r#"{"name":"calls.title","value":""}"#),
+        ("setting.set", r#"{"name":"calls.steps@99","value":"3"}"#),
+        ("setting.user.set", r#"{"name":"calls.title","value":"x"}"#),
+        ("setting.clear", r#"{"names":["calls.steps@99"]}"#),
+        (
+            "setting.profile.diff",
+            r#"{"selector":"calls.tier","a":"x","b":"y"}"#,
+        ),
+        (
+            "setting.fact.simulate",
+            r#"{"facts":[{"name":"cpu.allowed_units","value":"99999999999999999999999"}]}"#,
+        ),
+        ("setting.user.remove", r#"{"profile":"nobody"}"#),
+        ("setting.save", r#"{"names":["calls.count@1"],"to":"user"}"#),
+        (
+            "setting.import",
+            r#"{"values":[],"path":"user:player/broken.json"}"#,
+        ),
+        ("setting.import", r#"{"path":"user:player/broken.json"}"#),
+        (
+            "setting.file.migrate",
+            r#"{"path":"user:player/broken.json"}"#,
+        ),
+        ("setting.export", r#"{"path":"user:player/export.txt"}"#),
+        ("setting.get_fingerprint", r#"{"track":99}"#),
+    ];
+    for (name, args) in failing {
+        let envelope = host.run(name, args);
+        let code = envelope
+            .error_code()
+            .ok_or(format!("{name} {args}: fails"))?;
+        let decl = SETTING_COMMANDS
+            .commands
+            .iter()
+            .find(|decl| decl.name == name)
+            .ok_or(name)?;
+        let declared = decl.errors.iter().chain(t3dd_command::codes::GENERAL);
+        assert!(
+            declared.into_iter().any(|held| **held == code),
+            "{name} {args}: answers {code}, which it does not declare"
+        );
+    }
+    Ok(())
 }
 
 #[test]

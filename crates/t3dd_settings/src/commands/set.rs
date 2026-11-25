@@ -177,7 +177,9 @@ pub mod commands {
     /// Written at `.t3dd/schema/settings.schema.json` unless a path is given, the former file
     /// kept. Every file of the author the engine writes names it on its first line.
     #[command(name = "setting.schema.generate", effect = persist, phase = background,
-              priority = background, example(args = "{}"))]
+              priority = background, example(args = "{}"),
+              errors(codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
+                     codes::AUTHOR_FILES_ABSENT, codes::WRONG_TYPE))]
     fn schema_generate(
         args: &SchemaGenerateArgs,
         result: &mut SchemaWritten,
@@ -221,7 +223,9 @@ pub mod commands {
     /// Describe a setting: its declaration, its default and why, its limits on this device.
     #[command(name = "setting.describe", effect = observe, scope = global,
               example(args = r#"{"name":"setting.list_page_size"}"#),
-              errors(codes::UNKNOWN))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID))]
     fn describe(args: &NameArgs, ctx: &ObserveCtx<'_>) -> Result<Description, CommandError> {
         let (search, catalog) = (published_search(ctx.registry())?, catalog(ctx.registry())?);
         read_service(ctx, |service| {
@@ -240,7 +244,13 @@ pub mod commands {
               priority = interactive, prepared_at_boundary = get_prepare,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               example(args = r#"{"prefix":"setting.","facts":[{"name":"cpu.allowed_units","value":"2"}]}"#),
-              errors(codes::UNKNOWN, codes::UNKNOWN_TRACK, codes::ADDRESS_INVALID))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::FILE_INVALID,
+                     codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
+                     codes::AUTHOR_FILES_ABSENT, codes::WRONG_TYPE, codes::FACT_UNKNOWN,
+                     codes::ARGUMENT_INVALID, codes::OUT_OF_RANGE, codes::FACT_CYCLE,
+                     codes::DEFAULT_CYCLE, codes::USER_PROFILE_EXISTS, codes::SOURCE_NOT_ALLOWED))]
     fn get(
         _args: &GetArgs,
         result: &mut GetResult,
@@ -260,7 +270,9 @@ pub mod commands {
     /// Give the full provenance of a setting: every source that has a value, the one that wins.
     #[command(name = "setting.source.list", effect = observe, scope = global,
               example(args = r#"{"name":"setting.list_page_size"}"#),
-              errors(codes::UNKNOWN))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID))]
     fn source_list(
         args: &NameArgs,
         ctx: &ObserveCtx<'_>,
@@ -290,7 +302,10 @@ pub mod commands {
 
     /// List the profiles, their files and their parents.
     #[command(name = "setting.profile.list", effect = observe, scope = global,
-              example(args = "{}"))]
+              example(args = "{}"),
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID))]
     fn profile_list(
         args: &ProfileListArgs,
         ctx: &ObserveCtx<'_>,
@@ -301,7 +316,9 @@ pub mod commands {
     /// Describe a profile: the values it poses, its parents resolved, its file and its line.
     #[command(name = "setting.profile.describe", effect = observe, scope = global,
               example(args = r#"{"selector":"render.level","profile":"high"}"#),
-              errors(codes::PROFILE_UNKNOWN))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::PROFILE_UNKNOWN))]
     fn profile_describe(
         args: &ProfileArgs,
         ctx: &ObserveCtx<'_>,
@@ -312,7 +329,9 @@ pub mod commands {
     /// Compare two profiles of one selector: the settings whose value differs.
     #[command(name = "setting.profile.diff", effect = observe, scope = global,
               example(args = r#"{"selector":"render.level","a":"low","b":"high"}"#),
-              errors(codes::PROFILE_UNKNOWN))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::PROFILE_UNKNOWN))]
     fn profile_diff(
         args: &ProfileDiffArgs,
         ctx: &ObserveCtx<'_>,
@@ -376,7 +395,10 @@ pub mod commands {
     ///
     /// Two worlds of one fingerprint play the same game (DEC-136).
     #[command(name = "setting.get_fingerprint", effect = observe, scope = global,
-              example(args = "{}"), errors(codes::UNKNOWN_TRACK))]
+              example(args = "{}"),
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID))]
     fn get_fingerprint(
         args: &FingerprintArgs,
         ctx: &ObserveCtx<'_>,
@@ -403,9 +425,14 @@ pub mod commands {
     /// the state read back and the version the change goes out in.
     #[command(name = "setting.set", effect = control, scope = global,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
-              errors(codes::UNKNOWN, codes::WRONG_TYPE, codes::OUT_OF_RANGE,
-                     codes::SOURCE_NOT_ALLOWED, codes::BEYOND_DEVICE_LIMIT,
-                     codes::INVALID_COMBINATION, codes::BUILD_TIME))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY))]
     pub fn set(args: &SetArgs, result: &mut Written, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
         let outcome = ctx
@@ -435,7 +462,9 @@ pub mod commands {
     /// Remove settings from the session: by name, by prefix, or all; what was under shows.
     #[command(name = "setting.clear", effect = control, scope = global,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
-              errors(codes::UNKNOWN))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID))]
     fn clear(args: &NamesArgs, result: &mut Cleared, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
         *result = ctx
@@ -461,7 +490,7 @@ pub mod commands {
     /// Replace facts of the machine for the session, to try another machine (development).
     #[command(name = "setting.fact.simulate", effect = control, scope = global,
               example(args = r#"{"facts":[{"name":"memory.total_bytes","value":"4294967296"}]}"#),
-              errors(codes::FACT_UNKNOWN))]
+              errors(codes::FACT_UNKNOWN, codes::ARGUMENT_INVALID, codes::OUT_OF_RANGE))]
     fn fact_simulate(
         args: &FactSimulateArgs,
         result: &mut FactsResult,
@@ -521,8 +550,14 @@ pub mod commands {
     #[command(name = "setting.user.set", effect = persist, scope = global,
               prepared_at_boundary = user_set_prepare,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
-              errors(codes::UNKNOWN, codes::WRONG_TYPE, codes::OUT_OF_RANGE,
-                     codes::NOT_WRITABLE_BY_PLAYER, codes::SOURCE_NOT_ALLOWED))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY))]
     fn user_set(_args: &SetArgs, _ctx: &mut PersistCtx<'_>) -> Result<Written, CommandError> {
         Err(answered_at_preparation())
     }
@@ -547,7 +582,9 @@ pub mod commands {
     #[command(name = "setting.user.clear", effect = persist, scope = global,
               prepared_at_boundary = user_clear_prepare,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
-              errors(codes::UNKNOWN))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID))]
     fn user_clear(_args: &NamesArgs, _ctx: &mut PersistCtx<'_>) -> Result<Cleared, CommandError> {
         Err(answered_at_preparation())
     }
@@ -606,7 +643,11 @@ pub mod commands {
               scope = global, priority = background,
               prepared_at_boundary = user_save_prepare, applied_at_boundary = user_save_apply,
               example(args = "{}"), example(args = r#"{"profile":"guest"}"#),
-              errors(codes::UNKNOWN_USER))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::FILE_INVALID,
+                     codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
+                     codes::AUTHOR_FILES_ABSENT, codes::WRONG_TYPE))]
     fn user_save(
         _args: &UserArgs,
         result: &mut UserSaved,
@@ -645,7 +686,8 @@ pub mod commands {
               scope = global, priority = interactive,
               prepared_at_boundary = user_remove_prepare,
               applied_at_boundary = user_remove_apply,
-              example(args = r#"{"profile":"guest"}"#), errors(codes::UNKNOWN_USER))]
+              example(args = r#"{"profile":"guest"}"#),
+              errors(codes::UNKNOWN_USER))]
     fn user_remove(
         _args: &UserArgs,
         result: &mut UserSaved,
@@ -686,9 +728,17 @@ pub mod commands {
               scope = global, priority = interactive,
               prepared_at_boundary = project_set_prepare, applied_at_boundary = written_apply,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
-              errors(codes::UNKNOWN, codes::WRONG_TYPE, codes::OUT_OF_RANGE,
-                     codes::SOURCE_NOT_ALLOWED, codes::AUTHOR_FILES_ABSENT,
-                     codes::WRITTEN_NOT_APPLIED))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PROFILE_EXISTS,
+                     codes::PROFILE_OUTSIDE_GROUP, codes::PROFILE_IN_USE))]
     fn project_set(
         _args: &ProjectSetArgs,
         result: &mut FileWritten,
@@ -731,7 +781,16 @@ pub mod commands {
               prepared_at_boundary = project_clear_prepare,
               applied_at_boundary = project_clear_apply,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
-              errors(codes::UNKNOWN, codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED))]
     fn project_clear(
         _args: &NamesArgs,
         result: &mut FileWritten,
@@ -783,7 +842,17 @@ pub mod commands {
               prepared_at_boundary = platform_set_prepare,
               applied_at_boundary = platform_set_apply,
               example(args = r#"{"platform":"small","name":"setting.list_page_size","value":"20"}"#),
-              errors(codes::PLATFORM_UNKNOWN, codes::UNKNOWN, codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PLATFORM_UNKNOWN, codes::PLATFORM_EXISTS,
+                     codes::PLATFORM_NOT_LISTED, codes::FACT_UNKNOWN))]
     fn platform_set(
         _args: &PlatformSetArgs,
         result: &mut FileWritten,
@@ -823,7 +892,17 @@ pub mod commands {
               prepared_at_boundary = platform_clear_prepare,
               applied_at_boundary = platform_clear_apply,
               example(args = r#"{"platform":"small","names":["setting.list_page_size"]}"#),
-              errors(codes::PLATFORM_UNKNOWN, codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PLATFORM_UNKNOWN, codes::PLATFORM_EXISTS,
+                     codes::PLATFORM_NOT_LISTED, codes::FACT_UNKNOWN))]
     fn platform_clear(
         _args: &PlatformClearArgs,
         result: &mut FileWritten,
@@ -863,7 +942,17 @@ pub mod commands {
               prepared_at_boundary = platform_create_prepare,
               applied_at_boundary = platform_create_apply,
               example(args = r#"{"platform":"small","conditions":[{"fact":"memory.total_bytes","max":8589934592.0}]}"#),
-              errors(codes::PLATFORM_EXISTS, codes::FACT_UNKNOWN, codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PLATFORM_UNKNOWN, codes::PLATFORM_EXISTS,
+                     codes::PLATFORM_NOT_LISTED, codes::FACT_UNKNOWN))]
     fn platform_create(
         _args: &PlatformCreateArgs,
         result: &mut FileWritten,
@@ -903,7 +992,17 @@ pub mod commands {
               prepared_at_boundary = platform_remove_prepare,
               applied_at_boundary = platform_remove_apply,
               example(args = r#"{"platform":"small"}"#),
-              errors(codes::PLATFORM_UNKNOWN, codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PLATFORM_UNKNOWN, codes::PLATFORM_EXISTS,
+                     codes::PLATFORM_NOT_LISTED, codes::FACT_UNKNOWN))]
     fn platform_remove(
         _args: &PlatformArgs,
         result: &mut FileWritten,
@@ -942,7 +1041,17 @@ pub mod commands {
               scope = global, priority = interactive,
               prepared_at_boundary = match_set_prepare, applied_at_boundary = match_set_apply,
               example(args = r#"{"platform":"small","conditions":[{"fact":"os","equals":"linux"}]}"#),
-              errors(codes::PLATFORM_UNKNOWN, codes::FACT_UNKNOWN, codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PLATFORM_UNKNOWN, codes::PLATFORM_EXISTS,
+                     codes::PLATFORM_NOT_LISTED, codes::FACT_UNKNOWN))]
     fn match_set(
         _args: &MatchSetArgs,
         result: &mut FileWritten,
@@ -979,7 +1088,17 @@ pub mod commands {
               prepared_at_boundary = match_clear_prepare,
               applied_at_boundary = match_clear_apply,
               example(args = r#"{"platform":"small","all":true}"#),
-              errors(codes::PLATFORM_UNKNOWN, codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PLATFORM_UNKNOWN, codes::PLATFORM_EXISTS,
+                     codes::PLATFORM_NOT_LISTED, codes::FACT_UNKNOWN))]
     fn match_clear(
         _args: &MatchClearArgs,
         result: &mut FileWritten,
@@ -1018,8 +1137,17 @@ pub mod commands {
               scope = global, priority = interactive,
               prepared_at_boundary = order_set_prepare, applied_at_boundary = order_set_apply,
               example(args = r#"{"order":["small","large"]}"#),
-              errors(codes::PLATFORM_UNKNOWN, codes::PLATFORM_NOT_LISTED,
-                     codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PLATFORM_UNKNOWN, codes::PLATFORM_EXISTS,
+                     codes::PLATFORM_NOT_LISTED, codes::FACT_UNKNOWN))]
     fn order_set(
         _args: &OrderArgs,
         result: &mut FileWritten,
@@ -1056,8 +1184,17 @@ pub mod commands {
               prepared_at_boundary = profile_create_prepare,
               applied_at_boundary = profile_create_apply,
               example(args = r#"{"selector":"render.level","profile":"ultra","extends":"high"}"#),
-              errors(codes::PROFILE_EXISTS, codes::PROFILE_OUTSIDE_GROUP,
-                     codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PROFILE_EXISTS,
+                     codes::PROFILE_OUTSIDE_GROUP, codes::PROFILE_IN_USE))]
     fn profile_create(
         _args: &ProfileWriteArgs,
         result: &mut FileWritten,
@@ -1100,8 +1237,17 @@ pub mod commands {
               prepared_at_boundary = profile_set_prepare,
               applied_at_boundary = profile_set_apply,
               example(args = r#"{"selector":"render.level","profile":"high","values":[{"name":"setting.list_page_size","value":"20"}]}"#),
-              errors(codes::PROFILE_UNKNOWN, codes::PROFILE_OUTSIDE_GROUP,
-                     codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PROFILE_EXISTS,
+                     codes::PROFILE_OUTSIDE_GROUP, codes::PROFILE_IN_USE))]
     fn profile_set(
         _args: &ProfileWriteArgs,
         result: &mut FileWritten,
@@ -1144,7 +1290,17 @@ pub mod commands {
               prepared_at_boundary = profile_clear_prepare,
               applied_at_boundary = profile_clear_apply,
               example(args = r#"{"selector":"render.level","profile":"high","all":true}"#),
-              errors(codes::PROFILE_UNKNOWN, codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PROFILE_EXISTS,
+                     codes::PROFILE_OUTSIDE_GROUP, codes::PROFILE_IN_USE))]
     fn profile_clear(
         _args: &ProfileClearArgs,
         result: &mut FileWritten,
@@ -1187,7 +1343,17 @@ pub mod commands {
               prepared_at_boundary = profile_remove_prepare,
               applied_at_boundary = profile_remove_apply,
               example(args = r#"{"selector":"render.level","profile":"ultra"}"#),
-              errors(codes::PROFILE_UNKNOWN, codes::PROFILE_IN_USE, codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PROFILE_EXISTS,
+                     codes::PROFILE_OUTSIDE_GROUP, codes::PROFILE_IN_USE))]
     fn profile_remove(
         _args: &ProfileArgs,
         result: &mut FileWritten,
@@ -1233,8 +1399,17 @@ pub mod commands {
               priority = interactive,
               prepared_at_boundary = save_prepare, applied_at_boundary = save_apply,
               example(args = r#"{"all":true,"to":"user"}"#),
-              errors(codes::SOURCE_NOT_ALLOWED, codes::PLATFORM_UNKNOWN,
-                     codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED, codes::PLATFORM_UNKNOWN, codes::PLATFORM_EXISTS,
+                     codes::PLATFORM_NOT_LISTED, codes::FACT_UNKNOWN))]
     fn save(
         _args: &SaveArgs,
         result: &mut FileWritten,
@@ -1281,7 +1456,17 @@ pub mod commands {
               prepared_at_boundary = file_reload_prepare,
               applied_at_boundary = file_reload_apply,
               example(args = "{}"),
-              example(args = r#"{"path":"project:settings/project.toml"}"#))]
+              example(args = r#"{"path":"project:settings/project.toml"}"#),
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT,
+                     codes::WRITTEN_NOT_APPLIED))]
     fn file_reload(
         _args: &PathArgs,
         result: &mut FileWritten,
@@ -1326,7 +1511,8 @@ pub mod commands {
               prepared_at_boundary = file_migrate_prepare,
               applied_at_boundary = file_migrate_apply,
               example(args = r#"{"path":"project:settings/project.toml"}"#),
-              errors(codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW))]
+              errors(codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
+                     codes::AUTHOR_FILES_ABSENT, codes::WRONG_TYPE))]
     fn file_migrate(
         _args: &PathArgs,
         result: &mut MigrateResult,
@@ -1370,7 +1556,16 @@ pub mod commands {
               priority = interactive,
               prepared_at_boundary = import_prepare, applied_at_boundary = import_apply,
               example(args = r#"{"values":[{"name":"setting.list_page_size","value":"20"}]}"#),
-              example(args = r#"{"path":"project:exports/settings.json"}"#))]
+              example(args = r#"{"path":"project:exports/settings.json"}"#),
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT))]
     fn import(
         _args: &ImportArgs,
         result: &mut ImportResult,
@@ -1413,7 +1608,9 @@ pub mod commands {
     #[command(name = "setting.export", effect = persist, scope = global,
               prepared_at_boundary = export_prepare, checked_by = export_check,
               example(args = "{}"),
-              example(args = r#"{"path":"project:exports/settings.json","include":"explicit"}"#))]
+              example(args = r#"{"path":"project:exports/settings.json","include":"explicit"}"#),
+              errors(codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
+                     codes::AUTHOR_FILES_ABSENT, codes::WRONG_TYPE))]
     fn export(
         args: &ExportArgs,
         result: &mut ExportResult,
@@ -1453,7 +1650,16 @@ pub mod commands {
     /// Compare two sides: sources of the registry, exports or files; the values that differ.
     #[command(name = "setting.diff", effect = observe, phase = background, scope = global,
               priority = interactive, prepared_at_boundary = diff_prepare,
-              example(args = r#"{"a":{"source":"project"},"b":{"source":"effective"}}"#))]
+              example(args = r#"{"a":{"source":"project"},"b":{"source":"effective"}}"#),
+              errors(codes::UNKNOWN, codes::NOT_PER_TRACK, codes::UNKNOWN_TRACK,
+                     codes::NOT_PER_OUTPUT, codes::UNKNOWN_OUTPUT, codes::NOT_PER_USER,
+                     codes::UNKNOWN_USER, codes::ADDRESS_INVALID, codes::WRONG_TYPE,
+                     codes::OUT_OF_RANGE, codes::NOT_IN_CHOICES, codes::PROFILE_UNKNOWN,
+                     codes::TEXT_TOO_LONG, codes::LIST_TOO_LONG, codes::ARGUMENT_INVALID,
+                     codes::SOURCE_NOT_ALLOWED, codes::NOT_WRITABLE_BY_PLAYER,
+                     codes::BEYOND_DEVICE_LIMIT, codes::BUILD_TIME, codes::INVALID_COMBINATION,
+                     codes::IMPOSED_BY_AUTHORITY, codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW,
+                     codes::FILE_FORMAT_UNKNOWN, codes::AUTHOR_FILES_ABSENT))]
     fn diff(
         _args: &DiffArgs,
         result: &mut DiffResult,
@@ -1477,7 +1683,9 @@ pub mod commands {
     #[command(name = "setting.file.check", effect = observe, phase = background,
               scope = global, priority = interactive, prepared_at_boundary = file_check_prepare,
               example(args = "{}"),
-              example(args = r#"{"path":"project:settings/project.toml"}"#))]
+              example(args = r#"{"path":"project:settings/project.toml"}"#),
+              errors(codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
+                     codes::AUTHOR_FILES_ABSENT, codes::WRONG_TYPE))]
     fn file_check(
         _args: &PathArgs,
         result: &mut CheckResult,
@@ -1502,7 +1710,8 @@ pub mod commands {
               scope = global, priority = interactive,
               prepared_at_boundary = file_merge_prepare, checked_by = file_merge_check,
               example(args = r#"{"base":"project:a.base.toml","ours":"project:a.toml","theirs":"project:a.theirs.toml"}"#),
-              errors(codes::FILE_INVALID, codes::AUTHOR_FILES_ABSENT))]
+              errors(codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
+                     codes::AUTHOR_FILES_ABSENT, codes::WRONG_TYPE))]
     fn file_merge(
         _args: &MergeArgs,
         result: &mut MergeResult,
@@ -1539,7 +1748,9 @@ pub mod commands {
     /// Show what each synthetic machine would run: files that apply, values, limits, errors.
     #[command(name = "setting.machine.check", effect = observe, phase = background,
               scope = global, priority = background, prepared_at_boundary = machine_check_prepare,
-              example(args = "{}"), example(args = r#"{"prefix":"setting."}"#))]
+              example(args = "{}"), example(args = r#"{"prefix":"setting."}"#),
+              errors(codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
+                     codes::AUTHOR_FILES_ABSENT, codes::WRONG_TYPE))]
     fn machine_check(
         _args: &MachineCheckArgs,
         result: &mut MachineCheck,

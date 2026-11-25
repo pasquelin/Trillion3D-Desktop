@@ -95,6 +95,12 @@ fn default_lacks(registry: &SettingsRegistry, key: SettingKey) -> Vec<&'static s
 #[test]
 #[ignore = "run by the settings-coverage step"]
 fn settings_coverage() {
+    // The one rule asks a description only where the texts of the reflection are built in:
+    // this check is built with them, or C-9 would weaken without a word.
+    assert!(
+        t3dd_command::texts_present(),
+        "the coverage of the settings runs with the texts of the reflection (feature `descriptions`)"
+    );
     let mut incomplete = BTreeSet::new();
     let mut checked = BTreeSet::new();
     let mut to_measure = BTreeSet::new();
