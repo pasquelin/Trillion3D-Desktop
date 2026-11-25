@@ -18,7 +18,7 @@ use crate::deferred::lanes::local_handle;
 use crate::deferred::values::replace_references;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
-use crate::entity::observer::{AppliedFrom, StructureRecord};
+use crate::entity::observer::AppliedFrom;
 use crate::entity::table::Location;
 use crate::entity::world::{World, WorldCells};
 use crate::registry::ComponentKey;
@@ -26,7 +26,7 @@ use crate::registry::archetype::Archetype;
 use crate::registry::decl::{ComponentDecl, OnTargetDestroyed, Storage};
 use crate::registry::detached::DetachedColumn;
 use crate::registry::error::EcsError;
-use crate::storage::RowTarget;
+use crate::storage::{RowTarget, TakeOutAll};
 
 /// Whether the entities leave the world, or are copied.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -251,25 +251,45 @@ impl World {
         let mut localized = false;
         let mut records = core::mem::take(&mut self.records);
         records.clear();
-        let mut outcome = Ok(());
-        for placed in &placed {
-            let (Some(&section), Some(keys)) = (
-                section_ids.get(placed.section),
-                section_keys.get(placed.section),
-            ) else {
-                continue;
-            };
-            let step = match mode {
-                ExtractMode::Copy => copy_values(&self.cells, placed, section, keys, out),
-                ExtractMode::Move => move_values(self, placed, section, keys, out, &mut records),
+        let outcome = match mode {
+            ExtractMode::Copy => {
+                let mut outcome = Ok(());
+                for placed in &placed {
+                    let (Some(&section), Some(keys)) = (
+                        section_ids.get(placed.section),
+                        section_keys.get(placed.section),
+                    ) else {
+                        continue;
+                    };
+                    let step = copy_values(&self.cells, placed, section, keys, out)
+                        .and_then(|()| {
+                            localize_row(&self.cells, section, keys, out, &local, &mut dangling)
+                        })
+                        .map(|made| localized |= made);
+                    if let Err(error) = step {
+                        outcome = Err(error);
+                        break;
+                    }
+                }
+                outcome
             }
-            .and_then(|()| localize_row(&self.cells, section, keys, out, &local, &mut dangling))
-            .map(|made| localized |= made);
-            if let Err(error) = step {
-                outcome = Err(error);
-                break;
+            // One change for the whole passage: every entity moved, never copied.
+            ExtractMode::Move => {
+                let mut all = MoveAll {
+                    placed: &placed,
+                    section_ids: &section_ids,
+                    section_keys: &section_keys,
+                    out,
+                    local: &local,
+                    dangling: &mut dangling,
+                    localized: false,
+                    current: None,
+                };
+                let moved = self.take_out_all(&mut all, &mut records);
+                localized = all.localized;
+                moved
             }
-        }
+        };
         // One notice for the whole passage.
         if !records.is_empty() {
             self.notify(&records, AppliedFrom::Immediate);
@@ -401,46 +421,78 @@ fn copy_values(
     Ok(())
 }
 
-/// Moves the values of `placed` into its row of `section` of `out`, and takes the entity out
-/// of `world`: never a copy (ecs.md amendment 22 point 3).
-fn move_values(
-    world: &mut World,
-    placed: &Placed,
-    section: SectionId,
-    keys: &[(ComponentKey, ComponentKey)],
-    out: &mut CreationBatch,
-    records: &mut Vec<StructureRecord>,
-) -> Result<(), EcsError> {
-    // A marker has no value in the world: its row takes its starting value.
-    for &(key, there) in keys {
-        let decl = world.cells.types.decl(key)?;
-        if matches!(decl.storage, Storage::Dense) && !world.cells.stores.has_store(key) {
-            push_default(decl, out.column(section, there)?)?;
-        }
+/// The entities of a passage in `Move`, each moved into its row of its section of `out`:
+/// never a copy (ecs.md amendment 22 point 3), their references made local or dangling.
+struct MoveAll<'a> {
+    placed: &'a [Placed],
+    section_ids: &'a [SectionId],
+    section_keys: &'a [Vec<(ComponentKey, ComponentKey)>],
+    out: &'a mut CreationBatch,
+    local: &'a dyn Fn(EntityHandle) -> Option<(SectionId, u32)>,
+    dangling: &'a mut u32,
+    /// Whether a reference was made local.
+    localized: bool,
+    /// The section of the entity leaving, and the rank of its keys.
+    current: Option<(SectionId, usize)>,
+}
+
+impl MoveAll<'_> {
+    /// The section of the entity of rank `at`, and the rank of its keys.
+    fn section_of(&self, at: usize) -> Result<(SectionId, usize), EcsError> {
+        let placed = self.placed.get(at).ok_or(EcsError::NoSuchRow)?;
+        let section = self
+            .section_ids
+            .get(placed.section)
+            .ok_or(EcsError::NoSuchRow)?;
+        Ok((*section, placed.section))
     }
-    let mut target = MoveInto { out, section, keys };
-    world.take_out(placed.entity, &mut target, records)
+}
+
+impl TakeOutAll for MoveAll<'_> {
+    fn count(&self) -> usize {
+        self.placed.len()
+    }
+
+    fn entity(&self, at: usize) -> Option<EntityHandle> {
+        self.placed.get(at).map(|placed| placed.entity)
+    }
+
+    fn target(&mut self, cells: &WorldCells, at: usize) -> Result<&mut dyn RowTarget, EcsError> {
+        let (section, rank) = self.section_of(at)?;
+        let keys = self.section_keys.get(rank).ok_or(EcsError::NoSuchRow)?;
+        // A marker has no value in the world: its row takes its starting value.
+        for &(key, there) in keys {
+            let decl = cells.types.decl(key)?;
+            if matches!(decl.storage, Storage::Dense) && !cells.stores.has_store(key) {
+                push_default(decl, self.out.column(section, there)?)?;
+            }
+        }
+        self.current = Some((section, rank));
+        Ok(self)
+    }
+
+    fn left(&mut self, cells: &WorldCells, at: usize) -> Result<(), EcsError> {
+        let (section, rank) = self.section_of(at)?;
+        let keys = self.section_keys.get(rank).ok_or(EcsError::NoSuchRow)?;
+        let made = localize_row(cells, section, keys, self.out, self.local, self.dangling)?;
+        self.localized |= made;
+        Ok(())
+    }
+}
+
+impl RowTarget for MoveAll<'_> {
+    fn column(&mut self, key: ComponentKey) -> Option<&mut dyn DetachedColumn> {
+        let (section, rank) = self.current?;
+        let keys = self.section_keys.get(rank)?;
+        let &(_, there) = keys.iter().find(|(here, _)| *here == key)?;
+        self.out.column(section, there).ok()
+    }
 }
 
 /// The starting value of the type of `decl`, pushed in `column`.
 fn push_default(decl: &ComponentDecl, column: &mut dyn DetachedColumn) -> Result<(), EcsError> {
     let made = decl.desc.default_value.ok_or(EcsError::NoComponent)?;
     column.push_reflected(&*made()).map(drop)
-}
-
-/// The columns of one section of a batch, where an entity moved out of the world puts its
-/// values.
-struct MoveInto<'a> {
-    out: &'a mut CreationBatch,
-    section: SectionId,
-    keys: &'a [(ComponentKey, ComponentKey)],
-}
-
-impl RowTarget for MoveInto<'_> {
-    fn column(&mut self, key: ComponentKey) -> Option<&mut dyn DetachedColumn> {
-        let &(_, there) = self.keys.iter().find(|(here, _)| *here == key)?;
-        self.out.column(self.section, there).ok()
-    }
 }
 
 /// Replaces the references of the last row of `section` of `out`: to an entity of the

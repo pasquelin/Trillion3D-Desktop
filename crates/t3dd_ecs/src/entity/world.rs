@@ -51,6 +51,7 @@ use crate::registry::{ArchetypeId, ComponentKey};
 use crate::resource::{NodeResources, ResourceCells, SettingsCopies, first_draw_key};
 use crate::storage::{
     BlockIndex, Change, ChunkExclusive, LayoutsGuard, RowAt, RowTarget, StoreGuard, Stores,
+    TakeOutAll,
 };
 
 /// The memory account of the data of the components: the chunks of the columns and the pages
@@ -921,13 +922,14 @@ impl World {
         Ok(())
     }
 
-    /// Takes `entity` out of the world without its cascade: its links cleaned, its values moved
-    /// into the columns `target` gives (dropped for a type it has none for), its index freed;
-    /// its records added to `records`, for one notice of the whole passage (`World::extract`).
-    pub(crate) fn take_out(
+    /// Takes the entities of `all` out of the world without their cascade, under one change
+    /// for them all, the columns of an archetype held once: their links cleaned, their values
+    /// moved into the columns their target gives (dropped for a type it has none for), their
+    /// indexes freed; their records added to `records`, for one notice of the whole passage
+    /// (`World::extract`).
+    pub(crate) fn take_out_all(
         &mut self,
-        entity: EntityHandle,
-        target: &mut dyn RowTarget,
+        all: &mut dyn TakeOutAll,
         records: &mut Vec<StructureRecord>,
     ) -> Result<(), EcsError> {
         let Self {
@@ -939,17 +941,27 @@ impl World {
         let cells: &WorldCells = cells;
         let mut change = cells.stores.begin_change(*version)?;
         let archetypes = cells.archetypes()?;
-        let location = cells.entities()?.locate(entity)?;
-        change.hold(archetypes.get(location.archetype)?.columns())?;
-        destroy_one(
-            cells,
-            &mut change,
-            &archetypes,
-            sources,
-            entity,
-            records,
-            Some(target),
-        )
+        let mut held = None;
+        for at in 0..all.count() {
+            let entity = all.entity(at).ok_or(EcsError::NoSuchRow)?;
+            let location = cells.entities()?.locate(entity)?;
+            if held != Some(location.archetype) {
+                change.hold(archetypes.get(location.archetype)?.columns())?;
+                held = Some(location.archetype);
+            }
+            let target = all.target(cells, at)?;
+            destroy_one(
+                cells,
+                &mut change,
+                &archetypes,
+                sources,
+                entity,
+                records,
+                Some(target),
+            )?;
+            all.left(cells, at)?;
+        }
+        Ok(())
     }
 
     /// The component of type `key` of `entity`, read through the reflection. Its store is held

@@ -381,3 +381,53 @@ fn a_batch_applied_once_takes_nothing_more() -> Outcome {
     assert_eq!(world.status()?.entities, 4);
     Ok(())
 }
+
+/// A value without a starting value: the reflection cannot make one, so only a move takes it
+/// from one world to another.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_reflect::Reflect)]
+#[reflect(name = "seal.sealed")]
+pub struct Sealed {
+    pub owner: EntityHandle,
+}
+
+impl t3dd_ecs::Component for Sealed {
+    const DECL: &'static t3dd_ecs::ComponentDecl =
+        &t3dd_ecs::ComponentDecl::of_cloneable::<Sealed>();
+}
+
+/// The module `seal`.
+static SEAL_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
+    module: "seal",
+    components: &[<Sealed as t3dd_ecs::Component>::DECL],
+};
+
+#[test]
+fn extract_moves_a_value_the_reflection_cannot_make() -> Outcome {
+    let types = crate::support::types_of(&[&crate::support::GAME_TYPES, &SEAL_TYPES])?;
+    let mut from = World::new(&types, &rules(16_384))?;
+    let entity = from.create_now(&mut Bundle::at(1.0))?;
+    from.insert_now(entity, Sealed { owner: entity })?;
+    // A copy goes through the reflection: refused for this value.
+    let mut copy = CreationBatch::new(from.types());
+    let copied = from.extract(
+        &ExtractSelection::entities(&[entity], &[]),
+        ExtractMode::Copy,
+        &mut copy,
+    );
+    assert!(copied.is_err());
+    // A move takes the value itself, never a copy: it arrives, its reference made local.
+    let mut to = World::new(&types, &rules(16_384))?;
+    let (census, observer) = Census::new();
+    to.add_structure_observer(observer);
+    let mut batch = CreationBatch::new(to.types());
+    from.extract(
+        &ExtractSelection::entities(&[entity], &[]),
+        ExtractMode::Move,
+        &mut batch,
+    )?;
+    assert!(!from.contains(entity));
+    apply_all(&mut to, &mut batch)?;
+    let arrived = *census.live().first().ok_or("arrived")?;
+    assert_eq!(read::<Sealed>(&to, arrived)?.owner, arrived);
+    Ok(())
+}

@@ -494,6 +494,24 @@ pub(crate) trait RowTarget {
     ) -> Option<&mut dyn crate::registry::detached::DetachedColumn>;
 }
 
+/// Entities taken out of the world one after the other under one change
+/// (`World::take_out_all`): each entity, where its values go, and what follows its leaving.
+pub(crate) trait TakeOutAll {
+    /// The count of entities.
+    fn count(&self) -> usize;
+    /// The entity of rank `at`.
+    fn entity(&self, at: usize) -> Option<crate::entity::EntityHandle>;
+    /// Where the values of the entity of rank `at` go, made ready before it leaves.
+    fn target(
+        &mut self,
+        cells: &crate::entity::world::WorldCells,
+        at: usize,
+    ) -> Result<&mut dyn RowTarget, EcsError>;
+    /// The entity of rank `at` has left, its values moved.
+    fn left(&mut self, cells: &crate::entity::world::WorldCells, at: usize)
+    -> Result<(), EcsError>;
+}
+
 impl Change<'_> {
     /// Whether the store of `key` is a store of columns.
     pub(crate) fn has_store(&self, key: ComponentKey) -> bool {
