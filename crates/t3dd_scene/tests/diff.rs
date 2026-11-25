@@ -285,7 +285,9 @@ mod engine {
     use crate::common;
 
     use t3dd_base::StableId;
-    use t3dd_ecs::{Component, EcsFacts, EcsRules, ReflectedValues, StableIdentity, World};
+    use t3dd_ecs::{
+        Component, EcsFacts, EcsRules, FrozenTypes, ReflectedValues, StableIdentity, World,
+    };
     use t3dd_scene::compose::{
         CompositionSources, Resolution, ResolveContext, ResolveLimits, Resolver,
     };
@@ -299,6 +301,7 @@ mod engine {
     };
     use t3dd_scene::format::syntax::{SourceTree, write_source_tree};
     use t3dd_scene::format::{ReadReport, RecordReader, codes as format_codes};
+    use t3dd_scene::migrate::MigrationRegistry;
 
     use common::types::{
         Crate, Lamp, Placement, SECOND_OBJECT, migrations, one_object, read, types,
@@ -728,21 +731,34 @@ label = "box"
         source_key_max_bytes: 256,
     };
 
-    /// The canonical text of `text`: read, then written by the writer of the documents.
-    fn canonical(text: &str) -> Result<String, Box<dyn std::error::Error>> {
-        let (types, migrations) = (types()?, migrations()?);
-        let context = DocumentRead {
-            types: &types,
-            migrations: &migrations,
+    /// What a document of the test types is read with.
+    fn context<'c>(types: &'c FrozenTypes, migrations: &'c MigrationRegistry) -> DocumentRead<'c> {
+        DocumentRead {
+            types,
+            migrations,
             limits: LIMITS,
-        };
+        }
+    }
+
+    /// Reads `text` as a document.
+    fn document_of(
+        text: &str,
+        context: &DocumentRead<'_>,
+    ) -> Result<Document, Box<dyn std::error::Error>> {
         let mut document = Document::new();
         document.read(
             text,
-            &context,
+            context,
             &mut RecordReader::new(),
             &mut ReadReport::new(),
         )?;
+        Ok(document)
+    }
+
+    /// The canonical text of `text`: read, then written by the writer of the documents.
+    fn canonical(text: &str) -> Result<String, Box<dyn std::error::Error>> {
+        let (types, migrations) = (types()?, migrations()?);
+        let document = document_of(text, &context(&types, &migrations))?;
         let mut out = String::new();
         DocumentWriter::new().write_text(&document, &mut out)?;
         Ok(out)
@@ -754,13 +770,13 @@ label = "box"
         deny: &[&str],
     ) -> Result<Validation, Box<dyn std::error::Error>> {
         let (types, migrations) = (types()?, migrations()?);
-        let context = DocumentRead {
-            types: &types,
-            migrations: &migrations,
-            limits: LIMITS,
-        };
         let mut out = Validation::new();
-        Validator::new().validate_text(text, &context, check_canonical, &mut out)?;
+        Validator::new().validate_text(
+            text,
+            &context(&types, &migrations),
+            check_canonical,
+            &mut out,
+        )?;
         let rules: Vec<DenyRule<'_>> = deny
             .iter()
             .map(|text| DenyRule::parse(text))
@@ -918,19 +934,8 @@ tags = []
     #[test]
     fn a_document_compares_as_the_file_it_writes() -> Outcome {
         let (types, migrations) = (types()?, migrations()?);
-        let context = DocumentRead {
-            types: &types,
-            migrations: &migrations,
-            limits: LIMITS,
-        };
         let written = canonical(CRATE_DOCUMENT)?;
-        let mut document = Document::new();
-        document.read(
-            &written,
-            &context,
-            &mut RecordReader::new(),
-            &mut ReadReport::new(),
-        )?;
+        let document = document_of(&written, &context(&types, &migrations))?;
         let mut diff = SceneDiff::new();
         let mut from_document = SourceTree::new();
         diff.document_tree(&document, &mut from_document)?;
@@ -1009,18 +1014,7 @@ order = "a2"
     #[test]
     fn projection_diff_lists_the_authored_fields_the_world_changed() -> Outcome {
         let (types, migrations) = (types()?, migrations()?);
-        let context = DocumentRead {
-            types: &types,
-            migrations: &migrations,
-            limits: LIMITS,
-        };
-        let mut document = Document::new();
-        document.read(
-            PROJECTED,
-            &context,
-            &mut RecordReader::new(),
-            &mut ReadReport::new(),
-        )?;
+        let document = document_of(PROJECTED, &context(&types, &migrations))?;
         let key = document.key().ok_or("a document with an identity")?;
         let sources = Sources(vec![document]);
         let mut resolution = Resolution::new();

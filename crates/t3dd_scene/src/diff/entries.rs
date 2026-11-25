@@ -135,8 +135,7 @@ pub struct DiffEntry<'d> {
     pub variant: Option<&'d str>,
     /// What holds the change: the stable type name of a component, or the component an
     /// override or a track changes; the name of a table of settings; for another table, its
-    /// label (`include`, `variant`, `override`, `removed`, its path, the header line of a
-    /// block kept).
+    /// label (`include`, `variant`, `removed`), its path, or the header line of a block kept.
     pub component: Option<&'d str>,
     /// For an override or a track, the object it aims at; for an inclusion, its document;
     /// for a variant, its name; for a removal of a cell, its object. Decoded.
@@ -389,21 +388,6 @@ impl Compare<'_, '_> {
         }
         (self.sink)(&entry);
     }
-
-    /// Reports two lists of comments that differ, where `entry` says.
-    fn comments<'t>(
-        &mut self,
-        trees: &[&'t SourceTree],
-        sides: [Option<Comments>; 2],
-        entry: DiffEntry<'t>,
-    ) {
-        if let ([Some(a), Some(b)], Some(tree_a), Some(tree_b)) =
-            (sides, trees.first(), trees.get(1))
-            && !a.same_as(tree_a, &b, tree_b)
-        {
-            self.emit(trees, entry, Written::Nothing);
-        }
-    }
 }
 
 impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
@@ -479,30 +463,31 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
         let (Some(tree_a), Some(tree_b)) = (trees.first().copied(), trees.get(1).copied()) else {
             return false;
         };
-        let object = object_of(table.place);
+        // The side that holds it, for what names it.
+        let Some(held) = held_side(tree_a, tree_b, table) else {
+            return false;
+        };
         let kind = table.address.kind;
         let a = table.tables[0];
         let b = table.tables[1];
-        // The side that holds it, for what names it.
-        let (tree, held) = match (a, b) {
-            (Some(held), _) => (tree_a, held),
-            (None, Some(held)) => (tree_b, held),
-            (None, None) => return false,
-        };
         if kind == TableKind::Track {
-            self.track = Some((usize::from(a.is_none()), held));
+            self.track = Some((usize::from(a.is_none()), held.1));
         }
         let owner = self.owner_of(trees, kind);
-        let mut named = name_entry((tree, &held), table, object, owner);
-        named.kind = DiffEntryKind::CommentChanged;
-        self.comments(
-            trees,
-            [
-                a.map(|table| Comments::of_table(&table)),
-                b.map(|table| Comments::of_table(&table)),
-            ],
-            named,
-        );
+        let object = object_of(table.place);
+        // What names the table, looked up only for an entry it reports.
+        let named = |kind: DiffEntryKind| {
+            let mut entry = name_entry((held.0, &held.1), table, object, owner);
+            entry.kind = kind;
+            entry
+        };
+        if comments_differ(
+            (tree_a, a.map(|table| Comments::of_table(&table))),
+            (tree_b, b.map(|table| Comments::of_table(&table))),
+        ) {
+            let entry = named(DiffEntryKind::CommentChanged);
+            self.emit(trees, entry, Written::Nothing);
+        }
         match kind {
             TableKind::Head
             | TableKind::ObjectKeys
@@ -512,20 +497,19 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
             TableKind::Component => match (a, b) {
                 (Some(a), Some(b)) => {
                     if a.version != b.version {
-                        named.kind = DiffEntryKind::ComponentMigrated;
                         let versions = Written::Versions(Some(a.version), Some(b.version));
-                        self.emit(trees, named, versions);
+                        self.emit(trees, named(DiffEntryKind::ComponentMigrated), versions);
                     }
                     true
                 }
                 (Some(a), None) => {
-                    named.kind = DiffEntryKind::ComponentRemoved;
-                    self.emit(trees, named, Written::Versions(Some(a.version), None));
+                    let versions = Written::Versions(Some(a.version), None);
+                    self.emit(trees, named(DiffEntryKind::ComponentRemoved), versions);
                     false
                 }
                 _ => {
-                    named.kind = DiffEntryKind::ComponentAdded;
-                    self.emit(trees, named, Written::Versions(None, Some(held.version)));
+                    let versions = Written::Versions(None, Some(held.1.version));
+                    self.emit(trees, named(DiffEntryKind::ComponentAdded), versions);
                     false
                 }
             },
@@ -533,7 +517,7 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
                 let same =
                     matches!((a, b), (Some(a), Some(b)) if tree_a.name(&a) == tree_b.name(&b));
                 if !same {
-                    named.kind = DiffEntryKind::TableChanged;
+                    let mut named = named(DiffEntryKind::TableChanged);
                     named.before = a.map(|a| tree_a.name(&a));
                     named.after = b.map(|b| tree_b.name(&b));
                     self.emit(trees, named, Written::Nothing);
@@ -543,7 +527,7 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
             _ => match (a, b) {
                 (Some(_), Some(_)) => true,
                 _ => {
-                    named.kind = one_sided(kind, a.is_some());
+                    let mut named = named(one_sided(kind, a.is_some()));
                     if kind == TableKind::Curve {
                         named.key = Some("curve");
                         named.before = a.and_then(|a| shown(tree_a, &a, "kind"));
@@ -563,55 +547,81 @@ impl<'t> TreeVisitor<'t> for Compare<'_, '_> {
         let (Some(tree_a), Some(tree_b)) = (trees.first().copied(), trees.get(1).copied()) else {
             return;
         };
-        let kind = table.address.kind;
-        let object = object_of(table.place);
-        let held = match (table.tables[0], table.tables[1]) {
-            (Some(held), _) => (tree_a, held),
-            (None, Some(held)) => (tree_b, held),
-            (None, None) => return,
+        let Some(held) = held_side(tree_a, tree_b, table) else {
+            return;
         };
+        let kind = table.address.kind;
         let (a, b) = (entry.entries[0], entry.entries[1]);
-        let owner = self.owner_of(trees, kind);
-        let mut named = name_entry((held.0, &held.1), table, object, owner);
-        match kind {
-            TableKind::Head | TableKind::Meta | TableKind::ObjectKeys => {
-                named.field = Some(entry.key)
-            }
-            TableKind::Settings | TableKind::Component => named.field = Some(entry.key),
-            _ => named.key = Some(entry.key),
-        }
-        named.kind = DiffEntryKind::CommentChanged;
-        self.comments(
-            trees,
-            [
-                a.map(|entry| Comments::of_entry(&entry)),
-                b.map(|entry| Comments::of_entry(&entry)),
-            ],
-            named,
+        let comments = comments_differ(
+            (tree_a, a.map(|entry| Comments::of_entry(&entry))),
+            (tree_b, b.map(|entry| Comments::of_entry(&entry))),
         );
         let before = a.map(|a| tree_a.value(&a));
         let after = b.map(|b| tree_b.value(&b));
-        if before == after {
+        let written = if before == after {
+            None
+        } else {
+            match kind {
+                // An entry of its own reports these.
+                TableKind::ObjectKeys if OBJECT_OWN_KEYS.contains(&entry.key) => None,
+                TableKind::ObjectOverride
+                | TableKind::VariantOverride
+                | TableKind::Override
+                | TableKind::Track
+                    if ADDRESS_KEYS.contains(&entry.key) =>
+                {
+                    None
+                }
+                TableKind::Curve => Some(Written::CurveKey),
+                _ => Some(Written::Nothing),
+            }
+        };
+        if !comments && written.is_none() {
+            // Most entries: nothing to name.
             return;
         }
-        let written = match kind {
-            TableKind::ObjectKeys if OBJECT_OWN_KEYS.contains(&entry.key) => return,
-            TableKind::ObjectOverride
-            | TableKind::VariantOverride
-            | TableKind::Override
-            | TableKind::Track
-                if ADDRESS_KEYS.contains(&entry.key) =>
-            {
-                return;
-            }
-            TableKind::Curve => Written::CurveKey,
-            _ => Written::Nothing,
-        };
-        named.kind = changed(kind);
-        named.before = before;
-        named.after = after;
-        self.emit(trees, named, written);
+        let owner = self.owner_of(trees, kind);
+        let mut named = name_entry((held.0, &held.1), table, object_of(table.place), owner);
+        match kind {
+            TableKind::Head
+            | TableKind::Meta
+            | TableKind::ObjectKeys
+            | TableKind::Settings
+            | TableKind::Component => named.field = Some(entry.key),
+            _ => named.key = Some(entry.key),
+        }
+        if comments {
+            named.kind = DiffEntryKind::CommentChanged;
+            self.emit(trees, named, Written::Nothing);
+        }
+        if let Some(written) = written {
+            named.kind = changed(kind);
+            named.before = before;
+            named.after = after;
+            self.emit(trees, named, written);
+        }
     }
+}
+
+/// The first of the two trees that holds the table `sides`, with its table: what names it.
+fn held_side<'t>(
+    tree_a: &'t SourceTree,
+    tree_b: &'t SourceTree,
+    sides: &TableSides<'_>,
+) -> Option<(&'t SourceTree, Table)> {
+    match (sides.tables[0], sides.tables[1]) {
+        (Some(table), _) => Some((tree_a, table)),
+        (None, Some(table)) => Some((tree_b, table)),
+        (None, None) => None,
+    }
+}
+
+/// Whether the comments of an element both trees hold differ.
+fn comments_differ(
+    (tree_a, a): (&SourceTree, Option<Comments>),
+    (tree_b, b): (&SourceTree, Option<Comments>),
+) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if !a.same_as(tree_a, &b, tree_b))
 }
 
 /// The object a table of `place` belongs to.
@@ -655,17 +665,6 @@ fn one_sided(kind: TableKind, removed: bool) -> DiffEntryKind {
     }
 }
 
-/// The label of a table of the header or of the end that names no component.
-fn label(kind: TableKind) -> Option<&'static str> {
-    match kind {
-        TableKind::Include => Some("include"),
-        TableKind::Variant | TableKind::VariantOverride => Some("variant"),
-        TableKind::Override => Some("override"),
-        TableKind::Removed => Some("removed"),
-        _ => None,
-    }
-}
-
 /// An entry about the table `table` of `tree`: what names it filled in; a curve named by
 /// the track that owns it.
 fn name_entry<'t>(
@@ -696,16 +695,17 @@ fn name_entry<'t>(
             address(tree, table, &mut entry);
             entry.variant = Some(variant);
         }
+        // A table of the header that names no component: its label.
         TableKind::Include => {
-            entry.component = label(kind);
+            entry.component = Some("include");
             entry.target = shown(tree, table, "document");
         }
         TableKind::Variant => {
-            entry.component = label(kind);
+            entry.component = Some("variant");
             entry.target = shown(tree, table, "name");
         }
         TableKind::Removed => {
-            entry.component = label(kind);
+            entry.component = Some("removed");
             entry.target = shown(tree, table, "target");
         }
         TableKind::Head | TableKind::ObjectKeys | TableKind::Meta => {}

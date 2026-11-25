@@ -86,6 +86,8 @@ pub struct ProjectionDiffReport {
 pub struct ProjectionDiff {
     /// The components of the object compared.
     keys: Vec<ComponentKey>,
+    /// The types of role `authored` an entity may carry beyond its object, for one comparison.
+    authored: Vec<ComponentKey>,
     /// One value per type, written from the document: made once, reused.
     values: FastMap<ComponentKey, Box<dyn Reflect>>,
     scratch: ValueScratch,
@@ -120,6 +122,17 @@ impl ProjectionDiff {
         };
         let mut report = ProjectionDiffReport::default();
         let wanted = |key: ComponentKey| types.is_none_or(|types| types.contains(&key));
+        // The types an entity may carry beyond its object: asked for, of role `authored`, not
+        // derived from the keys of the object. Found once, not per object.
+        self.authored.clear();
+        for key in frozen.keys() {
+            if wanted(key)
+                && !derived.contains(&Some(key))
+                && matches!(frozen.decl(key)?.role, Role::Authored)
+            {
+                self.authored.push(key);
+            }
+        }
         for index in 0..u32::try_from(resolution.len()).unwrap_or(u32::MAX) {
             let Some(object) = resolution.object(index) else {
                 break;
@@ -145,34 +158,28 @@ impl ProjectionDiff {
                     keys.push(key);
                 }
             })?;
+            let object = Compared {
+                resolution,
+                sources,
+                index,
+                id,
+                entity,
+            };
             for at in 0..self.keys.len() {
                 let Some(&key) = self.keys.get(at) else {
                     break;
                 };
-                let name = frozen.name_of(key);
                 if !world.has(entity, key)? {
                     let mut missing =
                         difference(ProjectionDifferenceKind::ComponentMissing, id, Some(entity));
-                    missing.component = Some(name);
+                    missing.component = Some(frozen.name_of(key));
                     given(missing);
                     continue;
                 }
-                let object = Compared {
-                    resolution,
-                    sources,
-                    index,
-                    id,
-                    entity,
-                };
                 self.compare(&object, key, &mut ids, &mut given)?;
             }
-            for key in frozen.keys() {
-                let extra = wanted(key)
-                    && !derived.contains(&Some(key))
-                    && !self.keys.contains(&key)
-                    && matches!(frozen.decl(key)?.role, Role::Authored)
-                    && world.has(entity, key)?;
-                if extra {
+            for &key in &self.authored {
+                if !self.keys.contains(&key) && world.has(entity, key)? {
                     let mut found =
                         difference(ProjectionDifferenceKind::ComponentExtra, id, Some(entity));
                     found.component = Some(frozen.name_of(key));
