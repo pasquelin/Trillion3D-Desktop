@@ -14,6 +14,28 @@ pub(crate) use crate::commands::declared::PAGE_SIZE_MAX;
 pub(crate) const NAME_BYTES: u32 = 31;
 const _: () = assert!(NAME_BYTES as usize == t3dd_base::NAME_KEY_MAX_BYTES);
 
+// The bounds of the arguments below are limits of the protocol, written once each: what a call
+// may carry, not settings of behaviour (`docs/design/reglages.md`, amendment 18, point 15).
+
+/// The bytes of a name of setting at most, its address included (`calls.steps@world`): a name
+/// of the catalogue is a few tens of bytes; a longer text names nothing.
+pub(crate) const SETTING_NAME_BYTES: u32 = 256;
+
+/// The bytes of a name of fact at most (`cpu.allowed_units`): a fact is named by the engine, in
+/// a few tens of bytes.
+pub(crate) const FACT_NAME_BYTES: u32 = 128;
+
+/// The bytes of the text of a search at most: a few words, never a document.
+pub(crate) const SEARCH_BYTES: u32 = 1024;
+
+/// The bytes of a path, `root:path`, at most: the longest path the systems take (`PATH_MAX`
+/// of POSIX, 4 096 bytes), the one the default of `setting.max_text_bytes` follows (§9).
+pub(crate) const PATH_BYTES: u32 = 4096;
+
+/// The greatest number of a world: that of its identity (`TrackId`, on 16 bits).
+pub(crate) const TRACK_MAX: u32 = 65_535;
+const _: () = assert!(TRACK_MAX as usize == u16::MAX as usize);
+
 /// The arguments of a command that reads or changes some settings: by name, by prefix, or all.
 #[t3dd_command::command_args]
 #[reflect(name = "setting.names_args", default)]
@@ -33,7 +55,7 @@ pub struct NamesArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NameArgs {
     /// The setting, with its address when it has one (`name@world`).
-    #[reflect(length(1..=256))]
+    #[reflect(length(1..=SETTING_NAME_BYTES))]
     pub name: String,
 }
 
@@ -103,7 +125,7 @@ pub struct ListResult {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SearchArgs {
     /// What the setting does, in common words.
-    #[reflect(length(1..=1024))]
+    #[reflect(length(1..=SEARCH_BYTES))]
     pub query: String,
     /// The hits at most; the page of `setting.list_page_size` frozen with the catalogue when
     /// 0.
@@ -385,7 +407,7 @@ pub struct PendingResult {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SetArgs {
     /// The setting, with its address when it has one (`name@world`, `name@user:<profile>`).
-    #[reflect(length(1..=256))]
+    #[reflect(length(1..=SETTING_NAME_BYTES))]
     pub name: String,
     /// The value, as on the command line: JSON (`4`, `true`, `"fast"`, `[1, 2]`), a plain text
     /// (`fast`, `24000/1001`), or `auto` for the rule of a derived default.
@@ -423,7 +445,7 @@ pub struct Cleared {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FactArg {
     /// The fact.
-    #[reflect(length(1..=128))]
+    #[reflect(length(1..=FACT_NAME_BYTES))]
     pub name: String,
     /// Its value, as on the command line: `true`, `8`, `0.5`, `macos`.
     pub value: String,
@@ -496,7 +518,7 @@ pub struct FactList {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NamedValue {
     /// The setting.
-    #[reflect(length(1..=256))]
+    #[reflect(length(1..=SETTING_NAME_BYTES))]
     pub name: String,
     /// Its value, as on the command line.
     pub value: String,
@@ -508,6 +530,7 @@ pub struct NamedValue {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImportArgs {
     /// A file of settings, `.json` or `.toml`, as `root:path` (`project:settings/a.toml`).
+    #[reflect(length(1..=PATH_BYTES))]
     pub path: Option<String>,
     /// Values, when no file is named.
     pub values: Vec<NamedValue>,
@@ -558,6 +581,7 @@ pub struct UserCreateArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct UserArgs {
     /// The profile; the file of the user itself when absent (`setting.user.save`).
+    #[reflect(length(1..=NAME_BYTES))]
     pub profile: Option<String>,
 }
 
@@ -639,6 +663,7 @@ pub struct SaveArgs {
     /// The file.
     pub to: SaveTarget,
     /// The platform, for `to: platform`.
+    #[reflect(length(1..=NAME_BYTES))]
     pub platform: Option<String>,
     /// Whether the values stay in the session too.
     pub keep_in_session: bool,
@@ -668,7 +693,7 @@ pub struct FileWritten {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectSetArgs {
     /// The setting; a selector to choose a profile.
-    #[reflect(length(1..=256))]
+    #[reflect(length(1..=SETTING_NAME_BYTES))]
     pub name: String,
     /// The value, as on the command line.
     pub value: String,
@@ -694,7 +719,7 @@ pub struct PlatformSetArgs {
     #[reflect(length(1..=NAME_BYTES))]
     pub platform: String,
     /// The setting.
-    #[reflect(length(1..=256))]
+    #[reflect(length(1..=SETTING_NAME_BYTES))]
     pub name: String,
     /// The value, as on the command line; none to set a limit only.
     pub value: Option<String>,
@@ -724,7 +749,7 @@ pub struct PlatformClearArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConditionArg {
     /// The fact.
-    #[reflect(length(1..=128))]
+    #[reflect(length(1..=FACT_NAME_BYTES))]
     pub fact: String,
     /// The value it equals, as on the command line; or bounds.
     pub equals: Option<String>,
@@ -742,8 +767,10 @@ pub struct PlatformPosition {
     /// First: every later platform wins over it.
     pub first: bool,
     /// Before this platform.
+    #[reflect(length(1..=NAME_BYTES))]
     pub before: Option<String>,
     /// After this platform; last when nothing is said.
+    #[reflect(length(1..=NAME_BYTES))]
     pub after: Option<String>,
 }
 
@@ -812,14 +839,16 @@ pub struct OrderArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfileWriteArgs {
     /// The selector that chooses it.
-    #[reflect(length(1..=256))]
+    #[reflect(length(1..=SETTING_NAME_BYTES))]
     pub selector: String,
     /// The profile.
     #[reflect(length(1..=NAME_BYTES))]
     pub profile: String,
     /// The file, as `root:path`; `settings/profiles/<selector>.toml` of the project when absent.
+    #[reflect(length(1..=PATH_BYTES))]
     pub file: Option<String>,
     /// Its parent; `""` removes it.
+    #[reflect(length(0..=NAME_BYTES))]
     pub extends: Option<String>,
     /// The free profiles it comes after, the whole list.
     pub after: Option<Vec<String>>,
@@ -833,7 +862,7 @@ pub struct ProfileWriteArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfileClearArgs {
     /// The selector.
-    #[reflect(length(1..=256))]
+    #[reflect(length(1..=SETTING_NAME_BYTES))]
     pub selector: String,
     /// The profile.
     #[reflect(length(1..=NAME_BYTES))]
@@ -850,7 +879,7 @@ pub struct ProfileClearArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfileArgs {
     /// The selector.
-    #[reflect(length(1..=256))]
+    #[reflect(length(1..=SETTING_NAME_BYTES))]
     pub selector: String,
     /// The profile.
     #[reflect(length(1..=NAME_BYTES))]
@@ -863,6 +892,7 @@ pub struct ProfileArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfileListArgs {
     /// Only the profiles of this selector.
+    #[reflect(length(1..=SETTING_NAME_BYTES))]
     pub selector: Option<String>,
 }
 
@@ -872,7 +902,7 @@ pub struct ProfileListArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProfileDiffArgs {
     /// The selector.
-    #[reflect(length(1..=256))]
+    #[reflect(length(1..=SETTING_NAME_BYTES))]
     pub selector: String,
     /// One profile.
     #[reflect(length(1..=NAME_BYTES))]
@@ -1007,7 +1037,7 @@ pub struct SelectorRow {
     #[reflect(untrusted)]
     pub chosen: String,
     /// The source of the choice.
-    #[reflect(trusted)]
+    #[reflect(untrusted)]
     pub source: String,
     /// The worlds, outputs or profiles that choose another profile.
     #[reflect(untrusted)]
@@ -1091,6 +1121,7 @@ pub struct FileList {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PathArgs {
     /// The file, as `root:path` (`project:settings/project.toml`).
+    #[reflect(length(1..=PATH_BYTES))]
     pub path: Option<String>,
 }
 
@@ -1100,15 +1131,16 @@ pub struct PathArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MergeArgs {
     /// The common version, as `root:path`.
-    #[reflect(length(1..=4096))]
+    #[reflect(length(1..=PATH_BYTES))]
     pub base: String,
     /// Our version.
-    #[reflect(length(1..=4096))]
+    #[reflect(length(1..=PATH_BYTES))]
     pub ours: String,
     /// Their version.
-    #[reflect(length(1..=4096))]
+    #[reflect(length(1..=PATH_BYTES))]
     pub theirs: String,
     /// Where the merge is written; nothing is written when absent.
+    #[reflect(length(1..=PATH_BYTES))]
     pub out: Option<String>,
 }
 
@@ -1196,6 +1228,7 @@ pub enum ExportInclude {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportArgs {
     /// Where the export is written, as `root:path` ending in `.json`; answered when absent.
+    #[reflect(length(1..=PATH_BYTES))]
     pub path: Option<String>,
     /// Which values.
     pub include: ExportInclude,
@@ -1240,6 +1273,7 @@ pub struct DiffSide {
     /// `platform:<name>`.
     pub source: Option<String>,
     /// A file of settings, as `root:path`.
+    #[reflect(length(1..=PATH_BYTES))]
     pub file: Option<String>,
     /// An export, as `setting.export` answers it: the values by name.
     pub export: Vec<NamedValue>,
@@ -1302,7 +1336,7 @@ pub struct MachineCheck {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FingerprintArgs {
     /// The world, by number; the main one when absent.
-    #[reflect(range(0..=65_535))]
+    #[reflect(range(0..=TRACK_MAX))]
     pub track: Option<u32>,
 }
 
@@ -1325,6 +1359,7 @@ pub struct FingerprintResult {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SchemaGenerateArgs {
     /// Where, in the project; `.t3dd/schema/settings.schema.json` when absent.
+    #[reflect(length(1..=PATH_BYTES))]
     pub path: Option<String>,
 }
 

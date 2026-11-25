@@ -203,6 +203,179 @@ fn untrusted<T: Reflected>(name: &str) -> bool {
         .is_some_and(|field| field.flags.contains(FieldFlags::UNTRUSTED))
 }
 
+/// Every text field of the results of the commands `setting.*`, by the name of the type that
+/// holds it and its own, with whether it is marked untrusted: the marks of every field, read
+/// as the schema reads them (an item of a list or an optional value takes the mark of its
+/// field).
+fn text_marks() -> std::collections::BTreeSet<(&'static str, &'static str, bool)> {
+    fn visit_type(
+        desc: &'static t3dd_reflect::TypeDesc,
+        out: &mut std::collections::BTreeSet<(&'static str, &'static str, bool)>,
+        depth: usize,
+    ) {
+        if depth > 32 {
+            return;
+        }
+        let fields: Vec<&'static t3dd_reflect::FieldDesc> = match desc.kind {
+            t3dd_reflect::TypeKind::Struct => desc.fields.iter().collect(),
+            t3dd_reflect::TypeKind::Enum => desc
+                .variants
+                .iter()
+                .flat_map(|variant| variant.fields)
+                .collect(),
+            t3dd_reflect::TypeKind::Tuple | t3dd_reflect::TypeKind::Opaque => {
+                if let Some(item) = desc.item() {
+                    visit_type(item.type_desc(), out, depth + 1);
+                } else if desc.is_wrapper()
+                    && let Some(field) = desc.fields.first()
+                {
+                    visit_type(field.type_desc(), out, depth + 1);
+                }
+                return;
+            }
+        };
+        for field in fields {
+            if matches!(
+                field.item_kind,
+                t3dd_reflect::ValueKind::Text | t3dd_reflect::ValueKind::Name
+            ) {
+                out.insert((
+                    desc.stable_name,
+                    field.name,
+                    field.flags.contains(FieldFlags::UNTRUSTED),
+                ));
+            } else {
+                visit_type(field.type_desc(), out, depth + 1);
+            }
+        }
+    }
+    let mut marks = std::collections::BTreeSet::new();
+    for decl in SETTING_COMMANDS.commands {
+        visit_type(decl.result, &mut marks, 0);
+    }
+    marks
+}
+
+/// The mark each text field of the results must carry: `true` for what a person or a file
+/// wrote (a value, a path, an entry or a name read from a file, a platform, a user profile),
+/// `false` for what the code of the engine wrote (a name declared, a code, a kind, a moment).
+/// A field added to a result is added here, its mark chosen (`docs/design/reglages.md`,
+/// amendment 18, points 9 and 15).
+const TEXT_MARKS: &[(&str, &str, bool)] = &[
+        ("setting.candidate", "origin", false),
+        ("setting.candidate", "position", true),
+        ("setting.candidate", "value", true),
+        ("setting.conflict", "base", true),
+        ("setting.conflict", "name", true),
+        ("setting.conflict", "ours", true),
+        ("setting.conflict", "section", true),
+        ("setting.conflict", "theirs", true),
+        ("setting.coverage_result", "to_measure", false),
+        ("setting.coverage_row", "lacks", false),
+        ("setting.coverage_row", "name", false),
+        ("setting.description", "default", false),
+        ("setting.description", "default_origin", false),
+        ("setting.description", "default_reads", false),
+        ("setting.description", "description", false),
+        ("setting.description", "group", false),
+        ("setting.description", "kind", false),
+        ("setting.description", "limit_max", true),
+        ("setting.description", "limit_min", true),
+        ("setting.description", "module", false),
+        ("setting.description", "name", false),
+        ("setting.description", "reason", false),
+        ("setting.description", "rebuilds", false),
+        ("setting.description", "renamed_from", false),
+        ("setting.description", "schema", false),
+        ("setting.description", "scope", false),
+        ("setting.description", "since", false),
+        ("setting.description", "sources", false),
+        ("setting.description", "takes_effect", false),
+        ("setting.description", "unit", false),
+        ("setting.description", "writer", false),
+        ("setting.difference", "a", true),
+        ("setting.difference", "b", true),
+        ("setting.difference", "name", true),
+        ("setting.export_result", "written", true),
+        ("setting.exported", "name", false),
+        ("setting.exported", "position", true),
+        ("setting.exported", "value", true),
+        ("setting.fact_row", "name", false),
+        ("setting.fact_row", "provider", false),
+        ("setting.fact_row", "value", true),
+        ("setting.facts_result", "unknown", true),
+        ("setting.file_row", "fingerprint", false),
+        ("setting.file_row", "format", false),
+        ("setting.file_row", "path", true),
+        ("setting.file_row", "source", false),
+        ("setting.file_written", "files", true),
+        ("setting.finding", "code", false),
+        ("setting.finding", "file", true),
+        ("setting.finding", "message", true),
+        ("setting.fingerprint_result", "fingerprint", false),
+        ("setting.fingerprint_result", "names", false),
+        ("setting.get_result", "next", false),
+        ("setting.list_result", "next", false),
+        ("setting.machine_row", "clamped", false),
+        ("setting.machine_row", "machine", false),
+        ("setting.machine_row", "platforms", true),
+        ("setting.merge_result", "written", true),
+        ("setting.migrate_result", "path", true),
+        ("setting.migrated_entry", "from", true),
+        ("setting.migrated_entry", "to", true),
+        ("setting.migrated_entry", "value", true),
+        ("setting.pending_row", "name", false),
+        ("setting.pending_row", "running", true),
+        ("setting.pending_row", "target", true),
+        ("setting.pending_row", "waiting", true),
+        ("setting.pending_row", "waits_for", false),
+        ("setting.platform_row", "file", true),
+        ("setting.platform_row", "limits", true),
+        ("setting.platform_row", "platform", true),
+        ("setting.platform_row", "reasons", true),
+        ("setting.profile_row", "after", true),
+        ("setting.profile_row", "extends", true),
+        ("setting.profile_row", "file", true),
+        ("setting.profile_row", "profile", true),
+        ("setting.profile_row", "selector", false),
+        ("setting.profile_value", "name", false),
+        ("setting.profile_value", "origin", true),
+        ("setting.profile_value", "value", true),
+        ("setting.refused_entry", "code", false),
+        ("setting.refused_entry", "message", true),
+        ("setting.refused_entry", "name", true),
+        ("setting.row", "kind", false),
+        ("setting.row", "name", false),
+        ("setting.row", "source", true),
+        ("setting.row", "unit", false),
+        ("setting.row", "value", true),
+        ("setting.schema_result", "fingerprint", false),
+        ("setting.schema_result", "schema", false),
+        ("setting.schema_written", "fingerprint", false),
+        ("setting.schema_written", "path", true),
+        ("setting.search_hit", "name", false),
+        ("setting.search_hit", "summary", false),
+        ("setting.selector_row", "chooses", false),
+        ("setting.selector_row", "chosen", true),
+        ("setting.selector_row", "departing", true),
+        ("setting.selector_row", "name", false),
+        ("setting.selector_row", "profiles", true),
+        ("setting.selector_row", "source", true),
+        ("setting.state", "derived_reads", false),
+        ("setting.state", "limit", true),
+        ("setting.state", "name", false),
+        ("setting.state", "position", true),
+        ("setting.state", "running", true),
+        ("setting.state", "target", true),
+        ("setting.state", "value", true),
+        ("setting.state", "waits_for", false),
+        ("setting.user_created", "profile", true),
+        ("setting.user_row", "file", true),
+        ("setting.user_row", "profile", true),
+        ("setting.user_saved", "path", true),
+        ("setting.written", "masked_by", true),
+];
+
 #[test]
 fn export_marks_file_texts_untrusted() {
     for decl in SETTING_COMMANDS.commands {
@@ -231,6 +404,39 @@ fn export_marks_file_texts_untrusted() {
     assert!(untrusted::<CandidateRow>("position"));
     assert!(untrusted::<PendingRow>("target"));
     assert!(untrusted::<SelectorRow>("departing"));
+    assert!(untrusted::<SelectorRow>("source"));
+    // Every text field, its mark: not only that it has one.
+    let expected: std::collections::BTreeSet<(&str, &str, bool)> =
+        TEXT_MARKS.iter().copied().collect();
+    let marks = text_marks();
+    let wrong: Vec<_> = marks.symmetric_difference(&expected).collect();
+    assert!(wrong.is_empty(), "marks not as expected: {wrong:?}");
+}
+
+#[test]
+fn an_optional_name_too_long_is_refused_as_an_argument() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    // A name of platform one byte longer than a name holds, given where nothing reads it.
+    let long = "p".repeat(usize::try_from(t3dd_base::NAME_KEY_MAX_BYTES)? + 1);
+    let save = host.run(
+        "setting.save",
+        &format!(r#"{{"names":["calls.count"],"to":"user","platform":"{long}"}}"#),
+    );
+    assert_eq!(
+        save.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{save:?}"
+    );
+    // Nothing done: the value stays in the session.
+    let get = host.run("setting.get", r#"{"names":["calls.count"]}"#);
+    let get = get.result_as::<GetResult>().ok_or("a state")?;
+    assert_eq!(get.states.first().ok_or("one state")?.position, "session");
+    Ok(())
 }
 
 #[test]
