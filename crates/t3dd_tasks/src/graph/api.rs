@@ -641,35 +641,97 @@ mod tests {
         }
     }
 
-    /// A run played to its end by the attached thread alone: it cuts its node in halves, puts
-    /// them in its own queue and takes the last one back itself, then leaves its wait on the
-    /// run ended, without a take that finds its queue empty. The bit of its queue leaves the
-    /// mask all the same, and nothing of a frame is in flight after: the speed probe and the
-    /// measure of the levels may run at the next sleep of a frame worker.
+    /// A graph of one parallel node of eight blocks that does nothing, in `band`.
+    fn halves(band: Band) -> GraphSpec {
+        let mut node = NodeSpec::new(
+            "halves",
+            t3dd_base::ModuleName("test"),
+            NodeKind::Parallel(Box::new(Halves)),
+        );
+        node.band = band;
+        GraphSpec::new("test", vec![node])
+    }
+
+    /// A run played to its end by the attached thread alone, in each band of a frame: it cuts
+    /// its node in halves, puts them in its own queue and takes the last one back itself, then
+    /// leaves its wait on the run ended, without a take that finds its queue empty. The bit of
+    /// its queue leaves the mask all the same, and nothing of a frame is in flight after: the
+    /// speed probe and the measure of the levels may run at the next sleep of a frame worker.
     #[test]
     fn nothing_of_a_frame_in_flight_after_a_run_on_the_attached_thread() {
+        for band in [Band::Frame, Band::Urgent] {
+            let (scheduler, mut me) = started(0);
+            let Ok(slot) = scheduler.reserve_graph_slot() else {
+                panic!("no slot");
+            };
+            install_in(&scheduler, slot, halves(band));
+            let Ok(ticket) = me.run_graph(slot, band, VersionBase(0)) else {
+                panic!("refused");
+            };
+            assert_eq!(me.wait(ticket), Ok(RunWait::Finished(RunOutcome::Done)));
+            assert!(
+                scheduler.shared.band_masks[band.index()].is_empty(Ordering::Acquire),
+                "the bit of its queue left the mask: {band:?}"
+            );
+            assert!(!scheduler.shared.frame_queued(), "{band:?}");
+            assert!(!scheduler.shared.frame_in_flight(), "{band:?}");
+        }
+    }
+
+    /// An attached thread that plays a run by pumps of no budget, one task each: the pump that
+    /// takes back the last task of its own queue stops on its budget, and the bit of that
+    /// queue leaves the mask there.
+    #[test]
+    fn a_pump_stopped_on_its_budget_leaves_no_bit() {
         let (scheduler, mut me) = started(0);
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
-        install_in(
-            &scheduler,
-            slot,
-            GraphSpec::new(
-                "test",
-                vec![NodeSpec::new(
-                    "halves",
-                    t3dd_base::ModuleName("test"),
-                    NodeKind::Parallel(Box::new(Halves)),
-                )],
-            ),
-        );
-        run_once(&mut me, slot);
+        install_in(&scheduler, slot, halves(Band::Frame));
+        let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        let mut pumps = 0_u32;
+        while me.is_done(ticket).is_none() {
+            pumps += 1;
+            assert!(pumps < 1_000, "the run ends");
+            let report = me.pump(t3dd_base::NanoDuration(0));
+            assert!(report.ran > 0, "a task at each pump");
+        }
         assert!(
             scheduler.shared.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire),
             "the bit of its queue left the mask"
         );
+    }
+
+    /// An attached thread that launches a run and never comes back to its queue — neither
+    /// pump nor wait (amendment 14 points 1 and 4): a frame worker steals its task of start,
+    /// and the bit of its queue stays posed. Once the run ended, nothing of a frame waits all
+    /// the same: the work of the background does not give the hand back at every element,
+    /// and the measure of the levels is not cut.
+    #[test]
+    fn a_bit_left_by_a_thread_that_never_comes_back_says_nothing() {
+        let (scheduler, mut me) = started(1);
+        let Ok(slot) = scheduler.reserve_graph_slot() else {
+            panic!("no slot");
+        };
+        install_in(&scheduler, slot, halves(Band::Frame));
+        let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        let mut tries = 0_u32;
+        while me.is_done(ticket).is_none() || scheduler.shared.runs_open.load(Ordering::Acquire) > 0
+        {
+            tries += 1;
+            assert!(tries < 60_000, "the run ends");
+            std::thread::sleep(core::time::Duration::from_millis(1));
+        }
+        assert!(
+            !scheduler.shared.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire),
+            "the bit of the queue of the thread stays posed"
+        );
         assert!(!scheduler.shared.frame_queued(), "no task of a frame waits");
         assert!(!scheduler.shared.frame_in_flight());
+        drop(me);
     }
 }

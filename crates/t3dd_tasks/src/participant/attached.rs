@@ -287,6 +287,9 @@ impl AttachedThread {
             run_found(shared, place, arena, &mut self.stage, found);
             ran += 1;
             if shared.clock.now().saturating_since(started) >= budget {
+                // It may stop on a task it took back from its own queue: the bit of that
+                // queue, empty now, leaves its mask here.
+                shared.clear_frame_bits(place);
                 return PumpReport { ran, idle: false };
             }
         }
