@@ -3,15 +3,21 @@
 //! by one chunk, never by moving its rows. Each chunk is a cell of its own, borrowed without
 //! waiting (form B): two tasks write two chunks of one column at once.
 //!
-//! Private to the storage: nothing outside `src/storage` names these types.
+//! Beside its rows, a chunk holds its switches and the marks of its changes (`ChunkMeta`,
+//! docs/design/ecs.md §3.6): one borrow takes both. The storage keeps the marks in step with
+//! the rows it moves; the meaning of the marks is the business of `src/change`, which the
+//! filters of the queries read through the gate. Every other type here is private to the
+//! storage.
 
 use core::any::Any;
 use core::mem;
+use core::sync::atomic::AtomicU64;
 
-use atomic_refcell::AtomicRefCell;
+use atomic_refcell::{AtomicRef, AtomicRefCell};
 use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_reflect::{Reflect, Reflected};
 
+use crate::change::marks::{ChunkMarks, WORD_ROWS, bit_rank};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::BundleValue;
 use crate::registry::detached::value_from_source;
@@ -24,23 +30,30 @@ const SWITCH_WORD_BITS: u32 = u64::BITS;
 /// No column for an archetype, in `DenseStore::column_of_archetype`.
 const NO_COLUMN: u32 = u32::MAX;
 
-/// One chunk of a column: its rows, and, for a type with a switch, one bit per row and the
-/// count of bits on.
-pub(super) struct Chunk<T> {
-    rows: Vec<T>,
+/// What a chunk holds beside its rows: one bit per row and the count of bits on, for a type
+/// with a switch, and the marks of its changes. Read by the filters of a query without the
+/// rows.
+#[derive(Debug)]
+pub(crate) struct ChunkMeta {
     switches: Vec<u64>,
     switched_on: u32,
+    marks: ChunkMarks,
 }
 
-impl<T> Chunk<T> {
-    /// The rows of the chunk.
-    pub(super) fn rows(&self) -> &[T] {
-        &self.rows
+impl ChunkMeta {
+    /// The marks of the chunk.
+    pub(crate) fn marks(&self) -> &ChunkMarks {
+        &self.marks
     }
 
-    /// The rows of the chunk, to write.
-    pub(super) fn rows_mut(&mut self) -> &mut [T] {
-        &mut self.rows
+    /// The word `word` of the switches: 64 rows, one bit each.
+    pub(crate) fn switch_word(&self, word: usize) -> u64 {
+        self.switches.get(word).copied().unwrap_or(0)
+    }
+
+    /// The rows whose switch is on.
+    pub(crate) fn switched_on(&self) -> u32 {
+        self.switched_on
     }
 
     /// Whether the switch of `offset` is on.
@@ -70,12 +83,40 @@ impl<T> Chunk<T> {
         }
         true
     }
+}
+
+/// One chunk of a column: its rows, and what it holds beside them.
+pub(super) struct Chunk<T> {
+    rows: Vec<T>,
+    meta: ChunkMeta,
+}
+
+impl<T> Chunk<T> {
+    /// The rows of the chunk.
+    pub(super) fn rows(&self) -> &[T] {
+        &self.rows
+    }
+
+    /// What the chunk holds beside its rows.
+    pub(super) fn meta(&self) -> &ChunkMeta {
+        &self.meta
+    }
+
+    /// The rows and the marks, to write both.
+    pub(super) fn parts_mut(&mut self) -> (&mut [T], &mut ChunkMarks) {
+        (&mut self.rows, &mut self.meta.marks)
+    }
 
     /// The bytes the chunk holds: what its memory account counts while it holds them.
     fn held(&self) -> usize {
         let rows = self.rows.capacity().saturating_mul(size_of::<T>());
-        let switches = self.switches.capacity().saturating_mul(size_of::<u64>());
+        let switches = self
+            .meta
+            .switches
+            .capacity()
+            .saturating_mul(size_of::<u64>());
         rows.saturating_add(switches)
+            .saturating_add(self.meta.marks.held())
     }
 
     /// The same, in the width of the reports.
@@ -100,6 +141,9 @@ struct Column<T> {
     chunks: Vec<ChunkCell<T>>,
     /// The bytes of the table of the cells of the chunks the account holds now: one block.
     counted: usize,
+    /// The version of the last change of a row of the column (docs/design/ecs.md §3.6): read
+    /// by a query to skip the column, raised by the task that changed a row of it.
+    version: AtomicU64,
 }
 
 impl<T> Column<T> {
@@ -111,6 +155,12 @@ impl<T> Column<T> {
     }
 }
 
+/// Raises `version`, held in exclusive mode, to `to`.
+fn raise(version: &mut AtomicU64, to: u64) {
+    let held = version.get_mut();
+    *held = (*held).max(to);
+}
+
 /// Every column of one type: what the world holds per dense type, behind `ErasedColumns`.
 pub(super) struct DenseStore<T> {
     /// The rank of the column of each archetype, `NO_COLUMN` when the archetype does not hold
@@ -118,6 +168,8 @@ pub(super) struct DenseStore<T> {
     column_of_archetype: Vec<u32>,
     columns: Vec<Column<T>>,
     switched: bool,
+    /// Whether the type is marked by row.
+    by_row: bool,
     /// The memory account the chunks are counted in, one block each.
     account: MemoryAccount,
     /// The value of a change being made, converted and its bounds checked once, before any
@@ -127,12 +179,14 @@ pub(super) struct DenseStore<T> {
 }
 
 impl<T: Reflected> DenseStore<T> {
-    /// An empty store: no column, no allocation; its chunks counted in `account`.
-    pub(super) fn new(switched: bool, account: MemoryAccount) -> Self {
+    /// An empty store: no column, no allocation; its chunks counted in `account`; its rows
+    /// marked one by one when `by_row`.
+    pub(super) fn new(switched: bool, by_row: bool, account: MemoryAccount) -> Self {
         Self {
             column_of_archetype: Vec::new(),
             columns: Vec::new(),
             switched,
+            by_row,
             account,
             staged: None,
         }
@@ -146,30 +200,33 @@ impl<T: Reflected> DenseStore<T> {
         }
     }
 
+    /// The column of `archetype`.
+    fn column(&self, archetype: ArchetypeId) -> Result<&Column<T>, EcsError> {
+        self.columns
+            .get(self.column_index(archetype)?)
+            .ok_or(EcsError::NoComponent)
+    }
+
     /// The cell of the chunk `slot` of the column of `archetype`.
     pub(super) fn chunk_cell(
         &self,
         archetype: ArchetypeId,
         slot: u32,
     ) -> Result<&AtomicRefCell<Chunk<T>>, EcsError> {
-        let column = self
-            .columns
-            .get(self.column_index(archetype)?)
-            .ok_or(EcsError::NoComponent)?;
-        column
+        self.column(archetype)?
             .chunks
             .get(usize::try_from(slot).map_err(|_| EcsError::NoSuchRow)?)
             .map(|cell| &cell.0)
             .ok_or(EcsError::NoSuchRow)
     }
 
-    /// The chunk of `row` of the column of `archetype`, to write: exclusive on the store, so
-    /// no atomic operation.
+    /// The chunk of `row` of the column of `archetype`, to write, and the version of the
+    /// column: exclusive on the store, so no atomic operation.
     fn chunk_mut(
         &mut self,
         archetype: ArchetypeId,
         row: Row,
-    ) -> Result<(&mut Chunk<T>, u32), EcsError> {
+    ) -> Result<(&mut Chunk<T>, u32, &mut AtomicU64), EcsError> {
         let at = self.column_index(archetype)?;
         let column = self.columns.get_mut(at).ok_or(EcsError::NoComponent)?;
         let place = row.place(column.shift);
@@ -179,7 +236,7 @@ impl<T: Reflected> DenseStore<T> {
             .ok_or(EcsError::NoSuchRow)?
             .0
             .get_mut();
-        Ok((chunk, place.offset))
+        Ok((chunk, place.offset, &mut column.version))
     }
 }
 
@@ -204,10 +261,17 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
         row: Row,
         group_of: fn(&dyn Any) -> Option<u128>,
     ) -> Result<u128, EcsError>;
-    /// Pushes the value staged at `row`, the next row of its chunk; its switch on.
-    fn push_staged(&mut self, archetype: ArchetypeId, row: Row) -> Result<(), EcsError>;
+    /// Pushes the value staged at `row`, the next row of its chunk, changed at `version`; its
+    /// switch on.
+    fn push_staged(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+    ) -> Result<(), EcsError>;
     /// Takes the value at `hole` out of the column of `from`, the value at `last` taking its
-    /// place; pushes it at `to` when given (the next row of its chunk), drops it otherwise.
+    /// place with its mark; pushes it at `to` when given (the next row of its chunk), with its
+    /// mark, drops it otherwise.
     fn take_into(
         &mut self,
         from: ArchetypeId,
@@ -215,8 +279,13 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
         last: Row,
         to: Option<(ArchetypeId, Row)>,
     ) -> Result<(), EcsError>;
-    /// Replaces the value at `row` by the value staged.
-    fn assign_staged(&mut self, archetype: ArchetypeId, row: Row) -> Result<(), EcsError>;
+    /// Replaces the value at `row` by the value staged, changed at `version`.
+    fn assign_staged(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+    ) -> Result<(), EcsError>;
     /// The value at `row`, to write.
     fn value_mut(&mut self, archetype: ArchetypeId, row: Row) -> Option<&mut dyn Reflect>;
     /// Calls `f` with the value at `row`, its chunk borrowed in shared mode.
@@ -228,8 +297,34 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
     ) -> Result<(), EcsError>;
     /// Whether the switch of `row` is on.
     fn switch(&self, archetype: ArchetypeId, row: Row) -> Result<bool, EcsError>;
-    /// Sets the switch of `row`; returns whether it changed.
-    fn set_switch(&mut self, archetype: ArchetypeId, row: Row, on: bool) -> Result<bool, EcsError>;
+    /// Sets the switch of `row`, marked at `version` when it changes; returns whether it
+    /// changed.
+    fn set_switch(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        on: bool,
+        version: u64,
+    ) -> Result<bool, EcsError>;
+    /// What the chunk `slot` of the column of `archetype` holds beside its rows, borrowed in
+    /// shared mode.
+    fn chunk_meta(
+        &self,
+        archetype: ArchetypeId,
+        slot: u32,
+    ) -> Result<AtomicRef<'_, ChunkMeta>, EcsError>;
+    /// The version of the column of `archetype`.
+    fn column_version(&self, archetype: ArchetypeId) -> Result<&AtomicU64, EcsError>;
+    /// Calls `f` with the rank in the chunk and the value of each row of the chunk `slot` of
+    /// the column of `archetype` changed after `since`, in order, the chunk borrowed once in
+    /// shared mode; returns the rows given.
+    fn changed_rows(
+        &self,
+        archetype: ArchetypeId,
+        slot: u32,
+        since: u64,
+        f: &mut dyn FnMut(u32, &dyn Reflect),
+    ) -> Result<u32, EcsError>;
     /// Gives back the memory of the chunk `slot` of the column of `archetype` (a free slot);
     /// returns the bytes given back.
     fn release_chunk(&mut self, archetype: ArchetypeId, slot: u32) -> u64;
@@ -254,11 +349,13 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             shift,
             chunks: Vec::new(),
             counted: 0,
+            version: AtomicU64::new(0),
         });
     }
 
     fn ensure_chunk(&mut self, archetype: ArchetypeId, slot: u32) {
         let switched = self.switched;
+        let by_row = self.by_row;
         let account = self.account;
         let Ok(at) = self.column_index(archetype) else {
             return;
@@ -272,8 +369,11 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         while column.chunks.len() <= slot {
             column.chunks.push(CacheAligned(AtomicRefCell::new(Chunk {
                 rows: Vec::new(),
-                switches: Vec::new(),
-                switched_on: 0,
+                meta: ChunkMeta {
+                    switches: Vec::new(),
+                    switched_on: 0,
+                    marks: ChunkMarks::new(by_row),
+                },
             })));
         }
         // The table of the cells is one block of the account, counted again when it grows.
@@ -291,10 +391,14 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             if chunk.rows.capacity() < rows {
                 chunk.rows.reserve_exact(rows - chunk.rows.len());
             }
-            if switched && chunk.switches.len() < words {
+            chunk.meta.marks.reserve(rows);
+            if switched && chunk.meta.switches.len() < words {
                 // Exactly the words of the chunk: a growing `Vec` would round them up.
-                chunk.switches.reserve_exact(words - chunk.switches.len());
-                chunk.switches.resize(words, 0);
+                chunk
+                    .meta
+                    .switches
+                    .reserve_exact(words - chunk.meta.switches.len());
+                chunk.meta.switches.resize(words, 0);
             }
             // A chunk is counted once, when it takes its memory, and given back once: its
             // room never changes in between.
@@ -328,7 +432,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         row: Row,
         group_of: fn(&dyn Any) -> Option<u128>,
     ) -> Result<u128, EcsError> {
-        let (chunk, offset) = self.chunk_mut(archetype, row)?;
+        let (chunk, offset, _) = self.chunk_mut(archetype, row)?;
         chunk
             .rows
             .get(as_index(offset))
@@ -336,17 +440,27 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             .ok_or(EcsError::NoSuchRow)
     }
 
-    fn push_staged(&mut self, archetype: ArchetypeId, row: Row) -> Result<(), EcsError> {
+    fn push_staged(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+    ) -> Result<(), EcsError> {
         let switched = self.switched;
         let value = self.staged.take().ok_or(EcsError::NoComponent)?;
-        let (chunk, offset) = self.chunk_mut(archetype, row)?;
+        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
         if as_index(offset) != chunk.rows.len() {
             return Err(EcsError::NoSuchRow);
         }
-        chunk.rows.push(value);
-        if switched {
-            chunk.set_switch(offset, true);
+        if chunk.rows.is_empty() {
+            chunk.meta.marks.restart(version);
         }
+        chunk.rows.push(value);
+        chunk.meta.marks.push(version);
+        if switched {
+            chunk.meta.set_switch(offset, true);
+        }
+        raise(column_version, version);
         Ok(())
     }
 
@@ -363,7 +477,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             None => None,
         };
         let switched = self.switched;
-        let (taken, taken_switch) = {
+        let taken = {
             let column = self.columns.get_mut(from_at).ok_or(EcsError::NoComponent)?;
             take_row(column, hole, last, switched)?
         };
@@ -379,27 +493,40 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             if as_index(place.offset) != chunk.rows.len() {
                 return Err(EcsError::NoSuchRow);
             }
-            chunk.rows.push(taken);
-            if switched {
-                chunk.set_switch(place.offset, taken_switch);
+            if chunk.rows.is_empty() {
+                chunk.meta.marks.restart(taken.version);
             }
+            chunk.rows.push(taken.value);
+            // The row keeps the version of its last change: moving it changes nothing of it.
+            chunk.meta.marks.push(taken.version);
+            if switched {
+                chunk.meta.set_switch(place.offset, taken.switch);
+            }
+            raise(&mut column.version, taken.version);
         }
         Ok(())
     }
 
-    fn assign_staged(&mut self, archetype: ArchetypeId, row: Row) -> Result<(), EcsError> {
+    fn assign_staged(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+    ) -> Result<(), EcsError> {
         let value = self.staged.take().ok_or(EcsError::NoComponent)?;
-        let (chunk, offset) = self.chunk_mut(archetype, row)?;
+        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
         let slot = chunk
             .rows
             .get_mut(as_index(offset))
             .ok_or(EcsError::NoSuchRow)?;
         *slot = value;
+        chunk.meta.marks.mark(as_index(offset), version);
+        raise(column_version, version);
         Ok(())
     }
 
     fn value_mut(&mut self, archetype: ArchetypeId, row: Row) -> Option<&mut dyn Reflect> {
-        let (chunk, offset) = self.chunk_mut(archetype, row).ok()?;
+        let (chunk, offset, _) = self.chunk_mut(archetype, row).ok()?;
         chunk
             .rows
             .get_mut(as_index(offset))
@@ -412,10 +539,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         row: Row,
         f: &mut dyn FnMut(&dyn Reflect),
     ) -> Result<(), EcsError> {
-        let column = self
-            .columns
-            .get(self.column_index(archetype)?)
-            .ok_or(EcsError::NoComponent)?;
+        let column = self.column(archetype)?;
         let place = row.place(column.shift);
         let chunk = column
             .chunks
@@ -435,10 +559,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         if !self.switched {
             return Err(EcsError::NotToggle);
         }
-        let column = self
-            .columns
-            .get(self.column_index(archetype)?)
-            .ok_or(EcsError::NoComponent)?;
+        let column = self.column(archetype)?;
         let place = row.place(column.shift);
         let chunk = column
             .chunks
@@ -446,15 +567,70 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
             .ok_or(EcsError::NoSuchRow)?
             .0
             .shared()?;
-        Ok(chunk.switch(place.offset))
+        Ok(chunk.meta.switch(place.offset))
     }
 
-    fn set_switch(&mut self, archetype: ArchetypeId, row: Row, on: bool) -> Result<bool, EcsError> {
+    fn set_switch(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        on: bool,
+        version: u64,
+    ) -> Result<bool, EcsError> {
         if !self.switched {
             return Err(EcsError::NotToggle);
         }
-        let (chunk, offset) = self.chunk_mut(archetype, row)?;
-        Ok(chunk.set_switch(offset, on))
+        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
+        // A switch flipped marks its row, as any write; one that changes nothing marks
+        // nothing (docs/design/ecs.md §3.5).
+        let changed = chunk.meta.set_switch(offset, on);
+        if changed {
+            chunk.meta.marks.mark(as_index(offset), version);
+            raise(column_version, version);
+        }
+        Ok(changed)
+    }
+
+    fn chunk_meta(
+        &self,
+        archetype: ArchetypeId,
+        slot: u32,
+    ) -> Result<AtomicRef<'_, ChunkMeta>, EcsError> {
+        let chunk = self.chunk_cell(archetype, slot)?.shared()?;
+        Ok(AtomicRef::map(chunk, Chunk::meta))
+    }
+
+    fn column_version(&self, archetype: ArchetypeId) -> Result<&AtomicU64, EcsError> {
+        Ok(&self.column(archetype)?.version)
+    }
+
+    fn changed_rows(
+        &self,
+        archetype: ArchetypeId,
+        slot: u32,
+        since: u64,
+        f: &mut dyn FnMut(u32, &dyn Reflect),
+    ) -> Result<u32, EcsError> {
+        let chunk = self.chunk_cell(archetype, slot)?.shared()?;
+        let marks = chunk.meta.marks();
+        if !marks.changed_since(since) {
+            return Ok(0);
+        }
+        // The rows changed, 64 at a time by the words of the marks, as the filters find them.
+        let len = chunk.rows.len();
+        let mut given = 0_u32;
+        for word in 0..len.div_ceil(WORD_ROWS) {
+            let mut bits = marks.word_changed_since(word, since, len);
+            while bits != 0 {
+                let offset = word * WORD_ROWS + bit_rank(bits);
+                bits &= bits - 1;
+                if let Some(value) = chunk.rows.get(offset) {
+                    f(u32::try_from(offset).unwrap_or(u32::MAX), value);
+                    given += 1;
+                }
+            }
+        }
+        Ok(given)
     }
 
     fn release_chunk(&mut self, archetype: ArchetypeId, slot: u32) -> u64 {
@@ -476,8 +652,9 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         account.block_given_back(chunk.held());
         let given_back = chunk.bytes();
         chunk.rows = Vec::new();
-        chunk.switches = Vec::new();
-        chunk.switched_on = 0;
+        chunk.meta.switches = Vec::new();
+        chunk.meta.switched_on = 0;
+        chunk.meta.marks.release();
         given_back
     }
 
@@ -521,14 +698,21 @@ impl<T> Drop for DenseStore<T> {
     }
 }
 
+/// A row taken out of a column: its value, its switch, and the version of its last change.
+struct Taken<T> {
+    value: T,
+    switch: bool,
+    version: u64,
+}
+
 /// Takes the value at `hole` out of `column`, the value at `last` (the last row of its
-/// group) taking its place; returns it and its switch.
+/// group) taking its place with its switch and its mark; returns it.
 fn take_row<T>(
     column: &mut Column<T>,
     hole: Row,
     last: Row,
     switched: bool,
-) -> Result<(T, bool), EcsError> {
+) -> Result<Taken<T>, EcsError> {
     let hole_place = hole.place(column.shift);
     let last_place = last.place(column.shift);
     let last_chunk = column
@@ -540,13 +724,18 @@ fn take_row<T>(
     if as_index(last_place.offset).saturating_add(1) != last_chunk.rows.len() {
         return Err(EcsError::NoSuchRow);
     }
-    let last_switch = switched && last_chunk.switch(last_place.offset);
+    let last_switch = switched && last_chunk.meta.switch(last_place.offset);
     if switched {
-        last_chunk.set_switch(last_place.offset, false);
+        last_chunk.meta.set_switch(last_place.offset, false);
     }
     let moved = last_chunk.rows.pop().ok_or(EcsError::NoSuchRow)?;
+    let moved_version = last_chunk.meta.marks.pop();
     if hole == last {
-        return Ok((moved, last_switch));
+        return Ok(Taken {
+            value: moved,
+            switch: last_switch,
+            version: moved_version,
+        });
     }
     let hole_chunk = column
         .chunks
@@ -554,19 +743,25 @@ fn take_row<T>(
         .ok_or(EcsError::NoSuchRow)?
         .0
         .get_mut();
-    let hole_switch = switched && hole_chunk.switch(hole_place.offset);
+    let hole_switch = switched && hole_chunk.meta.switch(hole_place.offset);
     if switched {
-        hole_chunk.set_switch(hole_place.offset, last_switch);
+        hole_chunk.meta.set_switch(hole_place.offset, last_switch);
     }
-    let slot = hole_chunk
-        .rows
-        .get_mut(as_index(hole_place.offset))
-        .ok_or(EcsError::NoSuchRow)?;
-    Ok((mem::replace(slot, moved), hole_switch))
+    let offset = as_index(hole_place.offset);
+    let hole_version = hole_chunk.meta.marks.row_version(offset);
+    hole_chunk.meta.marks.set(offset, moved_version);
+    let slot = hole_chunk.rows.get_mut(offset).ok_or(EcsError::NoSuchRow)?;
+    Ok(Taken {
+        value: mem::replace(slot, moved),
+        switch: hole_switch,
+        version: hole_version,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use core::sync::atomic::Ordering;
+
     use super::*;
     use crate::identity::MachineId;
 
@@ -578,7 +773,7 @@ mod tests {
         let account = t3dd_alloc::declare_account("test.ecs.chunks")
             .map_err(|_| EcsError::NoMemoryAccount)?;
         let archetype = ArchetypeId(0);
-        let mut store = DenseStore::<MachineId>::new(true, account);
+        let mut store = DenseStore::<MachineId>::new(true, false, account);
         store.add_column(archetype, 6);
         store.ensure_chunk(archetype, 0);
         store.ensure_chunk(archetype, 2);
@@ -606,17 +801,74 @@ mod tests {
         // A value staged and dropped leaves the column as it was.
         store.stage(BundleValue::Reflected(&MachineId(7)))?;
         store.unstage();
-        assert!(store.push_staged(archetype, Row::from_raw(0)).is_err());
+        assert!(store.push_staged(archetype, Row::from_raw(0), 1).is_err());
         // A refused conversion leaves nothing waiting, not even the value staged before.
         store.stage(BundleValue::Reflected(&MachineId(5)))?;
         assert!(store.stage(BundleValue::Reflected(&1.5_f32)).is_err());
-        assert!(store.push_staged(archetype, Row::from_raw(0)).is_err());
+        assert!(store.push_staged(archetype, Row::from_raw(0), 1).is_err());
         store.stage(BundleValue::Reflected(&MachineId(7)))?;
-        store.push_staged(archetype, Row::from_raw(0))?;
+        store.push_staged(archetype, Row::from_raw(0), 1)?;
         // What is left goes back with the store.
         drop(store);
         assert_eq!(account.stats().blocks, 0);
         assert_eq!(account.stats().reserved_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn the_marks_by_row_are_counted_with_their_chunk() -> Result<(), EcsError> {
+        let account = t3dd_alloc::declare_account("test.ecs.chunks.by_row")
+            .map_err(|_| EcsError::NoMemoryAccount)?;
+        let archetype = ArchetypeId(0);
+        let mut store = DenseStore::<MachineId>::new(false, true, account);
+        store.add_column(archetype, 6);
+        store.ensure_chunk(archetype, 0);
+        let table = store
+            .columns
+            .first()
+            .map_or(0, |column| u64::try_from(column.table_room()).unwrap_or(0));
+        // The rows and their offsets of 32 bits, one block, counted once.
+        assert_eq!(account.stats().blocks, 2);
+        assert_eq!(account.stats().reserved_bytes, 64 * 4 + 64 * 4 + table);
+        assert_eq!(store.release_chunk(archetype, 0), 64 * 4 + 64 * 4);
+        assert_eq!(account.stats().blocks, 1);
+        assert_eq!(account.stats().reserved_bytes, table);
+        drop(store);
+        assert_eq!(account.stats().blocks, 0);
+        assert_eq!(account.stats().reserved_bytes, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_row_keeps_its_mark_where_it_moves() -> Result<(), EcsError> {
+        let account =
+            t3dd_alloc::declare_account("test.ecs.marks").map_err(|_| EcsError::NoMemoryAccount)?;
+        let (from, to) = (ArchetypeId(0), ArchetypeId(1));
+        let mut store = DenseStore::<MachineId>::new(false, true, account);
+        store.add_column(from, 6);
+        store.add_column(to, 6);
+        store.ensure_chunk(from, 0);
+        store.ensure_chunk(to, 0);
+        for (row, version) in [(0, 3), (1, 5), (2, 9)] {
+            store.stage(BundleValue::Reflected(&MachineId(row)))?;
+            store.push_staged(from, Row::from_raw(row), version)?;
+        }
+        // The row 0 leaves for `to`; the last row (marked 9) takes its place.
+        store.take_into(
+            from,
+            Row::from_raw(0),
+            Row::from_raw(2),
+            Some((to, Row::from_raw(0))),
+        )?;
+        let mark = |archetype, row| {
+            store
+                .chunk_meta(archetype, 0)
+                .map(|meta| meta.marks().row_version(row))
+        };
+        assert_eq!(mark(from, 0)?, 9);
+        assert_eq!(mark(from, 1)?, 5);
+        assert_eq!(mark(to, 0)?, 3);
+        assert_eq!(store.column_version(to)?.load(Ordering::Relaxed), 3);
         Ok(())
     }
 }

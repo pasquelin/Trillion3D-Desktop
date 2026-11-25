@@ -15,22 +15,18 @@
 
 ## Où on en est
 
-**Arrêt du 2026-11-24 : limite hebdomadaire du modèle `opus` atteinte, levée le 2026-11-29 à
-18 h (heure de Paris).** Trois agents se sont arrêtés au milieu de leur travail, gardé dans
-leur arbre ; on les reprend par un message (même agent), jamais par un agent neuf. Le
-mainteneur a choisi d'attendre la reprise : aucun code n'est écrit ni relu sur un autre modèle
-d'ici là (DEC-084 inchangée). **Reprise le 2026-11-25** à la demande du mainteneur (« je t'ai
-pas demandé de t'arrêter ») : les trois agents arrêtés sont repris par un message ; les autres
-lots suivent dès qu'une place se libère (cinq agents au plus) :
+**Lots en cours, le 2026-11-25.** Arrêt du 2026-11-24 sur la limite hebdomadaire d'`opus`, puis
+reprise le 2026-11-25 à la demande du mainteneur (« je t'ai pas demandé de t'arrêter ») : les
+agents arrêtés ont été repris par un message. **`ecs-L4` est fusionné** (`647f2d12`), après trois
+tours de relecture et deux passages de conformité (le second sur un trou du journal qui pouvait
+disparaître). **`commandes-L10` est fusionné** (`a20ce17b`) : 366 paires, la table livrée est vraiment le défaut ; ce que sa conformité a laissé va à `commandes-L10b` (amendement 29). Les autres lots :
 
-| Lot | Où il en est | Reprise |
-|-----|--------------|---------|
-| `frame-L2` | corrections du tour 3 (dernier) en cours, non committées (`fr-f2/corrections-tour-3.md`) | l'implémenteur finit, puis la conformité |
-| `commandes-L4` | relecture du tour 2 en cours : `simplify` fait sur le code et les tests, non committé ; `code-review` des deux diffs pas lancé (`fr-c4/t2-*.diff`) | le relecteur reprend à l'étape 3 |
-| `commandes-L10` | table de synonymes en écriture, non committée, sur `lot/P1-commandes-L10` | l'implémenteur finit, puis la relecture complète |
-| `ecs-L4` | corrections du tour 2 committées (`3c5e683d`) ; tour 3 (dernier) prêt (`fr-e4/t3-*.diff`) | lancer le relecteur du tour 3 |
+| Lot | Où il en est | Suite |
+|-----|--------------|-------|
+| `frame-L2` | trois tours de relecture ; amendement 9 points 27 et 28 codés (`11cf1af1`) ; contrôles en échec seulement par des tests de temps sur une machine saturée | conformité en cours, puis contrôles sur une machine calme, fusion |
+| `commandes-L4` | trois tours de relecture ; corrections du tour 3 en cours (amendement 30 points 8 et 9) | conformité, fusion |
 | `reglages-L4b` | amendement 17 écrit (`6cf9c62e`), sauf le retrait avec copie gardée, à faire avec les corrections ; relecture complète prête en cinq zones (`fr-r4b/zone-*.diff`) | lancer la relecture |
-| `scene-L8` | écrit (`70ab9597`), écarts consignés (`scene.md` amendement 17) | relecture complète à préparer |
+| `scene-L8` | écrit (`70ab9597`), écarts consignés (`scene.md` amendement 17) | relecture complète en cours (trois zones) |
 
 Les dossiers `fr-*` sont dans le scratchpad de la session ; ils se perdent si la machine
 redémarre : dans ce cas, réécrire les diffs depuis les commits ci-dessus.

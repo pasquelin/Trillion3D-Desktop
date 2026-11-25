@@ -1,0 +1,210 @@
+//! Writing, without making everything "changed" to the readers that follow
+//! (docs/design/ecs.md §3.6): a row is marked only when it is really written, a tracked slice
+//! marks only the rows whose value changed, a raw slice marks the whole run and is declared.
+
+use core::ops::{Deref, DerefMut};
+
+use atomic_refcell::AtomicRef;
+
+use crate::change::marks::ChunkMarks;
+
+/// A row written through a query, one at a time: its row is marked only when it is taken to
+/// write (`DerefMut`), once; `set_if_changed` compares before it writes. Reading through it
+/// marks nothing.
+pub struct TrackedMut<'r, T> {
+    pub(crate) value: &'r mut T,
+    pub(crate) marks: &'r mut ChunkMarks,
+    pub(crate) row: usize,
+    pub(crate) version: u64,
+    pub(crate) marked: bool,
+}
+
+impl<T> TrackedMut<'_, T> {
+    /// Marks the row, once.
+    fn mark(&mut self) {
+        if !self.marked {
+            self.marked = true;
+            self.marks.mark(self.row, self.version);
+        }
+    }
+}
+
+impl<T: PartialEq> TrackedMut<'_, T> {
+    /// Writes `value` when it differs from the value held, and marks the row then; whether it
+    /// wrote.
+    pub fn set_if_changed(&mut self, value: T) -> bool {
+        if *self.value == value {
+            return false;
+        }
+        *self.value = value;
+        self.mark();
+        true
+    }
+}
+
+impl<T> Deref for TrackedMut<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        self.value
+    }
+}
+
+impl<T> DerefMut for TrackedMut<'_, T> {
+    /// Marks the row (once), then lends it to write.
+    fn deref_mut(&mut self) -> &mut T {
+        self.mark();
+        self.value
+    }
+}
+
+/// A run of rows of one chunk written through a query: a tracked slice by default.
+pub struct ChunkWrite<'r, T> {
+    pub(crate) rows: &'r mut [T],
+    pub(crate) marks: &'r mut ChunkMarks,
+    /// The first row of the run in its chunk.
+    pub(crate) start: usize,
+    /// Whether the run is the whole chunk.
+    pub(crate) whole: bool,
+    pub(crate) version: u64,
+}
+
+impl<T> ChunkWrite<'_, T> {
+    /// The rows of the run.
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Whether the run has no row.
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    /// The rows, to read: nothing is marked.
+    pub fn rows(&self) -> &[T] {
+        self.rows
+    }
+
+    /// The row `at` of the run, to write it alone: marked only when written.
+    pub fn row_mut(&mut self, at: usize) -> Option<TrackedMut<'_, T>> {
+        let value = self.rows.get_mut(at)?;
+        Some(TrackedMut {
+            value,
+            marks: self.marks,
+            row: self.start.saturating_add(at),
+            version: self.version,
+            marked: false,
+        })
+    }
+
+    /// The raw slice of the run, declared: every row of the run is marked written, in one
+    /// write for a whole chunk. For a run where the author knows every row changes (a counter
+    /// raised everywhere); never by default.
+    pub fn write_all(&mut self) -> &mut [T] {
+        if self.whole {
+            self.marks.mark_whole(self.version);
+        } else if !self.rows.is_empty() {
+            // One offset for the run, set in one fill.
+            if self.marks.by_row() {
+                let offset = self.marks.offset_for(self.version);
+                let end = self.start.saturating_add(self.rows.len());
+                self.marks.offsets_mut(self.start, end).fill(offset);
+            }
+            self.marks.note_changed(self.version);
+        }
+        self.rows
+    }
+
+    /// The offset a tracked write of the run sets, for a type marked by row: the chunk rebased
+    /// first when the version is past the span of its offsets; `None` when nothing changes, so
+    /// that a chunk written with its own values is never touched.
+    fn offset(&mut self, changes: impl FnOnce(&[T]) -> bool) -> Option<u32> {
+        if self.marks.rebases_at(self.version) && !changes(self.rows) {
+            return None;
+        }
+        Some(self.marks.offset_for(self.version))
+    }
+
+    /// Notes a change of the chunk when `any` row changed.
+    fn note(&mut self, any: bool) {
+        if any {
+            self.marks.note_changed(self.version);
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> ChunkWrite<'_, T> {
+    /// The tracked slice: writes `f` of each row, and marks only the rows whose value changed,
+    /// by a selection without a branch (the loop vectorises); a run written with its own
+    /// values marks nothing, and raises no version. A type marked by chunk has no offset to
+    /// set: one pass, its chunk marked when a row changed.
+    pub fn write_tracked(&mut self, f: impl Fn(&T) -> T) {
+        let mut any = false;
+        if !self.marks.by_row() {
+            for value in self.rows.iter_mut() {
+                let new = f(value);
+                any |= new != *value;
+                *value = new;
+            }
+            self.note(any);
+            return;
+        }
+        let Some(offset) = self.offset(|rows| rows.iter().any(|row| f(row) != *row)) else {
+            return;
+        };
+        let end = self.start.saturating_add(self.rows.len());
+        let marks = self.marks.offsets_mut(self.start, end);
+        for (value, mark) in self.rows.iter_mut().zip(marks.iter_mut()) {
+            let new = f(value);
+            let changed = new != *value;
+            *value = new;
+            *mark = if changed { offset } else { *mark };
+            any |= changed;
+        }
+        self.note(any);
+    }
+
+    /// The tracked slice, each row written from itself and the row of the same rank in
+    /// `other` (another column of the same run): as `write_tracked`. Rows past the end of
+    /// `other` are left as they are.
+    pub fn write_tracked_with<U>(&mut self, other: &[U], f: impl Fn(&T, &U) -> T) {
+        let mut any = false;
+        if !self.marks.by_row() {
+            for (value, other) in self.rows.iter_mut().zip(other) {
+                let new = f(value, other);
+                any |= new != *value;
+                *value = new;
+            }
+            self.note(any);
+            return;
+        }
+        let Some(offset) = self.offset(|rows| {
+            rows.iter()
+                .zip(other)
+                .any(|(row, other)| f(row, other) != *row)
+        }) else {
+            return;
+        };
+        let end = self.start.saturating_add(self.rows.len());
+        let marks = self.marks.offsets_mut(self.start, end);
+        for ((value, mark), other) in self.rows.iter_mut().zip(marks.iter_mut()).zip(other) {
+            let new = f(value, other);
+            let changed = new != *value;
+            *value = new;
+            *mark = if changed { offset } else { *mark };
+            any |= changed;
+        }
+        self.note(any);
+    }
+}
+
+/// A row read by its handle (`Query::get`), borrowed with its chunk in shared mode.
+pub struct RowRef<'q, T>(pub(crate) AtomicRef<'q, T>);
+
+impl<T> Deref for RowRef<'_, T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}

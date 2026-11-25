@@ -19,11 +19,14 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
-use t3dd_alloc::{TrimReport, TrimScope, declare_account};
+use t3dd_alloc::{CacheAligned, TrimReport, TrimScope, declare_account};
 use t3dd_base::StableId;
 use t3dd_collections::{BitSet, ContentHash, ContentHasher};
 use t3dd_reflect::{Reflect, Reflected, value_as};
 
+use crate::change::log::{LOG_ACCOUNT, StructureLog};
+use crate::change::step::{NodeWrites, RunVersions};
+use crate::change::{VersionRange, WorldVersion};
 use crate::entity::EntityHandle;
 use crate::entity::bundle::{BundleVisitor, ComponentBundle};
 use crate::entity::keyed::KeyedColumn;
@@ -38,7 +41,7 @@ use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
-use crate::storage::{BlockIndex, Change, LayoutsGuard, RowAt, StoreGuard, Stores};
+use crate::storage::{BlockIndex, Change, ChunkExclusive, LayoutsGuard, RowAt, StoreGuard, Stores};
 
 /// The memory account of the data of the components: the chunks of the columns and the pages
 /// of the keyed stores and of the links. Also the owner of what the world gives back at
@@ -98,7 +101,9 @@ pub(crate) struct WorldCells {
     pub(crate) stores: Stores,
     pub(crate) keyed: Box<[Option<KeyedCell>]>,
     pub(crate) pairs: Box<[Option<PairCell>]>,
-    pub(crate) entities: AtomicRefCell<EntityTable>,
+    /// The table of the entities, alone on its cache line: the tasks that read it by handle
+    /// write its borrow counter, never the line of the cells beside it.
+    pub(crate) entities: CacheAligned<AtomicRefCell<EntityTable>>,
     pub(crate) archetypes: AtomicRefCell<ArchetypeGraph>,
     pub(crate) stable_index: AtomicRefCell<StableIndex>,
     /// The key of `StableIdentity` in this build.
@@ -118,8 +123,19 @@ pub(crate) struct WorldCells {
     pub(crate) component_hashers: AtomicRefCell<Vec<(&'static str, ContentHasher)>>,
     /// The hasher of each type in a fingerprint by component, by key.
     pub(crate) hasher_slots: AtomicRefCell<Vec<u32>>,
+    /// The structure log (docs/design/ecs.md §3.6), written by the exclusive code, read by the
+    /// readers of the steps and of the boundary.
+    pub(crate) log: AtomicRefCell<StructureLog>,
+    /// The gaps the readers of the log met (`log_gaps` of `world.status`).
+    pub(crate) log_gaps: AtomicU64,
+    /// The versions under this one may miss records the log could not take while it was read
+    /// elsewhere: a gap for a reader older than it, never a silence.
+    pub(crate) log_unwritten_until: AtomicU64,
+    /// The versions of the step open, or of the boundary out of a step: what a run of a share
+    /// is checked against.
+    pub(crate) run_versions: RunVersions,
     shares: AtomicU32,
-    bindings: AtomicU32,
+    pub(crate) bindings: AtomicU32,
 }
 
 impl WorldCells {
@@ -176,8 +192,12 @@ impl WorldCells {
 pub struct World {
     pub(crate) cells: Arc<WorldCells>,
     observers: Vec<Box<dyn StructureObserver>>,
-    /// Whether a step is open: shares are refused inside one.
-    pub(crate) step_open: bool,
+    /// The versions of the step open, if one is: shares are refused inside one.
+    pub(crate) step: Option<VersionRange>,
+    /// The current version: what a change made at once is marked at.
+    pub(crate) version: u64,
+    /// The types each node of the graph of a step writes, for `written_in`.
+    pub(crate) node_writes: NodeWrites,
     identities_refused: u64,
     trim_kept_bytes: u64,
     /// The types met in the bundle being walked, to refuse one given twice.
@@ -246,6 +266,12 @@ pub struct WorldStatus {
     pub keyed_values: u64,
     /// The pairs of the links between entities.
     pub links: u64,
+    /// The current version of the world.
+    pub version: WorldVersion,
+    /// The gaps of the structure log met by its readers (`log_gaps`).
+    pub log_gaps: u64,
+    /// The steps whose segment of the structure log alone passed `ecs.log.max_bytes`.
+    pub log_oversized_steps: u64,
 }
 
 /// A value of the world read through the reflection, borrowed while it lives. Its store is
@@ -307,6 +333,7 @@ impl World {
             declare_account(STORAGE_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
         let entities_account =
             declare_account(ENTITIES_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
+        let log_account = declare_account(LOG_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
         let mut keyed = Vec::with_capacity(types.len());
         let mut pairs = Vec::with_capacity(types.len());
         let mut relations = Vec::new();
@@ -334,7 +361,7 @@ impl World {
         let stores = Stores::new(types, storage_account)?;
         let archetypes = ArchetypeGraph::new(types, &rules)?;
         let empty = archetypes.get(EMPTY_ARCHETYPE)?;
-        stores.begin_change()?.create_archetype(
+        stores.begin_change(0)?.create_archetype(
             EMPTY_ARCHETYPE,
             empty.columns(),
             empty.rows_per_chunk(),
@@ -346,11 +373,11 @@ impl World {
             stores,
             keyed: keyed.into_boxed_slice(),
             pairs: pairs.into_boxed_slice(),
-            entities: AtomicRefCell::new(EntityTable::new(
+            entities: CacheAligned(AtomicRefCell::new(EntityTable::new(
                 rules.entity_max,
                 rules.entity_block_entries,
                 entities_account,
-            )),
+            ))),
             archetypes: AtomicRefCell::new(archetypes),
             stable_index: AtomicRefCell::new(StableIndex::default()),
             stable_key: types.key_of::<StableIdentity>(),
@@ -361,13 +388,19 @@ impl World {
             link_order: AtomicRefCell::new(Vec::new()),
             component_hashers: AtomicRefCell::new(Vec::new()),
             hasher_slots: AtomicRefCell::new(Vec::new()),
+            log: AtomicRefCell::new(StructureLog::new(log_account)),
+            log_gaps: AtomicU64::new(0),
+            log_unwritten_until: AtomicU64::new(0),
+            run_versions: RunVersions::new(),
             shares: AtomicU32::new(0),
             bindings: AtomicU32::new(0),
         };
         Ok(Self {
             cells: Arc::new(cells),
             observers: Vec::new(),
-            step_open: false,
+            step: None,
+            version: 0,
+            node_writes: NodeWrites::default(),
             identities_refused: 0,
             trim_kept_bytes: 0,
             seen: BitSet::with_capacity(types.len()),
@@ -406,8 +439,25 @@ impl World {
         self.observers.push(observer);
     }
 
-    /// Calls the observers with the records of one application.
+    /// Writes the records of one application into the structure log, at the current version,
+    /// then calls the observers with them.
     fn notify(&mut self, records: &[StructureRecord], from: AppliedFrom) {
+        // Out of a step, the bound of the log holds record by record: a world that never steps
+        // keeps a bounded log.
+        let bound = self
+            .step
+            .is_none()
+            .then_some(self.cells.rules.log_max_bytes);
+        match self.cells.log.exclusive() {
+            Ok(mut log) => log.append(self.version, records, bound),
+            // Read elsewhere: never inside an exclusive node, but said to the readers as a gap
+            // rather than lost in silence.
+            Err(_) => {
+                self.cells
+                    .log_unwritten_until
+                    .fetch_max(self.version.saturating_add(1), Ordering::AcqRel);
+            }
+        }
         if self.observers.is_empty() {
             return;
         }
@@ -423,7 +473,7 @@ impl World {
     /// bound: each node that reaches the storage takes its share from it. `ShareInStep` inside
     /// a step.
     pub fn storage_binding(&self) -> Result<StorageBinding, EcsError> {
-        if self.step_open {
+        if self.step.is_some() {
             return Err(EcsError::ShareInStep);
         }
         self.cells.bindings.fetch_add(1, Ordering::Relaxed);
@@ -466,10 +516,11 @@ impl World {
                 cells,
                 seen,
                 staged,
+                version,
                 ..
             } = self;
             let cells: &WorldCells = cells;
-            let mut change = cells.stores.begin_change()?;
+            let mut change = cells.stores.begin_change(*version)?;
             let mut archetypes = cells.archetypes_mut()?;
             seen.clear();
             staged.clear();
@@ -625,7 +676,7 @@ impl World {
             } else {
                 None
             };
-            let mut change = cells.stores.begin_change()?;
+            let mut change = cells.stores.begin_change(self.version)?;
             let mut index = cells.index_mut()?;
             if let Some(id) = identity {
                 index.check_free(id, entity)?;
@@ -637,6 +688,7 @@ impl World {
             let added = match decl.storage {
                 Storage::Keyed => {
                     let replaced = cells.keyed(key)?.exclusive()?.insert(entity, source)?;
+                    change.touch(&[key]);
                     !replaced
                 }
                 Storage::Dense => {
@@ -675,7 +727,7 @@ impl World {
             }
             let cells: &WorldCells = &self.cells;
             let location = cells.entities()?.locate(entity)?;
-            let mut change = cells.stores.begin_change()?;
+            let mut change = cells.stores.begin_change(self.version)?;
             let previous_identity = if Some(key) == cells.stable_key {
                 identity_in(cells, &mut change, location)?
             } else {
@@ -687,6 +739,7 @@ impl World {
                     if !removed {
                         return Err(EcsError::NoComponent);
                     }
+                    change.touch(&[key]);
                 }
                 Storage::Dense => remove_dense(cells, &mut change, entity, location, key)?,
             }
@@ -749,10 +802,11 @@ impl World {
             cells,
             sources,
             doomed,
+            version,
             ..
         } = self;
         let cells: &WorldCells = cells;
-        let mut change = cells.stores.begin_change()?;
+        let mut change = cells.stores.begin_change(*version)?;
         let end = usize::try_from(cells.entities()?.end()).unwrap_or(usize::MAX);
         if doomed.capacity() < end {
             *doomed = BitSet::with_capacity(end.next_power_of_two());
@@ -843,7 +897,7 @@ impl World {
     }
 
     /// Sets the switch of the component `key` of `entity`, at once, without moving anything;
-    /// returns whether it changed.
+    /// returns whether it changed. A switch that changes marks its row at the current version.
     pub fn set_enabled_now(
         &mut self,
         entity: EntityHandle,
@@ -856,7 +910,7 @@ impl World {
         }
         self.cells
             .stores
-            .set_switch(key, location.archetype, location.row, on)
+            .set_switch(key, location.archetype, location.row, on, self.version)
     }
 
     /// The entity that holds the stable identity `id`.
@@ -884,13 +938,15 @@ impl World {
                 entities.locate(target)?;
             }
             let mut pairs = cells.pairs(relation)?.exclusive()?;
-            pairs.link(
+            let linked = pairs.link(
                 source,
                 target,
                 BundleValue::Reflected(payload),
                 link.targets,
                 decl.ops().order_of,
-            )?
+            )?;
+            cells.stores.raise_type_version(relation, self.version);
+            linked
         };
         if let Linked::ReplacedTarget(old) = replaced {
             self.notify(
@@ -921,6 +977,7 @@ impl World {
             .exclusive()?
             .unlink(source, target);
         if unlinked {
+            self.cells.stores.raise_type_version(relation, self.version);
             self.notify(
                 &link_records(source, target, relation, StructureKind::Unrelate),
                 AppliedFrom::Immediate,
@@ -957,7 +1014,8 @@ impl World {
     /// Makes room for `rows` more entities of the dense types `keys` (their archetype found or
     /// made), in whole chunks kept in reserve, and in the list of chunks of the group of key
     /// value `group` (`GroupKey::group_value`; the group of an archetype without a group key
-    /// when `None`): a loader before its batch, so that the batch allocates nothing for that
+    /// when `None`), and the room of their records of creation in the structure log: a loader
+    /// before its batch calls this one reserve, so that the batch allocates nothing for that
     /// group. `WrongType` for a group named for an archetype without a group key, or none for
     /// an archetype with one. Several new groups reserved one after the other each keep their
     /// room. Out of a frame.
@@ -981,14 +1039,20 @@ impl World {
         if grouped != group.is_some() {
             return Err(EcsError::WrongType);
         }
-        let mut change = cells.stores.begin_change()?;
-        let mut archetypes = cells.archetypes_mut()?;
-        let mut archetype = EMPTY_ARCHETYPE;
-        for &key in keys {
-            archetype = step_archetype(cells, &mut change, &mut archetypes, archetype, key, true)?;
+        let records = usize::try_from(rows).map_err(|_| EcsError::Full)?;
+        // The log first, its room made at once: a reader that holds it, or memory refused,
+        // refuses the reserve before any chunk is reserved, so that a loader that tries again
+        // reserves the chunks once. The record each row writes when it is created: one reserve.
+        let mut log = cells.log.exclusive()?;
+        let promised = log.promised();
+        log.reserve(records, cells.rules.log_max_bytes)?;
+        let chunks = reserve_chunks(cells, self.version, keys, rows, group.unwrap_or(0));
+        // The chunks refused: the promise of the log is given back, so that a loader that tries
+        // again never promises the same records twice.
+        if chunks.is_err() {
+            log.withdraw_promise(promised);
         }
-        let columns = archetypes.get(archetype)?.columns();
-        change.reserve(archetype, columns, rows, group.unwrap_or(0))
+        chunks
     }
 
     /// What the world gives back at the step `trim` (S5): the emptied chunks of each column
@@ -1008,13 +1072,20 @@ impl World {
             resident.saturating_sub(facts.memory_budget_bytes)
         };
         let mut given_back = 0_u64;
+        let mut log_given_back = 0_u64;
         if scope.covers_pools() && limit > 0 {
-            given_back = given_back.saturating_add(trim_stores(&self.cells, &mut limit)?);
+            given_back =
+                given_back.saturating_add(trim_stores(&self.cells, self.version, &mut limit)?);
         }
         // The room kept between two calls goes back only where memory returns: the last
         // thing given, under what is left of the limit (all of it there).
         if scope.covers_buffers() && facts.returns_to_system && limit > 0 {
             given_back = given_back.saturating_add(self.trim_buffers()?);
+            // The structure log, unless a reader holds it now: its room goes at the next
+            // trim. Counted in its own account.
+            if let Ok(mut log) = self.cells.log.try_borrow_mut() {
+                log_given_back = log.trim();
+            }
         }
         self.trim_kept_bytes = if facts.returns_to_system {
             0
@@ -1022,6 +1093,9 @@ impl World {
             self.resident_bytes()
         };
         report.record(STORAGE_ACCOUNT, given_back);
+        if log_given_back > 0 {
+            report.record(LOG_ACCOUNT, log_given_back);
+        }
         Ok(())
     }
 
@@ -1075,7 +1149,7 @@ impl World {
         for pairs in cells.pairs.iter().flatten() {
             bytes = bytes.saturating_add(pairs.try_borrow().map_or(0, |pairs| pairs.bytes()));
         }
-        bytes
+        bytes.saturating_add(cells.log.try_borrow().map_or(0, |log| log.held()))
     }
 
     /// What `world.status` shows of the world.
@@ -1114,6 +1188,9 @@ impl World {
             trim_kept_bytes: self.trim_kept_bytes,
             keyed_values,
             links,
+            version: WorldVersion(self.version),
+            log_gaps: cells.log_gaps.load(Ordering::Relaxed),
+            log_oversized_steps: cells.log.shared()?.oversized(),
         })
     }
 }
@@ -1131,7 +1208,8 @@ fn destroy_one(
     records: &mut Vec<StructureRecord>,
 ) -> Result<(), EcsError> {
     let location = cells.entities()?.locate(entity)?;
-    let columns = archetypes.get(location.archetype)?.columns();
+    let archetype = archetypes.get(location.archetype)?;
+    let columns = archetype.columns();
     records.push(StructureRecord::new(
         entity,
         None,
@@ -1152,6 +1230,8 @@ fn destroy_one(
                 StructureKind::Unrelate,
             ));
         });
+        // Each version raised once its change is made: a refusal raises nothing.
+        change.touch(&[relation]);
     }
     // Then, type by type, the pairs that target it: the rule of the type applies (a source to
     // destroy is in the cascade already).
@@ -1186,6 +1266,7 @@ fn destroy_one(
                 StructureKind::Unrelate,
             ));
         }
+        change.touch(&[relation]);
     }
     // The keyed stores: an empty one is skipped, the others read in shared mode first.
     for &key in cells.keyed_keys.iter() {
@@ -1197,12 +1278,15 @@ fn destroy_one(
             }
         }
         cell.exclusive()?.remove(entity);
+        change.touch(&[key]);
     }
     if let Some(id) = identity_in(cells, change, location)? {
         cells.index_mut()?.remove(id, entity);
     }
     let mut entities = cells.entities_mut()?;
     let moved = change.swap_remove(location.archetype, columns, location.row)?;
+    // The row is gone: every type of the entity lost one.
+    change.touch(archetype.by_name());
     if let Some(moved) = moved {
         entities.relocate(
             moved.entity,
@@ -1501,8 +1585,10 @@ fn move_entity(
     target: Target,
 ) -> Result<(), EcsError> {
     let Target { to, group, staged } = target;
-    let from_columns = graph.get(location.archetype)?.columns();
-    let to_columns = graph.get(to)?.columns();
+    let from_archetype = graph.get(location.archetype)?;
+    let to_archetype = graph.get(to)?;
+    let from_columns = from_archetype.columns();
+    let to_columns = to_archetype.columns();
     change.hold(from_columns)?;
     change.hold(to_columns)?;
     let mut entities = cells.entities_mut()?;
@@ -1520,6 +1606,10 @@ fn move_entity(
         },
         staged,
     )?;
+    // The row moved: the types of both archetypes saw it leave or come, the type staged
+    // among them. A refusal before this point raised nothing.
+    change.touch(from_archetype.by_name());
+    change.touch(to_archetype.by_name());
     if let Some(key) = staged {
         change.push_staged(key, to, to_row)?;
     }
@@ -1658,11 +1748,14 @@ fn place_staged(
             return Err(error);
         }
     };
-    // Every value is accepted and the row is taken: nothing refuses past this point.
+    // Every value is accepted and the row is taken: every type of the archetype sees a row
+    // come, and each keyed type given once its value is in.
+    change.touch(archetypes.get(archetype)?.by_name());
     for &key in staged {
         match cells.keyed(key) {
             Ok(keyed) => {
                 keyed.exclusive()?.insert_staged(handle)?;
+                change.touch(&[key]);
             }
             Err(_) => change.push_staged(key, archetype, row)?,
         }
@@ -1693,11 +1786,30 @@ fn capacity_bytes(capacity: usize, size: usize) -> u64 {
     u64::try_from(capacity.saturating_mul(size)).unwrap_or(u64::MAX)
 }
 
+/// The chunks of `reserve_rows`: the archetype of the dense types `keys` found or made, then
+/// room for `rows` rows in its group `group`, in whole chunks kept in reserve.
+fn reserve_chunks(
+    cells: &WorldCells,
+    version: u64,
+    keys: &[ComponentKey],
+    rows: u32,
+    group: u128,
+) -> Result<(), EcsError> {
+    let mut change = cells.stores.begin_change(version)?;
+    let mut archetypes = cells.archetypes_mut()?;
+    let mut archetype = EMPTY_ARCHETYPE;
+    for &key in keys {
+        archetype = step_archetype(cells, &mut change, &mut archetypes, archetype, key, true)?;
+    }
+    let columns = archetypes.get(archetype)?.columns();
+    change.reserve(archetype, columns, rows, group)
+}
+
 /// Gives back the spare chunks past the reserve of each column, the empty pages and spare
 /// room of the keyed stores and of the links, and the spare room of the index, until `limit`
 /// bytes are given back (lowered by what is given); returns the bytes given back.
-fn trim_stores(cells: &WorldCells, limit: &mut u64) -> Result<u64, EcsError> {
-    let mut change = cells.stores.begin_change()?;
+fn trim_stores(cells: &WorldCells, version: u64, limit: &mut u64) -> Result<u64, EcsError> {
+    let mut change = cells.stores.begin_change(version)?;
     let archetypes = cells.archetypes()?;
     let mut given_back = change.trim(&archetypes, cells.rules.chunk_spare_per_column, limit)?;
     for keyed in cells.keyed.iter().flatten() {
@@ -1775,7 +1887,7 @@ impl core::fmt::Debug for StorageBinding {
 /// }
 /// ```
 pub struct StorageShare {
-    cells: Arc<WorldCells>,
+    pub(crate) cells: Arc<WorldCells>,
 }
 
 impl StorageShare {
@@ -1790,7 +1902,9 @@ impl StorageShare {
         Ok(StoreRead {
             key,
             types: &self.cells.types,
+            stores: &self.cells.stores,
             indexed: Some(key) == self.cells.stable_key,
+            versions: &self.cells.run_versions,
             guard: self.cells.stores.borrow_store(key)?,
         })
     }
@@ -1862,8 +1976,12 @@ impl core::fmt::Debug for StorageShare {
 pub struct StoreRead<'s> {
     key: ComponentKey,
     types: &'s FrozenTypes,
+    /// The stores of the world: the version of the type is raised there by a write.
+    stores: &'s Stores,
     /// Whether the type is held by an index (`StableIdentity`): written by the world only.
     indexed: bool,
+    /// The versions a write may be marked at.
+    versions: &'s RunVersions,
     guard: StoreGuard<'s>,
 }
 
@@ -1890,20 +2008,31 @@ impl StoreRead<'_> {
         })
     }
 
-    /// The rows of the chunk `block` of the column of `archetype`, to write: `Busy` when the
-    /// chunk is borrowed elsewhere. `WrongType` for a type held by an index
-    /// (`StableIdentity`): an identity changes only through the world, which keeps the index.
+    /// The rows of the chunk `block` of the column of `archetype`, to write at `version` (the
+    /// version of the node of the task, `TaskContext::version`): `Busy` when the chunk is
+    /// borrowed elsewhere. `WrongType` for a type held by an index (`StableIdentity`): an
+    /// identity changes only through the world, which keeps the index. `VersionOutOfStep` for
+    /// a version out of the step open, or other than the version of the boundary out of a
+    /// step. The raw slice of a chunk: the first write through it marks every row of the
+    /// chunk at `version` (docs/design/ecs.md §3.6, the raw slice); a query marks only the
+    /// rows that change.
     pub fn block_mut<T: Component>(
         &self,
         archetype: ArchetypeId,
         block: BlockIndex,
+        version: WorldVersion,
     ) -> Result<BlockWrite<'_, T>, EcsError> {
         self.check::<T>()?;
         if self.indexed {
             return Err(EcsError::WrongType);
         }
+        self.versions.check(version, version)?;
         Ok(BlockWrite {
-            rows: self.guard.block_mut::<T>(archetype, block)?,
+            chunk: self.guard.chunk_mut::<T>(archetype, block)?,
+            stores: self.stores,
+            key: self.key,
+            version: version.0,
+            marked: false,
         })
     }
 }
@@ -1921,21 +2050,32 @@ impl<T> Deref for BlockRead<'_, T> {
     }
 }
 
-/// The rows of a chunk, borrowed to write.
+/// The rows of a chunk, borrowed to write: the first write marks the whole chunk, its column
+/// and its type.
 pub struct BlockWrite<'b, T> {
-    rows: AtomicRefMut<'b, [T]>,
+    chunk: ChunkExclusive<'b, T>,
+    stores: &'b Stores,
+    key: ComponentKey,
+    version: u64,
+    marked: bool,
 }
 
 impl<T> Deref for BlockWrite<'_, T> {
     type Target = [T];
 
     fn deref(&self) -> &[T] {
-        &self.rows
+        self.chunk.rows()
     }
 }
 
 impl<T> core::ops::DerefMut for BlockWrite<'_, T> {
     fn deref_mut(&mut self) -> &mut [T] {
-        &mut self.rows
+        if !self.marked {
+            self.marked = true;
+            self.chunk.parts_mut().1.mark_whole(self.version);
+            self.chunk.raise_column_version(self.version);
+            self.stores.raise_type_version(self.key, self.version);
+        }
+        self.chunk.parts_mut().0
     }
 }

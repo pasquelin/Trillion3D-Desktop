@@ -516,6 +516,30 @@ fn search_finds_the_command() -> Outcome {
 }
 
 #[test]
+fn default_registry_widens_by_shipped_synonyms() -> Outcome {
+    // `revert` is in no text of the catalogue: only the shipped pair leads it to `undo`.
+    let pair = ("revert".to_owned(), "undo".to_owned());
+    let shipped = crate::search::parse_synonyms(crate::search::SHIPPED_SYNONYMS)
+        .map_err(|error| format!("the shipped table does not read: {error:?}"))?;
+    assert!(shipped.contains(&pair));
+    let search = |registry: &Registry| -> Result<bool, Box<dyn std::error::Error>> {
+        let found = ready(registry.call(
+            &mut interface(),
+            CallRequest::json("command.search", "{\"query\":\"revert\"}"),
+        ))?;
+        // A refused search would hold no `history.undo` either: the premise needs a done one.
+        assert_eq!(found.status, Status::Done, "{found:?}");
+        Ok(found.to_json(registry).contains("history.undo"))
+    };
+    // Without synonyms, the same search does not find `history.undo`.
+    let mut without = settings();
+    without.search.synonyms = Vec::new();
+    assert!(!search(&registry_with(&without, host(true), |_| Ok(()))?)?);
+    assert!(search(&registry()?)?);
+    Ok(())
+}
+
+#[test]
 fn author_set_by_gate() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;

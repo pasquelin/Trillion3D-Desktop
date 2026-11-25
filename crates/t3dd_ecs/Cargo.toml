@@ -19,8 +19,9 @@ web-target = true
 # identities and the names of modules are its types. t3dd_collections through the content
 # hashes of the fingerprints and the interned names of the component `Name`. t3dd_reflect
 # through the reflection every component carries and every reflected read and write takes.
-# t3dd_alloc through the trim of the world (`TrimScope`, `TrimReport`).
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_alloc"]
+# t3dd_alloc through the trim of the world (`TrimScope`, `TrimReport`). t3dd_tasks through the
+# ranks of the nodes of a step (`NodeRank`) and the plan of a query (`WorkPlan`).
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_alloc", "t3dd_tasks"]
 
 [features]
 # The mechanism of the photo of a step and of going back (docs/design/ecs.md §3.17.2, lot
@@ -42,7 +43,8 @@ full-photo = []
 # hashes, interned names), its log (the fallback of the chunk rule), its maths (the one
 # generator, for the identity of generated objects) and the reflection. One third-party
 # dependency, `atomic_refcell`: the borrows checked at run time, without waiting, of form B
-# (§3.9).
+# (§3.9). Lot L4 (DEC-234): the scheduler, whose nodes the queries and the step serve (the
+# rank of a node, the plan of its blocks).
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_alloc = { path = "../t3dd_alloc" }
@@ -50,6 +52,7 @@ t3dd_collections = { path = "../t3dd_collections" }
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_math = { path = "../t3dd_math" }
 t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_tasks = { path = "../t3dd_tasks" }
 atomic_refcell = { workspace = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
