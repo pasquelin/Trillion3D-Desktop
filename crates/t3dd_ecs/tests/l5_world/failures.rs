@@ -63,6 +63,12 @@ fn a_store_busy_at_its_replay_is_replayed_by_the_next_call() -> Outcome {
     for at in 0..100_u16 {
         world.create_now(&mut Bundle::at(f32::from(at)))?;
     }
+    // The archetype the insertion moves a row to exists already: the plan holds no store,
+    // only the replay needs the store of positions.
+    world.create_now(&mut Bundle {
+        velocity: Some(Velocity { x: 0.0 }),
+        ..Bundle::at(200.0)
+    })?;
     let known = census.live();
     let share = world.storage_binding()?.share();
     let position = key::<Position>(&world)?;
@@ -79,7 +85,7 @@ fn a_store_busy_at_its_replay_is_replayed_by_the_next_call() -> Outcome {
     }
     // The next call ends the application left, then applies what waits: the world is whole.
     world.write_queued_now()?;
-    assert_eq!(world.status()?.entities, 100);
+    assert_eq!(world.status()?.entities, 101);
     whole(&world, &census)?;
     assert_eq!(read::<Velocity>(&world, known[1])?, Velocity { x: 1.0 });
     world.begin_writes(writers[0], 1)?;
