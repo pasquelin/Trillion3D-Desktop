@@ -39,7 +39,24 @@ mod wait;
 #[cfg(test)]
 mod wake_model;
 
+pub use commands::{
+    AudioFallback, AutoOff, AutoOnOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
+    FrameHelps, OnPanic, PauseAtThermal, PinWorkers, RangeAffinity, SYSTEM_RESUMED, ServiceClass,
+    ServiceHelps, TASK_MODULE, TASK_SET, THROTTLED, TaskBackgroundSettings,
+    TaskDedicatedClassSettings, TaskDedicatedStackSettings, TaskEditorSettings, TaskEventWords,
+    TaskGraphsSettings, TaskPanicSettings, TaskPerfHintSettings, TaskPortsSettings,
+    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
+    TaskSpinRatioSettings, TaskStackSettings, TaskStealSettings, TaskTestSettings,
+    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, ThrottleEvents, UNTHROTTLED,
+    WakeChoice, declare_sets, service_class_rule, task_codes,
+};
 pub use counters::Counter;
+pub use diagnostics::{
+    AbsentEntry, CounterValue, DomainEntry, GraphEntry, GraphList, GraphReport, LaneEntry,
+    LaneList, LevelEntry, LevelMeasureEntry, NodeEntry, ProbeEntry, SchedulerHandle, StatusReport,
+    SuspendedEntry, ThreadEntry, ThreadList, TimerEntry, TimerList, TopologyReport, WorkerEntry,
+    WorkerList, WorkerRuleEntry,
+};
 pub use fixed::{TaskKind, TaskPayload, TaskTraits};
 pub use graph::{
     AccessKey, AccessSet, BindError, BindRefused, BoundGraph, CompiledGraph, CompletionPort,
@@ -67,6 +84,7 @@ pub use participant::{
     SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
     ThrottleReading, WaitReport, WakePolicy, WorkerCounts, codes,
 };
+pub use probe::ProbeStatus;
 pub use queue::Band;
 pub use sleep::SPIN_CALIBRATION_MAX;
 pub use threads::{

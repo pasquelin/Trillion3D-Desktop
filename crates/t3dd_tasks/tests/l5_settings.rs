@@ -1,0 +1,304 @@
+//! The settings `task.*` (docs/design/ordonnanceur.md §9, lot L5): every set enters a
+//! registry and freezes, its defaults are those the scheduler runs with, its derived defaults
+//! follow the facts, its combinations are checked, and what the facade passes the scheduler is
+//! an author's value or the scheduler's rule.
+
+use t3dd_base::{HostKind, HostProfile};
+use t3dd_settings::{
+    Address, CombinationError, FactSet, FactValue, Lookup, SettingSetDecl, SettingSetValue,
+    SettingValue, SettingsBuilder, SettingsRegistry, synthetic_machines,
+};
+use t3dd_tasks::{
+    Count, SchedulerConfig, TaskSettingSets, TaskSettings, TaskThrottleSettings,
+    TaskTopologySettings, declare_sets,
+};
+use t3dd_topology::{
+    CpuTopology, LevelDescription, ThreadClass, TopologyDescription, WorkerRules, plan_workers,
+};
+
+/// A registry of `profile` with every set `task.*` and `facts`.
+fn registry(profile: HostProfile, facts: FactSet) -> SettingsRegistry {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
+    if let Err(error) = declare_sets(&mut builder) {
+        panic!("the sets of the domain `task` are taken: {error}");
+    }
+    builder.add_facts(facts);
+    match builder.freeze() {
+        Ok((registry, _)) => registry,
+        Err(error) => panic!("the registry freezes: {error}"),
+    }
+}
+
+/// The effective common value of `name`.
+fn value(registry: &SettingsRegistry, name: &str) -> SettingValue {
+    let Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
+        panic!("{name} is declared");
+    };
+    match registry.effective(key, Address::Common) {
+        Some(value) => value.clone(),
+        None => panic!("{name} has a value"),
+    }
+}
+
+/// Whether `name` is declared in `registry`.
+fn declared(registry: &SettingsRegistry, name: &str) -> bool {
+    matches!(registry.decl_index().lookup(name), Lookup::Found { .. })
+}
+
+/// The facts of a machine of two levels, 8 and 4 cores, among the synthetic ones.
+fn reference_facts() -> FactSet {
+    match synthetic_machines()
+        .into_iter()
+        .find(|machine| machine.name == "the machine of measure")
+    {
+        Some(machine) => machine.facts,
+        None => panic!("a synthetic machine exists"),
+    }
+}
+
+#[test]
+fn every_task_set_enters_the_registry() {
+    let registry = registry(HostProfile::Development, reference_facts());
+    for name in [
+        "task.frame_workers",
+        "task.perf_hint",
+        "task.perf_hint.queue_slots",
+        "task.service.max_blocking",
+        "task.spin_before_sleep_ratio.service",
+        "task.stack_bytes.dedicated.link",
+        "task.dedicated_class.peripheral_clock",
+        "task.graphs.limit",
+        "task.ports.max",
+        "task.throttle.release_factor",
+        "task.topology.reread_interval_ms",
+        "task.editor.class_while_playing",
+        "task.panic.on_system",
+        "task.test.shuffle_seed",
+        "task.job_slots",
+        "task.max_lanes",
+        "task.boxed_task_slots",
+    ] {
+        assert!(declared(&registry, name), "{name} is declared");
+    }
+    // The cache of the graphs is no setting (amendment 16 point 5).
+    assert!(!declared(&registry, "task.graph_cache_entries"));
+}
+
+#[test]
+fn derived_defaults_follow_the_rule_of_the_workers() {
+    let measure = registry(HostProfile::Development, reference_facts());
+    let topology = match CpuTopology::from_description(&TopologyDescription::of_levels(
+        vec![
+            LevelDescription::cores("performance", 8),
+            LevelDescription::cores("efficiency", 4),
+        ],
+        0,
+        0,
+    )) {
+        Ok(topology) => topology,
+        Err(error) => panic!("{error}"),
+    };
+    let plan = plan_workers(&topology, 0, &WorkerRules::default());
+    assert_eq!(
+        value(&measure, "task.frame_workers"),
+        SettingValue::Unsigned(u64::from(plan.frame))
+    );
+    assert_eq!(
+        value(&measure, "task.service_workers"),
+        SettingValue::Unsigned(u64::from(plan.service))
+    );
+    assert_eq!(
+        value(&measure, "task.max_participants"),
+        SettingValue::Unsigned(12)
+    );
+    // Two levels: the service sleeps at once there.
+    assert_eq!(
+        value(&measure, "task.spin_before_sleep_ratio.service"),
+        SettingValue::Float(0.0)
+    );
+    // Levels without capacity and no measure: no ratio, no factor, no threshold of return.
+    let unmeasured = registry(
+        HostProfile::Development,
+        reference_facts().with("cpu.level_ratio", FactValue::Absent),
+    );
+    assert_eq!(
+        value(&unmeasured, "task.throttle.level_ratio"),
+        SettingValue::Empty
+    );
+    assert_eq!(
+        value(&unmeasured, "task.throttle.slowdown_factor"),
+        SettingValue::Empty
+    );
+    assert_eq!(
+        value(&unmeasured, "task.throttle.release_factor"),
+        SettingValue::Empty
+    );
+    // Ten intervals of rereading.
+    assert_eq!(
+        value(&measure, "task.throttle.max_probe_age_ms"),
+        SettingValue::Unsigned(20_000)
+    );
+}
+
+#[test]
+fn a_measured_ratio_gives_the_factor_and_its_return() {
+    let facts = reference_facts().with("cpu.level_ratio", FactValue::Float(1.36));
+    let registry = registry(HostProfile::Development, facts);
+    assert_eq!(
+        value(&registry, "task.throttle.level_ratio"),
+        SettingValue::Float(1.36)
+    );
+    let SettingValue::Float(factor) = value(&registry, "task.throttle.slowdown_factor") else {
+        panic!("a factor");
+    };
+    assert!((factor - 1.36 * 1.25).abs() < 1e-9, "{factor}");
+    let SettingValue::Float(release) = value(&registry, "task.throttle.release_factor") else {
+        panic!("a threshold of return");
+    };
+    assert!(
+        release > 1.0 && release < factor,
+        "{release} under {factor}"
+    );
+}
+
+#[test]
+fn node_timing_follows_the_host() {
+    let development = registry(HostProfile::Development, FactSet::new());
+    assert_eq!(
+        value(&development, "task.node_timing"),
+        SettingValue::Bool(true)
+    );
+    let shipped = registry(HostProfile::ShippedGame, FactSet::new());
+    assert_eq!(
+        value(&shipped, "task.node_timing"),
+        SettingValue::Bool(false)
+    );
+}
+
+/// What the check of `decl` says of `set`: the registry calls it on every value it takes,
+/// from a file or from a command.
+fn check(decl: &SettingSetDecl, set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match decl.check {
+        Some(check) => check(set),
+        None => panic!("{} checks its combinations", decl.type_name),
+    }
+}
+
+#[test]
+fn release_not_below_slowdown_refused() {
+    // Both present: a threshold of return at or above the factor is refused, naming both.
+    let mut throttle = TaskThrottleSettings {
+        slowdown_factor: Some(2.5),
+        release_factor: Some(2.5),
+        ..TaskThrottleSettings::default()
+    };
+    let Err(error) = check(TaskThrottleSettings::DECL, &throttle) else {
+        panic!("refused");
+    };
+    assert!(error.settings.contains(&"task.throttle.slowdown_factor"));
+    assert!(error.settings.contains(&"task.throttle.release_factor"));
+    throttle.release_factor = Some(1.75);
+    assert!(check(TaskThrottleSettings::DECL, &throttle).is_ok());
+    // The check applies to two values present only: a blocked probe has neither.
+    throttle.slowdown_factor = None;
+    throttle.release_factor = Some(3.0);
+    assert!(check(TaskThrottleSettings::DECL, &throttle).is_ok());
+    // An interrupted loop lasts strictly more than the duration expected.
+    throttle.level_interrupt_factor = 1.0;
+    assert!(check(TaskThrottleSettings::DECL, &throttle).is_err());
+    // The registry derives the threshold of return under the factor it derives.
+    let facts = reference_facts().with("cpu.level_ratio", FactValue::Float(2.0));
+    let registry = registry(HostProfile::Development, facts);
+    assert_eq!(
+        value(&registry, "task.throttle.slowdown_factor"),
+        SettingValue::Float(2.5)
+    );
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(1.75)
+    );
+}
+
+#[test]
+fn an_interval_of_rereading_is_zero_or_long_enough() {
+    let mut topology = TaskTopologySettings {
+        reread_interval_ms: 100,
+    };
+    assert!(check(TaskTopologySettings::DECL, &topology).is_err());
+    topology.reread_interval_ms = 0;
+    assert!(check(TaskTopologySettings::DECL, &topology).is_ok());
+    let mut task = TaskSettings {
+        local_queue_slots: 300,
+        ..TaskSettings::default()
+    };
+    assert!(check(TaskSettings::DECL, &task).is_err());
+    task.local_queue_slots = 512;
+    assert!(check(TaskSettings::DECL, &task).is_ok());
+}
+
+#[test]
+fn defaults_are_those_the_scheduler_runs_with() {
+    // Nothing authored: every rule is left to the scheduler, and every fixed default is the
+    // one the configuration starts from — each default written once.
+    let mut config = SchedulerConfig::default();
+    TaskSettingSets::default().apply_to(&mut config, &|_| false);
+    assert_eq!(config, SchedulerConfig::default());
+}
+
+#[test]
+fn an_authored_value_reaches_the_scheduler_and_a_rule_does_not() {
+    let mut sets = TaskSettingSets::default();
+    sets.task.frame_workers = 3;
+    sets.task.service_workers = 2;
+    sets.throttle.level_ratio = Some(1.5);
+    sets.throttle.probe_iterations = Some(4_096);
+    let mut config = SchedulerConfig::default();
+    sets.apply_to(&mut config, &|name| {
+        matches!(name, "task.frame_workers" | "task.throttle.level_ratio")
+    });
+    assert_eq!(config.frame_workers, Count::Set(3));
+    // Not authored: the scheduler's rule, whatever the set holds.
+    assert_eq!(config.service_workers, Count::Auto);
+    assert_eq!(config.throttle.level_ratio, Some(1.5));
+    assert_eq!(config.throttle.slowdown_factor, None);
+    // A length of the loop given: the calibration takes it as it is.
+    assert_eq!(
+        (
+            config.throttle.least_iterations,
+            config.throttle.most_iterations
+        ),
+        (4_096, 4_096)
+    );
+}
+
+#[test]
+fn editor_lowers_its_class_while_child_plays() {
+    let sets = TaskSettingSets::default();
+    // The editor host, at the start of a child game: its frame workers go under the child's
+    // conductor; at its end, back to their class.
+    assert_eq!(
+        sets.frame_class_of(HostKind::Editor, true),
+        ThreadClass::Standard
+    );
+    assert_eq!(
+        sets.frame_class_of(HostKind::Editor, false),
+        ThreadClass::Critical
+    );
+    // No other host reads the setting.
+    for host in [HostKind::Game, HostKind::Server, HostKind::Tool] {
+        assert_eq!(sets.frame_class_of(host, true), ThreadClass::Critical);
+    }
+    // The setting is absent from a shipped game.
+    let shipped = registry(HostProfile::ShippedGame, FactSet::new());
+    assert!(!declared(&shipped, "task.editor.class_while_playing"));
+    let development = registry(HostProfile::Development, FactSet::new());
+    assert!(declared(&development, "task.editor.class_while_playing"));
+}
+
+#[test]
+fn every_set_derives_its_default_once() {
+    // The `Default` of a set holds what its rules give on a machine that tells nothing.
+    let task = TaskSettings::default();
+    assert_eq!(task.frame_workers, 1);
+    assert!(TaskThrottleSettings::default().level_ratio.is_none());
+}
