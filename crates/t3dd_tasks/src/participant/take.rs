@@ -367,7 +367,7 @@ pub(crate) enum SleeperWork {
 pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
     match family {
         Family::Frame => {
-            if band_has(shared, Band::Urgent) || band_has(shared, Band::Frame) {
+            if shared.frame_queued() {
                 return SleeperWork::Anyone;
             }
             // The shelf of steps is the frame workers' between two runs; without them, the

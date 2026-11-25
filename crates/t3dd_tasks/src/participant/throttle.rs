@@ -379,19 +379,10 @@ impl Throttle {
         let mut state = lock(&self.state);
         state.factor = factor;
         state.release = release;
-        match blocked {
-            // A clock too coarse, found by the calibration, stays: no value of the author
-            // lifts it, and no other reason takes its place.
-            _ if state.blocked == Some(ProbeBlocked::ClockTooCoarse) => {}
-            Some(blocked) => state.blocked = Some(blocked),
-            None if matches!(
-                state.blocked,
-                Some(ProbeBlocked::LevelRatioUnmeasured | ProbeBlocked::ValuePosedEmpty)
-            ) =>
-            {
-                state.blocked = None;
-            }
-            None => {}
+        // A clock too coarse, found by the calibration, stays: no value of the author lifts
+        // it, and no other reason takes its place. Any other reason is the one judged now.
+        if state.blocked != Some(ProbeBlocked::ClockTooCoarse) {
+            state.blocked = blocked;
         }
     }
 
