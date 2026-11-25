@@ -22,8 +22,8 @@ use t3dd_ecs::{
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, BindError, CompletionPort, CoreOccupancy, ExclusiveOutcome,
     ExclusiveTask, FrameTask, GraphSlot, GraphSpec, NodeKind, NodeRank, NodeSpec, PlanInput,
-    PortId, RunInput, RunOutcome, RunReport, RunWait, Scheduler, SchedulerConfig, TaskContext,
-    TaskFault, VersionBase, WorkPlan,
+    PortId, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskFault,
+    VersionBase, WorkPlan,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -262,13 +262,14 @@ impl Runner {
                 }
             };
         let started = Instant::now();
-        loop {
-            if let RunWait::Finished(_) = self.me.wait(ticket)? {
-                break;
-            }
+        // Pumped by slices, never a wait without end: a lot that hangs fails the test with its
+        // message within the bound.
+        while self.me.is_done(ticket).is_none() {
+            self.me.pump(NanoDuration(1_000_000));
             if started.elapsed() > LIMIT {
                 return Err("the lot never ended".into());
             }
+            std::thread::yield_now();
         }
         loop {
             if let Some(back) = self.keep.back.pop() {
@@ -688,6 +689,7 @@ fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
     )?;
     let back = runner.lot(slot, 10, Box::new(world))?;
     assert!(matches!(back.outcome, RunOutcome::Done));
+    let next_base = back.report.version_base_end.0;
     let mut input = back.input;
     let world = input
         .as_any_mut()
@@ -695,9 +697,12 @@ fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
         .ok_or("the world")?;
     let given = trim.given_back();
     assert!(given > 0);
-    assert!(world.status()?.resident_bytes <= before - given);
+    let left = before
+        .checked_sub(given)
+        .ok_or("given back more than held")?;
+    assert!(world.status()?.resident_bytes <= left);
     // Nothing left past the reserve: a second run gives back nothing.
-    let back = runner.lot(slot, 20, input)?;
+    let back = runner.lot(slot, next_base, input)?;
     assert!(matches!(back.outcome, RunOutcome::Done));
     assert_eq!(trim.given_back(), 0);
     Ok(())

@@ -402,6 +402,10 @@ impl Stores {
         let keep = usize::try_from(keep).unwrap_or(usize::MAX);
         for (at, layout) in layouts.iter().enumerate() {
             let archetype = ArchetypeId(u32::try_from(at).map_err(|_| EcsError::Full)?);
+            // An archetype without this column has nothing of this store to give back.
+            if store.column_version(archetype).is_err() {
+                continue;
+            }
             // The reserve, and at least the chunks a reservation promised (`reserve_rows`):
             // a batch applied later makes none in the frame (amendment 23 point 9).
             let kept_here = keep.max(usize::try_from(layout.promised()).unwrap_or(usize::MAX));

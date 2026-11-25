@@ -224,7 +224,7 @@ fn plan_node_without_check_costs_the_same() -> Outcome {
         .map(|systems| systems.clone())
         .unwrap_or_default();
     assert_eq!(
-        systems[..2],
+        systems.get(..2).ok_or("two systems")?,
         [
             SystemId(t3dd_tasks::NodeRank(1)),
             SystemId(t3dd_tasks::NodeRank(2))

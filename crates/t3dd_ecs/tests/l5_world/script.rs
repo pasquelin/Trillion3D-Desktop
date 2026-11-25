@@ -227,8 +227,8 @@ pub fn creations(act: Act) -> u32 {
 }
 
 /// Applies `act` at once to `world`, the handles of its creations taken from `reserved`:
-/// what the deferred application must give. A change the world refuses (a stale entity, a
-/// link to itself) is skipped, as the deferred application skips it.
+/// what the deferred application must give. A change the world refuses (a stale entity) is
+/// skipped, as the deferred application skips it.
 pub fn apply_now(
     world: &mut World,
     keys: &Keys,
@@ -238,12 +238,11 @@ pub fn apply_now(
     let mut next = || reserved.next().ok_or(EcsError::Full);
     let outcome = match act {
         Act::Create(mut bundle) => world.create_reserved_now(next()?, &mut bundle).map(drop),
-        Act::CreateMany(bundle, n) => {
-            for _ in 0..n {
-                world.create_reserved_now(next()?, &mut bundle.clone())?;
-            }
-            Ok(())
-        }
+        Act::CreateMany(bundle, n) => (0..n).try_for_each(|_| {
+            world
+                .create_reserved_now(next()?, &mut bundle.clone())
+                .map(drop)
+        }),
         Act::Destroy(entity) => world.destroy_now(entity),
         Act::Speed(entity, x) => world.insert_now(entity, Velocity { x }),
         Act::Slow(entity) => world.remove_now(entity, keys.velocity),
