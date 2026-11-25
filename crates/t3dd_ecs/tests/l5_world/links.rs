@@ -182,7 +182,7 @@ fn a_link_to_a_pending_entity_is_made_once_it_exists() -> Outcome {
     deferred(&mut world, writers[0], &mut |deferred| {
         let made = deferred.create(&mut Bundle::at(1.0));
         deferred.relate(holder, made, Holds);
-        // Undone in the same block: nothing is left.
+        // And a pending entity as the source of a link.
         let other = deferred.create(&mut Bundle::at(2.0));
         deferred.relate(other, holder, Holds);
     })?;

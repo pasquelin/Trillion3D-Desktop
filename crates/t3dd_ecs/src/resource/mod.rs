@@ -308,13 +308,24 @@ impl ResourceCells {
 }
 
 impl WorldCells {
+    /// The slot of the resource found by `id` (its type, or the type a wrapper of the
+    /// foundation wraps), and the wrapper to go through in the second case.
+    fn found(&self, id: TypeId) -> Option<(&ResourceSlot, Option<Wrapped>)> {
+        let resources = self.types.resources();
+        let (key, wrapped) = resources.find(id)?;
+        let slot = self.resources.slot(key).ok()?;
+        let wraps = if wrapped {
+            Some(resources.decl(key)?.ops.wraps?)
+        } else {
+            None
+        };
+        Some((slot, wraps))
+    }
+
     /// Calls `f` with the resource found by `id` (its type, or the type a wrapper of the
     /// foundation wraps), borrowed in shared mode; `false` when the world has none.
     pub(crate) fn with_resource_any(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
-        let Some((key, wrapped)) = self.types.resources().find(id) else {
-            return false;
-        };
-        let Ok(slot) = self.resources.slot(key) else {
+        let Some((slot, wraps)) = self.found(id) else {
             return false;
         };
         let Ok(value) = slot.value.try_borrow() else {
@@ -324,19 +335,12 @@ impl WorldCells {
             return false;
         };
         let value: &dyn Any = value;
-        let value = if wrapped {
-            let inner = self
-                .types
-                .resources()
-                .decl(key)
-                .and_then(|decl| decl.ops.wraps)
-                .map(|wrapped| wrapped.inner);
-            match inner.and_then(|inner| inner(value)) {
+        let value = match wraps {
+            Some(wrapped) => match (wrapped.inner)(value) {
                 Some(inner) => inner,
                 None => return false,
-            }
-        } else {
-            value
+            },
+            None => value,
         };
         f(value);
         true
@@ -350,10 +354,7 @@ impl WorldCells {
         version: u64,
         f: &mut dyn FnMut(&mut dyn Any),
     ) -> bool {
-        let Some((key, wrapped)) = self.types.resources().find(id) else {
-            return false;
-        };
-        let Ok(slot) = self.resources.slot(key) else {
+        let Some((slot, wraps)) = self.found(id) else {
             return false;
         };
         let Ok(mut value) = slot.value.try_borrow_mut() else {
@@ -363,19 +364,12 @@ impl WorldCells {
             return false;
         };
         let value: &mut dyn Any = value;
-        let value = if wrapped {
-            let inner = self
-                .types
-                .resources()
-                .decl(key)
-                .and_then(|decl| decl.ops.wraps)
-                .map(|wrapped| wrapped.inner_mut);
-            match inner.and_then(|inner| inner(value)) {
+        let value = match wraps {
+            Some(wrapped) => match (wrapped.inner_mut)(value) {
                 Some(inner) => inner,
                 None => return false,
-            }
-        } else {
-            value
+            },
+            None => value,
         };
         f(value);
         slot.version.fetch_max(version, Ordering::AcqRel);
@@ -718,7 +712,7 @@ pub struct BoundaryReadsResource(pub BoundaryReads);
 
 impl RollbackCopy for PlayersResource {
     fn copy_into(&self, dst: &mut Self) {
-        dst.0.clone_from(&self.0);
+        self.0.copy_into(&mut dst.0);
     }
 }
 

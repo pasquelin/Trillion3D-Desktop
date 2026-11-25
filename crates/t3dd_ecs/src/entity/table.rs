@@ -149,7 +149,8 @@ impl EntityTable {
     /// The live entity at `index`, if any: what a walk by index reads.
     pub(crate) fn live_at(&self, index: u32) -> Option<(EntityHandle, Location)> {
         let entry = self.entry(index)?;
-        if entry.archetype == FREE || entry.archetype == RESERVED || entry.archetype == HELD {
+        // Free, reserved or held: the three states past the archetypes.
+        if entry.archetype >= HELD {
             return None;
         }
         let generation = NonZeroU32::new(entry.generation)?;

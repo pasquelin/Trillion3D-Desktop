@@ -466,10 +466,7 @@ impl World {
     /// and, for a batch that references its own rows, a handle reserved for each row.
     fn prepare_batch(&mut self, batch: &mut CreationBatch) -> Result<(), EcsError> {
         let reserve_all = batch.local_references;
-        for at in 0..batch.sections.len() {
-            let Some(section) = batch.sections.get_mut(at) else {
-                continue;
-            };
+        for section in &mut batch.sections {
             if section.archetype.is_none() {
                 let cells: &WorldCells = &self.cells;
                 let mut change = cells.stores.begin_change(self.version)?;

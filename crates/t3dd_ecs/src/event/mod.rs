@@ -276,13 +276,13 @@ impl<E: Reflected> Ring<E> {
             let Some(queue) = self.queues.get((self.head + step) % steps.max(1)) else {
                 continue;
             };
-            for (rank, value) in queue.values.iter().enumerate() {
+            // The events before `start` are skipped by rank, not walked.
+            let skip = usize::try_from(start.saturating_sub(queue.first)).unwrap_or(usize::MAX);
+            for (rank, value) in queue.values.iter().enumerate().skip(skip) {
                 let number = queue
                     .first
                     .saturating_add(u64::try_from(rank).unwrap_or(u64::MAX));
-                if number >= start {
-                    f(number, value);
-                }
+                f(number, value);
             }
         }
         (self.next, lost)

@@ -399,14 +399,10 @@ impl Stores {
         let layouts = self.layouts()?;
         let mut store = self.store_mut(key)?;
         let mut given_back = 0_u64;
+        let keep = usize::try_from(keep).unwrap_or(usize::MAX);
         for (at, layout) in layouts.iter().enumerate() {
             let archetype = ArchetypeId(u32::try_from(at).map_err(|_| EcsError::Full)?);
-            let mut kept = 0_u32;
-            for &slot in layout.free_slots().iter().rev() {
-                if kept < keep {
-                    kept += 1;
-                    continue;
-                }
+            for &slot in layout.free_slots().iter().rev().skip(keep) {
                 given_back = given_back.saturating_add(store.release_chunk(archetype, slot));
             }
         }

@@ -100,11 +100,8 @@ impl World {
         );
         let outcome = self.run_sent_commands(&table, sink);
         for writer in &mut table.writers {
-            let state = writer.state.load(Ordering::Acquire);
-            if !writer.sent.swap(false, Ordering::AcqRel) && state != round::APPLIED {
-                continue;
-            }
-            if state == round::APPLIED {
+            writer.sent.store(false, Ordering::Release);
+            if writer.state.load(Ordering::Acquire) == round::APPLIED {
                 for lane in &mut writer.lanes {
                     lane.log.get_mut().clear();
                 }

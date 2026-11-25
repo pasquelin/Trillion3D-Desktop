@@ -97,24 +97,13 @@ pub fn apply_nodes(world: WorldId, types: &FrozenTypes, point: ApplyPoint) -> Ap
         NodeKind::Exclusive(Box::new(PlanNode { world })),
     );
     plan_node.origin = NodeOrigin::Template;
-    let stores = types
-        .keys()
-        .filter(|key| types.decl(*key).is_ok_and(|decl| decl.has_column()))
-        .map(|key| {
-            let mut node = NodeSpec::new(
-                store,
-                MODULE,
-                NodeKind::Parallel(Box::new(StoreNode {
-                    world,
-                    key,
-                    share: None,
-                })),
-            );
-            node.access = AccessSet::new().write(store_access(key));
-            node.origin = NodeOrigin::Template;
-            node
-        })
-        .collect();
+    let stores = store_nodes(types, store, |key| {
+        NodeKind::Parallel(Box::new(StoreNode {
+            world,
+            key,
+            share: None,
+        }))
+    });
     let mut entities_node = NodeSpec::new(
         entities,
         MODULE,
@@ -154,26 +143,34 @@ impl TrimNodes {
 /// the world.
 pub fn trim_nodes(world: WorldId, types: &FrozenTypes) -> TrimNodes {
     let given_back = Arc::new(AtomicU64::new(0));
-    let stores = types
+    let stores = store_nodes(types, "ecs.trim.store", |key| {
+        NodeKind::Parallel(Box::new(TrimNode {
+            world,
+            key,
+            share: None,
+            given_back: Arc::clone(&given_back),
+        }))
+    });
+    TrimNodes { stores, given_back }
+}
+
+/// One node named `name` per store of columns of `types`, each writing its own store only:
+/// the task `make` gives for its key.
+fn store_nodes(
+    types: &FrozenTypes,
+    name: &'static str,
+    make: impl Fn(ComponentKey) -> NodeKind,
+) -> Vec<NodeSpec> {
+    types
         .keys()
         .filter(|key| types.decl(*key).is_ok_and(|decl| decl.has_column()))
         .map(|key| {
-            let mut node = NodeSpec::new(
-                "ecs.trim.store",
-                MODULE,
-                NodeKind::Parallel(Box::new(TrimNode {
-                    world,
-                    key,
-                    share: None,
-                    given_back: Arc::clone(&given_back),
-                })),
-            );
+            let mut node = NodeSpec::new(name, MODULE, make(key));
             node.access = AccessSet::new().write(store_access(key));
             node.origin = NodeOrigin::Template;
             node
         })
-        .collect();
-    TrimNodes { stores, given_back }
+        .collect()
 }
 
 /// The fault of an error of the world.

@@ -205,8 +205,9 @@ struct LaneSource<'l> {
 }
 
 impl<'l> LaneSource<'l> {
-    /// The queue of `key`, held.
-    fn queue(&mut self, key: ComponentKey) -> Result<&mut dyn ValueQueue, EcsError> {
+    /// The queue of `key`, held, its pending entities replaced in the value `at.index` when
+    /// the type holds references.
+    fn queue(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn ValueQueue, EcsError> {
         let current = self.held.as_ref().map(|(held, _)| *held);
         if current != Some(key) {
             self.held = None;
@@ -217,32 +218,29 @@ impl<'l> LaneSource<'l> {
                 .ok_or(EcsError::UnknownType)?;
             self.held = Some((key, cell.try_borrow_mut().map_err(|_| EcsError::Busy)?));
         }
-        self.held
+        let references = self.references.get(key.index()).copied().unwrap_or(false);
+        let pending = self.pending;
+        let queue = self
+            .held
             .as_mut()
             .and_then(|(_, queue)| queue.as_deref_mut())
-            .ok_or(EcsError::NoComponent)
+            .ok_or(EcsError::NoComponent)?;
+        if references && let Some(value) = queue.value_mut(at.index) {
+            replace_references(value, &|handle| resolved(pending, handle));
+        }
+        Ok(queue)
     }
 }
 
 impl ReplaySource for LaneSource<'_> {
     fn value(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn Any, EcsError> {
-        let references = self.references.get(key.index()).copied().unwrap_or(false);
-        let pending = self.pending;
-        let queue = self.queue(key)?;
-        if references && let Some(value) = queue.value_mut(at.index) {
-            replace_references(value, &|handle| resolved(pending, handle));
-        }
-        queue.slot_mut(at.index).ok_or(EcsError::NoComponent)
+        self.queue(key, at)?
+            .slot_mut(at.index)
+            .ok_or(EcsError::NoComponent)
     }
 
     fn copy(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn Any, EcsError> {
-        let references = self.references.get(key.index()).copied().unwrap_or(false);
-        let pending = self.pending;
-        let queue = self.queue(key)?;
-        if references && let Some(value) = queue.value_mut(at.index) {
-            replace_references(value, &|handle| resolved(pending, handle));
-        }
-        queue.copy_to_spare(at.index)
+        self.queue(key, at)?.copy_to_spare(at.index)
     }
 
     fn path(&self, at: ValueAt) -> Result<FieldPath, EcsError> {
@@ -1111,34 +1109,14 @@ impl Planner<'_> {
         index: u32,
         copy: bool,
     ) -> Result<bool, EcsError> {
-        let references = self
-            .cells
-            .deferred
-            .references
-            .get(key.index())
-            .copied()
-            .unwrap_or(false);
-        let cell = cx
-            .lane
-            .values
-            .get(key.index())
-            .ok_or(EcsError::UnknownType)?;
-        let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-        let queue = queue.as_deref_mut().ok_or(EcsError::NoComponent)?;
-        if references && let Some(value) = queue.value_mut(index) {
-            replace_references(value, &|handle| resolved(cx.pending, handle));
-        }
-        let slot = if copy {
-            queue.copy_to_spare(index)?
-        } else {
-            queue.slot_mut(index).ok_or(EcsError::NoComponent)?
-        };
-        let replaced = self
-            .cells
-            .keyed(key)?
-            .try_borrow_mut()
-            .map_err(|_| EcsError::Busy)?
-            .insert(entity, BundleValue::Moved(slot))?;
+        let cells = self.cells;
+        let replaced = lane_slot(cells, cx, key, index, copy, |slot| {
+            cells
+                .keyed(key)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?
+                .insert(entity, BundleValue::Moved(slot))
+        })?;
         self.change.touch(&[key]);
         Ok(!replaced)
     }
@@ -1392,7 +1370,7 @@ impl Planner<'_> {
         let staged_key = staged.map(|(key, _, _)| key);
         for at in 0..self.st.from_columns.len() {
             let key = self.st.from_columns[at];
-            let kept = self.st.to_columns.contains(&key) && staged_key != Some(key);
+            let kept = staged_key != Some(key) && self.graph.get(to)?.has(key);
             self.op(
                 cx,
                 key,
@@ -1541,26 +1519,9 @@ impl Planner<'_> {
             self.refused();
             return Ok(());
         };
-        let references = self
-            .cells
-            .deferred
-            .references
-            .get(key.index())
-            .copied()
-            .unwrap_or(false);
-        let linked = {
-            let cell = cx
-                .lane
-                .values
-                .get(key.index())
-                .ok_or(EcsError::UnknownType)?;
-            let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-            let queue = queue.as_deref_mut().ok_or(EcsError::NoComponent)?;
-            if references && let Some(value) = queue.value_mut(index) {
-                replace_references(value, &|handle| resolved(cx.pending, handle));
-            }
-            let slot = queue.slot_mut(index).ok_or(EcsError::NoComponent)?;
-            self.cells
+        let cells = self.cells;
+        let linked = lane_slot(cells, cx, key, index, false, |slot| {
+            cells
                 .pairs(key)?
                 .try_borrow_mut()
                 .map_err(|_| EcsError::Busy)?
@@ -1570,8 +1531,8 @@ impl Planner<'_> {
                     BundleValue::Moved(slot),
                     link.targets,
                     decl.ops().order_of,
-                )?
-        };
+                )
+        })?;
         self.change.touch(&[key]);
         if let Linked::ReplacedTarget(old) = linked {
             self.st.records.extend(
@@ -1743,17 +1704,14 @@ impl Planner<'_> {
             self.change.touch(&[relation]);
         }
         for &key in cells.keyed_keys.iter() {
-            let cell = cells.keyed(key)?;
-            {
-                let store = cell.try_borrow().map_err(|_| EcsError::Busy)?;
-                if store.len() == 0 || store.value(entity).is_none() {
-                    continue;
-                }
-            }
-            cell.try_borrow_mut()
+            let removed = cells
+                .keyed(key)?
+                .try_borrow_mut()
                 .map_err(|_| EcsError::Busy)?
                 .remove(entity);
-            self.change.touch(&[key]);
+            if removed {
+                self.change.touch(&[key]);
+            }
         }
         if let Some(id) = self.identity_at(location)? {
             self.index.remove(id, entity);
@@ -2129,6 +2087,40 @@ fn outside_has(
         .map_err(|_| EcsError::Busy)?
         .value(entity)
         .is_some())
+}
+
+/// The value at `index` of the queue of `key` in the lane of `cx` (a copy of it when `copy`),
+/// its pending entities replaced when the type holds references, handed to `f`.
+fn lane_slot<R>(
+    cells: &WorldCells,
+    cx: &LaneCx<'_>,
+    key: ComponentKey,
+    index: u32,
+    copy: bool,
+    f: impl FnOnce(&mut dyn Any) -> Result<R, EcsError>,
+) -> Result<R, EcsError> {
+    let references = cells
+        .deferred
+        .references
+        .get(key.index())
+        .copied()
+        .unwrap_or(false);
+    let cell = cx
+        .lane
+        .values
+        .get(key.index())
+        .ok_or(EcsError::UnknownType)?;
+    let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+    let queue = queue.as_deref_mut().ok_or(EcsError::NoComponent)?;
+    if references && let Some(value) = queue.value_mut(index) {
+        replace_references(value, &|handle| resolved(cx.pending, handle));
+    }
+    let slot = if copy {
+        queue.copy_to_spare(index)?
+    } else {
+        queue.slot_mut(index).ok_or(EcsError::NoComponent)?
+    };
+    f(slot)
 }
 
 /// The items `start..start + count` of a lane.

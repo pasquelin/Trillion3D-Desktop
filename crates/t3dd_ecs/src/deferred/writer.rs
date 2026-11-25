@@ -132,15 +132,16 @@ impl<'w> DeferredWriter<'w> {
     fn aim(&mut self, target: EntityTarget) -> EntityHandle {
         match target {
             EntityTarget::Live(entity) => entity,
-            EntityTarget::Pending(pending) => {
-                let rank = pending.rank();
-                if rank >= self.pending_start && rank < self.log.next_pending {
-                    pending_handle(rank).unwrap_or(EntityHandle::DANGLING)
-                } else {
-                    EntityHandle::DANGLING
-                }
+            EntityTarget::Pending(pending) if self.of_this_block(pending) => {
+                pending_handle(pending.rank()).unwrap_or(EntityHandle::DANGLING)
             }
+            EntityTarget::Pending(_) => EntityHandle::DANGLING,
         }
+    }
+
+    /// Whether `pending` was created by this writer in this block.
+    fn of_this_block(&self, pending: PendingEntity) -> bool {
+        pending.rank() >= self.pending_start && pending.rank() < self.log.next_pending
     }
 
     /// The queue of the values of `key` in the lane, made at its first use.
@@ -266,15 +267,11 @@ impl<'w> DeferredWriter<'w> {
         field: FieldPath,
         pending: PendingEntity,
     ) {
-        let valid = pending.rank() >= self.pending_start && pending.rank() < self.log.next_pending;
-        let Ok(path) = u32::try_from(self.log.paths.len()) else {
+        let path = u32::try_from(self.log.paths.len());
+        let (Ok(path), true) = (path, self.of_this_block(pending)) else {
             self.refuse();
             return;
         };
-        if !valid {
-            self.refuse();
-            return;
-        }
         self.log.paths.push(field);
         self.push(Op::SetRef {
             entity,

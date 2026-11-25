@@ -32,7 +32,7 @@ What a writer records:
 | Call | It records |
 |------|------------|
 | `create(&mut bundle)` | an entity of those components; returns a `PendingEntity` |
-| `create_n(&mut template, n)` | `n` entities, each a copy of the template, in one record |
+| `create_n(&mut template, n)` | `n` entities, each a copy of the template, in one record (its components must be copyable) |
 | `destroy(entity)` | a destruction, with the cascade its links ask for |
 | `insert(target, value)` | a component given (or replaced); the target may be pending |
 | `remove(entity, key)` | a component taken away |
@@ -244,5 +244,6 @@ nothing is checked and nothing is paid.
 ## Summing floats the same everywhere
 
 `ReduceInOrder` sums floating-point values written by many tasks so that the result does not
-depend on how the work was cut: each block writes its partial sum, and the sums are added in
-the order of the blocks.
+depend on how the work was cut: the values are added by pairs, in a tree fixed by the rank of
+each row in its group; each block computes its part of the tree, and the parts are joined in
+the same tree, whatever the size of the chunks or the count of workers.

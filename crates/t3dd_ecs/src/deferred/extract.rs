@@ -19,6 +19,7 @@ use crate::deferred::lanes::pending_handle;
 use crate::deferred::values::replace_references;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
+use crate::entity::table::Location;
 use crate::entity::world::{World, WorldCells};
 use crate::registry::ComponentKey;
 use crate::registry::archetype::Archetype;
@@ -80,6 +81,7 @@ pub struct ExtractReport {
 #[derive(Clone, Copy, Debug)]
 struct Placed {
     entity: EntityHandle,
+    location: Location,
     section: usize,
     row: u32,
 }
@@ -138,6 +140,7 @@ impl World {
                 }
                 placed.push(Placed {
                     entity,
+                    location,
                     section,
                     row,
                 });
@@ -204,7 +207,7 @@ impl World {
             ) else {
                 continue;
             };
-            let location = cells.entities()?.locate(placed.entity)?;
+            let location = placed.location;
             for &(key, there) in keys {
                 let decl = cells.types.decl(key)?;
                 let column = out.column(section, there)?;
@@ -333,16 +336,17 @@ impl World {
             }
         }
         let mut next = 0;
+        let mut found = Vec::new();
         while let Some(&entity) = chosen.get(next) {
             next += 1;
             for &relation in selection.follow {
-                let mut found = Vec::new();
+                found.clear();
                 cells
                     .pairs(relation)?
                     .try_borrow()
                     .map_err(|_| EcsError::Busy)?
                     .sources_of(entity, &mut |source, _| found.push(source));
-                for source in found {
+                for &source in &found {
                     take(source, &mut chosen);
                 }
             }

@@ -171,8 +171,8 @@ fn world_batch_cut_by_rows() -> Outcome {
         [16_300, 16_300, 16_300, 16_300, 16_300, 16_300, 2_200]
     );
     assert!(calls.iter().all(|call| call.oversized_groups == 0));
-    // The same cuts and the same world with other chunks, and on a machine twenty times
-    // slower than its step: the cut never reads the clock.
+    // The same cuts and the same world with other chunks, and with a step of 1 ns, which every
+    // call overruns: the cut never reads the clock.
     let (other, slow) = light_cuts(CHUNK_SIZES[1], 100_000, 100, 16_384, 1)?;
     assert_eq!(other, expected);
     assert_eq!(rows_per_call(&slow), rows_per_call(&calls));
