@@ -1076,11 +1076,7 @@ fn known_files(
             return;
         }
         // The path wanted is in hand: it is not read again from the text.
-        let path = match only {
-            Some(only) => Some(only.clone()),
-            None => path_of(snapshot),
-        };
-        if let Some(path) = path {
+        if let Some(path) = only.cloned().or_else(|| path_of(snapshot)) {
             files.push(FileWork::of(
                 layer,
                 path,
