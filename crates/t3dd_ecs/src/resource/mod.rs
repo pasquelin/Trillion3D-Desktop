@@ -9,8 +9,8 @@
 //!
 //! The foundation makes three with each world:
 //! - `WorldSeed`, the seed of the world: the one key of the generator of the world (`Random`)
-//!   is computed from it at each write of the seed, which only `set_world_seed` and
-//!   `insert_resource` make;
+//!   is computed from it at each write of the seed by the world (`set_world_seed`,
+//!   `insert_resource`, `remove_resource`, a command); never by a task (`resource_write`);
 //! - `PlayerTable`, the players of the world, and `BoundaryReads`, the table of the reads of
 //!   the boundary: resources by themselves (amendment 23 point 10), placed by the conductor of
 //!   the track, sized by the settings of the commands it reads.
@@ -514,12 +514,7 @@ impl World {
     /// the `start` of its module, out of a frame or in an exclusive node. `UnknownType` for a
     /// resource no module declared.
     pub fn insert_resource<T: Resource>(&mut self, value: T) -> Result<(), EcsError> {
-        let key = self
-            .cells
-            .types
-            .resources()
-            .key_of::<T>()
-            .ok_or(EcsError::UnknownType)?;
+        let key = self.cells.types.resources().key_or_unknown::<T>()?;
         let slot = self.cells.resources.slot(key)?;
         *slot.value.try_borrow_mut().map_err(|_| EcsError::Busy)? = Some(Box::new(value));
         slot.version.fetch_max(self.version, Ordering::AcqRel);
@@ -532,12 +527,7 @@ impl World {
 
     /// Takes the resource `T` out of the world: the `stop` of its module.
     pub fn remove_resource<T: Resource>(&mut self) -> Result<Option<T>, EcsError> {
-        let key = self
-            .cells
-            .types
-            .resources()
-            .key_of::<T>()
-            .ok_or(EcsError::UnknownType)?;
+        let key = self.cells.types.resources().key_or_unknown::<T>()?;
         let slot = self.cells.resources.slot(key)?;
         let taken = slot
             .value
