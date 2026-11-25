@@ -34,6 +34,11 @@ syn = { workspace = true }
 # name (`dev.math_usage.measure`): the reader `syn` stands on, never a second one written here.
 proc-macro2 = { workspace = true }
 
+# The conformity check (`dev.conformity.check`), the generators of the crate map and of the
+# index of the specs, the lists of the maintainer, and the reader of TOML the checks of the
+# manifests share (docs/design/workspace.md, §15.7, §15.12).
+conformity-check = { path = "../tools/conformity" }
+
 [dev-dependencies]
 # The examples of each command validated against the schema of its arguments in the
 # catalogue, by a validator that is not ours.

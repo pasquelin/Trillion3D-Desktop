@@ -11,8 +11,9 @@ use crate::error::{Error, Result};
 pub const ENGINE_DIRECTORY: &str = "crates";
 
 /// The table of crates, under the workspace root: one line per crate, columns separated
-/// by tabulations. It is the authority on the layer of a crate.
-pub const LAYER_TABLE: &str = "tools/crates.tsv";
+/// by tabulations. It is the authority on the layer of a crate. Named once, with the
+/// generator of the map, in the conformity package.
+pub use conformity_check::crate_map::CRATE_TABLE as LAYER_TABLE;
 
 /// Column of the table that holds the name of the crate, counted from zero.
 const TABLE_NAME_COLUMN: usize = 0;
@@ -39,13 +40,13 @@ const LOCK_KEY_SEPARATOR: char = '=';
 const LOCK_QUOTE: char = '"';
 
 /// The generated map of the crates, under the workspace root.
-pub const LAYER_MAP: &str = "docs/architecture/crates.md";
+pub use conformity_check::crate_map::CRATE_MAP as LAYER_MAP;
 
 /// What starts, in the map, the heading of the section that lists the crates of a layer.
-/// The map is a development document, written in French for now (DEC-059): the day it is
-/// translated, its generator and this constant change in the same commit, or the map lists
-/// no crate and the check fails loudly.
-const MAP_LAYER_HEADING: &str = "### Couche ";
+/// The map is a development document, written in French for now (DEC-059): its generator
+/// (`dev.crate_map.generate`) writes the heading from this one constant, which this check
+/// reads, so the two never part.
+use conformity_check::crate_map::MAP_LAYER_HEADING;
 
 /// What starts any heading of the map.
 const MAP_HEADING: char = '#';

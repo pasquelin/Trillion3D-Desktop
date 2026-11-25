@@ -1,0 +1,142 @@
+# Section 3, documentation: no C, C++ or shader block, no marker of the studied engine's code,
+# no path of its source in docs/; no code block in a spec; no local path in any file.
+
+### case a-cpp-block | script: 3 | tool: 3
+=== docs/notes/a.md
+```cpp
+int x;
+```
+
+### case a-c-block | script: 3 | tool: 3
+=== docs/notes/a.md
+```c
+int x;
+```
+
+### case a-shader-block-with-blanks | script: 3 | tool: 3
+=== docs/notes/a.md
+  ```hlsl
+x
+```
+
+### case a-block-of-the-studied-shaders | script: 3 | tool: 3
+=== docs/notes/a.md
+```{source-extension:3}
+x
+```
+
+### case a-rust-block | script: - | tool: -
+=== docs/notes/a.md
+```rust
+fn f() {}
+```
+
+### case a-block-in-capitals | script: - | tool: -
+=== docs/notes/a.md
+```C
+x
+```
+
+### case a-block-with-words-after-its-language | script: - | tool: -
+=== docs/notes/a.md
+```cpp like this
+x
+```
+
+### case an-include-directive | script: 3 | tool: 3
+=== docs/notes/a.md
+#include <vector>
+
+### case an-include-directive-with-blanks | script: 3 | tool: 3
+=== docs/notes/a.md
+# include "file.hpp"
+
+### case the-word-include-alone | script: - | tool: -
+=== docs/notes/a.md
+# include the list below
+
+### case a-reflection-marker | script: 3 | tool: 3
+=== docs/notes/a.md
+{marker:0}MinimalAPI)
+
+### case a-property-marker | script: 3 | tool: 3
+=== docs/notes/a.md
+{marker:2}EditAnywhere)
+
+### case a-body-marker | script: 3 | tool: 3
+=== docs/notes/a.md
+{marker:4}
+
+### case a-text-marker | script: 3 | tool: 3
+=== docs/notes/a.md
+{marker:5}x")
+
+### case a-source-folder | script: 3 | tool: 3
+=== docs/notes/a.md
+see {folder:0}/x
+
+### case a-runtime-folder | script: 3 | tool: 3
+=== docs/notes/a.md
+see {folder:1}Core
+
+### case a-source-file | script: 3 | tool: 3
+=== docs/notes/a.md
+see Thing.{source-extension:0} here
+
+### case a-shader-file-name | script: 3 | tool: 3
+=== docs/notes/a.md
+see Thing.{source-extension:3}
+
+### case a-header-file | script: 3 | tool: 3
+=== docs/notes/a.md
+see Thing.h, then
+
+### case a-short-header-name | script: - | tool: -
+=== docs/notes/a.md
+see x.h here
+
+### case an-extension-alone | script: - | tool: -
+=== docs/notes/a.md
+files ending in .cpp
+
+### case a-local-path-in-the-documentation | script: 3 | tool: 3
+=== docs/notes/a.md
+see {home}/ann/notes
+
+### case a-local-path-of-linux | script: 3 | tool: 3
+=== docs/notes/a.md
+see {home-linux}/ann/notes
+
+### case a-local-path-of-windows | script: 3 | tool: 3
+=== docs/notes/a.md
+see {home-windows}\ann
+
+### case a-local-path-in-the-rules-for-the-agents | script: 3 | tool: 3
+=== docs/notes/a.md
+x
+=== AGENTS.md
+see {home}/ann/x
+
+### case a-local-path-in-the-code | script: - | tool: 3 | change: a local path is refused in every file | report: local-paths
+=== src/a.rs
+const P: &str = "{home}/ann/x";
+
+### case a-local-path-in-a-study | script: 3 | tool: 3,4 | change: a study of Trillion3D carries its note | report: studies
+=== docs/references/trillion3d-x.md
+# Study
+
+see {home}/ann/x
+
+### case a-home-folder-without-a-user | script: - | tool: -
+=== docs/notes/a.md
+the folder {home}/ holds the homes
+
+### case a-code-block-in-a-spec | script: 3 | tool: 3
+=== docs/specs/more/a.md
+```
+x
+```
+
+### case an-identifier-of-the-studied-form-is-a-warning | script: - | tool: -
+=== docs/specs/more/a.md
+the type FVector, and {identifier-allowed:0}

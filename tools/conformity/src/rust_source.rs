@@ -1,0 +1,362 @@
+//! A file of Rust read as tokens, the way the compiler cuts it (`proc_macro2`, the lexer `syn`
+//! stands on): comments and the text of literals are never code, a lifetime is never a keyword,
+//! and the tokens inside a macro are read like the rest. Each attribute is read by `syn` as a
+//! meta item, the forms of `cfg_attr` unfolded.
+//!
+//! What it finds is what gets around the compiler (DEC-042, DEC-083, DEC-086): `unsafe` in any
+//! of its uses, `transmute`, an item `static mut` (a type `&'static mut` is safe Rust, DEC-224
+//! answer A6), a function of ours named `…_unchecked` (calling one of a library is allowed, an
+//! `unsafe` call being refused anyway, A6), `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw
+//! pointers, `#[allow]` in any of its forms, `#[expect]` without a reason, and an `include!` or
+//! a `#[path]` aimed at a file that is not Rust.
+//!
+//! The reader keeps no position: without the option `span-locations` of `proc_macro2`, which
+//! the design does not name, a token has no line; a finding names its file and what it found.
+
+use std::str::FromStr;
+
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use syn::Meta;
+use syn::ext::IdentExt;
+use syn::punctuated::Punctuated;
+use syn::token::Comma;
+
+/// What a file holds that gets around the compiler: its kind (a stable identifier) and what
+/// it is, for a person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hatch {
+    /// The stable identifier.
+    pub kind: &'static str,
+    /// What was found.
+    pub what: String,
+}
+
+/// What a reading found in one file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    /// What gets around the compiler, in the order of the file.
+    pub hatches: Vec<Hatch>,
+    /// The files of Rust an `include!` brings in, as written.
+    pub included: Vec<String>,
+}
+
+/// The extension of a file of Rust.
+const RUST_EXTENSION: &str = ".rs";
+/// The ending of the name of a function that skips a check of its caller's.
+const UNCHECKED_SUFFIX: &str = "_unchecked";
+
+/// Reads `text`, a file of Rust; `Err` with why when it does not cut into tokens (a delimiter
+/// left open, a literal left unterminated).
+pub fn read(text: &str) -> Result<Reading, String> {
+    let tokens = TokenStream::from_str(text).map_err(|error| error.to_string())?;
+    let mut reading = Reading::default();
+    walk(tokens, &mut reading);
+    Ok(reading)
+}
+
+/// Reads the tokens of `stream`, and of every group in it.
+fn walk(stream: TokenStream, reading: &mut Reading) {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    for (at, token) in tokens.iter().enumerate() {
+        let next = tokens.get(at + 1);
+        let after_next = tokens.get(at + 2);
+        match token {
+            TokenTree::Ident(ident) => {
+                let name = ident.unraw().to_string();
+                let before = at.checked_sub(1).and_then(|before| tokens.get(before));
+                ident_hatches(&name, before, next, after_next, &tokens, at, reading);
+            }
+            TokenTree::Punct(punct) if punct.as_char() == '*' => {
+                if let Some(TokenTree::Ident(ident)) = next
+                    && (ident == "const" || ident == "mut")
+                {
+                    reading.hatch("raw-pointer", format!("a raw pointer `*{ident}`"));
+                }
+            }
+            TokenTree::Punct(punct) if punct.as_char() == '#' => {
+                let group = match (next, after_next) {
+                    (Some(TokenTree::Group(group)), _) => Some(group),
+                    (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group)))
+                        if bang.as_char() == '!' =>
+                    {
+                        Some(group)
+                    }
+                    _ => None,
+                };
+                if let Some(group) = group
+                    && group.delimiter() == Delimiter::Bracket
+                {
+                    attribute(group.stream(), reading);
+                }
+            }
+            TokenTree::Group(group) => walk(group.stream(), reading),
+            TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+        }
+    }
+}
+
+/// What an identifier, with its neighbours, gets around.
+fn ident_hatches(
+    name: &str,
+    before: Option<&TokenTree>,
+    next: Option<&TokenTree>,
+    after_next: Option<&TokenTree>,
+    tokens: &[TokenTree],
+    at: usize,
+    reading: &mut Reading,
+) {
+    let next_ident =
+        |wanted: &str| matches!(next, Some(TokenTree::Ident(ident)) if *ident == wanted);
+    match name {
+        "unsafe" => reading.hatch("unsafe-code", "`unsafe`".to_owned()),
+        // A lifetime, `'static`, is no item: `&'static mut T` is safe Rust.
+        "static" if next_ident("mut") && !is_quote(before) => {
+            reading.hatch("static-mut", "an item `static mut`".to_owned());
+        }
+        "fn" => {
+            if let Some(TokenTree::Ident(function)) = next {
+                let function = function.unraw().to_string();
+                if function.ends_with(UNCHECKED_SUFFIX) {
+                    reading.hatch(
+                        "unchecked-function",
+                        format!("a function of ours named `{function}`"),
+                    );
+                }
+            }
+        }
+        "mem" => {
+            if is_path_separator(next, after_next)
+                && matches!(tokens.get(at + 3), Some(TokenTree::Ident(ident)) if *ident == "forget")
+            {
+                reading.hatch("mem-forget", "`mem::forget`".to_owned());
+            }
+        }
+        "include" => {
+            if let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group))) =
+                (next, after_next)
+                && bang.as_char() == '!'
+            {
+                match syn::parse2::<syn::LitStr>(group.stream()) {
+                    Ok(target) if target.value().ends_with(RUST_EXTENSION) => {
+                        reading.included.push(target.value());
+                    }
+                    Ok(target) => reading.hatch(
+                        "include-not-rust",
+                        format!(
+                            "`include!` of `{}`, a file that is not Rust",
+                            target.value()
+                        ),
+                    ),
+                    Err(_) => reading.hatch(
+                        "include-not-rust",
+                        "`include!` of a path that is not written out: the check cannot tell \
+                         it is Rust"
+                            .to_owned(),
+                    ),
+                }
+            }
+        }
+        _ => {}
+    }
+    for (part, kind) in [
+        ("transmute", "transmute"),
+        ("UnsafeCell", "unsafe-cell"),
+        ("ManuallyDrop", "manually-drop"),
+    ] {
+        if name.contains(part) {
+            reading.hatch(kind, format!("`{name}`"));
+        }
+    }
+}
+
+/// Whether `token` is the quote of a lifetime.
+fn is_quote(token: Option<&TokenTree>) -> bool {
+    matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == '\'')
+}
+
+/// Whether the two tokens are `::`.
+fn is_path_separator(first: Option<&TokenTree>, second: Option<&TokenTree>) -> bool {
+    let colon = |token: Option<&TokenTree>| matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == ':');
+    colon(first) && colon(second)
+}
+
+/// Reads one attribute, the tokens between its brackets; then its tokens like any other.
+fn attribute(stream: TokenStream, reading: &mut Reading) {
+    match syn::parse2::<Meta>(stream.clone()) {
+        Ok(meta) => meta_item(&meta, reading),
+        Err(_) => {
+            // An attribute `syn` cannot read as a meta item: its first word still says what it
+            // is, and a lint level without a reason it can see is refused.
+            if let Some(TokenTree::Ident(ident)) = stream.clone().into_iter().next() {
+                let name = ident.unraw().to_string();
+                if name == "allow" {
+                    reading.hatch("allow-attribute", "`#[allow]`".to_owned());
+                } else if name == "expect" {
+                    reading.hatch(
+                        "expect-without-reason",
+                        "`#[expect]` the check cannot read".to_owned(),
+                    );
+                }
+            }
+        }
+    }
+    walk(stream, reading);
+}
+
+/// Reads one meta item of an attribute.
+fn meta_item(meta: &Meta, reading: &mut Reading) {
+    let Some(name) = meta
+        .path()
+        .get_ident()
+        .map(|ident| ident.unraw().to_string())
+    else {
+        return;
+    };
+    match name.as_str() {
+        "allow" => reading.hatch("allow-attribute", "`#[allow]`".to_owned()),
+        "expect" => {
+            let has_reason = match meta {
+                Meta::List(list) => list
+                    .parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)
+                    .is_ok_and(|items| {
+                        items.iter().any(|item| {
+                            matches!(item, Meta::NameValue(pair) if pair.path.is_ident("reason"))
+                        })
+                    }),
+                Meta::Path(_) | Meta::NameValue(_) => false,
+            };
+            if !has_reason {
+                reading.hatch(
+                    "expect-without-reason",
+                    "`#[expect]` without `reason = \"…\"`".to_owned(),
+                );
+            }
+        }
+        "path" => {
+            if let Meta::NameValue(pair) = meta
+                && let syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(target),
+                    ..
+                }) = &pair.value
+                && !target.value().ends_with(RUST_EXTENSION)
+            {
+                reading.hatch(
+                    "path-not-rust",
+                    format!("`#[path]` of `{}`, a file that is not Rust", target.value()),
+                );
+            }
+        }
+        "cfg_attr" => {
+            if let Meta::List(list) = meta
+                && let Ok(items) = list.parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)
+            {
+                // The first item is the condition; the others are attributes.
+                for item in items.iter().skip(1) {
+                    meta_item(item, reading);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+impl Reading {
+    fn hatch(&mut self, kind: &'static str, what: String) {
+        self.hatches.push(Hatch { kind, what });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The kinds a text holds, in order.
+    fn kinds(text: &str) -> Vec<&'static str> {
+        read(text)
+            .map(|reading| {
+                reading
+                    .hatches
+                    .into_iter()
+                    .map(|hatch| hatch.kind)
+                    .collect()
+            })
+            .unwrap_or_else(|_| vec!["unreadable"])
+    }
+
+    /// A word of Rust put together at run time, so that this file holds none of them.
+    fn word(parts: &[&str]) -> String {
+        parts.concat()
+    }
+
+    #[test]
+    fn what_gets_around_the_compiler_is_found() {
+        let unsafe_word = word(&["un", "safe"]);
+        assert_eq!(
+            kinds(&format!("fn f() {{ {unsafe_word} {{ g() }} }}")),
+            ["unsafe-code"]
+        );
+        assert_eq!(
+            kinds(&format!("static {} X: u8 = 0;", word(&["m", "ut"]))),
+            ["static-mut"]
+        );
+        assert_eq!(kinds("fn f(x: &'static mut u8) {}"), Vec::<&str>::new());
+        assert_eq!(
+            kinds(&format!("fn get{}(x: u8) {{}}", UNCHECKED_SUFFIX)),
+            ["unchecked-function"]
+        );
+        assert_eq!(
+            kinds(&format!("fn f() {{ x.get{}(1); }}", UNCHECKED_SUFFIX)),
+            Vec::<&str>::new()
+        );
+        assert_eq!(
+            kinds(&format!(
+                "#[{}(dead_code)] fn f() {{}}",
+                word(&["al", "low"])
+            )),
+            ["allow-attribute"]
+        );
+        assert_eq!(
+            kinds(&format!(
+                "#![cfg_attr(test, r#{}(unused))]",
+                word(&["al", "low"])
+            )),
+            ["allow-attribute"]
+        );
+        assert_eq!(
+            kinds("#[expect(dead_code)] fn f() {}"),
+            ["expect-without-reason"]
+        );
+        assert_eq!(
+            kinds("#[cfg_attr(test, expect(unused, reason = \"probe\"))] fn f() {}"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(kinds("#[path = \"data.txt\"] mod m;"), ["path-not-rust"]);
+        assert_eq!(kinds("#[path = \"other.rs\"] mod m;"), Vec::<&str>::new());
+        assert_eq!(kinds("include!(\"table.txt\");"), ["include-not-rust"]);
+        assert_eq!(
+            kinds("include!(concat!(\"a\", \".rs\"));"),
+            ["include-not-rust"]
+        );
+        let reading = read("include!(\"part.rs\");").unwrap_or_default();
+        assert_eq!(reading.included, ["part.rs"]);
+        assert_eq!(kinds("let p: *const u8 = q;"), ["raw-pointer"]);
+        assert_eq!(kinds("std::mem::forget(x);"), ["mem-forget"]);
+    }
+
+    #[test]
+    fn comments_and_literals_are_never_code() {
+        let unsafe_word = word(&["un", "safe"]);
+        assert_eq!(
+            kinds(&format!(
+                "// {unsafe_word}\n/* {unsafe_word} */\nconst S: &str = \"{unsafe_word}\";"
+            )),
+            Vec::<&str>::new()
+        );
+        // Inside a macro, the tokens are read like the rest.
+        assert_eq!(
+            kinds(&format!("m! {{ {unsafe_word} {{ }} }}")),
+            ["unsafe-code"]
+        );
+        assert_eq!(kinds("fn f( {"), ["unreadable"]);
+    }
+}

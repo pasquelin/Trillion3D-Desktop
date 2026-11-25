@@ -17,7 +17,9 @@ mod dependencies;
 mod games;
 mod justification;
 mod layers;
-pub mod maintainer_rules;
+/// The lists of the maintainer, written once, in the conformity package
+/// (docs/design/workspace.md, §15.12).
+pub use conformity_check::maintainer_rules;
 pub mod manifest;
 mod modules;
 pub mod platform_features;

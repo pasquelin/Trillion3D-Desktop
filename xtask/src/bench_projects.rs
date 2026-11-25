@@ -21,6 +21,8 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use conformity_check::toml_document::{Document, Value};
+
 use crate::crate_graph::maintainer_rules::BENCH_LICENCE_EXCLUSIONS;
 use crate::error::{Error, Result};
 use crate::process;
@@ -178,6 +180,10 @@ fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Resul
     // The format needs no dependency: checked for every project, linked or not.
     if !succeeded(&mut cargo_in(&folder, &["fmt", "--check"]))? {
         failed.push("format".to_owned());
+    }
+    if let Err(error) = Document::read(&manifest) {
+        failed.push(format!("manifest: not TOML, {error}"));
+        return Ok(Outcome::Failed(failed));
     }
     let mut refusals = lint_refusals(&declared_lints(root, &folder, &manifest)?, workspace_lints);
     // The members of its workspace are not projects of their own (`projects`): their lints
@@ -371,43 +377,19 @@ fn member_folders(folder: &Path, manifest: &str) -> Result<Vec<PathBuf>> {
     Ok(members)
 }
 
-/// The `members` of the `[workspace]` table of `manifest`, as written: a list of strings,
-/// on one line or on several.
+/// The `members` of the `[workspace]` table of `manifest`, as written: a list of strings.
 fn workspace_members(manifest: &str) -> Vec<String> {
-    let mut in_workspace = false;
-    let mut list: Option<String> = None;
-    for line in manifest.lines() {
-        if let Some(list) = list.as_mut() {
-            list.push_str(content(line));
-            if list.contains(']') {
-                break;
-            }
-            continue;
-        }
-        if let Some(header) = header(line) {
-            in_workspace = header == "workspace";
-            continue;
-        }
-        if in_workspace
-            && let Some((key, value)) = content(line).split_once('=')
-            && key.trim() == "members"
-        {
-            let value = value.trim().to_owned();
-            let closed = value.contains(']');
-            list = Some(value);
-            if closed {
-                break;
-            }
-        }
-    }
-    let Some(list) = list else {
-        return Vec::new();
-    };
-    list.split('"')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_owned)
-        .collect()
+    toml(manifest)
+        .value(&["workspace", "members"])
+        .map(|members| members.texts().into_iter().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// A manifest read as TOML (`conformity_check::toml_document`, on `toml_parser`): every form of
+/// a key is the same key. A manifest that is not TOML reads as an empty document; its project
+/// fails first (`check_project`).
+fn toml(manifest: &str) -> Document {
+    Document::read(manifest).unwrap_or_default()
 }
 
 /// Every folder of `bench/` that holds a manifest, relative to `root`, sorted: but the member
@@ -461,33 +443,15 @@ fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
     writeln!(progress, "{line}").map_err(Error::io("write", "the progress stream"))
 }
 
-/// The dependency of the licence exclusions a manifest declares, if any: a line that gives it a
-/// value, in any table.
+/// The dependency of the licence exclusions a manifest declares, if any: a key of that name, in
+/// any table (`[dependencies]`, a table of a target, `[patch]`…).
 fn excluded_dependency(manifest: &str) -> Option<&'static str> {
+    let document = toml(manifest);
     BENCH_LICENCE_EXCLUSIONS.into_iter().find(|name| {
-        manifest.lines().any(|line| {
-            line.strip_prefix(name)
-                .is_some_and(|rest| rest.trim_start().starts_with('='))
-        })
+        let named = |path: &[String]| path.iter().any(|key| key == name);
+        document.entries.iter().any(|entry| named(&entry.path))
+            || document.tables.iter().any(|table| named(table))
     })
-}
-
-/// A line of a manifest without its comment, trimmed.
-fn content(line: &str) -> &str {
-    line.split('#').next().unwrap_or("").trim()
-}
-
-/// The name of the table a line of a manifest opens (`[name]`), if it opens one.
-fn header(line: &str) -> Option<&str> {
-    content(line)
-        .strip_prefix('[')
-        .and_then(|rest| rest.strip_suffix(']'))
-        .map(str::trim)
-}
-
-/// Whether a manifest opens the table `name`.
-fn opens_table(manifest: &str, name: &str) -> bool {
-    manifest.lines().any(|line| header(line) == Some(name))
 }
 
 /// One lint a manifest declares: its table (`rust`, `clippy`, `cargo`), its name, its level.
@@ -498,59 +462,46 @@ struct Lint {
     level: String,
 }
 
-/// The lints a manifest declares: those of `[workspace.lints.<table>]` when `workspace`, those
-/// of `[lints.<table>]` otherwise. A lint is written `name = "level"` or `name = { level =
-/// "level", … }`. A manifest read line by line: the form the manifests of the repository take,
-/// one key a line.
+/// The lints a manifest declares: those of `workspace.lints.<table>` when `workspace`, those
+/// of `lints.<table>` otherwise, in any form TOML writes them. A lint is `name = "level"` or
+/// `name = { level = "level", … }`.
 fn lints_of(manifest: &str, workspace: bool) -> Vec<Lint> {
-    let prefix = if workspace {
-        "workspace.lints."
+    let prefix: &[&str] = if workspace {
+        &["workspace", "lints"]
     } else {
-        "lints."
+        &["lints"]
     };
-    let mut lints = Vec::new();
-    let mut table: Option<String> = None;
-    for line in manifest.lines() {
-        if let Some(header) = header(line) {
-            table = header.strip_prefix(prefix).map(str::to_owned);
-            continue;
-        }
-        let (Some(table), Some((name, value))) = (&table, content(line).split_once('=')) else {
-            continue;
-        };
-        let value = value.trim();
-        let level = match value.strip_prefix('{') {
-            Some(inline) => inline.split(',').find_map(|pair| {
-                let (key, level) = pair.split_once('=')?;
-                (key.trim() == "level").then(|| level.trim().trim_end_matches('}').trim())
-            }),
-            None => Some(value),
-        };
-        if let Some(level) = level {
-            lints.push(Lint {
+    let document = toml(manifest);
+    document
+        .entries_under(prefix)
+        .filter_map(|entry| {
+            let rest = entry.path.get(prefix.len()..)?;
+            let (table, name) = match rest {
+                [table, name] => (table, name),
+                [table, name, key] if key == LEVEL_KEY => (table, name),
+                _ => return None,
+            };
+            let level = entry.value.as_text()?;
+            Some(Lint {
                 table: table.clone(),
-                name: name.trim().trim_matches('"').to_owned(),
-                level: level.trim_matches('"').to_owned(),
-            });
-        }
-    }
-    lints
+                name: name.clone(),
+                level: level.to_owned(),
+            })
+        })
+        .collect()
 }
 
-/// Whether a manifest takes the lints of its workspace: a `[lints]` table that holds
-/// `workspace = true`.
+/// The key of the level of a lint written as a table.
+const LEVEL_KEY: &str = "level";
+
+/// Whether a manifest takes the lints of its workspace: `lints.workspace = true`, in any form.
 fn inherits_lints(manifest: &str) -> bool {
-    let mut in_lints = false;
-    manifest.lines().any(|line| {
-        if let Some(header) = header(line) {
-            in_lints = header == "lints";
-            return false;
-        }
-        in_lints
-            && content(line)
-                .split_once('=')
-                .is_some_and(|(key, value)| key.trim() == "workspace" && value.trim() == "true")
-    })
+    toml(manifest).value(&["lints", "workspace"]) == Some(&Value::Boolean(true))
+}
+
+/// Whether a manifest opens the table `name`, in any form.
+fn opens_table(manifest: &str, name: &str) -> bool {
+    toml(manifest).holds(&[name])
 }
 
 /// Whether a manifest declares a package: one that has no package is the root of a workspace

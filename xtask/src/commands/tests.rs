@@ -181,7 +181,12 @@ fn parity_dev_commands_reach_every_surface_of_the_tool() -> Result<()> {
 #[test]
 fn a_persist_command_runs_as_a_job_to_its_end() -> Result<()> {
     let tool = tool()?;
-    for name in ["dev.build_time.run_series", "dev.crate_skeleton.create"] {
+    for name in [
+        "dev.build_time.run_series",
+        "dev.crate_skeleton.create",
+        "dev.crate_map.generate",
+        "dev.spec_index.generate",
+    ] {
         let effect = tool
             .registry
             .decls()
@@ -234,12 +239,15 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
         "dev.build_time.measure",
         "dev.build_time.run_series",
         "dev.check.run",
+        "dev.conformity.check",
         "dev.crate_graph.check",
+        "dev.crate_map.generate",
         "dev.crate_skeleton.create",
         "dev.features.list",
         "dev.ignored_test.run",
         "dev.math_api.check",
         "dev.math_usage.measure",
+        "dev.spec_index.generate",
         "dev.target.check",
     ] {
         assert!(names.contains(&name), "{name}");
@@ -465,6 +473,7 @@ fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
         ("dev.crate_skeleton.create", r#"{"crate": "t3dd_absent"}"#),
         ("dev.ignored_test.run", "{}"),
         ("dev.ignored_test.run", r#"{"package": "xtask"}"#),
+        ("dev.conformity.check", r#"{"sections": ["licences"]}"#),
         // A project is named from the folder the tool runs in: `xtask/` for the tests.
         ("dev.bench.check", r#"{"projects": ["../bench/nope"]}"#),
     ] {

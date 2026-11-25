@@ -1,0 +1,256 @@
+//! Section 3, documentation: no C, C++ or shader code block, no marker of the studied engine's code and
+//! no path of its source in `docs/`; no code block in a spec; an identifier of the studied
+//! engine's form in a spec or a design is a warning. And in every file the repository lists, no
+//! local path of a machine: those live in `.ue-ref/`, never in the repository.
+
+use super::Found;
+use crate::repository::{File, Repository};
+use crate::text::{fence_language, is_fence, is_word_byte, numbered_lines};
+use crate::vocabulary_patterns::{
+    ENGINE_CODE, ENGINE_CODE_MARKERS, ENGINE_IDENTIFIER_PREFIXES, ENGINE_IDENTIFIERS_ALLOWED,
+    ENGINE_LIKE_IDENTIFIER, ENGINE_SHADER_LANGUAGES, ENGINE_SOURCE_EXTENSIONS,
+    ENGINE_SOURCE_FOLDERS, ENGINE_SOURCE_PATH,
+};
+
+/// The folder of the documentation.
+const DOCS: &str = "docs";
+/// The folder of the specs.
+const SPECS: &str = "docs/specs";
+/// The folder of the designs.
+const DESIGNS: &str = "docs/design";
+
+/// The languages of a code block refused in the documentation: C, C++ and the shading
+/// languages; those of the studied engine are added from its patterns.
+const CODE_BLOCK_LANGUAGES: [&str; 9] =
+    ["c", "cc", "cpp", "c++", "cxx", "h", "hpp", "hlsl", "glsl"];
+
+/// The directive of C that includes a file, before `<` or `"`.
+const INCLUDE_DIRECTIVE: &str = "include";
+
+/// The extension of a C header, refused in a text only after [`HEADER_STEM`] characters of a
+/// name.
+const HEADER_EXTENSION: &str = "h";
+/// How many letters, digits or `_` a header name needs before `.h` to count.
+const HEADER_STEM: usize = 3;
+
+/// The folders under which a system keeps the home of each user, on macOS and Linux.
+const HOME_FOLDERS: [&str; 2] = ["/Users/", "/home/"];
+/// The home of a user on Windows, after the letter of a drive.
+const WINDOWS_HOME: &str = ":\\Users";
+
+pub fn check(repository: &Repository, found: &mut Found) {
+    for file in &repository.files {
+        let in_docs = file.under(DOCS);
+        let in_specs = file.under(SPECS);
+        let identifiers_warned = in_specs || file.under(DESIGNS);
+        let Some(text) = repository.text(file) else {
+            continue;
+        };
+        local_paths(file, &text, found);
+        if !in_docs {
+            continue;
+        }
+        for (number, line) in numbered_lines(&text) {
+            documentation_line(file, number, line, found);
+            if in_specs && is_fence(line) {
+                found.error(
+                    "spec-code-block",
+                    &file.path,
+                    number,
+                    "a code block in docs/specs/: a spec describes behaviours".to_owned(),
+                );
+            }
+            if identifiers_warned {
+                for identifier in engine_like_identifiers(line) {
+                    found.warning(
+                        "engine-like-identifier",
+                        &file.path,
+                        number,
+                        format!("{ENGINE_LIKE_IDENTIFIER}: `{identifier}`"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// What one line of the documentation holds that the documentation refuses.
+fn documentation_line(file: &File, number: u32, line: &str, found: &mut Found) {
+    if let Some(language) = fence_language(line)
+        && (CODE_BLOCK_LANGUAGES.contains(&language) || ENGINE_SHADER_LANGUAGES.contains(&language))
+    {
+        found.error(
+            "cpp-code-block",
+            &file.path,
+            number,
+            format!("a code block of `{language}` in docs/"),
+        );
+    }
+    if holds_include(line)
+        || ENGINE_CODE_MARKERS
+            .iter()
+            .any(|marker| line.contains(marker))
+    {
+        found.error(
+            "engine-code-marker",
+            &file.path,
+            number,
+            ENGINE_CODE.to_owned(),
+        );
+    }
+    if names_engine_source(line) {
+        found.error(
+            "engine-source-path",
+            &file.path,
+            number,
+            ENGINE_SOURCE_PATH.to_owned(),
+        );
+    }
+}
+
+/// Whether `line` holds the directive of C that includes a file: `#`, blanks, `include`,
+/// blanks, then `<` or `"`.
+fn holds_include(line: &str) -> bool {
+    line.match_indices('#').any(|(at, _)| {
+        let rest = line.get(at + 1..).unwrap_or_default().trim_start();
+        rest.strip_prefix(INCLUDE_DIRECTIVE)
+            .is_some_and(|rest| rest.trim_start().starts_with(['<', '"']))
+    })
+}
+
+/// Whether `line` names a folder of the studied engine's source, or one of its source files.
+fn names_engine_source(line: &str) -> bool {
+    if ENGINE_SOURCE_FOLDERS
+        .iter()
+        .any(|folder| line.contains(folder))
+    {
+        return true;
+    }
+    let bytes = line.as_bytes();
+    line.match_indices('.').any(|(at, _)| {
+        let before = |count: usize| {
+            at >= count
+                && bytes
+                    .get(at - count..at)
+                    .is_some_and(|stem| stem.iter().all(|byte| is_word_byte(*byte)))
+        };
+        let ends_word = |length: usize| {
+            bytes
+                .get(at + 1 + length)
+                .is_none_or(|byte| !is_word_byte(*byte))
+        };
+        let rest = line.get(at + 1..).unwrap_or_default();
+        let source = ENGINE_SOURCE_EXTENSIONS.iter().any(|extension| {
+            rest.starts_with(extension) && ends_word(extension.len()) && before(1)
+        });
+        let header = rest.starts_with(HEADER_EXTENSION)
+            && ends_word(HEADER_EXTENSION.len())
+            && before(HEADER_STEM);
+        source || header
+    })
+}
+
+/// The identifiers of `line` in the studied engine's form: a one-letter prefix, a capital, at
+/// least two small letters, then letters and digits; after the start of the line or a
+/// character that is neither a letter, a digit nor `_`. The allowed ones are left out.
+fn engine_like_identifiers(line: &str) -> Vec<&str> {
+    let bytes = line.as_bytes();
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let starts = (at == 0 || bytes.get(at - 1).is_some_and(|byte| !is_word_byte(*byte)))
+            && bytes
+                .get(at)
+                .is_some_and(|byte| ENGINE_IDENTIFIER_PREFIXES.as_bytes().contains(byte))
+            && bytes.get(at + 1).is_some_and(u8::is_ascii_uppercase)
+            && bytes.get(at + 2).is_some_and(u8::is_ascii_lowercase)
+            && bytes.get(at + 3).is_some_and(u8::is_ascii_lowercase);
+        if !starts {
+            at += 1;
+            continue;
+        }
+        let mut end = at + 4;
+        while bytes.get(end).is_some_and(u8::is_ascii_alphanumeric) {
+            end += 1;
+        }
+        let identifier = line.get(at..end).unwrap_or_default();
+        if !ENGINE_IDENTIFIERS_ALLOWED.contains(&identifier) {
+            found.push(identifier);
+        }
+        // The search goes on after the match, and the character after it may start the next
+        // one only if it could stand before one.
+        at = end;
+    }
+    found
+}
+
+/// Refuses each local path of a machine in `text`: a folder under the home of a user, on macOS,
+/// Linux or Windows.
+fn local_paths(file: &File, text: &str, found: &mut Found) {
+    for (number, line) in numbered_lines(text) {
+        if holds_local_path(line) {
+            found.error(
+                "local-path",
+                &file.path,
+                number,
+                "a local path of a machine in a file of the repository: local paths live in \
+                 .ue-ref/; a test makes the path it needs at run time"
+                    .to_owned(),
+            );
+        }
+    }
+}
+
+/// Whether `line` holds a path under the home of a user.
+fn holds_local_path(line: &str) -> bool {
+    let unix = HOME_FOLDERS.iter().any(|folder| {
+        line.match_indices(folder).any(|(at, _)| {
+            let rest = line.get(at + folder.len()..).unwrap_or_default();
+            let name = rest
+                .bytes()
+                .take_while(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte))
+                .count();
+            name > 0 && rest.as_bytes().get(name) == Some(&b'/')
+        })
+    });
+    unix || line.match_indices(WINDOWS_HOME).any(|(at, _)| {
+        at > 0
+            && line
+                .as_bytes()
+                .get(at - 1)
+                .is_some_and(u8::is_ascii_alphabetic)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_paths_are_found_in_their_three_forms() {
+        let home = |folder: &str, name: &str| format!("see {folder}{name}/x");
+        assert!(holds_local_path(&home(HOME_FOLDERS[0], "ann")));
+        assert!(holds_local_path(&home(HOME_FOLDERS[1], "a.b-c")));
+        assert!(holds_local_path(&format!("C{WINDOWS_HOME}\\ann")));
+        assert!(!holds_local_path(&format!("{}[A-Z]+/", HOME_FOLDERS[0])));
+        assert!(!holds_local_path(&format!("{}/", HOME_FOLDERS[0])));
+        assert!(!holds_local_path(&format!("]{WINDOWS_HOME}")));
+    }
+
+    #[test]
+    fn identifiers_of_the_studied_form_are_found() {
+        let allowed = ENGINE_IDENTIFIERS_ALLOWED[0];
+        assert_eq!(
+            engine_like_identifiers(&format!("a FVector, {allowed} and xTArray, `SWidget`.")),
+            ["FVector", "SWidget"]
+        );
+    }
+
+    #[test]
+    fn source_paths_are_found_after_a_name() {
+        assert!(names_engine_source("see Name.cpp here"));
+        assert!(names_engine_source("see File.h"));
+        assert!(!names_engine_source("see x.h and .cpp"));
+        assert!(!names_engine_source("see File.hx"));
+    }
+}

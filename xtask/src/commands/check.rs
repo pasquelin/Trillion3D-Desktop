@@ -895,10 +895,13 @@ mod tests {
             "C:/Windows/System32/bash.exe",
             "C:/Windows/Sysnative/bash.exe",
             "C:/WINDOWS/SYSNATIVE/BASH",
-            "C:/Users/a/AppData/Local/Microsoft/WindowsApps/bash.exe",
-            "C:/Users/a/AppData/Local/Microsoft/windowsapps/Bash.Exe",
+            "C:{users}/a/AppData/Local/Microsoft/WindowsApps/bash.exe",
+            "C:{users}/a/AppData/Local/Microsoft/windowsapps/Bash.Exe",
         ] {
-            assert!(is_subsystem_launcher(Path::new(launcher)), "{launcher}");
+            // The home of a user is put together at run time: no file of the repository
+            // writes a local path (docs/design/workspace.md, §15.7).
+            let launcher = launcher.replace("{users}", &crate::test_support::users_folder());
+            assert!(is_subsystem_launcher(Path::new(&launcher)), "{launcher}");
         }
         let tree = crate::test_support::TemporaryDirectory::create("check-wsl-folders")?;
         let name = bash_name();

@@ -1,0 +1,422 @@
+# Section 7, clean code: no unsafe, nothing that gets around the compiler, no lint level lowered
+# by a configuration of Cargo, the lints of the workspace in every member. The cases hold Rust
+# as text: a file of this corpus is no code.
+
+### case an-unsafe-block | script: 7 | tool: 7
+=== tools/a.rs
+fn f() { unsafe { g() } }
+
+### case an-unsafe-function | script: 7 | tool: 7
+=== tools/a.rs
+unsafe fn f() {}
+
+### case an-unsafe-attribute | script: 7 | tool: 7
+=== tools/a.rs
+#[unsafe(no_mangle)]
+pub extern "C" fn f() {}
+
+### case a-transmute | script: 7 | tool: 7
+=== tools/a.rs
+fn f(y: u8) -> i8 { std::mem::transmute::<u8, i8>(y) }
+
+### case an-item-static-mut | script: 7 | tool: 7
+=== tools/a.rs
+static mut COUNT: u32 = 0;
+
+### case a-type-static-mut | script: 7 | tool: - | change: a reference `&'static mut` is safe Rust (DEC-224, A6) | report: static-lifetime
+=== tools/a.rs
+fn f(x: &'static mut u8) -> &'static mut u8 { x }
+
+### case a-function-of-ours-named-unchecked | script: 7 | tool: 7 | report: unchecked
+=== tools/a.rs
+fn get_unchecked(x: u8) -> u8 { x }
+
+### case a-generic-function-of-ours-named-unchecked | script: - | tool: 7 | change: the definition is read whatever follows its name | report: unchecked
+=== tools/a.rs
+fn get_unchecked<T>(x: T) -> T { x }
+
+### case a-call-of-a-function-of-a-library-named-unchecked | script: 7 | tool: - | change: calling a safe function of a library is allowed (DEC-224, A6) | report: unchecked
+=== tools/a.rs
+fn f(raw: Raw) { let _ = Raw::new_unchecked(raw, None, span); }
+
+### case an-unsafe-cell | script: 7 | tool: 7
+=== tools/a.rs
+use std::cell::UnsafeCell;
+
+### case a-forget | script: 7 | tool: 7
+=== tools/a.rs
+fn f(x: Vec<u8>) { std::mem::forget(x); }
+
+### case a-manually-drop | script: 7 | tool: 7
+=== tools/a.rs
+use std::mem::ManuallyDrop;
+
+### case a-raw-pointer-to-read | script: 7 | tool: 7
+=== tools/a.rs
+fn f(p: *const u8) {}
+
+### case a-raw-pointer-to-write | script: 7 | tool: 7
+=== tools/a.rs
+fn f(p: *mut u8) {}
+
+### case an-allow | script: 7 | tool: 7
+=== tools/a.rs
+#[allow(dead_code)]
+fn f() {}
+
+### case an-inner-allow | script: 7 | tool: 7
+=== tools/a.rs
+#![allow(unused)]
+
+### case an-allow-after-a-blank | script: 7 | tool: 7
+=== tools/a.rs
+#[ allow(dead_code)]
+fn f() {}
+
+### case an-allow-before-a-blank | script: 7 | tool: 7
+=== tools/a.rs
+#[allow (dead_code)]
+fn f() {}
+
+### case a-raw-allow | script: 7 | tool: 7
+=== tools/a.rs
+#[r#allow(dead_code)]
+fn f() {}
+
+### case an-allow-in-a-condition | script: 7 | tool: 7
+=== tools/a.rs
+#[cfg_attr(test, allow(dead_code))]
+fn f() {}
+
+### case an-allow-in-a-condition-over-several-lines | script: 7 | tool: 7
+=== tools/a.rs
+#[cfg_attr(
+    all(),
+    allow(dead_code, reason = "probe")
+)]
+fn f() {}
+
+### case an-expect-with-its-reason | script: - | tool: -
+=== tools/a.rs
+#[expect(dead_code, reason = "probe")]
+fn f() {}
+
+### case an-expect-whose-reason-is-on-another-line | script: - | tool: - | report: expect-reason
+=== tools/a.rs
+#[expect(
+    dead_code,
+    reason = "probe"
+)]
+fn f() {}
+
+### case an-expect-without-its-reason | script: - | tool: 7 | change: an expect without its reason is refused | report: expect-reason
+=== tools/a.rs
+#[expect(dead_code)]
+fn f() {}
+
+### case an-expect-without-its-reason-in-a-condition | script: - | tool: 7 | change: an expect without its reason is refused | report: expect-reason
+=== tools/a.rs
+#[cfg_attr(test, expect(unused))]
+fn f() {}
+
+### case calls-named-like-the-attribute | script: - | tool: -
+=== tools/a.rs
+fn f() {
+    policy.allow(x);
+    rules::allow(x);
+    registry.disallow(x);
+}
+fn allow(x: u8) {}
+
+### case a-call-named-like-the-attribute-after-a-comma | script: 7 | tool: - | change: the tokens are read: a call is no attribute
+=== tools/a.rs
+fn f() { g(a, allow(b)); }
+
+### case words-of-the-hatches-in-comments | script: - | tool: -
+=== tools/a.rs
+// unsafe, transmute, static mut x
+/// A doc comment that says unsafe.
+fn f() {}
+
+### case a-hatch-in-a-block-comment | script: 7 | tool: - | change: the tokens are read: a comment is no code
+=== tools/a.rs
+/* unsafe */
+fn f() {}
+
+### case a-hatch-in-a-text | script: 7 | tool: - | change: the tokens are read: the text of a literal is no code
+=== tools/a.rs
+const S: &str = "unsafe { }";
+
+### case a-hatch-inside-a-macro | script: 7 | tool: 7
+=== tools/a.rs
+macro_rules! m { () => { unsafe { g() } }; }
+
+### case an-allow-inside-a-macro | script: 7 | tool: 7
+=== tools/a.rs
+quote! { #[allow(dead_code)] fn f() {} }
+
+### case a-path-to-a-file-that-is-not-rust | script: - | tool: 7 | change: a path attribute aimed at a file that is not Rust | report: include-path
+=== tools/a.rs
+#[path = "data.txt"]
+mod m;
+
+### case a-path-in-a-condition-to-a-file-that-is-not-rust | script: - | tool: 7 | change: a path attribute aimed at a file that is not Rust | report: include-path
+=== tools/a.rs
+#[cfg_attr(unix, path = "data.txt")]
+mod m;
+
+### case a-path-to-rust | script: - | tool: -
+=== tools/a.rs
+#[path = "other.rs"]
+mod m;
+
+### case an-include-of-a-file-that-is-not-rust | script: - | tool: 7 | change: an include of a file that is not Rust | report: include-path
+=== tools/a.rs
+include!("table.txt");
+
+### case an-include-of-rust | script: - | tool: -
+=== tools/a.rs
+include!("part.rs");
+=== tools/part.rs
+fn g() {}
+
+### case an-ignored-file-is-not-read | script: 7 | tool: - | change: the check reads the files git lists, the ignored ones left out
+=== .gitignore
+/generated/
+=== generated/part.rs
+fn g() { unsafe { h() } }
+
+### case an-include-of-ignored-rust-is-read | script: 7 | tool: 7 | report: include-path
+=== .gitignore
+/generated/
+=== tools/a.rs
+include!("../generated/part.rs");
+=== generated/part.rs
+fn g() { unsafe { h() } }
+
+### case an-include-of-text-and-bytes | script: - | tool: -
+=== tools/a.rs
+const T: &str = include_str!("table.txt");
+const B: &[u8] = include_bytes!("table.bin");
+
+### case a-file-that-is-not-rust | script: - | tool: 7 | change: a file that does not read as Rust cannot be cleared
+=== tools/a.rs
+fn f( {
+
+### case unsafe-in-a-crate | script: 7 | tool: 7
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== crates/t3dd_a/src/lib.rs
+pub fn f() { unsafe { g() } }
+
+### case unsafe-in-a-boundary-crate | script: - | tool: -
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== tools/frontieres-autorisees.txt
+# The boundary crates.
+t3dd_a    a-library    plans/a.md
+=== crates/t3dd_a/src/lib.rs
+pub fn f() { unsafe { g() } }
+
+### case a-boundary-crate-that-does-not-exist | script: 7 | tool: 7
+=== tools/frontieres-autorisees.txt
+t3dd_absent    a-library    plans/a.md
+
+### case a-lowered-lint-in-the-configuration-of-cargo | script: 7 | tool: 7
+=== .cargo/config.toml
+[build]
+rustflags = ["-A", "warnings"]
+
+### case a-lowered-lint-glued-to-its-option | script: 7 | tool: 7
+=== .cargo/config.toml
+[target.x]
+rustflags = ["-Awarnings"]
+
+### case lints-capped | script: 7 | tool: 7
+=== tools/x/.cargo/config
+[build]
+rustflags = ["--cap-lints", "warn"]
+
+### case a-lowered-lint-in-a-comment | script: - | tool: -
+=== .cargo/config.toml
+# rustflags = ["-A", "warnings"]
+[build]
+rustflags = ["-Ctarget-cpu=native"]
+
+### case a-lowered-lint-in-a-configuration-named-in-capitals | script: - | tool: 7 | change: a configuration of Cargo is found whatever the case of its name | report: manifest-case
+=== .CARGO/CONFIG.TOML
+[build]
+rustflags = ["-A", "warnings"]
+
+### case a-member-that-takes-the-lints | script: - | tool: -
+=== tools/x/Cargo.toml
+[package]
+name = "x"
+
+[lints]
+workspace = true
+
+### case a-member-without-lints | script: 7 | tool: 7
+=== tools/x/Cargo.toml
+[package]
+name = "x"
+
+### case a-member-with-lints-of-its-own | script: 7 | tool: 7
+=== tools/x/Cargo.toml
+[package]
+name = "x"
+
+[lints]
+workspace = true
+
+[lints.rust]
+unsafe_code = "allow"
+
+### case a-member-with-an-empty-table-of-lints | script: 7 | tool: 7
+=== tools/x/Cargo.toml
+[package]
+name = "x"
+
+[lints]
+
+### case the-lints-taken-by-a-dotted-key | script: 7 | tool: - | change: every form of a key is the same key | report: lints-forms
+=== tools/x/Cargo.toml
+lints.workspace = true
+
+[package]
+name = "x"
+
+### case the-lints-taken-by-an-inline-table | script: 7 | tool: - | change: every form of a key is the same key | report: lints-forms
+=== tools/x/Cargo.toml
+lints = { workspace = true }
+
+[package]
+name = "x"
+
+### case a-package-whose-lints-are-not-inherited | script: 7 | tool: 7
+=== tools/x/Cargo.toml
+package.name = "probe"
+[workspace]
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+### case a-table-name-in-quotes | script: 7 | tool: 7
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+["workspace"]
+[lints]
+workspace = true
+
+### case a-name-in-quotes-after-a-prefix | script: 7 | tool: 7
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+[lints]
+workspace = true
+[workspace.'lints'.rust]
+unsafe_code = "allow"
+
+### case a-key-in-quotes-at-the-root | script: 7 | tool: 7
+=== tools/x/Cargo.toml
+"package".name = "probe"
+[workspace]
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+### case a-virtual-manifest | script: - | tool: -
+=== tools/x/Cargo.toml
+[workspace]
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+### case a-member-with-tables-of-targets | script: - | tool: -
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+[lints]
+workspace = true
+[target.'cfg(feature = "]")'.dependencies]
+[target.'cfg(any(unix, windows))'.dependencies]
+
+### case a-workspace-declared-by-its-lints-alone | script: 7 | tool: - | change: a table workspace in any form makes a workspace | report: workspace-by-lints
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+
+[lints]
+workspace = true
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+### case a-header-inside-a-text | script: - | tool: 7 | change: what lies in a text is no header | report: header-in-text
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+description = """
+[lints]
+workspace = true
+[package.metadata.notes]
+"""
+
+### case a-byte-order-mark-before-the-manifest | script: - | tool: 7 | change: a byte order mark in front of a manifest is refused | report: byte-order-mark
+=== tools/x/Cargo.toml
+{bom}[package]
+name = "probe"
+
+[lints]
+workspace = true
+
+### case a-bench-with-its-own-lints | script: - | tool: -
+=== bench/x/Cargo.toml
+[package]
+name = "x"
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+### case a-bench-that-keeps-unsafe-by-a-table | script: - | tool: -
+=== bench/x/Cargo.toml
+[package]
+name = "x"
+
+[workspace]
+
+[lints.rust]
+unsafe_code = { level = "deny", priority = 1 }
+
+### case a-bench-that-allows-unsafe | script: 7 | tool: 7
+=== bench/x/Cargo.toml
+[package]
+name = "x"
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "allow"
+
+### case a-bench-whose-workspace-gives-the-lints | script: - | tool: -
+=== bench/x/Cargo.toml
+[package]
+name = "x"
+
+[workspace]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[lints]
+workspace = true
+
+### case the-manifest-of-the-root-is-not-read | script: - | tool: -
+=== Cargo.toml
+[workspace]
+members = []
+
+### case a-manifest-among-the-results-of-a-bench-is-not-read | script: - | tool: -
+=== bench/x/resultats/Cargo.toml
+[package]
+name = "x"

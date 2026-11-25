@@ -1,0 +1,148 @@
+# Section 2, languages: Rust, and Slang for the shaders.
+
+### case swift | script: 2 | tool: 2
+=== app/a.swift
+x
+
+### case objective-c | script: 2 | tool: 2
+=== app/a.m
+x
+
+### case objective-cpp | script: 2 | tool: 2
+=== app/a.mm
+x
+
+### case metal | script: 2 | tool: 2
+=== shaders/a.metal
+x
+
+### case wgsl | script: 2 | tool: 2
+=== shaders/a.wgsl
+x
+
+### case wgsl-in-capitals | script: 2 | tool: 2
+=== shaders/A.WGSL
+x
+
+### case hlsl | script: 2 | tool: 2
+=== shaders/a.hlsl
+x
+
+### case hlsl-include | script: 2 | tool: 2
+=== shaders/a.hlsli
+x
+
+### case effect | script: 2 | tool: 2
+=== shaders/a.fx
+x
+
+### case glsl | script: 2 | tool: 2
+=== shaders/a.glsl
+x
+
+### case glsl-vertex | script: 2 | tool: 2
+=== shaders/a.vert
+x
+
+### case glsl-fragment | script: 2 | tool: 2
+=== shaders/a.frag
+x
+
+### case glsl-compute | script: 2 | tool: 2
+=== shaders/a.comp
+x
+
+### case glsl-geometry | script: 2 | tool: 2
+=== shaders/a.geom
+x
+
+### case glsl-tessellation | script: 2 | tool: 2
+=== shaders/a.tesc
+x
+
+### case ray-generation | script: 2 | tool: 2
+=== shaders/a.rgen
+x
+
+### case ray-closest-hit | script: 2 | tool: 2
+=== shaders/a.rchit
+x
+
+### case ray-miss | script: 2 | tool: 2
+=== shaders/a.rmiss
+x
+
+### case python | script: - | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.py
+x
+
+### case javascript | script: - | tool: 2 | change: the scripting languages are refused | report: languages
+=== web/a.js
+x
+
+### case typescript | script: - | tool: 2 | change: the scripting languages are refused | report: languages
+=== web/a.ts
+x
+
+### case ruby | script: - | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.rb
+x
+
+### case perl | script: - | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.pl
+x
+
+### case lua | script: - | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.lua
+x
+
+### case php | script: - | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.php
+x
+
+### case powershell | script: - | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.ps1
+x
+
+### case windows-command-file | script: - | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.bat
+x
+
+### case shell | script: - | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/other.sh
+x
+
+### case the-list-of-the-steps-is-the-one-script | script: - | tool: - | report: languages
+=== tools/check.sh
+x
+
+### case rust-in-capitals | script: 2 | tool: 2
+=== src/a.RS
+fn f() {}
+
+### case slang-with-a-capital | script: 2 | tool: 2
+=== shaders/a.Slang
+x
+
+### case rust-and-slang | script: - | tool: -
+=== src/a.rs
+fn f() {}
+=== shaders/a.slang
+x
+
+### case a-mesh-stage-in-glsl | script: - | tool: 2 | change: a mesh stage whose first line is a version directive is refused | report: shader-stages
+=== shaders/a.mesh
+#version 460
+void main() {}
+
+### case a-task-stage-after-a-comment | script: - | tool: 2 | change: a task stage whose first line is a version directive is refused | report: shader-stages
+=== shaders/a.task
+
+// The task stage.
+#version 460
+void main() {}
+
+### case a-mesh-file-of-data | script: - | tool: - | report: shader-stages
+=== models/a.mesh
+vertices 3
+#version is not its first line

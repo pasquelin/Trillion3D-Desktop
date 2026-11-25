@@ -1,0 +1,128 @@
+//! The words of an identifier, as the vocabulary check compares them: an identifier is a run of
+//! letters, digits, `_` and `-`; it is cut at each `_` and `-`, around each run of digits, and
+//! at each change of case (`fooBar` is `foo` and `bar`, `GPUDevice` is `gpu` and `device`,
+//! `XObject` is `x` and `object`). Each word is kept in lower case.
+
+/// One word of an identifier.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Word {
+    /// The word, in lower case.
+    pub text: String,
+    /// Whether it follows the word before it by a change of case, with nothing between them
+    /// (`Bar` in `FooBar`); false for the first word of a part.
+    pub joined_by_case: bool,
+}
+
+/// Whether `character` may stand in an identifier.
+pub fn is_identifier_char(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_' || character == '-'
+}
+
+/// The identifiers of `text`, each with its byte offset.
+pub fn identifiers(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut rest = text;
+    let mut offset = 0;
+    std::iter::from_fn(move || {
+        let start = rest.find(is_identifier_char)?;
+        let after = rest.get(start..)?;
+        let length = after
+            .find(|character: char| !is_identifier_char(character))
+            .unwrap_or(after.len());
+        let found = after.get(..length)?;
+        let at = offset + start;
+        rest = after.get(length..)?;
+        offset = at + length;
+        Some((at, found))
+    })
+}
+
+/// The words of `identifier`.
+pub fn words(identifier: &str) -> Vec<Word> {
+    let mut found = Vec::new();
+    for part in identifier.split(['_', '-']) {
+        let characters: Vec<char> = part.chars().collect();
+        let mut start = 0;
+        let mut joined = false;
+        for at in 1..=characters.len() {
+            let cut = match (characters.get(at - 1), characters.get(at)) {
+                (Some(before), Some(after)) => {
+                    let digits_change = before.is_ascii_digit() != after.is_ascii_digit();
+                    // `fooBar`: a capital after a small letter.
+                    let lower_to_upper = before.is_ascii_lowercase() && after.is_ascii_uppercase();
+                    // `GPUDevice`: the last capital of a run starts the next word, when a small
+                    // letter follows it.
+                    let run_ends = before.is_ascii_uppercase()
+                        && after.is_ascii_uppercase()
+                        && characters.get(at + 1).is_some_and(char::is_ascii_lowercase);
+                    if digits_change {
+                        Some(false)
+                    } else if lower_to_upper || run_ends {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                }
+                (Some(_), None) => Some(false),
+                _ => None,
+            };
+            if let Some(by_case) = cut {
+                let text: String = characters
+                    .get(start..at)
+                    .unwrap_or_default()
+                    .iter()
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                found.push(Word {
+                    text,
+                    joined_by_case: joined,
+                });
+                start = at;
+                joined = by_case;
+            }
+        }
+    }
+    found
+}
+
+/// The words of `words` from `from`, joined.
+pub fn joined_from(words: &[Word], from: usize) -> String {
+    words
+        .get(from..)
+        .unwrap_or_default()
+        .iter()
+        .map(|word| word.text.as_str())
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn texts(identifier: &str) -> Vec<String> {
+        words(identifier)
+            .into_iter()
+            .map(|word| word.text)
+            .collect()
+    }
+
+    #[test]
+    fn an_identifier_is_cut_at_its_separators_digits_and_cases() {
+        assert_eq!(texts("fooBar"), ["foo", "bar"]);
+        assert_eq!(texts("GPUDevice"), ["gpu", "device"]);
+        assert_eq!(texts("XObject"), ["x", "object"]);
+        assert_eq!(texts("t3dd_parts-gi"), ["t", "3", "dd", "parts", "gi"]);
+        assert_eq!(texts("XE5"), ["xe", "5"]);
+        assert_eq!(texts("AGpu"), ["a", "gpu"]);
+        let joined: Vec<bool> = words("FooBar_x")
+            .into_iter()
+            .map(|word| word.joined_by_case)
+            .collect();
+        assert_eq!(joined, [false, true, false]);
+    }
+
+    #[test]
+    fn identifiers_are_runs_of_their_characters() {
+        let found: Vec<(usize, &str)> = identifiers("a.b_c (d-e) é f").collect();
+        assert_eq!(found, [(0, "a"), (2, "b_c"), (7, "d-e"), (15, "f")]);
+    }
+}

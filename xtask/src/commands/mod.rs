@@ -22,6 +22,7 @@
 mod bench;
 mod build_time;
 mod check;
+mod conformity;
 mod crate_graph;
 mod events;
 mod features;
@@ -74,10 +75,11 @@ pub const RESULT_TEXT_OPTION: &str = "--result-text";
 const HELP_OPTIONS: [&str; 2] = ["--help", "-h"];
 
 /// The sets of commands of the tool, each the list of one module of this folder.
-pub static SETS: [&CommandSet; 8] = [
+pub static SETS: [&CommandSet; 9] = [
     &bench::commands::SET,
     &build_time::commands::SET,
     &check::commands::SET,
+    &conformity::commands::SET,
     &crate_graph::commands::SET,
     &features::commands::SET,
     &math::commands::SET,

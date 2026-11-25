@@ -1,0 +1,38 @@
+# The conformity check of the repository: provenance, languages, documentation, structure,
+# validation gate, vocabulary and clean code (docs/design/workspace.md, §15.7). A library, which
+# `xtask` serves as the command `dev.conformity.check`, and a binary, `conformity-check`, which
+# the step `conformity` of tools/check.sh runs.
+#
+# A member of the engine's workspace, outside its layers like `xtask` and `bench-runner`, and
+# not a default member. It depends on nothing of the engine: it builds and runs when a crate of
+# a lot does not compile, and its binary, built once outside a measure, runs straight from the
+# build folder while a measure holds the machine, without Cargo.
+
+[package]
+name = "conformity-check"
+description = "The conformity check of the repository, and the generators of the crate map and of the index of the specs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Tooling outside `crates/`: no layer, no design gate of its own (docs/design/workspace.md,
+# §15.7).
+[package.metadata.t3dd]
+chantier = "P1"
+design = "docs/design/workspace.md"
+kind = "tool"
+
+[dependencies]
+# The Rust of the repository read as tokens, comments and the text of literals left out, and
+# each attribute read as a meta item (docs/design/workspace.md, §15.7, §15.13).
+syn = { workspace = true }
+proc-macro2 = { workspace = true }
+# The manifests and the configurations of Cargo read as TOML: every form of a key is the same
+# key (docs/design/workspace.md, §15.7, §15.13).
+toml_parser = { workspace = true }
+# The answer of the binary with `--json`.
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
