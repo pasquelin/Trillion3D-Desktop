@@ -1,8 +1,11 @@
 //! The result of a tool from the envelope of its command (docs/design/commandes.md §3.12.2,
-//! §3.9.4, amendments 26 to 28): `structuredContent` is the envelope; a text block copies it
+//! §3.9.4, amendments 26 to 30): `structuredContent` is the envelope; a text block copies it
 //! for a client that does not read it, each text that comes from data between the bounds
 //! `«untrusted:…»`, which no text can close (its own `«` and `»` are written otherwise); a
-//! failed command is `isError`.
+//! failed command is `isError`. A text the schema of the command called does not describe is
+//! marked too.
+
+use std::fmt::{self, Display, Write as _};
 
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
 use serde_json::{Map, Value};
@@ -20,22 +23,39 @@ const OPEN_ESCAPED: char = '‹';
 /// them.
 const CLOSE_ESCAPED: char = '›';
 
-/// `text`, which comes from data, between the bounds `«untrusted:…»`: the one place a bound is
-/// written, for the results, the errors and the elicitation. Its own `«` and `»` are written
-/// `‹` and `›` first, so that the whole text stays within one bound.
-pub(crate) fn bounded(text: &str) -> String {
-    let mut out = String::with_capacity(UNTRUSTED_OPEN.len() + text.len() + UNTRUSTED_CLOSE.len());
-    out.push_str(UNTRUSTED_OPEN);
-    for character in text.chars() {
-        out.push(match character {
-            '«' => OPEN_ESCAPED,
-            '»' => CLOSE_ESCAPED,
-            other => other,
-        });
+/// A text that comes from data, written between the bounds `«untrusted:…»`: the one place a
+/// bound is written, for the results, the errors and the elicitation. Its own `«` and `»` are
+/// written `‹` and `›` on the way, so that the whole text stays within one bound; nothing is
+/// copied first (a serializer writes it through `collect_str`).
+pub(crate) struct Bounded<'a>(pub(crate) &'a str);
+
+impl Display for Bounded<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(UNTRUSTED_OPEN)?;
+        let mut rest = self.0;
+        while let Some(at) = rest.find(['«', '»']) {
+            f.write_str(&rest[..at])?;
+            let (escaped, width) = if rest[at..].starts_with('«') {
+                (OPEN_ESCAPED, '«'.len_utf8())
+            } else {
+                (CLOSE_ESCAPED, '»'.len_utf8())
+            };
+            f.write_char(escaped)?;
+            rest = &rest[at + width..];
+        }
+        f.write_str(rest)?;
+        f.write_str(UNTRUSTED_CLOSE)
     }
-    out.push_str(UNTRUSTED_CLOSE);
-    out
 }
+
+/// [`Bounded`], as a text of its own: for a message built with others.
+pub(crate) fn bounded(text: &str) -> String {
+    Bounded(text).to_string()
+}
+
+/// What the text block marks against when there is no schema: nothing described, every text
+/// marked.
+static NO_SCHEMA: Value = Value::Null;
 
 /// The answer of a tool, before a server writes it in its own form.
 pub(crate) struct ToolAnswer {
@@ -142,9 +162,12 @@ impl Serialize for Mirrored<'_> {
         };
         let mut map = serializer.serialize_map(Some(fields.len()))?;
         for (name, value) in fields {
-            match (name.as_str(), self.result_schema) {
-                ("result", Some(schema)) => map.serialize_entry(name, &Marked { value, schema })?,
-                ("error", _) => map.serialize_entry(name, &ErrorMarked(value))?,
+            match name.as_str() {
+                "result" => {
+                    let schema = self.result_schema.unwrap_or(&NO_SCHEMA);
+                    map.serialize_entry(name, &Marked { value, schema })?;
+                }
+                "error" => map.serialize_entry(name, &ErrorMarked(value))?,
                 _ => map.serialize_entry(name, value)?,
             }
         }
@@ -167,7 +190,7 @@ impl Serialize for ErrorMarked<'_> {
         for (name, value) in fields {
             match (name.as_str(), value) {
                 ("message" | "hint", Value::String(text)) if cites(text, &cited) => {
-                    map.serialize_entry(name, &bounded(text))?;
+                    map.serialize_entry(name, &Collected(Bounded(text)))?;
                 }
                 ("details", Value::Object(_)) => map.serialize_entry(name, &Details(value))?,
                 _ => map.serialize_entry(name, value)?,
@@ -183,7 +206,7 @@ struct Details<'a>(&'a Value);
 impl Serialize for Details<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.0 {
-            Value::String(text) => serializer.serialize_str(&bounded(text)),
+            Value::String(text) => serializer.collect_str(&Bounded(text)),
             Value::Array(items) => {
                 let mut seq = serializer.serialize_seq(Some(items.len()))?;
                 for item in items {
@@ -203,7 +226,27 @@ impl Serialize for Details<'_> {
     }
 }
 
-/// A value of a result, with every text that `schema` marks `x-t3dd-untrusted` between bounds.
+/// A value written as a text through `collect_str`, never copied first.
+struct Collected<T>(T);
+
+impl<T: Display> Serialize for Collected<T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+/// Whether `schema` describes a text of the engine: a text, or one of a set, that it does not
+/// mark `x-t3dd-untrusted`. Any other text, one the schema does not describe included, comes
+/// from data (amendment 30, point 1): the schemas of the engine close their objects.
+fn trusted_text(schema: &Value) -> bool {
+    schema["x-t3dd-untrusted"] != true
+        && (schema["type"] == "string"
+            || schema["enum"].is_array()
+            || schema.get("const").is_some())
+}
+
+/// A value of a result, with every text that `schema` marks `x-t3dd-untrusted`, or does not
+/// describe, between bounds.
 struct Marked<'a> {
     value: &'a Value,
     schema: &'a Value,
@@ -213,13 +256,17 @@ impl Serialize for Marked<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let schema = chosen(self.value, self.schema);
         match self.value {
-            Value::String(text) if schema["x-t3dd-untrusted"] == true => {
-                serializer.serialize_str(&bounded(text))
-            }
+            Value::String(text) if !trusted_text(schema) => serializer.collect_str(&Bounded(text)),
             Value::Object(fields) => {
                 let mut map = serializer.serialize_map(Some(fields.len()))?;
                 for (name, value) in fields {
-                    let schema = &schema["properties"][name];
+                    let schema = match schema["properties"].get(name) {
+                        Some(described) => described,
+                        None if schema["additionalProperties"].is_object() => {
+                            &schema["additionalProperties"]
+                        }
+                        None => &NO_SCHEMA,
+                    };
                     map.serialize_entry(name, &Marked { value, schema })?;
                 }
                 map.end()
@@ -351,6 +398,19 @@ mod tests {
         let envelope = json!({"status": "done", "result": {"pick": {"Named": {"label": "hi"}}}});
         let copied = mirrored(&envelope, Some(&schema));
         assert_eq!(copied["result"]["pick"]["Named"]["label"], "«untrusted:hi»");
+    }
+
+    #[test]
+    fn a_text_the_schema_does_not_describe_is_bounded() {
+        let schema = json!({"type": "object", "properties": {"name": {"type": "string"}}});
+        let envelope = json!({"status": "done", "result": {"name": "a", "other": "b"}});
+        let copied = mirrored(&envelope, Some(&schema));
+        assert_eq!(copied["result"]["name"], "a");
+        assert_eq!(copied["result"]["other"], "«untrusted:b»");
+        // No schema at all (a catalogue never read): every text of the result is marked.
+        let copied = mirrored(&envelope, None);
+        assert_eq!(copied["result"]["name"], "«untrusted:a»");
+        assert_eq!(copied["status"], "done");
     }
 
     #[test]

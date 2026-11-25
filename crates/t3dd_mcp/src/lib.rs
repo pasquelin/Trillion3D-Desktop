@@ -1,7 +1,7 @@
 //! MCP server generated from the command registry.
 //!
 //! Work package P1, lot `commandes-L4`. Design: `docs/design/commandes.md` (§3.9.2, §3.9.4,
-//! §3.12.2, §9.4, §12, §14; amendments 26 to 28).
+//! §3.12.2, §9.4, §12, §14; amendments 26 to 30).
 //!
 //! An agent of AI reaches the commands of the engine as tools of MCP: one tool per command of
 //! the catalogue `t3dd.catalog.v1`, named as the command, with the schema of its arguments
@@ -53,14 +53,19 @@
 //! - A change asked by an agent waits for a person: to a client that answers elicitations
 //!   (`2026-07-28`), the server shows the plan and the token of the confirmation, and confirms
 //!   nothing; a person confirms by `t3dd confirm` or at the interface.
-//! - A `notifications/cancelled` of a call that launched a job cancels it (`job.cancel`); a
-//!   connection follows at most `mcp.followed_jobs` jobs. Every `tools/call` is served out of
-//!   the reading loop, at most `mcp.concurrent_calls` at once: a wait (`job.wait`,
-//!   `event.read`) never holds the other requests; past that many, a call that waits is
-//!   served with no wait.
-//! - A message is read at most `mcp.max_message_bytes` long: a longer one is refused
-//!   (`-32600`) without being read whole. A text that comes from data never leaves its bound:
-//!   its own `«` and `»` are written `‹` and `›`.
+//! - A `notifications/cancelled` of a call in flight ends it without an answer, and cancels
+//!   the job it launched (`job.cancel`); a call cancelled before its place never reaches the
+//!   host. A connection follows at most `mcp.followed_jobs` jobs. Every `tools/call` is served
+//!   out of the reading loop, at most `mcp.concurrent_calls` at once, on all three ways of
+//!   serving: a wait (`job.wait`, `event.read`) never holds the other requests; past that
+//!   many, a call that waits is served with no wait, any other waits for its place.
+//! - The end of the input closes nothing before every request read is answered, or cancelled
+//!   by its client; a job is cancelled only on a cancellation the client sent.
+//! - A message is read at most `mcp.max_message_bytes` long (its line break not counted): a
+//!   longer one is refused (`-32600`) without being read whole. A text that comes from data
+//!   never leaves its bound: its own `«` and `»` are written `‹` and `›`. The texts of a result
+//!   are marked after the schema of the command really called (the one `command.call` names);
+//!   a text no schema describes is marked.
 //!
 //! `rmcp` serves standard input and output; HTTP (`/mcp`) is served by [`answer_http`]. The
 //! extension of tasks of MCP is served by the tool, with the link of the host (`commandes-L6`);
@@ -68,6 +73,7 @@
 
 mod host;
 mod pages;
+mod places;
 mod plan_b;
 mod result;
 mod rmcp_server;

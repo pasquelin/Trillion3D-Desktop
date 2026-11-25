@@ -5,13 +5,14 @@
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
-use t3dd_command::codes;
+use t3dd_command::{CALL_BY_NAME, RUN_BATCH, codes};
 
 use crate::host::{HostCall, McpHost, TraceContext};
 use crate::pages::{Catalogue, UnknownCursor};
+use crate::places::Places;
 use crate::result::{ToolAnswer, bounded, mirror};
 use crate::settings::McpSettings;
 
@@ -123,16 +124,37 @@ pub struct McpServer {
     host: Arc<dyn McpHost>,
     settings: McpSettings,
     catalogue: Option<Catalogue>,
-    /// The generation of a catalogue the host gave unreadable: not read again until the host
-    /// freezes another; the last good catalogue stays.
-    unreadable: Option<u64>,
+    /// The generation of a catalogue the host gave unreadable, and why: not read again until
+    /// the host freezes another; the last good catalogue stays, and `tools/list` says why
+    /// while there is none.
+    unreadable: Option<(u64, String)>,
     page_builds: u64,
     /// The calls that launched a job, oldest first: the identifier of the request and the job.
     followed: VecDeque<(Value, String)>,
     /// The followed jobs forgotten to make room, never cancelled.
     forgotten: u64,
-    /// The calls of tools that hold a place now, those waiting for a thread included.
-    in_flight: Arc<AtomicUsize>,
+    /// The calls of tools in flight, from their request read to their end, the one table of
+    /// the three ways of serving (amendment 30, point 4).
+    calls: Vec<InFlight>,
+    /// The number of the next call in flight.
+    next_call: u64,
+    /// The places of the calls served at once (`mcp.concurrent_calls`).
+    places: Arc<Places>,
+}
+
+/// A call in flight: its request, its number, and whether its client cancelled it.
+struct InFlight {
+    id: Value,
+    number: u64,
+    cancelled: Arc<AtomicBool>,
+}
+
+/// How a call in flight ended.
+pub(crate) enum Completion {
+    /// Its outcome, to answer.
+    Answer(Result<ToolOutcome, RpcError>),
+    /// Its client cancelled it: no answer is built; the job it launched, if any, to cancel.
+    Cancelled(Option<String>),
 }
 
 /// The tool that cancels a job, for a `notifications/cancelled`.
@@ -143,7 +165,9 @@ const CONFIRMATIONS_TOOL: &str = "confirmation.list";
 /// The code of a call that waits for a person.
 const NEEDS_CONFIRMATION: &str = "command.needs_confirmation";
 /// The name of the argument of a wait, in any command that waits on demand (`job.wait`,
-/// `event.read`, and any to come), at any depth (`command.call` around `job.wait`).
+/// `event.read`, and any to come): in the arguments of the command, and in the nested
+/// arguments the catalogue knows (`args` of `command.call`, `steps[].args` of
+/// `command.run_batch`), never in data (amendment 30, point 6).
 const WAIT_ARGUMENT: &str = "wait_ms";
 
 /// What this server keeps of a `requestState` a client echoes after an elicitation: the token
@@ -160,6 +184,9 @@ pub(crate) struct PreparedCall {
     /// The identifier of the request.
     pub(crate) id: Value,
     name: String,
+    /// The command `command.call` calls by its name: the one whose result is marked, and whose
+    /// confirmation is asked about again.
+    inner: Option<String>,
     args: String,
     trace: Option<TraceContext>,
     progress_token: Option<Value>,
@@ -171,15 +198,26 @@ pub(crate) struct PreparedCall {
     pub(crate) latest: bool,
     /// Whether its arguments ask for a wait.
     pub(crate) waits: bool,
+    /// Its number in the table of the calls in flight, once it is there.
+    number: u64,
+    /// Whether its client cancelled it, shared with the table.
+    cancelled: Arc<AtomicBool>,
 }
 
-/// A place among the calls served out of the reading loop: given back when dropped, whatever
-/// ends the call.
-pub(crate) struct CallSlot(Arc<AtomicUsize>);
+impl PreparedCall {
+    /// The command really called: the one `command.call` names, or the tool itself.
+    fn called(&self) -> &str {
+        self.inner.as_deref().unwrap_or(&self.name)
+    }
 
-impl Drop for CallSlot {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+    /// Whether its client cancelled it.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Marks it cancelled by its client.
+    pub(crate) fn mark_cancelled(&self) {
+        self.cancelled.store(true, Ordering::Release);
     }
 }
 
@@ -225,10 +263,12 @@ pub(crate) fn perform(host: &dyn McpHost, call: &PreparedCall) -> Vec<u8> {
 
 /// Calls the host for `call` out of the reading loop, then gives back `place`, its place among
 /// the calls served at once, however the call ends: the one sequence every server follows
-/// before [`McpServer::finish`]. `None` when the call of the host panicked: its answer is then
-/// an error, never nothing.
+/// before [`McpServer::complete`]. A call its client cancelled before it reached the host
+/// never reaches it. `None` when the call of the host panicked, or did not happen.
 pub(crate) fn served<P>(host: &dyn McpHost, call: &PreparedCall, place: P) -> Option<Vec<u8>> {
-    let answered = catch_unwind(AssertUnwindSafe(|| perform(host, call))).ok();
+    let answered = (!call.is_cancelled())
+        .then(|| catch_unwind(AssertUnwindSafe(|| perform(host, call))).ok())
+        .flatten();
     drop(place);
     answered
 }
@@ -248,31 +288,57 @@ pub(crate) fn cancel_job(host: &dyn McpHost, job: &str) {
     }));
 }
 
-/// Whether `args` ask for a wait: a positive `wait_ms`, at any depth.
-fn asks_a_wait(args: &Value) -> bool {
-    match args {
-        Value::Object(fields) => fields.iter().any(|(name, value)| {
-            (name == WAIT_ARGUMENT && value.as_u64().is_some_and(|wait| wait > 0))
-                || asks_a_wait(value)
-        }),
-        Value::Array(items) => items.iter().any(asks_a_wait),
-        _ => false,
+/// Whether `args`, at one level, ask for a wait: a positive `wait_ms`.
+fn positive_wait(args: &Value) -> bool {
+    args[WAIT_ARGUMENT].as_u64().is_some_and(|wait| wait > 0)
+}
+
+/// The arguments the command `name` hands to other commands, in `args` (amendment 30, point 6).
+fn nested_args<'a>(name: &str, args: &'a Value) -> Vec<&'a Value> {
+    match name {
+        CALL_BY_NAME => vec![&args["args"]],
+        RUN_BATCH => args["steps"]
+            .as_array()
+            .map(|steps| steps.iter().map(|step| &step["args"]).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
     }
 }
 
-/// Sets every `wait_ms` of `args` to 0.
-fn without_waits(args: &mut Value) {
-    match args {
-        Value::Object(fields) => {
-            for (name, value) in fields.iter_mut() {
-                if name == WAIT_ARGUMENT && value.is_number() {
-                    *value = Value::from(0);
-                } else {
-                    without_waits(value);
+/// Whether the arguments `args` of the command `name` ask for a wait: in its own arguments, or
+/// in the nested arguments it hands to other commands; never in data.
+fn asks_a_wait(name: &str, args: &Value) -> bool {
+    positive_wait(args) || nested_args(name, args).into_iter().any(positive_wait)
+}
+
+/// Sets the `wait_ms` of `args`, at one level, to 0.
+fn zero_wait(args: &mut Value) {
+    if let Some(wait) = args.get_mut(WAIT_ARGUMENT)
+        && wait.is_number()
+    {
+        *wait = Value::from(0);
+    }
+}
+
+/// Sets every wait of the arguments `args` of the command `name` to 0: its own, and those of
+/// the nested arguments it hands to other commands; never a key of data.
+fn without_waits(name: &str, args: &mut Value) {
+    zero_wait(args);
+    match name {
+        CALL_BY_NAME => {
+            if let Some(inner) = args.get_mut("args") {
+                zero_wait(inner);
+            }
+        }
+        RUN_BATCH => {
+            if let Some(steps) = args.get_mut("steps").and_then(Value::as_array_mut) {
+                for step in steps {
+                    if let Some(inner) = step.get_mut("args") {
+                        zero_wait(inner);
+                    }
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(without_waits),
         _ => {}
     }
 }
@@ -284,7 +350,7 @@ pub(crate) fn zero_waits(call: &mut PreparedCall) {
         return;
     }
     if let Ok(mut args) = serde_json::from_str::<Value>(&call.args) {
-        without_waits(&mut args);
+        without_waits(&call.name, &mut args);
         call.args = args.to_string();
     }
     call.waits = false;
@@ -293,6 +359,7 @@ pub(crate) fn zero_waits(call: &mut PreparedCall) {
 impl McpServer {
     /// A server that reaches the commands through `host`, under `settings`.
     pub fn new(host: Box<dyn McpHost>, settings: McpSettings) -> Self {
+        let settings_calls = settings.concurrent_calls();
         Self {
             host: Arc::from(host),
             settings,
@@ -301,7 +368,9 @@ impl McpServer {
             page_builds: 0,
             followed: VecDeque::new(),
             forgotten: 0,
-            in_flight: Arc::new(AtomicUsize::new(0)),
+            calls: Vec::new(),
+            next_call: 0,
+            places: Places::new(usize::try_from(settings_calls).unwrap_or(usize::MAX)),
         }
     }
 
@@ -329,41 +398,59 @@ impl McpServer {
 
     /// Reads the catalogue again when the host froze a new one, and serializes its pages.
     /// Whether the list changed for a client that saw the former one. A catalogue the host gives
-    /// unreadable is not read again until another one; the last good one stays.
+    /// unreadable is not read again until another one; the last good one stays. A server held
+    /// under a lock reads the catalogue out of it ([`McpServer::stale`], [`fetch`],
+    /// [`McpServer::install`]).
     pub(crate) fn refresh(&mut self) -> Result<bool, RpcError> {
         let generation = self.host.generation();
+        if !self.stale(generation) {
+            return Ok(false);
+        }
+        let fetched = fetch(self.host.as_ref(), generation, &self.settings);
+        self.install(fetched)
+    }
+
+    /// Whether the catalogue of `generation` is still to read: neither the one served nor one
+    /// found unreadable.
+    pub(crate) fn stale(&self, generation: u64) -> bool {
         let seen = self
             .catalogue
             .as_ref()
             .map(|catalogue| catalogue.generation);
-        if seen == Some(generation) || self.unreadable == Some(generation) {
+        let unreadable = self.unreadable.as_ref().map(|(generation, _)| *generation);
+        seen != Some(generation) && unreadable != Some(generation)
+    }
+
+    /// Serves the catalogue `fetched`, unless one of its generation is served already. Whether
+    /// the list changed for a client that saw the former one.
+    pub(crate) fn install(&mut self, fetched: Fetched) -> Result<bool, RpcError> {
+        if !self.stale(fetched.generation) {
             return Ok(false);
         }
-        let _zone = t3dd_profiling::cpu_zone!("mcp.pages_build");
-        let full = self.host.catalog();
-        match Catalogue::build(generation, &full, &self.settings) {
+        match fetched.built {
             Ok(catalogue) => {
-                self.catalogue = Some(catalogue);
+                let seen = self.catalogue.replace(catalogue).is_some();
                 self.unreadable = None;
                 self.page_builds += 1;
-                Ok(seen.is_some())
+                Ok(seen)
             }
-            Err(error) => {
-                self.unreadable = Some(generation);
-                Err(RpcError::new(
-                    INTERNAL_ERROR,
-                    format!("the catalogue of the host is unreadable: {error}"),
-                ))
+            Err(why) => {
+                let error = RpcError::new(INTERNAL_ERROR, why.clone());
+                self.unreadable = Some((fetched.generation, why));
+                Err(error)
             }
         }
     }
 
     /// The bytes of the page of `tools/list` at `cursor`: the result itself, never serialized
-    /// here.
+    /// here. While there is no catalogue, the error says why.
     pub(crate) fn tools_page(&self, cursor: Option<&str>) -> Result<Arc<[u8]>, RpcError> {
         self.catalogue
             .as_ref()
-            .ok_or_else(|| RpcError::new(INTERNAL_ERROR, "no catalogue yet"))?
+            .ok_or_else(|| match &self.unreadable {
+                Some((_, why)) => RpcError::new(INTERNAL_ERROR, why.clone()),
+                None => RpcError::new(INTERNAL_ERROR, "no catalogue yet"),
+            })?
             .page(cursor)
             .map_err(|UnknownCursor| {
                 RpcError::new(
@@ -412,7 +499,7 @@ impl McpServer {
             .ok_or_else(|| RpcError::new(INVALID_PARAMS, "tools/call needs the name of a tool"))?;
         let (args, waits) = match &params["arguments"] {
             Value::Null => ("{}".to_owned(), false),
-            arguments @ Value::Object(_) => (arguments.to_string(), asks_a_wait(arguments)),
+            arguments @ Value::Object(_) => (arguments.to_string(), asks_a_wait(name, arguments)),
             _ => {
                 return Err(RpcError::new(
                     INVALID_PARAMS,
@@ -425,9 +512,13 @@ impl McpServer {
             Some(state) => Some(asked_in(state, name)?),
         };
         let meta = &params["_meta"];
+        let inner = (name == CALL_BY_NAME)
+            .then(|| params["arguments"]["name"].as_str().map(str::to_owned))
+            .flatten();
         Ok(PreparedCall {
             id: id.clone(),
             name: name.to_owned(),
+            inner,
             args,
             trace: meta["traceparent"]
                 .as_str()
@@ -440,32 +531,78 @@ impl McpServer {
             asked,
             latest,
             waits,
+            number: 0,
+            cancelled: Arc::default(),
         })
     }
 
-    /// A place among the `mcp.concurrent_calls` calls served at once (the plan B's group of
-    /// threads, an exchange of HTTP). Past that many, a call that waits gets none: its waits
-    /// become waits of 0 and it is served at once; any other call gets a place, and waits for
-    /// a thread of the group.
-    pub(crate) fn admit(&self, call: &mut PreparedCall) -> Option<CallSlot> {
-        let bound = usize::try_from(self.settings.concurrent_calls()).unwrap_or(usize::MAX);
-        if self.in_flight.fetch_add(1, Ordering::AcqRel) >= bound && call.waits {
-            self.in_flight.fetch_sub(1, Ordering::AcqRel);
-            zero_waits(call);
+    /// The places of the calls served at once (`mcp.concurrent_calls`).
+    pub(crate) fn places(&self) -> Arc<Places> {
+        Arc::clone(&self.places)
+    }
+
+    /// Puts `call` in the table of the calls in flight, from its request read to its end.
+    pub(crate) fn begin(&mut self, call: &mut PreparedCall) {
+        self.next_call += 1;
+        call.number = self.next_call;
+        self.calls.push(InFlight {
+            id: call.id.clone(),
+            number: call.number,
+            cancelled: Arc::clone(&call.cancelled),
+        });
+    }
+
+    /// How many calls are in flight.
+    pub(crate) fn calls_in_flight(&self) -> usize {
+        self.calls.len()
+    }
+
+    /// A `notifications/cancelled` of the request `id`: the call in flight of that request is
+    /// marked cancelled (the most recent, when a client reused the identifier), and ends
+    /// without an answer; past its end, the job it launched, no longer followed, is given to
+    /// cancel (`cancel_job`, out of any lock).
+    pub(crate) fn cancel(&mut self, id: &Value) -> Option<String> {
+        if let Some(call) = self.calls.iter().rev().find(|call| call.id == *id) {
+            call.cancelled.store(true, Ordering::Release);
             return None;
         }
-        Some(CallSlot(Arc::clone(&self.in_flight)))
+        self.take_followed(id)
+    }
+
+    /// Takes `call` out of the table of the calls in flight; whether its client cancelled it.
+    fn end(&mut self, call: &PreparedCall) -> bool {
+        if let Some(rank) = self
+            .calls
+            .iter()
+            .position(|in_flight| in_flight.number == call.number)
+        {
+            self.calls.swap_remove(rank);
+        }
+        call.is_cancelled()
+    }
+
+    /// Ends `call`, which the host `answered` (`None` when its call failed, or did not happen):
+    /// its outcome; for a call its client cancelled, no answer built, and the job this call
+    /// launched alone, to cancel.
+    pub(crate) fn complete(
+        &mut self,
+        call: &PreparedCall,
+        answered: Option<Vec<u8>>,
+    ) -> Completion {
+        if self.end(call) {
+            return Completion::Cancelled(answered.as_deref().and_then(launched_job));
+        }
+        Completion::Answer(match answered {
+            Some(answered) => self.finish(call, &answered),
+            None => Err(call_failed()),
+        })
     }
 
     /// The outcome of `call` from the envelope the host `answered`: the job it launched
     /// followed, the elicitation of a confirmation, the result. An unknown tool, or the tool
     /// of a module the project does not take, is an error of JSON-RPC that carries the
     /// envelope.
-    pub(crate) fn finish(
-        &mut self,
-        call: &PreparedCall,
-        answered: &[u8],
-    ) -> Result<ToolOutcome, RpcError> {
+    fn finish(&mut self, call: &PreparedCall, answered: &[u8]) -> Result<ToolOutcome, RpcError> {
         let envelope: Value = serde_json::from_slice(answered)
             .ok()
             .filter(Value::is_object)
@@ -495,7 +632,7 @@ impl McpServer {
         if call.elicits && code == Some(NEEDS_CONFIRMATION) {
             let details = &envelope["error"]["details"];
             return Ok(ToolOutcome::InputRequired(elicitation(
-                &call.name,
+                call,
                 details["token"].as_str().unwrap_or_default(),
                 details["plan"].as_str().unwrap_or_default(),
             )));
@@ -508,7 +645,7 @@ impl McpServer {
         let result_schema = self
             .catalogue
             .as_ref()
-            .and_then(|catalogue| catalogue.command(&call.name))
+            .and_then(|catalogue| catalogue.command(call.called()))
             .map(|command| &command.result_schema);
         let text = mirror(
             &envelope,
@@ -549,6 +686,33 @@ impl McpServer {
     }
 }
 
+/// The job an envelope says its call launched (`pending` with its ticket).
+fn launched_job(answered: &[u8]) -> Option<String> {
+    let envelope: Value = serde_json::from_slice(answered).ok()?;
+    (envelope["status"] == "pending")
+        .then(|| envelope["job"].as_str().map(str::to_owned))
+        .flatten()
+}
+
+/// The catalogue of one generation, read from the host and built: what a server held under a
+/// lock reads out of it.
+pub(crate) struct Fetched {
+    generation: u64,
+    built: Result<Catalogue, String>,
+}
+
+/// Reads the catalogue of `generation` from `host` and builds its pages, holding nothing of the
+/// server.
+pub(crate) fn fetch(host: &dyn McpHost, generation: u64, settings: &McpSettings) -> Fetched {
+    let _zone = t3dd_profiling::cpu_zone!("mcp.pages_build");
+    let full = host.catalog();
+    Fetched {
+        generation,
+        built: Catalogue::build(generation, &full, settings)
+            .map_err(|error| format!("the catalogue of the host is unreadable: {error}")),
+    }
+}
+
 /// The confirmation named by `state`, a `requestState` this server gave for `name`: its
 /// token; anything else is refused.
 fn asked_in(state: &str, name: &str) -> Result<Asked, RpcError> {
@@ -576,17 +740,22 @@ fn asked_again(
     asked: &Asked,
     listed: &Value,
 ) -> Result<ToolOutcome, RpcError> {
+    // Found by its token; the command it names is the tool called, or the one `command.call`
+    // calls (amendment 30, point 3).
     let waiting = listed["result"]["confirmations"]
         .as_array()
         .and_then(|confirmations| {
-            confirmations.iter().find(|confirmation| {
-                confirmation["token"] == asked.token.as_str()
-                    && confirmation["command"] == call.name.as_str()
-            })
+            confirmations
+                .iter()
+                .find(|confirmation| confirmation["token"] == asked.token.as_str())
+        })
+        .filter(|confirmation| {
+            confirmation["command"] == call.name.as_str()
+                || confirmation["command"].as_str() == call.inner.as_deref()
         });
     match waiting {
         Some(confirmation) if call.latest => Ok(ToolOutcome::InputRequired(elicitation(
-            &call.name,
+            call,
             &asked.token,
             confirmation["plan"].as_str().unwrap_or_default(),
         ))),
@@ -594,7 +763,8 @@ fn asked_again(
             INVALID_PARAMS,
             format!(
                 "{} still waits for a person: `t3dd confirm {}`",
-                call.name, asked.token
+                call.called(),
+                asked.token
             ),
         )),
         None => Err(RpcError::new(
@@ -602,7 +772,8 @@ fn asked_again(
             format!(
                 "no confirmation {} of {} waits: it was confirmed, refused or expired, or never \
                  given; read what the command changed",
-                asked.token, call.name
+                asked.token,
+                call.called()
             ),
         )),
     }
@@ -611,11 +782,13 @@ fn asked_again(
 /// The question an elicitation puts to the person in front of the client: the plan of the
 /// call, between bounds, and the token of its confirmation, and how to confirm it elsewhere. It
 /// confirms nothing (MCP never holds the scope `approve`); the client echoes `requestState`,
-/// the token and the name alone, and the host says what became of it.
-fn elicitation(name: &str, token: &str, plan: &str) -> Value {
+/// the token and the name of the tool alone, and the host says what became of it.
+fn elicitation(call: &PreparedCall, token: &str, plan: &str) -> Value {
+    let name = &call.name;
     let message = format!(
-        "{name} waits for a person to confirm it. What it would do: {}. A person confirms it \
+        "{} waits for a person to confirm it. What it would do: {}. A person confirms it \
          with `t3dd confirm {token}` or at the interface; answering here confirms nothing.",
+        call.called(),
         bounded(plan)
     );
     json!({
@@ -744,10 +917,35 @@ pub(crate) mod tests {
         let over = json!({"status": "done", "result": {"progress_permille": 1_200}});
         assert_eq!(progress_of(&over), Some((PROGRESS_SCALE, PROGRESS_SCALE)));
         let nested = json!({"name": "job.wait", "args": {"id": "1v1", "wait_ms": 5}});
-        assert!(asks_a_wait(&nested));
-        assert!(!asks_a_wait(&json!({"id": "1v1", "wait_ms": 0})));
+        assert!(asks_a_wait(CALL_BY_NAME, &nested));
+        assert!(!asks_a_wait(
+            CALL_BY_NAME,
+            &json!({"id": "1v1", "wait_ms": 0})
+        ));
         let mut zeroed = nested;
-        without_waits(&mut zeroed);
+        without_waits(CALL_BY_NAME, &mut zeroed);
         assert_eq!(zeroed["args"]["wait_ms"], 0);
+        let batch = json!({"steps": [{"name": "job.wait", "args": {"wait_ms": 7}}]});
+        assert!(asks_a_wait(RUN_BATCH, &batch));
+        let mut zeroed = batch;
+        without_waits(RUN_BATCH, &mut zeroed);
+        assert_eq!(zeroed["steps"][0]["args"]["wait_ms"], 0);
+    }
+
+    #[test]
+    fn a_wait_ms_in_data_is_never_a_wait() {
+        // A command that writes data whose value holds a field `wait_ms`.
+        let data = json!({"value": {"wait_ms": 5}, "wait_ms": 3});
+        assert!(asks_a_wait("setting.set", &data));
+        let mut written = data;
+        without_waits("setting.set", &mut written);
+        assert_eq!(written["wait_ms"], 0);
+        assert_eq!(written["value"]["wait_ms"], 5, "data is never rewritten");
+        assert!(!asks_a_wait(
+            "setting.set",
+            &json!({"value": {"wait_ms": 5}})
+        ));
+        let wrapped = json!({"name": "setting.set", "args": {"value": {"wait_ms": 5}}});
+        assert!(!asks_a_wait(CALL_BY_NAME, &wrapped));
     }
 }

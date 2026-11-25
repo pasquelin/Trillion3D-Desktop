@@ -14,15 +14,15 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use common::{
-    MODULES, Outcome, RegistryHost, Served, Step, answer_of, answer_to, approve_every_waiting,
-    every_tool, input_of, lines_of, meta_latest, plan_b_exchange, registry, request, session,
-    session_unwaited, steps, written_bytes,
+    MODULES, Outcome, PLANT_NAME, RegistryHost, Served, Step, answer_of, answer_to,
+    approve_every_waiting, every_tool, input_of, lines_of, meta_latest, plan_b_exchange, registry,
+    request, session, session_unwaited, steps, written_bytes, written_then_closed,
 };
 use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
-    Exposure, HostCall, HttpExchange, HttpStep, McpHost, McpServer, McpSettings, TraceContext,
-    UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http, finish_http, serve_lines,
+    Exposure, HostCall, HttpExchange, HttpReply, HttpStep, McpHost, McpServer, McpSettings,
+    TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http, finish_http, serve_lines,
 };
 
 const BOTH: [Served; 2] = [Served::PlanB, Served::Rmcp];
@@ -273,9 +273,9 @@ fn reload(host: &RegistryHost, present: &'static [&'static str]) -> Step {
     let host = host.clone();
     Step::Do(Box::new(move || {
         let mut held = host.held();
-        if let Ok(reloaded) = registry(present, Some(&held.registry)) {
-            held.registry = reloaded;
-        }
+        held.registry =
+            registry(present, Some(&held.registry)).map_err(|error| error.to_string())?;
+        Ok(())
     }))
 }
 
@@ -294,8 +294,11 @@ fn new_tool_needs_approval() -> Outcome {
                 Step::Send(call_latest(3, "weather.cloud.list", json!({}))),
                 // A person approves the new tool at the interface.
                 Step::Do(Box::new(move || {
-                    let approved = approve_every_waiting(&approving.held().registry);
-                    assert_eq!(approved.ok(), Some(1));
+                    match approve_every_waiting(&approving.held().registry) {
+                        Ok(1) => Ok(()),
+                        Ok(approved) => Err(format!("{approved} confirmations approved, not 1")),
+                        Err(error) => Err(error.to_string()),
+                    }
                 })),
                 Step::Send(call_latest(4, "weather.cloud.list", json!({}))),
             ],
@@ -482,9 +485,8 @@ fn mcp_search_mode_under_8k() -> Outcome {
                 Ok(McpServer::new(Box::new(Large { inner }), settings.clone()))
             };
             let settings = McpSettings::default();
-            let bytes = written_bytes(served, large(&settings)?, exchange)?;
+            let (bytes, lines) = written_bytes(served, large(&settings)?, exchange)?;
             assert!(bytes <= SEARCH_INITIAL_BYTES, "{served:?}: {bytes} bytes");
-            let lines = session(served, large(&settings)?, exchange)?;
             let tools = tools_of(answer_of(&lines[1])?)?;
             assert_eq!(tools.len(), t3dd_mcp::DEFAULT_PINNED.len(), "{served:?}");
             // The pinned tools carry no schema of their result (amendment 26).
@@ -607,6 +609,27 @@ fn progress_told_for_a_job_before_its_answer() -> Outcome {
     Ok(())
 }
 
+/// The reply of HTTP that `step` comes to, each call served without the server, then finished.
+fn answered_http(step: HttpStep, server: &mut McpServer) -> HttpReply {
+    let mut step = step;
+    loop {
+        match step {
+            HttpStep::Answered(reply) => return reply,
+            HttpStep::Call(call) => step = finish_http(server, call.call_host()),
+        }
+    }
+}
+
+/// A `POST` of `message` to the server of HTTP.
+fn post(body: &[u8]) -> HttpExchange<'_> {
+    HttpExchange {
+        method: "POST",
+        mcp_method: None,
+        mcp_name: None,
+        body,
+    }
+}
+
 #[test]
 fn http_of_the_plan_b() -> Outcome {
     let (mut server, _host) = mcp_over(&[], McpSettings::default())?;
@@ -617,10 +640,7 @@ fn http_of_the_plan_b() -> Outcome {
         mcp_name: None,
         body,
     };
-    let answered = |step: HttpStep, server: &mut McpServer| match step {
-        HttpStep::Answered(reply) => reply,
-        HttpStep::Call(call) => finish_http(server, call.call_host()),
-    };
+    let answered = answered_http;
     let step = answer_http(&mut server, &exchange("POST", Some("tools/list"), list));
     let reply = answered(step, &mut server);
     assert_eq!(reply.status, 200);
@@ -633,7 +653,7 @@ fn http_of_the_plan_b() -> Outcome {
     let HttpStep::Call(call) = answer_http(&mut server, &exchange("POST", None, info)) else {
         return Err("a call to serve without the server".into());
     };
-    let reply = finish_http(&mut server, call.call_host());
+    let reply = answered_http(finish_http(&mut server, call.call_host()), &mut server);
     let answer: Value = serde_json::from_slice(&reply.body)?;
     assert_eq!(answer["id"], 2);
     assert_eq!(answer["result"]["structuredContent"]["status"], "done");
@@ -709,6 +729,14 @@ fn parity_mcp_schemas() -> Outcome {
                     hints.remove("title");
                 }
                 assert_eq!(hints, command["hints"], "{name}");
+                for hint in [
+                    "readOnlyHint",
+                    "destructiveHint",
+                    "idempotentHint",
+                    "openWorldHint",
+                ] {
+                    assert!(hints[hint].is_boolean(), "{name}: {hint}");
+                }
                 assert_eq!(hints["readOnlyHint"], effect == "observe", "{name}");
                 assert_eq!(hints["openWorldHint"], effect == "external", "{name}");
                 if effect == "destroy" {
@@ -897,8 +925,13 @@ struct JobsSeen {
     cancels: Vec<String>,
 }
 
-/// A host whose `bake.run` starts a job (`1v1`, `2v1`…), whose `job.wait` and `bake.hold` hold
-/// until `release.now` (or a time out), and which records each `job.cancel`.
+/// How long a test waits to see that something does not happen: short, since it only proves
+/// an absence (a call that must wait for its place does not reach the host meanwhile).
+const ABSENCE_WAIT: Duration = Duration::from_millis(300);
+
+/// A host whose `bake.run` starts a job (`1v1`, `2v1`…), whose `job.wait` holds until
+/// `release.now` or the end of its `wait_ms`, whose `bake.hold` holds until `release.now` then
+/// starts a job, and which records each `job.cancel`. Any other name fails at once.
 #[derive(Clone, Default)]
 struct Jobs(Arc<(Mutex<JobsSeen>, Condvar)>);
 
@@ -911,14 +944,27 @@ impl Jobs {
         self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Waits (bounded) until `done` holds of what the host saw.
-    fn until(&self, done: impl Fn(&JobsSeen) -> bool) -> MutexGuard<'_, JobsSeen> {
+    /// Waits, at most `bound`, until `done` holds of what the host saw; whether it does.
+    fn until_within(
+        &self,
+        bound: Duration,
+        done: impl Fn(&JobsSeen) -> bool,
+    ) -> (MutexGuard<'_, JobsSeen>, bool) {
         let seen = self.seen();
-        self.0
-            .1
-            .wait_timeout_while(seen, HELD_WAIT, |seen| !done(seen))
-            .unwrap_or_else(PoisonError::into_inner)
+        let (seen, timed_out) = self
             .0
+            .1
+            .wait_timeout_while(seen, bound, |seen| !done(seen))
+            .unwrap_or_else(PoisonError::into_inner);
+        (seen, !timed_out.timed_out())
+    }
+
+    /// Waits (bounded) until `done` holds of what the host saw; an error when it never does.
+    fn until(&self, done: impl Fn(&JobsSeen) -> bool) -> Result<MutexGuard<'_, JobsSeen>, String> {
+        match self.until_within(HELD_WAIT, done) {
+            (seen, true) => Ok(seen),
+            (_, false) => Err("what the test waited for never came".to_owned()),
+        }
     }
 
     /// Releases the held calls.
@@ -930,9 +976,7 @@ impl Jobs {
     /// A step that waits until `done` holds.
     fn step_until(&self, done: impl Fn(&JobsSeen) -> bool + Send + 'static) -> Step {
         let jobs = self.clone();
-        Step::Do(Box::new(move || {
-            drop(jobs.until(done));
-        }))
+        Step::Do(Box::new(move || jobs.until(done).map(drop)))
     }
 
     /// A started job.
@@ -949,17 +993,10 @@ impl Jobs {
     }
 }
 
-/// Whether the arguments `args` ask for a wait: a positive `wait_ms`, at any depth.
-fn waits(args: &str) -> bool {
-    fn within(value: &Value) -> bool {
-        match value {
-            Value::Object(fields) => fields.iter().any(|(name, value)| {
-                (name == "wait_ms" && value.as_u64().is_some_and(|wait| wait > 0)) || within(value)
-            }),
-            _ => false,
-        }
-    }
-    serde_json::from_str(args).is_ok_and(|args: Value| within(&args))
+/// The wait the arguments `args` of `job.wait` ask, in milliseconds.
+fn wait_of(args: &str) -> u64 {
+    let args: Value = serde_json::from_str(args).unwrap_or_default();
+    args["wait_ms"].as_u64().unwrap_or_default()
 }
 
 /// A call of the host that panics, as a host with a defect does.
@@ -994,6 +1031,13 @@ impl McpHost for Jobs {
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
         match call.name {
             "bake.run" => self.start(),
+            // The command it names, with the arguments it hands on.
+            "command.call" => {
+                let wrapped: Value = serde_json::from_str(call.args).unwrap_or_default();
+                let args = wrapped["args"].to_string();
+                let name = wrapped["name"].as_str().unwrap_or_default();
+                self.call(&HostCall::new(name, &args))
+            }
             "boom.now" => fail_the_call(),
             "job.cancel" => {
                 self.seen().cancels.push(call.args.to_owned());
@@ -1003,20 +1047,24 @@ impl McpHost for Jobs {
             "release.now" => {
                 // It waits (bounded) for a call to be held, then releases it: a server that
                 // served the calls one after the other would see none.
-                let mut seen = self.until(|seen| seen.holding > 0);
-                let saw_a_wait = seen.holding > 0;
+                let (mut seen, saw_a_wait) = self.until_within(HELD_WAIT, |seen| seen.holding > 0);
                 self.release(&mut seen);
                 done(json!({"saw_a_wait": saw_a_wait}))
             }
-            "job.wait" if !waits(call.args) => {
+            "job.wait" if wait_of(call.args) == 0 => {
                 done(json!({"released": self.seen().released, "waited": false}))
             }
-            held => {
+            held @ ("job.wait" | "bake.hold") => {
+                let bound = if held == "job.wait" {
+                    Duration::from_millis(wait_of(call.args)).min(HELD_WAIT)
+                } else {
+                    HELD_WAIT
+                };
                 self.seen().holding += 1;
                 self.0.1.notify_all();
-                let mut seen = self.until(|seen| seen.released);
+                let (mut seen, released) = self.until_within(bound, |seen| seen.released);
                 seen.holding -= 1;
-                let released = seen.released;
+                self.0.1.notify_all();
                 drop(seen);
                 if held == "bake.hold" {
                     self.start()
@@ -1024,6 +1072,10 @@ impl McpHost for Jobs {
                     done(json!({"released": released, "waited": true}))
                 }
             }
+            unexpected => json!({"format": "t3dd.result.v1", "status": "failed", "result": null,
+                                 "error": {"code": "test.unexpected_call", "message": unexpected}})
+            .to_string()
+            .into_bytes(),
         }
     }
 }
@@ -1094,13 +1146,22 @@ fn followed_jobs_are_bounded() -> Outcome {
         let mut script: Vec<Step> = (1..=3)
             .map(|id| Step::Send(call_latest(id, "bake.run", json!({}))))
             .collect();
+        // The second, cancelled too, is the witness: once both are seen, a cancellation of the
+        // first, forgotten, would have come with them.
         script.extend([
             Step::Post(cancel(1)),
+            Step::Post(cancel(2)),
             Step::Post(cancel(3)),
-            host.step_until(|seen| !seen.cancels.is_empty()),
+            host.step_until(|seen| seen.cancels.len() >= 2),
         ]);
         steps(served, server, script)?;
-        assert_eq!(host.seen().cancels, [r#"{"id":"3v1"}"#], "{served:?}");
+        let mut cancels = host.seen().cancels.clone();
+        cancels.sort();
+        assert_eq!(
+            cancels,
+            [r#"{"id":"2v1"}"#, r#"{"id":"3v1"}"#],
+            "{served:?}"
+        );
     }
     Ok(())
 }
@@ -1129,7 +1190,10 @@ fn another_request_served_during_a_job_wait() -> Outcome {
 /// A step that releases the held calls of `host`, as `release.now` does, from the test.
 fn release(host: &Jobs) -> Step {
     let host = host.clone();
-    Step::Do(Box::new(move || host.release(&mut host.seen())))
+    Step::Do(Box::new(move || {
+        host.release(&mut host.seen());
+        Ok(())
+    }))
 }
 
 #[test]
@@ -1152,10 +1216,11 @@ fn past_the_concurrent_calls_a_wait_does_not_wait() -> Outcome {
                     json!({"id": "1v1", "wait_ms": 60_000}),
                 )),
                 host.step_until(|seen| seen.holding > 0),
+                // A wait handed on by `command.call`.
                 Step::Send(call_latest(
                     2,
-                    "job.wait",
-                    json!({"args": {"id": "1v1", "wait_ms": 60_000}}),
+                    "command.call",
+                    json!({"name": "job.wait", "args": {"id": "1v1", "wait_ms": 60_000}}),
                 )),
                 release(&host),
             ],
@@ -1256,6 +1321,287 @@ fn a_reused_identifier_cancels_its_latest_job() -> Outcome {
             ],
         )?;
         assert_eq!(host.seen().cancels, [r#"{"id":"2v1"}"#], "{served:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_text_called_through_command_call_is_bounded() -> Outcome {
+    let bounded = format!("{UNTRUSTED_OPEN}{PLANT_NAME}{UNTRUSTED_CLOSE}");
+    for served in BOTH {
+        let (server, _host) = mcp_over(&["garden"], McpSettings::default())?;
+        let lines = session(
+            served,
+            server,
+            &[
+                call_latest(
+                    1,
+                    "command.call",
+                    json!({"name": "garden.plant.get", "args": {}}),
+                ),
+                call_latest(2, "garden.plant.get", json!({})),
+            ],
+        )?;
+        for lines in &lines {
+            let answer = answer_of(lines)?;
+            let text = answer["result"]["content"][0]["text"]
+                .as_str()
+                .ok_or_else(|| format!("a text block: {answer}"))?;
+            let copied: Value = serde_json::from_str(text)?;
+            assert_eq!(
+                copied["result"]["name"],
+                bounded.as_str(),
+                "{served:?}: {text}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wait_written_just_before_the_end_is_answered() -> Outcome {
+    // Longer than the drain of `rmcp` after the end of its input (5 s in `rmcp` 3.11.0).
+    const LONG_WAIT_MS: u64 = 6_000;
+    for served in BOTH {
+        let host = Jobs::default();
+        let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+        let lines = written_then_closed(
+            served,
+            server,
+            &[call_latest(
+                1,
+                "job.wait",
+                json!({"id": "1v1", "wait_ms": LONG_WAIT_MS}),
+            )],
+        )?;
+        let answer = answer_to(&lines, &json!(1))?;
+        assert_eq!(
+            answer["result"]["structuredContent"]["result"]["waited"], true,
+            "{served:?}: {answer}"
+        );
+        // The server stopping cancels nothing.
+        assert!(host.seen().cancels.is_empty(), "{served:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_elicitation_through_command_call_is_asked_again() -> Outcome {
+    let elicits =
+        meta_with(json!({"io.modelcontextprotocol/clientCapabilities": {"elicitation": {}}}));
+    let args = json!({"name": "garden.plant.move", "args": {"plant": "rose", "meters": 1.0}});
+    for served in BOTH {
+        let (server, host) = mcp_over(&["garden"], McpSettings::default())?;
+        let lines = session(
+            served,
+            server,
+            &[call_with_meta(
+                1,
+                "command.call",
+                args.clone(),
+                elicits.clone(),
+            )],
+        )?;
+        let asked = &answer_of(&lines[0])?["result"];
+        assert_eq!(asked["resultType"], "input_required", "{served:?}: {asked}");
+        let state = asked["requestState"].as_str().ok_or("a requestState")?;
+        let retry = request(
+            2,
+            "tools/call",
+            json!({"name": "command.call", "arguments": args,
+                   "inputResponses": {"confirmation": {"action": "accept", "content": {}}},
+                   "requestState": state, "_meta": elicits}),
+        );
+        let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+        let lines = session(served, server, &[retry])?;
+        let again = &answer_of(&lines[0])?["result"];
+        assert_eq!(again["resultType"], "input_required", "{served:?}: {again}");
+        assert_eq!(again["requestState"], state);
+    }
+    Ok(())
+}
+
+#[test]
+fn http_a_cancel_during_the_call_cancels_the_job_it_launched() -> Outcome {
+    let host = Jobs::default();
+    let mut server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+    let hold = call_latest(1, "bake.hold", json!({})).to_string();
+    let HttpStep::Call(call) = answer_http(&mut server, &post(hold.as_bytes())) else {
+        return Err("a call to serve without the server".into());
+    };
+    let calling = std::thread::spawn(move || call.call_host());
+    drop(host.until(|seen| seen.holding > 0)?);
+    let cancelled = cancel(1).to_string();
+    let reply = answered_http(
+        answer_http(&mut server, &post(cancelled.as_bytes())),
+        &mut server,
+    );
+    assert_eq!(reply.status, 202);
+    host.release(&mut host.seen());
+    let called = calling.join().map_err(|_| "the call panicked")?;
+    let reply = answered_http(finish_http(&mut server, called), &mut server);
+    // No answer to a cancelled call; the job it launched is cancelled.
+    assert_eq!(
+        reply.status,
+        202,
+        "{:?}",
+        String::from_utf8_lossy(&reply.body)
+    );
+    assert_eq!(host.seen().cancels, [r#"{"id":"1v1"}"#]);
+    Ok(())
+}
+
+#[test]
+fn http_holds_the_bound_of_concurrent_calls() -> Outcome {
+    let host = Jobs::default();
+    let mut server = McpServer::new(
+        Box::new(host.clone()),
+        McpSettings::default().with_concurrent_calls(1)?,
+    );
+    let hold = call_latest(1, "bake.hold", json!({})).to_string();
+    let HttpStep::Call(first) = answer_http(&mut server, &post(hold.as_bytes())) else {
+        return Err("a call to serve without the server".into());
+    };
+    let first = std::thread::spawn(move || first.call_host());
+    drop(host.until(|seen| seen.holding > 0)?);
+    let run = call_latest(2, "bake.run", json!({})).to_string();
+    let HttpStep::Call(second) = answer_http(&mut server, &post(run.as_bytes())) else {
+        return Err("a call to serve without the server".into());
+    };
+    let second = std::thread::spawn(move || second.call_host());
+    // The one place is held: the second call does not reach the host meanwhile.
+    let (seen, reached) = host.until_within(ABSENCE_WAIT, |seen| seen.started > 0);
+    drop(seen);
+    assert!(!reached, "a second call ran past mcp.concurrent_calls");
+    host.release(&mut host.seen());
+    for calling in [first, second] {
+        let called = calling.join().map_err(|_| "a call panicked")?;
+        let reply = answered_http(finish_http(&mut server, called), &mut server);
+        assert_eq!(reply.status, 200);
+    }
+    assert_eq!(host.seen().started, 2);
+    Ok(())
+}
+
+#[test]
+fn a_reused_identifier_cancels_only_the_job_its_call_launched() -> Outcome {
+    for served in BOTH {
+        let host = Jobs::default();
+        let server = McpServer::new(Box::new(host.clone()), McpSettings::default());
+        steps(
+            served,
+            server,
+            vec![
+                // The request 7 launches 1v1 and is answered.
+                Step::Send(call_latest(7, "bake.run", json!({}))),
+                // The identifier taken again, by a call that launches nothing, then cancelled.
+                Step::Post(call_latest(
+                    7,
+                    "job.wait",
+                    json!({"id": "1v1", "wait_ms": 60_000}),
+                )),
+                host.step_until(|seen| seen.holding > 0),
+                Step::Post(cancel(7)),
+                Step::Send(call_latest(8, "release.now", json!({}))),
+                host.step_until(|seen| seen.holding == 0),
+            ],
+        )?;
+        assert!(
+            host.seen().cancels.is_empty(),
+            "{served:?}: {:?}",
+            host.seen().cancels
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_cancelled_before_its_place_never_reaches_the_host() -> Outcome {
+    for served in BOTH {
+        let host = Jobs::default();
+        let server = McpServer::new(
+            Box::new(host.clone()),
+            McpSettings::default().with_concurrent_calls(1)?,
+        );
+        steps(
+            served,
+            server,
+            vec![
+                Step::Post(call_latest(
+                    1,
+                    "job.wait",
+                    json!({"id": "1v1", "wait_ms": 60_000}),
+                )),
+                host.step_until(|seen| seen.holding > 0),
+                // It waits for the place the wait holds, and is cancelled meanwhile.
+                Step::Post(call_latest(2, "bake.run", json!({}))),
+                Step::Post(cancel(2)),
+                // Answered after the cancellation was read.
+                Step::Send(request(3, "ping", json!({}))),
+                release(&host),
+                host.step_until(|seen| seen.holding == 0),
+            ],
+        )?;
+        assert_eq!(host.seen().started, 0, "{served:?}: the cancelled call ran");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_message_of_exactly_the_bound_is_read() -> Outcome {
+    let max = usize::try_from(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)?;
+    let settings =
+        McpSettings::default().with_max_message_bytes(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)?;
+    let mut list = request(1, "tools/list", json!({"_meta": meta_latest(), "pad": ""}));
+    let short = list.to_string().len();
+    list["params"]["pad"] = Value::from("x".repeat(max - short));
+    assert_eq!(list.to_string().len(), max);
+    for served in BOTH {
+        let (server, _host) = mcp_over(&[], settings.clone())?;
+        let lines = session(served, server, std::slice::from_ref(&list))?;
+        let answer = answer_of(&lines[0])?;
+        assert!(answer["result"]["tools"].is_array(), "{served:?}: {answer}");
+    }
+    Ok(())
+}
+
+/// A host whose catalogue cannot be read.
+struct Unreadable;
+
+impl McpHost for Unreadable {
+    fn generation(&self) -> u64 {
+        1
+    }
+
+    fn catalog(&self) -> Vec<u8> {
+        b"not a catalogue".to_vec()
+    }
+
+    fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
+        done(json!({}))
+    }
+}
+
+#[test]
+fn an_unreadable_catalogue_is_said_by_the_list() -> Outcome {
+    for served in BOTH {
+        let server = McpServer::new(Box::new(Unreadable), McpSettings::default());
+        let lines = session(
+            served,
+            server,
+            &[
+                // A call does not stop on it, and says nothing of it.
+                call_latest(1, "session.info", json!({})),
+                request(2, "tools/list", json!({"_meta": meta_latest()})),
+            ],
+        )?;
+        let error = &answer_of(&lines[1])?["error"];
+        assert!(
+            error["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("unreadable")),
+            "{served:?}: {error}"
+        );
     }
     Ok(())
 }

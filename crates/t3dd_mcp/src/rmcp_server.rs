@@ -1,5 +1,5 @@
 //! The server on `rmcp` (pinned exactly, docs/design/commandes.md §3.12.2, T-PIL-4,
-//! amendments 26 to 28): a thin adapter, `rmcp`'s handler over our server, and none of its
+//! amendments 26 to 30): a thin adapter, `rmcp`'s handler over our server, and none of its
 //! types out of this file. The pages of `tools/list` are served as they were serialized: the
 //! adapter reads each message first (at most `mcp.max_message_bytes`), answers `tools/list`
 //! from the pages itself, and hands every other message to `rmcp`, whose answers it writes
@@ -7,8 +7,11 @@
 //! `mcp.concurrent_calls` at once.
 
 use std::borrow::Cow;
+use std::future::{Future, poll_fn};
 use std::io;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::Poll;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
@@ -21,13 +24,14 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde::de::{Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Notify, mpsc};
 
 use crate::host::McpHost;
+use crate::places::{Place, Places};
 use crate::plan_b::{Line, Read, read_outcome, take_line, too_long, tools_list};
 use crate::server::{
-    INSTRUCTIONS, INTERNAL_ERROR, McpServer, RpcError, SERVER_NAME, ToolOutcome, call_failed,
-    cancel_job, served, zero_waits,
+    Completion, INSTRUCTIONS, INTERNAL_ERROR, McpServer, RpcError, SERVER_NAME, ToolOutcome,
+    call_failed, cancel_job, fetch, served, zero_waits,
 };
 
 /// The bytes the pipe between the adapter and `rmcp` holds before a writer waits. Not a choice
@@ -49,7 +53,7 @@ const VERSIONS: [ProtocolVersion; 2] =
 #[derive(Clone)]
 struct Adapter {
     server: Arc<Mutex<McpServer>>,
-    places: Arc<Semaphore>,
+    places: Arc<Places>,
 }
 
 impl Adapter {
@@ -67,6 +71,47 @@ fn lock(server: &Mutex<McpServer>) -> MutexGuard<'_, McpServer> {
 /// The error of a call whose thread failed.
 fn lost() -> ErrorData {
     error_of(call_failed())
+}
+
+/// Reads the catalogue again when the host froze a new one, holding the lock of the server
+/// only to look and to store (amendment 30, F9): the catalogue is read and built out of it.
+fn refresh_out_of_lock(server: &Mutex<McpServer>) -> Result<bool, RpcError> {
+    let host = lock(server).host();
+    let generation = host.generation();
+    let settings = {
+        let server = lock(server);
+        if !server.stale(generation) {
+            return Ok(false);
+        }
+        server.settings().clone()
+    };
+    let fetched = fetch(host.as_ref(), generation, &settings);
+    lock(server).install(fetched)
+}
+
+/// [`refresh_out_of_lock`], off the threads of `rmcp`: reading a catalogue may take a while.
+async fn refreshed(server: &Arc<Mutex<McpServer>>) -> Result<bool, RpcError> {
+    let server = Arc::clone(server);
+    tokio::task::spawn_blocking(move || refresh_out_of_lock(&server))
+        .await
+        .unwrap_or_else(|_| Err(call_failed()))
+}
+
+/// The first of `first` and `second` to end: `Some` of what `first` gives, `None` when
+/// `second` ends first.
+async fn first_of<T>(
+    first: impl Future<Output = T>,
+    second: impl Future<Output = ()>,
+) -> Option<T> {
+    let mut first = pin!(first);
+    let mut second = pin!(second);
+    poll_fn(|context| {
+        if let Poll::Ready(value) = first.as_mut().poll(context) {
+            return Poll::Ready(Some(value));
+        }
+        second.as_mut().poll(context).map(|()| None)
+    })
+    .await
 }
 
 /// Cancels `job` out of `rmcp`'s thread and of the lock of the server.
@@ -145,32 +190,40 @@ impl ServerHandler for Adapter {
             "requestState": request.request_state,
             "_meta": context.meta.0,
         });
-        let (changed, prepared, host) = {
+        // A catalogue the host gives unreadable does not stop a call.
+        let changed = refreshed(&self.server).await.unwrap_or(false);
+        let (prepared, host) = {
             let mut server = self.lock();
-            // A catalogue the host gives unreadable does not stop a call.
-            let changed = server.refresh().unwrap_or(false);
-            (changed, server.prepare(&id, &params), server.host())
+            let prepared = server.prepare(&id, &params).map(|mut call| {
+                server.begin(&mut call);
+                call
+            });
+            (prepared, server.host())
         };
         // Told before any refusal: a client learns its list changed whatever the call gives.
         if changed {
             let _untold = context.peer.notify_tool_list_changed().await;
         }
         let mut call = prepared.map_err(error_of)?;
-        // Past `mcp.concurrent_calls` calls, a call that waits is served at once with no wait;
-        // any other waits for its place.
-        let place = match Arc::clone(&self.places).try_acquire_owned() {
-            Ok(place) => Some(place),
-            Err(_) if call.waits => {
-                zero_waits(&mut call);
-                None
+        // `rmcp` cancels the token of a request its client cancels before it tells
+        // `on_cancelled`: a call cancelled before its place never reaches the host. Past
+        // `mcp.concurrent_calls` calls, a call that waits goes with no wait; any other awaits
+        // its place, or its cancellation.
+        let place: Option<Place> = if context.ct.is_cancelled() {
+            None
+        } else {
+            match self.places.try_take() {
+                Some(place) => Some(place),
+                None if call.waits => {
+                    zero_waits(&mut call);
+                    None
+                }
+                None => first_of(self.places.take(), context.ct.cancelled()).await,
             }
-            Err(_) => Some(
-                Arc::clone(&self.places)
-                    .acquire_owned()
-                    .await
-                    .map_err(|_| lost())?,
-            ),
         };
+        if context.ct.is_cancelled() {
+            call.mark_cancelled();
+        }
         let called_host = Arc::clone(&host);
         let (call, answered) = tokio::task::spawn_blocking(move || {
             let answered = served(called_host.as_ref(), &call, place);
@@ -178,22 +231,20 @@ impl ServerHandler for Adapter {
         })
         .await
         .map_err(|_| lost())?;
-        let answered = answered.ok_or_else(lost)?;
-        let (outcome, job) = {
-            let mut server = self.lock();
-            let outcome = server.finish(&call, &answered);
-            // Cancelled while the host served it: the job it launched goes too.
-            let job = context
-                .ct
-                .is_cancelled()
-                .then(|| server.take_followed(&call.id))
-                .flatten();
-            (outcome, job)
-        };
-        if let Some(job) = job {
-            cancel_out_of_lock(host, job).await;
+        let completion = self.lock().complete(&call, answered);
+        match completion {
+            Completion::Answer(outcome) => response_of(outcome.map_err(error_of)?, &context).await,
+            // `rmcp` sends nothing for a request its client cancelled.
+            Completion::Cancelled(job) => {
+                if let Some(job) = job {
+                    cancel_out_of_lock(host, job).await;
+                }
+                Err(error_of(RpcError::new(
+                    INTERNAL_ERROR,
+                    "cancelled by its client",
+                )))
+            }
         }
-        response_of(outcome.map_err(error_of)?, &context).await
     }
 
     async fn on_cancelled(
@@ -209,7 +260,7 @@ impl ServerHandler for Adapter {
         };
         let (job, host) = {
             let mut server = self.lock();
-            (server.take_followed(&id), server.host())
+            (server.cancel(&id), server.host())
         };
         if let Some(job) = job {
             cancel_out_of_lock(host, job).await;
@@ -247,60 +298,124 @@ async fn read_bounded<R: AsyncBufRead + Unpin>(
     }
 }
 
-/// Whether a message is a `tools/list`, read without building it: its `method` alone, every
-/// other member skipped.
-struct IsList(bool);
+/// What the adapter reads of a message without building it: its method and its identifier,
+/// every other member skipped.
+struct Peek<'a> {
+    method: Option<Cow<'a, str>>,
+    id: Option<Value>,
+}
 
-impl<'de> Deserialize<'de> for IsList {
+impl<'de> Deserialize<'de> for Peek<'de> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Method;
-        impl<'de> Visitor<'de> for Method {
-            type Value = IsList;
+        struct Members;
+        impl<'de> Visitor<'de> for Members {
+            type Value = Peek<'de>;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str("a message of JSON-RPC")
             }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<IsList, A::Error> {
-                let mut list = false;
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Peek<'de>, A::Error> {
+                let mut peek = Peek {
+                    method: None,
+                    id: None,
+                };
                 while let Some(key) = map.next_key::<Cow<'de, str>>()? {
-                    if key == "method" {
-                        list = map.next_value::<Cow<'de, str>>()? == "tools/list";
-                    } else {
-                        map.next_value::<IgnoredAny>()?;
+                    match key.as_ref() {
+                        "method" => peek.method = Some(map.next_value()?),
+                        "id" => peek.id = Some(map.next_value()?),
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
                     }
                 }
-                Ok(IsList(list))
+                Ok(peek)
             }
         }
-        deserializer.deserialize_map(Method)
+        deserializer.deserialize_map(Members)
     }
 }
 
-/// The identifier and the parameters of `message` when it is a request `tools/list`: read
-/// whole only then.
-fn list_request(message: &[u8]) -> Option<(Value, Value)> {
-    if !serde_json::from_slice::<IsList>(message).is_ok_and(|is| is.0) {
-        return None;
-    }
+/// The method and identifier of `message`, when it is an object of JSON.
+fn peek(message: &[u8]) -> Option<Peek<'_>> {
+    serde_json::from_slice(message).ok()
+}
+
+/// The identifier and the parameters of `message`, read whole: a `tools/list`, or a
+/// cancellation.
+fn request_of(message: &[u8]) -> Option<(Value, Value)> {
     let mut request: Value = serde_json::from_slice(message).ok()?;
-    let id = request.get_mut("id").map(Value::take)?;
-    (id.is_string() || id.is_number()).then(|| (id, request["params"].take()))
+    Some((request["id"].take(), request["params"].take()))
+}
+
+/// The calls of tools handed to `rmcp` and not yet answered or cancelled: the input of `rmcp`
+/// is not closed before none is left (amendment 30, point 2).
+#[derive(Default)]
+struct Unanswered {
+    ids: Mutex<Vec<Value>>,
+    emptied: Notify,
+}
+
+impl Unanswered {
+    fn ids(&self) -> MutexGuard<'_, Vec<Value>> {
+        self.ids.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, id: Value) {
+        self.ids().push(id);
+    }
+
+    /// One call of `id` answered or cancelled.
+    fn remove(&self, id: &Value) {
+        let mut ids = self.ids();
+        if let Some(rank) = ids.iter().position(|unanswered| unanswered == id) {
+            ids.swap_remove(rank);
+            if ids.is_empty() {
+                self.emptied.notify_one();
+            }
+        }
+    }
+
+    /// Waits until every call is answered or cancelled, or `rmcp` stops (`running`, whose end
+    /// is given when it came first).
+    async fn emptied<T>(
+        &self,
+        running: &mut tokio::task::JoinHandle<T>,
+    ) -> Option<Result<T, tokio::task::JoinError>> {
+        loop {
+            let mut emptied = pin!(self.emptied.notified());
+            emptied.as_mut().enable();
+            if self.ids().is_empty() {
+                return None;
+            }
+            let ended = poll_fn(|context| {
+                if let Poll::Ready(ended) = Pin::new(&mut *running).poll(context) {
+                    return Poll::Ready(Some(ended));
+                }
+                emptied.as_mut().poll(context).map(|()| None)
+            })
+            .await;
+            if ended.is_some() {
+                return ended;
+            }
+        }
+    }
 }
 
 /// Serves MCP on `rmcp` over a stream of lines (`t3dd mcp`: the standard input and output of
 /// the tool), one message per line, at most `mcp.max_message_bytes`, until `input` ends.
 /// `tools/list` is answered from the pages; every other message goes to `rmcp`.
 ///
-/// When the input ends, every call that holds a place ends before `rmcp` reads that end (a
-/// long `job.wait` loses no answer to the drain of `rmcp`, 5 s in `rmcp` 3.11.0).
+/// When the input ends, `rmcp` reads that end only once every call handed to it is answered,
+/// or cancelled by its client: a long `job.wait` loses no answer to the drain of `rmcp` (5 s in
+/// `rmcp` 3.11.0), and no job is cancelled because the server stops.
 pub async fn serve_rmcp(
     server: McpServer,
     input: Box<dyn AsyncRead + Send + Unpin>,
     output: Box<dyn AsyncWrite + Send + Unpin>,
 ) -> io::Result<()> {
     let max = usize::try_from(server.settings().max_message_bytes()).unwrap_or(usize::MAX);
-    let place_count = server.settings().concurrent_calls();
-    let places = Arc::new(Semaphore::new(usize::try_from(place_count).unwrap_or(1)));
+    let places = server.places();
     let server = Arc::new(Mutex::new(server));
+    let unanswered = Arc::new(Unanswered::default());
     let (ours, theirs) = tokio::io::duplex(PIPE_BYTES);
     let (their_read, their_write) = tokio::io::split(theirs);
     let (our_read, mut our_write) = tokio::io::split(ours);
@@ -310,9 +425,9 @@ pub async fn serve_rmcp(
     // failure; a failure of a session it served is one.
     let adapter = Adapter {
         server: Arc::clone(&server),
-        places: Arc::clone(&places),
+        places,
     };
-    let running = tokio::spawn(async move {
+    let mut running = tokio::spawn(async move {
         let Ok(service) = adapter.serve((their_read, their_write)).await else {
             return Ok(());
         };
@@ -336,10 +451,18 @@ pub async fn serve_rmcp(
     // The answers of `rmcp`, line by line, to the writer; when the writer is gone, they are
     // still read, and dropped, so that `rmcp` never waits on a full pipe.
     let relayed = lines.clone();
+    let answered_calls = Arc::clone(&unanswered);
     let relay = tokio::spawn(async move {
         let mut answers = BufReader::new(our_read).lines();
         let mut writing = true;
         while let Some(answer) = answers.next_line().await? {
+            if let Some(Peek {
+                method: None,
+                id: Some(id),
+            }) = peek(answer.as_bytes())
+            {
+                answered_calls.remove(&id);
+            }
             if writing {
                 writing = relayed.send(Line::Bytes(answer.into_bytes())).await.is_ok();
             }
@@ -354,11 +477,32 @@ pub async fn serve_rmcp(
             Read::End => break,
             Read::TooLong => answered.push(too_long()),
             Read::Message if message.iter().all(u8::is_ascii_whitespace) => {}
-            Read::Message => match list_request(&message) {
-                Some((id, params)) => {
-                    tools_list(&mut lock(&server), &id, &params, &mut answered);
+            Read::Message => match peek(&message) {
+                Some(Peek {
+                    method: Some(method),
+                    id: Some(id),
+                }) if method == "tools/list" && (id.is_string() || id.is_number()) => {
+                    if let Some((id, params)) = request_of(&message) {
+                        let refreshed = refreshed(&server).await;
+                        tools_list(&lock(&server), &id, &params, refreshed, &mut answered);
+                    }
                 }
-                None => {
+                peeked => {
+                    match peeked {
+                        Some(Peek {
+                            method: Some(method),
+                            id: Some(id),
+                        }) if method == "tools/call" => unanswered.add(id),
+                        Some(Peek {
+                            method: Some(method),
+                            id: None,
+                        }) if method == "notifications/cancelled" => {
+                            if let Some((_, params)) = request_of(&message) {
+                                unanswered.remove(&params["requestId"]);
+                            }
+                        }
+                        _ => {}
+                    }
                     our_write.write_all(&message).await?;
                     if !message.ends_with(b"\n") {
                         our_write.write_all(b"\n").await?;
@@ -373,12 +517,15 @@ pub async fn serve_rmcp(
             }
         }
     }
-    // The input ended: every call that holds a place ends first (a long `job.wait` included),
-    // then `rmcp` reads its end, answers what it holds, and stops. The places are given back
-    // at once: a call `rmcp` has not started yet still gets one.
-    drop(places.acquire_many(place_count).await);
+    // The input ended: every call handed to `rmcp` is answered, or cancelled, first (a long
+    // `job.wait` included); then `rmcp` reads its end, and stops.
+    let stopped = unanswered.emptied(&mut running).await;
     our_write.shutdown().await?;
-    running.await.map_err(io::Error::other)??;
+    match stopped {
+        Some(stopped) => stopped,
+        None => running.await,
+    }
+    .map_err(io::Error::other)??;
     relay.await.map_err(io::Error::other)??;
     drop(lines);
     writer.await.map_err(io::Error::other)?
