@@ -603,7 +603,8 @@ impl WorldCells {
         };
         f(&mut deferred);
         let (unsorted, row, seq) = (deferred.unsorted, deferred.row, deferred.seq);
-        let end = u32::try_from(log.records.len()).map_err(|_| EcsError::Full)?;
+        let end_at = log.records.len();
+        let end = u32::try_from(end_at).map_err(|_| EcsError::Full)?;
         // A block written out of the order of its rows is sorted once, here, for its two
         // readers: the node of plan and the drain of its commands (amendment 23 point 6); the
         // whole block, an extension included, whatever the cut of the calls: an extension
@@ -611,8 +612,10 @@ impl WorldCells {
         // earlier calls left their part sorted and this one's is in order unless `unsorted`:
         // one look where the two parts meet. (row, rank in the block) is unique: an unstable
         // sort, without allocation.
-        let earlier = start.saturating_sub(taken.start) as usize;
-        if let Some(records) = log.records.get_mut(taken.start as usize..end as usize)
+        let first = usize::try_from(taken.start).map_err(|_| EcsError::Full)?;
+        let earlier =
+            usize::try_from(start.saturating_sub(taken.start)).map_err(|_| EcsError::Full)?;
+        if let Some(records) = log.records.get_mut(first..end_at)
             && (unsorted
                 || (earlier > 0
                     && matches!(

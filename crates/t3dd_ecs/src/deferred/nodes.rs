@@ -11,8 +11,7 @@
 
 use core::any::Any;
 use core::ops::Range;
-use core::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use core::sync::atomic::Ordering;
 
 use t3dd_base::{HasErrorCode, ModuleName};
 use t3dd_tasks::{
@@ -119,21 +118,15 @@ pub fn apply_nodes(world: WorldId, types: &FrozenTypes, point: ApplyPoint) -> Ap
 
 /// The nodes of the step `trim` (S5) of the service batch of the world `world`: one parallel
 /// node per store of columns, which gives back the emptied chunks of its store past the
-/// reserve (`ecs.chunk.spare_per_column`), by its share.
+/// reserve (`ecs.chunk.spare_per_column`), by its share. The bytes they give back are summed
+/// in the world, read after the run by `World::take_trimmed_by_nodes`.
 pub struct TrimNodes {
     /// The nodes, one per store.
     pub stores: Vec<NodeSpec>,
-    /// The bytes they gave back, summed, read once they ran (`TrimNodes::given_back`).
-    given_back: Arc<AtomicU64>,
 }
 
 impl TrimNodes {
-    /// What the nodes of a run gave back, in bytes; read after the run, set back to zero.
-    pub fn given_back(&self) -> u64 {
-        self.given_back.swap(0, Ordering::AcqRel)
-    }
-
-    /// Takes the nodes, to append them to a graph; the sum stays with `self`.
+    /// Takes the nodes, to append them to a graph.
     pub fn take_nodes(&mut self) -> Vec<NodeSpec> {
         core::mem::take(&mut self.stores)
     }
@@ -142,16 +135,14 @@ impl TrimNodes {
 /// The nodes of the step `trim` of the world `world`, of the types `types`: compiled without
 /// the world.
 pub fn trim_nodes(world: WorldId, types: &FrozenTypes) -> TrimNodes {
-    let given_back = Arc::new(AtomicU64::new(0));
     let stores = store_nodes(types, "ecs.trim.store", |key| {
         NodeKind::Parallel(Box::new(TrimNode {
             world,
             key,
             share: None,
-            given_back: Arc::clone(&given_back),
         }))
     });
-    TrimNodes { stores, given_back }
+    TrimNodes { stores }
 }
 
 /// One node named `name` per store of columns of `types`, each writing its own store only:
@@ -293,7 +284,6 @@ struct TrimNode {
     world: WorldId,
     key: ComponentKey,
     share: Option<StorageShare>,
-    given_back: Arc<AtomicU64>,
 }
 
 impl TrimNode {
@@ -332,7 +322,10 @@ impl FrameTask for TrimNode {
             .stores
             .trim_store(self.key, keep)
             .map_err(fault)?;
-        self.given_back.fetch_add(given, Ordering::Relaxed);
+        share
+            .cells
+            .trimmed_by_nodes
+            .fetch_add(given, Ordering::Relaxed);
         Ok(())
     }
 
@@ -354,6 +347,12 @@ impl RunInput for World {
 }
 
 impl World {
+    /// What the nodes of the step `trim` gave back since the last call, in bytes: read after
+    /// their run, set back to zero.
+    pub fn take_trimmed_by_nodes(&mut self) -> u64 {
+        self.cells.trimmed_by_nodes.swap(0, Ordering::AcqRel)
+    }
+
     /// The three nodes of a point of application, one after the other, on this thread: what a
     /// system run alone and a tool call, with the same result as in the graph.
     ///

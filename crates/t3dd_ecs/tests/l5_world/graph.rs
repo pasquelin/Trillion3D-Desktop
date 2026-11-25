@@ -769,7 +769,7 @@ fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
         .as_any_mut()
         .downcast_mut::<World>()
         .ok_or("the world")?;
-    let given = trim.given_back();
+    let given = world.take_trimmed_by_nodes();
     assert!(given > 0);
     let left = before
         .checked_sub(given)
@@ -778,7 +778,12 @@ fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
     // Nothing left past the reserve: a second run gives back nothing, and plans no block.
     let back = runner.lot(slot, next_base, input)?;
     assert!(matches!(back.outcome, RunOutcome::Done));
-    assert_eq!(trim.given_back(), 0);
+    let mut input = back.input;
+    let world = input
+        .as_any_mut()
+        .downcast_mut::<World>()
+        .ok_or("the world")?;
+    assert_eq!(world.take_trimmed_by_nodes(), 0);
     assert_eq!(back.report.nodes_run, 0);
     assert_eq!(back.report.nodes_skipped, count);
     Ok(())
@@ -799,7 +804,12 @@ fn trim_nodes_keep_everything_where_memory_never_returns() -> Outcome {
     assert!(matches!(back.outcome, RunOutcome::Done));
     // A chunk given back would be made again: the nodes leave it to the trim of the world,
     // which gives back only what passes the budget of the memory.
-    assert_eq!(trim.given_back(), 0);
+    let mut input = back.input;
+    let world = input
+        .as_any_mut()
+        .downcast_mut::<World>()
+        .ok_or("the world")?;
+    assert_eq!(world.take_trimmed_by_nodes(), 0);
     assert_eq!(back.report.nodes_skipped, count);
     Ok(())
 }
@@ -878,7 +888,7 @@ fn trimmed_after(
             .as_any_mut()
             .downcast_mut::<World>()
             .ok_or("the world")?;
-        (trim.given_back(), world)
+        (world.take_trimmed_by_nodes(), world)
     } else {
         let mut report = t3dd_alloc::TrimReport::new();
         world.trim(t3dd_alloc::TrimScope::Pools, &mut report)?;

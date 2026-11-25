@@ -16,10 +16,18 @@ draws and the events of a world.
 A task of a system receives a `DeferredWriter` for the block it works on. Everything it
 records waits in the lane of its worker; nothing is shared while the systems run.
 
+The ordinary way for a system to record is its deferred parameter, given with the parameters
+of systems: it takes the writer, the blocks and the passes of the system in hand, and the
+system only records. The calls shown here are the low-level interface under it, the one a
+tool or a test uses without a scheduler: `World::add_writer` gives a writer to a system,
+`set_lanes` sets the count of lanes, `begin_writes` opens a round of blocks, and
+`write_deferred` lends the writer of one block. Until the parameter comes, they are the way
+to write.
+
 ```rust
 share.write_deferred(writer, participant, block, &mut |deferred| {
-    for (row, entity) in rows.iter().enumerate() {
-        deferred.at_row(row as u32);
+    for (row, entity) in (0_u32..).zip(rows) {
+        deferred.at_row(row);
         deferred.insert(*entity, Burning { left: 3.0 });
         let spark = deferred.create(&mut Spark::at(position));
         deferred.relate(spark, *entity, PartOf);
@@ -210,7 +218,8 @@ let points = world.resource::<Score>()?.points;
 ```
 
 Each resource has a version: the version of the node that last wrote it. A borrow to write
-that writes nothing raises nothing. A resource declared `every_step` (a clock) is not taken
+that writes nothing raises nothing. A resource that changes at each step (a clock,
+`changes_every_step`, declared with `ResourceDecl::of::<Clock>().every_step()`) is not taken
 into account when the world asks whether a step wrote anything: a step where only the clock
 moved lets the track sleep.
 

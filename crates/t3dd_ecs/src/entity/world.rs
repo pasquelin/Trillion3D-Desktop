@@ -160,6 +160,9 @@ pub(crate) struct WorldCells {
     pub(crate) settings: AtomicRefCell<SettingsCopies>,
     /// The version the last version of the settings was applied at.
     pub(crate) settings_version: AtomicU64,
+    /// The bytes the nodes of the step `trim` gave back, summed by their shares, since the
+    /// world last read them (`World::take_trimmed_by_nodes`).
+    pub(crate) trimmed_by_nodes: AtomicU64,
 }
 
 impl WorldCells {
@@ -455,6 +458,7 @@ impl World {
             draw_key: AtomicU64::new(first_draw_key()),
             settings: AtomicRefCell::new(SettingsCopies::default()),
             settings_version: AtomicU64::new(0),
+            trimmed_by_nodes: AtomicU64::new(0),
         };
         let mut world = Self {
             cells: Arc::new(cells),
