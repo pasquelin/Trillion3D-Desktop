@@ -1158,9 +1158,13 @@ impl SettingsRegistry {
                 Ctx::Common
             }
             FileLayer::Session => {
-                posed = self.session_changes(&snapshot);
+                // Posed, what an import says: each entry whose value changes the session (one
+                // it did not hold, or held with another value), counted in the same pass.
                 for (key, entry) in snapshot.values.drain(..) {
                     if let Some(slot) = self.session.get_mut(key.index()) {
+                        if slot.as_ref().is_none_or(|held| held.value != entry.value) {
+                            posed = posed.saturating_add(1);
+                        }
                         release_entry(slot.replace(entry), out);
                     }
                 }
@@ -1233,22 +1237,6 @@ impl SettingsRegistry {
             errors,
             read_errors,
         }
-    }
-
-    /// The entries of `snapshot` whose value would change the session: those it does not hold,
-    /// or holds with another value. What an import poses.
-    fn session_changes(&self, snapshot: &SourceSnapshot) -> u32 {
-        let changes = snapshot
-            .values
-            .iter()
-            .filter(|(key, entry)| {
-                self.session
-                    .get(key.index())
-                    .and_then(Option::as_ref)
-                    .is_none_or(|held| held.value != entry.value)
-            })
-            .count();
-        u32::try_from(changes).unwrap_or(u32::MAX)
     }
 
     /// Marks every setting, in every context: the shape of the files changed.

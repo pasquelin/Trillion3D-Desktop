@@ -523,26 +523,25 @@ pub(crate) fn import_apply(
         return Ok(JobStep::Done);
     }
     let call = ctx.site().invocation();
-    let (posed, refused) = ctx
-        .with_module_state::<SettingsService, _>(|service| {
-            // The file swapped in: its answer gives what it posed, counted by the swap itself,
-            // and every refusal, the reading's and the registry's, once each.
-            let ReplyOutcome::Swapped(swapped) =
-                service.apply_call(call, SettingsEntry::SwapSource(prepared))
-            else {
-                return Err(internal());
-            };
-            let index = service.registry().decl_index();
-            let refused: Vec<RefusedEntry> = swapped
+    ctx.with_module_state::<SettingsService, _>(|service| {
+        // The file swapped in: its answer gives what it posed, counted by the swap itself, and
+        // every refusal, the reading's and the registry's, once each.
+        let ReplyOutcome::Swapped(swapped) =
+            service.apply_call(call, SettingsEntry::SwapSource(prepared))
+        else {
+            return Err(internal());
+        };
+        let index = service.registry().decl_index();
+        result.posed = swapped.posed;
+        result.refused.extend(
+            swapped
                 .errors
                 .iter()
-                .map(|error| refused_entry(index, error))
-                .collect();
-            Ok((swapped.posed, refused))
-        })
-        .map_err(|_| no_service())??;
-    result.posed = posed;
-    result.refused.extend(refused);
+                .map(|error| refused_entry(index, error)),
+        );
+        Ok(())
+    })
+    .map_err(|_| no_service())??;
     Ok(JobStep::Done)
 }
 

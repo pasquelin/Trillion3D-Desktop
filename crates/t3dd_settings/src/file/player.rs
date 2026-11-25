@@ -359,26 +359,26 @@ impl Reading<'_, '_> {
                 at,
             });
         };
+        let index = self.values.index();
+        let looked = index.lookup(name);
         if key_token.duplicate {
             // Kept as written, after the first: said, never lost; the error names the setting
             // when it is one.
-            let error = match self.values.index().lookup(name) {
-                Lookup::Found { key, .. } => self.lines.entry_error(
-                    key,
-                    codes::FILE_INVALID,
-                    key_token.span,
-                    written_twice(name),
-                ),
+            let message = written_twice(name);
+            let error = match looked {
+                Lookup::Found { key, .. } => {
+                    self.lines
+                        .entry_error(key, codes::FILE_INVALID, key_token.span, message)
+                }
                 _ => self
                     .lines
-                    .error(codes::FILE_INVALID, key_token.span, written_twice(name)),
+                    .error(codes::FILE_INVALID, key_token.span, message),
             };
             parsed.errors.push(error);
             keep(KeptReason::Refused(codes::FILE_INVALID), None);
             return;
         }
-        let index = self.values.index();
-        let (setting, renamed) = match index.lookup(name) {
+        let (setting, renamed) = match looked {
             Lookup::Found { key, renamed } => (key, renamed),
             Lookup::ModuleAbsent(_) => {
                 parsed.kept.push(KeptEntry {

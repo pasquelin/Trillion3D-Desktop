@@ -228,19 +228,21 @@ pub(crate) fn clear_requests(
     }
     if let Some(prefix) = &args.prefix {
         // A name under the prefix, common or addressed, is cleared by it in every context: it
-        // is not counted twice. It leaves the requests, so it is checked here; the caller
-        // checks the others.
-        let (covered, kept): (Vec<ClearRequest>, Vec<ClearRequest>) = requests
-            .into_iter()
-            .partition(|request| match &request.what {
-                ClearWhat::One(SettingTarget::Name(name)) => {
-                    let bare = name.split_once('@').map_or(&**name, |(bare, _)| bare);
-                    bare.starts_with(prefix.as_str())
-                }
-                _ => false,
-            });
-        try_clears(registry, &covered, |_, _| {})?;
-        requests = kept;
+        // is not counted twice. It leaves the requests, so it is checked here, in place; the
+        // caller checks the others.
+        let covered = |request: &ClearRequest| match &request.what {
+            ClearWhat::One(SettingTarget::Name(name)) => {
+                let bare = name.split_once('@').map_or(&**name, |(bare, _)| bare);
+                bare.starts_with(prefix.as_str())
+            }
+            _ => false,
+        };
+        for request in &requests {
+            if covered(request) {
+                try_clears(registry, core::slice::from_ref(request), |_, _| {})?;
+            }
+        }
+        requests.retain(|request| !covered(request));
         requests.push(ClearRequest {
             what: ClearWhat::Prefix(Box::from(prefix.as_str())),
             source,

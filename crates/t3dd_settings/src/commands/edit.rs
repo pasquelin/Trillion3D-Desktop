@@ -738,22 +738,23 @@ fn pose(
         else {
             return Err(crate::commands::session::internal());
         };
-        let registry = service.registry();
-        for (at, error) in swapped.errors.iter().enumerate() {
-            result.refused.push(crate::commands::files::refused_entry(
-                registry.decl_index(),
-                error,
-            ));
-            // Written then refused: an entry the registry refused (after the errors of the
-            // reading), of a setting the call wrote. An error of the reading is no refusal of
-            // a value written well.
-            if at < swapped.read_errors {
-                continue;
-            }
-            if let Some(key) = error.key.filter(|key| work.written.contains(key)) {
-                refused.push(key);
-            }
-        }
+        let index = service.registry().decl_index();
+        result.refused.extend(
+            swapped
+                .errors
+                .iter()
+                .map(|error| crate::commands::files::refused_entry(index, error)),
+        );
+        // Written then refused: an entry the registry refused (after the errors of the
+        // reading), of a setting the call wrote. An error of the reading is no refusal of a
+        // value written well.
+        refused.extend(
+            swapped
+                .errors
+                .iter()
+                .skip(swapped.read_errors)
+                .filter_map(|error| error.key.filter(|key| work.written.contains(key))),
+        );
     }
     // The session gives up only what was written, not refused, and still as written: an entry
     // the session changed during the job stays (`docs/design/reglages.md`, amendment 18,
