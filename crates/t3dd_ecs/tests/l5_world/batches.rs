@@ -431,3 +431,30 @@ fn extract_moves_a_value_the_reflection_cannot_make() -> Outcome {
     assert_eq!(read::<Sealed>(&to, arrived)?.owner, arrived);
     Ok(())
 }
+
+#[test]
+fn a_row_whose_handle_is_no_longer_reserved_is_refused_and_counted() -> Outcome {
+    let (mut world, census) = counted(&rules(16_384))?;
+    let position = key::<Position>(&world)?;
+    let mut handles = [EntityHandle::DANGLING; 3];
+    world.reserve_entities(&mut handles)?;
+    // The caller gives the second one back before the batch is applied.
+    assert_eq!(world.cancel_reserved(&handles[1..2])?, 1);
+    let mut batch = CreationBatch::new(world.types());
+    let section = batch.section(&[position])?;
+    for at in 0..3_u16 {
+        batch.column(section, position)?.push_reflected(&Position {
+            x: f32::from(at),
+            y: 0.0,
+        })?;
+    }
+    batch.use_reserved(section, &handles)?;
+    batch.group(&[(section, 0, 3)])?;
+    let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    // The row of the handle given back refused, counted; the batch done, the others made.
+    assert!(progress.done());
+    assert_eq!((progress.rows_applied, progress.handles_refused), (3, 1));
+    assert_eq!(census.live(), [handles[0], handles[2]]);
+    assert_eq!(read::<Position>(&world, handles[2])?.x, 2.0);
+    Ok(())
+}

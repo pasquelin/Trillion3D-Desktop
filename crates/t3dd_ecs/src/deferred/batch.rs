@@ -102,10 +102,7 @@ enum PlaceTo {
 impl Section {
     /// The handle of the row `row`, `DANGLING` when it has none yet.
     fn handle(&self, row: u32) -> EntityHandle {
-        self.handles
-            .get(usize::try_from(row).unwrap_or(usize::MAX))
-            .copied()
-            .unwrap_or(EntityHandle::DANGLING)
+        handle_of_row(&self.handles, row)
     }
 
     /// Whether the row `row` was applied (or refused).
@@ -157,6 +154,9 @@ pub struct BatchProgress {
     pub identities_refused: u32,
     /// The links of the batch this call gave up: one of their rows was refused.
     pub links_refused: u32,
+    /// The rows this call refused because the handle given for them in advance
+    /// (`CreationBatch::use_reserved`) was not, or no longer, reserved: their values dropped.
+    pub handles_refused: u32,
 }
 
 impl BatchProgress {
@@ -386,6 +386,15 @@ impl CreationBatch {
     }
 }
 
+/// The handle of the row `row` among `handles`, `DANGLING` when it has none: the one lookup
+/// of a row's handle.
+fn handle_of_row(handles: &[EntityHandle], row: u32) -> EntityHandle {
+    handles
+        .get(usize::try_from(row).unwrap_or(usize::MAX))
+        .copied()
+        .unwrap_or(EntityHandle::DANGLING)
+}
+
 /// The section of number `section` of `sections`.
 fn section_at(sections: &[Section], section: u32) -> Option<&Section> {
     sections.get(usize::try_from(section).unwrap_or(usize::MAX))
@@ -576,9 +585,7 @@ impl World {
             .map(|section| BitSet::with_capacity(usize::try_from(section.count).unwrap_or(0)))
             .collect();
         for &(section, first, rows) in &batch.spans {
-            let count = batch
-                .sections
-                .get(section.index())
+            let count = section_at(&batch.sections, section.0)
                 .ok_or(EcsError::NoSuchRow)?
                 .count;
             if first.checked_add(rows).is_none_or(|end| end > count) {
@@ -725,11 +732,15 @@ impl World {
         };
         let mut placed = 0_u32;
         let mut refused = 0_u32;
+        let mut handles_refused = 0_u32;
         let mut outcome = Ok(());
         for row in first..first.saturating_add(rows) {
             match apply_row(cells, &span, &mut change, sections, row, records) {
                 Ok(RowDone::Placed) => placed = placed.saturating_add(1),
                 Ok(RowDone::Refused) => refused = refused.saturating_add(1),
+                Ok(RowDone::HandleRefused) => {
+                    handles_refused = handles_refused.saturating_add(1);
+                }
                 Ok(RowDone::Before) => {}
                 Err(error) => {
                     outcome = Err(error);
@@ -755,8 +766,10 @@ impl World {
         progress.rows_applied = progress
             .rows_applied
             .saturating_add(placed)
-            .saturating_add(refused);
+            .saturating_add(refused)
+            .saturating_add(handles_refused);
         progress.identities_refused = progress.identities_refused.saturating_add(refused);
+        progress.handles_refused = progress.handles_refused.saturating_add(handles_refused);
         self.batch_counters.identities_refused = self
             .batch_counters
             .identities_refused
@@ -781,11 +794,20 @@ impl World {
         } = batch;
         let mut outcome = Ok(());
         links.retain(|&link| {
+            // Past a failure, every link left waits for the next call, the failing one too.
+            if outcome.is_err() {
+                return true;
+            }
             let source = handle_at(sections, link.source);
             let target = handle_at(sections, link.target);
-            if outcome.is_ok() && self.contains(source) && self.contains(target) {
-                outcome = self.make_link(payloads, link, source, target, records);
-                return false;
+            if self.contains(source) && self.contains(target) {
+                return match self.make_link(payloads, link, source, target, records) {
+                    Ok(()) => false,
+                    Err(error) => {
+                        outcome = Err(error);
+                        true
+                    }
+                };
             }
             if settled_at(sections, link.source) && settled_at(sections, link.target) {
                 // Both rows are done and one has no entity: the link is given up.
@@ -859,6 +881,8 @@ type GroupOf = fn(&dyn Any) -> Option<u128>;
 enum RowDone {
     /// Applied by an earlier call.
     Before,
+    /// Its handle given in advance not reserved: refused, its values dropped.
+    HandleRefused,
     /// Its identity held already: refused, its values dropped.
     Refused,
     /// Its entity created and placed.
@@ -900,18 +924,12 @@ fn apply_row(
             "world.identity_refused: a row of a batch holds a stable identity already held"
         );
         let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
-        for column in &mut section.columns {
-            column.swap_remove(position)?;
-        }
         if span.reserved
             && let Some(&handle) = section.handles.get(row_index)
         {
             cells.entities_mut()?.release(handle)?;
         }
-        if let Some(handle) = section.handles.get_mut(row_index) {
-            *handle = EntityHandle::DANGLING;
-        }
-        settle(section, row_index, position)?;
+        refuse_row(section, row_index, position)?;
         return Ok(RowDone::Refused);
     }
     let group = match span.grouping {
@@ -923,15 +941,23 @@ fn apply_row(
             .ok_or(EcsError::WrongType)?,
         None => 0,
     };
-    // The handle before any row moves: a handle given as reserved that is not refuses the
-    // row with nothing changed.
+    // The handle before any row moves: a handle given as reserved that is not (cancelled, or
+    // used elsewhere by the caller) refuses the row, its values dropped, counted; the batch
+    // goes on.
     let handle = {
         let mut entities = cells.entities_mut()?;
         let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
         if span.reserved {
             let handle = section.handle(row);
             if entities.locate(handle) != Err(EcsError::Reserved) {
-                return Err(EcsError::WrongType);
+                drop(entities);
+                t3dd_journal::journal!(
+                    warn,
+                    "ecs",
+                    "world.handle_refused: a row of a batch was given a handle that is not reserved"
+                );
+                refuse_row(section, row_index, position)?;
+                return Ok(RowDone::HandleRefused);
             }
             handle
         } else {
@@ -1025,11 +1051,20 @@ impl SectionsView<'_> {
                 .get(section - self.before.len() - 1)
                 .map_or(&[], |section| section.handles.as_slice()),
         };
-        handles
-            .get(usize::try_from(row).unwrap_or(usize::MAX))
-            .copied()
-            .unwrap_or(EntityHandle::DANGLING)
+        handle_of_row(handles, row)
     }
+}
+
+/// Refuses the row `row` of `section`, at `position` in the columns: its values dropped, its
+/// handle `DANGLING`, the row settled.
+fn refuse_row(section: &mut Section, row: usize, position: u32) -> Result<(), EcsError> {
+    for column in &mut section.columns {
+        column.swap_remove(position)?;
+    }
+    if let Some(handle) = section.handles.get_mut(row) {
+        *handle = EntityHandle::DANGLING;
+    }
+    settle(section, row, position)
 }
 
 /// The row `row` of `section`, applied from `position`: the last row of the columns took its

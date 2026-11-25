@@ -287,8 +287,6 @@ struct Planner<'a> {
     check: bool,
     /// The archetype a destruction in bulk empties at once: its rows are not taken one by one.
     clearing: Option<ArchetypeId>,
-    /// The version of the node of plan.
-    version: u64,
 }
 
 impl World {
@@ -343,7 +341,6 @@ impl World {
             inline,
             check,
             clearing: None,
-            version,
         };
         let planned = planner.plan_writers(&table);
         drop(table);
@@ -1086,7 +1083,7 @@ impl Planner<'_> {
                     .ok_or(EcsError::UnknownType)?;
                 let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
                 if let Some(queue) = queue.as_deref_mut() {
-                    let version = self.version;
+                    let version = self.change.version();
                     self.cells.events.take_from(event, queue, index, version)?;
                 }
             }
