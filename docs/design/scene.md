@@ -3866,6 +3866,18 @@ crate partagée, et la règle 7 de `prep-scene-formats` l'a retenue. Rien d'autr
 | 7 | `check_canonical` passe par l'écrivain des documents (le chemin d'un enregistrement) : jusqu'à `scene.save.migrate = touched` (L6), un fichier qui garde un bloc de version ancienne est dit non canonique | §3, §9 |
 | 8 | vont à L7 : la déclaration de `scene.diff`, `scene.projection.diff`, `scene.validate` et du réglage `scene.diff.max_entries` ; pour `scene.validate`, les remarques de la résolution des compositions (`Validator::document()`, puis `Validation::add_remarks`) avant `judge` ; la marque `untrusted` des textes venus du document ; `diff::codes::ALL` dans `signals_have_a_channel` ; `check_canonical` sur les scènes de l'exemple ; `document@révision` attend l'historique de L5 | §14 |
 
+**Amendement 18 (2026-11-25, validé par DEC-233)** : ce que la relecture complète de `scene-L8` a tranché. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | toute différence du texte canonique d'une clé propre d'un objet (`name`, `order`, `parent`, y compris une valeur vide contre une clé absente, ou deux textes invalides différents) donne une entrée : `scene.diff` ne rend jamais un total nul pour deux fichiers dont le texte canonique diffère (amendement 17 point 1) | §3.13 (L8) |
+| 2 | un objet dont le parent et le rang changent ensemble donne deux entrées (le déplacement et le nouveau rang) | §3.13 |
+| 3 | une piste ou une variante ajoutée (ou retirée) compte pour une seule entrée, ses courbes et ses surcharges comprises, comme un objet ajouté ; un commentaire changé porte le chemin complet de sa clé (`curve.kind`) et dit où il est (en-tête, fin du fichier, table des clés, `meta` d'un objet), si bien que deux commentaires changés à deux endroits ne donnent jamais la même entrée | §3.13 |
+| 4 | `scene.projection.diff` ne compare que les champs `authored` des objets du document : une entité du monde sans objet du document (créée à l'exécution) n'est pas listée. Une erreur sur un composant (autre qu'une référence non projetée) ne rend que ce composant `Unwritable`, la comparaison continue ; une référence vers une entité sans identité stable ne rend que ce champ `Unwritable`, les autres champs du composant restent comparés. Une seule marche de l'arbre par objet, jamais une par composant (DEC-080) | §3.13 |
+| 5 | `scene.validate` situe un conflit de fusion par la lecture TOML du document (sa position réelle), jamais par une recherche littérale ; une remarque ajoutée après le jugement est refusée (`passed()` ne ment jamais) ; un `[merge_conflict]` simple compte comme un conflit | §3.13 |
+| 6 | une page de comparaison demande `limit` ≥ 1 (borne du réglage `scene.diff.max_entries` et de l'argument) ; `ProjectionDiffReport` est public, pour que `scene-L7` nomme le type rendu | §3.13, §9 |
+| 7 | chacune des vingt sortes d'entrée a son test ; la preuve « sans allocation » couvre la comparaison des entrées, pas seulement le parcours de l'arbre | §14 (L8) |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
