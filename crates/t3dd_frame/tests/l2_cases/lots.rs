@@ -1260,16 +1260,13 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
             "the service refused: {status:?}"
         );
         // By the rule of the conductor itself: no slot free, to continue or to take back.
-        let first = rig
-            .conductor
-            .tracks()
-            .get(main)
-            .map(|track| track.clock.next_tick());
+        let conductor = &rig.conductor;
         assert!(
-            first.is_some_and(|first| rig
-                .conductor
-                .ring(main)
-                .is_some_and(|ring| !ring.can_take_for_steps(first))),
+            conductor
+                .tracks()
+                .get(main)
+                .zip(conductor.ring(main))
+                .is_some_and(|(track, ring)| !ring.can_take_for_steps(track.clock.next_tick())),
             "no slot for the steps: {status:?}"
         );
         assert_eq!(probe.count_of(main), played, "no step");
