@@ -490,7 +490,10 @@ fn a_player_file_of_any_name_is_read_as_json() -> Outcome {
     assert_eq!(save.status, Status::Done, "{save:?}");
     let reload = host.run("setting.file.reload", "{}");
     assert_eq!(reload.status, Status::Done, "{reload:?}");
-    let migrate = host.run("setting.file.migrate", r#"{"path":"user:player/prefs.cfg"}"#);
+    let migrate = host.run(
+        "setting.file.migrate",
+        r#"{"path":"user:player/prefs.cfg"}"#,
+    );
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
     assert_eq!(value(&mut host, "calls.count")?, "6");
     Ok(())

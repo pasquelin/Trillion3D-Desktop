@@ -215,6 +215,18 @@ pub(crate) fn clear_requests(
             source,
         })
         .collect();
+    // A name given twice is one clear, checked once.
+    let mut at = 0;
+    while at < requests.len() {
+        let twice = requests[..at]
+            .iter()
+            .any(|before| clear_name(before) == clear_name(&requests[at]));
+        if twice {
+            requests.remove(at);
+        } else {
+            at += 1;
+        }
+    }
     if args.all {
         // Every entry: the names and the prefix say nothing more. The names leave the
         // requests, so they are checked here, the caller never seeing them.
@@ -247,18 +259,6 @@ pub(crate) fn clear_requests(
             what: ClearWhat::Prefix(Box::from(prefix.as_str())),
             source,
         });
-    }
-    // A name given twice is one clear.
-    let mut at = 0;
-    while at < requests.len() {
-        let twice = requests[..at]
-            .iter()
-            .any(|before| clear_name(before) == clear_name(&requests[at]));
-        if twice {
-            requests.remove(at);
-        } else {
-            at += 1;
-        }
     }
     if requests.is_empty() {
         return Err(nothing_named());

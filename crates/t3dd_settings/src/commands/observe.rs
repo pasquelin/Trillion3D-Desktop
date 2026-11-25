@@ -361,14 +361,14 @@ pub(crate) fn get_in(
     // an address gives the row of its context: the prefix gives its other rows, that one left
     // out. Each row comes once.
     let mut given = Vec::with_capacity(args.names.len());
-    let mut given_rows: Vec<(SettingKey, usize)> = Vec::new();
+    let mut given_rows: Vec<(SettingKey, String)> = Vec::new();
     for target in &args.names {
         let (key, address) = target_of(registry, target)?;
         let from = states.len();
         states_of(registry, &mut texts, key, address, target, &mut states)?;
         match address {
             Address::Common => given.push(key),
-            _ => given_rows.extend((from..states.len()).map(|row| (key, row))),
+            _ => given_rows.extend(states[from..].iter().map(|row| (key, row.target.clone()))),
         }
     }
     let mut next = None;
@@ -396,18 +396,19 @@ pub(crate) fn get_in(
                 registry.name(key),
                 &mut states,
             )?;
+            // The rows of the contexts named already leave the page, in one pass.
             if given_rows.iter().any(|(held, _)| *held == key) {
-                let mut at = from;
-                while at < states.len() {
-                    let repeated = given_rows.iter().any(|(held, row)| {
-                        *held == key && states[*row].target == states[at].target
-                    });
-                    if repeated {
-                        states.remove(at);
-                    } else {
-                        at += 1;
+                let mut kept = from;
+                for at in from..states.len() {
+                    let named = given_rows
+                        .iter()
+                        .any(|(held, target)| *held == key && *target == states[at].target);
+                    if !named {
+                        states.swap(kept, at);
+                        kept += 1;
                     }
                 }
+                states.truncate(kept);
             }
             last = Some(key);
         }

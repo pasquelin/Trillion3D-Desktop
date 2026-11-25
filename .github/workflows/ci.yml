@@ -167,8 +167,8 @@ jobs:
           # the instrumentation, not the timer, so the check is skipped here only.
           TRACY_NO_INVARIANT_CHECK: "1"
       # The settings as a shipped game builds them, without the files of the author: the
-      # tests written for that build run nowhere else.
-      - name: Tests of the settings, without default features
+      # code and the tests written for that build are linted and run nowhere else.
+      - name: Lints and tests of the settings, without default features
         run: tools/check.sh settings-no-default
       - name: Documentation
         run: tools/check.sh doc

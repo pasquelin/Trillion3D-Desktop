@@ -141,9 +141,9 @@ fn system_cannot_send_setting_command() -> Outcome {
             "{} sent by a system",
             decl.name
         );
-        // Refused by the rule, never by its handler run on empty arguments: a system sends
-        // only a game action or a command of control of its track, which no command of the
-        // settings is.
+        // What the rule reads: a system sends only a game action or a command of control of
+        // its track, which no command of the settings is. (The sink of a system is told a
+        // status, no error: the code of the refusal cannot be read here.)
         assert!(
             decl.scope != t3dd_command::Scope::Track
                 || !matches!(

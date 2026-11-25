@@ -143,6 +143,15 @@ profiling_full() {
             --features p0-profilage/instrumentation
 }
 
+# Lints, then tests, the settings as a shipped game builds them: without their default
+# features, so without the files of the author. The other steps build every crate with its
+# default features or with all of them: the code and the tests written for that build
+# (`#[cfg(not(feature = "author-files"))]`) would never be checked.
+settings_no_default() {
+    cargo clippy --package t3dd_settings --no-default-features --all-targets \
+        && cargo test --package t3dd_settings --no-default-features
+}
+
 # Runs the ignored test of the package `$1` whose whole path is `$2`, alone, and fails
 # unless it ran (`dev.ignored_test.run`): a test renamed would otherwise leave its step
 # passing with nothing run. More arguments of the call may follow (`--arg cargo_args <word>`).
@@ -210,11 +219,9 @@ step() {
             shown="cargo test --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument)"
             set -- with_permitted_features cargo test --workspace --exclude xtask ;;
         settings-no-default)
-            # The steps above build every crate with its default features or with all of
-            # them: a test written for a build without the files of the author
-            # (`#[cfg(not(feature = "author-files"))]`) would never run.
-            description="tests of t3dd_settings without its default features (a shipped game: no file of the author)"
-            set -- cargo test -p t3dd_settings --no-default-features ;;
+            description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author)"
+            shown="cargo clippy --all-targets, then cargo test, --package t3dd_settings --no-default-features"
+            set -- settings_no_default ;;
         doc)
             description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"
             shown="cargo doc --workspace --no-deps \$(cargo xtask call dev.features.list --result-text argument)"

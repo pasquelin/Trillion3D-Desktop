@@ -119,28 +119,61 @@ fn planned_write(
 /// What a write or a removal of files settled on the way, said the one way for every context
 /// that writes: the interrupted writes resumed (a warning, and a record each in the name of
 /// `call`), the resume records that could not be read, the old copies left.
-fn note_settled(
-    (resumed, unreadable_records, copies_left): (
-        &[crate::persist::ResumeOutcome],
-        &[String],
-        &[crate::persist::StoragePath],
-    ),
+fn say_settled(
+    settled: &Settled<'_>,
     registry: &Registry,
-    (track, tick, invocation): (TrackId, TickIndex, crate::ids::InvocationId),
+    call: &SettledCall,
     warn: &mut dyn FnMut(t3dd_base::ErrorCode),
 ) {
-    if !resumed.is_empty() {
+    if !settled.resumed.is_empty() {
         warn(codes::WRITE_INTERRUPTED);
     }
-    if !unreadable_records.is_empty() {
+    if !settled.unreadable_records.is_empty() {
         warn(codes::RECORD_UNREADABLE);
     }
-    if !copies_left.is_empty() {
+    if !settled.copies_left.is_empty() {
         warn(codes::IO_FAILED);
     }
-    for outcome in resumed {
-        registry.write_resumed(track, tick, invocation, outcome);
+    for outcome in settled.resumed {
+        registry.write_resumed(call.track, call.tick, call.invocation, outcome);
     }
+}
+
+/// What a write or a removal of files settled on the way, borrowed from its answer.
+struct Settled<'w> {
+    /// The interrupted writes resumed.
+    resumed: &'w [crate::persist::ResumeOutcome],
+    /// The resume records that could not be read.
+    unreadable_records: &'w [String],
+    /// The old kept copies left.
+    copies_left: &'w [crate::persist::StoragePath],
+}
+
+impl<'w> Settled<'w> {
+    /// What a write settled.
+    fn of_write(written: &'w WrittenFiles) -> Self {
+        Self {
+            resumed: &written.resumed,
+            unreadable_records: &written.unreadable_records,
+            copies_left: &written.copies_left,
+        }
+    }
+
+    /// What a removal settled.
+    fn of_removal(removed: &'w RemovedFiles) -> Self {
+        Self {
+            resumed: &removed.resumed,
+            unreadable_records: &removed.unreadable_records,
+            copies_left: &removed.copies_left,
+        }
+    }
+}
+
+/// The call a resumed write is recorded in the name of.
+struct SettledCall {
+    track: TrackId,
+    tick: TickIndex,
+    invocation: crate::ids::InvocationId,
 }
 
 /// The world of a context that may have none, or the error that says so.
@@ -432,17 +465,14 @@ impl<'a> PersistCtx<'a> {
             return Ok(planned_write(self.site.prepared.as_deref_mut(), files));
         }
         let written = registry.replace_files(&mut self.site.files()?, files)?;
-        let call = (self.site.track, self.site.tick, self.site.invocation);
-        note_settled(
-            (
-                &written.resumed,
-                &written.unreadable_records,
-                &written.copies_left,
-            ),
-            registry,
-            call,
-            &mut |code| self.site.warn(code),
-        );
+        let call = SettledCall {
+            track: self.site.track,
+            tick: self.site.tick,
+            invocation: self.site.invocation,
+        };
+        say_settled(&Settled::of_write(&written), registry, &call, &mut |code| {
+            self.site.warn(code)
+        });
         Ok(written)
     }
 
@@ -637,11 +667,7 @@ impl<'a> JobCtx<'a> {
         }
         let registry = self.registry;
         let written = registry.replace_files(&mut self.files(), files)?;
-        self.note_settled(
-            &written.resumed,
-            &written.unreadable_records,
-            &written.copies_left,
-        );
+        self.job_settled(&Settled::of_write(&written));
         Ok(written)
     }
 
@@ -672,33 +698,21 @@ impl<'a> JobCtx<'a> {
         }
         let registry = self.registry;
         let removed = registry.remove_files(&mut self.files(), paths)?;
-        self.note_settled(
-            &removed.resumed,
-            &removed.unreadable_records,
-            &removed.copies_left,
-        );
+        self.job_settled(&Settled::of_removal(&removed));
         Ok(removed)
     }
 
-    /// What a write or a removal of files of the job settled on the way (`note_settled`).
-    fn note_settled(
-        &mut self,
-        resumed: &[crate::persist::ResumeOutcome],
-        unreadable_records: &[String],
-        copies_left: &[StoragePath],
-    ) {
-        let call = (
-            self.control.track,
-            t3dd_base::TickIndex(0),
-            self.control.invocation,
-        );
+    /// What a write or a removal of files of the job settled on the way (`say_settled`).
+    fn job_settled(&mut self, settled: &Settled<'_>) {
+        let call = SettledCall {
+            track: self.control.track,
+            tick: t3dd_base::TickIndex(0),
+            invocation: self.control.invocation,
+        };
         let warnings = &mut *self.warnings;
-        note_settled(
-            (resumed, unreadable_records, copies_left),
-            self.registry,
-            call,
-            &mut |code| warnings.push(code),
-        );
+        say_settled(settled, self.registry, &call, &mut |code| {
+            warnings.push(code)
+        });
     }
 
     /// The registry, for the whole life of the context: what a job reads of it (a catalogue

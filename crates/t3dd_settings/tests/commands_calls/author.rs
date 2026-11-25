@@ -416,7 +416,9 @@ fn a_write_of_the_same_text_says_the_faults_of_the_file() -> Outcome {
     assert_eq!(set.status, Status::Done, "{set:?}");
     let set = set.result_as::<FileWritten>().ok_or("the files")?;
     assert!(
-        set.refused.iter().any(|entry| entry.name == "calls.quality"),
+        set.refused
+            .iter()
+            .any(|entry| entry.name == "calls.quality"),
         "{set:?}"
     );
     Ok(())
