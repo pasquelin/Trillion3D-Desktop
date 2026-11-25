@@ -106,9 +106,23 @@ fn output_settings_apply_at_image_start() {
         rig.settle(start);
         script.write("trial.output.rate", 77);
         rig.ask_service(track);
+        // The stage takes its new cadence when the image that applied the version comes back:
+        // the period of an image given to the scheduler follows it at once (12.99 ms at 77
+        // images a second), read before any other image comes back.
+        let period = |hz: u32| {
+            NanoDuration(u64::try_from(Rate::whole(hz).instant_ns(1)).unwrap_or(u64::MAX))
+        };
+        assert_ne!(period(77), period(120));
+        assert_eq!(rig.conductor.target_frame_period(), Some(period(120)));
+        let mut followed = false;
         for step in 1..4 {
             rig.settle(Nanos(start.0 + step * STEP_120));
+            if !followed && images.applied_count() > 0 {
+                assert_eq!(rig.conductor.target_frame_period(), Some(period(77)));
+                followed = true;
+            }
         }
+        assert!(followed, "an image applied the version");
         // The first image after the version applied it before anything else: its root node
         // read the new value.
         let seen = locked(&images.images).clone();

@@ -579,7 +579,8 @@ impl FrameConductor {
     }
 
     /// The main track: the first added unless set. Its service lot carries the settings
-    /// service. Set, the period of an image follows it from the next cycle.
+    /// service. Set, its step gives the period of an image from the next cycle, when no stage
+    /// has a cadence of its own.
     ///
     /// # Errors
     ///
