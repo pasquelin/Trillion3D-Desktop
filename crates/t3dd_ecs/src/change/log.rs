@@ -269,30 +269,35 @@ impl StructureLog {
     }
 
     /// Out of a step: the oldest segments past `max_bytes` go, but the segment of the last step
-    /// and the last segment, which lose their oldest records one by one: a step that passed
-    /// the bound alone keeps its newest records for the readers of the boundary.
+    /// and the last segment, which lose only the oldest records the bound asks for: a step that
+    /// passed the bound alone keeps its newest records for the readers of the boundary.
     fn bound_out_of_step(&mut self, max_bytes: u64) {
-        while self.bound_bytes() > max_bytes {
-            let Some(front) = self.segments.front() else {
+        loop {
+            let over = self.bound_bytes().saturating_sub(max_bytes);
+            if over == 0 {
                 return;
-            };
-            let last_step = front.step && self.steps == 1;
-            let alone = self.segments.len() == 1;
-            if !alone && (!last_step || front.len == 0) {
-                self.drop_oldest();
-                continue;
             }
+            let alone = self.segments.len() == 1;
+            let steps = self.steps;
             let Some(segment) = self.segments.front_mut() else {
                 return;
             };
-            if segment.len == 0 {
-                return;
+            if !alone && (!(segment.step && steps == 1) || segment.len == 0) {
+                self.drop_oldest();
+                continue;
             }
-            let Some(record) = self.records.pop_front() else {
+            // The oldest records the bound asks for, in one cut: the versions of a segment
+            // only grow, so the last one cut is the newest lost.
+            let cut = usize::try_from(over)
+                .unwrap_or(usize::MAX)
+                .div_ceil(RECORD_BYTES)
+                .min(segment.len);
+            let Some(newest) = cut.checked_sub(1).and_then(|last| self.records.get(last)) else {
                 return;
             };
-            segment.len = segment.len.saturating_sub(1);
-            let version = segment.version_of(&record);
+            let version = segment.version_of(newest);
+            self.records.drain(..cut);
+            segment.len -= cut;
             self.lost_until = self.lost_until.max(version.saturating_add(1));
         }
     }
@@ -315,21 +320,13 @@ impl StructureLog {
             let start = end.saturating_sub(segment.len);
             next = start;
             self.records.range(start..end).rev().map(move |record| {
-                self.note_read();
+                // Counted for the test of the cost of `any_in`.
+                #[cfg(test)]
+                self.reads.fetch_add(1, Ordering::Relaxed);
                 segment.version_of(record)
             })
         })
     }
-
-    /// Counts a version read, for the test of the cost of `any_in`.
-    #[cfg(test)]
-    fn note_read(&self) {
-        self.reads.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Counts a version read: nothing out of the tests.
-    #[cfg(not(test))]
-    fn note_read(&self) {}
 
     /// Whether a record of the log has its version in `range`: the records from the newest,
     /// those at or past its end skipped, the first one under its end answering (the versions

@@ -141,12 +141,12 @@ pub(crate) struct WorldCells {
 impl WorldCells {
     /// The table of the entities, exclusive.
     pub(crate) fn entities_mut(&self) -> Result<AtomicRefMut<'_, EntityTable>, EcsError> {
-        self.entities.0.exclusive()
+        self.entities.exclusive()
     }
 
     /// The table of the entities, shared.
     pub(crate) fn entities(&self) -> Result<AtomicRef<'_, EntityTable>, EcsError> {
-        self.entities.0.shared()
+        self.entities.shared()
     }
 
     /// The graph of the archetypes, exclusive.

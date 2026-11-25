@@ -101,7 +101,8 @@ boundary and keeps `world.version()` as the version it read at: the next read ne
 nor repeats a change.
 
 A world that never runs a step (a tool, a test) stays at version 0, and every change it makes
-is marked at 0: a reader that keeps 0 sees nothing new after its first read. A tool that wants
+is marked at 0: a reader since 0 sees none of them, since a change is seen only after the
+version it was made at. A tool that wants
 to read its own changes moves the boundary on with a step of one node: `open_step`, then
 `written_in`.
 
@@ -122,8 +123,8 @@ is written in the structure log, one record per change, with the version at whic
 `ecs.log.retained_ticks` steps finished, or more when a reader asks with
 `require_log_window` (65 536 steps at most), within `ecs.log.max_bytes`. That bound is not a
 hard ceiling: a step that alone passes it is kept whole until it ends, and counted then in
-`world.status` as `log_oversized_steps`. After it, its oldest records go first, one by one,
-so that a reader of the boundary still reads its newest ones. A reader older than what is
+`world.status` as `log_oversized_steps`. After it, its oldest records go first, only as many
+as the bound asks, so that a reader of the boundary still reads its newest ones. A reader older than what is
 kept is told the versions it lost: a gap, counted in `world.status` as `log_gaps`, never a
 silence.
 

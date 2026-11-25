@@ -196,8 +196,8 @@ fn written_in_cases() -> Outcome {
     assert!(!world.written_in(nodes(base), &executed(&[])));
     base += STRIDE;
 
-    // The rank 3 runs, and a position is written in the step by another way: no, since the
-    // second declaration of the rank 3 replaced its position.
+    // The rank 3 runs and writes a position it no longer declares: no, since its second
+    // declaration replaced the first.
     in_node(&mut world, base, 3)?;
     let mut first = true;
     world
@@ -477,14 +477,15 @@ fn a_step_past_the_bound_is_counted_and_read_at_the_boundary() -> Outcome {
     world.written_in(nodes(10), &executed(&[3]));
     // Counted when it ends.
     assert_eq!(world.status()?.log_oversized_steps, 1);
-    // A command of the boundary: the step is cut record by record, its newest records kept;
-    // a reader of the boundary reads them, and the change of the boundary, after a gap.
+    // A command of the boundary: the oldest records of the step are cut, its newest kept; a
+    // reader of the boundary reads them, and the change of the boundary, after a gap.
+    let boundary = world.version();
     world.create_now(&mut Bundle::at(1.0))?;
     let mut last = None;
     let read = world.log_since(WorldVersion(9), &mut |version, _| last = Some(version))?;
     assert!(read.gap.is_some());
     assert!(read.records > 60_000, "{} records", read.records);
-    assert_eq!(last, Some(WorldVersion(14)));
+    assert_eq!(last, Some(boundary));
     // Counted once: the next step does not count it again.
     world.open_step(nodes(15))?;
     world.written_in(nodes(15), &executed(&[]));

@@ -210,11 +210,6 @@ fn the_ranges_of_the_tasks_cover_the_query_once() -> Outcome {
     share
         .query(&state, run(0..blocks))?
         .for_each_chunk(|view| whole.extend_from_slice(view.entities()))?;
-    // The whole range: every entity created, each once.
-    let mut sorted = whole.clone();
-    sorted.sort_unstable();
-    created.sort_unstable();
-    assert_eq!(sorted, created);
     // Three tasks, cut where the scheduler would cut: every row once, in the order of the
     // query.
     let mut seen = Vec::new();
@@ -224,6 +219,10 @@ fn the_ranges_of_the_tasks_cover_the_query_once() -> Outcome {
             .for_each_chunk(|view| seen.extend_from_slice(view.entities()))?;
     }
     assert_eq!(seen, whole);
+    // The whole range: every entity created, each once.
+    whole.sort_unstable();
+    created.sort_unstable();
+    assert_eq!(whole, created);
     Ok(())
 }
 
@@ -514,8 +513,8 @@ fn changed_rows_reads_nothing_when_unchanged() -> Outcome {
 }
 
 /// The rows of each group, walked by the group and by a filter on the key, in a world of
-/// chunks of `target_bytes`: the same, each row once. Hundreds of small groups, one chunk each,
-/// and three of 3 000 rows, on several chunks.
+/// chunks of `target_bytes`: the same, each row once. Hundreds of small groups, one chunk per
+/// archetype, and three of 3 000 rows, on several chunks.
 fn groups_match_the_filter(target_bytes: u32) -> Outcome {
     let mut world = world(target_bytes)?;
     for rank in 0..6000_u32 {

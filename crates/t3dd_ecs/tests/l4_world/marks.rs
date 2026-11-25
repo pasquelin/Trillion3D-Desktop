@@ -293,8 +293,8 @@ fn rebase_loses_nothing() -> Outcome {
     assert_eq!(changed(&world, position, WorldVersion(at_b))?, 1);
     assert_eq!(changed(&world, position, WorldVersion(at_c))?, 0);
     // The rows of the first chunk never written read as changed at its epoch, the version of
-    // B, for an idle reader only; the chunks never written are never touched: none of their
-    // rows reads as changed, whatever the reader. Every chunk of the column has its marks read.
+    // B, for an idle reader only; in the chunks never written, none of the rows reads as
+    // changed, whatever the reader. Every chunk of the column has its marks read.
     assert_eq!(
         changed(&world, position, WorldVersion(at_b - 1))?,
         first_chunk

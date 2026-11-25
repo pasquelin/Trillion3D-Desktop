@@ -21,7 +21,7 @@ use crate::change::marks::{WORD_ROWS, bit_rank, word_rows};
 use crate::entity::EntityHandle;
 use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, World, WorldCells};
-use crate::query::access::{RowAccess, rank_bit};
+use crate::query::access::RowAccess;
 use crate::query::fetch::{ChunkAt, MetaView, Source, TypedStore};
 use crate::query::filter::{RowFilter, TermKind};
 use crate::query::state::{FILTER_STORES_MAX, MetaSource, QueryState, Test, TestGroup};
@@ -325,17 +325,16 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// Raises the version of each type written whose rows changed since the last raise, read
     /// first: one write per walk and per type, never per row.
     fn raise_changed(&mut self) {
-        if self.changed == 0 {
-            return;
-        }
-        for (rank, wanted) in self.state.data.iter().enumerate() {
-            if self.changed & rank_bit(rank) != 0 {
+        // Only the ranks changed, their bits taken one by one.
+        let mut bits = core::mem::take(&mut self.changed);
+        while bits != 0 {
+            if let Some(wanted) = self.state.data.get(bit_rank(bits)) {
                 self.cells
                     .stores
                     .raise_type_version(wanted.key, self.version);
             }
+            bits &= bits - 1;
         }
-        self.changed = 0;
     }
 
     /// The walk of the chunks, without the raise of the versions of the types.
