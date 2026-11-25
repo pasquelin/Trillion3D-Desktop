@@ -589,6 +589,9 @@ impl AttachedThread {
         };
         if let Some(place) = self.place {
             searching.stop(&self.shared, place, StopSearch::Leaving);
+            // It may leave on a task it took back from its own queue: the bit of that queue,
+            // empty now, leaves its mask here, not at a take that does not come.
+            self.shared.clear_frame_bits(place);
         }
         answer
     }

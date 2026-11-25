@@ -642,8 +642,9 @@ mod tests {
     }
 
     /// A run played to its end by the attached thread alone: it cuts its node in halves, puts
-    /// them in its own queue and takes the last one back itself — the bit of its queue may
-    /// stay in the mask. Nothing of a frame is in flight after: the speed probe and the
+    /// them in its own queue and takes the last one back itself, then leaves its wait on the
+    /// run ended, without a take that finds its queue empty. The bit of its queue leaves the
+    /// mask all the same, and nothing of a frame is in flight after: the speed probe and the
     /// measure of the levels may run at the next sleep of a frame worker.
     #[test]
     fn nothing_of_a_frame_in_flight_after_a_run_on_the_attached_thread() {
@@ -664,6 +665,10 @@ mod tests {
             ),
         );
         run_once(&mut me, slot);
+        assert!(
+            scheduler.shared.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire),
+            "the bit of its queue left the mask"
+        );
         assert!(!scheduler.shared.frame_queued(), "no task of a frame waits");
         assert!(!scheduler.shared.frame_in_flight());
     }

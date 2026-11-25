@@ -771,21 +771,39 @@ fn realtime_audio_refusal_is_visible() {
         assert_eq!(entry.fallback, "critical");
         assert!(!entry.read_back.is_empty());
         // The topic tells it, by the place of the thread in `task.thread.list`: the record is
-        // written before the signal is raised, so the pump may see it a little later; another
-        // thread whose class the system refused may be told too.
-        let naming_the_sound = |sorter: &mut t3dd_command::EventSorter| {
-            payloads(&registry, sorter, topic)
+        // written before the signal is raised, so the pump may see it a little later. Refusals
+        // that come together are told once, with the words of the last: a worker whose class
+        // the system refused just after the sound may be the one named (Linux without
+        // privilege). Each event told names a thread listed refused, the sound's or one after.
+        let refused_places = || -> Vec<u64> {
+            let threads: ThreadList = result(&registry, "task.thread.list", "{}");
+            threads
+                .threads
                 .iter()
-                .filter(|words| words[0] == entry.place)
-                .count()
+                .filter(|thread| thread.state == "refused")
+                .map(|thread| thread.place)
+                .collect()
         };
+        // Until something was told and a service point tells nothing more: every refusal
+        // raised by then is told.
         assert!(until(|| {
-            events.observe(&registry, &scheduler);
-            naming_the_sound(&mut sorter) > 0
+            let told_now = events.observe(&registry, &scheduler);
+            told_now == 0 && !payloads(&registry, &mut sorter, topic).is_empty()
         }));
-        // Told once: the next service point says nothing more of it.
+        let told = payloads(&registry, &mut sorter, topic);
+        let refused = refused_places();
+        assert!(refused.contains(&entry.place));
+        assert!(
+            told.iter().all(|words| refused.contains(&words[0])),
+            "every event names a thread refused: {told:?}, {refused:?}"
+        );
+        // Told once: the next service point says nothing more.
         events.observe(&registry, &scheduler);
-        assert_eq!(naming_the_sound(&mut sorter), 1, "told once");
+        assert_eq!(
+            payloads(&registry, &mut sorter, topic).len(),
+            told.len(),
+            "told once"
+        );
         thread.request_stop();
         assert!(until(|| thread.is_finished()));
     });

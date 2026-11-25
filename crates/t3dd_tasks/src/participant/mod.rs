@@ -560,7 +560,7 @@ impl Shared {
     /// Whether work of a frame is in flight (§3.25 point 3): a run of a frame band open, a
     /// task of a frame queued, or a participant that holds one.
     pub(crate) fn frame_in_flight(&self) -> bool {
-        if self.runs_open.load(Ordering::Acquire) > 0 || self.frame_queued() {
+        if self.runs_open.load(Ordering::Acquire) > 0 || self.frame_waiting() {
             return true;
         }
         self.slots.iter().any(|slot| {
@@ -572,12 +572,37 @@ impl Shared {
         })
     }
 
-    /// Whether a task of a frame waits in a queue of the two bands of a frame: a participant's,
-    /// read behind the bit of its mask — a bit stays posed when its owner took back the last
-    /// task of its own queue, and says nothing then — or a global one.
+    /// Whether a task of a frame may wait in a queue: the masks and the global queues of the
+    /// two bands of a frame. A plain read of the masks, for the readers of the background that
+    /// ask at every element: it never reads the queue of a frame worker, whose lines that
+    /// worker writes during the image.
     #[inline]
     pub(crate) fn frame_queued(&self) -> bool {
+        [Band::Urgent, Band::Frame].iter().any(|band| {
+            !self.band_masks[band.index()].is_empty(Ordering::Acquire)
+                || self.globals.len(crate::queue::Shelf::Band(*band)) > 0
+        })
+    }
+
+    /// Whether a task of a frame waits, the queue behind each bit of the masks read: what a
+    /// participant about to sleep and the service point ask, off the image (lot L5).
+    pub(crate) fn frame_waiting(&self) -> bool {
         take::band_has(self, Band::Urgent) || take::band_has(self, Band::Frame)
+    }
+
+    /// The bits of the bands of a frame of participant `place` removed where its own queue is
+    /// empty: by the owner alone, which alone adds to its queue, so that a bit is never missing
+    /// for a queue that has work. What an attached thread does when its wait ends on a task
+    /// it took back itself from its own queue, without the empty take that removes the bit.
+    pub(crate) fn clear_frame_bits(&self, place: usize) {
+        let Some(slot) = self.slots.get(place) else {
+            return;
+        };
+        for band in [Band::Urgent, Band::Frame] {
+            if slot.queues[band.index()].len() == 0 {
+                self.band_masks[band.index()].remove_owned(place);
+            }
+        }
     }
 
     /// The workers wanted in `family`: one relaxed read.
