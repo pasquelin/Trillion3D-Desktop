@@ -227,8 +227,10 @@ impl World {
 
     /// The step's write summary: whether the step of versions `step` wrote. For each node of
     /// `executed`, the version of each type it writes (one read each), the first in `step`
-    /// ending the search; then the structure log, from its newest record to the first older
-    /// than the step. A record the log could not take during the step counts as written:
+    /// ending the search; then the resources those nodes write or that were written outside
+    /// the nodes, the clock apart; then the events ranged in the step (one read); then the
+    /// structure log, from its newest record to the first older than the step. A record the
+    /// log could not take during the step counts as written:
     /// never "nothing written" on a real change. O(types written by the nodes that ran), at a
     /// barrier; no write shared by the tasks. A system that writes the same values back by a
     /// tracked slice raises no version: the step stays without writing, and the track may
@@ -240,7 +242,8 @@ impl World {
         written
     }
 
-    /// Whether a type written by a node of `executed`, or a record of the log, is in `step`.
+    /// Whether a type or a resource written by a node of `executed`, an event ranged, or a
+    /// record of the log, is in `step`.
     fn wrote(&self, step: VersionRange, executed: &NodeSet) -> bool {
         let stores = &self.cells.stores;
         for rank in executed.ranks.iter() {
