@@ -49,6 +49,10 @@ is: the rank of the system in the step, then the rank of the block, then the row
 order of the calls for that row. A task may visit its rows in any order; the world sorts
 them.
 
+A block belongs to one task in a round. `write_deferred` refuses a block outside the plan of
+the round (`ecs.no_such_row`) or a block another task already holds (`ecs.busy`); the closure
+is then not called and nothing is recorded.
+
 ### Pending entities
 
 `create` returns a `PendingEntity`, not a handle: the handle is given when the creation is
@@ -240,6 +244,9 @@ Events are kept for `ecs.events.retention_steps` steps (2: the step of the event
 next). A reader that waits longer loses the older ones; `inbox.lost()` says how many, and so
 does `world.status().events_lost`.
 
+A step that only emits events still counts as a step that wrote something (`written_in`):
+its readers have something to read.
+
 ## Commands sent by systems
 
 A system may send a command of its track (`send::<C>(args)`): its arguments wait in the lane,
@@ -263,3 +270,8 @@ nothing is checked and nothing is paid.
 depend on how the work was cut: the values are added by pairs, in a tree fixed by the rank of
 each row in its group; each block computes its part of the tree, and the parts are joined in
 the same tree, whatever the size of the chunks or the count of workers.
+
+The blocks of one group must come in the order of their chunks. A plan may skip chunks (a
+filtered query): the tree treats them as empty and needs no room for them. `finish` refuses
+two blocks of the same chunk, or chunks out of order (`ecs.no_such_row`), since their place
+in the tree is unknown.
