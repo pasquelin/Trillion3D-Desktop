@@ -1,4 +1,4 @@
-# Synonyms of the search of commands: one pair per line, a common English word, a tab, a word of the catalogue. Written by its own lot (commandes-L10) from the real catalogue.
+# Synonyms of the command search: one pair per line, a common English word, a tab, a catalogue word. Write the left word in its base form: the search folds its plural.
 abort	cancel
 abort	stop
 added	add
@@ -24,7 +24,7 @@ asynchronous	job
 atomically	atomic
 attach	bind
 attach	binding
-audit	calls
+audit	call
 authorise	approve
 authorize	approve
 automate	script
@@ -95,12 +95,12 @@ deleting	remove
 deletion	removal
 deletion	remove
 deny	reject
-deps	dependencies
+dep	dependencies
 describing	describe
 description	describe
 description	summary
 destroy	remove
-diagnostics	status
+diagnostic	status
 digest	fingerprint
 discard	clear
 discard	reject
@@ -109,7 +109,7 @@ discover	search
 dispatch	call
 display	describe
 display	list
-docs	describe
+doc	describe
 documentation	describe
 documentation	details
 drop	remove
@@ -142,7 +142,6 @@ filter	search
 finish	close
 finish	finished
 flag	features
-fmt	format
 folder	directory
 gamer	player
 generate	create
@@ -163,7 +162,7 @@ information	info
 init	create
 initialise	create
 initialize	create
-input	arguments
+input	argument
 insert	add
 inspect	describe
 inspect	details
@@ -177,8 +176,7 @@ invoke	call
 ipad	ios
 iphone	ios
 join	add
-journal	calls
-journal	log
+journal	call
 kick	remove
 kill	cancel
 kill	stop
@@ -205,9 +203,9 @@ match	search
 mathematics	maths
 measured	measure
 measuring	measure
-metrics	count
-metrics	measure
-metrics	status
+metric	count
+metric	measure
+metric	status
 mobile	android
 mobile	ios
 modification	change
@@ -236,8 +234,8 @@ overview	status
 paginate	page
 pagination	page
 paging	page
+param	argument
 parameter	argument
-params	arguments
 parse	validate
 partial	interrupted
 participant	player
@@ -275,7 +273,6 @@ recovery	restore
 recovery	resume
 redoing	redo
 registry	catalogue
-registry	registered
 rejected	reject
 rejecting	reject
 removing	remove
@@ -303,11 +300,10 @@ revision	history
 revision	step
 rollback	roll
 rollback	undo
-rustfmt	format
+rustfmt	fmt
 save	persist
 save	write
 saved	kept
-saved	written
 saving	persist
 saving	write
 scaffold	create
@@ -329,10 +325,10 @@ spec	schemas
 specification	schemas
 start	open
 start	run
-statistics	count
-statistics	status
-stats	count
-stats	status
+stat	count
+stat	status
+statistic	count
+statistic	status
 stopping	stop
 storage	disk
 store	persist
