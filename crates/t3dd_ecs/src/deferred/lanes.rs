@@ -361,6 +361,9 @@ pub(crate) struct DeferredCells {
     pub(crate) sinks: Box<[AtomicRefCell<Option<crate::storage::SinkSlot>>]>,
     /// Whether the values of each type may hold a reference to an entity, by key.
     pub(crate) references: Box<[bool]>,
+    /// Whether the values of any type may hold one: a block of a world without any is not
+    /// walked for its pending entities.
+    pub(crate) any_references: bool,
     /// The version the last plan was made at: the rows its nodes of store push are marked at
     /// it.
     pub(crate) version: core::sync::atomic::AtomicU64,
@@ -371,11 +374,13 @@ impl DeferredCells {
     /// `references` says so.
     pub(crate) fn new(references: Box<[bool]>) -> Self {
         let types = references.len();
+        let any_references = references.iter().any(|&holds| holds);
         Self {
             writers: AtomicRefCell::new(WriterTable::default()),
             store_ops: (0..types).map(|_| AtomicRefCell::new(Vec::new())).collect(),
             sinks: (0..types).map(|_| AtomicRefCell::new(None)).collect(),
             references,
+            any_references,
             version: core::sync::atomic::AtomicU64::new(0),
         }
     }

@@ -23,7 +23,7 @@ use crate::deferred::hooks::{
     AuthorityCheck, DeferredRecord, Hooks, IndexFate, RecordKind, RecordVerdict, SystemId,
 };
 use crate::deferred::lanes::{
-    Item, Lane, LaneLog, Op, WriterTable, pending_handle_of, pending_rank, round,
+    Item, Lane, LaneLog, Op, Record, WriterTable, pending_handle_of, pending_rank, round,
 };
 use crate::deferred::values::{ValueQueue, replace_references};
 use crate::deferred::writer::QueryFilter;
@@ -225,16 +225,13 @@ type HeldQueue<'a> = AtomicRefMut<'a, Option<Box<dyn ValueQueue>>>;
 /// What an inline replay reads: the lane being applied.
 struct LaneSource<'l> {
     lane: &'l Lane,
-    pending: &'l [EntityHandle],
     paths: &'l [FieldPath],
-    references: &'l [bool],
     held: Option<(ComponentKey, HeldQueue<'l>)>,
 }
 
 impl<'l> LaneSource<'l> {
-    /// The queue of `key`, held, its pending entities replaced in the value `at.index` when
-    /// the type holds references.
-    fn queue(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn ValueQueue, EcsError> {
+    /// The queue of `key`, held; its pending entities were replaced when its block was planned.
+    fn queue(&mut self, key: ComponentKey) -> Result<&mut dyn ValueQueue, EcsError> {
         let current = self.held.as_ref().map(|(held, _)| *held);
         if current != Some(key) {
             self.held = None;
@@ -245,29 +242,22 @@ impl<'l> LaneSource<'l> {
                 .ok_or(EcsError::UnknownType)?;
             self.held = Some((key, cell.try_borrow_mut().map_err(|_| EcsError::Busy)?));
         }
-        let references = self.references.get(key.index()).copied().unwrap_or(false);
-        let pending = self.pending;
-        let queue = self
-            .held
+        self.held
             .as_mut()
             .and_then(|(_, queue)| queue.as_deref_mut())
-            .ok_or(EcsError::NoComponent)?;
-        if references && let Some(value) = queue.value_mut(at.index) {
-            replace_references(value, &|handle| resolved(pending, handle));
-        }
-        Ok(queue)
+            .ok_or(EcsError::NoComponent)
     }
 }
 
 impl ReplaySource for LaneSource<'_> {
     fn value(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn Any, EcsError> {
-        self.queue(key, at)?
+        self.queue(key)?
             .slot_mut(at.index)
             .ok_or(EcsError::NoComponent)
     }
 
     fn copy(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn Any, EcsError> {
-        self.queue(key, at)?.copy_to_spare(at.index)
+        self.queue(key)?.copy_to_spare(at.index)
     }
 
     fn path(&self, at: ValueAt) -> Result<FieldPath, EcsError> {
@@ -457,12 +447,6 @@ impl WorldCells {
         };
         let mut source = NodeSource {
             table: &table,
-            references: self
-                .deferred
-                .references
-                .get(key.index())
-                .copied()
-                .unwrap_or(false),
             held: None,
             sink,
         };
@@ -491,7 +475,6 @@ impl WorldCells {
 /// What a node of store reads: the queues of its type in the lanes of every writer.
 struct NodeSource<'s> {
     table: &'s WriterTable,
-    references: bool,
     held: Option<((u32, u32), HeldQueue<'s>)>,
     sink: Option<AtomicRefMut<'s, Option<crate::storage::SinkSlot>>>,
 }
@@ -510,8 +493,8 @@ impl<'s> NodeSource<'s> {
             .ok_or(EcsError::NoSuchRow)
     }
 
-    /// The queue of `key` in the lane of `at`, its pending entities replaced in the value
-    /// `at.index` when the type holds references.
+    /// The queue of `key` in the lane of `at`; its pending entities were replaced when its
+    /// block was planned.
     fn queue(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn ValueQueue, EcsError> {
         let lane = self.lane(at)?;
         let current = self.held.as_ref().map(|(held, _)| *held);
@@ -523,20 +506,10 @@ impl<'s> NodeSource<'s> {
                 cell.try_borrow_mut().map_err(|_| EcsError::Busy)?,
             ));
         }
-        let references = self.references;
-        let queue = self
-            .held
+        self.held
             .as_mut()
             .and_then(|(_, queue)| queue.as_deref_mut())
-            .ok_or(EcsError::NoComponent)?;
-        if references {
-            let pending: AtomicRef<'_, Vec<EntityHandle>> =
-                lane.pending.try_borrow().map_err(|_| EcsError::Busy)?;
-            if let Some(value) = queue.value_mut(at.index) {
-                replace_references(value, &|handle| resolved(&pending, handle));
-            }
-        }
-        Ok(queue)
+            .ok_or(EcsError::NoComponent)
     }
 }
 
@@ -673,8 +646,59 @@ impl Planner<'_> {
             paths: paths.as_slice(),
             pending: pending.as_slice(),
         };
+        if self.cells.deferred.any_references {
+            self.resolve_values(&cx, records)?;
+        }
         for record in records.iter() {
             self.plan_record(&cx, record.op)?;
+        }
+        Ok(())
+    }
+
+    /// Replaces, once for the block, the pending entities held by the values its records name,
+    /// before anything reads them: no reader replaces anything, and a value copied many times
+    /// or read by a replay is walked once.
+    fn resolve_values(&self, cx: &LaneCx<'_>, records: &[Record]) -> Result<(), EcsError> {
+        for record in records {
+            match record.op {
+                Op::Create { items, count, .. } | Op::CreateMany { items, count, .. } => {
+                    // A range out of the lane is refused by the plan of the record.
+                    let named = item_range(cx.items, items, count).unwrap_or(&[]);
+                    for item in named {
+                        self.resolve_value(cx, item.key, item.index)?;
+                    }
+                }
+                Op::Insert { key, index, .. }
+                | Op::Relate { key, index, .. }
+                | Op::InsertMatching { key, index, .. }
+                | Op::Regroup { key, index, .. } => self.resolve_value(cx, key, index)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces the pending entities held by the value `index` of the type `key` of the lane
+    /// of `cx`, when the type may hold references.
+    fn resolve_value(
+        &self,
+        cx: &LaneCx<'_>,
+        key: ComponentKey,
+        index: u32,
+    ) -> Result<(), EcsError> {
+        let references = &self.cells.deferred.references;
+        if !references.get(key.index()).copied().unwrap_or(false) {
+            return Ok(());
+        }
+        let Some(cell) = cx.lane.values.get(key.index()) else {
+            return Ok(());
+        };
+        let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        if let Some(value) = queue
+            .as_deref_mut()
+            .and_then(|queue| queue.value_mut(index))
+        {
+            replace_references(value, &|handle| resolved(cx.pending, handle));
         }
         Ok(())
     }
@@ -770,9 +794,7 @@ impl Planner<'_> {
         if self.inline.has(key) {
             let mut source = LaneSource {
                 lane: cx.lane,
-                pending: cx.pending,
                 paths: cx.paths,
-                references: &self.cells.deferred.references,
                 held: None,
             };
             return self.change.replay_now(key, op, &mut source);
@@ -1178,7 +1200,7 @@ impl Planner<'_> {
         copy: bool,
     ) -> Result<bool, EcsError> {
         let cells = self.cells;
-        let replaced = lane_slot(cells, cx, key, index, copy, |slot| {
+        let replaced = lane_slot(cx, key, index, copy, |slot| {
             cells
                 .keyed(key)?
                 .try_borrow_mut()
@@ -1588,7 +1610,7 @@ impl Planner<'_> {
             return Ok(());
         };
         let cells = self.cells;
-        let linked = lane_slot(cells, cx, key, index, false, |slot| {
+        let linked = lane_slot(cx, key, index, false, |slot| {
             cells
                 .pairs(key)?
                 .try_borrow_mut()
@@ -2201,21 +2223,14 @@ fn outside_has(
 }
 
 /// The value at `index` of the queue of `key` in the lane of `cx` (a copy of it when `copy`),
-/// its pending entities replaced when the type holds references, handed to `f`.
+/// handed to `f`; its pending entities were replaced when its block was planned.
 fn lane_slot<R>(
-    cells: &WorldCells,
     cx: &LaneCx<'_>,
     key: ComponentKey,
     index: u32,
     copy: bool,
     f: impl FnOnce(&mut dyn Any) -> Result<R, EcsError>,
 ) -> Result<R, EcsError> {
-    let references = cells
-        .deferred
-        .references
-        .get(key.index())
-        .copied()
-        .unwrap_or(false);
     let cell = cx
         .lane
         .values
@@ -2223,9 +2238,6 @@ fn lane_slot<R>(
         .ok_or(EcsError::UnknownType)?;
     let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
     let queue = queue.as_deref_mut().ok_or(EcsError::NoComponent)?;
-    if references && let Some(value) = queue.value_mut(index) {
-        replace_references(value, &|handle| resolved(cx.pending, handle));
-    }
     let slot = if copy {
         queue.copy_to_spare(index)?
     } else {
