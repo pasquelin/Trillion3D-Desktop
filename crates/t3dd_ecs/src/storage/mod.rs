@@ -903,7 +903,8 @@ impl Change<'_> {
             let Some(layout) = layouts.get_mut(archetype.index()) else {
                 continue;
             };
-            let mut kept = 0_u32;
+            let kept_here = layout.kept_in_reserve(keep_per_column);
+            let mut kept = 0_usize;
             // From the end of the reserve: the slots the next rows take are kept.
             let mut at = layout.free_slots().len();
             while at > 0 && *limit > 0 {
@@ -914,7 +915,7 @@ impl Change<'_> {
                 if !layout.holds_memory(slot) {
                     continue;
                 }
-                if kept < keep_per_column {
+                if kept < kept_here {
                     kept += 1;
                     continue;
                 }

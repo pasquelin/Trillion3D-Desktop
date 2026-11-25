@@ -823,9 +823,14 @@ fn an_abandoned_step_ends_the_application_it_planned() -> Outcome {
     Ok(())
 }
 
-/// What the nodes of the trim give back of a world whose 10 000 rows were made then
-/// destroyed, after a reservation of `promised` rows.
-fn trimmed_after(promised: u32) -> Result<u64, Box<dyn std::error::Error>> {
+/// A world whose 10 000 rows were made then destroyed, a reservation of `promised` rows,
+/// then a trim: by the nodes of the trim, or by `World::trim` over the pools. Returns what the
+/// trim gave back, and the allocations of `rows` rows made after it.
+fn trimmed_after(
+    promised: u32,
+    rows: u32,
+    by_nodes: bool,
+) -> Result<(u64, u64), Box<dyn std::error::Error>> {
     let mut runner = Runner::start(2, None)?;
     let mut world = crate::support::world(CHUNK_SIZES[0])?;
     let made: Vec<EntityHandle> = (0..10_000_u16)
@@ -838,28 +843,58 @@ fn trimmed_after(promised: u32) -> Result<u64, Box<dyn std::error::Error>> {
     if promised > 0 {
         world.reserve_rows(&[position], promised, None)?;
     }
-    let types = world.types().clone();
-    let mut trim = trim_nodes(world.id(), &types);
-    let slot = runner.install(
-        GraphSpec {
-            nodes: trim.take_nodes(),
-        },
-        &world,
-    )?;
-    let back = runner.lot(slot, 10, Box::new(world))?;
-    assert!(matches!(back.outcome, RunOutcome::Done));
-    Ok(trim.given_back())
+    let (given, mut world) = if by_nodes {
+        let types = world.types().clone();
+        let mut trim = trim_nodes(world.id(), &types);
+        let slot = runner.install(
+            GraphSpec {
+                nodes: trim.take_nodes(),
+            },
+            &world,
+        )?;
+        let back = runner.lot(slot, 10, Box::new(world))?;
+        assert!(matches!(back.outcome, RunOutcome::Done));
+        runner.release(slot)?;
+        let mut input = back.input;
+        let world = input
+            .as_any_mut()
+            .downcast_mut::<World>()
+            .ok_or("the world")?;
+        let world = core::mem::replace(world, crate::support::world(CHUNK_SIZES[0])?);
+        (trim.given_back(), world)
+    } else {
+        let mut report = t3dd_alloc::TrimReport::new();
+        world.trim(t3dd_alloc::TrimScope::Pools, &mut report)?;
+        (report.total_bytes(), world)
+    };
+    let mut outcome = Ok(());
+    let allocations = allocation_counter::measure(|| {
+        outcome = (0..rows).try_for_each(|at| {
+            let x = f32::from(u16::try_from(at).unwrap_or(0));
+            world
+                .create_now(&mut crate::support::Bundle::at(x))
+                .map(drop)
+        });
+    })
+    .count_total;
+    outcome?;
+    Ok((given, allocations))
 }
 
 #[test]
-fn trim_nodes_keep_the_chunks_a_reservation_promised() -> Outcome {
-    let without = trimmed_after(0)?;
-    let promised = trimmed_after(5_000)?;
-    // The chunks of 5 000 rows stay for the batch the reservation announced.
-    assert!(
-        promised < without,
-        "{promised} given back, {without} without a reservation"
-    );
+fn trims_keep_the_chunks_a_reservation_promised() -> Outcome {
+    for by_nodes in [true, false] {
+        let (without, unreserved) = trimmed_after(0, 5_000, by_nodes)?;
+        let (promised, allocations) = trimmed_after(5_000, 5_000, by_nodes)?;
+        assert!(
+            promised < without,
+            "{promised} given back, {without} without a reservation"
+        );
+        // Every chunk of the 5 000 rows stayed: the rows the reservation announced are made
+        // without an allocation; without it, they make their chunks again.
+        assert_eq!(allocations, 0, "by the nodes: {by_nodes}");
+        assert!(unreserved > 0, "by the nodes: {by_nodes}");
+    }
     Ok(())
 }
 

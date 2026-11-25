@@ -123,11 +123,18 @@ impl ArchetypeLayout {
         &self.free_slots
     }
 
+    /// The free slots that hold memory a trim keeps, of a reserve of `keep` per column: at
+    /// least the chunks a reservation promised (`reserve_rows`), so that the batch it announced
+    /// makes none in the frame (amendment 23 point 9). The one rule of both trims.
+    pub(super) fn kept_in_reserve(&self, keep: u32) -> usize {
+        usize::try_from(keep.max(self.promised)).unwrap_or(usize::MAX)
+    }
+
     /// The free slots that hold memory past the reserve of `keep` (and at least the chunks a
     /// reservation promised, `reserve_rows`), from the end of the list: the slots the next
     /// rows take are kept. What the trim of one store may give back.
     pub(super) fn spare_past(&self, keep: u32) -> impl Iterator<Item = u32> + '_ {
-        let keep = usize::try_from(keep.max(self.promised)).unwrap_or(usize::MAX);
+        let keep = self.kept_in_reserve(keep);
         self.free_slots
             .iter()
             .rev()
