@@ -10,16 +10,20 @@ use t3dd_base::{NameKey, is_name_segment};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{Reflect, TypeKind, check_bounds_keeping_infinities};
 
+use crate::event::FrozenEvents;
 use crate::identity::IDENTITY_TYPES;
 use crate::registry::decl::{Component, ComponentDecl, ComponentSet, Role, Storage, Tracking};
 use crate::registry::error::EcsError;
 use crate::registry::{ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
+use crate::resource::{FOUNDATION_RESOURCES, FrozenResources, ResourceSet};
 
 /// The types declared so far, set after set, in the order the modules start: the socle's
 /// first.
 #[derive(Clone, Debug)]
 pub struct TypeRegistry {
     sets: Vec<&'static ComponentSet>,
+    /// The resources and events of each module, the foundation's first (lot L5).
+    resource_sets: Vec<&'static ResourceSet>,
 }
 
 impl Default for TypeRegistry {
@@ -33,12 +37,53 @@ impl TypeRegistry {
     pub fn new() -> Self {
         Self {
             sets: vec![&IDENTITY_TYPES],
+            resource_sets: vec![&FOUNDATION_RESOURCES],
         }
     }
 
     /// Declares the types of a module, after those already declared.
     pub fn declare(&mut self, set: &'static ComponentSet) {
         self.sets.push(set);
+    }
+
+    /// Declares the resources and the events of a module, after those already declared.
+    pub fn declare_resources(&mut self, set: &'static ResourceSet) {
+        self.resource_sets.push(set);
+    }
+
+    /// The resources and the events, frozen: each stable name in its module, keys in the
+    /// order of the declarations.
+    fn freeze_resources(&self) -> Result<(FrozenResources, FrozenEvents), EcsError> {
+        let mut resources = Vec::new();
+        let mut events = Vec::new();
+        for set in &self.resource_sets {
+            if !is_name_segment(set.module) {
+                return Err(EcsError::DeclarationRefused {
+                    ty: set.module,
+                    reason: "the name of a module is one segment `[a-z][a-z0-9_]*`",
+                });
+            }
+            let names = set
+                .resources
+                .iter()
+                .map(|decl| decl.desc.stable_name)
+                .chain(set.events.iter().map(|decl| decl.desc.stable_name));
+            for name in names {
+                let in_module = name
+                    .strip_prefix(set.module)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_some_and(|rest| !rest.is_empty());
+                if !in_module {
+                    return Err(EcsError::DeclarationRefused {
+                        ty: name,
+                        reason: "its stable name does not start with the name of its module and a dot",
+                    });
+                }
+            }
+            resources.extend(set.resources.iter().map(|decl| (*decl, set.module)));
+            events.extend(set.events.iter().map(|decl| (*decl, set.module)));
+        }
+        Ok((FrozenResources::new(resources)?, FrozenEvents::new(events)?))
     }
 
     /// Freezes the registry: checks every declaration and gives each type its key, in the
@@ -100,12 +145,15 @@ impl TypeRegistry {
                     .map(|raw| ((entry.decl.ops().type_id)(), ComponentKey(raw)))
             })
             .collect();
+        let (resources, events) = self.freeze_resources()?;
         Ok(FrozenTypes {
             entries,
             by_name,
             names,
             by_type,
             modules,
+            resources,
+            events,
             stamp: NEXT_FREEZE.fetch_add(1, Ordering::Relaxed),
         })
     }
@@ -232,6 +280,10 @@ pub struct FrozenTypes {
     names: FastMap<&'static str, ComponentKey>,
     by_type: FastMap<TypeId, ComponentKey>,
     modules: Vec<&'static str>,
+    /// The resources, by key.
+    resources: FrozenResources,
+    /// The events, by key.
+    events: FrozenEvents,
     /// The number of this freeze.
     stamp: u64,
 }
@@ -296,6 +348,16 @@ impl FrozenTypes {
     /// The modules that declared types, in their order.
     pub fn modules(&self) -> &[&'static str] {
         &self.modules
+    }
+
+    /// The resources of the build.
+    pub fn resources(&self) -> &FrozenResources {
+        &self.resources
+    }
+
+    /// The events of the build.
+    pub fn events(&self) -> &FrozenEvents {
+        &self.events
     }
 
     /// The key of the type named `stable_name`, by its stable name or a former name, in one
@@ -389,6 +451,7 @@ mod tests {
             returns_to_system: true,
             memory_budget_bytes: 8 << 30,
             max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
         };
         World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
     }

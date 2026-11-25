@@ -1,0 +1,596 @@
+//! The deferred writer (docs/design/ecs.md §3.8): what a task of a system that changes the
+//! structure writes in, without any shared operation. It is obtained for one block (a system
+//! of one element has one block and the row zero), and knows the row the task is at: the key
+//! of each record is (rank of the system, rank of the block, row in the block, rank of the
+//! record for the row), so that the order of application depends neither on the workers nor
+//! on the cutting nor on the size of the chunks.
+
+use core::any::{Any, TypeId};
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use t3dd_base::FieldPath;
+use t3dd_command::SystemSendable;
+
+use crate::deferred::lanes::{
+    BlockSpan, Item, Lane, LaneLog, Op, Record, WriterId, pending_handle, round,
+};
+use crate::deferred::sent::SentQueue;
+use crate::deferred::values::Values;
+use crate::entity::world::{StorageShare, World, WorldCells};
+use crate::entity::{BundleVisitor, ComponentBundle};
+use crate::entity::{EntityHandle, PendingEntity};
+use crate::event::{Event, EventQueue};
+use crate::registry::ComponentKey;
+use crate::registry::decl::{BundleValue, Component, ComponentDecl, GroupKey};
+use crate::registry::error::EcsError;
+use crate::registry::frozen::FrozenTypes;
+
+/// An entity a deferred change aims at: one that exists, or one created by the same writer
+/// in the same block, not created yet.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum EntityTarget {
+    /// An entity of the world.
+    Live(EntityHandle),
+    /// An entity recorded for creation by this writer.
+    Pending(PendingEntity),
+}
+
+impl From<EntityHandle> for EntityTarget {
+    fn from(entity: EntityHandle) -> Self {
+        Self::Live(entity)
+    }
+}
+
+impl From<PendingEntity> for EntityTarget {
+    fn from(entity: PendingEntity) -> Self {
+        Self::Pending(entity)
+    }
+}
+
+/// The pending entities of a creation of many (`DeferredWriter::create_n`): consecutive ranks.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PendingRange {
+    first: u32,
+    count: u32,
+}
+
+impl PendingRange {
+    /// The count of entities.
+    pub const fn len(&self) -> u32 {
+        self.count
+    }
+
+    /// Whether the range is empty.
+    pub const fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// The pending entity of rank `at` in the range.
+    pub fn get(&self, at: u32) -> Option<PendingEntity> {
+        (at < self.count).then(|| PendingEntity(self.first.saturating_add(at)))
+    }
+}
+
+/// A filter of entities, static: what an operation in bulk aims at (docs/design/ecs.md
+/// §3.19). An entity matches when it has every type of `with` (dense, keyed, or the source of
+/// a link) and none of `without`. Declared by the system when it is built, so that recording
+/// allocates nothing.
+#[derive(Clone, Copy, Debug)]
+pub struct QueryFilter {
+    /// The types an entity must have.
+    pub with: &'static [&'static ComponentDecl],
+    /// The types an entity must not have.
+    pub without: &'static [&'static ComponentDecl],
+}
+
+impl QueryFilter {
+    /// A filter.
+    pub const fn new(
+        with: &'static [&'static ComponentDecl],
+        without: &'static [&'static ComponentDecl],
+    ) -> Self {
+        Self { with, without }
+    }
+}
+
+/// What a task of a system writes its deferred changes in, for one block: the lane of its
+/// participant, borrowed in exclusive mode without waiting.
+pub struct DeferredWriter<'w> {
+    log: &'w mut LaneLog,
+    lane: &'w Lane,
+    types: &'w FrozenTypes,
+    sent: &'w AtomicBool,
+    row: u32,
+    seq: u32,
+    unsorted: bool,
+    /// The first pending entity of this block: a pending entity of another block is refused.
+    pending_start: u32,
+}
+
+impl<'w> DeferredWriter<'w> {
+    /// The row of the block the task is at now: the third term of the key of what follows.
+    pub fn at_row(&mut self, row: u32) {
+        if row < self.row {
+            self.unsorted = true;
+        }
+        self.row = row;
+    }
+
+    /// Records `op` at the row the task is at.
+    fn push(&mut self, op: Op) {
+        self.log.records.push(Record {
+            row: self.row,
+            seq: self.seq,
+            op,
+        });
+        self.seq = self.seq.wrapping_add(1);
+    }
+
+    /// The handle a record aims at for `target`: a pending entity of this block stands as its
+    /// rank; one of another block, or a handle not made by this writer, as
+    /// `EntityHandle::DANGLING`, refused at the application.
+    fn aim(&mut self, target: EntityTarget) -> EntityHandle {
+        match target {
+            EntityTarget::Live(entity) => entity,
+            EntityTarget::Pending(pending) => {
+                let rank = pending.rank();
+                if rank >= self.pending_start && rank < self.log.next_pending {
+                    pending_handle(rank).unwrap_or(EntityHandle::DANGLING)
+                } else {
+                    EntityHandle::DANGLING
+                }
+            }
+        }
+    }
+
+    /// The queue of the values of `key` in the lane, made at its first use.
+    fn with_queue<R>(
+        lane: &Lane,
+        types: &FrozenTypes,
+        key: ComponentKey,
+        f: impl FnOnce(&mut dyn crate::deferred::values::ValueQueue) -> Result<R, EcsError>,
+    ) -> Result<R, EcsError> {
+        let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
+        let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        let queue = match &mut *queue {
+            Some(queue) => queue,
+            empty => empty.insert((types.decl(key)?.ops().queue)()),
+        };
+        f(&mut **queue)
+    }
+
+    /// Pushes `value` in the queue of `T`; returns its key and its rank.
+    fn push_value<T: Component>(&mut self, value: T) -> Result<(ComponentKey, u32), EcsError> {
+        let key = self.types.key_of::<T>().ok_or(EcsError::UnknownType)?;
+        let index = Self::with_queue(self.lane, self.types, key, |queue| {
+            (queue as &mut dyn Any)
+                .downcast_mut::<Values<T>>()
+                .ok_or(EcsError::WrongType)?
+                .push(value)
+        })?;
+        Ok((key, index))
+    }
+
+    /// Counts a change refused when it was recorded.
+    fn refuse(&mut self) {
+        self.log.refused = self.log.refused.saturating_add(1);
+    }
+
+    /// Records the creation of an entity of the components of `values`: its handle is given
+    /// at the point of application, in the order of application. Each value is converted
+    /// and its bounds checked now; a value refused refuses the creation, at the plan.
+    pub fn create(&mut self, values: &mut dyn ComponentBundle) -> PendingEntity {
+        let pending = self.log.next_pending;
+        self.log.next_pending = pending.saturating_add(1);
+        let items = u32::try_from(self.log.items.len()).unwrap_or(u32::MAX);
+        let valid = self.stage(values);
+        let count = u32::try_from(self.log.items.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(items);
+        self.push(Op::Create {
+            pending,
+            items,
+            count,
+            valid,
+        });
+        PendingEntity(pending)
+    }
+
+    /// Records the creation of `n` entities of the components of `template`, each a copy of
+    /// it (a type that does not copy refuses them, at the plan): one record.
+    pub fn create_n(&mut self, template: &mut dyn ComponentBundle, n: u32) -> PendingRange {
+        let pending = self.log.next_pending;
+        self.log.next_pending = pending.saturating_add(n);
+        let items = u32::try_from(self.log.items.len()).unwrap_or(u32::MAX);
+        let valid = self.stage(template);
+        let count = u32::try_from(self.log.items.len())
+            .unwrap_or(u32::MAX)
+            .saturating_sub(items);
+        self.push(Op::CreateMany {
+            pending,
+            n,
+            items,
+            count,
+            valid,
+        });
+        PendingRange {
+            first: pending,
+            count: n,
+        }
+    }
+
+    /// Pushes the values of `values` in their queues and their items in the lane; whether
+    /// every value was taken.
+    fn stage(&mut self, values: &mut dyn ComponentBundle) -> bool {
+        let mut stage = Stage {
+            lane: self.lane,
+            types: self.types,
+            items: &mut self.log.items,
+            valid: true,
+        };
+        values.visit(&mut stage);
+        stage.valid
+    }
+
+    /// Records the destruction of `entity`, its links cleaned at the plan.
+    pub fn destroy(&mut self, entity: EntityHandle) {
+        self.push(Op::Destroy { entity });
+    }
+
+    /// Records `value` given to `target`; a component it already has is replaced.
+    pub fn insert<T: Component>(&mut self, target: impl Into<EntityTarget>, value: T) {
+        let target = self.aim(target.into());
+        match self.push_value(value) {
+            Ok((key, index)) => self.push(Op::Insert {
+                target,
+                key,
+                index,
+                copy: false,
+            }),
+            Err(_) => self.refuse(),
+        }
+    }
+
+    /// Records the removal of the type `key` from `entity`.
+    pub fn remove(&mut self, entity: EntityHandle, key: ComponentKey) {
+        self.push(Op::Remove { entity, key });
+    }
+
+    /// Records the pending entity `pending` written in the field at `field` of the component
+    /// `key` of `entity` (a field of the kind `entity_ref`): a reference to an entity not
+    /// created yet.
+    pub fn set_ref(
+        &mut self,
+        entity: EntityHandle,
+        key: ComponentKey,
+        field: FieldPath,
+        pending: PendingEntity,
+    ) {
+        let valid = pending.rank() >= self.pending_start && pending.rank() < self.log.next_pending;
+        let Ok(path) = u32::try_from(self.log.paths.len()) else {
+            self.refuse();
+            return;
+        };
+        if !valid {
+            self.refuse();
+            return;
+        }
+        self.log.paths.push(field);
+        self.push(Op::SetRef {
+            entity,
+            key,
+            path,
+            pending: pending.rank(),
+        });
+    }
+
+    /// Records `source` linked to `target` by the type of link `R`, with `payload`: in the
+    /// order of the key, at the point of application.
+    pub fn relate<R: Component>(
+        &mut self,
+        source: impl Into<EntityTarget>,
+        target: impl Into<EntityTarget>,
+        payload: R,
+    ) {
+        let source = self.aim(source.into());
+        let target = self.aim(target.into());
+        match self.push_value(payload) {
+            Ok((key, index)) => self.push(Op::Relate {
+                source,
+                target,
+                key,
+                index,
+            }),
+            Err(_) => self.refuse(),
+        }
+    }
+
+    /// Records the link of `source` to `target` by the type of link `R` undone.
+    pub fn unrelate<R: Component>(&mut self, source: EntityHandle, target: EntityHandle) {
+        match self.types.key_of::<R>() {
+            Some(key) => self.push(Op::Unrelate {
+                source,
+                target,
+                key,
+            }),
+            None => self.refuse(),
+        }
+    }
+
+    /// Records the destruction of every entity of `filter`, unfolded at the plan in the order
+    /// a query walks them: one record.
+    pub fn destroy_matching(&mut self, filter: &'static QueryFilter) {
+        self.push(Op::DestroyMatching { filter });
+    }
+
+    /// Records `value` given to every entity of `filter`, the same for all: one record.
+    pub fn insert_matching<T: Component + Copy>(&mut self, filter: &'static QueryFilter, value: T) {
+        let Some(key) = self.types.key_of::<T>() else {
+            self.refuse();
+            return;
+        };
+        let pushed = Self::with_queue(self.lane, self.types, key, |queue| {
+            let values = (queue as &mut dyn Any)
+                .downcast_mut::<Values<T>>()
+                .ok_or(EcsError::WrongType)?;
+            values.copies_with(copy_of::<T>);
+            values.push(value)
+        });
+        match pushed {
+            Ok(index) => self.push(Op::InsertMatching { filter, key, index }),
+            Err(_) => self.refuse(),
+        }
+    }
+
+    /// Records the removal of the type `key` from every entity of `filter`: one record.
+    pub fn remove_matching(&mut self, filter: &'static QueryFilter, key: ComponentKey) {
+        self.push(Op::RemoveMatching { filter, key });
+    }
+
+    /// Records `entity` moved to the group of `key`, the value of its group key: a change of
+    /// structure, applied by the nodes of store as a move between two groups.
+    pub fn regroup<K: Component + GroupKey>(&mut self, entity: EntityHandle, key: K) {
+        match self.push_value(key) {
+            Ok((key, index)) => self.push(Op::Regroup { entity, key, index }),
+            Err(_) => self.refuse(),
+        }
+    }
+
+    /// Records the command `C` sent with `args`, applied at node 1 of the next step in the
+    /// order of the key, without serialization. A command a system may not send does not
+    /// compile.
+    pub fn send<C: SystemSendable>(&mut self, args: C::Args) {
+        const { <C as SystemSendable>::TRACK_ONLY };
+        let kind = TypeId::of::<C>();
+        let slot = match self
+            .log
+            .commands
+            .iter()
+            .position(|queue| queue.kind() == kind)
+        {
+            Some(slot) => slot,
+            None => {
+                self.log.commands.push(SentQueue::of::<C>());
+                self.log.commands.len() - 1
+            }
+        };
+        let pushed = self
+            .log
+            .commands
+            .get_mut(slot)
+            .ok_or(EcsError::NoSuchRow)
+            .and_then(|queue| queue.push::<C>(args));
+        match (pushed, u32::try_from(slot)) {
+            (Ok(index), Ok(slot)) => {
+                self.sent.store(true, Ordering::Relaxed);
+                self.push(Op::Send { slot, index });
+            }
+            _ => self.refuse(),
+        }
+    }
+
+    /// Records the event `value` emitted: copied into the queue of the step at the node of
+    /// plan, in the order of the key.
+    pub fn emit<E: Event>(&mut self, value: E) {
+        let Some(event) = self.types.events().key_of::<E>() else {
+            self.refuse();
+            return;
+        };
+        let pushed = self
+            .lane
+            .events
+            .get(event.index())
+            .ok_or(EcsError::UnknownType)
+            .and_then(|cell| cell.try_borrow_mut().map_err(|_| EcsError::Busy))
+            .and_then(|mut queue| {
+                let queue = queue.get_or_insert_with(EventQueue::<E>::boxed);
+                (&mut **queue as &mut dyn Any)
+                    .downcast_mut::<EventQueue<E>>()
+                    .ok_or(EcsError::WrongType)?
+                    .push(value)
+            });
+        match pushed {
+            Ok(index) => self.push(Op::Emit { event, index }),
+            Err(_) => self.refuse(),
+        }
+    }
+}
+
+/// The copy of a `Copy` value.
+fn copy_of<T: Copy>(value: &T) -> T {
+    *value
+}
+
+/// The walk of a bundle: each value pushed into the queue of its type.
+struct Stage<'a> {
+    lane: &'a Lane,
+    types: &'a FrozenTypes,
+    items: &'a mut Vec<Item>,
+    valid: bool,
+}
+
+impl BundleVisitor for Stage<'_> {
+    fn component(&mut self, decl: &'static ComponentDecl, value: BundleValue<'_>) {
+        if !self.valid {
+            return;
+        }
+        let Some(key) = self.types.key_of_decl(decl) else {
+            self.valid = false;
+            return;
+        };
+        let pushed = DeferredWriter::with_queue(self.lane, self.types, key, |queue| {
+            queue.push_source(value)
+        });
+        match pushed {
+            Ok(index) => self.items.push(Item { key, index }),
+            Err(_) => self.valid = false,
+        }
+    }
+}
+
+impl WorldCells {
+    /// Starts a round of the writer `writer` of `blocks` blocks (its plan): the cases of the
+    /// round are reset, grown once past their capacity. `Busy` while the changes of its last
+    /// round wait for their application, or the commands it sent for the boundary.
+    pub(crate) fn begin_writes(&self, writer: WriterId, blocks: u32) -> Result<(), EcsError> {
+        let table = self
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let writer = table
+            .writers
+            .get(writer.index())
+            .ok_or(EcsError::UnknownType)?;
+        let state = writer.state.load(Ordering::Acquire);
+        if state == round::WRITTEN
+            || (state == round::APPLIED && writer.sent.load(Ordering::Acquire))
+        {
+            return Err(EcsError::Busy);
+        }
+        let mut cases = writer.cases.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        if cases.capacity() < blocks {
+            cases.grow(blocks, BlockSpan::default);
+        }
+        cases.begin(blocks).map_err(|_| EcsError::Busy)?;
+        writer.round.fetch_add(1, Ordering::AcqRel);
+        writer.state.store(round::WRITTEN, Ordering::Release);
+        Ok(())
+    }
+
+    /// Calls `f` with the deferred writer of `writer` for the block `block`, in the lane of
+    /// `participant`, then writes where the records of the block are in its case.
+    pub(crate) fn write_deferred(
+        &self,
+        writer: WriterId,
+        participant: u32,
+        block: u32,
+        f: &mut dyn FnMut(&mut DeferredWriter<'_>),
+    ) -> Result<(), EcsError> {
+        let table = self
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let writer = table
+            .writers
+            .get(writer.index())
+            .ok_or(EcsError::UnknownType)?;
+        if writer.state.load(Ordering::Acquire) != round::WRITTEN {
+            return Err(EcsError::Busy);
+        }
+        let lane = writer
+            .lanes
+            .get(usize::try_from(participant).map_err(|_| EcsError::Full)?)
+            .ok_or(EcsError::Full)?;
+        let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        let start = u32::try_from(log.records.len()).map_err(|_| EcsError::Full)?;
+        let pending_start = log.next_pending;
+        let mut deferred = DeferredWriter {
+            log: &mut log,
+            lane,
+            types: &self.types,
+            sent: &writer.sent,
+            row: 0,
+            seq: 0,
+            unsorted: false,
+            pending_start,
+        };
+        f(&mut deferred);
+        let unsorted = deferred.unsorted;
+        let end = u32::try_from(log.records.len()).map_err(|_| EcsError::Full)?;
+        let current = writer.round.load(Ordering::Acquire);
+        let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
+        cases
+            .write(block, |span| {
+                // A second writer of the same block in the same round, on the same lane and
+                // just after the first, extends it; any other is a defect of the system.
+                if span.round == current && span.participant == participant && span.end == start {
+                    span.end = end;
+                    span.unsorted |= unsorted;
+                    true
+                } else if span.round == current {
+                    false
+                } else {
+                    *span = BlockSpan {
+                        round: current,
+                        participant,
+                        start,
+                        end,
+                        unsorted,
+                    };
+                    true
+                }
+            })
+            .map_err(|_| EcsError::Busy)?
+            .then_some(())
+            .ok_or(EcsError::Busy)
+    }
+}
+
+impl WriterId {
+    /// The rank of the writer in the table.
+    pub(crate) fn index(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
+}
+
+impl StorageShare {
+    /// Starts a round of the writer `writer` of `blocks` blocks: what the plan of a system
+    /// that changes the structure calls before its tasks write. `Busy` while its last round
+    /// waits for its application or the boundary.
+    pub fn begin_writes(&self, writer: WriterId, blocks: u32) -> Result<(), EcsError> {
+        self.cells.begin_writes(writer, blocks)
+    }
+
+    /// Calls `f` with the deferred writer of `writer` for the block `block`, in the lane of
+    /// `participant` (`TaskContext::participant`): what a task of the system writes in.
+    /// `Busy` when the lane is borrowed elsewhere, or the round is not begun.
+    pub fn write_deferred(
+        &self,
+        writer: WriterId,
+        participant: u32,
+        block: u32,
+        f: &mut dyn FnMut(&mut DeferredWriter<'_>),
+    ) -> Result<(), EcsError> {
+        self.cells.write_deferred(writer, participant, block, f)
+    }
+}
+
+impl World {
+    /// `StorageShare::begin_writes`, from the world (a system run alone, a test).
+    pub fn begin_writes(&mut self, writer: WriterId, blocks: u32) -> Result<(), EcsError> {
+        self.cells.begin_writes(writer, blocks)
+    }
+
+    /// `StorageShare::write_deferred`, from the world (a system run alone, a test).
+    pub fn write_deferred(
+        &mut self,
+        writer: WriterId,
+        participant: u32,
+        block: u32,
+        f: &mut dyn FnMut(&mut DeferredWriter<'_>),
+    ) -> Result<(), EcsError> {
+        self.cells.write_deferred(writer, participant, block, f)
+    }
+}

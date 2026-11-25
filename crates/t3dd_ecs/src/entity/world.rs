@@ -27,13 +27,20 @@ use t3dd_reflect::{Reflect, Reflected, value_as};
 use crate::change::log::{LOG_ACCOUNT, StructureLog};
 use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
+use crate::deferred::batch::BatchCounters;
+use crate::deferred::hooks::Hooks;
+use crate::deferred::lanes::DeferredCells;
+use crate::deferred::plan::ApplyState;
+use crate::deferred::values::holds_references;
 use crate::entity::EntityHandle;
 use crate::entity::bundle::{BundleVisitor, ComponentBundle};
 use crate::entity::keyed::KeyedColumn;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureObserver, StructureRecord};
 use crate::entity::pairs::{Linked, PairColumn};
 use crate::entity::table::{EntityTable, Location};
+use crate::event::EventCells;
 use crate::identity::StableIdentity;
+use crate::identity::WorldSeed;
 use crate::identity::stable_index::StableIndex;
 use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{BundleValue, Component, ComponentDecl, OnTargetDestroyed, Storage};
@@ -41,6 +48,7 @@ use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
+use crate::resource::{NodeResources, ResourceCells, SettingsCopies, first_draw_key};
 use crate::storage::{BlockIndex, Change, ChunkExclusive, LayoutsGuard, RowAt, StoreGuard, Stores};
 
 /// The memory account of the data of the components: the chunks of the columns and the pages
@@ -136,6 +144,19 @@ pub(crate) struct WorldCells {
     pub(crate) run_versions: RunVersions,
     shares: AtomicU32,
     pub(crate) bindings: AtomicU32,
+    /// The lanes of the deferred writers, the steps the plan leaves each store, the sinks of
+    /// the removed rows (lot L5).
+    pub(crate) deferred: DeferredCells,
+    /// The resources, by key.
+    pub(crate) resources: ResourceCells,
+    /// The rings of the events, by key.
+    pub(crate) events: EventCells,
+    /// The key of the generator of the world, computed once from its seed.
+    pub(crate) draw_key: AtomicU64,
+    /// The copies of the settings the world reads.
+    pub(crate) settings: AtomicRefCell<SettingsCopies>,
+    /// The version the last version of the settings was applied at.
+    pub(crate) settings_version: AtomicU64,
 }
 
 impl WorldCells {
@@ -210,10 +231,19 @@ pub struct World {
     cascade: Vec<EntityHandle>,
     /// The sources of a target being destroyed, for the cleaning of its links.
     sources: Vec<EntityHandle>,
-    /// The records of a destruction, taken out of the world while the observers read them.
-    records: Vec<StructureRecord>,
+    /// The records of a destruction or of a batch, taken out of the world while the observers
+    /// read them.
+    pub(crate) records: Vec<StructureRecord>,
     /// The entities of the cascade being destroyed, by index: each once.
     doomed: BitSet,
+    /// What the applications of the deferred changes keep between two (lot L5).
+    pub(crate) apply: ApplyState,
+    /// The generic points of hold of the node of plan.
+    pub(crate) hooks: Hooks,
+    /// The resources each node of the graph writes, for the step's write summary.
+    pub(crate) node_resources: NodeResources,
+    /// The counters of the creation batches.
+    pub(crate) batch_counters: BatchCounters,
 }
 
 /// Where an entity is: its archetype, its chunk and its row in the chunk.
@@ -272,6 +302,20 @@ pub struct WorldStatus {
     pub log_gaps: u64,
     /// The steps whose segment of the structure log alone passed `ecs.log.max_bytes`.
     pub log_oversized_steps: u64,
+    /// The deferred changes refused (`deferred_refused`): a stale entity, a value refused,
+    /// the check of the records, the authority of another machine.
+    pub deferred_refused: u64,
+    /// The changes of an entity of another machine refused in a world in `remote`
+    /// (`authority_refused`).
+    pub authority_refused: u64,
+    /// The groups of creation batches bigger than their bound, applied alone
+    /// (`oversized_groups`).
+    pub oversized_groups: u64,
+    /// The applications of batches `World` or `Cell` that went past their part of the step
+    /// (`world_batch_over_budget`).
+    pub world_batch_over_budget: u64,
+    /// The events lost by their readers, summed (the detail by `World::event_readers`).
+    pub events_lost: u64,
 }
 
 /// A value of the world read through the reflection, borrowed while it lives. Its store is
@@ -358,6 +402,14 @@ impl World {
         relations.sort_unstable_by_key(|key| types.name_of(*key));
         let mut outside: Vec<ComponentKey> = keyed_keys.iter().chain(&relations).copied().collect();
         outside.sort_unstable_by_key(|key| types.name_of(*key));
+        let references: Box<[bool]> = types
+            .keys()
+            .map(|key| {
+                types
+                    .decl(key)
+                    .is_ok_and(|decl| holds_references(decl.desc))
+            })
+            .collect();
         let stores = Stores::new(types, storage_account)?;
         let archetypes = ArchetypeGraph::new(types, &rules)?;
         let empty = archetypes.get(EMPTY_ARCHETYPE)?;
@@ -394,8 +446,14 @@ impl World {
             run_versions: RunVersions::new(),
             shares: AtomicU32::new(0),
             bindings: AtomicU32::new(0),
+            deferred: DeferredCells::new(references),
+            resources: ResourceCells::new(types.resources()),
+            events: EventCells::new(types.events(), rules.events_retention_steps),
+            draw_key: AtomicU64::new(first_draw_key()),
+            settings: AtomicRefCell::new(SettingsCopies::default()),
+            settings_version: AtomicU64::new(0),
         };
-        Ok(Self {
+        let mut world = Self {
             cells: Arc::new(cells),
             observers: Vec::new(),
             step: None,
@@ -410,7 +468,15 @@ impl World {
             sources: Vec::new(),
             records: Vec::new(),
             doomed: BitSet::with_capacity(0),
-        })
+            apply: ApplyState::default(),
+            hooks: Hooks::default(),
+            node_resources: NodeResources::default(),
+            batch_counters: BatchCounters::default(),
+        };
+        // The seed of the world, a resource of the foundation, made with it; the conductor
+        // sets it from the seed of the session (`set_world_seed`).
+        world.insert_resource(WorldSeed([0, 0]))?;
+        Ok(world)
     }
 
     /// The identity of the world.
@@ -441,7 +507,7 @@ impl World {
 
     /// Writes the records of one application into the structure log, at the current version,
     /// then calls the observers with them.
-    fn notify(&mut self, records: &[StructureRecord], from: AppliedFrom) {
+    pub(crate) fn notify(&mut self, records: &[StructureRecord], from: AppliedFrom) {
         // Out of a step, the bound of the log holds record by record: a world that never steps
         // keeps a bounded log.
         let bound = self
@@ -1081,6 +1147,11 @@ impl World {
         // thing given, under what is left of the limit (all of it there).
         if scope.covers_buffers() && facts.returns_to_system && limit > 0 {
             given_back = given_back.saturating_add(self.trim_buffers()?);
+            // The room the applications keep between two, and what each resource gives back
+            // by its declaration.
+            given_back = given_back.saturating_add(self.apply.trim());
+            given_back = given_back.saturating_add(self.cells.deferred.trim());
+            self.trim_resources(report);
             // The structure log, unless a reader holds it now: its room goes at the next
             // trim. Counted in its own account.
             if let Ok(mut log) = self.cells.log.try_borrow_mut() {
@@ -1149,7 +1220,10 @@ impl World {
         for pairs in cells.pairs.iter().flatten() {
             bytes = bytes.saturating_add(pairs.try_borrow().map_or(0, |pairs| pairs.bytes()));
         }
-        bytes.saturating_add(cells.log.try_borrow().map_or(0, |log| log.held()))
+        bytes
+            .saturating_add(cells.log.try_borrow().map_or(0, |log| log.held()))
+            .saturating_add(cells.deferred.held())
+            .saturating_add(self.apply.held())
     }
 
     /// What `world.status` shows of the world.
@@ -1182,7 +1256,10 @@ impl World {
             chunk_target_bytes: cells.rules.chunk_target(),
             chunk_rule_read_the_cache: cells.rules.chunk_rule_read_the_cache(),
             identities: u64::try_from(cells.index()?.len()).unwrap_or(u64::MAX),
-            identities_refused: self.identities_refused,
+            identities_refused: self
+                .identities_refused
+                .saturating_add(self.apply.counters.identities_refused)
+                .saturating_add(self.batch_counters.identities_refused),
             storage_shares: cells.shares.load(Ordering::Relaxed),
             storage_binding_open: cells.bindings.load(Ordering::Relaxed).min(1),
             trim_kept_bytes: self.trim_kept_bytes,
@@ -1191,6 +1268,11 @@ impl World {
             version: WorldVersion(self.version),
             log_gaps: cells.log_gaps.load(Ordering::Relaxed),
             log_oversized_steps: cells.log.shared()?.oversized(),
+            deferred_refused: self.apply.counters.refused,
+            authority_refused: self.apply.counters.authority_refused,
+            oversized_groups: self.batch_counters.oversized_groups,
+            world_batch_over_budget: self.batch_counters.over_budget,
+            events_lost: cells.events.lost(),
         })
     }
 }
@@ -1305,7 +1387,7 @@ fn index_of(entity: EntityHandle) -> usize {
 }
 
 /// The two records of a link made or undone: the source and the type, then the target.
-fn link_records(
+pub(crate) fn link_records(
     source: EntityHandle,
     target: EntityHandle,
     relation: ComponentKey,
@@ -1389,7 +1471,7 @@ fn identity_in(
 
 /// The archetype reached from `from` by adding or removing `key`, its columns made by the
 /// storage when it is new.
-fn step_archetype(
+pub(crate) fn step_archetype(
     cells: &WorldCells,
     change: &mut Change<'_>,
     graph: &mut ArchetypeGraph,

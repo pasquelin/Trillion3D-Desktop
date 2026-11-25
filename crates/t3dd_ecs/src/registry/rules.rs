@@ -150,6 +150,9 @@ pub struct EcsFacts {
     pub memory_budget_bytes: u64,
     /// The backlog of a batch of steps (`frame.sim.max_backlog_ticks`).
     pub max_backlog_ticks: u32,
+    /// The nominal duration of a step, in nanoseconds (`frame.sim.rate_hz`): what the budget
+    /// of a creation batch of a service is a fraction of (`ecs.apply.batch_budget_fraction`).
+    pub step_nanos: u64,
 }
 
 /// The values a world is made with: the settings `ecs.*` of §9 that are plain values, and the
@@ -456,6 +459,7 @@ mod tests {
             returns_to_system: true,
             memory_budget_bytes: 1 << 33,
             max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
         };
         let mut rules = EcsRules::with_rules(facts);
         assert!(!rules.chunk_rule_read_the_cache());
@@ -512,6 +516,7 @@ mod tests {
             returns_to_system: true,
             memory_budget_bytes: 1 << 33,
             max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
         };
         let mut rules = EcsRules::with_rules(facts);
         // The default is not set: derived at one half of the cache.

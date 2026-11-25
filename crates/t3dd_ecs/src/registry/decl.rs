@@ -6,6 +6,7 @@ use core::any::{Any, TypeId};
 use t3dd_alloc::MemoryAccount;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
+use crate::deferred::values::{ValueQueue, value_queue_cloned_for, value_queue_for};
 use crate::entity::keyed::{KeyedColumn, keyed_column_for};
 use crate::entity::pairs::{PairColumn, pair_column_for};
 use crate::registry::detached::{DetachedColumn, detached_cloned_for, detached_moved_for};
@@ -131,6 +132,9 @@ pub(crate) struct ComponentOps {
     pub(crate) keyed: fn(u32, MemoryAccount) -> Box<dyn KeyedColumn>,
     /// A store of pairs, for a type of link.
     pub(crate) pairs: fn(u32, MemoryAccount) -> Box<dyn PairColumn>,
+    /// The queue of the values of the type a deferred writer records (docs/design/ecs.md
+    /// §3.8), made in its lane at its first use.
+    pub(crate) queue: fn() -> Box<dyn ValueQueue>,
     /// A column outside any archetype.
     pub(crate) detached: fn() -> Box<dyn DetachedColumn>,
     /// The value of the group key, from a value of the type behind `Any`.
@@ -175,13 +179,20 @@ impl ComponentDecl {
     /// them (`EcsError::NotCopyable`): a type of role `authored` is declared by
     /// `of_cloneable`.
     pub const fn of<T: Reflected>() -> Self {
-        Self::with_ops(T::TYPE_DESC, ops_of::<T>(detached_moved_for::<T>))
+        Self::with_ops(
+            T::TYPE_DESC,
+            ops_of::<T>(detached_moved_for::<T>, value_queue_for::<T>),
+        )
     }
 
     /// The declaration of `T`, whose detached column copies rows (`Clone`): what the
-    /// derivation writes for a type of role `authored`.
+    /// derivation writes for a type of role `authored`. Its values recorded by a deferred
+    /// writer copy too (a creation of many entities from one model).
     pub const fn of_cloneable<T: Reflected + Clone>() -> Self {
-        Self::with_ops(T::TYPE_DESC, ops_of::<T>(detached_cloned_for::<T>))
+        Self::with_ops(
+            T::TYPE_DESC,
+            ops_of::<T>(detached_cloned_for::<T>, value_queue_cloned_for::<T>),
+        )
     }
 
     /// The parts every declaration starts from.
@@ -330,14 +341,18 @@ impl core::fmt::Debug for ComponentDecl {
     }
 }
 
-/// The functions of `T`, with the detached column given.
-const fn ops_of<T: Reflected>(detached: fn() -> Box<dyn DetachedColumn>) -> ComponentOps {
+/// The functions of `T`, with the detached column and the queue of values given.
+const fn ops_of<T: Reflected>(
+    detached: fn() -> Box<dyn DetachedColumn>,
+    queue: fn() -> Box<dyn ValueQueue>,
+) -> ComponentOps {
     ComponentOps {
         type_id: TypeId::of::<T>,
         size: size_of::<T>(),
         column: column_for::<T>,
         keyed: keyed_column_for::<T>,
         pairs: pair_column_for::<T>,
+        queue,
         detached,
         group_of: None,
         group_type: None,

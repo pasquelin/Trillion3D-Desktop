@@ -360,8 +360,32 @@ impl ArchetypeLayout {
         );
     }
 
+    /// Empties the layout at once, every row freed without a move (a destruction of the whole
+    /// archetype, docs/design/ecs.md §3.19): its chunks go to the reserve, the last chunk of the
+    /// last group first, so that the next rows take the first chunk again; the lists of the
+    /// groups are kept with their room.
+    pub(super) fn clear(&mut self) {
+        for group in self.groups.drain(..).rev() {
+            for &slot in group.chunks.iter().rev() {
+                if let Some(state) = self.slots.get_mut(as_index(slot)) {
+                    *state = SlotState::Free;
+                }
+                if let Some(entities) = self.entities.get_mut(as_index(slot)) {
+                    entities.clear();
+                }
+                self.free_slots.push(slot);
+            }
+            let mut chunks = group.chunks;
+            chunks.clear();
+            self.spare_lists.push(chunks);
+        }
+        self.used_chunks = 0;
+        self.len = 0;
+        self.rebuild_sums();
+    }
+
     /// The key of the group of `row`.
-    fn group_key_of(&self, row: Row) -> Result<u128, EcsError> {
+    pub(super) fn group_key_of(&self, row: Row) -> Result<u128, EcsError> {
         match self.slots.get(as_index(row.place(self.shift).slot)) {
             Some(SlotState::Used { group, .. }) => Ok(*group),
             _ => Err(EcsError::NoSuchRow),

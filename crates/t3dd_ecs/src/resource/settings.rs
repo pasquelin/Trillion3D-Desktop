@@ -1,0 +1,104 @@
+//! The settings, seen from the world (docs/design/ecs.md §3.10; `reglages.md` §3.9): each set
+//! a system of the world reads is a resource of the world, its published copy, placed when its
+//! module is installed. A version of the settings is applied at step 1c of the step, in the
+//! node of the boundary: the changed fields of each copy are written, the version of the
+//! copies raised to the version of that node, which wakes the systems that read them, and the
+//! former texts leave in the buffer, to be freed off the frame. No resolution and no lookup by
+//! name there: the buffer is ranged by the rank of the set.
+
+use core::sync::atomic::Ordering;
+
+use t3dd_settings::{
+    FieldBits, PublishedCopies, SettingSetDecl, SettingSetValue, SettingsPublisher, TrackDelta,
+};
+
+use crate::entity::world::World;
+use crate::registry::error::EcsError;
+
+/// The copies of the settings of a world, by the rank of their set in the registry, with the
+/// fields the last version applied changed.
+#[derive(Default)]
+pub(crate) struct SettingsCopies {
+    sets: Vec<Option<Box<dyn SettingSetValue>>>,
+    changed: Vec<FieldBits>,
+}
+
+impl SettingsPublisher for World {
+    /// Step 1c: each changed field written into its copy, without allocation; the version of
+    /// the copies raised to the version of the node.
+    fn apply_delta(&mut self, delta: &mut TrackDelta) {
+        let Ok(mut copies) = self.cells.settings.try_borrow_mut() else {
+            // Read elsewhere: never inside the node of the boundary, an exclusive node; the
+            // buffer stays, unapplied, and is applied at the next step.
+            return;
+        };
+        let SettingsCopies { sets, changed } = &mut *copies;
+        for bits in changed.iter_mut() {
+            bits.clear();
+        }
+        let mut applied = false;
+        for run in 0..delta.set_count() {
+            let Some(at) = delta.set_rank(run) else {
+                continue;
+            };
+            let (Some(Some(copy)), Some(bits)) = (sets.get_mut(at), changed.get_mut(at)) else {
+                continue;
+            };
+            applied |= delta.apply_set(run, &mut **copy, bits).is_ok();
+        }
+        if applied {
+            self.cells
+                .settings_version
+                .fetch_max(self.version, Ordering::AcqRel);
+        }
+    }
+}
+
+impl World {
+    /// Places the copies of the settings the world reads, ranged by the rank of their set:
+    /// when the modules of the world are installed, out of a step.
+    pub fn install_settings(&mut self, copies: PublishedCopies) -> Result<(), EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        let sets = copies.into_sets();
+        let changed = sets
+            .iter()
+            .map(|set| {
+                FieldBits::for_fields(set.as_ref().map_or(0, |set| set.decl().settings.len()))
+            })
+            .collect();
+        *self
+            .cells
+            .settings
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)? = SettingsCopies { sets, changed };
+        self.cells
+            .settings_version
+            .fetch_max(self.version, Ordering::AcqRel);
+        Ok(())
+    }
+
+    /// Calls `f` with the copy of the settings of `set` and the fields the last version
+    /// applied changed; `false` when the world does not read that set.
+    pub fn with_settings(
+        &self,
+        set: &'static SettingSetDecl,
+        f: &mut dyn FnMut(&dyn SettingSetValue, &FieldBits),
+    ) -> Result<bool, EcsError> {
+        let copies = self
+            .cells
+            .settings
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        for (copy, bits) in copies.sets.iter().zip(copies.changed.iter()) {
+            if let Some(copy) = copy
+                && core::ptr::eq(copy.decl(), set)
+            {
+                f(&**copy, bits);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}

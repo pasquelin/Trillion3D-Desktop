@@ -12,7 +12,7 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::entity::EntityHandle;
 use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
 use crate::registry::decl::BundleValue;
-use crate::registry::detached::value_from_source;
+use crate::registry::detached::{DetachedColumn, DetachedVec, value_from_source};
 use crate::registry::error::EcsError;
 
 /// What the world calls on a keyed store, without knowing its type.
@@ -34,6 +34,14 @@ pub(crate) trait KeyedColumn: Any + Send + Sync {
     fn value_mut(&mut self, entity: EntityHandle) -> Option<&mut dyn Reflect>;
     /// The count of values.
     fn len(&self) -> usize;
+    /// Gives `entity` the row `source` of the detached column `from` (of `T`), the last row
+    /// of `from` taking its place there; returns whether it replaced one.
+    fn insert_detached(
+        &mut self,
+        entity: EntityHandle,
+        from: &mut dyn DetachedColumn,
+        source: u32,
+    ) -> Result<bool, EcsError>;
     /// Gives back the index pages left empty and the spare room of the dense array; returns
     /// the bytes given back.
     fn trim(&mut self) -> u64;
@@ -132,6 +140,19 @@ impl<T: Reflected> KeyedColumn for KeyedStore<T> {
 
     fn len(&self) -> usize {
         self.dense.len()
+    }
+
+    fn insert_detached(
+        &mut self,
+        entity: EntityHandle,
+        from: &mut dyn DetachedColumn,
+        source: u32,
+    ) -> Result<bool, EcsError> {
+        let from = (from as &mut dyn Any)
+            .downcast_mut::<DetachedVec<T>>()
+            .ok_or(EcsError::WrongType)?;
+        let value = from.take_row(source)?;
+        self.put(entity, value)
     }
 
     fn trim(&mut self) -> u64 {

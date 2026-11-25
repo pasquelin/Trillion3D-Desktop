@@ -22,6 +22,7 @@
 
 mod column;
 mod layout;
+mod replay;
 
 use core::any::Any;
 use core::mem;
@@ -43,6 +44,7 @@ use column::{Chunk, DenseStore, ErasedColumns};
 use layout::{ArchetypeLayout, SlotTaken};
 
 pub(crate) use column::ChunkMeta;
+pub(crate) use replay::{ReplaySource, SinkParts, SinkSlot, StoreOp, ValueAt, set_entity};
 
 /// A row of an archetype: the slot of its chunk and its offset in the chunk, packed in 32
 /// bits by the shift of the archetype.
@@ -389,6 +391,28 @@ impl Stores {
         columns.saturating_add(layouts)
     }
 
+    /// Gives back the chunks of the store of `key` in the free slots of each archetype past
+    /// the `keep` last ones (those the next rows take): a node of the step `trim`, by its
+    /// share, in parallel with the other stores; the lists of entities of the slots stay for
+    /// `World::trim`. Returns the bytes given back.
+    pub(crate) fn trim_store(&self, key: ComponentKey, keep: u32) -> Result<u64, EcsError> {
+        let layouts = self.layouts()?;
+        let mut store = self.store_mut(key)?;
+        let mut given_back = 0_u64;
+        for (at, layout) in layouts.iter().enumerate() {
+            let archetype = ArchetypeId(u32::try_from(at).map_err(|_| EcsError::Full)?);
+            let mut kept = 0_u32;
+            for &slot in layout.free_slots().iter().rev() {
+                if kept < keep {
+                    kept += 1;
+                    continue;
+                }
+                given_back = given_back.saturating_add(store.release_chunk(archetype, slot));
+            }
+        }
+        Ok(given_back)
+    }
+
     /// The store of `key` borrowed in shared mode, without waiting: what a task takes before
     /// borrowing its chunks.
     pub(crate) fn borrow_store(&self, key: ComponentKey) -> Result<StoreGuard<'_>, EcsError> {
@@ -644,6 +668,147 @@ impl Change<'_> {
             held_store(held, stores, key)?.take_into(archetype, row, last, None)?;
         }
         layout.free(row, last)
+    }
+
+    /// The version the change is made at.
+    pub(crate) fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The layout of `archetype`, to write.
+    fn layout_mut(&mut self, archetype: ArchetypeId) -> Result<&mut ArchetypeLayout, EcsError> {
+        self.layouts
+            .get_mut(archetype.index())
+            .ok_or(EcsError::UnknownArchetype)
+    }
+
+    /// The layout of `archetype`.
+    fn layout(&self, archetype: ArchetypeId) -> Result<&ArchetypeLayout, EcsError> {
+        self.layouts
+            .get(archetype.index())
+            .ok_or(EcsError::UnknownArchetype)
+    }
+
+    /// Takes a row of the group `group` of `archetype` for `entity` in the layout alone: the
+    /// node of plan decides the row; the columns make the new chunk later, when it returns a
+    /// new slot (`StoreOp::Ensure`).
+    pub(crate) fn place_row(
+        &mut self,
+        archetype: ArchetypeId,
+        group: u128,
+        entity: EntityHandle,
+    ) -> Result<(Row, Option<u32>), EcsError> {
+        let (row, taken) = self.layout_mut(archetype)?.allocate(group, entity)?;
+        Ok(match taken {
+            SlotTaken::Chunk(slot) => (row, Some(slot)),
+            SlotTaken::None => (row, None),
+        })
+    }
+
+    /// The last row of the group of `row` of `archetype`, which takes its place when it leaves.
+    pub(crate) fn last_of(&self, archetype: ArchetypeId, row: Row) -> Result<Row, EcsError> {
+        self.layout(archetype)?.last_of_group(row)
+    }
+
+    /// Frees `row` of `archetype` in the layout alone, `last` (its `last_of`) taking its
+    /// place: the columns replay the same move later (`StoreOp::Take`). Returns that move.
+    pub(crate) fn free_row(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        last: Row,
+    ) -> Result<Option<RowMove>, EcsError> {
+        self.layout_mut(archetype)?.free(row, last)
+    }
+
+    /// The value of the group key of the group of `row` of `archetype`; zero without a group
+    /// key.
+    pub(crate) fn group_at(&self, archetype: ArchetypeId, row: Row) -> Result<u128, EcsError> {
+        self.layout(archetype)?.group_key_of(row)
+    }
+
+    /// The count of rows of `archetype`.
+    pub(crate) fn rows_of(&self, archetype: ArchetypeId) -> Result<u32, EcsError> {
+        self.layout(archetype).map(ArchetypeLayout::len)
+    }
+
+    /// Calls `f` with the entity and the row of each row of `archetype`, in the order of its
+    /// rows.
+    pub(crate) fn rows_in_order(
+        &self,
+        archetype: ArchetypeId,
+        f: &mut dyn FnMut(EntityHandle, Row),
+    ) -> Result<(), EcsError> {
+        let layout = self.layout(archetype)?;
+        let shift = layout.shift();
+        let mut result = Ok(());
+        layout.chunks_in_order(&mut |slot, _| {
+            for (offset, &entity) in layout.chunk_entities(slot).iter().enumerate() {
+                let place = RowPlace {
+                    slot,
+                    offset: u32::try_from(offset).unwrap_or(u32::MAX),
+                };
+                match Row::from_place(place, shift) {
+                    Some(row) => f(entity, row),
+                    None => result = Err(EcsError::NoSuchRow),
+                }
+            }
+        });
+        result
+    }
+
+    /// Whether the switch of `row` of the column of `key` is on, its store held by the change.
+    pub(crate) fn switch(
+        &mut self,
+        key: ComponentKey,
+        archetype: ArchetypeId,
+        row: Row,
+    ) -> Result<bool, EcsError> {
+        self.store(key)?.switch(archetype, row)
+    }
+
+    /// Empties the layout of `archetype` at once (the whole archetype destroyed); the columns
+    /// replay it later (`StoreOp::Clear`).
+    pub(crate) fn clear_layout(&mut self, archetype: ArchetypeId) -> Result<(), EcsError> {
+        self.layout_mut(archetype)?.clear();
+        Ok(())
+    }
+
+    /// Swaps the layouts of `a` and `b` (of the same rows per chunk): the rows of one become
+    /// those of the other, without a move; the columns replay it later (`StoreOp::Swap`).
+    pub(crate) fn swap_layouts(&mut self, a: ArchetypeId, b: ArchetypeId) -> Result<(), EcsError> {
+        let (low, high) = if a.index() < b.index() {
+            (a.index(), b.index())
+        } else {
+            (b.index(), a.index())
+        };
+        if low == high {
+            return Ok(());
+        }
+        let (first, rest) = self.layouts.split_at_mut(high);
+        match (first.get_mut(low), rest.first_mut()) {
+            (Some(one), Some(other)) if one.shift() == other.shift() => {
+                mem::swap(one, other);
+                Ok(())
+            }
+            (Some(_), Some(_)) => Err(EcsError::WrongType),
+            _ => Err(EcsError::UnknownArchetype),
+        }
+    }
+
+    /// Pushes the row `source` of the detached column `from` at `row` (just taken) of the
+    /// column of `key`: a row of a creation batch moved into the world.
+    pub(crate) fn push_detached(
+        &mut self,
+        key: ComponentKey,
+        archetype: ArchetypeId,
+        row: Row,
+        from: &mut dyn crate::registry::detached::DetachedColumn,
+        source: u32,
+    ) -> Result<(), EcsError> {
+        let version = self.version;
+        self.store(key)?
+            .push_detached(archetype, row, version, from, source)
     }
 
     /// Makes room for `rows` rows more in `archetype`, in the group of key value `group`,

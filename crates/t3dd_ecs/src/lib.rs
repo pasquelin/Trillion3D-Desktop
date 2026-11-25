@@ -27,6 +27,16 @@
 //! - **The fingerprints**: `layout` and `content` for the whole world, and per component;
 //!   none reads a key of type, a size of chunk or an address.
 //!
+//! - **The deferred changes** (lot L5, `deferred`): what the systems record in their lanes
+//!   (`DeferredWriter`), in an order fixed without the machine, applied by the node of plan,
+//!   one node per store and the node "entities and log" (`apply_nodes`); the commands systems
+//!   send, run at the next boundary; the creation batches and their origin; the passage of
+//!   entities from one world to another (`World::extract`); the sum of floats in order.
+//! - **The resources and the events** (lot L5, `resource`, `event`): one datum per type, with
+//!   its version; the seed of the world and its generator without state (`Random`); the
+//!   players and the reads of the boundary; the copies of the settings; the rings of queues of
+//!   events by step, read by cursor.
+//!
 //! Without the options `rollback` and `replication`, a solo game pays nothing for them: a
 //! type `predicted` or `replicated` is static data and gets no row mark. No mutable static in
 //! this crate: the only counter of the process is the one that numbers the worlds.
@@ -48,6 +58,12 @@ pub mod spatial;
 pub mod stage;
 mod storage;
 
+pub use deferred::{
+    ApplyNodes, ApplyPoint, ApplyReport, AuthorityCheck, BatchProgress, CreationBatch,
+    DeferredWriter, EntityTarget, ExtractMode, ExtractReport, ExtractSelection, PendingRange,
+    QueryFilter, RecordCheck, ReduceInOrder, RemovedRowSink, SystemId, TrimNodes, WriterId,
+    apply_nodes, trim_nodes,
+};
 pub use entity::observer::{
     AppliedFrom, BatchOrigin, StructureKind, StructureObserver, StructureRecord,
 };
@@ -57,6 +73,7 @@ pub use entity::world::{
     WorldStatus,
 };
 pub use entity::{BundleVisitor, ComponentBundle, EntityHandle, PendingEntity, ReflectedValues};
+pub use event::{Event, EventDecl, EventInbox, EventKey, EventOutbox, EventReaderId};
 pub use fingerprint::{ComponentFilter, FingerprintForm, FingerprintsWritten, IdentityKeys};
 pub use identity::{
     AssetHandle, AssetId, AssetRef, Authority, CellKey, CellKey64, CellKey128, CellKeyText,
@@ -72,4 +89,8 @@ pub use registry::error::{CellKeyPart, EcsError, codes};
 pub use registry::frozen::{FrozenTypes, TypeRegistry};
 pub use registry::rules::{EcsFacts, EcsRules};
 pub use registry::{ArchetypeId, ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
+pub use resource::{
+    BoundaryReadsResource, PlayersResource, Random, Resource, ResourceDecl, ResourceKey,
+    ResourceRead, ResourceSet, ResourceWrite, RollbackCopy,
+};
 pub use storage::BlockIndex;

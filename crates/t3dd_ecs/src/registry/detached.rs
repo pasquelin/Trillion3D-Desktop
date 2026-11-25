@@ -42,10 +42,31 @@ pub trait DetachedColumn: Any + Send + Sync {
 }
 
 /// The detached column of `T`.
-struct DetachedVec<T> {
+pub(crate) struct DetachedVec<T> {
     rows: Vec<T>,
     /// The copy of a row, when `T` is `Clone`.
     clone_row: Option<fn(&T) -> T>,
+}
+
+impl<T> DetachedVec<T> {
+    /// Takes the row `row` out, the last row taking its place: what the world moves into its
+    /// storage (a creation batch applied).
+    pub(crate) fn take_row(&mut self, row: u32) -> Result<T, EcsError> {
+        let at = usize::try_from(row).map_err(|_| EcsError::NoSuchRow)?;
+        if at >= self.rows.len() {
+            return Err(EcsError::NoSuchRow);
+        }
+        Ok(self.rows.swap_remove(at))
+    }
+
+    /// Pushes `value`, last: what the world moves out of its storage.
+    pub(crate) fn push_row(&mut self, value: T) -> Result<(), EcsError> {
+        if u32::try_from(self.rows.len()).is_err() {
+            return Err(EcsError::Full);
+        }
+        self.rows.push(value);
+        Ok(())
+    }
 }
 
 /// A detached column of `T`, which moves its values but does not copy them.

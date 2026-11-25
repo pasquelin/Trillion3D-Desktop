@@ -251,6 +251,10 @@ impl World {
                 }
             }
         }
+        // The resources the nodes that ran write, other than the clock (lot L5).
+        if self.resources_written_in(step, executed) {
+            return true;
+        }
         if self.cells.log_unwritten_until.load(Ordering::Acquire) > step.start.0 {
             return true;
         }
@@ -260,9 +264,13 @@ impl World {
     }
 
     /// Leaves the step open without its write summary, after a fault of its run (the port of
-    /// end of the run, on the worker): the world is out of a step, a binding can be taken. Out
-    /// of a step, nothing changes.
+    /// end of the run, on the worker): the world is out of a step, a binding can be taken; the
+    /// deferred changes and the commands the systems of the step recorded are dropped, their
+    /// lanes keep their capacity (lot L5). Out of a step, nothing changes.
     pub fn abandon_step(&mut self) {
+        if self.step.is_some() {
+            self.drop_deferred();
+        }
         self.close_step();
     }
 
@@ -276,6 +284,8 @@ impl World {
             if let Ok(log) = self.cells.log.shared() {
                 log.end_step(self.cells.rules.log_max_bytes);
             }
+            // The queues of the events turn: the next step ranges in its own (lot L5).
+            self.cells.events.next_step();
         }
     }
 

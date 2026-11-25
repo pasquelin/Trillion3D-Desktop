@@ -159,7 +159,19 @@ pub mod codes {
         &STEP_OPEN,
         &VERSION_OUT_OF_STEP,
         &QUERY_REFUSED,
+        &BIND_WRONG_VALUE,
+        &NODE_INPUT_NOT_WORLD,
     ];
+
+    t3dd_base::error_code!(
+        /// A node of the world bound with a value that is not the binding of its world, or
+        /// run on another world than the one its graph was compiled for: the graph is refused.
+        pub BIND_WRONG_VALUE = "ecs.bind_wrong_value"
+    );
+    t3dd_base::error_code!(
+        /// An exclusive node of the world run with an owned input that is not a world.
+        pub NODE_INPUT_NOT_WORLD = "ecs.node_input_not_world"
+    );
 }
 
 /// Which part of a key of a cell is out of its bits.
@@ -279,6 +291,10 @@ pub enum EcsError {
         /// Why, in a sentence.
         reason: &'static str,
     },
+    /// `ecs.bind_wrong_value`.
+    BindWrongValue,
+    /// `ecs.node_input_not_world`.
+    NodeInputNotWorld,
 }
 
 impl From<ReflectError> for EcsError {
@@ -336,6 +352,8 @@ impl HasErrorCode for EcsError {
             Self::StepOpen => codes::STEP_OPEN,
             Self::VersionOutOfStep => codes::VERSION_OUT_OF_STEP,
             Self::QueryRefused { .. } => codes::QUERY_REFUSED,
+            Self::BindWrongValue => codes::BIND_WRONG_VALUE,
+            Self::NodeInputNotWorld => codes::NODE_INPUT_NOT_WORLD,
         }
     }
 }
@@ -418,6 +436,12 @@ impl fmt::Display for EcsError {
             Self::QueryRefused { ty, reason } => {
                 write!(f, "the query is refused (`{ty}`): {reason}")
             }
+            Self::BindWrongValue => f.write_str(
+                "a node of the world was bound with something other than the binding of its world, or run on another world",
+            ),
+            Self::NodeInputNotWorld => {
+                f.write_str("an exclusive node of the world was run with an input that is not a world")
+            }
         }
     }
 }
@@ -475,6 +499,8 @@ mod tests {
                 ty: "a.b",
                 reason: "a test",
             },
+            EcsError::BindWrongValue,
+            EcsError::NodeInputNotWorld,
         ];
         assert_eq!(all.len(), codes::ALL.len());
         for (error, code) in all.iter().zip(codes::ALL) {
