@@ -248,14 +248,7 @@ fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
     let reload = reload.result_as::<FileWritten>().ok_or("the files")?;
     assert_eq!(reload.changed, 0, "{reload:?}");
     // Migrated while already current: not written again, no copy kept.
-    let copies = |host: &Host| {
-        host.storage
-            .snapshot()
-            .keys()
-            .filter(|path| path.root == StorageRoot::Backup)
-            .count()
-    };
-    let before = copies(&host);
+    let before = host.kept_copies();
     let migrate = host.run(
         "setting.file.migrate",
         r#"{"path":"project:settings/project.toml"}"#,
@@ -263,7 +256,7 @@ fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
     assert_eq!(migrate.status, Status::Done, "{migrate:?}");
     let migrate = migrate.result_as::<MigrateResult>().ok_or("the report")?;
     assert!(migrate.file.files.is_empty(), "{migrate:?}");
-    assert_eq!(copies(&host), before);
+    assert_eq!(host.kept_copies(), before);
     Ok(())
 }
 

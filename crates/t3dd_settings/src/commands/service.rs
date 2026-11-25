@@ -217,7 +217,6 @@ impl SettingsService {
     pub fn apply(&mut self, invocation: u64, mut entry: SettingsEntry) -> ReplyOutcome {
         // A fact a call simulates stays simulated until `setting.fact.clear`: a value its
         // provider pushes meanwhile is the value of the machine, kept to give back.
-        // Rebuilt only when it names one; what goes is freed off the frame.
         // Taken out of the entry in place; what goes is freed off the frame.
         if let SettingsEntry::Facts(facts) = &mut entry
             && !self.simulated.is_empty()
@@ -506,6 +505,12 @@ impl SettingsService {
     /// Node S2, a call that held the file of `profile` stops before its work starts: the file
     /// is let go as it was, its change due when it was.
     pub(crate) fn unhold_user_file(&mut self, profile: Option<UserProfileId>) {
+        self.let_go_user_file(profile, None);
+    }
+
+    /// Lets the file of `profile` go: forgotten when it was held with no change to write,
+    /// otherwise its change stays due, never later than `due_by` when given.
+    fn let_go_user_file(&mut self, profile: Option<UserProfileId>, due_by: Option<Nanos>) {
         let Some(at) = self.users.iter().position(|save| save.profile == profile) else {
             return;
         };
@@ -513,6 +518,9 @@ impl SettingsService {
             self.users.swap_remove(at);
         } else if let Some(save) = self.users.get_mut(at) {
             save.writing = false;
+            if let Some(by) = due_by {
+                save.due = save.due.min(by);
+            }
         }
     }
 
@@ -546,16 +554,8 @@ impl SettingsService {
     /// is let go. A change made before or during the work stays due, never later than
     /// `setting.user_save_delay_ms` from now.
     pub fn release_user_file(&mut self, profile: Option<UserProfileId>) {
-        let delay = self.save_delay();
-        let Some(at) = self.users.iter().position(|save| save.profile == profile) else {
-            return;
-        };
-        if self.users[at].generation == 0 {
-            self.users.swap_remove(at);
-        } else if let Some(save) = self.users.get_mut(at) {
-            save.writing = false;
-            save.due = save.due.min(Nanos(self.now.0.saturating_add(delay)));
-        }
+        let by = Nanos(self.now.0.saturating_add(self.save_delay()));
+        self.let_go_user_file(profile, Some(by));
     }
 
     /// Node S2, the service's own write of `profile` cannot start for a cause that does not

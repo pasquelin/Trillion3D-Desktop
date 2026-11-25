@@ -292,8 +292,8 @@ fn get_pages_a_prefix() -> Outcome {
         "setting.get",
         &json!({"prefix": "calls.", "limit": 2, "cursor": next}).to_string(),
     );
-    let second = second.result_as::<GetResult>().ok_or("a page")?.clone();
-    let more = names(&second);
+    let second = second.result_as::<GetResult>().ok_or("a page")?;
+    let more = names(second);
     // The settings under the prefix, in the order of their names, in one page.
     let whole = host.run("setting.get", r#"{"prefix":"calls."}"#);
     let whole = whole.result_as::<GetResult>().ok_or("a page")?;
@@ -344,9 +344,9 @@ fn an_import_counts_each_refusal_once() -> Outcome {
     // One value posed, one its reading refuses (no number).
     let path = StoragePath::new(StorageRoot::User, "player/import.json").ok_or("a path")?;
     let text = "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.title\":\"ok\",\"calls.steps\":\"x\"}}";
-    if host.storage.write(&path, text.as_bytes()).is_err() {
-        return Err("the file is written".into());
-    }
+    host.storage
+        .write(&path, text.as_bytes())
+        .map_err(|_| "the file is written")?;
     let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
     let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
     assert_eq!(import.posed, 1, "{import:?}");

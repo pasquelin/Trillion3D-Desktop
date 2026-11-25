@@ -117,8 +117,8 @@ impl ProfileCompiler {
         prepared.shape = Some(Box::new(self.recompile(own)));
     }
 
-    /// Compiles again the shape of the files it holds, as they are, no file taken in: what
-    /// `setting.profile.check` reads, off the frame, without a copy of a file.
+    /// Compiles again the shape of the files it holds, as they are, no file taken in, with the
+    /// settings of the registry `own` as they are now: off the frame, without a copy of a file.
     pub fn recompile(&mut self, own: &RegistrySettings) -> CompiledShape {
         self.shadow.own.clone_from(own);
         self.compile_held()

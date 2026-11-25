@@ -392,21 +392,14 @@ fn a_write_of_the_same_text_keeps_the_file() -> Outcome {
     assert_eq!(set.status, Status::Done, "{set:?}");
     let first = host.run("setting.user.save", "{}");
     assert!(first.result_as::<UserSaved>().ok_or("the answer")?.written);
-    let copies = |host: &Host| {
-        host.storage
-            .snapshot()
-            .keys()
-            .filter(|path| path.root == StorageRoot::Backup)
-            .count()
-    };
-    let before = copies(&host);
+    let before = host.kept_copies();
     // Nothing changed: not written again, no copy kept.
     let again = host.run("setting.user.save", "{}");
     assert!(
         !again.result_as::<UserSaved>().ok_or("the answer")?.written,
         "{again:?}"
     );
-    assert_eq!(copies(&host), before);
+    assert_eq!(host.kept_copies(), before);
     Ok(())
 }
 

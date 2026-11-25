@@ -607,6 +607,15 @@ impl Host {
             .and_then(|bytes| String::from_utf8(bytes).ok())
     }
 
+    /// The copies of former versions the storage keeps.
+    pub fn kept_copies(&self) -> usize {
+        self.storage
+            .snapshot()
+            .keys()
+            .filter(|path| path.root == StorageRoot::Backup)
+            .count()
+    }
+
     /// Writes `text` at `path`, as a person editing the file by hand.
     #[cfg(feature = "author-files")]
     pub fn put(&self, path: &StoragePath, text: &str) {

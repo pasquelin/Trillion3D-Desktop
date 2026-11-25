@@ -491,6 +491,7 @@ pub(crate) fn import_run(
         .and_then(|import| Some((import.read.paths.first()?.1.clone(), import.read.limits)))
         .ok_or_else(internal)?;
     let text = read_existing(ctx, &path, &limits)?;
+    let dry_run = ctx.dry_run();
     let import = ctx
         .handed()
         .and_then(|handed| handed.downcast_mut::<ImportRead>())
@@ -506,7 +507,7 @@ pub(crate) fn import_run(
     // In a dry run, the entries the reading refused, said whole; the end applied adds those the
     // registry would refuse. A real run swaps the file in, whose answer gives every refusal,
     // the reading's included: none is said twice.
-    result.refused = if ctx.dry_run() {
+    result.refused = if dry_run {
         prepared
             .errors
             .iter()
@@ -515,10 +516,6 @@ pub(crate) fn import_run(
     } else {
         Vec::new()
     };
-    let import = ctx
-        .handed()
-        .and_then(|handed| handed.downcast_mut::<ImportRead>())
-        .ok_or_else(internal)?;
     import.prepared = Some(Box::new(prepared));
     Ok(JobStep::Done)
 }

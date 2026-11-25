@@ -125,11 +125,12 @@ pub mod commands {
         };
     }
 
-    /// The faults of a file read: not readable, of a newer engine, of an unknown format, of
-    /// the author in a build without them.
-    macro_rules! file_codes {
-        ($($more:path),* $(,)?) => {
-            codes_of![
+    /// The faults of a file read (not readable, of a newer engine, of an unknown format, of
+    /// the author in a build without them), written once: added to the list the macro `$list`
+    /// makes, then `$more`.
+    macro_rules! with_file_codes {
+        ($list:ident; $($more:path),* $(,)?) => {
+            $list![
                 codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
                 codes::AUTHOR_FILES_ABSENT, $($more),*
             ]
@@ -140,10 +141,9 @@ pub mod commands {
     /// write cut and not resumable, a value refused once written.
     macro_rules! author_codes {
         ($($more:path),* $(,)?) => {
-            write_codes![
-                codes::FILE_INVALID, codes::FILE_VERSION_TOO_NEW, codes::FILE_FORMAT_UNKNOWN,
-                codes::AUTHOR_FILES_ABSENT, t3dd_command::codes::WRITE_TORN,
-                codes::WRITTEN_NOT_APPLIED, $($more),*
+            with_file_codes![
+                write_codes; t3dd_command::codes::WRITE_TORN, codes::WRITTEN_NOT_APPLIED,
+                $($more),*
             ]
         };
     }
@@ -155,17 +155,15 @@ pub mod commands {
     /// A write of a value.
     const WRITE: &[&ErrorCode] = write_codes![];
     /// A write of the values a file holds, which it reads.
-    const WRITE_FROM_FILE: &[&ErrorCode] = write_codes![
-        codes::FILE_INVALID,
-        codes::FILE_VERSION_TOO_NEW,
-        codes::FILE_FORMAT_UNKNOWN,
-        codes::AUTHOR_FILES_ABSENT
-    ];
+    const WRITE_FROM_FILE: &[&ErrorCode] = with_file_codes![write_codes;];
     /// A file read.
-    const READS_FILE: &[&ErrorCode] = file_codes![codes::WRONG_TYPE];
+    const READS_FILE: &[&ErrorCode] = with_file_codes![codes_of; codes::WRONG_TYPE];
     /// A file written.
-    const WRITES_FILE: &[&ErrorCode] =
-        file_codes![codes::WRONG_TYPE, t3dd_command::codes::WRITE_TORN];
+    const WRITES_FILE: &[&ErrorCode] = with_file_codes![
+        codes_of;
+        codes::WRONG_TYPE,
+        t3dd_command::codes::WRITE_TORN
+    ];
     /// Facts given as on the command line.
     const FACTS: &[&ErrorCode] = codes_of![
         codes::FACT_UNKNOWN,
@@ -174,11 +172,8 @@ pub mod commands {
     ];
     /// A read of settings, or a preview: a name, the files of the form, facts given, a
     /// registry frozen from them.
-    const GET: &[&ErrorCode] = read_codes![
-        codes::FILE_INVALID,
-        codes::FILE_VERSION_TOO_NEW,
-        codes::FILE_FORMAT_UNKNOWN,
-        codes::AUTHOR_FILES_ABSENT,
+    const GET: &[&ErrorCode] = with_file_codes![
+        read_codes;
         codes::WRONG_TYPE,
         codes::FACT_UNKNOWN,
         codes::ARGUMENT_INVALID,
@@ -191,11 +186,8 @@ pub mod commands {
     /// A user profile made.
     const USER_CREATE: &[&ErrorCode] = codes_of![codes::USER_PROFILE_EXISTS];
     /// The file of the player written.
-    const USER_SAVE: &[&ErrorCode] = read_codes![
-        codes::FILE_INVALID,
-        codes::FILE_VERSION_TOO_NEW,
-        codes::FILE_FORMAT_UNKNOWN,
-        codes::AUTHOR_FILES_ABSENT,
+    const USER_SAVE: &[&ErrorCode] = with_file_codes![
+        read_codes;
         codes::WRONG_TYPE,
         t3dd_command::codes::WRITE_TORN
     ];
