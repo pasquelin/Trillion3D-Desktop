@@ -1877,4 +1877,94 @@ object = "1f2c4a1b7e3d5f60-000000000000002a"
         );
         Ok(())
     }
+
+    /// A pulse: the working state of its module, not written by the author.
+    #[derive(Clone, Debug, PartialEq, Default, t3dd_reflect::Reflect)]
+    #[reflect(name = "test.pulse")]
+    struct Pulse {
+        phase: f32,
+    }
+
+    impl Component for Pulse {
+        const DECL: &'static t3dd_ecs::ComponentDecl =
+            &t3dd_ecs::ComponentDecl::of_cloneable::<Pulse>();
+    }
+
+    static PULSE_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
+        module: "test",
+        components: &[Pulse::DECL],
+    };
+
+    #[test]
+    fn projection_diff_compares_only_authored_components() -> Outcome {
+        let mut registry = t3dd_ecs::TypeRegistry::new();
+        registry.declare(&PULSE_TYPES);
+        let types = registry.freeze()?;
+        let migrations = migrations()?;
+        let text = r#"format = "t3dd.scene.v1"
+id = "1f2c4a1b7e3d5f60-0000000000000001"
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002a"
+name = "Beacon"
+
+[object."test.pulse@1"]
+phase = 0.5
+"#;
+        let document = document_of(text, &context(&types, &migrations))?;
+        let key = document.key().ok_or("a document with an identity")?;
+        let sources = Sources(vec![document]);
+        let mut resolution = Resolution::new();
+        Resolver::new().resolve(
+            key,
+            &ResolveContext {
+                sources: &sources,
+                types: &types,
+                migrations: &migrations,
+                limits: ResolveLimits {
+                    max_depth: 32,
+                    decoded_keep_ratio: 1,
+                },
+                expanded: &[],
+            },
+            &mut resolution,
+        )?;
+        // The entity carries no pulse, or another one: neither said missing nor compared.
+        let mut world = World::new(&types, &rules())?;
+        let beacon = world.create_now(&mut ReflectedValues(&[]))?;
+        world.insert_now(beacon, StableIdentity(id(0x2a)))?;
+        let found = differences(&resolution, &sources, &world)?;
+        assert!(found.is_empty(), "{found:?}");
+        world.insert_now(beacon, Pulse { phase: 0.75 })?;
+        let found = differences(&resolution, &sources, &world)?;
+        assert!(found.is_empty(), "{found:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn conflicts_of_an_open_document_are_said_without_a_line() -> Outcome {
+        let (types, migrations) = (types()?, migrations()?);
+        let conflicted = format!(
+            "{}\n[[merge_conflict]]\nkind = \"field\"\nobject = \"1f2c4a1b7e3d5f60-000000000000002a\"",
+            canonical(CRATE_DOCUMENT)?
+        );
+        let document = document_of(&conflicted, &context(&types, &migrations))?;
+        let mut out = Validation::new();
+        out.add_conflicts(document.head());
+        let conflicts: Vec<_> = out
+            .remarks()
+            .of(codes::CONFLICTS_PRESENT)
+            .map(|remark| (out.remarks().subject(remark), remark.spot))
+            .collect();
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+        let (kind, spot) = conflicts.first().ok_or("the conflict")?;
+        assert_eq!(*kind, "field");
+        // No text read again: no line, the object named.
+        assert_eq!((spot.line, spot.column), (0, 0));
+        assert_eq!(spot.object, object(0x2a));
+        assert!(!out.passed(), "said, never judged");
+        out.judge(&[DenyRule::Sort(RemarkSort::MergeConflict)]);
+        assert!(!out.passed());
+        Ok(())
+    }
 }
