@@ -11,10 +11,13 @@
 //! free ──(lot of steps)──► written ──(lot back)──► published ──(taken by an image)──► read ──(image back)──► free
 //! ```
 //!
-//! No stage waits for another: without a free slot, the next lot of steps takes back the last
-//! slot published and not yet taken, and adds its steps to it; the only back-pressure is the
-//! count of steps published and not taken, which the track's clock keeps under
-//! `max_pending_ticks`. With several output stages, a published slot passes through them in
+//! No stage waits for another, and the simulation never waits for the output: one free slot
+//! stays in reserve (`frame.md` amendment 9, point 27). A lot of steps takes a free slot only
+//! when more than one is free, or when no slot published and not yet taken can be continued;
+//! otherwise it takes back the last slot published and not yet taken, and adds its steps to
+//! it. So an image never takes every slot, and a long image never holds the steps. The only
+//! back-pressure is the count of steps published and not taken, which the track's clock keeps
+//! under `max_pending_ticks`. With several output stages, a published slot passes through them in
 //! their order, each image taking what the stage before has read; without any stage, a slot
 //! is free again as soon as it is published.
 
@@ -143,6 +146,17 @@ impl FrameRing {
         self.slots
     }
 
+    /// Grows the ring to `slots` slots, new ones free and reserved now: when a stage is added,
+    /// off the steady state (amendment 9, point 27). Never shrinks.
+    pub fn grow_to(&mut self, slots: usize) {
+        while self.slots < slots {
+            self.free.push(FrameSlot::new(self.track, self.capacity));
+            self.slots += 1;
+        }
+        self.waiting
+            .reserve(self.slots.saturating_sub(self.waiting.len()));
+    }
+
     /// The steps a slot holds at most.
     pub fn capacity(&self) -> usize {
         self.capacity
@@ -164,28 +178,40 @@ impl FrameRing {
         self.waiting.len()
     }
 
-    /// A slot for a lot of steps from `first`: a free one, emptied; without one, the last
-    /// published and not yet taken by any stage, to which the lot adds its steps (its steps
-    /// leave the count of pending ones while it is written). `None` when every slot is in a
-    /// lot: the lot waits for an image to give one back.
+    /// A slot for a lot of steps from `first` (amendment 9, point 27): a free one, emptied,
+    /// when more than one is free; otherwise the last published and not yet taken by any
+    /// stage, to which the lot adds its steps (its steps leave the count of pending ones while
+    /// it is written); the last free one only when none can be continued. `None` when every
+    /// slot is in a lot or an image.
     #[inline]
     pub fn take_for_steps(&mut self, first: TickIndex) -> Option<FrameSlot> {
-        if let Some(mut slot) = self.free.pop() {
-            slot.restart(first);
-            return Some(slot);
+        if self.free.len() > 1 {
+            return self.take_free(first);
         }
         // With several stages, a slot read by the first and waiting for the next may stand
         // behind it: the one continued is the last waiting for the first stage.
-        let (at, _) = self
+        let continued = self
             .waiting
             .iter()
             .enumerate()
             .rev()
             .find(|(_, waiting)| waiting.stage == 0)
-            .filter(|(_, waiting)| waiting.slot.end() == first)?;
+            .filter(|(_, waiting)| waiting.slot.end() == first)
+            .map(|(at, _)| at);
+        let Some(at) = continued else {
+            return self.take_free(first);
+        };
         let waiting = self.waiting.remove(at)?;
         self.pending_ticks = self.pending_ticks.saturating_sub(waiting.slot.ticks());
         Some(waiting.slot)
+    }
+
+    /// A free slot, emptied for a lot from `first`.
+    #[inline]
+    fn take_free(&mut self, first: TickIndex) -> Option<FrameSlot> {
+        let mut slot = self.free.pop()?;
+        slot.restart(first);
+        Some(slot)
     }
 
     /// The slot of a lot of steps back: published for the first stage, or free at once when
@@ -312,25 +338,29 @@ mod tests {
     }
 
     #[test]
-    fn without_a_free_slot_the_last_published_is_continued() {
+    fn without_a_free_slot_to_spare_the_last_published_is_continued() {
         let mut ring = FrameRing::new(TRACK, 2, 16);
-        let mut first = TickIndex(0);
-        for _ in 0..2 {
-            let Some(mut slot) = ring.take_for_steps(first) else {
-                panic!("a slot");
-            };
-            assert!(slot.close_tick(1).is_ok());
-            first = slot.end();
-            ring.publish(slot, 1);
-        }
-        let Some(mut slot) = ring.take_for_steps(first) else {
+        let Some(mut slot) = ring.take_for_steps(TickIndex(0)) else {
+            panic!("a free slot");
+        };
+        assert!(slot.close_tick(1).is_ok());
+        ring.publish(slot, 1);
+        // One free slot left: it stays in reserve, the published one is continued.
+        let Some(mut slot) = ring.take_for_steps(TickIndex(1)) else {
             panic!("the last published, continued");
         };
         assert_eq!(slot.ticks(), 1);
-        assert_eq!(ring.pending_ticks(), 1);
+        assert_eq!(ring.free_slots(), 1, "the reserve");
+        assert_eq!(ring.pending_ticks(), 0);
         assert!(slot.close_tick(2).is_ok());
         ring.publish(slot, 1);
-        assert_eq!(ring.pending_ticks(), 3);
+        assert_eq!(ring.pending_ticks(), 2);
+        // Nothing to continue (a step that does not follow): the reserve is taken.
+        let Some(slot) = ring.take_for_steps(TickIndex(7)) else {
+            panic!("the reserve");
+        };
+        assert_eq!(slot.first(), TickIndex(7));
+        assert_eq!(ring.free_slots(), 0);
         let mut full = FrameSlot::new(TRACK, 1);
         assert!(full.close_tick(0).is_ok());
         assert_eq!(full.close_tick(1), Err(SegmentIndexFull));
@@ -375,5 +405,37 @@ mod tests {
         // A step that does not follow it continues nothing.
         ring.publish(continued, 2);
         assert!(ring.take_for_steps(TickIndex(5)).is_none());
+    }
+
+    /// An image takes every slot published: the reserve is what the next lot finds, so a
+    /// long image never holds the steps (`frame.md` amendment 9, point 27).
+    #[test]
+    fn an_image_never_takes_the_reserve() {
+        let mut ring = FrameRing::new(TRACK, 3, 16);
+        let mut first = TickIndex(0);
+        // Four lots while no image runs: two slots published, one kept free.
+        for _ in 0..4 {
+            let Some(mut slot) = ring.take_for_steps(first) else {
+                panic!("a slot");
+            };
+            assert!(slot.close_tick(slot.ticks() + 1).is_ok());
+            first = TickIndex(first.0 + 1);
+            ring.publish(slot, 1);
+        }
+        assert_eq!(ring.waiting_slots(), 2);
+        assert_eq!(ring.free_slots(), 1);
+        // A long image takes both; the next lot finds the reserve.
+        let mut taken = Vec::new();
+        ring.take_for_image(0, 1, |slot| {
+            taken.push(slot);
+            Ok(())
+        });
+        assert_eq!(taken.len(), 2);
+        assert!(ring.take_for_steps(first).is_some(), "never blocked");
+        // Grown when a stage is added: new free slots.
+        let mut ring = FrameRing::new(TRACK, 3, 16);
+        ring.grow_to(4);
+        assert_eq!(ring.slots(), 4);
+        assert_eq!(ring.free_slots(), 4);
     }
 }

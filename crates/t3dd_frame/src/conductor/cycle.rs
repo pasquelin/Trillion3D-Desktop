@@ -735,7 +735,7 @@ impl FrameConductor {
         let entry = TrackEntry {
             carrier: Some(carrier),
             slots,
-            ring: FrameRing::new(id, self.settings.pipeline_slots, pending),
+            ring: FrameRing::new(id, self.pipeline_slots().1, pending),
             version_base: VersionBase::default(),
             flight: None,
             hook: None,
@@ -858,7 +858,7 @@ impl FrameConductor {
     fn image_slots(&self) -> usize {
         self.tracks
             .capacity()
-            .saturating_mul(self.settings.pipeline_slots.max(2))
+            .saturating_mul(self.pipeline_slots().1)
     }
 
     /// Room for every track and stage in what the main service lot and the images carry:
@@ -930,6 +930,14 @@ impl FrameConductor {
             retry_at: None,
         });
         self.master = self.find_phase_master();
+        // One slot more per stage: the rings grow now, off the frame (amendment 9, point 27).
+        let slots = self.pipeline_slots().1;
+        for entry in self.entries.iter_mut().flatten() {
+            entry.ring.grow_to(slots);
+            if let Some((_, ring)) = entry.pending_raise.as_mut() {
+                ring.grow_to(slots);
+            }
+        }
         self.spare_returns.push(SettingsReturns::new(
             self.settings.settings_mailbox_slots.saturating_mul(2),
         ));
@@ -1069,6 +1077,14 @@ impl FrameConductor {
     /// The output stages added.
     pub fn stage_count(&self) -> usize {
         self.stages.len()
+    }
+
+    /// The slots of the ring of each track: the value of `frame.pipeline.slots` asked, and
+    /// the value in effect, at least 2 + the stages (amendment 9, point 27: one slot stays in
+    /// reserve, one more per stage beyond the first). `frame.status` (frame-L6) shows both.
+    pub fn pipeline_slots(&self) -> (usize, usize) {
+        let asked = self.settings.pipeline_slots;
+        (asked, asked.max(2usize.saturating_add(self.stages.len())))
     }
 
     /// The port of end the conductor registered at its start.
