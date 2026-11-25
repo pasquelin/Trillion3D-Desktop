@@ -32,6 +32,7 @@ use crate::registry::detached::DetachedColumn;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
+use crate::storage::Change;
 
 /// A section of a creation batch: one archetype.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -620,20 +621,19 @@ impl World {
             let Some(&(section, first, rows)) = batch.spans.get(at) else {
                 continue;
             };
-            for row in first..first.saturating_add(rows) {
-                self.apply_row(batch, section, row, records, progress)?;
-            }
+            self.apply_span(batch, section, (first, rows), records, progress)?;
         }
         Ok(())
     }
 
-    /// Applies the row `row` of `section`: its entity created, its values moved out of the
-    /// detached columns (the last row of the section taking its place there).
-    fn apply_row(
+    /// Applies the rows `first..first + rows` of `section`. What is the same for every row of
+    /// the span is done once: the change of structure opened, the archetype read, the reading
+    /// of the group and of the identity found, the versions of the types raised at the end.
+    fn apply_span(
         &mut self,
         batch: &mut CreationBatch,
         section_id: SectionId,
-        row: u32,
+        (first, rows): (u32, u32),
         records: &mut Vec<StructureRecord>,
         progress: &mut BatchProgress,
     ) -> Result<(), EcsError> {
@@ -642,180 +642,75 @@ impl World {
             sections, births, ..
         } = batch;
         let section_index = section_id.index();
-        let row_index = usize::try_from(row).map_err(|_| EcsError::Full)?;
-        let (position, archetype, reserved) = {
-            let section = sections.get(section_index).ok_or(EcsError::NoSuchRow)?;
-            let position = *section.at.get(row_index).ok_or(EcsError::NoSuchRow)?;
-            if position == u32::MAX {
-                return Ok(());
-            }
-            (
-                position,
-                section.archetype.ok_or(EcsError::NoSuchRow)?,
-                section.reserved,
-            )
-        };
-        // The identity first: a row whose identity is held already is refused, its values
-        // dropped.
-        let identity = {
-            let section = sections.get(section_index).ok_or(EcsError::NoSuchRow)?;
-            match cells
-                .stable_key
-                .and_then(|key| section.keys.binary_search(&key).ok())
-            {
-                Some(at) => section
-                    .columns
-                    .get(at)
-                    .and_then(|column| column.row(position))
-                    .and_then(value_as::<StableIdentity>)
-                    .map(|identity| identity.0),
-                None => None,
-            }
-        };
-        let taken = match identity {
-            Some(id) => cells.index()?.find(id).is_some(),
-            None => false,
-        };
-        if taken {
-            progress.rows_applied = progress.rows_applied.saturating_add(1);
-            progress.identities_refused = progress.identities_refused.saturating_add(1);
-            self.batch_counters.identities_refused =
-                self.batch_counters.identities_refused.saturating_add(1);
-            t3dd_journal::journal!(
-                warn,
-                "ecs",
-                "world.identity_refused: a row of a batch holds a stable identity already held"
-            );
-            let section = sections.get_mut(section_index).ok_or(EcsError::NoSuchRow)?;
-            for column in &mut section.columns {
-                column.swap_remove(position)?;
-            }
-            if reserved && let Some(&handle) = section.handles.get(row_index) {
-                cells.entities_mut()?.release(handle)?;
-            }
-            if let Some(handle) = section.handles.get_mut(row_index) {
-                *handle = EntityHandle::DANGLING;
-            }
-            return settle(section, row_index, position);
-        }
-        // The handle before any row moves: a handle given as reserved that is not refuses the
-        // row with nothing changed.
-        let handle = {
-            let mut entities = cells.entities_mut()?;
-            let section = sections.get_mut(section_index).ok_or(EcsError::NoSuchRow)?;
-            if reserved {
-                let handle = section.handle(row);
-                if entities.locate(handle) != Err(EcsError::Reserved) {
-                    return Err(EcsError::WrongType);
-                }
-                handle
-            } else {
-                let handle = entities.reserve()?;
-                if section.handles.len() <= row_index {
-                    section
-                        .handles
-                        .resize(row_index + 1, EntityHandle::DANGLING);
-                }
-                if let Some(slot) = section.handles.get_mut(row_index) {
-                    *slot = handle;
-                }
-                handle
-            }
-        };
+        let section = sections.get(section_index).ok_or(EcsError::NoSuchRow)?;
+        let archetype = section.archetype.ok_or(EcsError::NoSuchRow)?;
         let mut change = cells.stores.begin_change(self.version)?;
         let graph = cells.archetypes()?;
         let described = graph.get(archetype)?;
-        let group = match described.group_key() {
-            Some(group_key) => {
-                let section = sections.get(section_index).ok_or(EcsError::NoSuchRow)?;
-                let group_of = cells
+        let grouping = match described.group_key() {
+            Some(group_key) => Some((
+                section
+                    .keys
+                    .binary_search(&group_key)
+                    .map_err(|_| EcsError::NoComponent)?,
+                cells
                     .types
                     .decl(group_key)?
                     .ops()
                     .group_of
-                    .ok_or(EcsError::WrongType)?;
-                let at = section
-                    .keys
-                    .binary_search(&group_key)
-                    .map_err(|_| EcsError::NoComponent)?;
-                section
-                    .columns
-                    .get(at)
-                    .and_then(|column| column.row(position))
-                    .and_then(|value| group_of(value as &dyn Any))
-                    .ok_or(EcsError::WrongType)?
-            }
-            None => 0,
+                    .ok_or(EcsError::WrongType)?,
+            )),
+            None => None,
         };
-        let new_row = change.allocate_row(archetype, described.columns(), group, handle)?;
-        let section_keys_len = sections
-            .get(section_index)
-            .map_or(0, |section| section.keys.len());
-        for at in 0..section_keys_len {
-            let key = sections
-                .get(section_index)
-                .and_then(|section| section.keys.get(at).copied())
-                .ok_or(EcsError::NoSuchRow)?;
-            let decl = cells.types.decl(key)?;
-            // The local references of the value replaced by the handles of the batch.
-            if cells
-                .deferred
-                .references
-                .get(key.index())
-                .copied()
-                .unwrap_or(false)
-            {
-                let (before, rest) = sections.split_at_mut(section_index);
-                let (section, after) = rest.split_first_mut().ok_or(EcsError::NoSuchRow)?;
-                if let Some(value) = section
-                    .columns
-                    .get_mut(at)
-                    .and_then(|column| column.row_mut(position))
-                {
-                    let view = SectionsView {
-                        before,
-                        current: &section.handles,
-                        after,
-                    };
-                    replace_references(value, &|handle| view.resolve(handle));
-                }
-            }
-            let section = sections.get_mut(section_index).ok_or(EcsError::NoSuchRow)?;
-            let column = section.columns.get_mut(at).ok_or(EcsError::NoSuchRow)?;
-            match decl.storage {
-                Storage::Dense if cells.stores.has_store(key) => {
-                    change.push_detached(key, archetype, new_row, &mut **column, position)?;
-                }
-                Storage::Dense => column.swap_remove(position)?,
-                Storage::Keyed => {
-                    cells
-                        .keyed(key)?
-                        .try_borrow_mut()
-                        .map_err(|_| EcsError::Busy)?
-                        .insert_detached(handle, &mut **column, position)?;
-                    change.touch(&[key]);
+        let span = Span {
+            index: section_index,
+            archetype,
+            columns: described.columns(),
+            reserved: section.reserved,
+            identity: cells
+                .stable_key
+                .and_then(|key| section.keys.binary_search(&key).ok()),
+            grouping,
+        };
+        let mut placed = 0_u32;
+        let mut refused = 0_u32;
+        let mut outcome = Ok(());
+        for row in first..first.saturating_add(rows) {
+            match apply_row(cells, &span, &mut change, sections, row, records) {
+                Ok(RowDone::Placed) => placed = placed.saturating_add(1),
+                Ok(RowDone::Refused) => refused = refused.saturating_add(1),
+                Ok(RowDone::Before) => {}
+                Err(error) => {
+                    outcome = Err(error);
+                    break;
                 }
             }
         }
-        change.touch(described.by_name());
+        // The versions of the types, raised once for the rows placed.
+        if placed > 0 {
+            change.touch(described.by_name());
+            if let Some(section) = sections.get(section_index) {
+                for &key in &section.keys {
+                    if cells.types.decl(key)?.storage == Storage::Keyed {
+                        change.touch(&[key]);
+                    }
+                }
+            }
+        }
         drop(graph);
         drop(change);
-        cells.entities_mut()?.place_reserved(
-            handle,
-            Location {
-                archetype,
-                row: new_row,
-            },
-        )?;
-        if let Some(id) = identity {
-            cells.index_mut()?.insert(id, handle)?;
-        }
-        records.push(StructureRecord::new(handle, None, StructureKind::Create, 0));
-        // Counted once the entity is placed: the range of the births never overruns.
-        *births = births.saturating_add(1);
-        progress.rows_applied = progress.rows_applied.saturating_add(1);
-        let section = sections.get_mut(section_index).ok_or(EcsError::NoSuchRow)?;
-        settle(section, row_index, position)
+        // Counted once the entities are placed: the range of the births never overruns.
+        *births = births.saturating_add(placed);
+        progress.rows_applied = progress
+            .rows_applied
+            .saturating_add(placed)
+            .saturating_add(refused);
+        progress.identities_refused = progress.identities_refused.saturating_add(refused);
+        self.batch_counters.identities_refused = self
+            .batch_counters
+            .identities_refused
+            .saturating_add(u64::from(refused));
+        outcome
     }
 
     /// Makes the links of `batch` whose two rows are created; a link one of whose rows was
@@ -898,6 +793,181 @@ impl World {
         ));
         Ok(())
     }
+}
+
+/// What every row of a span shares, read once.
+struct Span<'g> {
+    /// The rank of the section.
+    index: usize,
+    archetype: ArchetypeId,
+    /// The columns of the archetype.
+    columns: &'g [ComponentKey],
+    /// Whether the handles of the section were reserved in advance.
+    reserved: bool,
+    /// The column of the section holding the stable identity, if any.
+    identity: Option<usize>,
+    /// The column of the section holding the group key, and what reads the group from it.
+    grouping: Option<(usize, GroupOf)>,
+}
+
+/// What reads the group of a row from the value of its group key.
+type GroupOf = fn(&dyn Any) -> Option<u128>;
+
+/// What became of a row of a span.
+enum RowDone {
+    /// Applied by an earlier call.
+    Before,
+    /// Its identity held already: refused, its values dropped.
+    Refused,
+    /// Its entity created and placed.
+    Placed,
+}
+
+/// Applies the row `row` of the section of `span`: its entity created, its values moved out
+/// of the detached columns (the last row of the section taking its place there).
+fn apply_row(
+    cells: &WorldCells,
+    span: &Span<'_>,
+    change: &mut Change<'_>,
+    sections: &mut [Section],
+    row: u32,
+    records: &mut Vec<StructureRecord>,
+) -> Result<RowDone, EcsError> {
+    let row_index = usize::try_from(row).map_err(|_| EcsError::Full)?;
+    let section = sections.get(span.index).ok_or(EcsError::NoSuchRow)?;
+    let position = *section.at.get(row_index).ok_or(EcsError::NoSuchRow)?;
+    if position == u32::MAX {
+        return Ok(RowDone::Before);
+    }
+    // The identity first: a row whose identity is held already is refused, its values
+    // dropped.
+    let identity = span
+        .identity
+        .and_then(|at| section.columns.get(at))
+        .and_then(|column| column.row(position))
+        .and_then(value_as::<StableIdentity>)
+        .map(|identity| identity.0);
+    let taken = match identity {
+        Some(id) => cells.index()?.find(id).is_some(),
+        None => false,
+    };
+    if taken {
+        t3dd_journal::journal!(
+            warn,
+            "ecs",
+            "world.identity_refused: a row of a batch holds a stable identity already held"
+        );
+        let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
+        for column in &mut section.columns {
+            column.swap_remove(position)?;
+        }
+        if span.reserved
+            && let Some(&handle) = section.handles.get(row_index)
+        {
+            cells.entities_mut()?.release(handle)?;
+        }
+        if let Some(handle) = section.handles.get_mut(row_index) {
+            *handle = EntityHandle::DANGLING;
+        }
+        settle(section, row_index, position)?;
+        return Ok(RowDone::Refused);
+    }
+    let group = match span.grouping {
+        Some((at, group_of)) => section
+            .columns
+            .get(at)
+            .and_then(|column| column.row(position))
+            .and_then(|value| group_of(value as &dyn Any))
+            .ok_or(EcsError::WrongType)?,
+        None => 0,
+    };
+    // The handle before any row moves: a handle given as reserved that is not refuses the
+    // row with nothing changed.
+    let handle = {
+        let mut entities = cells.entities_mut()?;
+        let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
+        if span.reserved {
+            let handle = section.handle(row);
+            if entities.locate(handle) != Err(EcsError::Reserved) {
+                return Err(EcsError::WrongType);
+            }
+            handle
+        } else {
+            let handle = entities.reserve()?;
+            if section.handles.len() <= row_index {
+                section
+                    .handles
+                    .resize(row_index + 1, EntityHandle::DANGLING);
+            }
+            if let Some(slot) = section.handles.get_mut(row_index) {
+                *slot = handle;
+            }
+            handle
+        }
+    };
+    let new_row = change.allocate_row(span.archetype, span.columns, group, handle)?;
+    let keys = sections
+        .get(span.index)
+        .map_or(0, |section| section.keys.len());
+    for at in 0..keys {
+        let key = sections
+            .get(span.index)
+            .and_then(|section| section.keys.get(at).copied())
+            .ok_or(EcsError::NoSuchRow)?;
+        let decl = cells.types.decl(key)?;
+        // The local references of the value replaced by the handles of the batch.
+        if cells
+            .deferred
+            .references
+            .get(key.index())
+            .copied()
+            .unwrap_or(false)
+        {
+            let (before, rest) = sections.split_at_mut(span.index);
+            let (section, after) = rest.split_first_mut().ok_or(EcsError::NoSuchRow)?;
+            if let Some(value) = section
+                .columns
+                .get_mut(at)
+                .and_then(|column| column.row_mut(position))
+            {
+                let view = SectionsView {
+                    before,
+                    current: &section.handles,
+                    after,
+                };
+                replace_references(value, &|handle| view.resolve(handle));
+            }
+        }
+        let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
+        let column = section.columns.get_mut(at).ok_or(EcsError::NoSuchRow)?;
+        match decl.storage {
+            Storage::Dense if cells.stores.has_store(key) => {
+                change.push_detached(key, span.archetype, new_row, &mut **column, position)?;
+            }
+            Storage::Dense => column.swap_remove(position)?,
+            Storage::Keyed => {
+                cells
+                    .keyed(key)?
+                    .try_borrow_mut()
+                    .map_err(|_| EcsError::Busy)?
+                    .insert_detached(handle, &mut **column, position)?;
+            }
+        }
+    }
+    cells.entities_mut()?.place_reserved(
+        handle,
+        Location {
+            archetype: span.archetype,
+            row: new_row,
+        },
+    )?;
+    if let Some(id) = identity {
+        cells.index_mut()?.insert(id, handle)?;
+    }
+    records.push(StructureRecord::new(handle, None, StructureKind::Create, 0));
+    let section = sections.get_mut(span.index).ok_or(EcsError::NoSuchRow)?;
+    settle(section, row_index, position)?;
+    Ok(RowDone::Placed)
 }
 
 /// The handles of the sections of a batch, the current one borrowed apart.
