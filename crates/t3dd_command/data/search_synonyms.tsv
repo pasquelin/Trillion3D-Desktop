@@ -47,7 +47,6 @@ building	build
 bulk	batch
 bulk	several
 canceled	cancel
-canceled	cancelled
 canceling	cancel
 cancellation	cancel
 cancelling	cancel
@@ -59,7 +58,6 @@ cleared	clear
 clearing	clear
 client	session
 client	source
-clone	copy
 closed	close
 closing	close
 cmd	command
@@ -67,9 +65,7 @@ compilation	build
 compilation	compile
 compiling	build
 compiling	compile
-completed	complete
 completed	finished
-completion	complete
 completion	finished
 confirm	approve
 confirm	confirmation
@@ -107,14 +103,11 @@ discard	reject
 discover	find
 discover	search
 dispatch	call
-display	describe
 display	list
 doc	describe
 documentation	describe
 documentation	details
-drop	remove
 dump	export
-duplicate	copy
 duration	measure
 duration	time
 edited	edit
@@ -155,14 +148,12 @@ hash	fingerprint
 health	status
 hold	pause
 human	person
-idle	quiet
 incomplete	interrupted
 incomplete	pending
 information	info
 init	create
 initialise	create
 initialize	create
-input	argument
 insert	add
 inspect	describe
 inspect	details
@@ -197,7 +188,6 @@ lookup	search
 macro	batch
 macro	script
 manual	describe
-many	count
 many	several
 match	search
 mathematics	maths
@@ -217,8 +207,6 @@ monitor	status
 multiplayer	play
 multiplayer	player
 multiple	several
-new	add
-new	create
 notification	event
 notify	event
 notify	subscribe
@@ -278,7 +266,6 @@ rejecting	reject
 removing	remove
 repeat	redo
 repeat	replay
-reply	answer
 reply	result
 request	call
 rerun	replay
@@ -286,7 +273,6 @@ rerun	run
 rescue	backup
 rescue	restore
 reset	clear
-response	answer
 response	result
 restart	relaunch
 restart	resume
@@ -301,10 +287,8 @@ revision	step
 rollback	roll
 rollback	undo
 rustfmt	fmt
-save	persist
 save	write
 saved	kept
-saving	persist
 saving	write
 scaffold	create
 scaffold	skeleton
@@ -313,7 +297,6 @@ seek	search
 send	call
 server	host
 server	session
-show	describe
 show	list
 showing	list
 signal	event
@@ -323,7 +306,6 @@ snapshot	copy
 spawn	add
 spec	schemas
 specification	schemas
-start	open
 start	run
 stat	count
 stat	status
@@ -331,7 +313,6 @@ statistic	count
 statistic	status
 stopping	stop
 storage	disk
-store	persist
 store	write
 stroke	gesture
 stub	empty
@@ -351,7 +332,6 @@ timecode	time
 timeline	sequences
 timeline	time
 timeout	wait
-toggle	features
 transaction	atomic
 transaction	batch
 transcript	script
@@ -377,9 +357,7 @@ validation	validate
 verify	check
 verify	validate
 veto	reject
-view	describe
 view	list
-warning	violations
 wasm	wasm32
 wasm	web
 watch	subscribe
