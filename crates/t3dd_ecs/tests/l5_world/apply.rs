@@ -263,6 +263,48 @@ fn pending_entities_take_their_handles_in_order() -> Outcome {
 }
 
 #[test]
+fn a_block_refused_leaves_nothing_in_its_lane() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 1, 2)?;
+    let writer = writers[0];
+    world.begin_writes(writer, 2)?;
+    let mut called = 0;
+    // A block out of the plan of the round: refused before the task writes anything.
+    let past = world.write_deferred(writer, 0, 2, &mut |deferred| {
+        called += 1;
+        deferred.create(&mut Bundle::at(9.0));
+    });
+    assert_eq!(past, Err(EcsError::NoSuchRow));
+    // The block 0 taken by the lane 1: the lane 0 is refused it.
+    world.write_deferred(writer, 1, 0, &mut |deferred| {
+        deferred.create(&mut Bundle::at(1.0));
+    })?;
+    let taken = world.write_deferred(writer, 0, 0, &mut |deferred| {
+        called += 1;
+        deferred.create(&mut Bundle::at(9.0));
+    });
+    assert_eq!(taken, Err(EcsError::Busy));
+    assert_eq!(called, 0);
+    // The lane 0 is still free for its own block, written just after: nothing refused was
+    // left in it, so its block starts where the lane is.
+    world.write_deferred(writer, 0, 1, &mut |deferred| {
+        deferred.create(&mut Bundle::at(2.0));
+    })?;
+    world.write_deferred(writer, 0, 1, &mut |deferred| {
+        deferred.create(&mut Bundle::at(3.0));
+    })?;
+    let report = world.write_queued_now()?;
+    assert_eq!(report.created, 3);
+    let mut seen: Vec<f32> = census
+        .live()
+        .into_iter()
+        .map(|entity| read::<Position>(&world, entity).map(|position| position.x))
+        .collect::<Result<_, _>>()?;
+    seen.sort_by(f32::total_cmp);
+    assert_eq!(seen, [1.0, 2.0, 3.0]);
+    Ok(())
+}
+
+#[test]
 fn a_pending_entity_of_another_block_is_refused() -> Outcome {
     let (mut world, _, writers) = deferred_world(4096, 1, 1)?;
     let writer = writers[0];

@@ -10,6 +10,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use t3dd_base::FieldPath;
 use t3dd_command::SystemSendable;
+use t3dd_tasks::OutputError;
 
 use crate::deferred::lanes::{
     BlockSpan, Item, Lane, LaneLog, Op, Record, WriterId, pending_handle_of, round,
@@ -530,6 +531,9 @@ impl WorldCells {
 
     /// Calls `f` with the deferred writer of `writer` for the block `block`, in the lane of
     /// `participant`, then writes where the records of the block are in its case.
+    ///
+    /// The case is taken before `f` runs: a block out of the plan of the round (`NoSuchRow`)
+    /// or taken by another task (`Busy`) leaves nothing in the lane, and `f` is not called.
     pub(crate) fn write_deferred(
         &self,
         writer: WriterId,
@@ -555,6 +559,33 @@ impl WorldCells {
             .ok_or(EcsError::Full)?;
         let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let start = u32::try_from(log.records.len()).map_err(|_| EcsError::Full)?;
+        let current = writer.round.load(Ordering::Acquire);
+        let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
+        let taken = cases
+            .write(block, |span| {
+                // A second writer of the same block in the same round, on the same lane and
+                // just after the first, extends it; any other is a defect of the system.
+                if span.round == current && span.participant == participant && span.end == start {
+                    true
+                } else if span.round == current {
+                    false
+                } else {
+                    *span = BlockSpan {
+                        round: current,
+                        participant,
+                        start,
+                        end: start,
+                    };
+                    true
+                }
+            })
+            .map_err(|error| match error {
+                OutputError::OutOfRange { .. } => EcsError::NoSuchRow,
+                _ => EcsError::Busy,
+            })?;
+        if !taken {
+            return Err(EcsError::Busy);
+        }
         let pending_start = log.next_pending;
         let mut deferred = DeferredWriter {
             log: &mut log,
@@ -575,30 +606,9 @@ impl WorldCells {
         if unsorted && let Some(records) = log.records.get_mut(start as usize..end as usize) {
             records.sort_unstable_by_key(|record| (record.row, record.seq));
         }
-        let current = writer.round.load(Ordering::Acquire);
-        let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
         cases
-            .write(block, |span| {
-                // A second writer of the same block in the same round, on the same lane and
-                // just after the first, extends it; any other is a defect of the system.
-                if span.round == current && span.participant == participant && span.end == start {
-                    span.end = end;
-                    true
-                } else if span.round == current {
-                    false
-                } else {
-                    *span = BlockSpan {
-                        round: current,
-                        participant,
-                        start,
-                        end,
-                    };
-                    true
-                }
-            })
-            .map_err(|_| EcsError::Busy)?
-            .then_some(())
-            .ok_or(EcsError::Busy)
+            .write(block, |span| span.end = end)
+            .map_err(|_| EcsError::Busy)
     }
 }
 
@@ -619,7 +629,9 @@ impl StorageShare {
 
     /// Calls `f` with the deferred writer of `writer` for the block `block`, in the lane of
     /// `participant` (`TaskContext::participant`): what a task of the system writes in.
-    /// `Busy` when the lane is borrowed elsewhere, or the round is not begun.
+    /// `Busy` when the lane is borrowed elsewhere, the round is not begun, or the block is
+    /// taken by another task; `NoSuchRow` for a block out of the plan of the round. On a
+    /// refusal `f` is not called and nothing is left in the lane.
     pub fn write_deferred(
         &self,
         writer: WriterId,
