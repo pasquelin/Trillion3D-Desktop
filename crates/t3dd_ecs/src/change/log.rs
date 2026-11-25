@@ -36,6 +36,11 @@ const RECORD_BYTES: usize = 16;
 // The bound of the log counts the records at the size they have.
 const _: () = assert!(size_of::<StructureRecord>() == RECORD_BYTES);
 
+/// The factor by which the ring grows out of a step when it is full, under the bound: the
+/// growth a `VecDeque` makes by itself, kept, so that a world that changes at its boundary
+/// grows its ring a logarithmic count of times, never past the bound.
+const RING_GROWTH: usize = 2;
+
 /// The bytes of `count` values of `size` bytes, in the width of the bound.
 fn bytes_of(count: usize, size: usize) -> u64 {
     u64::try_from(count.saturating_mul(size)).unwrap_or(u64::MAX)
@@ -181,15 +186,29 @@ impl StructureLog {
             .most_records(max_bytes, self.segments.len().saturating_add(1))
             .saturating_sub(self.records.len());
         let promised = self.promised.saturating_add(records).min(room);
-        self.records
+        // The records, and the mark of the segment they may start.
+        let reserved = self
+            .records
             .try_reserve_exact(promised)
-            .map_err(|_| EcsError::Full)?;
-        // And the mark of the segment they may start.
-        self.segments.try_reserve(1).map_err(|_| EcsError::Full)?;
+            .and_then(|()| self.segments.try_reserve(1));
+        // The room taken is counted, even when the second reserve is refused after the first.
+        self.count();
+        reserved.map_err(|_| EcsError::Full)?;
         // Written once both are made: a refusal promises nothing.
         self.promised = promised;
-        self.count();
         Ok(())
+    }
+
+    /// The records made room for and not written yet: what a loader keeps to give its promise
+    /// back (`withdraw_promise`) when the rest of its reserve fails.
+    pub(crate) fn promised(&self) -> usize {
+        self.promised
+    }
+
+    /// Gives the promise back to `promised`, a value `promised` returned: the room stays, until
+    /// the next trim, but is no more counted as promised.
+    pub(crate) fn withdraw_promise(&mut self, promised: usize) {
+        self.promised = self.promised.min(promised);
     }
 
     /// The most records `max_bytes` holds beside a table of `segments` segments.
@@ -236,11 +255,10 @@ impl StructureLog {
         }
         self.records.drain(..oldest.len.min(self.records.len()));
         // A segment goes only while another is kept after it: the versions lost end where the
-        // next starts.
-        self.lost_until = self
-            .segments
-            .front()
-            .map_or(self.lost_until.max(oldest.base), |next| next.base);
+        // next starts, or later when a later cut said so; they never go back, so that a gap
+        // once said is never withdrawn.
+        let next = self.segments.front().map_or(oldest.base, |next| next.base);
+        self.lost_until = self.lost_until.max(next);
     }
 
     /// Appends the records of one application, made at `version`: in the segment of the step
@@ -281,7 +299,7 @@ impl StructureLog {
                 let grown = self
                     .records
                     .capacity()
-                    .saturating_mul(2)
+                    .saturating_mul(RING_GROWTH)
                     .clamp(needed, most.max(needed));
                 self.records.reserve_exact(grown - self.records.len());
             }

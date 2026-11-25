@@ -1043,18 +1043,16 @@ impl World {
         // The log first, its room made at once: a reader that holds it, or memory refused,
         // refuses the reserve before any chunk is reserved, so that a loader that tries again
         // reserves the chunks once. The record each row writes when it is created: one reserve.
-        cells
-            .log
-            .exclusive()?
-            .reserve(records, cells.rules.log_max_bytes)?;
-        let mut change = cells.stores.begin_change(self.version)?;
-        let mut archetypes = cells.archetypes_mut()?;
-        let mut archetype = EMPTY_ARCHETYPE;
-        for &key in keys {
-            archetype = step_archetype(cells, &mut change, &mut archetypes, archetype, key, true)?;
+        let mut log = cells.log.exclusive()?;
+        let promised = log.promised();
+        log.reserve(records, cells.rules.log_max_bytes)?;
+        let chunks = reserve_chunks(cells, self.version, keys, rows, group.unwrap_or(0));
+        // The chunks refused: the promise of the log is given back, so that a loader that tries
+        // again never promises the same records twice.
+        if chunks.is_err() {
+            log.withdraw_promise(promised);
         }
-        let columns = archetypes.get(archetype)?.columns();
-        change.reserve(archetype, columns, rows, group.unwrap_or(0))
+        chunks
     }
 
     /// What the world gives back at the step `trim` (S5): the emptied chunks of each column
@@ -1786,6 +1784,25 @@ fn unstage_all(cells: &WorldCells, change: &mut Change<'_>, staged: &[ComponentK
 /// The bytes of `capacity` values of `size` bytes.
 fn capacity_bytes(capacity: usize, size: usize) -> u64 {
     u64::try_from(capacity.saturating_mul(size)).unwrap_or(u64::MAX)
+}
+
+/// The chunks of `reserve_rows`: the archetype of the dense types `keys` found or made, then
+/// room for `rows` rows in its group `group`, in whole chunks kept in reserve.
+fn reserve_chunks(
+    cells: &WorldCells,
+    version: u64,
+    keys: &[ComponentKey],
+    rows: u32,
+    group: u128,
+) -> Result<(), EcsError> {
+    let mut change = cells.stores.begin_change(version)?;
+    let mut archetypes = cells.archetypes_mut()?;
+    let mut archetype = EMPTY_ARCHETYPE;
+    for &key in keys {
+        archetype = step_archetype(cells, &mut change, &mut archetypes, archetype, key, true)?;
+    }
+    let columns = archetypes.get(archetype)?.columns();
+    change.reserve(archetype, columns, rows, group)
 }
 
 /// Gives back the spare chunks past the reserve of each column, the empty pages and spare

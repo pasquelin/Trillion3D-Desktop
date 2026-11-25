@@ -569,3 +569,60 @@ fn a_change_past_the_bound_out_of_a_step_never_grows_the_log_past_it() -> Outcom
     assert_eq!(world.status()?.log_gaps, 1);
     Ok(())
 }
+
+#[test]
+fn reserve_rows_refused_on_its_chunks_promises_the_log_once() -> Outcome {
+    // Two worlds made the same way: one reserves once, the other is refused on its chunks
+    // (a task holds the layouts), then tries again.
+    let made = || -> Result<World, EcsError> {
+        let mut world = world(4096)?;
+        world.create_now(&mut Bundle::at(0.0))?;
+        Ok(world)
+    };
+    let mut once = made()?;
+    let mut again = made()?;
+    let position = once.types().key_of::<Position>().ok_or("position")?;
+    once.reserve_rows(&[position], 4096, None)?;
+    let share = share_of(&again)?;
+    let layouts = share.layouts()?;
+    assert_eq!(
+        again.reserve_rows(&[position], 4096, None),
+        Err(EcsError::Busy)
+    );
+    drop(layouts);
+    drop(share);
+    again.reserve_rows(&[position], 4096, None)?;
+    // The same room: the records of the refused reserve were never promised twice.
+    assert_eq!(
+        again.status()?.resident_bytes,
+        once.status()?.resident_bytes
+    );
+    Ok(())
+}
+
+#[test]
+fn a_gap_said_at_the_boundary_is_never_withdrawn() -> Outcome {
+    let mut world = small_log_world()?;
+    let holds = world.types().key_of::<Holds>().ok_or("holds")?;
+    // A target held by 33 000 sources, made before any step.
+    let target = world.create_now(&mut Bundle::at(0.0))?;
+    for _ in 0..33_000 {
+        let source = world.create_now(&mut Bundle::at(1.0))?;
+        world.relate_now(holds, source, target, &Holds)?;
+    }
+    // A step that writes a record, at 13; the boundary at 14.
+    in_node(&mut world, 10, 3)?;
+    world.create_now(&mut Bundle::at(2.0))?;
+    world.written_in(nodes(10), &executed(&[3]));
+    // At the boundary, a destruction of 66 001 records, past the bound: the oldest of them
+    // are lost; then the next step opens, and the older segments go.
+    world.destroy_now(target)?;
+    world.open_step(nodes(15))?;
+    // A reader of the last node of the step before is told it lost versions, counted: the
+    // gap the boundary said is never withdrawn by a segment that goes later.
+    let read = world.log_since(WorldVersion(13), &mut |_, _| {})?;
+    let gap = read.gap.ok_or("no gap")?;
+    assert!(gap.contains(WorldVersion(14)), "{gap:?}");
+    assert_eq!(world.status()?.log_gaps, 1);
+    Ok(())
+}

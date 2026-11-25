@@ -412,6 +412,9 @@ impl fmt::Display for EcsError {
             Self::VersionOutOfStep => f.write_str(
                 "the version is out of the step open, or of the boundary out of a step: the versions of a world never go back",
             ),
+            // The type named when one is at fault; the query as a whole otherwise. The reason
+            // says what to change.
+            Self::QueryRefused { ty: "", reason } => write!(f, "the query is refused: {reason}"),
             Self::QueryRefused { ty, reason } => {
                 write!(f, "the query is refused (`{ty}`): {reason}")
             }

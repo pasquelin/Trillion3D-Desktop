@@ -17,13 +17,32 @@ use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
 
+/// The most reads or writes of a query, written once: for `DATA_TYPES_MAX` and for the
+/// message of its refusal.
+macro_rules! data_types_max {
+    () => {
+        64
+    };
+}
+
+/// The most types a filter tests that the query does not read, written once: for
+/// `FILTER_STORES_MAX` and for the message of its refusal.
+macro_rules! filter_stores_max {
+    () => {
+        8
+    };
+}
+
 /// The most types a query reads or writes: one bit each in the mask of the types changed by a
 /// walk (a format, as the tuples of eight of `RowAccess`, §9).
-pub(crate) const DATA_TYPES_MAX: usize = u64::BITS as usize;
+pub(crate) const DATA_TYPES_MAX: usize = data_types_max!();
+
+// One bit each in a `u64`.
+const _: () = assert!(DATA_TYPES_MAX == u64::BITS as usize);
 
 /// The most types a filter tests that the query does not read: the stores borrowed beside
 /// those of the data, held in a fixed array (the tuples of eight of `RowAccess`, §9).
-pub(crate) const FILTER_STORES_MAX: usize = 8;
+pub(crate) const FILTER_STORES_MAX: usize = filter_stores_max!();
 
 /// Where a test of a filter reads the marks and switches of a chunk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -100,7 +119,11 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         if data.len() > DATA_TYPES_MAX {
             return Err(EcsError::QueryRefused {
                 ty: "",
-                reason: "a query holds 64 reads or writes at most, a type counted at each place",
+                reason: concat!(
+                    "a query holds ",
+                    data_types_max!(),
+                    " reads or writes at most, a type counted at each place: split it into two queries"
+                ),
             });
         }
         for (at, wanted) in data.iter().enumerate() {
@@ -171,7 +194,11 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         if own.len() > FILTER_STORES_MAX {
             return Err(EcsError::QueryRefused {
                 ty: "",
-                reason: "a filter tests eight types at most that the query does not read",
+                reason: concat!(
+                    "a filter tests ",
+                    filter_stores_max!(),
+                    " types at most that the query does not read: read some of them, or split the filter over two queries"
+                ),
             });
         }
         let mut groups = Vec::new();
@@ -266,7 +293,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         if cells.types.stamp() != self.stamp {
             return Err(EcsError::QueryRefused {
                 ty: "",
-                reason: "the query was built for the types of another freeze",
+                reason: "the query was built for the types of another freeze: build it again from the types of this world",
             });
         }
         if self.world != Some(cells.id) {
@@ -294,7 +321,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         } else {
             Err(EcsError::QueryRefused {
                 ty: "",
-                reason: "the query was not planned on this world",
+                reason: "the query was not planned on this world: plan it on this world (`plan` or `plan_world`) before its runs",
             })
         }
     }

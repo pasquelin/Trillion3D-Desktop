@@ -121,7 +121,7 @@ fn a_query_that_cannot_run_is_refused() -> Outcome {
         EightReads<'_>,
         EightReads<'_>,
     )>::new(&types)?;
-    assert!(refused(QueryState::<(
+    let too_many = QueryState::<(
         (
             EightReads<'_>,
             EightReads<'_>,
@@ -133,7 +133,17 @@ fn a_query_that_cannot_run_is_refused() -> Outcome {
             EightReads<'_>,
         ),
         &Position,
-    )>::new(&types)));
+    )>::new(&types)
+    .map(drop);
+    // The query as a whole is refused: no empty name in the message, which says the limit and
+    // what to change.
+    let message = too_many.as_ref().err().ok_or("refused")?.to_string();
+    assert!(refused(too_many));
+    assert!(!message.contains("``"), "{message}");
+    assert!(
+        message.contains("64") && message.contains("split"),
+        "{message}"
+    );
     // Eight types at most tested by a filter and not read.
     QueryState::<
         &Position,

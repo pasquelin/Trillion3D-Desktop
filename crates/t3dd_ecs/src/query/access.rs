@@ -163,6 +163,10 @@ impl<T: Component> RowAccess for &T {
     }
 
     fn item<'r>(chunks: &'r mut Self::Chunks<'_>, row: usize, _version: u64) -> Self::Item<'r> {
+        // Invariant: `row < len`, the rows the walk gives (`Walker::chunk` bounds them by the
+        // rows the layout counts in the chunk and by its entities), and the storage keeps the
+        // rows of each column of a chunk equal to that count at every change of structure:
+        // the index is in the chunk.
         &chunks.chunk.rows()[row]
     }
 
@@ -225,6 +229,7 @@ impl<T: Component> RowAccess for &mut T {
     fn item<'r>(chunks: &'r mut Self::Chunks<'_>, row: usize, version: u64) -> Self::Item<'r> {
         let (all, marks) = chunks.parts_mut();
         TrackedMut {
+            // Invariant: `row < len`, as for `&T` above: the index is in the chunk.
             value: &mut all[row],
             marks,
             row,
