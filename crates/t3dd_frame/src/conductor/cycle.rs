@@ -2064,8 +2064,6 @@ impl FrameConductor {
         report: &mut CycleReport,
     ) {
         let is_main = self.main_track == Some(track);
-        // Counted when it leaves: a lot of service for the deadline of the settings service.
-        let for_due = is_main && self.service_due.is_some_and(|due| due <= self.last_now);
         if !self.at_home(track) {
             return;
         }
@@ -2075,6 +2073,8 @@ impl FrameConductor {
             .get(track)
             .and_then(|sim| some_duration(sim.clock.step().duration_ns));
         let now = self.last_now;
+        // Counted when it leaves: a lot of service for the deadline of the settings service.
+        let for_due = is_main && self.service_due.is_some_and(|due| due <= now);
         let bundle = services.take(track, demand);
         let main = if is_main {
             self.prepare_main_load(track)
@@ -2221,6 +2221,9 @@ impl FrameConductor {
         // no allocation.
         take_raised_ring(sim, entry);
         let mailbox = track_lot(&mut entry.carrier).is_some_and(|lot| !lot.mailbox.is_empty());
+        // In lockstep, a track plays in its turn only, never after the image of the turn left
+        // (amendment 9, point 32).
+        let in_turn = lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done;
         // What the track would play: steps due, or a lot of no step to apply its settings.
         let due = match sim.state {
             _ if mail_only => {
@@ -2238,12 +2241,9 @@ impl FrameConductor {
                     return;
                 }
                 // Out of its sleep: its next step is due now, without a burst (frame-L5 owns
-                // the jump over the steps proven empty); in lockstep, in its turn only, never
-                // after the image of the turn left (amendment 9, point 32).
+                // the jump over the steps proven empty); in lockstep, in its turn only.
                 sim.resume(now);
-                if sim.clock.mode() == ClockMode::Lockstep
-                    && (lockstep_phase != LockstepPhase::Steps || entry.lockstep_done)
-                {
+                if sim.clock.mode() == ClockMode::Lockstep && !in_turn {
                     return;
                 }
                 true
@@ -2254,9 +2254,7 @@ impl FrameConductor {
                     Due::Now => true,
                     Due::NextBeat => false,
                     Due::NextImage => match sim.clock.mode() {
-                        ClockMode::Lockstep => {
-                            lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done
-                        }
+                        ClockMode::Lockstep => in_turn,
                         // A variable step: one step per image of the phase master, once its
                         // image left; without a stage, one per cycle.
                         _ => master_image.is_none_or(|image| image > entry.variable_image),
@@ -2703,29 +2701,20 @@ impl FrameConductor {
             }
         }
         // In lockstep, the phase master's images follow the steps, not its schedule; in
-        // `external`, the beats, which wake the conductor themselves.
+        // `external`, the beats, which wake the conductor themselves. Refused, it is still tried
+        // again by its deadline, or nothing would wake the conductor.
         let master = self.phase_master().map(|(master, _)| usize::from(master.0));
         for (rank, stage) in self.stages.iter().enumerate() {
-            if (paced.lockstep || paced.beats) && master == Some(rank) {
-                // Its images follow the steps or the beats, not its schedule; refused, it is
-                // still tried again by its deadline, or nothing would wake the conductor.
-                if stage.launched.is_none()
-                    && let Some(Retry::At(retry)) = stage.retry_at
-                    && retry > now
-                {
-                    deadline = earlier(deadline, retry);
-                }
-                continue;
-            }
             if stage.launched.is_some() {
                 continue;
             }
+            let paced_master = (paced.lockstep || paced.beats) && master == Some(rank);
             match stage.retry_at {
                 Some(Retry::At(retry)) if retry > now => deadline = earlier(deadline, retry),
                 // Refused without a cadence nor a period: tried again at the next wake.
                 Some(Retry::OnWake) => {}
                 Some(Retry::At(_)) | None => {
-                    if let Some(next) = stage.stage.next_due() {
+                    if !paced_master && let Some(next) = stage.stage.next_due() {
                         deadline = earlier(deadline, next.max(now));
                     }
                 }

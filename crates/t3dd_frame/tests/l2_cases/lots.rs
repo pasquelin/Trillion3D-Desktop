@@ -149,12 +149,7 @@ fn refused_run_is_retried() {
         // refused.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::new(&release, true);
-        hold_workers(&rig, &release, workers_of(&config));
-        while rig
-            .scheduler
-            .spawn_fixed(&FILL, TaskPayload::default(), Band::Frame)
-            .is_ok()
-        {}
+        jam(&rig, &release, &config, &[Band::Frame]);
         let now = Nanos(start.0 + STEP_120);
         let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
             Ok(report) => report,
@@ -392,6 +387,24 @@ fn workers_of(config: &t3dd_tasks::SchedulerConfig) -> u32 {
     count(config.frame_workers) + count(config.service_workers)
 }
 
+/// Holds every worker of `rig` until `release`, then fills the queues of `bands`: the next run
+/// asked on them is refused.
+fn jam(
+    rig: &Rig,
+    release: &Arc<core::sync::atomic::AtomicBool>,
+    config: &t3dd_tasks::SchedulerConfig,
+    bands: &[Band],
+) {
+    hold_workers(rig, release, workers_of(config));
+    for &band in bands {
+        while rig
+            .scheduler
+            .spawn_fixed(&FILL, TaskPayload::default(), band)
+            .is_ok()
+        {}
+    }
+}
+
 /// Holds every worker of `rig`, `workers` of them, with a task that turns until `release`, and
 /// waits until each holds one: `workers` tasks in each band, so that each worker finds one it
 /// takes, whichever the others took first.
@@ -443,12 +456,7 @@ fn refused_image_keeps_its_slots_in_order() {
         // Every worker held, every queue full: the image is refused, its slots go back.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::new(&release, true);
-        hold_workers(&rig, &release, workers_of(&config));
-        while rig
-            .scheduler
-            .spawn_fixed(&FILL, TaskPayload::default(), Band::Urgent)
-            .is_ok()
-        {}
+        jam(&rig, &release, &config, &[Band::Urgent]);
         stalled.store(false, Ordering::Release);
         rig.cycle(Nanos(start.0 + 2 * STEP_120));
         assert!(
@@ -686,12 +694,7 @@ fn refused_lot_of_no_step_is_tried_again() {
         rig.ask_service(main);
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::new(&release, true);
-        hold_workers(&rig, &release, workers_of(&config));
-        while rig
-            .scheduler
-            .spawn_fixed(&FILL, TaskPayload::default(), Band::Frame)
-            .is_ok()
-        {}
+        jam(&rig, &release, &config, &[Band::Frame]);
         let report = match rig
             .conductor
             .cycle(&rig.scheduler, &mut rig.services, start)
@@ -995,14 +998,7 @@ fn in_lockstep_a_refused_image_gives_a_deadline() {
         // Every worker held, every queue full: the image of the turn is refused.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::new(&release, true);
-        hold_workers(&rig, &release, workers_of(&config));
-        for band in [Band::Frame, Band::Urgent] {
-            while rig
-                .scheduler
-                .spawn_fixed(&FILL, TaskPayload::default(), band)
-                .is_ok()
-            {}
-        }
+        jam(&rig, &release, &config, &[Band::Frame, Band::Urgent]);
         let now = Nanos(start.0 + STEP_120);
         let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
             Ok(report) => report,
@@ -1054,12 +1050,7 @@ fn a_refused_lot_of_steps_tries_no_service_behind_it() {
         // Every worker held, every queue full: the lot of steps due is refused.
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::new(&release, true);
-        hold_workers(&rig, &release, workers_of(&config));
-        while rig
-            .scheduler
-            .spawn_fixed(&FILL, TaskPayload::default(), Band::Frame)
-            .is_ok()
-        {}
+        jam(&rig, &release, &config, &[Band::Frame]);
         let now = Nanos(start.0 + STEP_120);
         if let Err(error) = rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
             panic!("{error}");
