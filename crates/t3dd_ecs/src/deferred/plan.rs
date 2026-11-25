@@ -120,35 +120,58 @@ impl ApplyState {
         }
         self.touched.clear();
         self.touched_set.clear();
+        self.doomed.clear();
         self.records.clear();
         self.applied.clear();
         self.planned = false;
         self.report = ApplyReport::default();
     }
 
-    /// The bytes it holds.
+    /// The bytes it holds: every list it keeps between two applications.
     pub(crate) fn held(&self) -> u64 {
-        let ops: usize = self
-            .ops
+        fn bytes<T>(list: &Vec<T>) -> usize {
+            list.capacity().saturating_mul(size_of::<T>())
+        }
+        let ops: usize = self.ops.iter().map(bytes).sum::<usize>() + bytes(&self.ops);
+        let lists = [
+            bytes(&self.touched),
+            bytes(&self.records),
+            bytes(&self.list),
+            bytes(&self.spans),
+            bytes(&self.cascade),
+            bytes(&self.spared),
+            bytes(&self.sources),
+            bytes(&self.from_columns),
+            bytes(&self.to_columns),
+            bytes(&self.applied),
+            // One bit per entry of each set of bits.
+            self.doomed.capacity() / 8,
+            self.touched_set.capacity() / 8,
+        ];
+        let total = lists
             .iter()
-            .map(|ops| ops.capacity().saturating_mul(size_of::<StoreOp>()))
-            .sum();
-        let records = self
-            .records
-            .capacity()
-            .saturating_mul(size_of::<StructureRecord>());
-        u64::try_from(ops.saturating_add(records)).unwrap_or(u64::MAX)
+            .fold(ops, |sum, &bytes| sum.saturating_add(bytes));
+        u64::try_from(total).unwrap_or(u64::MAX)
     }
 
     /// Gives back the room it keeps between two applications; returns the bytes given back.
+    /// Nothing while a plan waits for its end: its steps and its records are still to come
+    /// (amendment 23 point 9).
     pub(crate) fn trim(&mut self) -> u64 {
+        if self.planned {
+            return 0;
+        }
         let held = self.held();
         self.ops = Vec::new();
+        self.touched = Vec::new();
+        self.touched_set = BitSet::default();
         self.records = Vec::new();
         self.list = Vec::new();
         self.spans = Vec::new();
         self.cascade = Vec::new();
+        self.spared = Vec::new();
         self.sources = Vec::new();
+        self.doomed = BitSet::default();
         self.from_columns = Vec::new();
         self.to_columns = Vec::new();
         self.applied = Vec::new();
@@ -2222,4 +2245,25 @@ fn pending_handle_of(rank: u32) -> EntityHandle {
 /// The index of `entity`, as a rank of a set of bits.
 fn index_of(entity: EntityHandle) -> usize {
     usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_counts_every_list_and_trim_waits_for_the_plan() {
+        let mut state = ApplyState::default();
+        state.list.reserve(1000);
+        state.doomed = BitSet::with_capacity(8000);
+        // The list of a bulk operation and the marks of a cascade are counted.
+        assert!(state.held() >= 9000, "{}", state.held());
+        // A plan waiting for its end keeps its room.
+        state.planned = true;
+        assert_eq!(state.trim(), 0);
+        assert!(state.list.capacity() >= 1000);
+        state.planned = false;
+        assert!(state.trim() >= 9000);
+        assert_eq!(state.held(), 0);
+    }
 }

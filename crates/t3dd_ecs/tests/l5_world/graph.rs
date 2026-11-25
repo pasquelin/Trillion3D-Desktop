@@ -743,3 +743,43 @@ fn an_abandoned_step_ends_the_application_it_planned() -> Outcome {
     assert_eq!(sight(world, &census)?, expected);
     Ok(())
 }
+
+/// What the nodes of the trim give back of a world whose 10 000 rows were made then
+/// destroyed, after a reservation of `promised` rows.
+fn trimmed_after(promised: u32) -> Result<u64, Box<dyn std::error::Error>> {
+    let mut runner = Runner::start(2, None)?;
+    let mut world = crate::support::world(CHUNK_SIZES[0])?;
+    let made: Vec<EntityHandle> = (0..10_000_u16)
+        .map(|at| world.create_now(&mut crate::support::Bundle::at(f32::from(at))))
+        .collect::<Result<_, _>>()?;
+    for entity in made {
+        world.destroy_now(entity)?;
+    }
+    let position = crate::support::key::<crate::support::Position>(&world)?;
+    if promised > 0 {
+        world.reserve_rows(&[position], promised, None)?;
+    }
+    let types = world.types().clone();
+    let mut trim = trim_nodes(world.id(), &types);
+    let slot = runner.install(
+        GraphSpec {
+            nodes: trim.take_nodes(),
+        },
+        &world,
+    )?;
+    let back = runner.lot(slot, 10, Box::new(world))?;
+    assert!(matches!(back.outcome, RunOutcome::Done));
+    Ok(trim.given_back())
+}
+
+#[test]
+fn trim_nodes_keep_the_chunks_a_reservation_promised() -> Outcome {
+    let without = trimmed_after(0)?;
+    let promised = trimmed_after(5_000)?;
+    // The chunks of 5 000 rows stay for the batch the reservation announced.
+    assert!(
+        promised < without,
+        "{promised} given back, {without} without a reservation"
+    );
+    Ok(())
+}

@@ -118,6 +118,11 @@ impl ArchetypeLayout {
         self.slots.len()
     }
 
+    /// The free slots promised to the reservations not used yet.
+    pub(super) fn promised(&self) -> u32 {
+        self.promised
+    }
+
     /// The free slots, kept in reserve.
     pub(super) fn free_slots(&self) -> &[u32] {
         &self.free_slots

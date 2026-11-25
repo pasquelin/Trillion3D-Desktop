@@ -402,7 +402,18 @@ impl Stores {
         let keep = usize::try_from(keep).unwrap_or(usize::MAX);
         for (at, layout) in layouts.iter().enumerate() {
             let archetype = ArchetypeId(u32::try_from(at).map_err(|_| EcsError::Full)?);
-            for &slot in layout.free_slots().iter().rev().skip(keep) {
+            // The reserve, and at least the chunks a reservation promised (`reserve_rows`):
+            // a batch applied later makes none in the frame (amendment 23 point 9).
+            let kept_here = keep.max(usize::try_from(layout.promised()).unwrap_or(usize::MAX));
+            let mut kept = 0_usize;
+            for &slot in layout.free_slots().iter().rev() {
+                if !layout.holds_memory(slot) {
+                    continue;
+                }
+                if kept < kept_here {
+                    kept += 1;
+                    continue;
+                }
                 given_back = given_back.saturating_add(store.release_chunk(archetype, slot));
             }
         }
