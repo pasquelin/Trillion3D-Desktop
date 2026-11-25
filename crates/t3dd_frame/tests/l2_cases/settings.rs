@@ -530,3 +530,79 @@ fn a_lot_of_settings_alone_takes_no_slot() {
         assert_eq!(skipped, Some(0));
     });
 }
+
+/// In lockstep, a service asked at each return never holds the image back (`frame.md`
+/// amendment 9, point 32): the switch to the image is decided in the master's pass, before
+/// any lot, once every track in lockstep has done its turn and is home. The service of the
+/// main track falls due at each cycle from some instant on (its deadline always past), for a
+/// while: whatever the cycle it starts at, even just as the main track has done its turn, the
+/// image of that turn leaves; once the service is no longer due, the images and the steps go
+/// on. (While it is due, the service goes before the steps of the main track: point 3.)
+#[test]
+fn a_service_due_at_every_cycle_never_holds_lockstep() {
+    within(|| {
+        for offset in 1..=6_u64 {
+            let settings = FrameSettings {
+                clock_mode: t3dd_frame::clock::ClockMode::Lockstep,
+                lockstep_substeps: Some(1),
+                ..FrameSettings::default()
+            };
+            let mut rig = Rig::new(2, &settings);
+            let probe = Arc::new(Probe::default());
+            let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+            let service = main_service(&rig.scheduler, &script);
+            let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
+            let start = rig.conductor.time();
+            let images = Arc::new(ImageProbe::default());
+            let graph = rig.install(image_graph(&rig.scheduler, &images));
+            rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+            // One cycle, then every lot back before the next: the order of a cycle decides.
+            let now = core::cell::Cell::new(start.0);
+            let cycle = |rig: &mut Rig| {
+                now.set(now.get() + MS);
+                rig.cycle(Nanos(now.get()));
+                wait_for("the lots back", || {
+                    rig.conductor.lots_back() >= rig.conductor.in_flight()
+                });
+            };
+            for _ in 0..8 {
+                cycle(&mut rig);
+            }
+            // A first lot of service: its deadline falls `offset` cycles later, then each lot
+            // of service gives a deadline already past, twelve times.
+            {
+                let mut dues = locked(&script.dues);
+                dues.push_back(Some(Nanos(now.get() + offset * MS)));
+                for _ in 0..12 {
+                    dues.push_back(Some(Nanos(0)));
+                }
+            }
+            let service_lots = |rig: &Rig| {
+                rig.conductor
+                    .track_lots(main)
+                    .map_or(0, |(lots, _)| lots[1])
+            };
+            let first = service_lots(&rig);
+            rig.ask_service(main);
+            let mut cycles = 0;
+            while service_lots(&rig) < first + 13 {
+                cycle(&mut rig);
+                cycles += 1;
+                assert!(cycles < 200, "offset {offset}: the lots of service");
+            }
+            // Every turn played has its image, the service due at every cycle or not.
+            assert_eq!(
+                images.images_count(),
+                probe.count_of(main),
+                "offset {offset}: a turn without its image"
+            );
+            // The service no longer due: the images and the steps go on.
+            let (images_due, steps_due) = (images.images_count(), probe.count_of(main));
+            for _ in 0..20 {
+                cycle(&mut rig);
+            }
+            assert!(images.images_count() >= images_due + 3, "offset {offset}");
+            assert!(probe.count_of(main) >= steps_due + 3, "offset {offset}");
+        }
+    });
+}

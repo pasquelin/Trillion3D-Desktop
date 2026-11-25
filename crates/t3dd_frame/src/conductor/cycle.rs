@@ -2408,14 +2408,17 @@ impl FrameConductor {
     ) {
         let lockstep = paced.lockstep;
         let master = self.phase_master().map(|(master, _)| master);
-        // The switch to the image is decided once every lot of the cycle is known, in the
-        // second pass: never on a hold read at the cycle before (amendment 9, point 32).
-        if lockstep && pass == ImagePass::All && self.lockstep == LockstepPhase::Steps {
+        // The switch to the image (amendment 9, point 32): in the master's pass, before any lot,
+        // once every track in lockstep has done its turn and is home, so that a service asked at
+        // every cycle never holds the image back; in the second pass too, where the hold of the
+        // main track counts, read from the lots of this cycle, never from the cycle before.
+        if lockstep && self.lockstep == LockstepPhase::Steps {
             // The main track held back for its service, its mailbox empty, has done its steps
             // of the image: what holds its service may be the master's own mailbox, which only
             // this image empties (amendment 9, point 24).
             let held = self.main_track.filter(|&main| {
-                self.main_steps_held
+                pass == ImagePass::All
+                    && self.main_steps_held
                     && self
                         .track_lot(main)
                         .is_some_and(|lot| lot.mailbox.is_empty())
