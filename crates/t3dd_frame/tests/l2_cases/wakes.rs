@@ -413,7 +413,10 @@ enum Stages {
     One(usize),
     /// The master at 144 Hz, its images 30 ms long; a second at 60 Hz, quick.
     MasterLong,
-    /// The master at 144 Hz, quick; a second at 60 Hz, its images 30 ms long.
+    /// The master at 144 Hz, quick; a second at 60 Hz, its images 30 ms long. On a loaded
+    /// machine the master's images come back late: the master then leaves its newest slot
+    /// rather than let the track want one (amendment 9, point 30; without that rule, a load of
+    /// 70 to 100 blocked the track at every try).
     SecondLong,
     /// A stage at 144 Hz, quick, declared first; the master at 144 Hz, its images 30 ms long,
     /// declared second: it still reads first in the ring (amendment 9, point 29).
@@ -423,7 +426,7 @@ enum Stages {
 /// An image longer than the period of its stage never delays the steps: the loop sleeps at
 /// most to the next pass of the stage, the ring keeps a free slot in reserve, and a stage
 /// beyond the first skips steps rather than hold the track (`frame.md` amendment 9, points
-/// 23, 27, 28 and 29; DEC-069). One stage with the slots of the defaults, then with eight; two
+/// 23, 27, 28, 29 and 30; DEC-069). One stage with the slots of the defaults, then with eight; two
 /// stages, the master long, then the second long, then the master long and declared second.
 ///
 /// Each runs in up to three tries (`TRIES`): the other tests of the program, beside it,
@@ -530,14 +533,15 @@ fn long_images_try(stages: Stages) -> Result<(), String> {
 
 /// A stage that must show every step never skips one: its slots are never taken back, and it
 /// holds the track by two back-pressures, counted apart (`frame.md` amendment 9, points 28
-/// and 30): with the slots of the defaults, the want of a slot (`slot_blocked`); with slots to
-/// spare and few steps pending allowed, `max_pending_ticks` (`pending_blocked`).
+/// and 30): `max_pending_ticks` (`pending_blocked`), shown here with slots to spare and few
+/// steps pending allowed, and the want of a slot (`slot_blocked`). With the defaults, the
+/// master's image leaves the lot its newest slot when the track has none (point 30): the
+/// track runs on, and the recording still shows every step.
 #[test]
 fn a_stage_of_every_step_skips_nothing() {
     within_alone(|| {
         let defaults = FrameSettings::default();
-        let status = every_step_try(&defaults);
-        assert!(status.slot_blocked > 0, "{status:?}");
+        let _ = every_step_try(&defaults);
         let settings = FrameSettings {
             max_pending_ticks: Some(4),
             pipeline_slots: 16,

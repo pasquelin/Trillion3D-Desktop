@@ -382,11 +382,12 @@ impl FrameRing {
     /// `take` one by one: an image takes them. Their steps leave the count of pending ones
     /// when the last stage that never skips takes them.
     ///
-    /// When that stage may skip steps (amendment 9, point 28), and the image would leave the
-    /// track no slot it can count on (none free, none another stage that may skip could give
-    /// back: a slot waiting for an earlier stage is that stage's to take), its newest slot
-    /// stays behind, for the track to take back if it must; otherwise the next image of the
-    /// stage takes it, so that the stage still reads its steps in their order.
+    /// When that stage may skip steps (amendment 9, point 28), or is the phase master (point
+    /// 30), and the image would leave the track no slot it can count on (none free, none
+    /// another stage that may skip could give back: a slot waiting for an earlier stage is that
+    /// stage's to take), its newest slot stays behind: the track takes it back (a stage that
+    /// may skip) or continues it (the master) if it must; otherwise the next image of the stage
+    /// takes it, so that the stage still reads its steps in their order.
     #[inline]
     pub fn take_for_image(
         &mut self,
@@ -394,7 +395,7 @@ impl FrameRing {
         mut take: impl FnMut(FrameSlot) -> Result<(), FrameSlot>,
     ) {
         let order = self.order;
-        let spare = order.skips(stage)
+        let spare = (order.skips(stage) || stage == 0)
             && self.free.is_empty()
             && !self
                 .waiting
@@ -739,5 +740,40 @@ mod tests {
         assert_eq!(ring.waiting_slots(), 0);
         assert_eq!(ring.free_slots(), 3);
         assert_eq!(ring.pending_ticks(), 0);
+    }
+
+    /// An image of the master leaves its newest slot when it would leave the track nothing to
+    /// write in: the next lot continues it, the next image takes it (`frame.md` amendment 9,
+    /// point 30). With a slot the track may take back, it takes everything.
+    #[test]
+    fn an_image_of_the_master_spares_the_last_slot() {
+        let mut ring = FrameRing::new(TRACK, 2, 16, ONE);
+        // Two slots published for the master, steps that do not follow: nothing free.
+        publish_lot(&mut ring, 0, 1);
+        publish_lot(&mut ring, 5, 1);
+        assert_eq!(ring.free_slots(), 0);
+        let mut taken = Vec::new();
+        ring.take_for_image(0, |slot| {
+            taken.push(slot);
+            Ok(())
+        });
+        assert_eq!(
+            taken.iter().map(|slot| slot.first().0).collect::<Vec<_>>(),
+            vec![0],
+            "the newest stays behind"
+        );
+        let Some(continued) = ring.take_for_steps(TickIndex(6)) else {
+            panic!("the newest slot, continued");
+        };
+        assert_eq!((continued.first(), continued.ticks()), (TickIndex(5), 1));
+        // A slot of a stage that may skip to take back: the master takes everything.
+        let mut ring = FrameRing::new(TRACK, 3, 16, SKIPPING);
+        publish_lot(&mut ring, 0, 1);
+        assert_eq!(image(&mut ring, 0), vec![0]);
+        publish_lot(&mut ring, 1, 1);
+        publish_lot(&mut ring, 5, 1);
+        assert_eq!(ring.free_slots(), 0);
+        assert_eq!(image(&mut ring, 0), vec![1, 5]);
+        assert!(ring.take_back_for_steps(TickIndex(6)).is_some());
     }
 }
