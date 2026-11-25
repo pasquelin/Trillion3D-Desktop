@@ -557,27 +557,39 @@ impl Planner<'_> {
             }
             let current = writer.round.load(Ordering::Acquire);
             let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
+            let mut outcome = Ok(());
             for case in cases.read_in_order() {
                 if !case.written {
                     continue;
                 }
                 let Some(span) = case.value().copied() else {
-                    return Err(EcsError::Busy);
+                    outcome = outcome.and(Err(EcsError::Busy));
+                    continue;
                 };
                 if span.round != current || span.start >= span.end {
                     continue;
                 }
-                let lane = writer
+                // Past a failure, the blocks left are not planned: refused and counted.
+                if outcome.is_err() {
+                    self.refused_n(span.end - span.start);
+                    continue;
+                }
+                outcome = match writer
                     .lanes
                     .get(usize::try_from(span.participant).unwrap_or(usize::MAX))
-                    .ok_or(EcsError::NoSuchRow)?;
-                self.plan_block(
-                    writer.system,
-                    id,
-                    span.participant,
-                    lane,
-                    (span.start, span.end),
-                )?;
+                {
+                    Some(lane) => self.plan_block(
+                        writer.system,
+                        id,
+                        span.participant,
+                        lane,
+                        (span.start, span.end),
+                    ),
+                    None => {
+                        self.refused_n(span.end - span.start);
+                        Err(EcsError::NoSuchRow)
+                    }
+                };
             }
             // Every record of the round counted, with those refused when they were written.
             for lane in &writer.lanes {
@@ -585,8 +597,11 @@ impl Planner<'_> {
                     self.refused_n(log.refused);
                 }
             }
+            // Applied even when the plan stopped in it: what was planned is never planned
+            // again, what was not is dropped with its lanes, counted (amendment 23 point 1).
             writer.state.store(round::APPLIED, Ordering::Release);
             self.st.applied.push(id);
+            outcome?;
         }
         Ok(())
     }
@@ -594,13 +609,33 @@ impl Planner<'_> {
     /// Plans the records `range` of `lane`, in the order of their key (sorted when the task
     /// closed the block); the handles of the entities it creates taken first, in order, so
     /// that a reference to one made in the block finds it.
+    /// A block stopped on its way counts the records it did not plan (the failing one
+    /// included) as refused.
     fn plan_block(
         &mut self,
         system: SystemId,
         writer: u32,
         lane_rank: u32,
         lane: &Lane,
+        range: (u32, u32),
+    ) -> Result<(), EcsError> {
+        let mut planned = 0_u32;
+        let outcome = self.plan_block_records(system, writer, lane_rank, lane, range, &mut planned);
+        if outcome.is_err() {
+            self.refused_n(range.1.saturating_sub(range.0).saturating_sub(planned));
+        }
+        outcome
+    }
+
+    /// `plan_block`, counting in `planned` the records planned.
+    fn plan_block_records(
+        &mut self,
+        system: SystemId,
+        writer: u32,
+        lane_rank: u32,
+        lane: &Lane,
         (start, end): (u32, u32),
+        planned: &mut u32,
     ) -> Result<(), EcsError> {
         let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         let LaneLog {
@@ -654,6 +689,7 @@ impl Planner<'_> {
         }
         for record in records.iter() {
             self.plan_record(&cx, record.op)?;
+            *planned += 1;
         }
         Ok(())
     }

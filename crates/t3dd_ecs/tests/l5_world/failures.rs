@@ -169,6 +169,40 @@ fn an_identity_held_already_is_refused_and_counted() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn a_plan_stopped_inside_a_writer_never_plans_it_again() -> Outcome {
+    let (mut world, census, writers) = deferred_world(4096, 1, 1)?;
+    let reader = world.add_event_reader::<crate::support::Ping>("test.reader")?;
+    let share = world.storage_binding()?.share();
+    world.begin_writes(writers[0], 2)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.create(&mut Bundle::at(1.0));
+    })?;
+    world.write_deferred(writers[0], 0, 1, &mut |deferred| {
+        deferred.emit(crate::support::Ping { value: 1 });
+    })?;
+    // The queue of the events is read elsewhere: the plan stops at the second block, out of
+    // a step, after the first made its entity.
+    {
+        let _reading = share.event_inbox::<crate::support::Ping>(reader)?;
+        assert_eq!(world.write_queued_now().err(), Some(EcsError::Busy));
+    }
+    // The block not planned is refused and counted; the next call plans nothing again.
+    assert_eq!(world.status()?.deferred_refused, 1);
+    let again = world.write_queued_now()?;
+    assert_eq!(again.created, 0);
+    assert_eq!(world.status()?.entities, 1);
+    whole(&world, &census)?;
+    // And the writer writes again.
+    world.begin_writes(writers[0], 1)?;
+    world.write_deferred(writers[0], 0, 0, &mut |deferred| {
+        deferred.create(&mut Bundle::at(2.0));
+    })?;
+    assert_eq!(world.write_queued_now()?.created, 1);
+    assert_eq!(world.status()?.entities, 2);
+    Ok(())
+}
+
 /// Records, in one block: an entity made, and four references to it set in `aimer` — into
 /// a field that is not a reference (`Position.x`), into a field of a type by key that is not
 /// one either (`Mood.level`), into a field `Aims` does not have, and into `Aims.target` —
