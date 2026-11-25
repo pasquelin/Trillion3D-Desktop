@@ -183,8 +183,8 @@ impl FileWork {
     }
 
     /// Whether it is a file of the author (TOML), which a build without them neither reads nor
-    /// writes: by its extension, read as every file of settings is (`settings_file_format`),
-    /// which a build without them refuses by `AUTHOR_FILES_ABSENT`.
+    /// writes: by the one rule of the format (`files::file_format`, by its layer then its
+    /// extension), which a build without them answers by `AUTHOR_FILES_ABSENT`.
     fn is_author_file(&self) -> bool {
         match crate::commands::files::file_format(&self.path.relative, self.layer) {
             Ok(format) => matches!(format, SettingsFileFormat::Toml),

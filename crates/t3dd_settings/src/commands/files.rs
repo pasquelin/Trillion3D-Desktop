@@ -56,9 +56,9 @@ fn finding(file: &str, error: &FileError) -> Finding {
     }
 }
 
-/// A file of settings read from its text, by its extension: a file of the player (`.json`) in
-/// every build, a file of the author (`.toml`) when the build reads them. The one way a file
-/// is read by its format, for the checks and for the writes of the author.
+/// A file of settings read from its text, by its format (`file_format`): a file of the player
+/// (JSON) in every build, a file of the author (`.toml`) when the build reads them. The one way
+/// a file is read by its format, for the checks and for the writes of the author.
 pub(crate) fn parse_file(
     path: &StoragePath,
     layer: FileLayer,
