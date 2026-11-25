@@ -19,6 +19,17 @@ pub(crate) fn reserve_total<T>(values: &mut Vec<T>, total: usize) {
     values.reserve_exact(total.saturating_sub(values.len()));
 }
 
+/// Gives `values` the room of `spare`, a list reserved off the frame while `values` was out
+/// (`frame.md` amendment 9, points 29 and 30): when `spare` is empty and larger, what `values`
+/// holds moves into it (within its room, no allocation) and the two lists change places; the
+/// smaller one waits in `spare`, dropped at the next change, off the frame.
+pub(crate) fn exchange_room<T>(values: &mut Vec<T>, spare: &mut Vec<T>) {
+    if spare.is_empty() && spare.capacity() > values.capacity() {
+        spare.append(values);
+        core::mem::swap(values, spare);
+    }
+}
+
 /// The deadline of the settings service: written by the main track's service lot on its
 /// return (node S6, frame-L3, from `SettingsService::next_due`), read by the conductor in
 /// the deadline of its sleep. `None`: nothing is due.
@@ -230,6 +241,12 @@ impl SettingsRoute {
     /// state.
     pub(crate) fn reserve_for(&mut self, capacity: usize) {
         reserve_total(&mut self.entries, capacity);
+    }
+
+    /// Takes the room of `spare`, reserved off the frame while the route was out
+    /// (`exchange_room`).
+    pub(crate) fn exchange_room(&mut self, spare: &mut Vec<RouteEntry>) {
+        exchange_room(&mut self.entries, spare);
     }
 
     /// Moves each buffer its target can take now: `deliver` is given each, and gives back

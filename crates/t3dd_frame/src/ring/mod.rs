@@ -22,9 +22,10 @@
 //! show every step, then the stages that may skip steps; each image takes what the stage
 //! before has read. A stage that may skip never holds the track (point 28): a lot that finds
 //! no slot free nor to continue takes back the oldest slot waiting for such a stage, which
-//! skips its steps. The only back-pressure is the count of steps published and not yet taken
-//! by every stage that never skips, which the track's clock keeps under `max_pending_ticks`.
-//! Without any stage, a slot is free again as soon as it is published.
+//! skips its steps. A stage that never skips holds the track by two back-pressures, counted
+//! apart (point 30): the count of steps published and not yet taken by every such stage,
+//! which the track's clock keeps under `max_pending_ticks`, and the want of a slot when they
+//! are all out. Without any stage, a slot is free again as soon as it is published.
 
 use std::collections::VecDeque;
 

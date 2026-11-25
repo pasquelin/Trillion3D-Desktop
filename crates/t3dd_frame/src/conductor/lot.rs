@@ -14,7 +14,10 @@ use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsPublisher};
 use t3dd_tasks::{BoundGraph, RunInput};
 
-use super::mail::{ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute, reserve_total};
+use super::mail::{
+    RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns, SettingsRoute, exchange_room,
+    reserve_total,
+};
 use super::output::{ImageRequest, OutputId};
 use super::port::LotKind;
 use super::service::ServiceBundle;
@@ -190,6 +193,40 @@ impl MainServiceLoad {
         self.route.reserve_for(owners);
         reserve_total(&mut self.returned, owners);
         reserve_total(&mut self.first_unplanned, owners);
+    }
+
+    /// Back from a lot of service: takes the room reserved in `spare` while it was out, when
+    /// a track or a stage was added meanwhile (amendment 9, point 30). No allocation.
+    pub(crate) fn exchange_room(&mut self, spare: &mut SpareOwnerLists) {
+        self.route.exchange_room(&mut spare.route);
+        exchange_room(&mut self.returned, &mut spare.returned);
+        exchange_room(&mut self.first_unplanned, &mut spare.first_unplanned);
+    }
+}
+
+/// The lists of the main service state, reserved off the frame while it is out in a lot of
+/// service, when a track or a stage is added (amendment 9, point 30): the state that comes back
+/// takes them in exchange for its own (`MainServiceLoad::exchange_room`).
+#[derive(Default)]
+pub(crate) struct SpareOwnerLists {
+    route: Vec<RouteEntry>,
+    returned: Vec<SettingsReturns>,
+    first_unplanned: Vec<(TrackId, TickIndex)>,
+}
+
+impl SpareOwnerLists {
+    /// Room for `owners` tracks and stages: off the steady state. Lists left from an exchange
+    /// are dropped here.
+    pub(crate) fn reserve_for(&mut self, owners: usize) {
+        if self.route.capacity() < owners || !self.route.is_empty() {
+            self.route = Vec::with_capacity(owners);
+        }
+        if self.returned.capacity() < owners || !self.returned.is_empty() {
+            self.returned = Vec::with_capacity(owners);
+        }
+        if self.first_unplanned.capacity() < owners || !self.first_unplanned.is_empty() {
+            self.first_unplanned = Vec::with_capacity(owners);
+        }
     }
 }
 

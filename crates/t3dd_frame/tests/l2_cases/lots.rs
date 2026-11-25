@@ -714,3 +714,46 @@ fn refused_lot_of_no_step_is_tried_again() {
         });
     });
 }
+
+/// In a cycle, the master's image leaves before the lots of steps (`frame.md` amendment 9,
+/// point 30): when steps and images fall at the same instant and a second stage holds the
+/// slots (stalled, it may skip), no lot continues the slot the master was about to read, and
+/// the master shows each step at its next image.
+#[test]
+fn the_master_sees_each_step_at_its_next_image() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.seen", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let graph = rig.install(image_graph(
+            &rig.scheduler,
+            &Arc::new(ImageProbe::default()),
+        ));
+        let wall = TestStage::new(graph, 120, start);
+        wall.stalled.store(true, Ordering::Release);
+        let wall = rig.add_stage(key("wall"), wall);
+        for step in 1..=60 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        assert!(probe.count_of(track) >= 59);
+        assert!(
+            rig.conductor
+                .steps_skipped(wall)
+                .is_some_and(|skipped| skipped > 0)
+        );
+        // Past the first images, each shows the one step played since the one before.
+        let seen: Vec<u32> = locked(&images.images)
+            .iter()
+            .skip(2)
+            .map(crate::l2_common::ImageSeen::ticks)
+            .collect();
+        assert!(seen.len() >= 50, "{} images", seen.len());
+        assert!(seen.iter().all(|&ticks| ticks == 1), "{seen:?}");
+        assert_eq!(rig.conductor.status().pending_blocked, 0);
+    });
+}

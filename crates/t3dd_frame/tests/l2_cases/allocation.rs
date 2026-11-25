@@ -14,7 +14,8 @@ use t3dd_frame::track::TrackState;
 
 use crate::l2_common::settings::key;
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, TestStage, idle_service, image_graph, within,
+    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
+    main_service, within,
 };
 
 #[test]
@@ -315,4 +316,69 @@ fn ring_passages_allocate_nothing() {
     });
     assert_eq!(allocations.count_total, 0, "the ring allocates nothing");
     assert!(skipped > 0, "slots were taken back");
+}
+
+/// C-2 when a stage is added while the main track's lot of service is out (`frame.md`
+/// amendment 9, point 30): the lists of the main service state are reserved at the adding,
+/// and the lot that comes back takes them in exchange for its own: nothing is allocated at its
+/// return.
+#[test]
+fn a_service_lot_back_after_an_adding_allocates_nothing() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.alloc_service", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
+        let mut now = start.0;
+        for _ in 0..20 {
+            now += STEP_120;
+            rig.settle(Nanos(now));
+        }
+        // The lot of service held out.
+        script.hold.store(true, Ordering::Release);
+        rig.ask_service(main);
+        let lots = |rig: &Rig| {
+            rig.conductor
+                .track_lots(main)
+                .map_or(0, |(lots, _)| lots[1])
+        };
+        let before = lots(&rig);
+        let started = Instant::now();
+        while lots(&rig) == before || !rig.conductor.in_flight_of(main) {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "no lot of service"
+            );
+            std::thread::yield_now();
+            now += STEP_120;
+            rig.cycle(Nanos(now));
+        }
+        assert!(
+            rig.conductor.main_service_load().is_none(),
+            "the state is out"
+        );
+        // A stage while it is out: one owner more.
+        let graph = rig.install(image_graph(
+            &rig.scheduler,
+            &Arc::new(ImageProbe::default()),
+        ));
+        rig.add_stage(key("wall"), TestStage::new(graph, 60, start));
+        let allocations = allocation_counter::measure(|| {
+            script.hold.store(false, Ordering::Release);
+            rig.settle(Nanos(now));
+        });
+        assert_eq!(
+            allocations.count_total, 0,
+            "the lot of service back allocates nothing"
+        );
+        assert!(
+            rig.conductor.main_service_load().is_some(),
+            "the state is home"
+        );
+    });
 }

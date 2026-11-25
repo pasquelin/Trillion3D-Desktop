@@ -19,7 +19,7 @@ use t3dd_tasks::{
 use super::config::{ConductorDrive, FrameSettings};
 use super::errors;
 use super::hook::{LotChoice, TrackHook};
-use super::lot::{ImageInput, MainServiceLoad, SleepRequest, TrackLot};
+use super::lot::{ImageInput, MainServiceLoad, SleepRequest, SpareOwnerLists, TrackLot};
 use super::mail::{RouteEntry, SettingsReturns, reserve_total};
 use super::output::{FrameLoad, FrameLoadCell, ImageReport, ImageRequest, OutputId, OutputStage};
 use super::port::{FrameCompletionPort, LotKind, LotKinds, Returned, RunEndHook};
@@ -200,10 +200,11 @@ pub struct ConductorStatus {
     pub markers: u64,
     /// The waits of the conductor's own loop.
     pub waits: u64,
-    /// The lots that found every slot of their track in a lot.
+    /// The lots that found no slot of their track to write in: every slot in a lot, an image,
+    /// or waiting for a stage that never skips (amendment 9, point 30).
     pub slot_blocked: u64,
     /// The lots held back by `max_pending_ticks`: the steps not yet taken by the stages that
-    /// never skip filled it (amendment 9, point 29).
+    /// never skip filled it (amendment 9, points 29 and 30).
     pub pending_blocked: u64,
     /// The graphs of service a lot bound that the scheduler refused to install.
     pub service_graphs_refused: u64,
@@ -297,6 +298,8 @@ pub struct FrameConductor {
     stages: Vec<StageEntry>,
     master: Option<(OutputId, bool)>,
     spare_returns: Vec<SettingsReturns>,
+    /// The lists of the main service state, reserved while it is out (amendment 9, point 30).
+    spare_owner_lists: SpareOwnerLists,
     in_flight: usize,
     source: Option<ExternalClockFeed>,
     /// The image of the last beat of the external source not yet launched: in `external`,
@@ -343,6 +346,15 @@ fn steps_played(plan: &LotPlan, report: &RunReport, outcome: RunOutcome) -> u32 
         RunOutcome::Failed { .. } => report.steps,
     };
     played.min(plan.ticks)
+}
+
+/// The stages a pass of `launch_images` looks at (amendment 9, point 30).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ImagePass {
+    /// The phase master alone, before the lots of the cycle.
+    Master,
+    /// Every stage still at home, after the lots.
+    All,
 }
 
 /// When a lot or an image refused by the scheduler is tried again (amendment 9, points 21
@@ -464,6 +476,7 @@ impl FrameConductor {
             stages: Vec::new(),
             master: None,
             spare_returns: Vec::with_capacity(owners),
+            spare_owner_lists: SpareOwnerLists::default(),
             in_flight: 0,
             source: None,
             beat_image: None,
@@ -992,8 +1005,9 @@ impl FrameConductor {
     /// Room for every track and stage in what the main service lot and the images carry:
     /// when a track or a stage is added, off the steady state.
     ///
-    /// What is in flight gets its room when it comes back (amendment 9, point 4): an image
-    /// out exchanges its list of slots for one reserved now (point 29).
+    /// What is out gets its room now too, in lists it takes in exchange when it comes back:
+    /// an image its list of slots (amendment 9, point 29), the main service state its lists
+    /// (point 30). Nothing is reserved in a cycle.
     fn reserve_owners(&mut self) {
         // The rings replaced since the last change are dropped here, off the frame.
         for entry in self.entries.iter_mut().flatten() {
@@ -1003,6 +1017,9 @@ impl FrameConductor {
         self.slots_target = self.image_slots();
         if let Some(load) = self.main_load.as_deref_mut() {
             load.reserve_for(self.owners_target);
+        } else {
+            // Out in a lot of service: the lists it takes in exchange when it comes back.
+            self.spare_owner_lists.reserve_for(self.owners_target);
         }
         let slots = self.slots_target;
         for stage in &mut self.stages {
@@ -1466,9 +1483,14 @@ impl FrameConductor {
             self.beat_image = None;
         }
         self.deliver_route(now);
+        // The master's image first: it takes what is published before the lots of the cycle
+        // take their slots, so that a lot never continues the slot it was about to read
+        // (amendment 9, point 30); it loses nothing, a lot of this cycle has published nothing
+        // yet.
+        self.launch_images(now, forced, paced, ImagePass::Master, &mut report);
         self.launch_tracks(services, now, &mut report);
         let master_image = self.master_next_image();
-        self.launch_images(now, forced, paced, &mut report);
+        self.launch_images(now, forced, paced, ImagePass::All, &mut report);
         if self.master_next_image() != master_image {
             // A variable step is due as the master's image leaves, not one image later
             // (amendment 9, point 2).
@@ -1715,8 +1737,9 @@ impl FrameConductor {
                     kept += 1;
                 }
             }
-            // Tracks or stages added while it was in flight: reserved now.
-            load.reserve_for(self.owners_target);
+            // Tracks or stages added while it was in flight: the lists reserved then, in
+            // exchange for its own (amendment 9, point 30).
+            load.exchange_room(&mut self.spare_owner_lists);
             self.main_load = Some(load);
         }
     }
@@ -2362,12 +2385,15 @@ impl FrameConductor {
     }
 
     /// For each stage at home, its image if one is due with something new to show; in
-    /// lockstep, the phase master's image once the steps of the image are all back.
+    /// lockstep, the phase master's image once the steps of the image are all back. `pass`
+    /// says which stages: the master alone, before the lots of the cycle, or every stage
+    /// still at home, after them.
     fn launch_images(
         &mut self,
         now: Nanos,
         forced: Option<ImageRequest>,
         paced: Paced,
+        pass: ImagePass,
         report: &mut CycleReport,
     ) {
         let lockstep = paced.lockstep;
@@ -2406,6 +2432,9 @@ impl FrameConductor {
             let output = OutputId(raw);
             let in_ring = self.ring_rank(output);
             let is_master = master == Some(output);
+            if pass == ImagePass::Master && !is_master {
+                continue;
+            }
             if self.port_flight >= self.port.capacity() {
                 return;
             }

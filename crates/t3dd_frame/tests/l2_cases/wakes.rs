@@ -10,8 +10,8 @@ use std::time::Instant;
 use t3dd_base::{Nanos, Rate, TrackId};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
-    ConductorDrive, ConductorWaiter, FrameSettings, HelperSleepWaiter, LotChoice, MAIN_OUTPUT,
-    ParkWaiter, TrackHook,
+    ConductorDrive, ConductorStatus, ConductorWaiter, FrameSettings, HelperSleepWaiter, LotChoice,
+    MAIN_OUTPUT, ParkWaiter, TrackHook,
 };
 use t3dd_frame::ring::FrameRing;
 use t3dd_tasks::{GraphSlot, Scheduler};
@@ -528,60 +528,74 @@ fn long_images_try(stages: Stages) -> Result<(), String> {
     steps_on_time(&rig, &probe, track, origin).map_err(|late| format!("{stages:?}: {late}"))
 }
 
-/// A stage that must show every step never skips one: its slots are never taken back, and
-/// its steps count in `max_pending_ticks`, the one back-pressure (`frame.md` amendment 9,
-/// points 28 and 29): with slots to spare, what holds the track is that count, never the
-/// want of a slot.
+/// A stage that must show every step never skips one: its slots are never taken back, and it
+/// holds the track by two back-pressures, counted apart (`frame.md` amendment 9, points 28
+/// and 30): with the slots of the defaults, the want of a slot (`slot_blocked`); with slots to
+/// spare and few steps pending allowed, `max_pending_ticks` (`pending_blocked`).
 #[test]
 fn a_stage_of_every_step_skips_nothing() {
     within_alone(|| {
+        let defaults = FrameSettings::default();
+        let status = every_step_try(&defaults);
+        assert!(status.slot_blocked > 0, "{status:?}");
         let settings = FrameSettings {
             max_pending_ticks: Some(4),
             pipeline_slots: 16,
-            ..FrameSettings::default()
+            ..defaults
         };
-        let mut rig = Rig::new(4, &settings);
-        let probe = Arc::new(Probe::default());
-        let service = idle_service(&rig.scheduler);
-        let track = rig.add_track("l2.recorded", Rate::whole(120), false, &probe, service);
-        let start = rig.conductor.time();
-        let quick = Arc::new(ImageProbe::default());
-        let graph = rig.install(image_graph(&rig.scheduler, &quick));
-        rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
-        let long = Arc::new(ImageProbe::default());
-        long.spin_ns.store(30 * MS, Ordering::Release);
-        let graph = rig.install(image_graph(&rig.scheduler, &long));
-        let mut recording = TestStage::new(graph, 60, start);
-        recording.every_step = true;
-        let recorder = rig.add_stage(crate::l2_common::settings::key("recording"), recording);
-        let counting = Arc::clone(&probe);
-        rig.run_until(BOUND, move || counting.count_of(track) >= 40);
-        assert_eq!(
-            rig.conductor.steps_skipped(recorder),
-            Some(0),
-            "nothing skipped"
-        );
-        // Held by the count of steps pending, never for want of a slot.
-        let status = rig.conductor.status();
+        let status = every_step_try(&settings);
         assert_eq!(status.slot_blocked, 0, "{status:?}");
         assert!(status.pending_blocked > 0, "{status:?}");
-        let pending = rig.conductor.ring(track).map(FrameRing::pending_ticks);
-        assert!(pending.is_some_and(|pending| pending <= 4), "{pending:?}");
-        // Paused, the track publishes nothing more: the recording shows every step played.
-        if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
-            let _ = track.pause();
-        }
-        let played = probe.count_of(track) as u64;
-        let shown = |images: &ImageProbe| -> u64 {
-            locked(&images.images)
-                .iter()
-                .map(|image| u64::from(image.ticks()))
-                .sum()
-        };
-        crate::l2_common::wait_for("every step recorded", || {
-            rig.cycle(rig.scheduler.clock().now());
-            shown(&long) >= played
-        });
-        assert_eq!(shown(&long), played, "every step, once");
     });
+}
+
+/// A track at 120 Hz under a quick master at 144 Hz and a recording at 60 Hz whose images
+/// last 30 ms, with `settings`: the recording skips nothing and shows every step played,
+/// never more than `max_pending_ticks` wait; gives what held the track.
+fn every_step_try(settings: &FrameSettings) -> ConductorStatus {
+    let mut rig = Rig::new(4, settings);
+    let probe = Arc::new(Probe::default());
+    let service = idle_service(&rig.scheduler);
+    let track = rig.add_track("l2.recorded", Rate::whole(120), false, &probe, service);
+    let start = rig.conductor.time();
+    let quick = Arc::new(ImageProbe::default());
+    let graph = rig.install(image_graph(&rig.scheduler, &quick));
+    rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
+    let long = Arc::new(ImageProbe::default());
+    long.spin_ns.store(30 * MS, Ordering::Release);
+    let graph = rig.install(image_graph(&rig.scheduler, &long));
+    let mut recording = TestStage::new(graph, 60, start);
+    recording.every_step = true;
+    let recorder = rig.add_stage(crate::l2_common::settings::key("recording"), recording);
+    let counting = Arc::clone(&probe);
+    rig.run_until(BOUND, move || counting.count_of(track) >= 40);
+    assert_eq!(
+        rig.conductor.steps_skipped(recorder),
+        Some(0),
+        "nothing skipped"
+    );
+    let status = rig.conductor.status();
+    let limit = settings.max_pending_ticks.unwrap_or(u32::MAX);
+    let pending = rig.conductor.ring(track).map(FrameRing::pending_ticks);
+    assert!(
+        pending.is_some_and(|pending| pending <= limit),
+        "{pending:?}"
+    );
+    // Paused, the track publishes nothing more: the recording shows every step played.
+    if let Some(track) = rig.conductor.tracks_mut().get_mut(track) {
+        let _ = track.pause();
+    }
+    let played = probe.count_of(track) as u64;
+    let shown = |images: &ImageProbe| -> u64 {
+        locked(&images.images)
+            .iter()
+            .map(|image| u64::from(image.ticks()))
+            .sum()
+    };
+    crate::l2_common::wait_for("every step recorded", || {
+        rig.cycle(rig.scheduler.clock().now());
+        shown(&long) >= played
+    });
+    assert_eq!(shown(&long), played, "every step, once");
+    status
 }
