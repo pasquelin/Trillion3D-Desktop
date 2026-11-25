@@ -217,6 +217,9 @@ fn a_plan_stopped_inside_a_writer_never_plans_it_again() -> Outcome {
         let _reading = share.event_inbox::<crate::support::Ping>(reader)?;
         assert_eq!(world.write_queued_now().err(), Some(EcsError::Busy));
     }
+    // What the call applied all the same is read after its error.
+    let applied = world.last_apply_report();
+    assert_eq!((applied.created, applied.refused), (1, 1));
     // The block not planned is refused and counted; the next call plans nothing again.
     assert_eq!(world.status()?.deferred_refused, 1);
     let again = world.write_queued_now()?;

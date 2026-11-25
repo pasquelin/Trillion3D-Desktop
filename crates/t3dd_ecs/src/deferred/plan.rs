@@ -131,6 +131,8 @@ pub(crate) struct ApplyState {
     pub(crate) planned: bool,
     pub(crate) counters: ApplyCounters,
     pub(crate) report: ApplyReport,
+    /// What the last call of `write_queued_now` applied, an error or not.
+    pub(crate) last: ApplyReport,
 }
 
 impl ApplyState {

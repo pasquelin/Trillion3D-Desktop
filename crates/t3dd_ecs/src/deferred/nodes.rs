@@ -358,12 +358,24 @@ impl World {
     /// system run alone and a tool call, with the same result as in the graph.
     ///
     /// An application a failed call left unfinished (a store read elsewhere) is ended first.
+    /// Its report and the new one are added; when the call ends in an error, what it applied
+    /// all the same is read by `last_apply_report`.
     pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError> {
-        // The report of the application left, and of the new one, added: neither is lost.
+        self.apply.last = ApplyReport::default();
         let left = self.end_application(false)?;
+        self.apply.last = left;
         let planned = self.plan_application();
         let ended = self.end_application(false);
+        let done = left.merged(ended.as_ref().copied().unwrap_or_default());
+        self.apply.last = done;
         planned?;
-        ended.map(|report| left.merged(report))
+        ended.map(|_| done)
+    }
+
+    /// What the last call of `write_queued_now` applied, the applications it ended included:
+    /// also after a call that ended in an error (a plan stopped on its way), whose report is
+    /// otherwise lost.
+    pub fn last_apply_report(&self) -> ApplyReport {
+        self.apply.last
     }
 }
