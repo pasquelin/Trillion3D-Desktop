@@ -11,7 +11,7 @@ use t3dd_reflect::{FieldFlags, Reflected};
 use t3dd_settings::codes;
 use t3dd_settings::commands::SETTING_COMMANDS;
 use t3dd_settings::commands::forms::{
-    CandidateRow, Exported, GetResult, PendingRow, RefusedEntry, SearchResult, SelectorRow,
+    CandidateRow, Description, Exported, GetResult, PendingRow, RefusedEntry, SearchResult, SelectorRow,
     SetArgs, SettingRow, SettingState, Written,
 };
 
@@ -212,6 +212,7 @@ fn export_marks_file_texts_untrusted() {
     assert!(untrusted::<RefusedEntry>("name"));
     assert!(untrusted::<Written>("masked_by"));
     assert!(untrusted::<SettingState>("target"));
+    assert!(untrusted::<t3dd_settings::commands::forms::ProfileValue>("origin"));
     assert!(untrusted::<SettingState>("position"));
     assert!(untrusted::<CandidateRow>("position"));
     assert!(untrusted::<PendingRow>("target"));
@@ -362,5 +363,22 @@ fn set_is_read_back_and_listed() -> Outcome {
         hits.hits.iter().any(|hit| hit.name == "calls.count"),
         "{hits:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn describe_reads_the_schema_of_each_setting() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let catalog = t3dd_settings::commands::SettingsCatalog::freeze(host.lent.service().registry());
+    let full: serde_json::Value = serde_json::from_slice(&catalog.schema().full)?;
+    for name in ["calls.count", "calls.title", "calls.tier", "setting.list_page_size"] {
+        let envelope = host.run("setting.describe", &format!(r#"{{"name":"{name}"}}"#));
+        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+        let description = envelope.result_as::<Description>().ok_or("a description")?;
+        let schema: serde_json::Value = serde_json::from_str(&description.schema)?;
+        assert_eq!(schema, full["$defs"][name], "{name}");
+        assert!(!description.default.is_empty(), "{name}: {description:?}");
+        assert!(!description.default_origin.is_empty(), "{name}: {description:?}");
+    }
     Ok(())
 }

@@ -819,7 +819,7 @@ impl SettingsRegistry {
                     message: kept.name.clone(),
                 });
             }
-            let snapshot = prepared.snapshot;
+            let mut snapshot = prepared.snapshot;
             match prepared.layer {
                 FileLayer::Project => self.project = snapshot,
                 FileLayer::Platform(name) => {
@@ -842,7 +842,7 @@ impl SettingsRegistry {
                     self.profile_files.push((prepared.layer, snapshot));
                 }
                 FileLayer::User => {
-                    self.user_origin.clone_from(&snapshot.origin);
+                    self.user_origin = snapshot.origin.take();
                     fill_dense(&mut self.user, snapshot);
                 }
                 FileLayer::Session => fill_dense(&mut self.session, snapshot),

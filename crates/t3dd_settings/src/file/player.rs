@@ -170,6 +170,7 @@ pub fn parse_player_file(
                 code: codes::FILE_VERSION_TOO_NEW,
                 at: FilePosition { line: 1, column: 1 },
                 message: Box::from(TOO_NEW),
+                key: None,
             });
             kept.too_new = true;
             return (parsed, kept);
@@ -394,13 +395,14 @@ impl Reading<'_, '_> {
         {
             parsed
                 .errors
-                .push(self.lines.error(code, key_token.span, message));
+                .push(self.lines.entry_error(setting, code, key_token.span, message));
             keep(KeptReason::Refused(code), Some(setting));
             return;
         }
         // A number past what a setting holds refuses its entry alone.
         if let Some(span) = document.out_of_range(key + 1) {
-            parsed.errors.push(self.lines.error(
+            parsed.errors.push(self.lines.entry_error(
+                setting,
                 codes::OUT_OF_RANGE,
                 span,
                 format!(
@@ -435,9 +437,12 @@ impl Reading<'_, '_> {
             None => {
                 let code = errors.first().map_or(codes::WRONG_TYPE, |error| error.code);
                 for error in errors {
-                    parsed
-                        .errors
-                        .push(self.lines.error(error.code, error.span, error.message));
+                    parsed.errors.push(self.lines.entry_error(
+                        setting,
+                        error.code,
+                        error.span,
+                        error.message,
+                    ));
                 }
                 keep(KeptReason::Refused(code), Some(setting));
             }

@@ -204,7 +204,10 @@ pub(crate) fn save_to_user(
             let keys = session_keys(service.registry(), args)?;
             // All or nothing: every value checked by the registry before one is posed
             // (`docs/design/reglages.md`, amendment 18, point 5).
+            // Each request beside the name it clears from the session.
             let mut requests = Vec::with_capacity(keys.len());
+            // A value that leaves the session changes it, even when the user source holds it
+            // already: the changes count the writes done and the entries taken out.
             let mut changes = 0_u32;
             for key in keys {
                 let registry = service.registry();
@@ -213,7 +216,7 @@ pub(crate) fn save_to_user(
                     continue;
                 };
                 let request = WriteRequest {
-                    target: SettingTarget::Name(name),
+                    target: SettingTarget::Name(name.clone()),
                     value: entry.value.clone(),
                     source: Source::User,
                     dry_run,
@@ -221,23 +224,19 @@ pub(crate) fn save_to_user(
                 let outcome = registry
                     .try_write(&request)
                     .map_err(|refusal| refusal_error(registry, registry.name(key), &refusal))?;
-                if outcome.status == WriteStatus::Done {
+                if outcome.status == WriteStatus::Done || !args.keep_in_session {
                     changes += 1;
                 }
-                requests.push(request);
+                requests.push((name, request));
             }
             if dry_run {
                 return Ok(changes);
             }
             let mut saved = 0_u32;
-            for request in requests {
-                let SettingTarget::Name(name) = &request.target else {
-                    return Err(internal());
-                };
-                let name = name.clone();
+            for (name, request) in requests {
                 match service.apply_call(call, SettingsEntry::Write(request)) {
                     ReplyOutcome::Written(Ok(outcome)) => {
-                        if outcome.status == WriteStatus::Done {
+                        if outcome.status == WriteStatus::Done || !args.keep_in_session {
                             saved += 1;
                         }
                     }
@@ -276,6 +275,9 @@ pub(crate) struct UserWrite {
     limits: FileLimits,
     /// `setting.unreadable_user_file_suffix`: what an unreadable file is renamed with.
     suffix: String,
+    /// The file as the job left it (written, or found the same): set by the job once its
+    /// reads are answered, given to the registry at the end applied.
+    origin: Option<FileOrigin>,
 }
 
 /// The copy of the user source of `profile` (`None`: the file of the user), as the registry
@@ -364,20 +366,31 @@ pub(crate) fn user_save_prepare(
                         )
                     })?,
                 };
-                let write = UserWrite {
+                // The file held first, the copy made after: a call that waits copies nothing.
+                // The service's own call holds the file already: it marked it running.
+                let holds = !own_call && !dry_run;
+                if holds && !service.hold_user_file(profile) {
+                    return Ok(None);
+                }
+                let source = match user_source(service, profile) {
+                    Ok(source) => source,
+                    Err(error) => {
+                        if holds {
+                            service.unhold_user_file(profile);
+                        }
+                        return Err(error);
+                    }
+                };
+                Ok(Some(UserWrite {
                     profile,
                     generation,
                     path,
-                    source: user_source(service, profile)?,
+                    source,
                     own: service.registry().registry_settings().clone(),
                     limits: service.file_settings().file_limits(),
                     suffix: service.file_settings().unreadable_user_file_suffix.clone(),
-                };
-                // The service's own call holds the file already: it marked it running.
-                if !own_call && !dry_run && !service.hold_user_file(profile) {
-                    return Ok(None);
-                }
-                Ok(Some(write))
+                    origin: None,
+                }))
             })();
             // The service's own call that cannot start: its file is due again later.
             if own_call && made.is_err() {
@@ -402,10 +415,14 @@ pub(crate) fn user_save_run(
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
     let index = catalog(ctx.registry())?.index();
-    let (path, limits) = ctx
+    // What the job reads of the handed state besides the copy, taken once.
+    let (path, limits, suffix, layer) = ctx
         .handed()
         .and_then(|handed| handed.downcast_ref::<UserWrite>())
-        .map(|write| (write.path.clone(), write.limits))
+        .map(|write| {
+            let layer = write.profile.map_or(FileLayer::User, FileLayer::UserProfile);
+            (write.path.clone(), write.limits, write.suffix.clone(), layer)
+        })
         .ok_or_else(internal)?;
     let dry_run = ctx.dry_run();
     let read = match read_settings_text(&mut ctx.files(), &path, &limits) {
@@ -413,17 +430,13 @@ pub(crate) fn user_save_run(
         // A file that cannot be read (too big, not UTF-8) is set aside, as at the start
         // (`docs/design/reglages.md` §3.13, amendment 18, point 4), then written anew.
         Err(SettingsFileError::Invalid(_)) if !dry_run => {
-            let suffix = ctx
-                .handed()
-                .and_then(|handed| handed.downcast_ref::<UserWrite>())
-                .map(|write| write.suffix.clone())
-                .ok_or_else(internal)?;
             set_aside_unreadable(&mut ctx.files(), &path, &suffix, &today())
                 .map_err(|error| settings_file_error(&error))?;
             None
         }
         Err(error) => return Err(settings_file_error(&error)),
     };
+    let path_text = path.to_text();
     // The copy made at S2 is read where it was handed: nothing of it is copied again.
     let write = ctx
         .handed()
@@ -432,17 +445,17 @@ pub(crate) fn user_save_run(
     let kept = match &read {
         Some(read) => {
             let origin = FileOrigin {
-                layer: FileLayer::User,
-                path: path.to_text().into_boxed_str(),
+                layer,
+                path: Box::from(path_text.as_str()),
                 content: read.content,
             };
             parse_player_file(&read.text, origin, index, &write.own, &limits).1
         }
         None => KeptEntries::default(),
     };
-    result.path = path.to_text();
     if kept.is_too_new() {
         // A file of a newer engine is never written over: nothing to write, nothing to retry.
+        result.path = path_text;
         result.written = false;
         return Ok(JobStep::Done);
     }
@@ -455,11 +468,34 @@ pub(crate) fn user_save_run(
     let mut text = String::new();
     write_player_file(index, &write.source, &kept, &game_version, &mut text)
         .map_err(|error| settings_file_error(&error))?;
-    let written = ctx.replace_files(&[FileWrite {
-        path: &path,
-        bytes: text.as_bytes(),
-    }])?;
-    result.written = !written.dry_run;
+    // A file that already says it is kept as it is: no temporary, no copy kept
+    // (`docs/design/reglages.md`, amendment 18, point 8).
+    let (written, content) = match &read {
+        Some(read) if read.text == text => (false, Some(read.content)),
+        _ => {
+            let written = ctx.replace_files(&[FileWrite {
+                path: &path,
+                bytes: text.as_bytes(),
+            }])?;
+            let content = written.files.first().map(|file| file.hash);
+            (!written.dry_run, content.filter(|_| !written.dry_run))
+        }
+    };
+    // The results set whole, once every read is answered: the file as the job leaves it,
+    // which the end applied gives the registry.
+    let origin = content.map(|content| FileOrigin {
+        layer,
+        path: Box::from(path_text.as_str()),
+        content,
+    });
+    if let Some(write) = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_mut::<UserWrite>())
+    {
+        write.origin = origin;
+    }
+    result.path = path_text;
+    result.written = written;
     Ok(JobStep::Done)
 }
 
@@ -488,11 +524,22 @@ pub(crate) fn user_save_apply(
     if ctx.dry_run() {
         return Ok(JobStep::Done);
     }
-    // A job finished has written the file, or found one of a newer engine, which is never
-    // written: either way nothing waits; a job that failed is tried again later.
+    // A job finished has written the file, found it saying the same, or found one of a newer
+    // engine, which is never written: either way nothing waits; a job that failed is tried
+    // again later. The file as the job left it is the one the registry holds from now:
+    // `setting.file.list` names it, a reading of it unchanged changes nothing.
     let written = ctx.job_outcome() == JobState::Finished;
+    let UserWrite {
+        profile,
+        generation,
+        origin,
+        ..
+    } = *write;
     ctx.with_module_state::<SettingsService, _>(|service| {
-        service.user_saved(write.profile, write.generation, written);
+        if let Some(origin) = origin.filter(|_| written) {
+            service.user_file_written(origin);
+        }
+        service.user_saved(profile, generation, written);
     })
     .map_err(|_| no_service())?;
     Ok(JobStep::Done)

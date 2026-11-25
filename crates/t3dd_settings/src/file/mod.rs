@@ -224,6 +224,7 @@ impl FileLimits {
                 length, self.max_bytes
             )
             .into_boxed_str(),
+            key: None,
         })
     }
 
@@ -473,6 +474,21 @@ impl<'t> LineIndex<'t> {
             code,
             at: self.at(span),
             message: message.into(),
+            key: None,
+        }
+    }
+
+    /// An error of the entry of `key`, of `code` at the start of `span`.
+    fn entry_error(
+        &self,
+        key: crate::index::SettingKey,
+        code: ErrorCode,
+        span: TextSpan,
+        message: impl Into<Box<str>>,
+    ) -> FileError {
+        FileError {
+            key: Some(key),
+            ..self.error(code, span, message)
         }
     }
 }

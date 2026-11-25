@@ -266,3 +266,66 @@ fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
     assert_eq!(copies(&host), before);
     Ok(())
 }
+
+#[test]
+fn a_line_refused_then_admitted_is_taken_back() -> Outcome {
+    let long = "a title of the project longer than sixteen bytes";
+    // The project caps the texts.
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n"),
+        ..Start::default()
+    });
+    // The project file changed outside the commands: it gives a title above the cap. Read
+    // again, the title is refused.
+    host.put(
+        &project_path(PROJECT_FILE),
+        &format!(
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n\"calls.title\" = \"{long}\"\n"
+        ),
+    );
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert_eq!(value(&mut host, "calls.title")?, "\"calls\"");
+    // The cap raised in the project; the same title set in the session, then saved to the
+    // project, whose text does not change.
+    let raised = host.run(
+        "setting.project.set",
+        r#"{"name":"setting.max_text_bytes","value":"4096"}"#,
+    );
+    assert_eq!(raised.status, Status::Done, "{raised:?}");
+    let set = host.run(
+        "setting.set",
+        &format!(r#"{{"name":"calls.title","value":"{long}"}}"#),
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.save", r#"{"names":["calls.title"],"to":"project"}"#);
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    // The line of the file is taken back: the title stays, from the project.
+    assert_eq!(value(&mut host, "calls.title")?, format!("\"{long}\""));
+    Ok(())
+}
+
+#[test]
+fn an_inherited_value_names_the_file_of_its_parent() -> Outcome {
+    let mut host = shaped();
+    let create = host.run(
+        "setting.profile.create",
+        r#"{"selector":"calls.tier","profile":"top","extends":"ultra","values":[{"name":"calls.detail","value":"7"}]}"#,
+    );
+    assert_eq!(create.status, Status::Done, "{create:?}");
+    let describe = host.run(
+        "setting.profile.describe",
+        r#"{"selector":"calls.tier","profile":"top"}"#,
+    );
+    let row = describe.result_as::<ProfileRow>().ok_or("the profile")?;
+    let inherited = row
+        .values
+        .iter()
+        .find(|value| value.name == "calls.quality")
+        .ok_or("the value inherited")?;
+    assert!(
+        inherited.origin.starts_with("project:engine/calls.toml"),
+        "{inherited:?}"
+    );
+    Ok(())
+}

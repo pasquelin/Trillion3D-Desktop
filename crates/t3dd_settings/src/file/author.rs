@@ -249,6 +249,18 @@ impl AuthorReading<'_, '_> {
         self.errors.push(error);
     }
 
+    /// An error of the entry of `key`.
+    fn entry_error(
+        &mut self,
+        key: SettingKey,
+        code: t3dd_base::ErrorCode,
+        span: TextSpan,
+        message: impl Into<Box<str>>,
+    ) {
+        let error = self.lines.entry_error(key, code, span, message);
+        self.errors.push(error);
+    }
+
     /// The place of the key `name` of `table`, or of `fallback`.
     fn key_place(&self, table: &dyn TableLike, name: &str, fallback: TextSpan) -> TextSpan {
         match table.key(name).and_then(Key::span) {
@@ -260,7 +272,7 @@ impl AuthorReading<'_, '_> {
     /// Reads the value of `key` from `node`.
     fn value(&mut self, key: SettingKey, node: Node<'_>) -> Option<EntryValue> {
         if let Err((span, message)) = node.check(self.max_depth) {
-            self.error(codes::WRONG_TYPE, span, message);
+            self.entry_error(key, codes::WRONG_TYPE, span, message);
             return None;
         }
         let emit = |out: &mut EventSink<'_>| node.emit(out);
@@ -273,7 +285,7 @@ impl AuthorReading<'_, '_> {
         let mut errors = Vec::new();
         let read = self.values.read(key, &syntax, &mut errors);
         for error in errors {
-            self.error(error.code, error.span, error.message);
+            self.entry_error(key, error.code, error.span, error.message);
         }
         read
     }
@@ -329,7 +341,7 @@ impl AuthorReading<'_, '_> {
             if let Some(decl) = self.values.index().decl(key)
                 && let Some((code, message)) = source_refusal(name, decl, self.source)
             {
-                self.error(code, span, message);
+                self.entry_error(key, code, span, message);
                 continue;
             }
             if let Some(selectors) = selectors
@@ -1011,6 +1023,7 @@ fn section_table<'d>(
                         "the section `{section}` is written inline (`{part} = {{ … }}`): write it as a table [{section}] to edit it"
                     )
                     .into_boxed_str(),
+                    key: None,
                 }));
             }
         }

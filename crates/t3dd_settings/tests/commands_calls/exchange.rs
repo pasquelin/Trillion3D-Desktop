@@ -6,7 +6,7 @@ use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{
     CheckResult, DiffResult, ExportResult, GetResult, ImportResult, MachineCheck, SettingState,
 };
-use t3dd_settings::commands::forms::{FactList, FactsResult, FileList};
+use t3dd_settings::commands::forms::{FactList, FactsResult, FileList, FileWritten};
 use t3dd_settings::{FactSet, FactValue, SettingsEntry, synthetic_machines};
 
 use crate::host::{Host, Outcome, Start, queued, value};
@@ -306,12 +306,7 @@ fn file_list_names_the_file_of_the_player() -> Outcome {
     assert_eq!(set.status, Status::Done, "{set:?}");
     let save = host.run("setting.user.save", "{}");
     assert_eq!(save.status, Status::Done, "{save:?}");
-    // The file read again: the registry holds its origin.
-    let reload = host.run(
-        "setting.file.reload",
-        r#"{"path":"user:player/settings.json"}"#,
-    );
-    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    // Written, never read again: its write names it, with the hash of what it wrote.
     let list = host.run("setting.file.list", "{}");
     let list = list.result_as::<FileList>().ok_or("the files")?;
     assert!(
@@ -320,5 +315,61 @@ fn file_list_names_the_file_of_the_player() -> Outcome {
             .any(|row| row.source == "user" && row.path == "user:player/settings.json"),
         "{list:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn an_import_counts_each_refusal_once() -> Outcome {
+    let mut host = Host::new(Start::default());
+    // One value posed, one its reading refuses (no number).
+    let path = StoragePath::new(StorageRoot::User, "player/import.json").ok_or("a path")?;
+    let text = "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.title\":\"ok\",\"calls.steps\":\"x\"}}";
+    if host.storage.write(&path, text.as_bytes()).is_err() {
+        return Err("the file is written".into());
+    }
+    let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
+    assert_eq!(import.posed, 1, "{import:?}");
+    let names: Vec<&str> = import.refused.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, ["calls.steps"], "{import:?}");
+    // The same file again: nothing changes, nothing is posed.
+    let again = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let again = again.result_as::<ImportResult>().ok_or("what was posed")?;
+    assert_eq!(again.posed, 0, "{again:?}");
+    Ok(())
+}
+
+#[test]
+fn a_file_of_the_player_read_again_unchanged_swaps_nothing() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    let reload = reload.result_as::<FileWritten>().ok_or("the files")?;
+    assert_eq!(reload.changed, 0, "{reload:?}");
+    Ok(())
+}
+
+#[test]
+fn a_name_given_is_not_repeated_by_its_prefix() -> Outcome {
+    let mut host = Host::new(Start::default());
+    host.main_world_born();
+    let get = host.run(
+        "setting.get",
+        r#"{"names":["calls.steps@0"],"prefix":"calls.steps"}"#,
+    );
+    let get = get.result_as::<GetResult>().ok_or("the states")?;
+    let world = get
+        .states
+        .iter()
+        .filter(|state| state.name == "calls.steps" && state.target == "@0")
+        .count();
+    assert_eq!(world, 1, "{get:?}");
     Ok(())
 }

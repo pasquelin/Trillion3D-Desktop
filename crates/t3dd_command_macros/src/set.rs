@@ -1439,8 +1439,14 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
         quote!(#c::Example { args: #args, result: #result })
     });
     fields.extend(quote!(examples: &[#(#examples),*],));
-    if let Some(errors) = &attrs.errors {
-        fields.extend(quote!(errors: &[#(&#errors),*],));
+    match &attrs.errors {
+        Some(crate::attrs::ErrorsAttr::Codes(errors)) => {
+            fields.extend(quote!(errors: &[#(&#errors),*],));
+        }
+        Some(crate::attrs::ErrorsAttr::Family(family)) => {
+            fields.extend(quote!(errors: #family,));
+        }
+        None => {}
     }
     if let Some(undo) = attrs.undo {
         let undo = match undo.value {

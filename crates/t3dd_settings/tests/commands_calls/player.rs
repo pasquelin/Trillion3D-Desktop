@@ -194,11 +194,12 @@ fn user_remove_that_fails_keeps_the_profile() -> Outcome {
     // The profile stays, with its file: nothing would bring back a profile that left.
     assert!(guest_alive(&mut host)?);
     assert!(host.file(&path).is_some());
-    // The file is let go: a later write of the profile runs.
+    // The file is let go: a later write of the profile runs (it would wait otherwise), and
+    // finds the file saying what it would write: kept as it is.
     host.storage.fail_removes_ending(None);
     let saved = host.run("setting.user.save", r#"{"profile":"guest"}"#);
     assert_eq!(saved.status, Status::Done, "{saved:?}");
-    assert!(saved.result_as::<UserSaved>().ok_or("the answer")?.written);
+    assert!(!saved.result_as::<UserSaved>().ok_or("the answer")?.written);
     Ok(())
 }
 
@@ -334,5 +335,101 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     assert!(!save.writing);
     assert_eq!(save.due, Nanos(u64::MAX));
     assert!(host.lent.service().next_due().is_none());
+    Ok(())
+}
+
+#[test]
+fn a_clear_of_all_with_an_unknown_name_clears_nothing() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let set = host.run("setting.set", r#"{"name":"calls.count","value":"9"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    for args in [
+        r#"{"all":true,"names":["calls.nope"]}"#,
+        r#"{"prefix":"calls.","names":["calls.nope"]}"#,
+        r#"{"prefix":"calls.","names":["calls.steps@99"]}"#,
+    ] {
+        let clear = host.run("setting.clear", args);
+        assert_eq!(clear.status, Status::Failed, "{args}: {clear:?}");
+        assert_eq!(value(&mut host, "calls.count")?, "9", "{args}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_clear_counts_an_entry_once() -> Outcome {
+    let mut host = Host::new(Start::default());
+    host.main_world_born();
+    let set = host.run("setting.set", r#"{"name":"calls.steps@0","value":"3"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    // The world 0 named, and the prefix that covers it: one entry.
+    let dry = host.run_dry(
+        "setting.clear",
+        r#"{"names":["calls.steps@0"],"prefix":"calls."}"#,
+    );
+    let plan = dry.result_as::<t3dd_command::Plan>().ok_or("the plan")?;
+    assert!(plan.summary.starts_with("1 entries"), "{plan:?}");
+    Ok(())
+}
+
+#[test]
+fn a_write_of_the_same_text_keeps_the_file() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let first = host.run("setting.user.save", "{}");
+    assert!(first.result_as::<UserSaved>().ok_or("the answer")?.written);
+    let copies = |host: &Host| {
+        host.storage
+            .snapshot()
+            .keys()
+            .filter(|path| path.root == StorageRoot::Backup)
+            .count()
+    };
+    let before = copies(&host);
+    // Nothing changed: not written again, no copy kept.
+    let again = host.run("setting.user.save", "{}");
+    assert!(!again.result_as::<UserSaved>().ok_or("the answer")?.written, "{again:?}");
+    assert_eq!(copies(&host), before);
+    Ok(())
+}
+
+#[test]
+fn a_save_that_empties_the_session_changes_something() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let session = host.run("setting.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(session.status, Status::Done, "{session:?}");
+    // The person chose the same value for the player: an entry under the session's.
+    let user = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_ne!(user.status, Status::Failed, "{user:?}");
+    // The file of the player holds the value already: the session gives up its entry, which
+    // changes it.
+    let save = host.run("setting.save", r#"{"names":["calls.count"],"to":"user"}"#);
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    let get = host.run("setting.get", r#"{"names":["calls.count"]}"#);
+    let get = get
+        .result_as::<t3dd_settings::commands::forms::GetResult>()
+        .ok_or("a state")?;
+    assert_eq!(get.states.first().ok_or("one state")?.position, "user", "{get:?}");
+    Ok(())
+}
+
+#[test]
+fn a_dry_removal_plans_the_file_it_removes() -> Outcome {
+    let (mut host, path) = guest_written()?;
+    let dry = host.run_dry("setting.user.remove", r#"{"profile":"guest"}"#);
+    let plan = dry.result_as::<t3dd_command::Plan>().ok_or("the plan")?;
+    assert!(
+        plan.changes
+            .iter()
+            .any(|change| change.contains(&path.to_text()) && change.starts_with("removes")),
+        "{plan:?}"
+    );
+    assert!(host.file(&path).is_some());
     Ok(())
 }

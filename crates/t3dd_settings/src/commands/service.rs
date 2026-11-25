@@ -25,6 +25,7 @@ use crate::commands::topics::{
 };
 use crate::decl::Source;
 use crate::fact::{FactSet, FactValue};
+use crate::source::{FileLayer, FileOrigin, SourceSnapshot};
 use crate::index::SettingKey;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::types::{
@@ -217,28 +218,22 @@ impl SettingsService {
         // A fact a call simulates stays simulated until `setting.fact.clear`: a value its
         // provider pushes meanwhile is the value of the machine, kept to give back.
         // Rebuilt only when it names one; what goes is freed off the frame.
+        // Taken out of the entry in place; what goes is freed off the frame.
         if let SettingsEntry::Facts(facts) = &mut entry
-            && facts
-                .iter()
-                .any(|(name, _)| self.simulated.iter().any(|(held, _)| **held == *name))
+            && !self.simulated.is_empty()
         {
-            let mut kept = FactSet::new();
-            for (name, value) in facts.drain() {
-                match self.simulated.iter_mut().find(|(held, _)| *held == name) {
-                    Some((_, real)) => {
-                        self.out
-                            .released_fact_values
-                            .push(core::mem::replace(real, value));
-                        self.out.released_values.push(SettingValue::Text(name));
-                    }
-                    None => {
-                        kept.replace_owned(name, value);
-                    }
-                }
-            }
-            self.out
-                .released_facts
-                .push(core::mem::replace(facts, kept));
+            let (simulated, out) = (&mut self.simulated, &mut self.out);
+            facts.retain(|name, value| {
+                let Some((_, real)) = simulated.iter_mut().find(|(held, _)| **held == **name)
+                else {
+                    return true;
+                };
+                out.released_fact_values
+                    .push(core::mem::replace(real, core::mem::take(value)));
+                out.released_values
+                    .push(SettingValue::Text(core::mem::take(name)));
+                false
+            });
         }
         self.apply_entry(invocation, entry, true)
     }
@@ -505,6 +500,45 @@ impl SettingsService {
                 });
                 true
             }
+        }
+    }
+
+    /// Node S2, a call that held the file of `profile` stops before its work starts: the file
+    /// is let go as it was, its change due when it was.
+    pub(crate) fn unhold_user_file(&mut self, profile: Option<UserProfileId>) {
+        let Some(at) = self.users.iter().position(|save| save.profile == profile) else {
+            return;
+        };
+        if self.users[at].generation == 0 {
+            self.users.swap_remove(at);
+        } else if let Some(save) = self.users.get_mut(at) {
+            save.writing = false;
+        }
+    }
+
+    /// Node S2, a write of a file of the player ended well: the registry holds `origin`, the
+    /// file as it is now, in place of the one it read (`setting.file.list` names it; a reading
+    /// of it unchanged swaps nothing). What it held goes off the frame; nothing is allocated
+    /// but the first time a list of what leaves grows.
+    pub(crate) fn user_file_written(&mut self, origin: FileOrigin) {
+        let held = match origin.layer {
+            FileLayer::UserProfile(id) => self
+                .registry
+                .context_of(Address::User(id))
+                .and_then(|ctx| self.registry.context_mut(ctx))
+                .map(|context| &mut context.own.origin),
+            _ => Some(&mut self.registry.user_origin),
+        };
+        let gone = match held {
+            Some(held) => held.replace(origin),
+            // A profile removed meanwhile: the origin goes, as its file did.
+            None => Some(origin),
+        };
+        if let Some(gone) = gone {
+            self.out.released_sources.push(SourceSnapshot {
+                origin: Some(gone),
+                ..SourceSnapshot::default()
+            });
         }
     }
 

@@ -604,6 +604,15 @@ impl Host {
         }
     }
 
+    /// The world of the main track born in the registry of the settings: `name@0` names it.
+    pub fn main_world_born(&mut self) {
+        let _copies = self
+            .lent
+            .service()
+            .registry_mut()
+            .track_born(MAIN_TRACK, None, None);
+    }
+
     /// The jobs spawned of `name`.
     pub fn spawned(&self, name: &str) -> usize {
         locked(&self.jobs.spawned)

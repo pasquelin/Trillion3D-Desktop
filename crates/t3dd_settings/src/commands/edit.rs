@@ -88,6 +88,12 @@ pub(crate) enum FileChange {
 }
 
 impl FileChange {
+    /// Whether the call reads the file again, migrated or not, and edits nothing of it: a file
+    /// that did not change swaps nothing (`docs/design/reglages.md`, amendment 18, point 8).
+    fn reads_again(&self) -> bool {
+        matches!(self, Self::Reload | Self::Migrate)
+    }
+
     /// Whether the file is removed.
     fn removes(&self) -> bool {
         match self {
@@ -474,6 +480,7 @@ fn at_start(code: ErrorCode, message: String) -> FileError {
         code,
         at: FilePosition { line: 1, column: 1 },
         message: message.into_boxed_str(),
+        key: None,
     }
 }
 
@@ -555,9 +562,11 @@ fn run_work(
     let mut on_disk = false;
     for ((file, read), text) in files.iter().zip(&reads).zip(&texts) {
         let held = read.as_ref().map(|read| read.content);
-        // A file read again unchanged (the hash the registry holds), or edited to the same
-        // text, swaps nothing.
-        let unchanged = text.is_none() && !file.change.removes() && held == file.held;
+        // A file read again unchanged (the hash the registry holds) swaps nothing. A file
+        // edited to the same text is not written, but is swapped against the text read: a line
+        // the registry refused before and admits now is taken back.
+        let edited = !file.change.reads_again() && !file.change.removes();
+        let unchanged = file.change.reads_again() && text.is_none() && held == file.held;
         if !file.swaps || unchanged {
             prepared.push(None);
             continue;
@@ -568,9 +577,9 @@ fn run_work(
             (None, Some(read)) => Some((read.text.as_str(), read.content)),
             (None, None) => None,
         };
-        // Against the text read when it is what the registry holds and the call changed it;
-        // otherwise every setting of both is taken as changed.
-        let against_read = held.is_some() && held == file.held && text.is_some();
+        // Against the text read when it is what the registry holds and the call changed it or
+        // edited it; otherwise every setting of both is taken as changed.
+        let against_read = held.is_some() && held == file.held && (text.is_some() || edited);
         let mut source = match now {
             Some((now, content)) => {
                 let parsed = parse(file, now, content, &context, index);
@@ -735,17 +744,13 @@ fn pose(
         };
         let registry = service.registry();
         for error in &swapped.errors {
-            // An entry the registry refused names its setting; another error (a line the
-            // file could not read, a shape not compiled) names none.
-            let key = match registry.decl_index().lookup(&error.message) {
-                crate::index::Lookup::Found { key, .. } => Some(key),
-                _ => None,
-            };
+            // An entry refused carries its setting; another error (a line the file could not
+            // read, a shape not compiled) none.
             result.refused.push(crate::commands::files::refused_entry(
                 registry.decl_index(),
                 error,
             ));
-            if let Some(key) = key.filter(|key| work.written.contains(key)) {
+            if let Some(key) = error.key.filter(|key| work.written.contains(key)) {
                 refused.push(key);
             }
         }

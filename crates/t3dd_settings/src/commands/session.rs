@@ -207,8 +207,11 @@ pub(crate) fn write_plan(
     })
 }
 
-/// The clears `args` asks of `source`, in order: one per name, or the prefix, or all.
+/// The clears `args` asks of `source`, in order: one per name, or the prefix, or all. Every
+/// name given is checked by the registry first, its address too, even when the prefix or
+/// `all` covers it: a wrong name refuses the call before anything is cleared.
 pub(crate) fn clear_requests(
+    registry: &SettingsRegistry,
     args: &NamesArgs,
     source: Source,
 ) -> Result<Vec<ClearRequest>, CommandError> {
@@ -220,6 +223,7 @@ pub(crate) fn clear_requests(
             source,
         })
         .collect();
+    try_clears(registry, &requests, |_, _| {})?;
     if args.all {
         // Every entry: the names and the prefix say nothing more.
         requests.clear();
@@ -230,10 +234,12 @@ pub(crate) fn clear_requests(
         return Ok(requests);
     }
     if let Some(prefix) = &args.prefix {
-        // A common name under the prefix is cleared by it: it is not counted twice.
+        // A name under the prefix, common or addressed, is cleared by it in every context: it
+        // is not counted twice.
         requests.retain(|request| match &request.what {
             ClearWhat::One(SettingTarget::Name(name)) => {
-                name.contains('@') || !name.starts_with(prefix.as_str())
+                let bare = name.split_once('@').map_or(&**name, |(bare, _)| bare);
+                !bare.starts_with(prefix.as_str())
             }
             _ => true,
         });
@@ -277,7 +283,7 @@ pub(crate) fn clear(
     args: &NamesArgs,
     source: Source,
 ) -> Result<Cleared, CommandError> {
-    let requests = clear_requests(args, source)?;
+    let requests = clear_requests(service.registry(), args, source)?;
     try_clears(service.registry(), &requests, |_, _| {})?;
     let mut removed = 0;
     for request in requests {
@@ -326,7 +332,7 @@ pub(crate) fn clear_count(
     args: &NamesArgs,
     source: Source,
 ) -> Result<u32, CommandError> {
-    try_clears(registry, &clear_requests(args, source)?, |_, _| {})
+    try_clears(registry, &clear_requests(registry, args, source)?, |_, _| {})
 }
 
 /// The plan of the clears of `args` in `source`: the entries each would remove.
@@ -336,7 +342,7 @@ pub(crate) fn clear_plan(
     source: Source,
 ) -> Result<Plan, CommandError> {
     let mut changes = Vec::new();
-    let removed = try_clears(registry, &clear_requests(args, source)?, |name, count| {
+    let removed = try_clears(registry, &clear_requests(registry, args, source)?, |name, count| {
         changes.push(format!("{name}: {count} entries removed"));
     })?;
     Ok(Plan {

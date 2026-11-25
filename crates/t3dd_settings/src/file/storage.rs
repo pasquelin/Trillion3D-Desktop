@@ -178,6 +178,7 @@ pub fn set_aside_unreadable(
             at: FilePosition::default(),
             message: format!("{part}: a suffix or a stamp of a copy holds neither `:` nor `/`")
                 .into_boxed_str(),
+            key: None,
         }));
     }
     let base = format!("{}{suffix}.{stamp}", path.file_name());
@@ -189,6 +190,7 @@ pub fn set_aside_unreadable(
                 code: codes::FILE_INVALID,
                 at: FilePosition::default(),
                 message: format!("{name}: not the name of a file").into_boxed_str(),
+                key: None,
             })
         })?;
         // A copy set aside before under this name is never written over.

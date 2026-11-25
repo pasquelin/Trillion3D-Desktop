@@ -638,7 +638,8 @@ impl<'a> JobCtx<'a> {
 
     /// Removes files, for a job of class `persist`, the last version of each kept in the
     /// common store of copies (`persist::remove_files`). In a dry run nothing is touched: the
-    /// answer names the files that exist, without copies (`RemovedFiles::dry_run`).
+    /// answer names the files that exist, without copies (`RemovedFiles::dry_run`), and so
+    /// does the plan.
     pub fn remove_files(&mut self, paths: &[&StoragePath]) -> Result<RemovedFiles, CommandError> {
         if self.dry_run() {
             let mut planned = RemovedFiles {
@@ -652,6 +653,11 @@ impl<'a> JobCtx<'a> {
                         backup: None,
                     });
                 }
+            }
+            if let Some(prepared) = self.prepared.as_deref_mut() {
+                prepared
+                    .staged_removals
+                    .extend(planned.files.iter().map(|file| file.path.clone()));
             }
             return Ok(planned);
         }

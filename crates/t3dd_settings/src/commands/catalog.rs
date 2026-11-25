@@ -82,6 +82,7 @@ impl SettingsCatalog {
     pub(crate) fn schema_of(&self, key: SettingKey) -> &str {
         self.ranges
             .get(key.index())
+            .filter(|range| !range.is_empty())
             .and_then(|range| self.schema.full.get(range.clone()))
             .and_then(|bytes| core::str::from_utf8(bytes).ok())
             .unwrap_or("{}")
@@ -125,6 +126,9 @@ fn build_schema(
     )
 }
 
+/// The key of the definitions in the bytes of the schema, as `serde_json` writes it.
+const DEFS_KEY: &[u8] = b"\"$defs\":";
+
 /// Where the schema of each setting (`$defs`, by its name) lies in `full`, the bytes of
 /// `document`, by key: each found after its name, in the order the document wrote them; an
 /// empty range for a setting the document does not define.
@@ -138,7 +142,15 @@ fn def_ranges(
     let Some(defs) = document.get("$defs").and_then(Value::as_object) else {
         return ranges;
     };
-    let mut from = 0;
+    // The definitions are written last, under `$defs`: each name is looked for from there,
+    // never at its mention in `properties`.
+    let Some(mut from) = full
+        .windows(DEFS_KEY.len())
+        .position(|window| window == DEFS_KEY)
+        .map(|at| at + DEFS_KEY.len())
+    else {
+        return ranges;
+    };
     for (name, def) in defs {
         let (Ok(head), Ok(bytes)) = (serde_json::to_vec(name), serde_json::to_vec(def)) else {
             continue;

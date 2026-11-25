@@ -891,8 +891,8 @@ pub struct ProfileValue {
     /// Its value.
     #[reflect(untrusted)]
     pub value: String,
-    /// Where it is written.
-    #[reflect(trusted)]
+    /// Where it is written: a path of a file, which a person chose.
+    #[reflect(untrusted)]
     pub origin: String,
 }
 

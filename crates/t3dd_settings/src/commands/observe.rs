@@ -30,7 +30,9 @@ use crate::registry::ProfileCompiler;
 use crate::registry::profiles::CompiledProfile;
 use crate::registry::types::{Candidate, Position, ProvenanceRow, Refusal};
 use crate::registry::{ContextName, Ctx, SettingsRegistry};
-use crate::source::{ConditionTest, FileLayer, ProfileDef, SourceSnapshot, ValueOrigin};
+use crate::source::{
+    ConditionTest, FileLayer, FilePosition, ProfileDef, SourceSnapshot, ValueOrigin,
+};
 use crate::value::SettingValue;
 
 /// The key of the setting `name` (without its address), or the refusal the registry gives.
@@ -353,9 +355,9 @@ pub(crate) fn get_in(
     for target in &args.names {
         let (key, address) = target_of(registry, target)?;
         states_of(registry, &mut texts, key, address, target, &mut states)?;
-        if address == Address::Common {
-            given.push(key);
-        }
+        // A setting named, with an address or not, is not given again by the prefix: none
+        // of its rows is repeated.
+        given.push(key);
     }
     let mut next = None;
     if let Some(prefix) = args.prefix.as_deref() {
@@ -560,19 +562,10 @@ fn profile_values(
             .iter()
             .map(|(key, entry)| {
                 let origin = match entry.origin {
-                    // The profile of the selector whose line poses it.
-                    ValueOrigin::File(at) => defs
-                        .iter()
-                        .find(|(def, _)| {
-                            def.selector == selector
-                                && def
-                                    .values
-                                    .iter()
-                                    .any(|value| value.key == *key && value.at == at)
-                        })
+                    ValueOrigin::File(at) => written_in(defs, (selector, name), *key, at)
                         .map_or_else(
                             || origin_text(entry.origin),
-                            |(_, file)| format!("{file}, line {}, column {}", at.line, at.column),
+                            |file| format!("{file}, line {}, column {}", at.line, at.column),
                         ),
                     other => origin_text(other),
                 };
@@ -584,6 +577,65 @@ fn profile_values(
             })
             .collect()
     })
+}
+
+/// The name and the value, as text, of each value of the profile `name` of `selector`, its
+/// parents resolved: what a comparison reads, no origin made.
+fn profile_pairs(
+    registry: &SettingsRegistry,
+    texts: &mut ValueTexts<'_>,
+    selector: SettingKey,
+    name: NameKey,
+) -> Vec<(String, String)> {
+    compiled(registry, selector, name).map_or_else(Vec::new, |profile| {
+        profile
+            .values
+            .iter()
+            .map(|(key, entry)| {
+                (
+                    String::from(registry.name(*key)),
+                    texts.entry(*key, &entry.value),
+                )
+            })
+            .collect()
+    })
+}
+
+/// The file whose line `at` poses `key` in the profile `name` of `selector`: looked for in the
+/// profile, then in its parents by `extends`, in the order the compiler resolves them (a
+/// profile of the project before one of the engine of the same name). A value of none of them
+/// (a free selector merges all its profiles) is looked for among the profiles of the selector.
+fn written_in<'a>(
+    defs: &[(&ProfileDef, &'a str)],
+    (selector, name): (SettingKey, NameKey),
+    key: SettingKey,
+    at: FilePosition,
+) -> Option<&'a str> {
+    let poses = |def: &ProfileDef| {
+        def.values
+            .iter()
+            .any(|value| value.key == key && value.at == at)
+    };
+    let mut next = Some(name);
+    // A chain holds each profile once at most: a cycle, which the compiler refuses, ends there.
+    for _ in 0..defs.len() {
+        let Some(wanted) = next else {
+            break;
+        };
+        let Some((def, file)) = defs
+            .iter()
+            .find(|(def, _)| def.selector == selector && def.name == wanted)
+        else {
+            break;
+        };
+        if poses(def) {
+            return Some(file);
+        }
+        next = def.extends;
+    }
+    defs.iter()
+        .find(|(def, _)| def.selector == selector && poses(def))
+        .map(|(_, file)| *file)
 }
 
 /// The refusal of a profile no file declares for `selector`.
@@ -661,13 +713,10 @@ pub(crate) fn profile_diff(
         }
     }
     let mut texts = ValueTexts::new(registry.decl_index());
-    let left = profile_values(registry, &defs, &mut texts, selector, a);
-    let right = profile_values(registry, &defs, &mut texts, selector, b);
+    let left = profile_pairs(registry, &mut texts, selector, a);
+    let right = profile_pairs(registry, &mut texts, selector, b);
     Ok(DiffResult {
-        differences: differences(
-            left.into_iter().map(|value| (value.name, value.value)),
-            right.into_iter().map(|value| (value.name, value.value)),
-        ),
+        differences: differences(left, right),
         refused: Vec::new(),
     })
 }

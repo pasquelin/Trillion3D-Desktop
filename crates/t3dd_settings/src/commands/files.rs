@@ -435,7 +435,11 @@ pub(crate) fn import_prepare(
                     crate::commands::session::write(service, call, &set, Source::Session)
                 };
                 match outcome {
-                    Ok(_) => result.posed += 1,
+                    Ok(outcome) => {
+                        if outcome.status == WriteStatus::Done {
+                            result.posed += 1;
+                        }
+                    }
                     Err(error) => result.refused.push(RefusedEntry {
                         name: given.name.clone(),
                         code: error.code().to_string(),
@@ -484,13 +488,22 @@ pub(crate) fn import_run(
         (index, &import.read.own, &limits),
     )?;
     let prepared = prepare_source(&SourceSnapshot::default(), parsed);
-    // The entries the reading refused, said whole: the end applied adds those the registry
-    // refuses, or would refuse in a dry run.
-    result.refused = prepared
-        .errors
-        .iter()
-        .map(|error| refused_entry(index, error))
-        .collect();
+    // In a dry run, the entries the reading refused, said whole; the end applied adds those the
+    // registry would refuse. A real run swaps the file in, whose answer gives every refusal,
+    // the reading's included: none is said twice.
+    result.refused = if ctx.dry_run() {
+        prepared
+            .errors
+            .iter()
+            .map(|error| refused_entry(index, error))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let import = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_mut::<ImportRead>())
+        .ok_or_else(internal)?;
     import.prepared = Some(Box::new(prepared));
     Ok(JobStep::Done)
 }
@@ -498,19 +511,9 @@ pub(crate) fn import_run(
 /// An entry refused, from the error of a file: the setting it names (an entry the registry
 /// refused names its setting; another error names none), its code, its place.
 pub(crate) fn refused_entry(index: &DeclIndex, error: &FileError) -> RefusedEntry {
-    // The registry's refusal is the name itself; the reading's names it first, in backticks.
-    let named = error
-        .message
-        .strip_prefix('`')
-        .and_then(|rest| rest.split_once('`'))
-        .map_or(&*error.message, |(name, _)| name);
-    let name = [&*error.message, named]
-        .into_iter()
-        .find_map(|text| match index.lookup(text) {
-            crate::index::Lookup::Found { key, .. } => Some(String::from(index.name(key))),
-            _ => None,
-        })
-        .unwrap_or_default();
+    let name = error
+        .key
+        .map_or_else(String::new, |key| String::from(index.name(key)));
     RefusedEntry {
         name,
         code: error.code.to_string(),
@@ -537,63 +540,60 @@ pub(crate) fn import_apply(
         return Ok(JobStep::Done);
     };
     let call = ctx.site().invocation();
-    if ctx.dry_run() {
-        // What the import would pose: each entry read asks the registry, nothing posed.
-        let (posed, refused) = ctx
-            .with_module_state::<SettingsService, _>(|service| {
-                let registry = service.registry();
-                let mut posed = 0_u32;
-                let mut refused = Vec::new();
-                for (key, entry) in &prepared.snapshot.values {
-                    let name = registry.name(*key);
-                    let request = WriteRequest {
-                        target: SettingTarget::Name(Box::from(name)),
-                        value: entry.value.clone(),
-                        source: Source::Session,
-                        dry_run: true,
-                    };
-                    match registry.try_write(&request) {
-                        Ok(outcome) if outcome.status == WriteStatus::Done => posed += 1,
-                        Ok(_) => {}
-                        Err(refusal) => {
-                            let error = refusal_error(registry, name, &refusal);
-                            refused.push(RefusedEntry {
-                                name: String::from(name),
-                                code: error.code().to_string(),
-                                message: error.to_string(),
-                            });
-                        }
-                    }
-                }
-                (posed, refused)
-            })
-            .map_err(|_| no_service())?;
-        result.posed = posed;
-        result.refused.extend(refused);
-        return Ok(JobStep::Done);
-    }
-    let swapped = ctx
+    let dry_run = ctx.dry_run();
+    let (posed, refused) = ctx
         .with_module_state::<SettingsService, _>(|service| {
-            let swapped = service.apply_call(call, SettingsEntry::SwapSource(prepared));
-            let ReplyOutcome::Swapped(swapped) = swapped else {
+            let registry = service.registry();
+            // Posed: an entry whose write changes the session (`Done`), the one rule of the
+            // imports and of the saves; each asks the registry first, nothing posed yet.
+            let mut posed = 0_u32;
+            let mut refused = Vec::new();
+            for (key, entry) in &prepared.snapshot.values {
+                let request = WriteRequest {
+                    target: SettingTarget::Name(Box::from(registry.name(*key))),
+                    value: entry.value.clone(),
+                    source: Source::Session,
+                    dry_run: true,
+                };
+                match registry.try_write(&request) {
+                    Ok(outcome) if outcome.status == WriteStatus::Done => posed += 1,
+                    Ok(_) => {}
+                    // The refusals of a dry run, said as the swap says them, at their line.
+                    Err(refusal) if dry_run => {
+                        let at = match entry.origin {
+                            ValueOrigin::File(at) => at,
+                            _ => Default::default(),
+                        };
+                        let error = refusal_error(registry, registry.name(*key), &refusal);
+                        refused.push(refused_entry(
+                            registry.decl_index(),
+                            &FileError {
+                                code: error.code(),
+                                at,
+                                message: error.to_string().into_boxed_str(),
+                                key: Some(*key),
+                            },
+                        ));
+                    }
+                    Err(_) => {}
+                }
+            }
+            if dry_run {
+                return Ok((posed, refused));
+            }
+            // The file swapped in: its answer gives every refusal, the reading's and the
+            // registry's, once each.
+            let ReplyOutcome::Swapped(swapped) =
+                service.apply_call(call, SettingsEntry::SwapSource(prepared))
+            else {
                 return Err(internal());
             };
             let index = service.registry().decl_index();
-            let refused: Vec<RefusedEntry> = swapped
-                .errors
-                .iter()
-                .map(|error| refused_entry(index, error))
-                .collect();
-            Ok((swapped.changed, refused))
+            refused.extend(swapped.errors.iter().map(|error| refused_entry(index, error)));
+            Ok((posed, refused))
         })
         .map_err(|_| no_service())??;
-    let (changed, refused) = swapped;
-    // The entries the registry refused changed nothing: they are not counted as posed.
-    let refused_settings = refused
-        .iter()
-        .filter(|entry| !entry.name.is_empty())
-        .count();
-    result.posed = changed.saturating_sub(u32::try_from(refused_settings).unwrap_or(u32::MAX));
+    result.posed = posed;
     result.refused.extend(refused);
     Ok(JobStep::Done)
 }
@@ -1114,6 +1114,14 @@ fn known_files(registry: &SettingsRegistry, place: Option<&UserFilePlace>) -> Ve
             None,
             FileChange::Reload,
         );
+        // The hash of the file as the registry last read or wrote it, when it is this file: a
+        // reading of it unchanged swaps nothing (`docs/design/reglages.md`, amendment 18,
+        // point 8).
+        user.held = registry
+            .user_origin
+            .as_ref()
+            .filter(|origin| *origin.path == *place.file().to_text())
+            .map(|origin| origin.content);
         user.names = registry
             .user
             .iter()

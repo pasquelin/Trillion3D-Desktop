@@ -1209,6 +1209,7 @@ impl SettingsRegistry {
                     code: codes::SHAPE_NOT_COMPILED,
                     at: Default::default(),
                     message: Box::from(SHAPE_NOT_COMPILED_MESSAGE),
+                    key: None,
                 });
             }
             None => {}
@@ -1276,6 +1277,7 @@ impl SettingsRegistry {
                     code,
                     at: place,
                     message: Box::from(self.name(key)),
+                    key: Some(key),
                 }),
                 None => {
                     snapshot.values.swap(kept, at);

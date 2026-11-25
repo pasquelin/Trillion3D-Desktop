@@ -108,6 +108,12 @@ impl FactSet {
         Self::default()
     }
 
+    /// Keeps the facts `keep` says to keep, in place and in order: nothing is allocated. What
+    /// it lets go it may take out first (`core::mem::take`), to free it elsewhere.
+    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&mut Box<str>, &mut FactValue) -> bool) {
+        self.entries.retain_mut(|(name, value)| keep(name, value));
+    }
+
     /// Sets the fact `name`; an absent value is kept, and says that the fact went away.
     pub fn set(&mut self, name: &str, value: FactValue) {
         self.replace(name, value);

@@ -1200,7 +1200,7 @@ impl Registry {
         task.control.storage.rewind();
         if let Some(prepared) = task.envelope.prepared.as_mut() {
             // A step run again stages again what it would write.
-            prepared.staged.clear();
+            prepared.clear_staged();
         }
         let mut warnings = Warnings::default();
         let outcome = self.run_step(&mut task, args.as_ref(), result.as_mut(), &mut warnings);
@@ -1216,7 +1216,7 @@ impl Registry {
             if outcome.is_ok() {
                 prepared.commit_staged();
             } else {
-                prepared.staged.clear();
+                prepared.clear_staged();
             }
         }
         task.control.storage.clear();
