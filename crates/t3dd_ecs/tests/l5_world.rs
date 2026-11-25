@@ -1,8 +1,7 @@
 //! The tests of the lot L5 of `docs/design/ecs.md` (§14): the deferred changes, their order
 //! and their application, in a graph and without one; the links, the operations in bulk, the
 //! groups; the creation batches and the passage from one world to another; the resources, the
-//! random draws, the events and the commands the systems send; and the same fingerprints on
-//! every architecture.
+//! random draws, the events and the commands the systems send.
 
 #[path = "common/machine.rs"]
 mod machine;
@@ -45,6 +44,3 @@ mod resources;
 
 #[path = "l5_world/commands.rs"]
 mod commands;
-
-#[path = "l5_world/architectures.rs"]
-mod architectures;

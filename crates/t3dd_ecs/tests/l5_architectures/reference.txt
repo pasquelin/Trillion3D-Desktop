@@ -1,0 +1,16 @@
+# The fingerprints by component of the world of `l5_architectures.rs`, after the step on the
+# left, on the portable maths of `t3dd_math` (its option `deterministic`): the same on every
+# architecture. A change of the world or of its fingerprint changes them on purpose; the
+# test then prints those of the build, to put here.
+25 orbit.glow d9dd3eb5361e251d907afdad3f0879a80c8bc0b8848f90070515a4c917af9952
+25 orbit.orbit 638322593c2623e540625f3be4fb631707d80894fefee2741e2f6e58c87587c7
+25 orbit.place dbde95b883be7fd9d856391981a87652be6062b6fc2983ad7dda05a917710217
+50 orbit.glow 8ae57426f76625b49d50c9f7511ac263b275802e12aecd1cca1d6ad0e89fcb0b
+50 orbit.orbit 7c13d2e2883962ed15765f5b25e9cb97f13a494aefb80638403dd0ae31110c6d
+50 orbit.place 090ce3b717d6ce573c76e6fef94f37201a5c6223bb755791c01b8faaf9abe8f6
+75 orbit.glow 23c9e5fe3562bb8345317c7565f40fbb1d03a34b2a2903d91612f0cdc5dae13d
+75 orbit.orbit 04b05d88eeadac541d4c750cdcef90ba08e71290e60c2f4bbf3fb723ba09a46e
+75 orbit.place 17e60fc2460da97465ed0268b34d2a37469a55d9f9ca8d9405e07627beae2fd0
+100 orbit.glow 83da0d3cff076d27649fd72d114a78e87902692afd5cb1807ffc38ce3e28707e
+100 orbit.orbit 73b30034d72c1fd1b5544cb8064564a48923a6445c2a4b360af84e90725e5834
+100 orbit.place a4fa704b263a6a9189232513a4831b3603e0033a3152f5357f7b0e5cf4020358

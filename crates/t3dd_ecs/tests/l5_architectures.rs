@@ -1,28 +1,35 @@
-//! The same world on every architecture: a hundred steps of a world whose system computes
-//! with the maths of `t3dd_math` only and draws from the generator of the world, positions
-//! in `f64`, its fingerprints by component
-//! compared with fingerprints of reference kept in the repository. A bit apart fails, and
-//! the message names the component and the step.
+//! The same world on every architecture (lot L5 of `docs/design/ecs.md`): a hundred steps
+//! of a world whose system computes with the maths of `t3dd_math` only and draws from the
+//! generator of the world, positions in `f64`, its fingerprints by component compared with
+//! fingerprints of reference kept in the repository. A bit apart fails, and the message
+//! names the component and the step.
 //!
-//! The test runs on one thread and reads no file at run time (its reference enters by
+//! The same bits from one architecture to the next come only from the portable path of
+//! `t3dd_math` (its option `deterministic`): the test is built with it alone
+//! (`required-features`), as `cargo test -p t3dd_ecs --features t3dd_math/deterministic`.
+//! It runs on one thread and reads no file at run time (its reference enters by
 //! `include_str!`): it builds for `wasm32-wasip1` as for the native targets.
 
 use std::fmt::Write as _;
+use std::sync::{Arc, RwLock};
 
+use t3dd_base::TickIndex;
 use t3dd_collections::ContentHash;
+use t3dd_ecs::deferred::SystemId;
 use t3dd_ecs::{
-    BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentFilter,
-    ComponentSet, EcsError, EntityHandle, IdentityKeys, World, WriterId,
+    AppliedFrom, BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl,
+    ComponentFilter, ComponentSet, EcsError, EcsFacts, EcsRules, EntityHandle, IdentityKeys,
+    StructureKind, StructureObserver, StructureRecord, TypeRegistry, World, WriterId,
 };
 use t3dd_math::transcendental::{atan2, cos, exp, ln, sin, sin_cos};
 use t3dd_reflect::Reflect;
+use t3dd_tasks::NodeRank;
 
-use crate::apply::deferred_world_of;
-use crate::script::{Census, drawn};
-use crate::support::{Outcome, mix, read, types_of};
+/// The result of a test that may fail on an error.
+type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// The fingerprints of reference: `step name fingerprint` on each line, `#` before a note.
-const REFERENCE: &str = include_str!("architectures_reference.txt");
+const REFERENCE: &str = include_str!("l5_architectures/reference.txt");
 
 /// The steps played.
 const STEPS: u64 = 100;
@@ -46,8 +53,11 @@ const FIRST_BODIES: u32 = 24;
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
 #[reflect(name = "orbit.orbit")]
 pub struct Orbit {
+    /// The distance to the centre.
     pub radius: f64,
+    /// The angle on the orbit, in radians.
     pub angle: f64,
+    /// The speed on the orbit, in radians per second.
     pub speed: f64,
 }
 
@@ -55,8 +65,11 @@ pub struct Orbit {
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
 #[reflect(name = "orbit.place")]
 pub struct Place {
+    /// Along the first axis of the plane of the orbit.
     pub x: f64,
+    /// Along the second axis of the plane of the orbit.
     pub y: f64,
+    /// Off the plane of the orbit.
     pub z: f64,
 }
 
@@ -64,6 +77,7 @@ pub struct Place {
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
 #[reflect(name = "orbit.glow")]
 pub struct Glow {
+    /// How bright the body is.
     pub level: f64,
 }
 
@@ -105,6 +119,80 @@ impl ComponentBundle for Body {
             visitor.component(Glow::DECL, BundleValue::Moved(&mut self.glow));
         }
     }
+}
+
+/// The entities live, in the order of their creation, kept by an observer of the structure of
+/// the world and read by the test between two steps.
+#[derive(Clone, Default)]
+struct Census {
+    live: Arc<RwLock<Vec<EntityHandle>>>,
+}
+
+impl Census {
+    /// The entities live now, copied into `out`.
+    fn live_into(&self, out: &mut Vec<EntityHandle>) -> Result<(), String> {
+        let live = self.live.read().map_err(|_| "the census is poisoned")?;
+        out.clear();
+        out.extend_from_slice(&live);
+        Ok(())
+    }
+}
+
+impl StructureObserver for Census {
+    fn applied(&mut self, _world: &mut World, records: &[StructureRecord], _from: &AppliedFrom) {
+        let mut live = self
+            .live
+            .write()
+            .unwrap_or_else(|_| panic!("the census is poisoned"));
+        for record in records {
+            match record.kind() {
+                StructureKind::Create => live.push(record.entity()),
+                StructureKind::Destroy => live.retain(|entity| *entity != record.entity()),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A world of the module `orbit`, on a machine of a cache of 128 KiB and pages of 4 KiB,
+/// its census, and the writer of its one system.
+fn orbit_world() -> Result<(World, Census, WriterId), EcsError> {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&ORBIT_TYPES);
+    let types = registry.freeze()?;
+    let rules = EcsRules::with_rules(EcsFacts {
+        l1d_bytes: Some(128 * 1024),
+        page_bytes: 4 * 1024,
+        allowed_bytes: 16 << 30,
+        returns_to_system: true,
+        memory_budget_bytes: 8 << 30,
+        max_backlog_ticks: 16,
+        step_nanos: 8_333_333,
+    });
+    let mut world = World::new(&types, &rules)?;
+    let census = Census::default();
+    world.add_structure_observer(Box::new(census.clone()));
+    world.set_lanes(1)?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    Ok((world, census, writer))
+}
+
+/// The value of `T` of `entity`, read through the reflection.
+fn read<T: Component + Reflect + Copy>(world: &World, entity: EntityHandle) -> Result<T, EcsError> {
+    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
+    let value = world.read_reflected(entity, key)?;
+    t3dd_reflect::value_as::<T>(&*value)
+        .copied()
+        .ok_or(EcsError::WrongType)
+}
+
+/// A mix of 32 bits of `value`, the same on every machine.
+fn mix(value: u64) -> u32 {
+    let mut x = value.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 29;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 32;
+    u32::try_from(x & u64::from(u32::MAX)).unwrap_or(0)
 }
 
 /// A fraction in [0, 1) the same on every machine, drawn from `seed`.
@@ -175,7 +263,7 @@ fn play_step(
             moved(read::<Orbit>(world, entity)?, read::<Glow>(world, entity)?);
         next.push((entity, (glow.level >= DIM).then_some((orbit, place, glow))));
     }
-    let seed = u64::from(drawn(&world.random(), step, 0));
+    let seed = u64::from(world.random().draw(0, TickIndex(step), 0)[0]);
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
         for (row, &(entity, values)) in (0_u32..).zip(next.iter()) {
@@ -236,10 +324,7 @@ fn references() -> Result<Vec<(u64, &'static str, ContentHash)>, String> {
 
 #[test]
 fn a_hundred_steps_of_the_maths_of_t3dd_math_give_the_fingerprints_of_reference() -> Outcome {
-    let types = types_of(&[&ORBIT_TYPES])?;
-    let (mut world, census, writers): (World, Census, Vec<WriterId>) =
-        deferred_world_of(&types, 4096, 1, 1)?;
-    let writer = *writers.first().ok_or("no writer")?;
+    let (mut world, census, writer) = orbit_world()?;
     for seed in 0..FIRST_BODIES {
         world.create_now(&mut body(u64::from(seed) + 1_000))?;
     }
@@ -250,7 +335,7 @@ fn a_hundred_steps_of_the_maths_of_t3dd_math_give_the_fingerprints_of_reference(
     let mut first_apart: Option<String> = None;
     let mut compared = 0_usize;
     for step in 1..=STEPS {
-        census.live_into(&mut live);
+        census.live_into(&mut live)?;
         play_step(&mut world, writer, step, &live, &mut next)?;
         if !step.is_multiple_of(COMPARED_EVERY) {
             continue;
@@ -271,7 +356,8 @@ fn a_hundred_steps_of_the_maths_of_t3dd_math_give_the_fingerprints_of_reference(
         }
     }
     // The world lived: bodies came, and some went.
-    let alive = u64::try_from(census.live().len())?;
+    census.live_into(&mut live)?;
+    let alive = u64::try_from(live.len())?;
     let made = u64::from(FIRST_BODIES) + STEPS / BORN_EVERY;
     assert!(
         alive > 10 && alive < made,
