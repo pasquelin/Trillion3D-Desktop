@@ -59,6 +59,16 @@ pub struct WakeHandle {
 enum WakeTarget {
     /// The thread, unparked.
     Thread(Thread),
+    /// The thread, unparked after its flag is set: a wait that loops on its flag tells a wake
+    /// from a token left by anyone else (the waiter with helpers, absent where the host
+    /// drives).
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    Flagged {
+        /// The thread.
+        thread: Thread,
+        /// Set by a wake, taken by the wait.
+        woken: Arc<std::sync::atomic::AtomicBool>,
+    },
     /// The word of a futex wait (Linux, Android).
     #[cfg(any(target_os = "linux", target_os = "android"))]
     Futex(Arc<super::futex::FutexWord>),
@@ -70,6 +80,11 @@ impl WakeTarget {
     fn wake_now(&self) {
         match self {
             Self::Thread(thread) => thread.unpark(),
+            #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+            Self::Flagged { thread, woken } => {
+                woken.store(true, std::sync::atomic::Ordering::SeqCst);
+                thread.unpark();
+            }
             #[cfg(any(target_os = "linux", target_os = "android"))]
             Self::Futex(word) => word.wake(),
         }
@@ -91,6 +106,17 @@ impl WakeHandle {
     pub fn of_current_thread() -> Self {
         Self {
             target: Arc::new(WakeTarget::Thread(std::thread::current())),
+        }
+    }
+
+    /// The handle of the calling thread, which sets `woken` before it unparks the thread.
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    pub(crate) fn of_flagged_thread(woken: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self {
+            target: Arc::new(WakeTarget::Flagged {
+                thread: std::thread::current(),
+                woken,
+            }),
         }
     }
 

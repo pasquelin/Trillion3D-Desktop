@@ -8,6 +8,10 @@ use crate::clock::{
     ticks_per_job_for_span,
 };
 
+/// The bounds of `frame.wait.helper_slice_ms` (§9, amendment 9 point 15), until frame-L6
+/// declares them.
+const HELPER_SLICE_MS: (u32, u32) = (1, 1_000);
+
 /// Nanoseconds in a millisecond: a unit, for the settings counted in milliseconds.
 const NS_PER_MS: u64 = 1_000_000;
 
@@ -99,7 +103,12 @@ impl Default for FrameSettings {
 impl FrameSettings {
     /// The longest sleep of a helper of the wait, from `frame.wait.helper_slice_ms`.
     pub fn helper_slice(&self) -> t3dd_base::NanoDuration {
-        t3dd_base::NanoDuration(u64::from(self.wait_helper_slice_ms.max(1)) * NS_PER_MS)
+        t3dd_base::NanoDuration(
+            u64::from(
+                self.wait_helper_slice_ms
+                    .clamp(HELPER_SLICE_MS.0, HELPER_SLICE_MS.1),
+            ) * NS_PER_MS,
+        )
     }
 
     /// The bounds of catching up of a track at `rate`: the values set, or their `auto`

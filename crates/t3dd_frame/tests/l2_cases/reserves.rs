@@ -185,12 +185,12 @@ fn lockstep_track_added_before_its_stage_follows_it() {
         assert_eq!(limit, Some(2));
         wait_for("twenty images", || {
             rig.cycle(start);
-            locked(&images.images).len() >= 20
+            images.images_count() >= 20
         });
         wait_for("the lots back", || {
             rig.conductor.lots_back() >= rig.conductor.in_flight()
         });
         let seen = locked(&images.images).clone();
-        assert!(seen.iter().all(|image| image.ticks == 2), "{seen:?}");
+        assert!(seen.iter().all(|image| image.ticks() == 2), "{seen:?}");
     });
 }

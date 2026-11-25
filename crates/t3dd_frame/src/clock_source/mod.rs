@@ -208,6 +208,12 @@ impl ExternalClockFeed {
         Some((tick, change))
     }
 
+    /// Counts the delay of loss from `now` again: the host's first image gives the time of
+    /// the conductor its origin (amendment 9, point 26).
+    pub(crate) fn count_loss_from(&mut self, now: Nanos) {
+        self.last_beat = now;
+    }
+
     /// Whether the source is lost at `now`: no beat for the delay of loss. Said once, at the
     /// cycle it happens.
     #[inline]

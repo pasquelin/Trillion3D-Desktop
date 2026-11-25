@@ -13,7 +13,7 @@ use t3dd_frame::track::TrackState;
 
 use crate::l2_common::{
     Holding, ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service,
-    image_graph, locked, main_service, spec, within,
+    image_graph, locked, main_service, spec, wait_for, within,
 };
 
 #[test]
@@ -112,9 +112,12 @@ fn service_due_wakes_the_conductor_once() {
             .track_lots(main)
             .map_or(0, |(lots, _)| lots[0] + lots[1]);
         assert!(status.wakes_woken <= launched + 1, "{status:?}");
-        // A cycle per wait, or per lot already back when the loop went to sleep, plus the
-        // last: whatever the order of the returns.
-        assert!(status.cycles <= status.waits + launched + 1, "{status:?}");
+        // A cycle per wait, or per sleep skipped because a lot was back already, plus the
+        // last: no cycle for nothing.
+        assert!(
+            status.cycles <= status.waits + status.sleeps_skipped + 1,
+            "{status:?}"
+        );
         assert_eq!(status.service_due_lots, 1);
     });
 }
@@ -359,10 +362,11 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
         let Some(graph) = rig.conductor.track_slots(held).map(|slots| slots.step) else {
             panic!("the slots");
         };
+        let holding = Arc::new(AtomicBool::new(true));
         let hook = Holding {
             graph,
             wake_on: main,
-            holding: Arc::new(AtomicBool::new(true)),
+            holding: Arc::clone(&holding),
         };
         if let Err(error) = rig.conductor.set_track_hook(held, Some(Box::new(hook))) {
             panic!("{error}");
@@ -393,5 +397,68 @@ fn variable_main_track_waiting_for_its_service_plays_nothing() {
             played,
             "no step before its service"
         );
+        // Let go, the held track empties its mailbox, the service passes, and the main track
+        // plays again.
+        holding.store(false, Ordering::Release);
+        for _ in 0..12 {
+            step += 1;
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        assert!(locked(&script.lots).len() >= 4, "the service passed");
+        assert!(
+            main_probe.count_of(main) > played,
+            "the main track plays again"
+        );
+    });
+}
+
+#[test]
+fn full_mailbox_of_the_master_never_blocks_lockstep() {
+    within(|| {
+        let settings = FrameSettings {
+            clock_mode: t3dd_frame::clock::ClockMode::Lockstep,
+            lockstep_substeps: Some(1),
+            settings_mailbox_slots: 2,
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let images = Arc::new(ImageProbe::default());
+        let graph = rig.install(image_graph(&rig.scheduler, &images));
+        let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 60, start));
+        let copies = locked(&script.settings).output_born("main");
+        if let Some(input) = rig.conductor.image_input(stage) {
+            input.copies = copies;
+        }
+        for value in 50..53 {
+            script.write("trial.output.rate", value);
+        }
+        // Lots of service in a row, each asking for the next: no step, so no image in
+        // lockstep. Two versions fill the master's mailbox, the third waits on the route, and
+        // the main track, its own mailbox empty, waits for its service.
+        script.ask_again.store(true, Ordering::Release);
+        rig.ask_service(main);
+        wait_for("the service held back", || {
+            rig.cycle(start);
+            rig.conductor.status().settings_held_back > 0
+        });
+        script.ask_again.store(false, Ordering::Release);
+        assert_eq!(locked(&script.lots).len(), 3);
+        // The main track held back, its mailbox empty, counts as done: the image leaves and
+        // empties the master's mailbox, the route, then the service, go on (amendment 9,
+        // point 24).
+        wait_for("the service again", || {
+            rig.cycle(start);
+            locked(&script.lots).len() >= 4
+        });
+        wait_for("the main track plays", || {
+            rig.cycle(start);
+            probe.count_of(main) >= 1
+        });
+        assert!(images.images_count() >= 1);
     });
 }

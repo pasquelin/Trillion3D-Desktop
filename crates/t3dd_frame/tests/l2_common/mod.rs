@@ -325,9 +325,10 @@ pub fn step_graph(scheduler: &Scheduler, probe: &Arc<Probe>) -> BoundGraph {
         }
         locked(&probe.ticks).push((track, first + u64::from(done)));
         locked(&probe.versions).push(ctx.version());
-        if let Some(count) = probe.counts.get(usize::from(track.to_raw())) {
-            count.fetch_add(1, Ordering::AcqRel);
-        }
+        let Some(count) = probe.counts.get(usize::from(track.to_raw())) else {
+            panic!("a probe counts 16 tracks at most: {track:?}");
+        };
+        count.fetch_add(1, Ordering::AcqRel);
         if done == 0 {
             locked(&probe.lots).push(LotSeen {
                 track,
@@ -378,6 +379,8 @@ pub struct ServiceScript {
     pub route_leftovers: AtomicU64,
     /// While set, a lot of service waits before it ends.
     pub hold: AtomicBool,
+    /// While set, each lot of service asks for the next one (`wants_service`).
+    pub ask_again: AtomicBool,
     /// The engine's clock.
     pub clock: t3dd_base::MonotonicClock,
 }
@@ -395,6 +398,7 @@ impl ServiceScript {
             route_refused: AtomicU64::new(0),
             route_leftovers: AtomicU64::new(0),
             hold: AtomicBool::new(false),
+            ask_again: AtomicBool::new(false),
             clock,
         }
     }
@@ -459,6 +463,10 @@ pub fn main_service(scheduler: &Scheduler, script: &Arc<ServiceScript>) -> Bound
         }
         // S6: the deadline of the service.
         load.due = t3dd_frame::conductor::ServiceDue(locked(&script.dues).pop_front().flatten());
+        // As a node that accepted global commands would: the next lot is a lot of service.
+        if script.ask_again.load(Ordering::Acquire) {
+            lot.wants_service = true;
+        }
         Ok(ExclusiveOutcome::Finish)
     })
 }
@@ -475,14 +483,19 @@ pub fn idle_service(scheduler: &Scheduler) -> BoundGraph {
 pub struct ImageSeen {
     /// The image.
     pub image: u64,
-    /// The steps of the slots it took.
-    pub ticks: u32,
     /// The first step and the steps of each slot it took, in the order it took them.
     pub spans: Vec<(u64, u32)>,
     /// The buffers of settings it applied first.
     pub applied: u32,
     /// The value of `trial.output.rate` in its copies, after it applied them.
     pub rate_setting: t3dd_settings::SettingValue,
+}
+
+impl ImageSeen {
+    /// The steps of the slots it took.
+    pub fn ticks(&self) -> u32 {
+        self.spans.iter().map(|(_, ticks)| *ticks).sum()
+    }
 }
 
 /// What the images of a test stage record, and what they report.
@@ -514,11 +527,6 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
     graph_of(scheduler, "test.image", move |_, input| {
         let image = image(input);
         let applied = image.apply_settings();
-        let ticks = image
-            .taken
-            .iter()
-            .map(t3dd_frame::ring::FrameSlot::ticks)
-            .sum();
         let spans = image
             .taken
             .iter()
@@ -527,7 +535,6 @@ pub fn image_graph(scheduler: &Scheduler, probe: &Arc<ImageProbe>) -> BoundGraph
         let rate_setting = settings::value_of(&image.copies, &settings::TRIAL_OUTPUT_SET);
         locked(&probe.images).push(ImageSeen {
             image: image.image.0,
-            ticks,
             spans,
             applied,
             rate_setting,

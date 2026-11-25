@@ -23,9 +23,77 @@ use crate::l2_common::{
 /// The bound of a loop of these tests: long past what each needs.
 const BOUND: Duration = Duration::from_secs(10);
 
-/// The images a stage made.
-fn images_of(probe: &ImageProbe) -> usize {
-    locked(&probe.images).len()
+/// How late a lot of steps may start past its step in these tests: the precision of a park
+/// here, of the timer of 15.6 ms under Windows.
+#[cfg(not(windows))]
+const LATE: Duration = Duration::from_millis(6);
+#[cfg(windows)]
+const LATE: Duration = Duration::from_millis(30);
+
+/// The lots of `track`, after its first `skip`, that started more than `LATE` past the
+/// instant their first step was due, and how many lots were looked at: `origin` pairs an
+/// instant of real time with the engine's clock.
+fn late_lots(
+    rig: &Rig,
+    probe: &Probe,
+    track: TrackId,
+    origin: (Instant, Nanos),
+    skip: usize,
+) -> Result<(usize, usize), String> {
+    let Some(sim) = rig.conductor.tracks().get(track) else {
+        panic!("the track");
+    };
+    let dropped = sim.clock.dropped().events;
+    if dropped > 0 {
+        return Err(format!("time dropped {dropped} times"));
+    }
+    let lots = locked(&probe.lots);
+    let mine: Vec<Duration> = lots
+        .iter()
+        .filter(|lot| lot.track == track)
+        .skip(skip)
+        .map(|lot| {
+            let due = sim.clock.due_at(t3dd_base::TickIndex(lot.first));
+            let due = origin.0 + Duration::from_nanos(due.0.saturating_sub(origin.1.0));
+            lot.start.saturating_duration_since(due)
+        })
+        .collect();
+    Ok((mine.iter().filter(|late| **late > LATE).count(), mine.len()))
+}
+
+/// Whether at most one lot in ten of `track` started late: the steps keep their time, a
+/// hitch of the machine aside; otherwise what was seen.
+fn steps_on_time(
+    rig: &Rig,
+    probe: &Probe,
+    track: TrackId,
+    origin: (Instant, Nanos),
+) -> Result<(), String> {
+    let (late, seen) = late_lots(rig, probe, track, origin, 3)?;
+    assert!(seen >= 10, "{seen} lots");
+    if late * 10 <= seen {
+        Ok(())
+    } else {
+        Err(format!("{late} lots of {seen} more than {LATE:?} late"))
+    }
+}
+
+/// The tries of a test of real time: the other tests of the program run beside it, and a
+/// hitch of the machine may spoil one try. A defect fails every try; the last error is said.
+const TRIES: usize = 3;
+
+/// Runs `attempt` up to `TRIES` times, until one passes.
+fn in_real_time(mut attempt: impl FnMut() -> Result<(), String>) {
+    let mut last = Ok(());
+    for _ in 0..TRIES {
+        last = attempt();
+        if last.is_ok() {
+            return;
+        }
+    }
+    if let Err(error) = last {
+        panic!("{error}");
+    }
 }
 
 #[test]
@@ -44,10 +112,10 @@ fn variable_step_track_with_a_stage_keeps_running() {
         // loop, and the step leaves with the next image.
         let (counting, seen) = (Arc::clone(&probe), Arc::clone(&images));
         rig.run_until(BOUND, move || {
-            counting.count_of(track) >= 30 && images_of(&seen) >= 30
+            counting.count_of(track) >= 30 && seen.images_count() >= 30
         });
         assert!(probe.count_of(track) >= 30, "the steps went on");
-        assert!(images_of(&images) >= 30, "the images went on");
+        assert!(images.images_count() >= 30, "the images went on");
     });
 }
 
@@ -69,7 +137,7 @@ fn stage_faster_than_steps_keeps_its_rate() {
         rig.run_until(BOUND, move || counting.count_of(track) >= 10);
         // Eight images a step at those cadences: each image that comes back wakes the loop
         // in time for the next, not at the next step.
-        let (steps, made) = (probe.count_of(track), images_of(&images));
+        let (steps, made) = (probe.count_of(track), images.images_count());
         assert!(steps >= 10);
         assert!(made >= 4 * steps, "{made} images for {steps} steps");
     });
@@ -89,9 +157,9 @@ fn paused_tracks_never_stop_a_redrawing_stage() {
         stage.redraw = true;
         rig.add_stage(MAIN_OUTPUT, stage);
         let seen = Arc::clone(&images);
-        rig.run_until(BOUND, move || images_of(&seen) >= 30);
+        rig.run_until(BOUND, move || seen.images_count() >= 30);
         assert!(
-            images_of(&images) >= 30,
+            images.images_count() >= 30,
             "the stage redrew, every track paused"
         );
     });
@@ -282,8 +350,9 @@ fn close_takes_back_a_lot_back_before_its_wait() {
 /// The waits of the loop per image, with `tracks` tracks at 120 steps a second whose lots
 /// turn 300 µs each, and a stage at 240 images a second whose images turn 2 ms: the lots of
 /// steps come back while an image is in flight.
-fn waits_per_image(tracks: u16) -> f64 {
-    let mut rig = Rig::new(2, &FrameSettings::default());
+fn waits_per_image(tracks: u16) -> Result<f64, String> {
+    let mut rig = Rig::new(4, &FrameSettings::default());
+    let origin = (Instant::now(), rig.scheduler.clock().now());
     let probe = Arc::new(Probe::default());
     probe.spin_ns.store(300_000, Ordering::Release);
     for rank in 0..tracks {
@@ -307,7 +376,9 @@ fn waits_per_image(tracks: u16) -> f64 {
     rig.run_until(BOUND, move || seen.images_count() >= 240);
     let made = images.images_count();
     assert!(made >= 240);
-    rig.conductor.status().waits as f64 / made as f64
+    // The steps keep their time all along.
+    steps_on_time(&rig, &probe, TrackId::from_raw(0), origin)?;
+    Ok(rig.conductor.status().waits as f64 / made as f64)
 }
 
 /// While the loop waits for an image, a lot of steps that comes back, not due before its
@@ -316,11 +387,53 @@ fn waits_per_image(tracks: u16) -> f64 {
 #[test]
 fn step_lots_do_not_wake_a_conductor_waiting_for_an_image() {
     within(|| {
-        let one = waits_per_image(1);
-        let eight = waits_per_image(8);
-        assert!(
-            eight <= one * 1.5 + 0.25,
-            "{eight:.2} waits an image with eight tracks, {one:.2} with one"
-        );
+        in_real_time(|| {
+            let one = waits_per_image(1)?;
+            let eight = waits_per_image(8)?;
+            if eight <= one + 0.5 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "{eight:.2} waits an image with eight tracks, {one:.2} with one"
+                ))
+            }
+        });
     });
+}
+
+/// An image longer than the period of its stage never delays the steps: the loop sleeps at
+/// most to the next pass of the stage, and the steps leave at their time (`frame.md`
+/// amendment 9, point 23; DEC-069).
+#[test]
+fn images_longer_than_their_period_never_delay_the_steps() {
+    within(|| {
+        in_real_time(long_images_try);
+    });
+}
+
+/// One try of `images_longer_than_their_period_never_delay_the_steps`.
+fn long_images_try() -> Result<(), String> {
+    // Room for the steps published while an image is long: no back-pressure holds them,
+    // and the slots an image takes leave free ones (an image takes every slot published).
+    let settings = FrameSettings {
+        max_pending_ticks: Some(64),
+        max_backlog_ticks: Some(256),
+        pipeline_slots: 8,
+        ..FrameSettings::default()
+    };
+    let mut rig = Rig::new(4, &settings);
+    let probe = Arc::new(Probe::default());
+    let service = idle_service(&rig.scheduler);
+    let track = rig.add_track("l2.on_time", Rate::whole(120), false, &probe, service);
+    let origin = (Instant::now(), rig.scheduler.clock().now());
+    let start = rig.conductor.time();
+    // A stage at 144 images a second whose images take 30 ms.
+    let images = Arc::new(ImageProbe::default());
+    images.spin_ns.store(30 * MS, Ordering::Release);
+    let graph = rig.install(image_graph(&rig.scheduler, &images));
+    rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 144, start));
+    let counting = Arc::clone(&probe);
+    rig.run_until(BOUND, move || counting.count_of(track) >= 40);
+    assert!(probe.count_of(track) >= 40);
+    steps_on_time(&rig, &probe, track, origin)
 }

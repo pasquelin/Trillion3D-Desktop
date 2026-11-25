@@ -255,7 +255,13 @@ fn clock_source_loss_counts_from_its_pose() {
 #[test]
 fn external_beats_pace_the_images() {
     within(|| {
-        let mut rig = Rig::new(2, &external());
+        // A long delay of loss: the source is silent between two beats as long as the test
+        // takes to see an image back, however loaded the machine.
+        let settings = FrameSettings {
+            external_timeout_periods: 1_000,
+            ..external()
+        };
+        let mut rig = Rig::new(2, &settings);
         let probe = Arc::new(Probe::default());
         let images = Arc::new(ImageProbe::default());
         let service = idle_service(&rig.scheduler);

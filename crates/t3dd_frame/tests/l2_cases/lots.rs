@@ -17,8 +17,8 @@ use t3dd_tasks::{
 
 use crate::l2_common::settings::key;
 use crate::l2_common::{
-    ImageProbe, Lift, MS, Probe, Rig, STEP_120, TestStage, config, graph_of, idle_service,
-    image_graph, locked, overlap, wait_for, within,
+    ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of,
+    idle_service, image_graph, locked, main_service, overlap, wait_for, within,
 };
 
 #[test]
@@ -120,7 +120,7 @@ fn output_stall_bounded() {
             "no step played twice"
         );
         // No slot ever held more steps than its index was reserved for.
-        assert!(locked(&images.images).iter().all(|seen| seen.ticks <= 4));
+        assert!(locked(&images.images).iter().all(|seen| seen.ticks() <= 4));
     });
 }
 
@@ -217,7 +217,7 @@ fn lockstep_alternates_steps_and_images() {
             rig.conductor.lots_back() >= rig.conductor.in_flight()
         });
         let seen = locked(&images.images).clone();
-        assert!(seen.iter().all(|image| image.ticks == 2), "{seen:?}");
+        assert!(seen.iter().all(|image| image.ticks() == 2), "{seen:?}");
         assert!(
             seen.windows(2)
                 .all(|pair| pair[1].image == pair[0].image + 1),
@@ -331,6 +331,11 @@ impl t3dd_journal::JournalSink for TextSearch<'_> {
 /// Whether the channel `frame` of the journal holds `text`, once the records written so far
 /// are drained into its history.
 fn in_journal(text: &str) -> bool {
+    in_journal_after(0, text)
+}
+
+/// Whether the channel `frame` of the journal holds `text` in a record after `after`.
+fn in_journal_after(after: u64, text: &str) -> bool {
     let filter = t3dd_journal::JournalFilter {
         channel: Some("frame"),
         ..t3dd_journal::JournalFilter::ALL
@@ -339,7 +344,7 @@ fn in_journal(text: &str) -> bool {
     while started.elapsed() < Duration::from_secs(10) {
         let _ = t3dd_journal::drain();
         let mut search = TextSearch { text, found: false };
-        let _ = t3dd_journal::read_after(0, &filter, &mut search);
+        let _ = t3dd_journal::read_after(after, &filter, &mut search);
         if search.found {
             return true;
         }
@@ -555,7 +560,7 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
         let ticks = |probe: &ImageProbe| -> u64 {
             locked(&probe.images)
                 .iter()
-                .map(|image| u64::from(image.ticks))
+                .map(|image| u64::from(image.ticks()))
                 .sum()
         };
         assert!(ticks(&main_images) > 0);
@@ -580,14 +585,29 @@ fn two_stages_pass_each_slot_on_and_bound_the_pending_steps() {
     });
 }
 
+/// The last record of the journal so far, once what was written is drained into its history.
+fn journal_mark() -> u64 {
+    struct Last(u64);
+    impl t3dd_journal::JournalSink for Last {
+        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+            self.0 = self.0.max(entry.sequence());
+        }
+
+        fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+    }
+    let _ = t3dd_journal::drain();
+    let mut last = Last(0);
+    let _ = t3dd_journal::read_after(0, &t3dd_journal::JournalFilter::ALL, &mut last);
+    last.0
+}
+
 /// Dropped without `close`, the conductor says in the journal what stays taken (`frame.md`
-/// amendment 9, point 11); closed, it says nothing.
+/// amendment 9, point 11): the line is looked for after a mark taken just before.
 #[test]
 fn conductor_dropped_without_close_says_so() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let probe = Arc::new(Probe::default());
-        // Seven tracks: a count no other test of the program drops a conductor with.
         for rank in 0..7 {
             let service = idle_service(&rig.scheduler);
             let _ = rig.add_track(
@@ -598,8 +618,10 @@ fn conductor_dropped_without_close_says_so() {
                 service,
             );
         }
+        let mark = journal_mark();
         drop(rig);
-        assert!(in_journal(
+        assert!(in_journal_after(
+            mark,
             "a frame conductor was dropped without close: its port of end and the slots of the graphs of its 7 tracks stay taken"
         ));
     });
@@ -624,5 +646,68 @@ fn a_stop_asked_before_run_is_kept() {
             counting.count_of(track) >= 3
         });
         assert!(probe.count_of(track) >= 3, "the next run played");
+    });
+}
+
+/// A lot of no step of the main track refused by the scheduler, nothing in flight, no stage:
+/// the conductor tries it again at its deadline, and the main track and its service go on
+/// (`frame.md` amendment 9, point 24).
+#[test]
+fn refused_lot_of_no_step_is_tried_again() {
+    within(|| {
+        let mut config = config(1, None);
+        config.global_queue_slots = Count::Set(4);
+        config.local_queue_slots = 4;
+        let settings = FrameSettings {
+            settings_mailbox_slots: 2,
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::with(&config, &settings, ConductorDrive::Owned);
+        let probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.main", Rate::whole(120), false, &probe, service);
+        let _ = locked(&script.settings).track_born(main, "main");
+        for value in 1..=3 {
+            script.write("trial.track.weight@main", value);
+        }
+        // Its own mailbox full, a version waiting on the route, its lot asking for its
+        // service: only a lot of no step lets it go on.
+        let start = rig.conductor.time();
+        rig.settle(start);
+        for _ in 0..3 {
+            rig.ask_service(main);
+            rig.settle(start);
+        }
+        rig.ask_service(main);
+        let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
+        let _lift = Lift::new(&release, true);
+        hold_workers(&rig, &release, workers_of(&config));
+        while rig
+            .scheduler
+            .spawn_fixed(&FILL, TaskPayload::default(), Band::Frame)
+            .is_ok()
+        {}
+        let report = match rig
+            .conductor
+            .cycle(&rig.scheduler, &mut rig.services, start)
+        {
+            Ok(report) => report,
+            Err(error) => panic!("{error}"),
+        };
+        assert!(
+            rig.conductor.status().run_refused[0] >= 1,
+            "the lot was refused"
+        );
+        assert_eq!(rig.conductor.in_flight(), 0);
+        assert!(
+            report.deadline.is_some_and(|deadline| deadline > start),
+            "tried again at a deadline: {report:?}"
+        );
+        release.store(true, Ordering::Release);
+        wait_for("the service again", || {
+            rig.settle(Nanos(start.0 + STEP_120));
+            locked(&script.lots).len() >= 4
+        });
     });
 }

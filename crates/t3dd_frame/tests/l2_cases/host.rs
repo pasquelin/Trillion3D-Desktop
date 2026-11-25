@@ -7,7 +7,7 @@ use t3dd_base::{Nanos, Rate};
 use t3dd_frame::conductor::{ConductorDrive, FrameSettings, MAIN_OUTPUT, codes};
 
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, TestStage, config, idle_service, image_graph, locked, wait_for, within,
+    ImageProbe, Probe, Rig, TestStage, config, idle_service, image_graph, wait_for, within,
 };
 
 /// The period of an image at 60 per second, in nanoseconds, rounded up.
@@ -66,6 +66,6 @@ fn host_driven_image_never_waits() {
         // and every image was made.
         assert_eq!(played.len() as u64, steps);
         assert_eq!(played, (0..steps).collect::<Vec<_>>());
-        assert_eq!(locked(&images.images).len() as u64, images_count);
+        assert_eq!(images.images_count() as u64, images_count);
     });
 }
