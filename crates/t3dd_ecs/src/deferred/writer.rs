@@ -607,12 +607,18 @@ impl WorldCells {
         // A block written out of the order of its rows is sorted once, here, for its two
         // readers: the node of plan and the drain of its commands (amendment 23 point 6); the
         // whole block, an extension included, whatever the cut of the calls: an extension
-        // that goes on below the highest row of an earlier call is out of order too. (row,
-        // rank in the block) is unique: an unstable sort, without allocation.
-        let extension = taken.start < start;
+        // that goes on below the highest row of an earlier call is out of order too. The
+        // earlier calls left their part sorted and this one's is in order unless `unsorted`:
+        // one look where the two parts meet. (row, rank in the block) is unique: an unstable
+        // sort, without allocation.
+        let earlier = start.saturating_sub(taken.start) as usize;
         if let Some(records) = log.records.get_mut(taken.start as usize..end as usize)
             && (unsorted
-                || (extension && !records.is_sorted_by_key(|record| (record.row, record.seq))))
+                || (earlier > 0
+                    && matches!(
+                        records.get(earlier - 1..=earlier),
+                        Some([last, next]) if (next.row, next.seq) < (last.row, last.seq)
+                    )))
         {
             records.sort_unstable_by_key(|record| (record.row, record.seq));
         }

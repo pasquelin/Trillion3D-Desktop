@@ -150,6 +150,15 @@ impl ApplyState {
         self.report = ApplyReport::default();
     }
 
+    /// Counts `n` changes refused, in the report of the application and in the counters.
+    fn count_refused(&mut self, n: u64) {
+        self.report.refused = self
+            .report
+            .refused
+            .saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
+        self.counters.refused = self.counters.refused.saturating_add(n);
+    }
+
     /// The bytes it holds: every list it keeps between two applications.
     pub(crate) fn held(&self) -> u64 {
         fn bytes<T>(list: &Vec<T>) -> usize {
@@ -237,6 +246,18 @@ fn resolved(pending: &[EntityHandle], handle: EntityHandle) -> EntityHandle {
             .copied()
             .unwrap_or(EntityHandle::DANGLING),
         None => handle,
+    }
+}
+
+/// The pending entities a record creates: the rank of the first, their count, and whether the
+/// creation is valid; `None` for a record that creates nothing.
+fn created(op: Op) -> Option<(u32, u32, bool)> {
+    match op {
+        Op::Create { pending, valid, .. } => Some((pending, 1, valid)),
+        Op::CreateMany {
+            pending, n, valid, ..
+        } => Some((pending, n, valid)),
+        _ => None,
     }
 }
 
@@ -432,12 +453,7 @@ impl World {
         self.apply.planned = false;
         // The references the nodes of store left (a field the value had not): refused.
         let skipped = self.cells.deferred.refs_skipped.swap(0, Ordering::AcqRel);
-        self.apply.report.refused = self
-            .apply
-            .report
-            .refused
-            .saturating_add(u32::try_from(skipped).unwrap_or(u32::MAX));
-        self.apply.counters.refused = self.apply.counters.refused.saturating_add(skipped);
+        self.apply.count_refused(skipped);
         let mut records = core::mem::take(&mut self.apply.records);
         self.apply.report.records = u32::try_from(records.len()).unwrap_or(u32::MAX);
         if !records.is_empty() {
@@ -673,10 +689,8 @@ impl Planner<'_> {
             return;
         };
         for record in records {
-            let (first, count) = match record.op {
-                Op::Create { pending, .. } => (pending, 1),
-                Op::CreateMany { pending, n, .. } => (pending, n),
-                _ => continue,
+            let Some((first, count, _)) = created(record.op) else {
+                continue;
             };
             for at in 0..count {
                 let rank = usize::try_from(first.saturating_add(at)).unwrap_or(usize::MAX);
@@ -725,12 +739,8 @@ impl Planner<'_> {
             pending.resize(wanted, EntityHandle::DANGLING);
         }
         for record in records.iter() {
-            let (first, count, valid) = match record.op {
-                Op::Create { pending, valid, .. } => (pending, 1, valid),
-                Op::CreateMany {
-                    pending, n, valid, ..
-                } => (pending, n, valid),
-                _ => continue,
+            let Some((first, count, valid)) = created(record.op) else {
+                continue;
             };
             for at in 0..count {
                 let rank = usize::try_from(first.saturating_add(at)).map_err(|_| EcsError::Full)?;
@@ -814,8 +824,7 @@ impl Planner<'_> {
 
     /// Counts `n` changes refused.
     fn refused_n(&mut self, n: u32) {
-        self.st.report.refused = self.st.report.refused.saturating_add(n);
-        self.st.counters.refused = self.st.counters.refused.saturating_add(u64::from(n));
+        self.st.count_refused(u64::from(n));
     }
 
     /// Counts one row taken out of its place.

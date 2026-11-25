@@ -363,7 +363,6 @@ impl World {
     pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError> {
         self.apply.last = ApplyReport::default();
         let left = self.end_application(false)?;
-        self.apply.last = left;
         let planned = self.plan_application();
         let ended = self.end_application(false);
         let done = left.merged(ended.as_ref().copied().unwrap_or_default());
