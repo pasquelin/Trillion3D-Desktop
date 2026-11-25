@@ -19,7 +19,8 @@ use t3dd_tasks::{
 use crate::l2_common::settings::key;
 use crate::l2_common::{
     ImageProbe, Lift, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of,
-    idle_service, image_graph, locked, main_service, overlap, settle_but_held, wait_for, within,
+    idle_service, image_graph, images_made, locked, main_service, overlap, settle_but_held,
+    wait_for, within,
 };
 
 #[test]
@@ -149,10 +150,7 @@ fn refused_run_is_retried() {
         let _lift = Lift::new(&release, true);
         jam(&rig, &release, &config, &[Band::Frame]);
         let now = Nanos(start.0 + STEP_120);
-        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
-            Ok(report) => report,
-            Err(error) => panic!("{error}"),
-        };
+        let report = rig.cycle(now);
         // Refused, the lot is tried again within a period, or when a lot comes back: the
         // loop never spins on a full queue.
         assert!(
@@ -697,13 +695,7 @@ fn refused_lot_of_no_step_is_tried_again() {
         let release = Arc::new(core::sync::atomic::AtomicBool::new(false));
         let _lift = Lift::new(&release, true);
         jam(&rig, &release, &config, &[Band::Frame]);
-        let report = match rig
-            .conductor
-            .cycle(&rig.scheduler, &mut rig.services, start)
-        {
-            Ok(report) => report,
-            Err(error) => panic!("{error}"),
-        };
+        let report = rig.cycle(start);
         assert!(
             rig.conductor.status().run_refused[0] >= 1,
             "the lot was refused"
@@ -801,10 +793,7 @@ fn a_slow_skipping_stage_never_starves_the_master() {
             for _ in 0..720 {
                 now += third;
                 // Each image of the slow stage stays out `steps_out` steps.
-                let made = rig
-                    .conductor
-                    .output_images(wall)
-                    .map_or(0, |(made, _)| made);
+                let made = images_made(&rig, wall);
                 if made > slow.done.load(Ordering::Acquire) {
                     out_for += 1;
                 } else {
@@ -866,10 +855,7 @@ fn in_lockstep_each_image_shows_its_own_turn() {
         let mut out_for = 0;
         for _ in 0..600 {
             now += STEP_120;
-            let made = rig
-                .conductor
-                .output_images(recording)
-                .map_or(0, |(made, _)| made);
+            let made = images_made(&rig, recording);
             if made > recorded.done.load(Ordering::Acquire) {
                 out_for += 1;
             } else {
@@ -1003,12 +989,7 @@ fn refused_image_is_tried_again(
     start: Nanos,
     bound: u64,
 ) {
-    if let Err(error) = rig
-        .conductor
-        .cycle(&rig.scheduler, &mut rig.services, start)
-    {
-        panic!("{error}");
-    }
+    rig.cycle(start);
     wait_for("the steps back", || {
         rig.conductor.lots_back() >= rig.conductor.in_flight()
     });
@@ -1016,10 +997,7 @@ fn refused_image_is_tried_again(
     let _lift = Lift::new(&release, true);
     jam(rig, &release, config, &[Band::Frame, Band::Urgent]);
     let now = Nanos(start.0 + STEP_120);
-    let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
-        Ok(report) => report,
-        Err(error) => panic!("{error}"),
-    };
+    let report = rig.cycle(now);
     assert!(
         rig.conductor.status().run_refused[2] >= 1,
         "the image was refused"
@@ -1034,9 +1012,7 @@ fn refused_image_is_tried_again(
     release.store(true, Ordering::Release);
     let mut at = retry;
     wait_for("the image again", || {
-        if let Err(error) = rig.conductor.cycle(&rig.scheduler, &mut rig.services, at) {
-            panic!("{error}");
-        }
+        rig.cycle(at);
         at = Nanos(at.0 + STEP_120);
         images.images_count() >= 1
     });
@@ -1099,9 +1075,7 @@ fn a_refused_lot_of_steps_tries_no_service_behind_it() {
         let _lift = Lift::new(&release, true);
         jam(&rig, &release, &config, &[Band::Frame]);
         let now = Nanos(start.0 + STEP_120);
-        if let Err(error) = rig.conductor.cycle(&rig.scheduler, &mut rig.services, now) {
-            panic!("{error}");
-        }
+        rig.cycle(now);
         let refused = rig.conductor.status().run_refused;
         assert!(refused[0] >= 1, "the lot of steps was refused: {refused:?}");
         assert_eq!(refused[1], 0, "no lot of service tried behind it");
@@ -1250,10 +1224,7 @@ fn a_service_refused_while_its_track_waits_for_a_slot_keeps_a_deadline() {
         let _lift = Lift::new(&release, true);
         jam(&rig, &release, &config, &[Band::Frame]);
         let at = Nanos(now + STEP_120);
-        let report = match rig.conductor.cycle(&rig.scheduler, &mut rig.services, at) {
-            Ok(report) => report,
-            Err(error) => panic!("{error}"),
-        };
+        let report = rig.cycle(at);
         let status = rig.conductor.status();
         assert!(
             status.run_refused[1] >= 1,

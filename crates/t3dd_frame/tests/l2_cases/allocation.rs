@@ -15,8 +15,8 @@ use t3dd_frame::track::TrackState;
 
 use crate::l2_common::settings::key;
 use crate::l2_common::{
-    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph, locked,
-    main_service, settle_but_held, within,
+    ImageProbe, Probe, Rig, STEP_120, ServiceScript, TestStage, idle_service, image_graph,
+    images_made, locked, main_service, settle_but_held, within,
 };
 
 #[test]
@@ -69,11 +69,7 @@ fn conductor_passages_allocate_nothing() {
                 .get(a)
                 .map_or(0, |track| track.clock.dropped().events)
         };
-        let made = |rig: &Rig| {
-            rig.conductor
-                .output_images(stage)
-                .map_or(0, |(made, _)| made)
-        };
+        let made = |rig: &Rig| images_made(rig, stage);
         let (dropped_before, made_before) = (dropped(&rig), made(&rig));
         let allocations = allocation_counter::measure(|| play(&mut rig, 10_000));
         assert_eq!(
@@ -121,10 +117,7 @@ fn two_stages_that_skip_allocate_nothing() {
                 while held < 30 {
                     now += STEP_120;
                     settle_but_held(rig, Nanos(now), wall, &wall_images);
-                    let made = rig
-                        .conductor
-                        .output_images(wall)
-                        .map_or(0, |(made, _)| made);
+                    let made = images_made(rig, wall);
                     if made > wall_images.done.load(Ordering::Acquire) {
                         held += 1;
                     }

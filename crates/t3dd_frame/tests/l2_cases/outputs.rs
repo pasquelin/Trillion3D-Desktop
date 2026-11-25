@@ -13,7 +13,7 @@ use t3dd_tasks::TaskFault;
 use crate::l2_common::settings::key;
 use crate::l2_common::{
     ImageProbe, MS, Probe, Rig, STEP_120, ServiceScript, TestStage, config, graph_of, idle_service,
-    image_graph, locked, main_service, within,
+    image_graph, images_made, locked, main_service, within,
 };
 
 #[test]
@@ -47,11 +47,7 @@ fn two_output_stages_keep_their_rates() {
         for ms in 0..1_000 {
             rig.settle(Nanos(start.0 + ms * MS));
         }
-        let count = |rig: &Rig, output| {
-            rig.conductor
-                .output_images(output)
-                .map_or(0, |(images, _)| images)
-        };
+        let count = |rig: &Rig, output| images_made(rig, output);
         let (main_count, wall_count) = (count(&rig, main), count(&rig, wall));
         assert!(
             (119..=121).contains(&main_count),

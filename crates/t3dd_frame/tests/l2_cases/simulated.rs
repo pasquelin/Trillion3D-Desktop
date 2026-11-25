@@ -122,6 +122,10 @@ fn long_images_in_simulated_time(stages: Stages) {
         // The loop would sleep at most to the next step, whatever image is out (points 19 and
         // 23): read after one more cycle at the same instant, which launches nothing.
         let report = rig.cycle(now);
+        assert_eq!(
+            report.launched, 0,
+            "{stages:?}: the cycle of more, at the step {step}"
+        );
         let next_step = start.0 + (step + 1) * STEP_120;
         let (_, until) = rig.conductor.wakes_awaited(report.deadline);
         assert!(

@@ -65,8 +65,7 @@ fn track_hook_not_yet_is_reasked() {
             panic!("{error}");
         }
         // The other track's lot is held: the hook is asked once, and not again while it runs.
-        other.hold.store(true, Ordering::Release);
-        let _lift = Lift::new(&other.hold, false);
+        let _lift = Lift::holding(&other.hold);
         let start = rig.conductor.time();
         rig.cycle(start);
         assert_eq!(asked.load(Ordering::Acquire), 1);

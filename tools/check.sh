@@ -195,13 +195,13 @@ l2_cases::wait::helper_sleep_waiter_without_a_free_helper_keeps_its_deadline
 l2_cases::wait::sliced_helpers_keep_time_and_end_within_a_slice
 l2_cases::settings::service_due_wakes_the_conductor_once"
 
-# The mark those tests carry in the sources of t3dd_frame, which leaves them out of a plain
-# `cargo test`.
-frame_realtime_mark='#[ignore = "real-time timing'
+# The mark that leaves a test out of a plain `cargo test`. Every test of t3dd_frame that carries
+# it, whatever its reason, is one of `frame_realtime_tests`.
+frame_realtime_mark='#[ignore'
 
 # Runs each test of `frame_realtime_tests` alone, all of them even when one fails, and fails
 # at the end if one failed or did not run. First, the list must count as many tests as the
-# sources carry marks: a test marked and left out of the list would run nowhere.
+# sources of t3dd_frame carry marks: a test marked and left out of the list would run nowhere.
 frame_realtime() {
     local test failed="" listed marked
     listed=$(($(printf '%s\n' "$frame_realtime_tests" | wc -l)))

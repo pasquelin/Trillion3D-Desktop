@@ -42,10 +42,8 @@ fn tracks_added_past_the_initial_room_are_reserved() {
         let stage = rig.add_stage(MAIN_OUTPUT, TestStage::new(graph, 120, start));
         rig.settle(start);
         // The main service lot and an image in flight while five tracks are added.
-        script.hold.store(true, Ordering::Release);
-        images.hold.store(true, Ordering::Release);
-        let _service = Lift::new(&script.hold, false);
-        let _image = Lift::new(&images.hold, false);
+        let _service = Lift::holding(&script.hold);
+        let _image = Lift::holding(&images.hold);
         rig.ask_service(main);
         rig.cycle(Nanos(start.0 + STEP_120));
         assert!(rig.conductor.in_flight_of(main));
