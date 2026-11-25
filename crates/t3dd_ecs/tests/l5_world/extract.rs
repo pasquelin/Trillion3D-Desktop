@@ -136,7 +136,8 @@ fn extract_apply_roundtrip() -> Outcome {
 fn extract_dangling_counted() -> Outcome {
     let mut from = world_of(&[&crate::support::GAME_TYPES])?;
     let (_, parts, _) = tree(&mut from, 4)?;
-    let mut batch = CreationBatch::new(from.types());
+    let mut to = world_of(&[&crate::support::GAME_TYPES])?;
+    let mut batch = CreationBatch::new(to.types());
     // The second part alone, copied: its aims to the third, outside the selection, dangle.
     let report = from.extract(
         &ExtractSelection::entities(&parts[1..2], &[]),
@@ -148,7 +149,6 @@ fn extract_dangling_counted() -> Outcome {
     assert_eq!(report.dangling_refs, 2);
     // Copied: still there.
     assert!(from.contains(parts[1]));
-    let mut to = world_of(&[&crate::support::GAME_TYPES])?;
     apply(&mut to, &mut batch)?;
     let arrived = to.find_stable(StableId::from_parts(3, 2)).ok_or("part")?;
     assert_eq!(read::<Aims>(&to, arrived)?.target, EntityHandle::DANGLING);

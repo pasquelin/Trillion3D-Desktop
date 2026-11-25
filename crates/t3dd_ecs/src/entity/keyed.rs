@@ -42,6 +42,13 @@ pub(crate) trait KeyedColumn: Any + Send + Sync {
         from: &mut dyn DetachedColumn,
         source: u32,
     ) -> Result<bool, EcsError>;
+    /// Takes the value of `entity` out into the detached column `out` (of `T`), last; returns
+    /// whether it had one.
+    fn take_into(
+        &mut self,
+        entity: EntityHandle,
+        out: &mut dyn DetachedColumn,
+    ) -> Result<bool, EcsError>;
     /// Gives back the index pages left empty and the spare room of the dense array; returns
     /// the bytes given back.
     fn trim(&mut self) -> u64;
@@ -124,6 +131,26 @@ impl<T: Reflected> KeyedColumn for KeyedStore<T> {
             self.index.set(moved.raw().index(), entry);
         }
         true
+    }
+
+    fn take_into(
+        &mut self,
+        entity: EntityHandle,
+        out: &mut dyn DetachedColumn,
+    ) -> Result<bool, EcsError> {
+        let out = (out as &mut dyn Any)
+            .downcast_mut::<DetachedVec<T>>()
+            .ok_or(EcsError::WrongType)?;
+        let Some(rank) = self.rank(entity) else {
+            return Ok(false);
+        };
+        let (_, value) = self.dense.swap_remove(rank);
+        self.index.set(entity.raw().index(), 0);
+        if let (Some(&(moved, _)), Some(entry)) = (self.dense.get(rank), entry_of_rank(rank)) {
+            self.index.set(moved.raw().index(), entry);
+        }
+        out.push_row(value)?;
+        Ok(true)
     }
 
     fn value(&self, entity: EntityHandle) -> Option<&dyn Reflect> {

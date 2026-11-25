@@ -53,9 +53,10 @@ pub(crate) const CHUNK_SPARE_PER_COLUMN_MAX: u32 = 64;
 pub(crate) const DEFAULT_ENTITY_MAX: u32 = 1 << 24;
 /// Lower bound of `ecs.entity.max`.
 pub(crate) const ENTITY_MAX_MIN: u32 = 1 << 10;
-/// Upper bound of `ecs.entity.max`: 2³² − 1, so that the index `u32::MAX` is never handed
-/// out (`EntityHandle::DANGLING`).
-pub(crate) const ENTITY_MAX_MAX: u32 = u32::MAX;
+/// Upper bound of `ecs.entity.max`: under the indexes the table never hands out, `u32::MAX`
+/// (`EntityHandle::DANGLING` and the pending entities of the lanes) and the 2¹⁶ indexes just
+/// under it (the local references of a creation batch).
+pub(crate) const ENTITY_MAX_MAX: u32 = u32::MAX - (1 << 17);
 
 /// Default of `ecs.entity.block_entries`: 16 384 entries of 12 bytes (192 KiB per block); at
 /// 2²⁴ entities, the table of blocks has 1 024 entries.

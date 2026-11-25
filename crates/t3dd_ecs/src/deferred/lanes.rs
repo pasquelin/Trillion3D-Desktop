@@ -53,6 +53,38 @@ pub(crate) fn pending_rank(handle: EntityHandle) -> Option<u32> {
     raw.generation().get().checked_sub(PENDING_GENERATION_BASE)
 }
 
+/// The most sections of a creation batch: the local references of a batch take the indexes
+/// just under `u32::MAX` (which the pending entities of the lanes take), one per section, so
+/// that neither kind is ever taken for the other (amendment 23 point 4).
+pub(crate) const MOST_SECTIONS: u32 = 1 << 16;
+
+/// The index of the local references of the section 0 of a creation batch.
+const LOCAL_TOP: u32 = u32::MAX - 1;
+
+/// The handle that stands for the row `row` of the section `section` of a creation batch, in
+/// a field of a value, until the row takes its handle: its section and its row, never a rank
+/// that depends on how the batch is filled.
+pub(crate) fn local_handle(section: u32, row: u32) -> Result<EntityHandle, EcsError> {
+    if section >= MOST_SECTIONS {
+        return Err(EcsError::Full);
+    }
+    let generation = row
+        .checked_add(1)
+        .and_then(core::num::NonZeroU32::new)
+        .ok_or(EcsError::Full)?;
+    Ok(EntityHandle::from_raw(RawHandle::new(
+        LOCAL_TOP - section,
+        generation,
+    )))
+}
+
+/// The section and the row a local reference of a creation batch stands for, if it is one.
+pub(crate) fn local_place(handle: EntityHandle) -> Option<(u32, u32)> {
+    let raw = handle.raw();
+    let section = LOCAL_TOP.checked_sub(raw.index())?;
+    (section < MOST_SECTIONS).then(|| (section, raw.generation().get() - 1))
+}
+
 /// A value of a creation: its type and its rank in the queue of its type.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Item {

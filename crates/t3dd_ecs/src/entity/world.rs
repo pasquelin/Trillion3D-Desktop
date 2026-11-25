@@ -49,7 +49,9 @@ use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::resource::{NodeResources, ResourceCells, SettingsCopies, first_draw_key};
-use crate::storage::{BlockIndex, Change, ChunkExclusive, LayoutsGuard, RowAt, StoreGuard, Stores};
+use crate::storage::{
+    BlockIndex, Change, ChunkExclusive, LayoutsGuard, RowAt, RowTarget, StoreGuard, Stores,
+};
 
 /// The memory account of the data of the components: the chunks of the columns and the pages
 /// of the keyed stores and of the links. Also the owner of what the world gives back at
@@ -906,9 +908,48 @@ impl World {
             change.hold(archetypes.get(location.archetype)?.columns())?;
         }
         for &doomed in cascade.iter() {
-            destroy_one(cells, &mut change, &archetypes, sources, doomed, records)?;
+            destroy_one(
+                cells,
+                &mut change,
+                &archetypes,
+                sources,
+                doomed,
+                records,
+                None,
+            )?;
         }
         Ok(())
+    }
+
+    /// Takes `entity` out of the world without its cascade: its links cleaned, its values moved
+    /// into the columns `target` gives (dropped for a type it has none for), its index freed;
+    /// its records added to `records`, for one notice of the whole passage (`World::extract`).
+    pub(crate) fn take_out(
+        &mut self,
+        entity: EntityHandle,
+        target: &mut dyn RowTarget,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<(), EcsError> {
+        let Self {
+            cells,
+            sources,
+            version,
+            ..
+        } = self;
+        let cells: &WorldCells = cells;
+        let mut change = cells.stores.begin_change(*version)?;
+        let archetypes = cells.archetypes()?;
+        let location = cells.entities()?.locate(entity)?;
+        change.hold(archetypes.get(location.archetype)?.columns())?;
+        destroy_one(
+            cells,
+            &mut change,
+            &archetypes,
+            sources,
+            entity,
+            records,
+            Some(target),
+        )
     }
 
     /// The component of type `key` of `entity`, read through the reflection. Its store is held
@@ -1288,6 +1329,7 @@ fn destroy_one(
     sources: &mut Vec<EntityHandle>,
     entity: EntityHandle,
     records: &mut Vec<StructureRecord>,
+    mut target: Option<&mut dyn RowTarget>,
 ) -> Result<(), EcsError> {
     let location = cells.entities()?.locate(entity)?;
     let archetype = archetypes.get(location.archetype)?;
@@ -1359,14 +1401,21 @@ fn destroy_one(
                 continue;
             }
         }
-        cell.exclusive()?.remove(entity);
+        match target.as_mut().and_then(|target| target.column(key)) {
+            Some(out) => {
+                cell.exclusive()?.take_into(entity, out)?;
+            }
+            None => {
+                cell.exclusive()?.remove(entity);
+            }
+        }
         change.touch(&[key]);
     }
     if let Some(id) = identity_in(cells, change, location)? {
         cells.index_mut()?.remove(id, entity);
     }
     let mut entities = cells.entities_mut()?;
-    let moved = change.swap_remove(location.archetype, columns, location.row)?;
+    let moved = change.swap_remove(location.archetype, columns, location.row, target)?;
     // The row is gone: every type of the entity lost one.
     change.touch(archetype.by_name());
     if let Some(moved) = moved {

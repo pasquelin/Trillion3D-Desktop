@@ -7,13 +7,19 @@
 //! of a service (`Service`) is cut by the budget of the clock. The origin and the range of the
 //! births reach the observers of structure (`AppliedFrom::Batch`): the rollback keeps one entry
 //! per application of a batch there, under its option only.
+//!
+//! A row of a batch is named by its section and its row in the section, never by a rank that
+//! depends on how the batch is filled: a local reference (`CreationBatch::local_reference`)
+//! and a link of the batch keep their row whatever the order of the filling and of the cuts
+//! (amendment 23 point 4).
 
 use core::any::Any;
 
 use t3dd_base::ThreadStopwatch;
+use t3dd_collections::BitSet;
 use t3dd_reflect::{Reflect, value_as};
 
-use crate::deferred::lanes::{pending_handle, pending_rank};
+use crate::deferred::lanes::{MOST_SECTIONS, local_handle, local_place};
 use crate::deferred::values::replace_references;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, BatchOrigin, StructureKind, StructureRecord};
@@ -36,6 +42,11 @@ impl SectionId {
     fn index(self) -> usize {
         usize::try_from(self.0).unwrap_or(usize::MAX)
     }
+
+    /// The number of the section in its batch.
+    pub(crate) fn raw(self) -> u32 {
+        self.0
+    }
 }
 
 /// The rows of one archetype in a batch.
@@ -44,17 +55,19 @@ struct Section {
     keys: Vec<ComponentKey>,
     /// One detached column per type, in the order of `keys`.
     columns: Vec<Box<dyn DetachedColumn>>,
-    /// The handle of each row, by its first rank: reserved in advance, or taken at the
-    /// application; `DANGLING` for a row refused.
+    /// The handle of each row: reserved in advance, or taken at the application;
+    /// `DANGLING` for a row refused.
     handles: Vec<EntityHandle>,
-    /// Whether the handles are reserved in advance.
+    /// Whether the handles are reserved.
     reserved: bool,
-    /// The rank in the batch of its first row: what a local reference names.
-    base: u32,
-    /// Where each row is now in the columns, by its first rank (a row applied leaves the last
-    /// one in its place); `u32::MAX` once applied.
+    /// The count of rows a section without a column says it has (`CreationBatch::rows`).
+    declared: Option<u32>,
+    /// Its count of rows, fixed at the first application and never changed after.
+    count: u32,
+    /// Where each row is now in the columns (a row applied leaves the last one in its place);
+    /// `u32::MAX` once applied or refused.
     at: Vec<u32>,
-    /// The first rank of each row by where it is now.
+    /// The row of each place of the columns.
     origin: Vec<u32>,
     /// Its archetype in the world it is applied to, found at the first application.
     archetype: Option<ArchetypeId>,
@@ -62,14 +75,33 @@ struct Section {
     row_bytes: u64,
 }
 
-/// A link of a batch, between two rows of it (by their rank in the batch).
+impl Section {
+    /// The handle of the row `row`, `DANGLING` when it has none yet.
+    fn handle(&self, row: u32) -> EntityHandle {
+        self.handles
+            .get(usize::try_from(row).unwrap_or(usize::MAX))
+            .copied()
+            .unwrap_or(EntityHandle::DANGLING)
+    }
+
+    /// Whether the row `row` was applied (or refused).
+    fn settled(&self, row: u32) -> bool {
+        self.at
+            .get(usize::try_from(row).unwrap_or(usize::MAX))
+            .is_some_and(|at| *at == u32::MAX)
+    }
+}
+
+/// A row of a batch: its section and its row in it.
+type Place = (u32, u32);
+
+/// A link of a batch, between two rows of it.
 #[derive(Clone, Copy, Debug)]
 struct BatchLink {
     relation: ComponentKey,
-    source: u32,
-    target: u32,
+    source: Place,
+    target: Place,
     payload: u32,
-    done: bool,
 }
 
 /// The counters of the creation batches a world keeps for `world.status`.
@@ -99,6 +131,8 @@ pub struct BatchProgress {
     pub over_budget: bool,
     /// The identities refused by this call: an identity already held in the world.
     pub identities_refused: u32,
+    /// The links of the batch this call gave up: one of their rows was refused.
+    pub links_refused: u32,
 }
 
 impl BatchProgress {
@@ -115,22 +149,25 @@ pub struct CreationBatch {
     /// Each group, its spans `spans[start..start + count]`.
     groups: Vec<(u32, u32)>,
     spans: Vec<(SectionId, u32, u32)>,
+    /// The links not made yet.
     links: Vec<BatchLink>,
     /// The payloads of the links, one detached column per type of link.
     payloads: Vec<(ComponentKey, Box<dyn DetachedColumn>)>,
     /// The next group to apply.
     next_group: usize,
-    /// The rows applied so far, in the order of application.
+    /// The rows created so far, in the order of application.
     births: u32,
     /// Whether rows reference other rows of the batch: then every handle is reserved at the
     /// first application.
-    local_references: bool,
+    pub(crate) local_references: bool,
+    /// Whether the first application checked and fixed the batch.
+    prepared: bool,
     /// The types a world of arrival did not have, removed (`World::extract`).
     pub(crate) absent: Vec<&'static str>,
 }
 
 impl CreationBatch {
-    /// An empty batch of the types of `types`.
+    /// An empty batch of the types of `types`: those of the world it is applied to.
     pub fn new(types: &FrozenTypes) -> Self {
         Self {
             types: types.clone(),
@@ -142,6 +179,7 @@ impl CreationBatch {
             next_group: 0,
             births: 0,
             local_references: false,
+            prepared: false,
             absent: Vec::new(),
         }
     }
@@ -152,7 +190,12 @@ impl CreationBatch {
     }
 
     /// A section of the types `keys` (dense or keyed, no link): one detached column each.
+    /// `Full` past 2¹⁶ sections.
     pub fn section(&mut self, keys: &[ComponentKey]) -> Result<SectionId, EcsError> {
+        let id = u32::try_from(self.sections.len()).map_err(|_| EcsError::Full)?;
+        if id >= MOST_SECTIONS {
+            return Err(EcsError::Full);
+        }
         let mut sorted = keys.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
@@ -167,19 +210,26 @@ impl CreationBatch {
                 row_bytes.saturating_add(u64::try_from(decl.value_bytes()).unwrap_or(u64::MAX));
             columns.push(decl.detached());
         }
-        let id = SectionId(u32::try_from(self.sections.len()).map_err(|_| EcsError::Full)?);
         self.sections.push(Section {
             keys: sorted,
             columns,
             handles: Vec::new(),
             reserved: false,
-            base: 0,
+            declared: None,
+            count: 0,
             at: Vec::new(),
             origin: Vec::new(),
             archetype: None,
             row_bytes,
         });
-        Ok(id)
+        Ok(SectionId(id))
+    }
+
+    /// The section `section`.
+    fn section_mut(&mut self, section: SectionId) -> Result<&mut Section, EcsError> {
+        self.sections
+            .get_mut(section.index())
+            .ok_or(EcsError::NoSuchRow)
     }
 
     /// The detached column of the type `key` of `section`, to fill.
@@ -188,10 +238,7 @@ impl CreationBatch {
         section: SectionId,
         key: ComponentKey,
     ) -> Result<&mut dyn DetachedColumn, EcsError> {
-        let section = self
-            .sections
-            .get_mut(section.index())
-            .ok_or(EcsError::NoSuchRow)?;
+        let section = self.section_mut(section)?;
         let at = section
             .keys
             .binary_search(&key)
@@ -203,6 +250,14 @@ impl CreationBatch {
             .ok_or(EcsError::NoComponent)
     }
 
+    /// The count of rows of `section`, for a section without a column (entities without a
+    /// component, or whose types the world of arrival lacks); a section with columns has as
+    /// many rows as its columns, and the two must agree.
+    pub fn rows(&mut self, section: SectionId, rows: u32) -> Result<(), EcsError> {
+        self.section_mut(section)?.declared = Some(rows);
+        Ok(())
+    }
+
     /// The handles reserved in advance (`World::reserve_entities`) for the rows of `section`,
     /// one per row, in order.
     pub fn use_reserved(
@@ -210,10 +265,7 @@ impl CreationBatch {
         section: SectionId,
         handles: &[EntityHandle],
     ) -> Result<(), EcsError> {
-        let section = self
-            .sections
-            .get_mut(section.index())
-            .ok_or(EcsError::NoSuchRow)?;
+        let section = self.section_mut(section)?;
         section.handles.clear();
         section.handles.extend_from_slice(handles);
         section.reserved = true;
@@ -221,7 +273,7 @@ impl CreationBatch {
     }
 
     /// A group: its spans `(section, first row, count of rows)`, applied in this order, never
-    /// cut.
+    /// cut. Every row of the batch must belong to a group.
     pub fn group(&mut self, spans: &[(SectionId, u32, u32)]) -> Result<(), EcsError> {
         let start = u32::try_from(self.spans.len()).map_err(|_| EcsError::Full)?;
         let count = u32::try_from(spans.len()).map_err(|_| EcsError::Full)?;
@@ -231,7 +283,7 @@ impl CreationBatch {
     }
 
     /// A link of the type `relation` from the row `source` to the row `target` (sections and
-    /// rows of the batch), with `payload`.
+    /// rows of the batch), with `payload`: made once its two rows are created.
     pub fn link(
         &mut self,
         relation: ComponentKey,
@@ -239,8 +291,6 @@ impl CreationBatch {
         target: (SectionId, u32),
         payload: &dyn Reflect,
     ) -> Result<(), EcsError> {
-        let source = self.rank_of(source)?;
-        let target = self.rank_of(target)?;
         let decl = self.types.decl(relation)?;
         if decl.relation.is_none() {
             return Err(EcsError::NotRelation);
@@ -260,24 +310,12 @@ impl CreationBatch {
         let payload = column.push_reflected(payload)?;
         self.links.push(BatchLink {
             relation,
-            source,
-            target,
+            source: (source.0.0, source.1),
+            target: (target.0.0, target.1),
             payload,
-            done: false,
         });
         self.local_references = true;
         Ok(())
-    }
-
-    /// The rank in the batch of the row `row` of `section`: what a field of a value names to
-    /// reference another row of the batch (`CreationBatch::local_reference`).
-    pub fn rank_of(&mut self, (section, row): (SectionId, u32)) -> Result<u32, EcsError> {
-        self.number_rows()?;
-        let section = self
-            .sections
-            .get(section.index())
-            .ok_or(EcsError::NoSuchRow)?;
-        Ok(section.base.saturating_add(row))
     }
 
     /// The handle a field of a value holds to reference the row `row` of `section`: replaced,
@@ -288,19 +326,8 @@ impl CreationBatch {
         section: SectionId,
         row: u32,
     ) -> Result<EntityHandle, EcsError> {
-        let rank = self.rank_of((section, row))?;
         self.local_references = true;
-        pending_handle(rank)
-    }
-
-    /// Gives each section the rank of its first row: the rows of the sections before it.
-    fn number_rows(&mut self) -> Result<(), EcsError> {
-        let mut base = 0_u32;
-        for section in &mut self.sections {
-            section.base = base;
-            base = base.checked_add(rows_of(section)).ok_or(EcsError::Full)?;
-        }
-        Ok(())
+        local_handle(section.0, row)
     }
 
     /// The count of sections.
@@ -319,37 +346,18 @@ impl CreationBatch {
     }
 }
 
-/// The count of rows of `section`: the length of its columns, or of its handles for a
-/// section without a column.
-fn rows_of(section: &Section) -> u32 {
-    section
-        .columns
-        .first()
-        .map_or_else(
-            || u32::try_from(section.handles.len()).unwrap_or(u32::MAX),
-            |column| column.len(),
-        )
-        .max(u32::try_from(section.origin.len()).unwrap_or(0))
+/// The handle the row `place` of `sections` has, `DANGLING` when it has none.
+fn handle_at(sections: &[Section], (section, row): Place) -> EntityHandle {
+    sections
+        .get(usize::try_from(section).unwrap_or(usize::MAX))
+        .map_or(EntityHandle::DANGLING, |section| section.handle(row))
 }
 
-/// The handle a local reference `handle` stands for in `sections`.
-fn local_handle(sections: &[Section], handle: EntityHandle) -> EntityHandle {
-    let Some(rank) = pending_rank(handle) else {
-        return handle;
-    };
+/// Whether the row `place` of `sections` was applied or refused.
+fn settled_at(sections: &[Section], (section, row): Place) -> bool {
     sections
-        .iter()
-        .find(|section| {
-            rank >= section.base
-                && rank - section.base < u32::try_from(section.handles.len()).unwrap_or(0)
-        })
-        .and_then(|section| {
-            section
-                .handles
-                .get(usize::try_from(rank - section.base).unwrap_or(usize::MAX))
-                .copied()
-        })
-        .unwrap_or(EntityHandle::DANGLING)
+        .get(usize::try_from(section).unwrap_or(usize::MAX))
+        .is_none_or(|section| section.settled(row))
 }
 
 /// The bound of one call, by origin.
@@ -368,6 +376,11 @@ impl World {
     /// and warned, the cut unchanged); a batch `Service` by the budget of the clock, that
     /// fraction of the nominal step. A group bigger than the bound is applied whole, alone in
     /// its call, and counted. The observers receive the origin and the range of the births.
+    ///
+    /// The first call checks the batch before any row: `WrongType` for a batch made for other
+    /// types than the world's, for columns of a section of unequal lengths, or reserved
+    /// handles that are not one per row; `NoSuchRow` for a row in no group, or a group or a
+    /// link past the rows of its section.
     pub fn apply_creation_batch(
         &mut self,
         batch: &mut CreationBatch,
@@ -383,7 +396,6 @@ impl World {
             },
             BatchOrigin::Service { .. } => Bound::Clock(budget),
         };
-        batch.number_rows()?;
         self.prepare_batch(batch)?;
         let stopwatch = ThreadStopwatch::start();
         let mut progress = BatchProgress::default();
@@ -410,23 +422,30 @@ impl World {
                 outcome = Err(error);
                 break;
             }
-            if let Bound::Counts {
-                rows: left,
-                bytes: room,
-            } = &mut bound
-            {
-                *left = left.saturating_sub(rows);
-                *room = room.saturating_sub(bytes);
-            }
             batch.next_group += 1;
             progress.groups_applied = progress.groups_applied.saturating_add(1);
-            if past {
-                progress.oversized_groups = progress.oversized_groups.saturating_add(1);
-                break;
+            match &mut bound {
+                Bound::Counts {
+                    rows: left,
+                    bytes: room,
+                } => {
+                    *left = left.saturating_sub(rows);
+                    *room = room.saturating_sub(bytes);
+                    if past {
+                        progress.oversized_groups = progress.oversized_groups.saturating_add(1);
+                        break;
+                    }
+                }
+                // The first group alone past the budget of the clock: bigger than its bound.
+                Bound::Clock(limit) => {
+                    if first && stopwatch.elapsed().0 >= *limit {
+                        progress.oversized_groups = progress.oversized_groups.saturating_add(1);
+                    }
+                }
             }
         }
         if outcome.is_ok() {
-            outcome = self.apply_links(batch, &mut records);
+            outcome = self.apply_links(batch, &mut records, &mut progress);
         }
         progress.groups_left = batch.groups_left();
         let elapsed = stopwatch.elapsed().0;
@@ -462,39 +481,127 @@ impl World {
         outcome.map(|()| progress)
     }
 
-    /// Before the first application: the archetype of each section, the order of its rows,
-    /// and, for a batch that references its own rows, a handle reserved for each row.
-    fn prepare_batch(&mut self, batch: &mut CreationBatch) -> Result<(), EcsError> {
-        let reserve_all = batch.local_references;
+    /// Gives back the reserved handles of the rows of `batch` not applied (a loading
+    /// cancelled, a cell that left the view): their generation moves on, and the batch is done.
+    /// Returns how many were given back.
+    pub fn cancel_creation_batch(&mut self, batch: &mut CreationBatch) -> Result<u32, EcsError> {
+        let mut given_back = 0_u32;
         for section in &mut batch.sections {
-            if section.archetype.is_none() {
-                let cells: &WorldCells = &self.cells;
-                let mut change = cells.stores.begin_change(self.version)?;
-                let mut graph = cells.archetypes_mut()?;
-                let mut archetype = EMPTY_ARCHETYPE;
-                for &key in &section.keys {
-                    if cells.types.decl(key)?.in_archetype() {
-                        archetype =
-                            step_archetype(cells, &mut change, &mut graph, archetype, key, true)?;
-                    }
-                }
-                section.archetype = Some(archetype);
-                let rows = rows_of(section);
-                if section.origin.is_empty() && rows > 0 {
-                    section.at.clear();
-                    section.at.extend(0..rows);
-                    section.origin.clear();
-                    section.origin.extend(0..rows);
+            if !section.reserved {
+                continue;
+            }
+            for (row, &handle) in (0_u32..).zip(section.handles.iter()) {
+                if !section.settled(row) {
+                    given_back = given_back.saturating_add(self.cancel_reserved(&[handle])?);
                 }
             }
-            if reserve_all && !section.reserved {
-                let rows = usize::try_from(rows_of(section)).map_err(|_| EcsError::Full)?;
+            section.handles.clear();
+            section.reserved = false;
+        }
+        batch.next_group = batch.groups.len();
+        batch.links.clear();
+        Ok(given_back)
+    }
+
+    /// The first application: the batch checked against the world, each section's count of
+    /// rows fixed, its archetype and the order of its rows, and, for a batch that references
+    /// its own rows, a handle reserved for each row.
+    fn prepare_batch(&mut self, batch: &mut CreationBatch) -> Result<(), EcsError> {
+        if batch.prepared {
+            return Ok(());
+        }
+        if batch.types.stamp() != self.cells.types.stamp() {
+            return Err(EcsError::WrongType);
+        }
+        // Every check first, before anything changes.
+        for section in &mut batch.sections {
+            let mut lengths = section.columns.iter().map(|column| column.len());
+            let count = match lengths.next() {
+                Some(first) => {
+                    if lengths.any(|len| len != first)
+                        || section.declared.is_some_and(|declared| declared != first)
+                    {
+                        return Err(EcsError::WrongType);
+                    }
+                    first
+                }
+                None => section
+                    .declared
+                    .unwrap_or_else(|| u32::try_from(section.handles.len()).unwrap_or(u32::MAX)),
+            };
+            if section.reserved && section.handles.len() != usize::try_from(count).unwrap_or(0) {
+                return Err(EcsError::WrongType);
+            }
+            section.count = count;
+        }
+        let mut covered: Vec<BitSet> = batch
+            .sections
+            .iter()
+            .map(|section| BitSet::with_capacity(usize::try_from(section.count).unwrap_or(0)))
+            .collect();
+        for &(section, first, rows) in &batch.spans {
+            let count = batch
+                .sections
+                .get(section.index())
+                .ok_or(EcsError::NoSuchRow)?
+                .count;
+            if first.checked_add(rows).is_none_or(|end| end > count) {
+                return Err(EcsError::NoSuchRow);
+            }
+            if let Some(covered) = covered.get_mut(section.index()) {
+                for row in first..first + rows {
+                    covered.insert(usize::try_from(row).unwrap_or(usize::MAX));
+                }
+            }
+        }
+        for (section, covered) in batch.sections.iter().zip(&covered) {
+            if covered.len() != usize::try_from(section.count).unwrap_or(usize::MAX) {
+                return Err(EcsError::NoSuchRow);
+            }
+        }
+        for link in &batch.links {
+            for (section, row) in [link.source, link.target] {
+                let count = batch
+                    .sections
+                    .get(usize::try_from(section).unwrap_or(usize::MAX))
+                    .ok_or(EcsError::NoSuchRow)?
+                    .count;
+                if row >= count {
+                    return Err(EcsError::NoSuchRow);
+                }
+            }
+        }
+        let reserve_all = batch.local_references;
+        for section in &mut batch.sections {
+            let cells: &WorldCells = &self.cells;
+            let mut change = cells.stores.begin_change(self.version)?;
+            let mut graph = cells.archetypes_mut()?;
+            let mut archetype = EMPTY_ARCHETYPE;
+            for &key in &section.keys {
+                if cells.types.decl(key)?.in_archetype() {
+                    archetype =
+                        step_archetype(cells, &mut change, &mut graph, archetype, key, true)?;
+                }
+            }
+            section.archetype = Some(archetype);
+            section.at.clear();
+            section.at.extend(0..section.count);
+            section.origin.clear();
+            section.origin.extend(0..section.count);
+        }
+        if reserve_all {
+            for section in &mut batch.sections {
+                if section.reserved {
+                    continue;
+                }
+                let rows = usize::try_from(section.count).map_err(|_| EcsError::Full)?;
                 section.handles.clear();
                 section.handles.resize(rows, EntityHandle::DANGLING);
                 self.reserve_entities(&mut section.handles)?;
                 section.reserved = true;
             }
         }
+        batch.prepared = true;
         Ok(())
     }
 
@@ -548,8 +655,6 @@ impl World {
                 section.reserved,
             )
         };
-        *births = births.saturating_add(1);
-        progress.rows_applied = progress.rows_applied.saturating_add(1);
         // The identity first: a row whose identity is held already is refused, its values
         // dropped.
         let identity = {
@@ -567,9 +672,12 @@ impl World {
                 None => None,
             }
         };
-        let taken =
-            identity.is_some_and(|id| cells.index().is_ok_and(|index| index.find(id).is_some()));
+        let taken = match identity {
+            Some(id) => cells.index()?.find(id).is_some(),
+            None => false,
+        };
         if taken {
+            progress.rows_applied = progress.rows_applied.saturating_add(1);
             progress.identities_refused = progress.identities_refused.saturating_add(1);
             self.batch_counters.identities_refused =
                 self.batch_counters.identities_refused.saturating_add(1);
@@ -590,6 +698,30 @@ impl World {
             }
             return settle(section, row_index, position);
         }
+        // The handle before any row moves: a handle given as reserved that is not refuses the
+        // row with nothing changed.
+        let handle = {
+            let mut entities = cells.entities_mut()?;
+            let section = sections.get_mut(section_index).ok_or(EcsError::NoSuchRow)?;
+            if reserved {
+                let handle = section.handle(row);
+                if entities.locate(handle) != Err(EcsError::Reserved) {
+                    return Err(EcsError::WrongType);
+                }
+                handle
+            } else {
+                let handle = entities.reserve()?;
+                if section.handles.len() <= row_index {
+                    section
+                        .handles
+                        .resize(row_index + 1, EntityHandle::DANGLING);
+                }
+                if let Some(slot) = section.handles.get_mut(row_index) {
+                    *slot = handle;
+                }
+                handle
+            }
+        };
         let mut change = cells.stores.begin_change(self.version)?;
         let graph = cells.archetypes()?;
         let described = graph.get(archetype)?;
@@ -615,33 +747,7 @@ impl World {
             }
             None => 0,
         };
-        let handle = {
-            let mut entities = cells.entities_mut()?;
-            let section = sections.get_mut(section_index).ok_or(EcsError::NoSuchRow)?;
-            if reserved {
-                *section.handles.get(row_index).ok_or(EcsError::NoSuchRow)?
-            } else {
-                let handle = entities.reserve()?;
-                if section.handles.len() <= row_index {
-                    section
-                        .handles
-                        .resize(row_index + 1, EntityHandle::DANGLING);
-                }
-                if let Some(slot) = section.handles.get_mut(row_index) {
-                    *slot = handle;
-                }
-                handle
-            }
-        };
         let new_row = change.allocate_row(archetype, described.columns(), group, handle)?;
-        let references_of = |key: ComponentKey| {
-            cells
-                .deferred
-                .references
-                .get(key.index())
-                .copied()
-                .unwrap_or(false)
-        };
         let section_keys_len = sections
             .get(section_index)
             .map_or(0, |section| section.keys.len());
@@ -651,9 +757,14 @@ impl World {
                 .and_then(|section| section.keys.get(at).copied())
                 .ok_or(EcsError::NoSuchRow)?;
             let decl = cells.types.decl(key)?;
-            let references = references_of(key);
             // The local references of the value replaced by the handles of the batch.
-            if references {
+            if cells
+                .deferred
+                .references
+                .get(key.index())
+                .copied()
+                .unwrap_or(false)
+            {
                 let (before, rest) = sections.split_at_mut(section_index);
                 let (section, after) = rest.split_first_mut().ok_or(EcsError::NoSuchRow)?;
                 if let Some(value) = section
@@ -663,7 +774,6 @@ impl World {
                 {
                     let view = SectionsView {
                         before,
-                        current_base: section.base,
                         current: &section.handles,
                         after,
                     };
@@ -701,15 +811,21 @@ impl World {
             cells.index_mut()?.insert(id, handle)?;
         }
         records.push(StructureRecord::new(handle, None, StructureKind::Create, 0));
+        // Counted once the entity is placed: the range of the births never overruns.
+        *births = births.saturating_add(1);
+        progress.rows_applied = progress.rows_applied.saturating_add(1);
         let section = sections.get_mut(section_index).ok_or(EcsError::NoSuchRow)?;
         settle(section, row_index, position)
     }
 
-    /// Makes the links of `batch` whose two rows are created.
+    /// Makes the links of `batch` whose two rows are created; a link one of whose rows was
+    /// refused is given up and counted. Both leave the list: a later call walks only the
+    /// links still waiting.
     fn apply_links(
         &mut self,
         batch: &mut CreationBatch,
         records: &mut Vec<StructureRecord>,
+        progress: &mut BatchProgress,
     ) -> Result<(), EcsError> {
         let CreationBatch {
             sections,
@@ -717,41 +833,69 @@ impl World {
             payloads,
             ..
         } = batch;
-        for link in links.iter_mut().filter(|link| !link.done) {
-            let source = local_handle(sections, pending_handle(link.source)?);
-            let target = local_handle(sections, pending_handle(link.target)?);
-            if !self.contains(source) || !self.contains(target) {
+        let mut kept = 0;
+        let mut outcome = Ok(());
+        for at in 0..links.len() {
+            let Some(&link) = links.get(at) else {
+                break;
+            };
+            let source = handle_at(sections, link.source);
+            let target = handle_at(sections, link.target);
+            let made = outcome.is_ok() && self.contains(source) && self.contains(target);
+            if made {
+                outcome = self.make_link(payloads, link, source, target, records);
                 continue;
             }
-            let payload = payloads
-                .iter()
-                .find(|(key, _)| *key == link.relation)
-                .and_then(|(_, column)| column.row(link.payload))
-                .ok_or(EcsError::NoSuchRow)?;
-            let decl = self.cells.types.decl(link.relation)?;
-            let rule = decl.relation.ok_or(EcsError::NotRelation)?;
-            self.cells
-                .pairs(link.relation)?
-                .try_borrow_mut()
-                .map_err(|_| EcsError::Busy)?
-                .link(
-                    source,
-                    target,
-                    BundleValue::Reflected(payload),
-                    rule.targets,
-                    decl.ops().order_of,
-                )?;
-            self.cells
-                .stores
-                .raise_type_version(link.relation, self.version);
-            records.extend(link_records(
+            if settled_at(sections, link.source) && settled_at(sections, link.target) {
+                // Both rows are done and one has no entity: the link is given up.
+                progress.links_refused = progress.links_refused.saturating_add(1);
+                continue;
+            }
+            if let Some(slot) = links.get_mut(kept) {
+                *slot = link;
+            }
+            kept += 1;
+        }
+        links.truncate(kept);
+        outcome
+    }
+
+    /// Links `source` to `target` as `link` says.
+    fn make_link(
+        &mut self,
+        payloads: &[(ComponentKey, Box<dyn DetachedColumn>)],
+        link: BatchLink,
+        source: EntityHandle,
+        target: EntityHandle,
+        records: &mut Vec<StructureRecord>,
+    ) -> Result<(), EcsError> {
+        let payload = payloads
+            .iter()
+            .find(|(key, _)| *key == link.relation)
+            .and_then(|(_, column)| column.row(link.payload))
+            .ok_or(EcsError::NoSuchRow)?;
+        let decl = self.cells.types.decl(link.relation)?;
+        let rule = decl.relation.ok_or(EcsError::NotRelation)?;
+        self.cells
+            .pairs(link.relation)?
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?
+            .link(
                 source,
                 target,
-                link.relation,
-                StructureKind::Relate,
-            ));
-            link.done = true;
-        }
+                BundleValue::Reflected(payload),
+                rule.targets,
+                decl.ops().order_of,
+            )?;
+        self.cells
+            .stores
+            .raise_type_version(link.relation, self.version);
+        records.extend(link_records(
+            source,
+            target,
+            link.relation,
+            StructureKind::Relate,
+        ));
         Ok(())
     }
 }
@@ -759,31 +903,33 @@ impl World {
 /// The handles of the sections of a batch, the current one borrowed apart.
 struct SectionsView<'a> {
     before: &'a [Section],
-    current_base: u32,
     current: &'a [EntityHandle],
     after: &'a [Section],
 }
 
 impl SectionsView<'_> {
-    /// The handle a local reference `handle` stands for.
+    /// The handle a local reference `handle` stands for: the handle of its row, `DANGLING`
+    /// for a row that has none; any other handle as it is.
     fn resolve(&self, handle: EntityHandle) -> EntityHandle {
-        let Some(rank) = pending_rank(handle) else {
+        let Some((section, row)) = local_place(handle) else {
             return handle;
         };
-        let in_current = rank
-            .checked_sub(self.current_base)
-            .and_then(|row| self.current.get(usize::try_from(row).ok()?).copied());
-        match in_current {
-            Some(found) => found,
-            None => {
-                let before = local_handle(self.before, handle);
-                if before == EntityHandle::DANGLING {
-                    local_handle(self.after, handle)
-                } else {
-                    before
-                }
-            }
-        }
+        let section = usize::try_from(section).unwrap_or(usize::MAX);
+        let handles: &[EntityHandle] = match section.cmp(&self.before.len()) {
+            core::cmp::Ordering::Less => self
+                .before
+                .get(section)
+                .map_or(&[], |section| section.handles.as_slice()),
+            core::cmp::Ordering::Equal => self.current,
+            core::cmp::Ordering::Greater => self
+                .after
+                .get(section - self.before.len() - 1)
+                .map_or(&[], |section| section.handles.as_slice()),
+        };
+        handles
+            .get(usize::try_from(row).unwrap_or(usize::MAX))
+            .copied()
+            .unwrap_or(EntityHandle::DANGLING)
     }
 }
 

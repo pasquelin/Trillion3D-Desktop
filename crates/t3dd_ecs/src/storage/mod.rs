@@ -459,6 +459,16 @@ fn held_store<'h, 's>(
         .ok_or(EcsError::NoComponent)
 }
 
+/// Where the values of a row taken out of the world go, type by type: the detached columns
+/// of a creation batch (`World::extract` in `Move`).
+pub(crate) trait RowTarget {
+    /// The column the value of the type `key` goes to; `None` drops the value.
+    fn column(
+        &mut self,
+        key: ComponentKey,
+    ) -> Option<&mut dyn crate::registry::detached::DetachedColumn>;
+}
+
 impl Change<'_> {
     /// Whether the store of `key` is a store of columns.
     pub(crate) fn has_store(&self, key: ComponentKey) -> bool {
@@ -643,11 +653,14 @@ impl Change<'_> {
 
     /// Removes the row `row` of `archetype`, dropping its values; the last row of its group
     /// takes its place, returned when a row moved.
+    /// With `target`, the value of each type it has a column for moves there instead of being
+    /// dropped (an entity moved out of the world, `World::extract`).
     pub(crate) fn swap_remove(
         &mut self,
         archetype: ArchetypeId,
         columns: &[ComponentKey],
         row: Row,
+        mut target: Option<&mut dyn RowTarget>,
     ) -> Result<Option<RowMove>, EcsError> {
         self.hold(columns)?;
         let Self {
@@ -661,7 +674,11 @@ impl Change<'_> {
             .ok_or(EcsError::UnknownArchetype)?;
         let last = layout.last_of_group(row)?;
         for &key in columns {
-            held_store(held, stores, key)?.take_into(archetype, row, last, None)?;
+            let store = held_store(held, stores, key)?;
+            match target.as_mut().and_then(|target| target.column(key)) {
+                Some(out) => store.take_detached(archetype, row, last, out)?,
+                None => store.take_into(archetype, row, last, None)?,
+            }
         }
         layout.free(row, last)
     }

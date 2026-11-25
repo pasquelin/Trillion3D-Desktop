@@ -12,19 +12,21 @@
 //! the world (destroyed at the same point, their links cleaned, their generations moved on).
 
 use t3dd_collections::BitSet;
-use t3dd_reflect::Reflect;
 
 use crate::deferred::batch::{CreationBatch, SectionId};
-use crate::deferred::lanes::pending_handle;
+use crate::deferred::lanes::local_handle;
 use crate::deferred::values::replace_references;
 use crate::deferred::writer::QueryFilter;
 use crate::entity::EntityHandle;
+use crate::entity::observer::{AppliedFrom, StructureRecord};
 use crate::entity::table::Location;
 use crate::entity::world::{World, WorldCells};
 use crate::registry::ComponentKey;
 use crate::registry::archetype::Archetype;
-use crate::registry::decl::Storage;
+use crate::registry::decl::{ComponentDecl, OnTargetDestroyed, Storage};
+use crate::registry::detached::DetachedColumn;
 use crate::registry::error::EcsError;
+use crate::storage::RowTarget;
 
 /// Whether the entities leave the world, or are copied.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -75,6 +77,12 @@ pub struct ExtractReport {
     /// The types the world of arrival does not have, removed from the batch (named in
     /// `CreationBatch::types_absent`).
     pub types_absent: u32,
+    /// The links from an entity left behind to an entity of the selection: not carried (in
+    /// `Move`, cleaned with it).
+    pub incoming_links_dropped: u32,
+    /// The entities added to a `Move` because they link to an entity of the selection by a
+    /// link that destroys its source: they would have gone with it.
+    pub closed_by_destroy_source: u32,
 }
 
 /// Where one entity of the selection goes in the batch.
@@ -100,7 +108,8 @@ impl World {
             return Err(EcsError::WrongType);
         }
         let mut report = ExtractReport::default();
-        let chosen = self.selection(selection)?;
+        let (chosen, closed) = self.selection(selection, mode)?;
+        report.closed_by_destroy_source = closed;
         let cells: &WorldCells = &self.cells;
         // The sections: one per archetype and set of keyed types, in the order of the first
         // entity that needs it; each entity's row in its section.
@@ -146,31 +155,6 @@ impl World {
                 });
             }
         }
-        // The rank in the batch of each entity, from the sizes of the sections.
-        let mut bases = Vec::with_capacity(counts.len());
-        let mut base = 0_u32;
-        for &count in &counts {
-            bases.push(base);
-            base = base.checked_add(count).ok_or(EcsError::Full)?;
-        }
-        let mut by_entity: Vec<(u64, u32)> = placed
-            .iter()
-            .map(|placed| {
-                let rank = bases
-                    .get(placed.section)
-                    .copied()
-                    .unwrap_or(0)
-                    .saturating_add(placed.row);
-                (handle_key(placed.entity), rank)
-            })
-            .collect();
-        by_entity.sort_unstable();
-        let local = |handle: EntityHandle| -> Option<u32> {
-            by_entity
-                .binary_search_by_key(&handle_key(handle), |(key, _)| *key)
-                .ok()
-                .and_then(|at| by_entity.get(at).map(|(_, rank)| *rank))
-        };
         // The keys of each section in the world of arrival; the types it lacks, named.
         let arrival = out.types().clone();
         let mut section_ids: Vec<SectionId> = Vec::with_capacity(signatures.len());
@@ -178,7 +162,7 @@ impl World {
             Vec::with_capacity(signatures.len());
         {
             let graph = cells.archetypes()?;
-            for (archetype, keyed) in &signatures {
+            for ((archetype, keyed), &count) in signatures.iter().zip(&counts) {
                 let described: &Archetype = graph.get(*archetype)?;
                 let mut pairs = Vec::new();
                 for &key in described.by_name().iter().chain(keyed.iter()) {
@@ -194,65 +178,48 @@ impl World {
                     }
                 }
                 let there: Vec<ComponentKey> = pairs.iter().map(|(_, there)| *there).collect();
-                section_ids.push(out.section(&there)?);
+                let section = out.section(&there)?;
+                // A section without a column (an entity without a component, or whose types
+                // the world of arrival lacks) says its rows.
+                out.rows(section, count)?;
+                section_ids.push(section);
                 section_keys.push(pairs);
             }
         }
-        // The values, copied through the reflection, their references made local or dangling.
-        let mut dangling = 0_u32;
-        for placed in &placed {
-            let (Some(&section), Some(keys)) = (
-                section_ids.get(placed.section),
-                section_keys.get(placed.section),
-            ) else {
-                continue;
-            };
-            let location = placed.location;
-            for &(key, there) in keys {
-                let decl = cells.types.decl(key)?;
-                let column = out.column(section, there)?;
-                match decl.storage {
-                    Storage::Dense if cells.stores.has_store(key) => {
-                        let mut pushed = Ok(0);
-                        cells
-                            .stores
-                            .read(key, location.archetype, location.row, &mut |value| {
-                                pushed = column.push_reflected(value);
-                            })?;
-                        pushed?;
-                    }
-                    Storage::Dense => {
-                        let made = decl.desc.default_value.ok_or(EcsError::NoComponent)?;
-                        column.push_reflected(&*made())?;
-                    }
-                    Storage::Keyed => {
-                        let store = cells.keyed(key)?.try_borrow().map_err(|_| EcsError::Busy)?;
-                        let value = store.value(placed.entity).ok_or(EcsError::NoComponent)?;
-                        column.push_reflected(value)?;
-                    }
-                }
-                if cells
-                    .deferred
-                    .references
-                    .get(key.index())
-                    .copied()
-                    .unwrap_or(false)
-                {
-                    let row = column.len().saturating_sub(1);
-                    if let Some(value) = column.row_mut(row) {
-                        localize(value, &local, &mut dangling);
-                    }
-                }
-            }
-        }
+        // Where each entity of the selection goes: its section and its row, the one numbering
+        // of the batch (amendment 23 point 4).
+        let mut by_entity: Vec<(u64, SectionId, u32)> = placed
+            .iter()
+            .filter_map(|placed| {
+                section_ids
+                    .get(placed.section)
+                    .map(|&section| (handle_key(placed.entity), section, placed.row))
+            })
+            .collect();
+        by_entity.sort_unstable_by_key(|(key, _, _)| *key);
+        let local = |handle: EntityHandle| -> Option<(SectionId, u32)> {
+            by_entity
+                .binary_search_by_key(&handle_key(handle), |(key, _, _)| *key)
+                .ok()
+                .and_then(|at| by_entity.get(at).map(|&(_, section, row)| (section, row)))
+        };
         // The links between two entities of the selection; those to the outside are dropped
-        // and counted.
+        // and counted, those from the outside counted.
+        let mut dangling = 0_u32;
         for &relation in cells.relations_by_name.iter() {
             let name = cells.types.name_of(relation);
             let pairs = cells
                 .pairs(relation)?
                 .try_borrow()
                 .map_err(|_| EcsError::Busy)?;
+            for placed in &placed {
+                pairs.sources_of(placed.entity, &mut |source, _| {
+                    if local(source).is_none() {
+                        report.incoming_links_dropped =
+                            report.incoming_links_dropped.saturating_add(1);
+                    }
+                });
+            }
             let Ok(there) = arrival.type_by_name(name) else {
                 // Named only when an entity of the selection holds such a link.
                 let held = placed.iter().any(|placed| pairs.has_targets(placed.entity));
@@ -263,30 +230,55 @@ impl World {
                 continue;
             };
             for placed in &placed {
+                let Some(source) = local(placed.entity) else {
+                    continue;
+                };
                 let mut failed = Ok(());
                 pairs.targets_of(placed.entity, &mut |target, payload| {
                     if failed.is_err() {
                         return;
                     }
-                    let Some(target_rank) = local(target) else {
-                        dangling = dangling.saturating_add(1);
-                        return;
-                    };
-                    let Some(source_rank) = local(placed.entity) else {
-                        return;
-                    };
-                    failed = link_by_ranks(
-                        out,
-                        there,
-                        &bases,
-                        &section_ids,
-                        source_rank,
-                        target_rank,
-                        payload,
-                    );
+                    match local(target) {
+                        Some(target) => failed = out.link(there, source, target, payload),
+                        None => dangling = dangling.saturating_add(1),
+                    }
                 });
                 failed?;
             }
+        }
+        // The values: copied through the reflection in `Copy`, moved in `Move`; their
+        // references made local or dangling.
+        let mut localized = false;
+        let mut records = core::mem::take(&mut self.records);
+        records.clear();
+        let mut outcome = Ok(());
+        for placed in &placed {
+            let (Some(&section), Some(keys)) = (
+                section_ids.get(placed.section),
+                section_keys.get(placed.section),
+            ) else {
+                continue;
+            };
+            let step = match mode {
+                ExtractMode::Copy => copy_values(&self.cells, placed, section, keys, out),
+                ExtractMode::Move => move_values(self, placed, section, keys, out, &mut records),
+            }
+            .and_then(|()| localize_row(&self.cells, section, keys, out, &local, &mut dangling))
+            .map(|made| localized |= made);
+            if let Err(error) = step {
+                outcome = Err(error);
+                break;
+            }
+        }
+        // One notice for the whole passage.
+        if !records.is_empty() {
+            self.notify(&records, AppliedFrom::Immediate);
+        }
+        records.clear();
+        self.records = records;
+        outcome?;
+        if localized {
+            out.local_references = true;
         }
         for placed in &placed {
             let Some(&section) = section_ids.get(placed.section) else {
@@ -296,32 +288,45 @@ impl World {
         }
         report.entities = u32::try_from(placed.len()).map_err(|_| EcsError::Full)?;
         report.dangling_refs = dangling;
-        if mode == ExtractMode::Move {
-            for placed in &placed {
-                if self.contains(placed.entity) {
-                    self.destroy_now(placed.entity)?;
-                }
-            }
-        }
         Ok(report)
     }
 
     /// The entities of `selection`, live, each once, closed by its types of link: the order
     /// of the list (or of a walk of the filter), then the sources found, in order.
-    fn selection(&self, selection: &ExtractSelection<'_>) -> Result<Vec<EntityHandle>, EcsError> {
+    /// In `Move`, the selection is closed by every link that destroys its source as well
+    /// (amendment 23 point 5): the second value counts the entities it added.
+    fn selection(
+        &self,
+        selection: &ExtractSelection<'_>,
+        mode: ExtractMode,
+    ) -> Result<(Vec<EntityHandle>, u32), EcsError> {
         let cells: &WorldCells = &self.cells;
         let mut chosen: Vec<EntityHandle> = Vec::new();
         let end = usize::try_from(cells.entities()?.end()).unwrap_or(0);
         let mut seen = BitSet::with_capacity(end.max(1));
         let mut take = |entity: EntityHandle, chosen: &mut Vec<EntityHandle>| {
             let index = usize::try_from(entity.raw().index()).unwrap_or(usize::MAX);
-            if self.contains(entity) && seen.insert(index) {
+            let taken = self.contains(entity) && seen.insert(index);
+            if taken {
                 chosen.push(entity);
             }
+            taken
         };
         for &entity in selection.entities {
             take(entity, &mut chosen);
         }
+        let mut closing: Vec<ComponentKey> = Vec::new();
+        if mode == ExtractMode::Move {
+            for &relation in cells.relations_by_name.iter() {
+                let destroys = cells.types.decl(relation)?.relation.is_some_and(|rule| {
+                    rule.on_target_destroyed == OnTargetDestroyed::DestroySource
+                });
+                if destroys && !selection.follow.contains(&relation) {
+                    closing.push(relation);
+                }
+            }
+        }
+        let mut closed = 0_u32;
         if let Some(filter) = selection.filter {
             let graph = cells.archetypes()?;
             let entities = cells.entities()?;
@@ -339,7 +344,7 @@ impl World {
         let mut found = Vec::new();
         while let Some(&entity) = chosen.get(next) {
             next += 1;
-            for &relation in selection.follow {
+            for (rank, &relation) in selection.follow.iter().chain(&closing).enumerate() {
                 found.clear();
                 cells
                     .pairs(relation)?
@@ -347,11 +352,13 @@ impl World {
                     .map_err(|_| EcsError::Busy)?
                     .sources_of(entity, &mut |source, _| found.push(source));
                 for &source in &found {
-                    take(source, &mut chosen);
+                    if take(source, &mut chosen) && rank >= selection.follow.len() {
+                        closed = closed.saturating_add(1);
+                    }
                 }
             }
         }
-        Ok(chosen)
+        Ok((chosen, closed))
     }
 }
 
@@ -361,49 +368,131 @@ fn handle_key(handle: EntityHandle) -> u64 {
     (u64::from(raw.index()) << 32) | u64::from(raw.generation().get())
 }
 
-/// Replaces each reference of `value`: to an entity of the selection, by the local reference
-/// of its rank in the batch; to another entity, by `EntityHandle::DANGLING`, counted.
-fn localize(
-    value: &mut dyn Reflect,
-    local: &dyn Fn(EntityHandle) -> Option<u32>,
-    dangling: &mut u32,
-) {
-    let outside = core::cell::Cell::new(0_u32);
-    replace_references(value, &|handle| {
-        if handle == EntityHandle::DANGLING {
-            return handle;
-        }
-        match local(handle).and_then(|rank| pending_handle(rank).ok()) {
-            Some(local) => local,
-            None => {
-                outside.set(outside.get().saturating_add(1));
-                EntityHandle::DANGLING
+/// Copies the values of `placed` into its row of `section` of `out`, through the reflection.
+fn copy_values(
+    cells: &WorldCells,
+    placed: &Placed,
+    section: SectionId,
+    keys: &[(ComponentKey, ComponentKey)],
+    out: &mut CreationBatch,
+) -> Result<(), EcsError> {
+    let location = placed.location;
+    for &(key, there) in keys {
+        let decl = cells.types.decl(key)?;
+        let column = out.column(section, there)?;
+        match decl.storage {
+            Storage::Dense if cells.stores.has_store(key) => {
+                let mut pushed = Ok(0);
+                cells
+                    .stores
+                    .read(key, location.archetype, location.row, &mut |value| {
+                        pushed = column.push_reflected(value);
+                    })?;
+                pushed?;
+            }
+            Storage::Dense => push_default(decl, column)?,
+            Storage::Keyed => {
+                let store = cells.keyed(key)?.try_borrow().map_err(|_| EcsError::Busy)?;
+                let value = store.value(placed.entity).ok_or(EcsError::NoComponent)?;
+                column.push_reflected(value)?;
             }
         }
-    });
-    *dangling = dangling.saturating_add(outside.get());
+    }
+    Ok(())
 }
 
-/// Adds to `out` the link of type `relation` from the entity of rank `source` to that of rank
-/// `target`.
-fn link_by_ranks(
+/// Moves the values of `placed` into its row of `section` of `out`, and takes the entity out
+/// of `world`: never a copy (ecs.md amendment 22 point 3).
+fn move_values(
+    world: &mut World,
+    placed: &Placed,
+    section: SectionId,
+    keys: &[(ComponentKey, ComponentKey)],
     out: &mut CreationBatch,
-    relation: ComponentKey,
-    bases: &[u32],
-    sections: &[SectionId],
-    source: u32,
-    target: u32,
-    payload: &dyn Reflect,
+    records: &mut Vec<StructureRecord>,
 ) -> Result<(), EcsError> {
-    let at = |rank: u32| -> Result<(SectionId, u32), EcsError> {
-        let section = bases
-            .partition_point(|&base| base <= rank)
-            .saturating_sub(1);
-        let base = bases.get(section).copied().ok_or(EcsError::NoSuchRow)?;
-        let id = sections.get(section).copied().ok_or(EcsError::NoSuchRow)?;
-        Ok((id, rank - base))
-    };
-    out.link(relation, at(source)?, at(target)?, payload)
+    // A marker has no value in the world: its row takes its starting value.
+    for &(key, there) in keys {
+        let decl = world.cells.types.decl(key)?;
+        if matches!(decl.storage, Storage::Dense) && !world.cells.stores.has_store(key) {
+            push_default(decl, out.column(section, there)?)?;
+        }
+    }
+    let mut target = MoveInto { out, section, keys };
+    world.take_out(placed.entity, &mut target, records)
+}
+
+/// The starting value of the type of `decl`, pushed in `column`.
+fn push_default(decl: &ComponentDecl, column: &mut dyn DetachedColumn) -> Result<(), EcsError> {
+    let made = decl.desc.default_value.ok_or(EcsError::NoComponent)?;
+    column.push_reflected(&*made()).map(drop)
+}
+
+/// The columns of one section of a batch, where an entity moved out of the world puts its
+/// values.
+struct MoveInto<'a> {
+    out: &'a mut CreationBatch,
+    section: SectionId,
+    keys: &'a [(ComponentKey, ComponentKey)],
+}
+
+impl RowTarget for MoveInto<'_> {
+    fn column(&mut self, key: ComponentKey) -> Option<&mut dyn DetachedColumn> {
+        let &(_, there) = self.keys.iter().find(|(here, _)| *here == key)?;
+        self.out.column(self.section, there).ok()
+    }
+}
+
+/// Replaces the references of the last row of `section` of `out`: to an entity of the
+/// selection, by the local reference of its row in the batch; to another entity, by
+/// `EntityHandle::DANGLING`, counted. Whether one was made local.
+fn localize_row(
+    cells: &WorldCells,
+    section: SectionId,
+    keys: &[(ComponentKey, ComponentKey)],
+    out: &mut CreationBatch,
+    local: &dyn Fn(EntityHandle) -> Option<(SectionId, u32)>,
+    dangling: &mut u32,
+) -> Result<bool, EcsError> {
+    let mut localized = false;
+    for &(key, there) in keys {
+        let references = cells
+            .deferred
+            .references
+            .get(key.index())
+            .copied()
+            .unwrap_or(false);
+        if !references {
+            continue;
+        }
+        let column = out.column(section, there)?;
+        let row = column.len().saturating_sub(1);
+        let Some(value) = column.row_mut(row) else {
+            continue;
+        };
+        let outside = core::cell::Cell::new(0_u32);
+        let made = core::cell::Cell::new(false);
+        replace_references(value, &|handle| {
+            if handle == EntityHandle::DANGLING {
+                return handle;
+            }
+            let local =
+                local(handle).and_then(|(section, row)| local_handle(section.raw(), row).ok());
+            match local {
+                Some(local) => {
+                    made.set(true);
+                    local
+                }
+                None => {
+                    outside.set(outside.get().saturating_add(1));
+                    EntityHandle::DANGLING
+                }
+            }
+        });
+        *dangling = dangling.saturating_add(outside.get());
+        localized |= made.get();
+    }
+    Ok(localized)
 }
 
 /// Whether `entity`, of `archetype`, matches `filter`.
