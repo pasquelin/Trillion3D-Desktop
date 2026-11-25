@@ -1366,7 +1366,11 @@ impl<'a> Exec<'a> {
         // A zone per batch, named after its node (§3.17): nothing without instrumentation.
         let zone = t3dd_profiling::cpu_zone!("task.batch");
         zone.attach_text(spec.name);
+        #[cfg(feature = "allocation-probe")]
+        let probed = crate::probe::open();
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, start..end)));
+        #[cfg(feature = "allocation-probe")]
+        crate::probe::close(probed, spec.name);
         drop(zone);
         if let Some(state) = self.body.state.get(node as usize) {
             state.batches.fetch_add(1, Ordering::Relaxed);
@@ -1510,6 +1514,8 @@ impl<'a> Exec<'a> {
         let zone = t3dd_profiling::cpu_zone!("task.exclusive");
         zone.attach_text(spec.name);
         let has_input = self.state.run.port.load(Ordering::Relaxed) != NO_PORT;
+        #[cfg(feature = "allocation-probe")]
+        let probed = crate::probe::open();
         let result = if has_input {
             // One take and one return: the input comes back whatever the node did.
             self.state.input.pop().map(|mut input| {
@@ -1526,6 +1532,8 @@ impl<'a> Exec<'a> {
                 task.run(&ctx, &mut none)
             })))
         };
+        #[cfg(feature = "allocation-probe")]
+        crate::probe::close(probed, spec.name);
         let is_final = body.final_node == Some(node);
         let outcome = match result {
             None => {

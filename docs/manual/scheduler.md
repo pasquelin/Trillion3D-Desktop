@@ -25,7 +25,7 @@ thread, and never slow a frame down.
 | `task.graph.list` | the graphs installed, by slot, and whether a run is in flight |
 | `task.graph.get` | the nodes of one graph: band, what they read and write, successors, the cost learnt per row, the batches that overran their budget, whether the node is suspended |
 | `task.lane.list`, `task.timer.list` | the ordered lanes and the timers armed |
-| `task.probe.status` | whether the probe of allocations per task is built into this program |
+| `task.probe.status` | whether the probe of allocations per task is built into this program (option `allocation-probe` of the scheduler, for a program of diagnosis), and the tasks it saw allocate; it reads the count of the whole process, so play the probed graph on one participant |
 | `task.topology.simulate` | what the rule of the workers would give on another machine you describe: its levels, their cores, a quota; nothing is read nor changed |
 
 From a terminal:

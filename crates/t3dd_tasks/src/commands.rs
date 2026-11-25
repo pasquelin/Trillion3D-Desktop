@@ -13,13 +13,13 @@ pub use declared::{
 };
 pub use settings::{
     AudioFallback, AutoOff, AutoOnOff, DedicatedClass, EditorClass, FrameClass, FrameHelps,
-    GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, RangeAffinity, ServiceClass,
-    ServiceHelps, TASK_MODULE, TaskBackgroundSettings, TaskDedicatedClassSettings,
-    TaskDedicatedStackSettings, TaskEditorSettings, TaskPanicSettings, TaskPerfHintSettings,
-    TaskPortsSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
-    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskStackSettings, TaskStealSettings,
-    TaskTestSettings, TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, WakeChoice,
-    declare_sets, service_class_rule,
+    GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, ServiceClass, ServiceHelps,
+    TASK_MODULE, TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
+    TaskEditorSettings, TaskPanicSettings, TaskPerfHintSettings, TaskPortsSettings,
+    TaskServiceSettings, TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings,
+    TaskSpinRatioSettings, TaskStackSettings, TaskStealSettings, TaskTestSettings,
+    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, WakeChoice, declare_sets,
+    service_class_rule,
 };
 pub use topics::{TaskEventWords, TaskEvents, ThrottleEvents};
 

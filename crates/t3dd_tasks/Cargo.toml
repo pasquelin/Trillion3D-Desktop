@@ -35,6 +35,12 @@ public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology", "t3dd_command", "t3dd
 # queues and the inboxes are the `BoundedQueue` of t3dd_collections (amendment 2); the
 # borrows checked at run time, without waiting, of `atomic_refcell` hold the cells a thread
 # owns and others read rarely; the journal says what the scheduler refuses.
+# The probe of allocation per task (§3.17, amendment 25 point 11), for a program of diagnosis
+# only: it reads the count of the process kept by the counting allocator of t3dd_alloc, which
+# that program installs; it installs no allocator. Builds on every system.
+[features]
+allocation-probe = ["t3dd_alloc/counting"]
+
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_alloc = { path = "../t3dd_alloc" }
@@ -68,3 +74,7 @@ loom = { workspace = true }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "l5_probe"
+required-features = ["allocation-probe"]

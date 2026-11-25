@@ -573,7 +573,8 @@ fn workers_threads_lanes_and_timers_are_listed() {
         );
         assert!(scheduler.disarm_timer(timer));
         let probe: t3dd_tasks::ProbeStatus = result(&registry, "task.probe.status", "{}");
-        assert!(!probe.compiled && !probe.reason.is_empty());
+        assert_eq!(probe.compiled, cfg!(feature = "allocation-probe"));
+        assert!(!probe.limit.is_empty());
     });
 }
 

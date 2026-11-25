@@ -62,6 +62,14 @@ pub(crate) fn run_pooled(
     };
     // A zone per task, named after its kind (§3.17): nothing without instrumentation.
     let zone = t3dd_profiling::cpu_zone!("task.run");
+    // The name the probe of allocation gives the task (amendment 25 point 11).
+    #[cfg(feature = "allocation-probe")]
+    let name = match &task {
+        PooledTask::Fixed { kind, .. } => kind.name,
+        PooledTask::Boxed(_) => "boxed",
+    };
+    #[cfg(feature = "allocation-probe")]
+    let probed = crate::probe::open();
     let run = move || match task {
         PooledTask::Fixed { kind, payload } => {
             zone.attach_text(kind.name);
@@ -75,6 +83,8 @@ pub(crate) fn run_pooled(
         run();
         None
     };
+    #[cfg(feature = "allocation-probe")]
+    crate::probe::close(probed, name);
     if let Some(waiter) = shared.pool.finish(slot) {
         unpark_participant(shared, waiter);
     }

@@ -41,11 +41,11 @@ mod wake_model;
 
 pub use commands::{
     AudioFallback, AutoOff, AutoOnOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
-    FrameHelps, GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, RangeAffinity,
-    SYSTEM_RESUMED, ServiceClass, ServiceHelps, SimulateArgs, SimulatedLevel, TASK_MODULE,
-    TASK_SET, THROTTLED, TaskBackgroundSettings, TaskDedicatedClassSettings,
-    TaskDedicatedStackSettings, TaskEditorSettings, TaskEventWords, TaskEvents, TaskPanicSettings,
-    TaskPerfHintSettings, TaskPortsSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
+    FrameHelps, GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, SYSTEM_RESUMED,
+    ServiceClass, ServiceHelps, SimulateArgs, SimulatedLevel, TASK_MODULE, TASK_SET, THROTTLED,
+    TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
+    TaskEditorSettings, TaskEventWords, TaskEvents, TaskPanicSettings, TaskPerfHintSettings,
+    TaskPortsSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
     TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskStackSettings, TaskStealSettings,
     TaskTestSettings, TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings,
     ThrottleEvents, UNTHROTTLED, WakeChoice, declare_sets, service_class_rule, task_codes,
@@ -85,7 +85,9 @@ pub use participant::{
     TaskError, TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy, WorkerCounts,
     codes,
 };
-pub use probe::ProbeStatus;
+#[cfg(feature = "allocation-probe")]
+pub use probe::install_allocation_probe;
+pub use probe::{ProbeStatus, ProbedTask};
 pub use queue::Band;
 pub use sleep::SPIN_CALIBRATION_MAX;
 pub use threads::{

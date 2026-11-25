@@ -500,16 +500,6 @@ pub enum FrameHelps {
     BetweenRuns,
 }
 
-/// Whether a worker keeps the ranges of blocks it ran (`task.range_affinity`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
-#[reflect(name = "task.range_affinity_choice")]
-pub enum RangeAffinity {
-    /// Off.
-    Off,
-    /// Seeded by the worker: only with one core per worker.
-    Seeded,
-}
-
 /// The class a refused real-time sound thread falls back to
 /// (`task.realtime_audio_fallback_class`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
@@ -786,12 +776,6 @@ pub struct TaskSettings {
               origin = "to_measure: bench/ordonnanceur, background",
               sources = "project, platform", writer = author)]
     pub frame_helps_background: FrameHelps,
-
-    /// Whether a worker keeps the ranges it ran; only with one core per worker.
-    #[setting(default = RangeAffinity::Off, machine = none,
-              origin = "reasoning: without one core per worker, a worker is tied to no cache",
-              sources = "platform", writer = author)]
-    pub range_affinity: RangeAffinity,
 
     /// The places of the queue of a participant, a power of two.
     #[reflect(range(64..=65536), unit = "count(slots)")]
