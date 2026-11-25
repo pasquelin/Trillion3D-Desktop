@@ -39,8 +39,8 @@ What a writer records:
 | `set_ref(entity, key, field, pending)` | a field of an existing entity pointed at a pending one |
 | `relate(source, target, payload)` / `unrelate::<R>(source, target)` | a link made or undone |
 | `destroy_matching(&FILTER)` | every entity a filter matches, destroyed |
-| `insert_matching(&FILTER, value)` / `remove_matching(&FILTER, key)` | a component given to, or taken from, every entity of a filter |
-| `regroup(entity, key)` | the row moved to another group of its archetype |
+| `insert_matching(&FILTER, value)` / `remove_matching(&FILTER, key)` | a component given to, or taken from, every entity of a filter; the value given is a copy, so its type is `Copy` |
+| `regroup(entity, value)` | the row moved to the group of `value`, a new value of its group key |
 | `send::<C>(args)` | a command of the track, run at the start of the next step |
 | `emit(event)` | an event, ranged in the queue of the step |
 
@@ -58,11 +58,11 @@ is refused and counted.
 
 ### When changes are visible
 
-Changes recorded during a step are applied by three nodes the world adds to the graph of the
-step (`apply_nodes`): a node that plans every record, one node per store of components that
-moves its rows in parallel with the others, and a node that writes the structure log and
-calls the observers. Every node after them sees the changes. Outside a scheduler (a tool, a
-test, a system run alone), `World::write_queued_now` plays the same three nodes on the
+Changes recorded during a step are applied by the nodes the world adds to the graph of the
+step (`apply_nodes`): a node that plans every record, then one node per store of components
+that moves its rows in parallel with the others, then a node that writes the structure log
+and calls the observers. Every node after them sees the changes. Outside a scheduler (a
+tool, a test, a system run alone), `World::write_queued_now` plays the same nodes on the
 calling thread and returns what was done:
 
 ```rust
@@ -70,8 +70,11 @@ let report = world.write_queued_now()?;
 println!("{} created, {} destroyed, {} refused", report.created, report.destroyed, report.refused);
 ```
 
-A change that cannot apply (a destroyed entity, a value refused, a link to an entity gone)
-is skipped and counted in `refused`, and in `world.status().deferred_refused`.
+A change that cannot apply (a change aimed at a destroyed entity other than its
+destruction, a value refused, a link to an entity gone, the bound of the entities reached)
+is skipped and counted in `refused`, and in `world.status().deferred_refused`. An
+application never leaves the world half changed: one that fails on its way (a store read
+elsewhere) is ended by the next call, or when the step is abandoned.
 
 ## Operations on many entities
 
@@ -141,8 +144,16 @@ than the bound is applied alone, whole, and counted (`oversized_groups`).
 
 Rows of a batch may point at each other: `local_reference(section, row)` gives the handle to
 write in a field, and `link(relation, source, target, payload)` makes a link between two
-rows. Both are replaced by the real handles when the rows are created. A row whose stable
-identity the world already holds is refused and counted.
+rows. Both name a row by its section and its row, whatever the order in which you fill the
+sections, and are replaced by the real handles when the rows are created. A row whose stable
+identity the world already holds is refused and counted, and so is a link to it
+(`links_refused`).
+
+The first application checks the whole batch before any row: a batch made for the types of
+another world, columns of a section of unequal lengths, or a row that belongs to no group is
+refused. A section of entities without a component says its count of rows with
+`batch.rows(section, n)`. A loading cancelled half way gives back the handles it reserved
+with `world.cancel_creation_batch(&mut batch)`.
 
 The observers of structure receive, for each application of a batch, its origin and the
 range of its births (`AppliedFrom::Batch`); an ordinary point of application is
@@ -169,7 +180,10 @@ while !destination.apply_creation_batch(&mut batch, BatchOrigin::World)?.done() 
   dangling, and are counted in `dangling_refs`.
 - A component the destination does not know is left out and named in
   `batch.types_absent()`, never dropped in silence.
-- `Move` destroys the entities in the source; `Copy` leaves them.
+- `Move` moves the values out of the source world, without a copy, and takes with them the
+  entities that would die with the selection (a link that destroys its source), counted in
+  `closed_by_destroy_source`; the links from entities left behind are counted in
+  `incoming_links_dropped`. `Copy` leaves the entities where they are.
 
 ## Resources
 
@@ -230,14 +244,16 @@ does `world.status().events_lost`.
 
 A system may send a command of its track (`send::<C>(args)`): its arguments wait in the lane,
 and the command runs on the world at the start of the next step, in the order of the records,
-without being serialized. A command of scope `global` (a setting, a file) cannot be sent by a
+without being serialized. A command of a round whose changes were not applied yet runs
+before them: an entity created before it in the same task does not exist yet. A command of scope `global` (a setting, a file) cannot be sent by a
 system: the build refuses it.
 
 ## Worlds that do not own every entity
 
 In a game over the network, a world may hold entities whose authority is another machine.
 `world.set_authority_check(AuthorityCheck::Remote)` makes the world refuse every deferred
-change aimed at such an entity, unless it is predicted here; each refusal is counted
+change aimed at such an entity, unless it is predicted here: one by one, in bulk, or by the
+cascade of a link that destroys its source; each refusal is counted
 (`world.status().authority_refused`) and logged. With `AuthorityCheck::Off`, the default,
 nothing is checked and nothing is paid.
 
