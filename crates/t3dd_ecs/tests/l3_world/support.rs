@@ -3,8 +3,8 @@
 
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentSet, EcsError,
-    EcsFacts, EcsRules, EntityHandle, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl,
-    RelationOrder, RelationTargets, Role, Storage, Tracking, TypeRegistry, World,
+    EntityHandle, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl, RelationOrder,
+    RelationTargets, Role, Storage, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::{
     FieldDesc, NumericRange, Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor,
@@ -412,31 +412,7 @@ pub static ALIAS_ON_A_NAME_TYPES: ComponentSet = ComponentSet {
     components: &[Lantern::DECL, Candle::DECL],
 };
 
-/// The facts of a machine: a first-level cache of `l1d_bytes`, pages of 4 KiB, 16 GiB
-/// allowed (pages of 4 KiB), memory that returns to the system, a budget of 8 GiB.
-pub fn facts(l1d_bytes: Option<u32>) -> EcsFacts {
-    EcsFacts {
-        l1d_bytes,
-        page_bytes: 4 * 1024,
-        allowed_bytes: 16 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 8 << 30,
-        max_backlog_ticks: 16,
-    }
-}
-
-/// The default rules on a machine of a cache of 128 KiB.
-pub fn rules() -> EcsRules {
-    EcsRules::with_rules(facts(Some(128 * 1024)))
-}
-
-/// Rules whose chunks aim at `target_bytes` and hold from `min_rows`.
-pub fn rules_with_chunk(target_bytes: u32, min_rows: u32) -> EcsRules {
-    let mut rules = rules();
-    rules.chunk_target_bytes = Some(target_bytes);
-    rules.chunk_min_rows = min_rows;
-    rules
-}
+pub use crate::machine::{facts, rules, rules_with_chunk};
 
 /// The frozen types of the module `test`.
 pub fn test_types() -> Result<FrozenTypes, EcsError> {
