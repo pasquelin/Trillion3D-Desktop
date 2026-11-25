@@ -16,6 +16,9 @@ impl CpuZone {
     pub const fn enter(_site: ZoneSite) -> Self {
         Self
     }
+
+    #[inline(always)]
+    pub const fn attach_text(&self, _text: &str) {}
 }
 
 #[inline(always)]

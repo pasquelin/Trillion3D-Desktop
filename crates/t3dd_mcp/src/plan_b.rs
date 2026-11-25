@@ -1,0 +1,750 @@
+//! The plan B (docs/design/commandes.md §3.12.2, amendments 26 to 30): a minimal server of
+//! ours, JSON-RPC 2.0 over standard input and output and over HTTP, with only what the
+//! revision `2026-07-28` asks of a server of tools (and the handshake of `2025-11-25`). It
+//! shares everything else with the server on `rmcp`: the pages, the tools, the results.
+
+use std::collections::VecDeque;
+use std::io::{self, BufRead, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
+
+use serde_json::{Value, json};
+
+use crate::host::McpHost;
+use crate::places::{Place, Places};
+use crate::server::{
+    Completion, HEADER_MISMATCH, INVALID_REQUEST, LIST_CHANGED, LIST_TAIL, METHOD_NOT_FOUND,
+    McpServer, PARSE_ERROR, PreparedCall, RpcError, ToolOutcome, answer, answer_error, cancel_job,
+    list_body, list_head, progress_notification, request_revision, served, zero_waits,
+};
+
+/// One message the server writes: bytes already made, or the answer of `tools/list` whose
+/// page is written as it was serialized.
+pub(crate) enum Line {
+    /// A message whole.
+    Bytes(Vec<u8>),
+    /// The answer of `tools/list`: its head, its page, its tail.
+    List {
+        head: Vec<u8>,
+        page: Arc<[u8]>,
+        latest: bool,
+    },
+}
+
+impl Line {
+    /// The pieces of the message, in order, without its line break: the page as it was
+    /// serialized, never copied into another buffer.
+    pub(crate) fn parts(&self) -> [&[u8]; 3] {
+        match self {
+            Self::Bytes(bytes) => [bytes, &[], &[]],
+            Self::List { head, page, latest } => [head, list_body(page, *latest), LIST_TAIL],
+        }
+    }
+
+    /// Writes the message to `output`, without its line break: the page goes as it was
+    /// serialized, never copied into another buffer first.
+    pub(crate) fn write_to(&self, output: &mut dyn Write) -> io::Result<()> {
+        self.parts()
+            .iter()
+            .try_for_each(|part| output.write_all(part))
+    }
+
+    /// The message, as one buffer: for an answer of HTTP, which goes whole.
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        match self {
+            Self::Bytes(bytes) => bytes,
+            Self::List { head, page, latest } => {
+                let body = list_body(&page, latest);
+                let mut bytes = head;
+                bytes.reserve(body.len() + LIST_TAIL.len());
+                bytes.extend_from_slice(body);
+                bytes.extend_from_slice(LIST_TAIL);
+                bytes
+            }
+        }
+    }
+}
+
+/// What a bounded read of one message gave.
+pub(crate) enum Read {
+    /// A whole message, in the buffer.
+    Message,
+    /// A message longer than `mcp.max_message_bytes`: skipped to its end, never kept whole.
+    TooLong,
+    /// The end of the input.
+    End,
+}
+
+/// One step of a bounded read of a message, the same for both servers: of `buffer`, what the
+/// input holds now, the bytes up to the first line break go into `line`, unless the message
+/// is longer than `max` (then `too_long`, and nothing of it is kept). How many bytes were
+/// taken, and whether the message ended (an empty `buffer` is the end of the input).
+pub(crate) fn take_line(
+    buffer: &[u8],
+    line: &mut Vec<u8>,
+    too_long: &mut bool,
+    max: usize,
+) -> (usize, bool) {
+    if buffer.is_empty() {
+        return (0, true);
+    }
+    let (taken, ended) = match buffer.iter().position(|byte| *byte == b'\n') {
+        Some(end) => (end + 1, true),
+        None => (buffer.len(), false),
+    };
+    if !*too_long {
+        // The line break is not counted: a message is bounded as a body of HTTP is.
+        if line.len() + taken - usize::from(ended) > max {
+            *too_long = true;
+            line.clear();
+        } else {
+            line.extend_from_slice(&buffer[..taken]);
+        }
+    }
+    (taken, ended)
+}
+
+/// What a bounded read gave once its message, or its input, ended.
+pub(crate) fn read_outcome(too_long: bool, line: &[u8]) -> Read {
+    match (too_long, line.is_empty()) {
+        (true, _) => Read::TooLong,
+        (false, true) => Read::End,
+        (false, false) => Read::Message,
+    }
+}
+
+/// Reads one message (a line) of `input` into `line`, at most `max` bytes: a longer one is
+/// skipped to its line break without being kept (amendment 28, point 2).
+pub(crate) fn read_bounded(
+    input: &mut dyn BufRead,
+    line: &mut Vec<u8>,
+    max: usize,
+) -> io::Result<Read> {
+    line.clear();
+    let mut too_long = false;
+    loop {
+        let (taken, ended) = take_line(input.fill_buf()?, line, &mut too_long, max);
+        input.consume(taken);
+        if ended {
+            return Ok(read_outcome(too_long, line));
+        }
+    }
+}
+
+/// The answer to a message longer than `mcp.max_message_bytes`.
+pub(crate) fn too_long() -> Line {
+    let error = RpcError::new(
+        INVALID_REQUEST,
+        "this message is longer than mcp.max_message_bytes",
+    );
+    Line::Bytes(answer_error(&Value::Null, &error))
+}
+
+/// What one message leaves to the loop that read it, beyond the lines it writes now.
+pub(crate) enum Work {
+    /// A call of a tool, to serve out of the loop.
+    Call(Box<PreparedCall>),
+    /// A request the client cancelled.
+    Cancelled(Value),
+}
+
+/// The answer of `tools/list` to `id`, and the notification of a changed list before it;
+/// `refreshed` is what reading the catalogue again gave.
+pub(crate) fn tools_list(
+    server: &McpServer,
+    id: &Value,
+    params: &Value,
+    refreshed: Result<bool, RpcError>,
+    lines: &mut Vec<Line>,
+) {
+    let page = request_revision(params).and_then(|latest| {
+        if refreshed? {
+            lines.push(Line::Bytes(LIST_CHANGED.to_vec()));
+        }
+        let cursor = params["cursor"].as_str();
+        Ok((server.tools_page(cursor)?, latest))
+    });
+    lines.push(match page {
+        Ok((page, latest)) => Line::List {
+            head: list_head(id, latest),
+            page,
+            latest,
+        },
+        Err(error) => Line::Bytes(answer_error(id, &error)),
+    });
+}
+
+/// The messages of the outcome of a call to `id`: the notification of progress, then the
+/// answer.
+fn outcome_lines(
+    id: &Value,
+    outcome: Result<ToolOutcome, RpcError>,
+    latest: bool,
+    lines: &mut Vec<Line>,
+) {
+    match outcome {
+        Ok(ToolOutcome::Answer(tool)) => {
+            lines.extend(progress_notification(&tool).map(Line::Bytes));
+            let mut result = tool.into_result();
+            if latest {
+                result["resultType"] = Value::from("complete");
+            }
+            lines.push(Line::Bytes(answer(id, &result)));
+        }
+        Ok(ToolOutcome::InputRequired(result)) => lines.push(Line::Bytes(answer(id, &result))),
+        Err(error) => lines.push(Line::Bytes(answer_error(id, &error))),
+    }
+}
+
+/// `tools/call` to `id`: the notification of a changed list now, the call left for the loop
+/// to serve out of it. A catalogue the host gives unreadable does not stop a call.
+fn tools_call(
+    server: &mut McpServer,
+    id: &Value,
+    params: &Value,
+    lines: &mut Vec<Line>,
+) -> Option<Work> {
+    if server.refresh().unwrap_or(false) {
+        lines.push(Line::Bytes(LIST_CHANGED.to_vec()));
+    }
+    match server.prepare(id, params) {
+        Ok(mut call) => {
+            server.begin(&mut call);
+            Some(Work::Call(Box::new(call)))
+        }
+        Err(error) => {
+            lines.push(Line::Bytes(answer_error(id, &error)));
+            None
+        }
+    }
+}
+
+/// What the server writes now for one message, and what it leaves to its loop.
+pub(crate) fn handle(
+    server: &mut McpServer,
+    message: &[u8],
+    lines: &mut Vec<Line>,
+) -> Option<Work> {
+    match serde_json::from_slice::<Value>(message) {
+        Ok(request) => handle_request(server, &request, lines),
+        Err(error) => {
+            lines.push(not_json(&error));
+            None
+        }
+    }
+}
+
+/// The answer to a message that is not JSON (`-32700`).
+fn not_json(error: &serde_json::Error) -> Line {
+    let error = RpcError::new(PARSE_ERROR, format!("not JSON: {error}"));
+    Line::Bytes(answer_error(&Value::Null, &error))
+}
+
+/// The answer to a message of JSON that names no method (`-32600`), to its identifier.
+fn no_method(id: &Value) -> Line {
+    let error = RpcError::new(
+        INVALID_REQUEST,
+        "a request of JSON-RPC 2.0 names its method",
+    );
+    Line::Bytes(answer_error(id, &error))
+}
+
+/// The answer of this server to `message` when it is neither a request nor a notification:
+/// not JSON, or no method; `None` otherwise. The server on `rmcp` gives the same.
+pub(crate) fn refusal(message: &[u8]) -> Option<Line> {
+    match serde_json::from_slice::<Value>(message) {
+        Err(error) => Some(not_json(&error)),
+        Ok(request) => request["method"]
+            .as_str()
+            .is_none()
+            .then(|| no_method(&request["id"])),
+    }
+}
+
+/// What the server writes now for one message already read as JSON, and what it leaves to
+/// its loop: nothing written for a notification.
+fn handle_request(server: &mut McpServer, request: &Value, lines: &mut Vec<Line>) -> Option<Work> {
+    let Some(method) = request["method"].as_str() else {
+        lines.push(no_method(&request["id"]));
+        return None;
+    };
+    let params = &request["params"];
+    // A notification has no identifier and gets no answer; of those of the client, only a
+    // cancellation changes something here.
+    let Some(id) = request
+        .get("id")
+        .filter(|id| id.is_string() || id.is_number())
+    else {
+        return (method == "notifications/cancelled")
+            .then(|| Work::Cancelled(params["requestId"].clone()));
+    };
+    match method {
+        "initialize" => {
+            let requested = params["protocolVersion"].as_str().unwrap_or_default();
+            lines.push(Line::Bytes(answer(id, &McpServer::initialize(requested))));
+        }
+        "server/discover" => {
+            let discovered = request_revision(params).map(|_| server.discover());
+            lines.push(Line::Bytes(match discovered {
+                Ok(result) => answer(id, &result),
+                Err(error) => answer_error(id, &error),
+            }));
+        }
+        "ping" => lines.push(Line::Bytes(answer(id, &json!({})))),
+        "tools/list" => {
+            let refreshed = server.refresh();
+            tools_list(server, id, params, refreshed, lines);
+        }
+        "tools/call" => return tools_call(server, id, params, lines),
+        _ => {
+            let error = RpcError::new(
+                METHOD_NOT_FOUND,
+                format!("this server does not serve {method}"),
+            );
+            lines.push(Line::Bytes(answer_error(id, &error)));
+        }
+    }
+    None
+}
+
+/// The messages of how a call ended, for the loop of the plan B: its answer; for a call its
+/// client cancelled, nothing written, and the job it launched given to the group to cancel.
+fn ended(
+    server: &mut McpServer,
+    call: &PreparedCall,
+    answered: Option<Vec<u8>>,
+    lines: &mut Vec<Line>,
+) -> Option<String> {
+    match server.complete(call, answered) {
+        Completion::Answer(outcome) => {
+            outcome_lines(&call.id, outcome, call.latest, lines);
+            None
+        }
+        Completion::Cancelled(job) => job,
+    }
+}
+
+/// What the group of threads of the calls is given.
+enum Task {
+    /// A call of a tool, with its place; none for a call whose waits were made waits of 0.
+    Call(Box<PreparedCall>, Option<Place>),
+    /// A job to cancel (`job.cancel`).
+    Cancel(String),
+}
+
+/// What reaches the loop of [`serve_lines`].
+enum Event {
+    /// A message read.
+    Message(Vec<u8>),
+    /// A message longer than `mcp.max_message_bytes`, skipped.
+    TooLong,
+    /// The end of the input.
+    End,
+    /// The input failed.
+    Unreadable(io::Error),
+    /// The envelope of a call served out of the loop, or `None` when its call failed or did not
+    /// happen.
+    Called(Box<PreparedCall>, Option<Vec<u8>>),
+}
+
+/// One thread of the group: serves calls and cancellations until the loop stops. A failure
+/// of the host on one call becomes the answer of that call, and the thread goes on.
+fn serve_tasks(
+    host: &dyn McpHost,
+    tasks: &Mutex<mpsc::Receiver<Task>>,
+    events: &mpsc::Sender<Event>,
+    busy: &AtomicUsize,
+) {
+    loop {
+        let task = tasks.lock().unwrap_or_else(PoisonError::into_inner).recv();
+        match task {
+            Ok(Task::Call(call, place)) => {
+                let answered = served(host, &call, place);
+                busy.fetch_sub(1, Ordering::AcqRel);
+                // The loop is gone only when the server stops: nothing to tell.
+                let _unheard = events.send(Event::Called(call, answered));
+            }
+            Ok(Task::Cancel(job)) => {
+                cancel_job(host, &job);
+                busy.fetch_sub(1, Ordering::AcqRel);
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+/// The group of threads of the plan B: at most `mcp.concurrent_calls` calls with a place, and
+/// one thread more for what holds none (a call whose waits were made waits of 0, a
+/// cancellation), so that it never waits behind a long wait. Its threads start as the tasks
+/// come: a connection that calls nothing starts none.
+struct Group<'scope, 'env> {
+    scope: &'scope std::thread::Scope<'scope, 'env>,
+    host: Arc<dyn McpHost>,
+    tasks: mpsc::Sender<Task>,
+    queue: Arc<Mutex<mpsc::Receiver<Task>>>,
+    events: mpsc::Sender<Event>,
+    /// The tasks given and not yet done.
+    busy: Arc<AtomicUsize>,
+    started: usize,
+    most: usize,
+}
+
+impl Group<'_, '_> {
+    /// Gives `task` to the group, which grows by one thread when all of its threads are taken.
+    fn give(&mut self, task: Task) {
+        let busy = self.busy.fetch_add(1, Ordering::AcqRel) + 1;
+        if busy > self.started && self.started < self.most {
+            self.started += 1;
+            let host = Arc::clone(&self.host);
+            let queue = Arc::clone(&self.queue);
+            let events = self.events.clone();
+            let counted = Arc::clone(&self.busy);
+            self.scope
+                .spawn(move || serve_tasks(host.as_ref(), &queue, &events, &counted));
+        }
+        // The group holds the other end of its queue as long as it lives: a task is never lost.
+        let _queued = self.tasks.send(task);
+    }
+}
+
+/// Gives the calls waiting for a place to the group, as places come (amendment 30, point 5):
+/// a call its client cancelled meanwhile never reaches the host; a call with a place goes;
+/// past the places, a call that waits goes with waits of 0 and no place; any other keeps
+/// waiting for its place.
+fn dispatch(
+    server: &mut McpServer,
+    places: &Arc<Places>,
+    waiting: &mut VecDeque<Box<PreparedCall>>,
+    group: &mut Group<'_, '_>,
+) {
+    waiting.retain(|call| {
+        if call.is_cancelled() {
+            // Ended without an answer, never called: it launched nothing to cancel.
+            let _nothing = server.complete(call, None);
+            return false;
+        }
+        true
+    });
+    while !waiting.is_empty()
+        && let Some(place) = places.try_take()
+        && let Some(call) = waiting.pop_front()
+    {
+        group.give(Task::Call(call, Some(place)));
+    }
+    let mut rank = 0;
+    while rank < waiting.len() {
+        if waiting[rank].waits
+            && let Some(mut call) = waiting.remove(rank)
+        {
+            zero_waits(&mut call);
+            group.give(Task::Call(call, None));
+        } else {
+            rank += 1;
+        }
+    }
+}
+
+/// Serves MCP over a stream of lines (`t3dd mcp`: the standard input and output of the
+/// tool), one message per line, until `input` ends and every request read is answered, or
+/// cancelled by its client.
+///
+/// The input is read on a thread of its own, at most `mcp.max_message_bytes` a message. Every
+/// `tools/call` is served out of the reading loop, by a group of threads started as the calls
+/// come (`mcp.concurrent_calls` for the calls with a place, one more for what holds none): the
+/// requests that follow are answered meanwhile, in the order their calls end. Past
+/// `mcp.concurrent_calls` calls in flight, a call that waits goes with no wait, any other waits
+/// for its place. A cancelled call is not answered, and the job it launched is cancelled; a
+/// call cancelled before its place never reaches the host. When the output fails, the server
+/// stops at the end of the input (the reading thread is not interrupted without `unsafe`).
+pub fn serve_lines(
+    server: &mut McpServer,
+    input: &mut (dyn BufRead + Send),
+    output: &mut dyn Write,
+) -> io::Result<()> {
+    let max = usize::try_from(server.settings().max_message_bytes()).unwrap_or(usize::MAX);
+    let most = usize::try_from(server.settings().concurrent_calls()).unwrap_or(usize::MAX);
+    let places = server.places();
+    std::thread::scope(|scope| {
+        let (events, received) = mpsc::channel();
+        let reading = events.clone();
+        scope.spawn(move || {
+            let mut line = Vec::new();
+            loop {
+                let event = match read_bounded(input, &mut line, max) {
+                    Ok(Read::Message) => Event::Message(std::mem::take(&mut line)),
+                    Ok(Read::TooLong) => Event::TooLong,
+                    Ok(Read::End) => Event::End,
+                    Err(error) => Event::Unreadable(error),
+                };
+                let last = matches!(event, Event::End | Event::Unreadable(_));
+                if reading.send(event).is_err() || last {
+                    return;
+                }
+            }
+        });
+        let (tasks, queue) = mpsc::channel();
+        let mut group = Group {
+            scope,
+            host: server.host(),
+            tasks,
+            queue: Arc::new(Mutex::new(queue)),
+            events,
+            busy: Arc::default(),
+            started: 0,
+            most: most.saturating_add(1),
+        };
+        let mut waiting = VecDeque::new();
+        let mut lines = Vec::new();
+        let mut ended_input = false;
+        let looped = (|| {
+            while !(ended_input && server.calls_in_flight() == 0) {
+                let Ok(event) = received.recv() else {
+                    break;
+                };
+                match event {
+                    Event::Message(message) if message.iter().all(u8::is_ascii_whitespace) => {}
+                    Event::Message(message) => match handle(server, &message, &mut lines) {
+                        Some(Work::Call(call)) => waiting.push_back(call),
+                        Some(Work::Cancelled(id)) => {
+                            if let Some(job) = server.cancel(&id) {
+                                group.give(Task::Cancel(job));
+                            }
+                        }
+                        None => {}
+                    },
+                    Event::Called(call, answered) => {
+                        if let Some(job) = ended(server, &call, answered, &mut lines) {
+                            group.give(Task::Cancel(job));
+                        }
+                    }
+                    Event::TooLong => lines.push(too_long()),
+                    Event::End => ended_input = true,
+                    Event::Unreadable(error) => return Err(error),
+                }
+                dispatch(server, &places, &mut waiting, &mut group);
+                for line in lines.drain(..) {
+                    line.write_to(output)?;
+                    output.write_all(b"\n")?;
+                }
+                output.flush()?;
+            }
+            Ok(())
+        })();
+        // The group stops when its queue closes.
+        drop(group);
+        looped
+    })
+}
+
+/// One exchange of MCP over HTTP (`POST /mcp`), as the server of HTTP of the tool hands it.
+#[derive(Clone, Copy, Debug)]
+pub struct HttpExchange<'a> {
+    /// The method of HTTP.
+    pub method: &'a str,
+    /// The header `Mcp-Method`, when the client sent it (`2026-07-28`).
+    pub mcp_method: Option<&'a str>,
+    /// The header `Mcp-Name`, when the client sent it (`2026-07-28`): the tool of a call.
+    pub mcp_name: Option<&'a str>,
+    /// The body: one message of JSON-RPC.
+    pub body: &'a [u8],
+}
+
+/// What the server of HTTP answers.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HttpReply {
+    /// The status of HTTP.
+    pub status: u16,
+    /// The type of the body, when there is one.
+    pub content_type: Option<&'static str>,
+    /// The body.
+    pub body: Vec<u8>,
+}
+
+/// The first step of an exchange of HTTP ([`answer_http`]), or what follows its last
+/// ([`finish_http`]): its answer, or work to do without holding the server.
+pub enum HttpStep {
+    /// The answer, whole.
+    Answered(HttpReply),
+    /// A call of a tool, or the cancellation of the job of a cancelled call:
+    /// [`HttpCall::call_host`] calls the host, holding nothing of the server; [`finish_http`]
+    /// makes the answer.
+    Call(HttpCall),
+}
+
+/// What an exchange of HTTP leaves to serve without the server: a call of a tool, or the
+/// cancellation of a job. Every one goes to [`HttpCall::call_host`], then [`finish_http`]: the
+/// call stays among the calls in flight of the server until then.
+pub struct HttpCall {
+    work: HttpWork,
+    host: Arc<dyn McpHost>,
+}
+
+/// What an [`HttpCall`] serves.
+enum HttpWork {
+    /// A call, its place taken, or the places to wait on for one, or neither for a call whose
+    /// waits were made waits of 0.
+    Call {
+        call: Box<PreparedCall>,
+        place: Option<Place>,
+        wait_on: Option<Arc<Places>>,
+    },
+    /// A job to cancel.
+    Cancel(String),
+}
+
+/// What the host answered for an [`HttpCall`].
+pub struct HttpCalled(Option<(Box<PreparedCall>, Option<Vec<u8>>)>);
+
+impl HttpCall {
+    /// Calls the host: the second step, which holds nothing of the server (a `job.wait` keeps
+    /// no other exchange waiting). A call without a place waits for one first, the thread
+    /// waiting; a call cancelled meanwhile never reaches the host. The place is given back when
+    /// the call ends, however it ends.
+    pub fn call_host(self) -> HttpCalled {
+        match self.work {
+            HttpWork::Call {
+                call,
+                place,
+                wait_on,
+            } => {
+                // A call its client cancels while it waits leaves the line at once.
+                let place = place.or_else(|| {
+                    wait_on.and_then(|places| places.take_blocking(|| call.is_cancelled()))
+                });
+                let answered = served(self.host.as_ref(), &call, place);
+                HttpCalled(Some((call, answered)))
+            }
+            HttpWork::Cancel(job) => {
+                cancel_job(self.host.as_ref(), &job);
+                HttpCalled(None)
+            }
+        }
+    }
+}
+
+/// The status of HTTP of an answer.
+const HTTP_OK: u16 = 200;
+/// The status of HTTP of a notification taken, or of a call its client cancelled.
+const HTTP_ACCEPTED: u16 = 202;
+/// The status of HTTP of a request refused before it is read: headers that say otherwise than
+/// the body, a body longer than `mcp.max_message_bytes`.
+const HTTP_BAD_REQUEST: u16 = 400;
+/// The status of HTTP of a method other than `POST`: this server opens no stream of its own.
+const HTTP_METHOD_NOT_ALLOWED: u16 = 405;
+
+/// A reply of HTTP carrying a message of JSON-RPC.
+fn json_reply(status: u16, body: Vec<u8>) -> HttpReply {
+    HttpReply {
+        status,
+        content_type: Some("application/json"),
+        body,
+    }
+}
+
+/// A reply of HTTP without a body.
+fn empty_reply(status: u16) -> HttpReply {
+    HttpReply {
+        status,
+        content_type: None,
+        body: Vec::new(),
+    }
+}
+
+/// The first step of one exchange of MCP over HTTP, under `&mut McpServer`: its answer when it
+/// needs no host (`202` for a notification, `400` when the body is longer than
+/// `mcp.max_message_bytes` or the headers `Mcp-Method` or `Mcp-Name` say otherwise than it,
+/// `405` for any method but `POST`), or the work to serve without the server
+/// ([`HttpCall::call_host`]), then [`finish_http`]. Over one answer of HTTP, a notification
+/// before the answer (progress, a changed list) is not sent, and the new list is taken as seen:
+/// a client of HTTP has no session to be told in, and reads the freshness of its list
+/// (`ttlMs`). A call takes one of the places of `mcp.concurrent_calls`, or waits for one in
+/// [`HttpCall::call_host`]; past them, a call that waits goes with no wait.
+pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpStep {
+    if exchange.method != "POST" {
+        return HttpStep::Answered(empty_reply(HTTP_METHOD_NOT_ALLOWED));
+    }
+    let max = usize::try_from(server.settings().max_message_bytes()).unwrap_or(usize::MAX);
+    if exchange.body.len() > max {
+        return HttpStep::Answered(json_reply(HTTP_BAD_REQUEST, too_long().into_bytes()));
+    }
+    let request: Value = match serde_json::from_slice(exchange.body) {
+        Ok(request) => request,
+        Err(error) => {
+            let error = RpcError::new(PARSE_ERROR, format!("not JSON: {error}"));
+            return HttpStep::Answered(json_reply(HTTP_OK, answer_error(&Value::Null, &error)));
+        }
+    };
+    let method = request["method"].as_str();
+    let name = request["params"]["name"].as_str();
+    let mismatch = exchange
+        .mcp_method
+        .is_some_and(|header| Some(header) != method)
+        || exchange.mcp_name.is_some_and(|header| Some(header) != name);
+    if mismatch {
+        let error = RpcError::new(
+            HEADER_MISMATCH,
+            "the headers Mcp-Method and Mcp-Name must say what the body says",
+        );
+        return HttpStep::Answered(json_reply(
+            HTTP_BAD_REQUEST,
+            answer_error(&request["id"], &error),
+        ));
+    }
+    let mut lines = Vec::new();
+    match handle_request(server, &request, &mut lines) {
+        Some(Work::Call(mut call)) => {
+            let places = server.places();
+            let (place, wait_on) = match places.try_take() {
+                Some(place) => (Some(place), None),
+                None if call.waits => {
+                    zero_waits(&mut call);
+                    (None, None)
+                }
+                None => (None, Some(places)),
+            };
+            return HttpStep::Call(HttpCall {
+                work: HttpWork::Call {
+                    call,
+                    place,
+                    wait_on,
+                },
+                host: server.host(),
+            });
+        }
+        Some(Work::Cancelled(id)) => {
+            if let Some(job) = server.cancel(&id) {
+                return HttpStep::Call(HttpCall {
+                    work: HttpWork::Cancel(job),
+                    host: server.host(),
+                });
+            }
+        }
+        None => {}
+    }
+    HttpStep::Answered(match lines.pop() {
+        Some(last) => json_reply(HTTP_OK, last.into_bytes()),
+        None => empty_reply(HTTP_ACCEPTED),
+    })
+}
+
+/// The last step of an exchange of HTTP, under `&mut McpServer`: the answer of the call the
+/// host answered; `202` for a cancellation, or a call its client cancelled (no answer), after
+/// the cancellation of the job that call launched, given as one more step to serve without the
+/// server.
+pub fn finish_http(server: &mut McpServer, called: HttpCalled) -> HttpStep {
+    let Some((call, answered)) = called.0 else {
+        return HttpStep::Answered(empty_reply(HTTP_ACCEPTED));
+    };
+    let mut lines = Vec::new();
+    if let Some(job) = ended(server, &call, answered, &mut lines) {
+        return HttpStep::Call(HttpCall {
+            work: HttpWork::Cancel(job),
+            host: server.host(),
+        });
+    }
+    // The answer is the last line; a cancelled call has none.
+    HttpStep::Answered(match lines.pop() {
+        Some(answer) => json_reply(HTTP_OK, answer.into_bytes()),
+        None => empty_reply(HTTP_ACCEPTED),
+    })
+}

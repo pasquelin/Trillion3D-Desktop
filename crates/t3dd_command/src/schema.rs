@@ -553,8 +553,10 @@ pub fn envelope_schema(result: Value) -> Value {
                 "type": "object",
                 "properties": {
                     "code": {"type": "string"},
-                    "message": {"type": "string"},
-                    "hint": {"type": "string"},
+                    // The message and the hint may cite a value that comes from data (a line
+                    // of a file, a name in a scene): never trusted (commandes.md, amendment 27).
+                    "message": {"type": "string", "x-t3dd-untrusted": true},
+                    "hint": {"type": "string", "x-t3dd-untrusted": true},
                     "field": {"type": "string"},
                     "hint_command": {"type": "string"},
                     "retryable": {"type": "boolean"},
@@ -871,6 +873,15 @@ mod tests {
         assert_eq!(nested["properties"]["seed"]["type"], "string", "{envelope}");
         assert!(nested.get("$schema").is_none(), "{envelope}");
         assert!(nested_schema(envelope).get("$schema").is_none());
+    }
+
+    #[test]
+    fn error_message_and_hint_are_untrusted_in_the_envelope() {
+        let envelope = envelope_schema(json!({"type": "object"}));
+        let error = &envelope["properties"]["error"]["anyOf"][0]["properties"];
+        assert_eq!(error["message"]["x-t3dd-untrusted"], true, "{envelope}");
+        assert_eq!(error["hint"]["x-t3dd-untrusted"], true, "{envelope}");
+        assert!(error["code"].get("x-t3dd-untrusted").is_none());
     }
 
     #[test]

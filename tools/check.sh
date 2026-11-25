@@ -182,7 +182,8 @@ profiler_capture() {
 # in its gate (criterion C-8; docs/design/workspace.md §15.8, request D2). The parity tests of the
 # surfaces of the tool `t3dd` join this list with the lots that write them.
 command_parity() {
-    run_ignored_test xtask commands::tests::parity_dev_commands_reach_every_surface_of_the_tool
+    run_ignored_test xtask commands::tests::parity_dev_commands_reach_every_surface_of_the_tool \
+        && run_ignored_test t3dd_mcp parity_mcp_schemas --arg cargo_args --test --arg cargo_args surface
 }
 
 # Describes the step `$1` when `$2` is `describe`; runs it when `$2` is `run`.
@@ -233,8 +234,8 @@ step() {
             description="no public signature of the maths crate names a library it wraps (glam, wide, ultraviolet)"
             set -- cargo xtask call dev.math_api.check ;;
         command-parity)
-            description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate"
-            shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask"
+            description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue"
+            shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface)"
             set -- command_parity ;;
         release)
             description="the release profile compiles"

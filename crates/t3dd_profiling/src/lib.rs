@@ -133,6 +133,11 @@ pub use sink::macro_support;
 /// A constant: code guarded by it disappears from a build without instrumentation.
 pub const INSTRUMENTED: bool = cfg!(feature = "instrumentation");
 
+/// The longest text [`CpuZone::attach_text`] attaches to a zone, in bytes: a short note, not
+/// a log (the context of trace of a call, `traceparent` and its `tracestate` of at most 512
+/// characters, fits). Longer, it is cut at the last character boundary before this length.
+pub const ZONE_TEXT_MAX_BYTES: usize = 1_024;
+
 /// How an executable records: not at all, from its start, or while a profiler is
 /// connected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

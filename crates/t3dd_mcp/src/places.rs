@@ -1,0 +1,242 @@
+//! The places of the calls served at once (`mcp.concurrent_calls`, docs/design/commandes.md,
+//! amendment 30, points 5 and 9): one count shared by the three ways of serving, taken at once
+//! (the loop of the plan B), by a thread that waits (an exchange of HTTP), or by a task that
+//! awaits (`rmcp`). Those that wait are served in the order they came: a place given back goes
+//! to the first of them, and wakes it alone.
+
+use std::collections::VecDeque;
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+
+use tokio::sync::Notify;
+
+/// One that waits for a place: what tells it the place is its own.
+#[derive(Default)]
+struct Waiter {
+    /// The place was handed to it; set under the lock of the places.
+    given: AtomicBool,
+    /// Wakes it when it is a thread.
+    thread: Condvar,
+    /// Wakes it when it is a task.
+    task: Notify,
+}
+
+/// The places left, and those that wait for one, in the order they came.
+#[derive(Default)]
+struct State {
+    free: usize,
+    waiters: VecDeque<Arc<Waiter>>,
+}
+
+/// The places of a server.
+pub(crate) struct Places {
+    state: Mutex<State>,
+}
+
+/// A place taken: given back when dropped, however its call ends.
+pub(crate) struct Place(Arc<Places>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.give_back(&mut self.0.state());
+    }
+}
+
+impl Places {
+    /// `count` places, all free.
+    pub(crate) fn new(count: usize) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State {
+                free: count,
+                waiters: VecDeque::new(),
+            }),
+        })
+    }
+
+    /// The places and those that wait; a poisoned lock is taken as it is (a count stays whole).
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A place given back: to the first that waits, woken alone; free when none waits.
+    fn give_back(&self, state: &mut State) {
+        match state.waiters.pop_front() {
+            Some(waiter) => {
+                waiter.given.store(true, Ordering::Release);
+                waiter.thread.notify_one();
+                waiter.task.notify_one();
+            }
+            None => state.free += 1,
+        }
+    }
+
+    /// One that waits and leaves: out of the line, or, when the place was already its own, the
+    /// place given back.
+    fn leave(&self, waiter: &Arc<Waiter>) {
+        let mut state = self.state();
+        if waiter.given.load(Ordering::Acquire) {
+            self.give_back(&mut state);
+        } else if let Some(rank) = state
+            .waiters
+            .iter()
+            .position(|queued| Arc::ptr_eq(queued, waiter))
+        {
+            state.waiters.remove(rank);
+        }
+    }
+
+    /// A place now, if one is free and none waits before.
+    pub(crate) fn try_take(self: &Arc<Self>) -> Option<Place> {
+        let mut state = self.state();
+        (state.free > 0 && state.waiters.is_empty()).then(|| {
+            state.free -= 1;
+            Place(Arc::clone(self))
+        })
+    }
+
+    /// A place, the thread waiting in line for it; `None` once `cancelled` holds (it is looked
+    /// at each time the thread is woken: see [`Places::wake_threads`]).
+    pub(crate) fn take_blocking(self: &Arc<Self>, cancelled: impl Fn() -> bool) -> Option<Place> {
+        let mut state = self.state();
+        if state.free > 0 && state.waiters.is_empty() {
+            state.free -= 1;
+            return Some(Place(Arc::clone(self)));
+        }
+        let waiter = Arc::new(Waiter::default());
+        state.waiters.push_back(Arc::clone(&waiter));
+        loop {
+            if waiter.given.load(Ordering::Acquire) {
+                return Some(Place(Arc::clone(self)));
+            }
+            if cancelled() {
+                drop(state);
+                self.leave(&waiter);
+                return None;
+            }
+            state = waiter
+                .thread
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Wakes every thread that waits, to look again whether its call was cancelled.
+    pub(crate) fn wake_threads(&self) {
+        for waiter in &self.state().waiters {
+            waiter.thread.notify_one();
+        }
+    }
+
+    /// A place, the task awaiting in line for it. A task dropped while it waits leaves the
+    /// line, and gives back the place it was just handed.
+    pub(crate) async fn take(self: &Arc<Self>) -> Place {
+        let waiter = {
+            let mut state = self.state();
+            if state.free > 0 && state.waiters.is_empty() {
+                state.free -= 1;
+                return Place(Arc::clone(self));
+            }
+            let waiter = Arc::new(Waiter::default());
+            state.waiters.push_back(Arc::clone(&waiter));
+            waiter
+        };
+        let mut line = InLine {
+            places: self,
+            waiter,
+            served: false,
+        };
+        loop {
+            // Listened to before the flag is read: a place handed in between still wakes it.
+            let mut handed = pin!(line.waiter.task.notified());
+            handed.as_mut().enable();
+            if line.waiter.given.load(Ordering::Acquire) {
+                line.served = true;
+                return Place(Arc::clone(self));
+            }
+            handed.await;
+        }
+    }
+}
+
+/// A task in line for a place: leaves the line when dropped before it is served.
+struct InLine<'a> {
+    places: &'a Places,
+    waiter: Arc<Waiter>,
+    served: bool,
+}
+
+impl Drop for InLine<'_> {
+    fn drop(&mut self) {
+        if !self.served {
+            self.places.leave(&self.waiter);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::Future;
+    use std::task::{Context, Poll, Waker};
+
+    use super::*;
+
+    #[test]
+    fn a_place_given_back_is_taken_again() {
+        let places = Places::new(1);
+        let first = places.try_take();
+        assert!(first.is_some());
+        assert!(places.try_take().is_none());
+        let waiting = {
+            let places = Arc::clone(&places);
+            std::thread::spawn(move || drop(places.take_blocking(|| false)))
+        };
+        drop(first);
+        assert!(waiting.join().is_ok());
+        assert!(places.try_take().is_some());
+    }
+
+    #[test]
+    fn places_go_in_the_order_of_arrival() {
+        let places = Places::new(1);
+        let held = places.try_take();
+        let mut context = Context::from_waker(Waker::noop());
+        let mut first = pin!(places.take());
+        let mut second = pin!(places.take());
+        assert!(first.as_mut().poll(&mut context).is_pending());
+        assert!(second.as_mut().poll(&mut context).is_pending());
+        drop(held);
+        // The place goes to the first in line; neither the second nor a newcomer takes it.
+        assert!(second.as_mut().poll(&mut context).is_pending());
+        assert!(places.try_take().is_none());
+        let Poll::Ready(place) = first.as_mut().poll(&mut context) else {
+            unreachable!("the first in line is served")
+        };
+        drop(place);
+        assert!(second.as_mut().poll(&mut context).is_ready());
+    }
+
+    #[test]
+    fn a_cancelled_thread_leaves_the_line() {
+        let places = Places::new(1);
+        let held = places.try_take();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let waiting = {
+            let (places, cancelled) = (Arc::clone(&places), Arc::clone(&cancelled));
+            std::thread::spawn(move || {
+                places
+                    .take_blocking(|| cancelled.load(Ordering::Acquire))
+                    .is_none()
+            })
+        };
+        // Once in line, cancelled and woken, it leaves without the place.
+        while places.state().waiters.is_empty() {
+            std::thread::yield_now();
+        }
+        cancelled.store(true, Ordering::Release);
+        places.wake_threads();
+        assert!(waiting.join().is_ok_and(|left| left));
+        drop(held);
+        assert!(places.try_take().is_some());
+    }
+}
