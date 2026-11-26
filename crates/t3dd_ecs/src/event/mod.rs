@@ -460,10 +460,9 @@ impl<E: Reflected> EventRing for Ring<E> {
 
     fn give_back(&self, rank: u32, generation: u32, cursor: u64) {
         if let Some(reader) = self.live_reader(rank, generation) {
-            let current = reader.cursor.load(Ordering::Acquire);
             reader
                 .cursor
-                .store(current.min(cursor.max(self.oldest())), Ordering::Release);
+                .fetch_min(cursor.max(self.oldest()), Ordering::AcqRel);
         }
     }
 
