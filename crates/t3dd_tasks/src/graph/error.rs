@@ -224,7 +224,7 @@ impl fmt::Display for GraphError {
                 "a constraint of order of `{node}` names a node the graph does not have"
             ),
             Self::TooLarge => f.write_str(
-                "past what a reference of a task holds: 65 534 nodes per graph, 65 535 blocks in a plan",
+                "more nodes than a reference of a task holds: at most 65 534 per graph",
             ),
             Self::UnknownGraph => f.write_str("the slot holds no graph, or no longer this one"),
             Self::TooManyGraphs => f.write_str(

@@ -1467,10 +1467,8 @@ pub struct NodeEntry {
     pub writes: Vec<u32>,
     /// Its successors, by rank.
     pub successors: Vec<u32>,
-    /// A parallel node: the plan of the last step the node was ready in, in the run under way
-    /// or the last one; none when that step planned nothing. Its blocks: 0 when it planned
-    /// nothing, did not run in the last run ended, or is not parallel. A reading made during a
-    /// run may set it beside the batches of the run before.
+    /// The blocks of the plan the node last kept: 0 with no plan, or for a node that is not
+    /// parallel. See `task.graph.get` for when a plan is kept.
     pub plan_blocks: u32,
     /// The rows its last plan gave, when it gave them.
     pub plan_rows: Option<u32>,
