@@ -450,6 +450,14 @@ pub(crate) fn fraction_of(period: NanoDuration, fraction: f64) -> u64 {
 /// Nanoseconds in a second.
 pub(crate) const NS_PER_SECOND: f64 = 1_000_000_000.0;
 
+#[cfg(test)]
+std::thread_local! {
+    /// The calls of `clear_frame_bits` on this thread, each a read of its own queues and of
+    /// the masks: what the tests of the flag of a bit left count.
+    pub(crate) static FRAME_BITS_READS: core::cell::Cell<u32> =
+        const { core::cell::Cell::new(0) };
+}
+
 /// What the participants share: owned by the scheduler and by each worker, through one
 /// shared ownership of infrastructure, made at start (§3.8, D1).
 pub(crate) struct Shared {
@@ -612,6 +620,8 @@ impl Shared {
     /// it took back itself from its own queue, without the empty take that removes the bit.
     /// Gives whether a queue still holds a task, its bit left posed.
     pub(crate) fn clear_frame_bits(&self, place: usize) -> bool {
+        #[cfg(test)]
+        FRAME_BITS_READS.with(|reads| reads.set(reads.get() + 1));
         let Some(slot) = self.slots.get(place) else {
             return false;
         };

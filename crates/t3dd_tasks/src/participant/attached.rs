@@ -105,8 +105,9 @@ pub struct AttachedThread {
     class: Option<ThreadClass>,
     /// Whether a bit of its own queues may be left posed on a queue a thief empties since:
     /// posed when one stays at the end of `run_here`, `wait_for` or `pump`, lowered when none
-    /// does and at a pump that ends at rest; only then does a post or a launch read its queues
-    /// and the masks (amendment 25 points 19 and 20).
+    /// does, and without reading the queues at a pump that ends at rest or a wait that leaves
+    /// on a search that found nothing; only then does a post or a launch read its queues and
+    /// the masks (amendment 25 points 19 and 20).
     bits_left: bool,
     /// Not `Send`: an attached thread stays on its thread. A marker only, no data.
     _thread_bound: PhantomData<Rc<()>>,
@@ -539,6 +540,9 @@ impl AttachedThread {
         // The families it was woken in, counted as searching by who woke it: the count is
         // given back once it found work (and the next is woken), or before it sleeps again.
         let mut searching = Searching::default();
+        // Whether it leaves on a search that found nothing, no task run since: that search
+        // found its own queues empty and took their bits out (amendment 25 point 20).
+        let mut emptied = false;
         let answer = loop {
             let shared = &self.shared;
             if awaited.finished(shared) {
@@ -561,6 +565,7 @@ impl AttachedThread {
                 continue;
             }
             if !may_block {
+                emptied = true;
                 break Ok(WaitReport::NotYet);
             }
             let occupant = seeker.occupant;
@@ -581,8 +586,14 @@ impl AttachedThread {
                 .at_rest(shared, place, &mut self.stage.graphs, false);
             arena.end_stage(None);
             match awaited.register(shared, place) {
-                WaitFor::Finished => break Ok(WaitReport::Done),
-                WaitFor::Taken => break Err(TaskError::WaitTaken),
+                WaitFor::Finished => {
+                    emptied = true;
+                    break Ok(WaitReport::Done);
+                }
+                WaitFor::Taken => {
+                    emptied = true;
+                    break Err(TaskError::WaitTaken);
+                }
                 WaitFor::Wait => {}
             }
             // Nothing found: it stops searching before it sleeps again.
@@ -633,9 +644,14 @@ impl AttachedThread {
         };
         if let Some(place) = self.place {
             searching.stop(&self.shared, place, StopSearch::Leaving);
-            // It may leave on a task it took back from its own queue: the bit of that queue,
-            // empty now, leaves its mask here, not at a take that does not come.
-            self.drop_empty_bits();
+            if emptied {
+                // `find` found its own queues empty and took their bits out.
+                self.bits_left = false;
+            } else {
+                // It may leave on a task it took back from its own queue: the bit of that
+                // queue, empty now, leaves its mask here, not at a take that does not come.
+                self.drop_empty_bits();
+            }
         }
         answer
     }

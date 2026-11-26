@@ -361,7 +361,7 @@ mod tests {
     };
     use crate::participant::{
         AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
-        given_machine,
+        TaskHandle, WaitReport, given_machine,
     };
     use crate::queue::Band;
     use crate::threads::{CoreOccupancy, NoThreads};
@@ -943,23 +943,38 @@ mod tests {
         assert!(!me.bits_left(), "a post leaves the flag down");
     }
 
+    /// The posts of `leaves_a_task` refused: a panic inside a task would be caught there, and
+    /// seen only later as a task that never left.
+    static LEFT_REFUSED: AtomicU64 = AtomicU64::new(0);
+
     /// A task of the background, run by the attached thread, that posts a task of a frame in
     /// the thread's own queue: what a wait or a pump leaves behind when it stops.
-    fn leaves_a_task(scheduler: &Scheduler) -> crate::participant::TaskHandle {
+    fn leaves_a_task(scheduler: &Scheduler) -> TaskHandle {
         let Ok(handle) = scheduler.spawn_boxed(
             Band::Service,
             crate::fixed::TaskTraits::default(),
             Box::new(|ctx: &TaskContext<'_>| {
-                let Ok(()) =
-                    ctx.spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
-                else {
-                    panic!("posted in its own queue");
-                };
+                if ctx
+                    .spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
+                    .is_err()
+                {
+                    LEFT_REFUSED.fetch_add(1, Ordering::AcqRel);
+                }
             }),
         ) else {
             panic!("posted");
         };
         handle
+    }
+
+    /// Fails at once, with its cause, when a task of `leaves_a_task` that ran saw its post
+    /// refused.
+    fn left_posted() {
+        assert_eq!(
+            LEFT_REFUSED.load(Ordering::Acquire),
+            0,
+            "the task of a frame is posted in the thread's own queue"
+        );
     }
 
     /// The flag of a bit left rises at the end of a wait and of a pump stopped on its budget
@@ -975,6 +990,7 @@ mod tests {
         let _ = leaves_a_task(&scheduler);
         let report = me.pump(t3dd_base::NanoDuration(0));
         assert_eq!(report.ran, 1, "one task at a pump of no budget");
+        left_posted();
         assert!(posed(&scheduler, Band::Frame, place), "its task left");
         assert!(me.bits_left(), "a pump on its budget raises the flag");
         let report = me.pump(t3dd_base::NanoDuration(u64::MAX));
@@ -982,14 +998,90 @@ mod tests {
         assert!(!posed(&scheduler, Band::Frame, place), "no bit stays");
         assert!(!me.bits_left(), "a pump at rest lowers the flag");
         let handle = leaves_a_task(&scheduler);
-        assert_eq!(
-            me.wait_task(handle),
-            Ok(crate::participant::WaitReport::Done)
-        );
+        assert_eq!(me.wait_task(handle), Ok(WaitReport::Done));
+        left_posted();
         assert!(posed(&scheduler, Band::Frame, place), "its task left");
         assert!(me.bits_left(), "a wait raises the flag");
         let report = me.pump(t3dd_base::NanoDuration(u64::MAX));
         assert!(report.idle, "the pump ends at rest");
         assert!(!me.bits_left(), "a pump at rest lowers the flag");
+    }
+
+    /// Lets the task held by the other thread go when it falls, the test failing or not.
+    struct LetGo(Arc<AtomicU64>);
+
+    impl Drop for LetGo {
+        fn drop(&mut self) {
+            self.0.store(1, Ordering::Release);
+        }
+    }
+
+    /// The reads of its own queues and of the masks the calling thread made so far.
+    fn frame_bits_reads() -> u32 {
+        crate::participant::FRAME_BITS_READS.with(core::cell::Cell::get)
+    }
+
+    /// A wait that answers "not yet" — the caller may not block — leaves on a search that
+    /// found nothing: it lowers the flag of a bit left without reading its queues again
+    /// (amendment 25 point 20), and leaves no bit posed. Another attached thread holds the
+    /// task waited for; the waiting thread first runs the task left in its own queue, its
+    /// flag up.
+    #[test]
+    fn a_wait_not_yet_lowers_the_flag_without_reading_its_queues() {
+        let (scheduler, mut me) = started(0);
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        let held = Arc::new(AtomicU64::new(0));
+        let release = Arc::new(AtomicU64::new(0));
+        let (runs, waits) = (Arc::clone(&held), Arc::clone(&release));
+        let Ok(handle) = scheduler.spawn_boxed(
+            Band::Service,
+            crate::fixed::TaskTraits::default(),
+            Box::new(move |_: &TaskContext<'_>| {
+                runs.store(1, Ordering::Release);
+                let mut tries = 0_u32;
+                while waits.load(Ordering::Acquire) == 0 && tries < 60_000 {
+                    tries += 1;
+                    std::thread::sleep(core::time::Duration::from_millis(1));
+                }
+            }),
+        ) else {
+            panic!("posted");
+        };
+        std::thread::scope(|scope| {
+            // It falls before the scope joins the other thread, the test failing or not.
+            let let_go = LetGo(Arc::clone(&release));
+            scope.spawn(|| {
+                let Ok(mut other) = scheduler.attach_current_thread(
+                    AttachedRole::Participant("other"),
+                    CoreOccupancy::Sleeping,
+                ) else {
+                    panic!("not attached");
+                };
+                let _ = other.pump(t3dd_base::NanoDuration(u64::MAX));
+            });
+            let mut tries = 0_u32;
+            while held.load(Ordering::Acquire) == 0 {
+                tries += 1;
+                assert!(tries < 60_000, "the other thread holds the task");
+                std::thread::sleep(core::time::Duration::from_millis(1));
+            }
+            let _ = leaves_a_task(&scheduler);
+            let _ = me.pump(t3dd_base::NanoDuration(0));
+            left_posted();
+            assert!(me.bits_left(), "a task left in its own queue, the flag up");
+            let reads = frame_bits_reads();
+            assert_eq!(me.wait_task(handle), Ok(WaitReport::NotYet));
+            assert_eq!(
+                frame_bits_reads(),
+                reads,
+                "no read of its queues at the end of the wait"
+            );
+            assert!(!me.bits_left(), "the flag falls");
+            assert!(!posed(&scheduler, Band::Frame, place), "no bit of a frame");
+            assert!(!posed(&scheduler, Band::Urgent, place), "no urgent bit");
+            drop(let_go);
+        });
     }
 }
