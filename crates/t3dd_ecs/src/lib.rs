@@ -32,6 +32,12 @@
 //!   one node per store and the node "entities and log" (`apply_nodes`); the commands systems
 //!   send, run at the next boundary; the creation batches and their origin; the passage of
 //!   entities from one world to another (`World::extract`); the sum of floats in order.
+//! - **The systems** (lot L6a, `stage`): a function annotated by `#[system]`, whose
+//!   parameters write their accesses through `SystemNeed`; built for one place of one graph,
+//!   the world prepared for it (`World::prepare_systems`), bound, planned on the versions of
+//!   what it reads, run by tasks on ranges of blocks; alone, without a scheduler
+//!   (`World::run_system_alone`, `TestWorld`). The derivations of the components, the
+//!   resources, the events and the groupings of parameters are re-exported here.
 //! - **The resources and the events** (lot L5, `resource`, `event`): one datum per type, with
 //!   its version; the seed of the world and its generator without state (`Random`); the
 //!   players and the reads of the boundary; the copies of the settings; the rings of queues of
@@ -94,3 +100,19 @@ pub use resource::{
     RollbackCopy,
 };
 pub use storage::BlockIndex;
+
+pub use query::{Query, SameBits};
+pub use stage::{
+    Access, AccessKey, AccessList, Activation, AloneReport, BuiltSystem, GraphSlot, GraphSystems,
+    NeedBuild, NeedPlan, PhaseName, RowsAdded, RunCtx, SystemDecl, SystemNeed, SystemOrder,
+    SystemSetup, TestWorld, WakeAt, conflicts,
+};
+/// The derivations and the attribute of the world, beside the traits of the same names
+/// (lot L6a): `#[derive(Component)]`, `#[derive(Resource)]`, `#[derive(Event)]`,
+/// `#[derive(SameBits)]`, `#[derive(SystemNeeds)]`, `component_set!`, `#[system]`.
+pub use t3dd_ecs_macros::{
+    Component, Event, Resource, SameBits, SystemNeeds, component_set, system,
+};
+
+#[doc(hidden)]
+pub use stage::support as __support;

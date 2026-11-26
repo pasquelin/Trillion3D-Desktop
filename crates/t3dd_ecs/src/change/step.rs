@@ -15,21 +15,38 @@ use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::registry::ComponentKey;
 use crate::registry::error::{BorrowNow, EcsError};
+use crate::stage::GraphSlot;
 
-/// The nodes of a graph that ran in a step, by rank: what the end of the step gives
-/// `written_in`.
+/// The nodes of a graph that ran in a step, by rank, and the graph they are of: what the end
+/// of the step gives `written_in`. A world plays several graphs whose ranks overlap (the step,
+/// the service, the resimulation): the types each node writes are kept per graph
+/// (`World::prepare_systems`, lot L6a).
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct NodeSet {
     pub(crate) ranks: BitSet,
+    pub(crate) graph: GraphSlot,
 }
 
 impl NodeSet {
-    /// An empty set with room for the ranks of a graph of `nodes` nodes, reserved now: adding
-    /// a rank under it never allocates.
+    /// An empty set of the graph 0 (the one of the low-level declarations,
+    /// `declare_node_writes`) with room for the ranks of a graph of `nodes` nodes, reserved
+    /// now: adding a rank under it never allocates.
     pub fn with_capacity(nodes: u32) -> Self {
+        Self::for_graph(GraphSlot::default(), nodes)
+    }
+
+    /// An empty set of the graph `graph` with room for the ranks of `nodes` nodes, reserved
+    /// now: what the conductor fills for the graph it plays.
+    pub fn for_graph(graph: GraphSlot, nodes: u32) -> Self {
         Self {
             ranks: BitSet::with_capacity(usize::try_from(nodes).unwrap_or(usize::MAX)),
+            graph,
         }
+    }
+
+    /// The graph the set is of.
+    pub fn graph(&self) -> GraphSlot {
+        self.graph
     }
 
     /// Adds the node of rank `node`; whether it was absent.
@@ -60,16 +77,68 @@ impl NodeSet {
     }
 }
 
-/// The types each node of the graph of a step writes, by rank, in one flat table: what
-/// `written_in` reads for the nodes that ran. Filled when a graph is installed, out of a step.
+/// The types each node of each graph of the world writes: one table per graph, by its slot,
+/// and the writers each graph names.
 #[derive(Default, Debug)]
 pub(crate) struct NodeWrites {
-    /// For each rank, where its types start in `keys` and how many they are.
-    spans: Vec<(u32, u32)>,
-    keys: Vec<ComponentKey>,
+    graphs: Vec<GraphWrites>,
 }
 
 impl NodeWrites {
+    /// The table of `graph`, made empty when the world has none yet.
+    fn graph_mut(&mut self, graph: GraphSlot) -> &mut GraphWrites {
+        let at = usize::from(graph.0);
+        if self.graphs.len() <= at {
+            self.graphs.resize_with(at + 1, GraphWrites::default);
+        }
+        // Grown just above to hold `at`.
+        &mut self.graphs[at]
+    }
+
+    /// The table of `graph`, if the world has one.
+    fn graph(&self, graph: GraphSlot) -> Option<&GraphWrites> {
+        self.graphs.get(usize::from(graph.0))
+    }
+
+    /// Whether a graph prepared names the writer of the node of rank `rank`.
+    pub(crate) fn names_writer(&self, rank: NodeRank) -> bool {
+        self.graphs
+            .iter()
+            .any(|graph| graph.writers.contains(&rank))
+    }
+
+    /// Replaces the table of `graph`: the types each of `nodes` writes, and the writers it
+    /// names.
+    pub(crate) fn replace_graph<'a>(
+        &mut self,
+        graph: GraphSlot,
+        nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey], bool)>,
+    ) -> Result<(), EcsError> {
+        let table = self.graph_mut(graph);
+        table.clear();
+        table.writers.clear();
+        for (rank, keys, structural) in nodes {
+            table.declare(usize::try_from(rank.0).map_err(|_| EcsError::Full)?, keys)?;
+            if structural {
+                table.writers.push(rank);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The types each node of one graph writes, by rank, in one flat table: what `written_in`
+/// reads for the nodes that ran. Filled when a graph is prepared, out of a step.
+#[derive(Default, Debug)]
+struct GraphWrites {
+    /// For each rank, where its types start in `keys` and how many they are.
+    spans: Vec<(u32, u32)>,
+    keys: Vec<ComponentKey>,
+    /// The ranks of the nodes whose writers the graph names.
+    writers: Vec<NodeRank>,
+}
+
+impl GraphWrites {
     /// The types the node of rank `rank` writes.
     fn of(&self, rank: usize) -> &[ComponentKey] {
         let Some(&(start, len)) = self.spans.get(rank) else {
@@ -120,6 +189,9 @@ impl NodeWrites {
 pub(crate) struct RunVersions {
     start: AtomicU64,
     end: AtomicU64,
+    /// The steps the world opened: the number of its step, what a system called back at a
+    /// step compares with (`WakeAt`, lot L6a).
+    steps: AtomicU64,
 }
 
 impl RunVersions {
@@ -128,7 +200,13 @@ impl RunVersions {
         Self {
             start: AtomicU64::new(0),
             end: AtomicU64::new(1),
+            steps: AtomicU64::new(0),
         }
+    }
+
+    /// The steps the world opened.
+    pub(crate) fn steps(&self) -> u64 {
+        self.steps.load(Ordering::Acquire)
     }
 
     /// The versions are now `range`.
@@ -170,6 +248,12 @@ impl World {
         WorldVersion(self.version)
     }
 
+    /// The steps this world opened (`open_step`): the number of its step, counted from 1 for
+    /// the first, which a system called back at a step compares with (`WakeAt`).
+    pub fn steps_opened(&self) -> u64 {
+        self.cells.run_versions.steps()
+    }
+
     /// The versions of the step open, if one is.
     pub fn step(&self) -> Option<VersionRange> {
         self.step
@@ -208,6 +292,7 @@ impl World {
         self.step = Some(step);
         self.version = step.start.0;
         self.cells.run_versions.set(step);
+        self.cells.run_versions.steps.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
 
@@ -246,8 +331,10 @@ impl World {
     /// record of the log, is in `step`.
     fn wrote(&self, step: VersionRange, executed: &NodeSet) -> bool {
         let stores = &self.cells.stores;
+        let graph = self.node_writes.graph(executed.graph);
         for rank in executed.ranks.iter() {
-            for &key in self.node_writes.of(rank) {
+            let keys = graph.map_or(&[][..], |graph| graph.of(rank));
+            for &key in keys {
                 let version = stores.type_version(key).unwrap_or(0);
                 if step.contains(WorldVersion(version)) {
                     return true;
@@ -296,9 +383,10 @@ impl World {
         }
     }
 
-    /// Declares the types the node of rank `node` writes, for `written_in`: when a graph is
-    /// bound, out of a step. A second declaration of a rank replaces the first. `StepOpen`
-    /// inside a step.
+    /// Declares the types the node of rank `node` of the graph 0 writes, for `written_in`:
+    /// when a graph is bound, out of a step. A second declaration of a rank replaces the
+    /// first. `StepOpen` inside a step. The API of low level of the graph 0;
+    /// `prepare_systems` (lot L6a) is the ordinary way, for any graph.
     pub fn declare_node_writes(
         &mut self,
         node: NodeRank,
@@ -308,16 +396,18 @@ impl World {
             return Err(EcsError::StepOpen);
         }
         let rank = usize::try_from(node.0).map_err(|_| EcsError::Full)?;
-        self.node_writes.declare(rank, keys)
+        self.node_writes
+            .graph_mut(GraphSlot::default())
+            .declare(rank, keys)
     }
 
-    /// Forgets the types declared by every node: a new graph is bound. `StepOpen` inside a
-    /// step.
+    /// Forgets the types declared by every node of the graph 0: a new graph is bound.
+    /// `StepOpen` inside a step.
     pub fn clear_node_writes(&mut self) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        self.node_writes.clear();
+        self.node_writes.graph_mut(GraphSlot::default()).clear();
         Ok(())
     }
 
@@ -409,7 +499,7 @@ mod tests {
 
     #[test]
     fn a_rank_declared_again_replaces_its_types() -> Result<(), EcsError> {
-        let mut writes = NodeWrites::default();
+        let mut writes = GraphWrites::default();
         writes.declare(1, &[key(1), key(2)])?;
         writes.declare(3, &[key(3)])?;
         writes.declare(1, &[key(4)])?;

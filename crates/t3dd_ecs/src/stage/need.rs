@@ -1,0 +1,554 @@
+//! The parameters of a system (docs/design/ecs.md §3.9): real types of the engine, whose
+//! accesses go through the trait `SystemNeed`, never through a reading of the signature.
+//!
+//! A parameter is named, by the expansion of `#[system]`, by its type with every lifetime made
+//! `'static` (its canonical form): its state is built once, when the system is built, out of a
+//! frame; planned once per run of its node; and what a task receives is the parameter at the
+//! lifetime of the task (`SystemNeed::Item`). A query is covariant in what it reads, so the
+//! query of `(&'static mut A, &'static B)` a task receives is given where an alias asks
+//! `(&'w mut A, &'w B)`.
+
+use core::cell::Cell;
+use core::marker::PhantomData;
+use core::ops::Range;
+use core::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use t3dd_tasks::{NodeRank, WorkPlan};
+
+use crate::change::WorldVersion;
+use crate::deferred::DeferredWriter;
+use crate::entity::EntityHandle;
+use crate::entity::observer::StructureKind;
+use crate::entity::world::{StorageShare, World, WorldId};
+use crate::event::{Event, EventInbox, EventKey, EventOutbox, EventReaderId};
+use crate::query::{AccessMode, Query, QueryRun, QueryState, RowAccess, RowFilter};
+use crate::registry::ComponentKey;
+use crate::registry::decl::Component;
+use crate::registry::error::{BorrowNow, EcsError};
+use crate::registry::frozen::FrozenTypes;
+use crate::resource::{Random, Resource, ResourceKey, ResourceRead, ResourceWrite};
+use crate::stage::access::{AccessKey, AccessList};
+use crate::stage::decl::SystemSetup;
+use crate::stage::node::{EventReaders, ReaderRequest};
+
+/// A parameter of a system: a real type of the engine, implemented for its canonical form
+/// (every lifetime `'static`). Its accesses are written when the system is built.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a system parameter",
+    note = "a system takes `Query<'_, …>`, `ResourceRead<'_, T>`, `ResourceWrite<'_, T>`, `EventInbox<'_, E>`, `EventOutbox<'_, '_, E>`, `&mut DeferredWriter<'_>`, `Random<'_>`, `WakeAt<'_>`, `RowsAdded<'_, T>`, or a structure that derives `SystemNeeds`"
+)]
+pub trait SystemNeed {
+    /// What the parameter keeps from one run to the next, built once.
+    type State: Send + Sync + 'static;
+    /// What a task receives.
+    type Item<'a, 'b>
+    where
+        'b: 'a;
+
+    /// Builds the state, and writes the accesses of the parameter.
+    ///
+    /// # Errors
+    ///
+    /// The parameter cannot be built for these types (a type the world does not know).
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError>;
+
+    /// Plans the parameter for a run of its node, once, before its tasks.
+    ///
+    /// # Errors
+    ///
+    /// The plan failed: the node gives the fault to its run.
+    fn plan(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
+        let _ = (state, plan);
+        Ok(())
+    }
+
+    /// What a task receives.
+    ///
+    /// # Errors
+    ///
+    /// A borrow refused without waiting: a defect of declaration.
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        state: &'a Self::State,
+        ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError>;
+}
+
+/// What the building of a system gives its parameters: the setup, and where they write their
+/// accesses and what the node must do for them.
+pub struct NeedBuild<'s> {
+    setup: SystemSetup<'s>,
+    system: &'static str,
+    pub(crate) accesses: AccessList,
+    /// Whether the first query, which gives the blocks of the node, is taken.
+    pub(crate) driven: bool,
+    pub(crate) readers: EventReaders,
+    pub(crate) deadline: Option<Arc<AtomicU64>>,
+}
+
+impl<'s> NeedBuild<'s> {
+    /// The building of the system `system` for `setup`.
+    pub(crate) fn new(setup: SystemSetup<'s>, system: &'static str) -> Self {
+        Self {
+            setup,
+            system,
+            accesses: AccessList::new(),
+            driven: false,
+            readers: EventReaders::default(),
+            deadline: None,
+        }
+    }
+
+    /// The types of the world the graph is compiled for.
+    pub fn types(&self) -> &'s FrozenTypes {
+        self.setup.types
+    }
+
+    /// The world the graph is compiled for.
+    pub fn world(&self) -> WorldId {
+        self.setup.world
+    }
+
+    /// The rank of the node in its graph.
+    pub fn rank(&self) -> NodeRank {
+        self.setup.rank
+    }
+
+    /// The stable name of the system being built.
+    pub fn system(&self) -> &'static str {
+        self.system
+    }
+
+    /// Where the parameter writes its accesses.
+    pub fn accesses(&mut self) -> &mut AccessList {
+        &mut self.accesses
+    }
+
+    /// Whether the query asking it gives the blocks of the node: the first query of the
+    /// system does.
+    fn claim_blocks(&mut self) -> bool {
+        !core::mem::replace(&mut self.driven, true)
+    }
+}
+
+/// What the plan of a run gives the parameters: the share of the node, the version of the run,
+/// and where the first query gives the blocks.
+pub struct NeedPlan<'s> {
+    pub(crate) share: &'s StorageShare,
+    pub(crate) version: WorldVersion,
+    pub(crate) work: Option<WorkPlan>,
+}
+
+impl NeedPlan<'_> {
+    /// The share of the node.
+    pub fn share(&self) -> &StorageShare {
+        self.share
+    }
+
+    /// The version of the run.
+    pub fn version(&self) -> WorldVersion {
+        self.version
+    }
+}
+
+/// What a task of a system gives its parameters: the share of its node, the version of its
+/// run and of the last run, its range of blocks, the step of the world, and the deferred
+/// writer of its block for a system that records changes.
+pub struct RunCtx<'c, 'b> {
+    pub(crate) share: &'c StorageShare,
+    pub(crate) version: WorldVersion,
+    pub(crate) since: WorldVersion,
+    pub(crate) blocks: Range<u32>,
+    pub(crate) steps: u64,
+    pub(crate) writer: Cell<Option<&'c mut DeferredWriter<'b>>>,
+}
+
+impl<'c, 'b> RunCtx<'c, 'b> {
+    /// The share of the node.
+    pub fn share(&self) -> &'c StorageShare {
+        self.share
+    }
+
+    /// The version the task writes at.
+    pub fn version(&self) -> WorldVersion {
+        self.version
+    }
+
+    /// The version of the last run of the node.
+    pub fn since(&self) -> WorldVersion {
+        self.since
+    }
+
+    /// The blocks of the task, in the order of the first query.
+    pub fn blocks(&self) -> Range<u32> {
+        self.blocks.clone()
+    }
+
+    /// The deferred writer of the block, once: `AccessContradiction` is refused when the
+    /// system is built, so a second take finds nothing (`NodeNotBound`).
+    ///
+    /// # Errors
+    ///
+    /// `NodeNotBound` when the node has no writer, or it was taken already.
+    pub fn take_writer(&self) -> Result<&'c mut DeferredWriter<'b>, EcsError> {
+        self.writer.take().ok_or(EcsError::NodeNotBound)
+    }
+}
+
+/// The state of a query parameter: the query between its runs, whether it gives the blocks of
+/// the node, and the blocks of its last plan.
+pub struct QueryNeed<D: RowAccess, F: RowFilter> {
+    state: QueryState<D, F>,
+    drives: bool,
+    blocks: u32,
+}
+
+impl<'w, D, F> SystemNeed for Query<'w, D, F>
+where
+    D: RowAccess + 'static,
+    F: RowFilter + 'static,
+{
+    type State = QueryNeed<D, F>;
+    type Item<'a, 'b>
+        = Query<'a, D, F>
+    where
+        'b: 'a;
+
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
+        let state = QueryState::<D, F>::new(need.types())?;
+        let accesses = need.accesses();
+        state.accesses(&mut |key, mode| accesses.push(AccessKey::Component(key), mode));
+        Ok(QueryNeed {
+            state,
+            drives: need.claim_blocks(),
+            blocks: 0,
+        })
+    }
+
+    fn plan(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
+        let work = state.state.plan(plan.share)?;
+        state.blocks = work.blocks;
+        if state.drives {
+            plan.work = Some(work);
+        }
+        Ok(())
+    }
+
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        state: &'a Self::State,
+        ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        // The first query walks the blocks of the task; another, all its blocks (it serves
+        // reads by handle).
+        let blocks = if state.drives {
+            ctx.blocks.clone()
+        } else {
+            0..state.blocks
+        };
+        ctx.share.query(
+            &state.state,
+            QueryRun {
+                version: ctx.version,
+                since: ctx.since,
+                blocks,
+            },
+        )
+    }
+}
+
+/// The key of the resource `T`: `UnknownType` when no module declared it.
+fn resource_key<T: Resource>(types: &FrozenTypes) -> Result<ResourceKey, EcsError> {
+    types.resources().key_of::<T>().ok_or(EcsError::UnknownType)
+}
+
+impl<'w, T: Resource> SystemNeed for ResourceRead<'w, T> {
+    type State = ResourceKey;
+    type Item<'a, 'b>
+        = ResourceRead<'a, T>
+    where
+        'b: 'a;
+
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
+        let key = resource_key::<T>(need.types())?;
+        need.accesses()
+            .push(AccessKey::Resource(key), AccessMode::Read);
+        if T::DECL.changes_every_step {
+            need.accesses().changes_every_step();
+        }
+        Ok(key)
+    }
+
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        _state: &'a Self::State,
+        ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        ctx.share.resource_read::<T>()
+    }
+}
+
+impl<'w, T: Resource> SystemNeed for ResourceWrite<'w, T> {
+    type State = ResourceKey;
+    type Item<'a, 'b>
+        = ResourceWrite<'a, T>
+    where
+        'b: 'a;
+
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
+        let key = resource_key::<T>(need.types())?;
+        need.accesses()
+            .push(AccessKey::Resource(key), AccessMode::Write);
+        Ok(key)
+    }
+
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        _state: &'a Self::State,
+        ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        ctx.share.resource_write::<T>(ctx.version)
+    }
+}
+
+/// The state of an inbox: the type of its events, and its reader, made when the world is
+/// prepared for the graph (`World::prepare_systems`).
+pub struct InboxNeed {
+    reader: Arc<OnceLock<EventReaderId>>,
+}
+
+/// Registers the reader of `E` named `name`: what `World::prepare_systems` calls for an inbox.
+fn register_reader<E: Event>(
+    world: &mut World,
+    name: &'static str,
+) -> Result<EventReaderId, EcsError> {
+    world.add_event_reader::<E>(name)
+}
+
+/// The key of the event `E`: `UnknownType` when no module declared it.
+fn event_key<E: Event>(types: &FrozenTypes) -> Result<EventKey, EcsError> {
+    types.events().key_of::<E>().ok_or(EcsError::UnknownType)
+}
+
+impl<'w, E: Event> SystemNeed for EventInbox<'w, E> {
+    type State = InboxNeed;
+    type Item<'a, 'b>
+        = EventInbox<'a, E>
+    where
+        'b: 'a;
+
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
+        let key = event_key::<E>(need.types())?;
+        need.accesses()
+            .push(AccessKey::Event(key), AccessMode::Read);
+        let reader = Arc::new(OnceLock::new());
+        need.readers.push(ReaderRequest {
+            register: register_reader::<E>,
+            name: need.system(),
+            cell: Arc::clone(&reader),
+        });
+        Ok(InboxNeed { reader })
+    }
+
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        state: &'a Self::State,
+        ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        let reader = state.reader.get().ok_or(EcsError::NodeNotBound)?;
+        ctx.share.event_inbox::<E>(*reader)
+    }
+}
+
+impl<'x, 'y, E: Event> SystemNeed for EventOutbox<'x, 'y, E> {
+    type State = ();
+    type Item<'a, 'b>
+        = EventOutbox<'a, 'b, E>
+    where
+        'b: 'a;
+
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
+        let key = event_key::<E>(need.types())?;
+        need.accesses()
+            .push(AccessKey::Event(key), AccessMode::Write);
+        need.accesses()
+            .push(AccessKey::Structural, AccessMode::Write);
+        Ok(())
+    }
+
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        _state: &'a Self::State,
+        ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        Ok(EventOutbox::new(ctx.take_writer()?))
+    }
+}
+
+impl<'x, 'y> SystemNeed for &'x mut DeferredWriter<'y> {
+    type State = ();
+    type Item<'a, 'b>
+        = &'a mut DeferredWriter<'b>
+    where
+        'b: 'a;
+
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
+        need.accesses()
+            .push(AccessKey::Structural, AccessMode::Write);
+        Ok(())
+    }
+
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        _state: &'a Self::State,
+        ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        ctx.take_writer().map(|writer| &mut *writer)
+    }
+}
+
+impl<'w> SystemNeed for Random<'w> {
+    type State = ();
+    type Item<'a, 'b>
+        = Random<'a>
+    where
+        'b: 'a;
+
+    fn build(_need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
+        Ok(())
+    }
+
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        _state: &'a Self::State,
+        ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        Ok(ctx.share.random())
+    }
+}
+
+/// The step at which a system asks to be called back (docs/design/ecs.md §3.6): its plan
+/// gives no block before it, unless a type it reads moved. A step is the number of the steps
+/// the world opened (`World::steps_opened`). A run that does not ask again has no deadline.
+pub struct WakeAt<'w> {
+    cell: &'w AtomicU64,
+    now: u64,
+}
+
+impl WakeAt<'_> {
+    /// The step of the world now.
+    pub fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// Calls the system back at the step `step` (the earliest asked in a run holds).
+    pub fn at(&mut self, step: u64) {
+        self.cell.fetch_min(step, Ordering::AcqRel);
+    }
+
+    /// Calls the system back `steps` steps from now.
+    pub fn after(&mut self, steps: u64) {
+        self.at(self.now.saturating_add(steps));
+    }
+}
+
+/// No deadline: the cell of a system that asked nothing.
+pub(crate) const NO_DEADLINE: u64 = u64::MAX;
+
+impl<'w> SystemNeed for WakeAt<'w> {
+    type State = Arc<AtomicU64>;
+    type Item<'a, 'b>
+        = WakeAt<'a>
+    where
+        'b: 'a;
+
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
+        let cell = need
+            .deadline
+            .get_or_insert_with(|| Arc::new(AtomicU64::new(NO_DEADLINE)));
+        let cell = Arc::clone(cell);
+        need.accesses().has_deadline();
+        Ok(cell)
+    }
+
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        state: &'a Self::State,
+        ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        Ok(WakeAt {
+            cell: state,
+            now: ctx.steps,
+        })
+    }
+}
+
+/// The rows of `T` added since the last run of the system (docs/design/ecs.md §3.6, amendment
+/// 20 point 18): read in the log of the structure, never in the marks — a component added to
+/// an entity, or an entity created with it. A reaction.
+pub struct RowsAdded<'w, T> {
+    share: &'w StorageShare,
+    key: ComponentKey,
+    since: WorldVersion,
+    _type: PhantomData<fn() -> T>,
+}
+
+impl<T> RowsAdded<'_, T> {
+    /// Calls `f` with each entity that gained a row of `T` since the last run and still has
+    /// it, in the order of the log; returns the gap when the log lost records the system had
+    /// not read (it then walks its rows again).
+    ///
+    /// # Errors
+    ///
+    /// `Busy` while the log or the table of the entities is being written.
+    pub fn for_each(
+        &self,
+        mut f: impl FnMut(EntityHandle),
+    ) -> Result<Option<crate::change::VersionRange>, EcsError> {
+        let cells = &self.share.cells;
+        let entities = cells.entities()?;
+        let archetypes = cells.archetypes.shared()?;
+        let key = self.key;
+        let read = self.share.log_since(self.since, &mut |_, record| {
+            let added = match record.kind() {
+                StructureKind::Add => record.key() == Some(key),
+                StructureKind::Create => true,
+                _ => false,
+            };
+            if !added {
+                return;
+            }
+            let entity = record.entity();
+            let has = entities
+                .locate(entity)
+                .ok()
+                .and_then(|location| archetypes.get(location.archetype).ok())
+                .is_some_and(|archetype| {
+                    crate::entity::world::has_type(cells, entity, archetype, key).unwrap_or(false)
+                });
+            if has {
+                f(entity);
+            }
+        })?;
+        Ok(read.gap)
+    }
+}
+
+impl<'w, T: Component> SystemNeed for RowsAdded<'w, T> {
+    type State = ComponentKey;
+    type Item<'a, 'b>
+        = RowsAdded<'a, T>
+    where
+        'b: 'a;
+
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
+        let key = need.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
+        need.accesses()
+            .push(AccessKey::Component(key), AccessMode::Read);
+        Ok(key)
+    }
+
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        state: &'a Self::State,
+        ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        Ok(RowsAdded {
+            share: ctx.share,
+            key: *state,
+            since: ctx.since,
+            _type: PhantomData,
+        })
+    }
+}

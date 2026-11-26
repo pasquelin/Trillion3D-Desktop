@@ -1,0 +1,91 @@
+//! `#[derive(SystemNeeds)]`: a grouping of parameters used as one parameter (docs/design/
+//! ecs.md §3.9). Each field is a parameter; the grouping builds, plans and takes them in the
+//! order of its fields. The implementation is named by the type with its lifetime made
+//! `'static`, as the system names each parameter; what a task receives is the type at the
+//! lifetime of the task, each field made from its parameter at that lifetime.
+
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use syn::spanned::Spanned;
+use syn::{Data, DeriveInput, Fields, GenericParam, Lifetime};
+
+use crate::names::canonical;
+
+/// `#[derive(SystemNeeds)]`.
+pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
+    let refused = |span| {
+        syn::Error::new(
+            span,
+            "a grouping of parameters is a structure of named fields with one lifetime at most, \
+             and no other parameter",
+        )
+    };
+    let mut lifetimes = Vec::new();
+    for param in &input.generics.params {
+        match param {
+            GenericParam::Lifetime(lifetime) => lifetimes.push(lifetime.lifetime.clone()),
+            other => return Err(refused(other.span())),
+        }
+    }
+    if lifetimes.len() > 1 {
+        return Err(refused(input.generics.span()));
+    }
+    let Data::Struct(data) = &input.data else {
+        return Err(refused(input.ident.span()));
+    };
+    let Fields::Named(fields) = &data.fields else {
+        return Err(refused(data.fields.span()));
+    };
+    let ty = &input.ident;
+    let at = Lifetime::new("'a", proc_macro2::Span::call_site());
+    let (named, item) = if lifetimes.is_empty() {
+        (quote!(#ty), quote!(#ty))
+    } else {
+        (quote!(#ty<'static>), quote!(#ty<#at>))
+    };
+    let types: Vec<_> = fields
+        .named
+        .iter()
+        .map(|field| canonical(&field.ty))
+        .collect();
+    let names: Vec<_> = fields
+        .named
+        .iter()
+        .filter_map(|field| field.ident.as_ref())
+        .collect();
+    let ranks: Vec<_> = (0..types.len()).map(syn::Index::from).collect();
+    let need = quote!(::t3dd_ecs::SystemNeed);
+    let support = quote!(::t3dd_ecs::__support);
+    let state = format_ident!("state");
+    Ok(quote! {
+        impl #need for #named {
+            type State = (#(<#types as #need>::State,)*);
+            type Item<'a, 'b> = #item where 'b: 'a;
+
+            fn build(
+                need: &mut #support::NeedBuild<'_>,
+            ) -> ::core::result::Result<Self::State, ::t3dd_ecs::EcsError> {
+                ::core::result::Result::Ok((#(<#types as #need>::build(need)?,)*))
+            }
+
+            fn plan(
+                #state: &mut Self::State,
+                plan: &mut #support::NeedPlan<'_>,
+            ) -> ::core::result::Result<(), ::t3dd_ecs::EcsError> {
+                #(<#types as #need>::plan(&mut #state.#ranks, plan)?;)*
+                let _ = (#state, plan);
+                ::core::result::Result::Ok(())
+            }
+
+            fn fetch<'a, 'c: 'a, 'b: 'c>(
+                #state: &'a Self::State,
+                ctx: &'a #support::RunCtx<'c, 'b>,
+            ) -> ::core::result::Result<Self::Item<'a, 'b>, ::t3dd_ecs::EcsError> {
+                let _ = (#state, ctx);
+                ::core::result::Result::Ok(#ty {
+                    #(#names: <#types as #need>::fetch(&#state.#ranks, ctx)?,)*
+                })
+            }
+        }
+    })
+}

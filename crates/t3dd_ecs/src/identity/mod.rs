@@ -16,6 +16,7 @@ use t3dd_reflect::shape::Fnv;
 pub use cell_key::{CellKey, CellKey64, CellKey128, CellKeyText};
 pub use t3dd_base::AssetId;
 
+use crate::query::SameBits;
 use crate::registry::decl::{Component, ComponentDecl, ComponentSet, Role, Tracking};
 
 /// The name of the module of the types of the socle declared here.
@@ -143,6 +144,23 @@ impl Component for ReplicationGroup {
 impl Component for Predicted {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Predicted>().toggled();
 }
+
+/// The comparison by bits of the components of the socle, written by hand as their
+/// declarations (amendment 24 point 6): integers inside, their equality is that of their bits.
+macro_rules! socle_same_bits {
+    ($($ty:ty),*) => {
+        $(
+            impl SameBits for $ty {
+                #[inline]
+                fn same_bits(&self, other: &Self) -> bool {
+                    self == other
+                }
+            }
+        )*
+    };
+}
+
+socle_same_bits!(StableIdentity, Name, Authority, ReplicationGroup, Predicted);
 
 /// The types of components of the socle declared here: the registry holds them first.
 pub static IDENTITY_TYPES: ComponentSet = ComponentSet {

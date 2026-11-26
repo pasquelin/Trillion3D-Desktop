@@ -163,6 +163,8 @@ pub mod codes {
         &NODE_INPUT_NOT_WORLD,
         &RUN_WRONG_WORLD,
         &NODE_NOT_BOUND,
+        &ACCESS_CONFLICT,
+        &ACCESS_CONTRADICTION,
     ];
 
     t3dd_base::error_code!(
@@ -182,6 +184,18 @@ pub mod codes {
     t3dd_base::error_code!(
         /// An exclusive node of the world run with an owned input that is not a world.
         pub NODE_INPUT_NOT_WORLD = "ecs.node_input_not_world"
+    );
+    t3dd_base::error_code!(
+        /// A task of a system refused a borrow at run time, without waiting: a store or a chunk
+        /// held elsewhere, which only a defect of declaration makes. In the domain of the
+        /// tasks, which the user sees refused; declared here, by the checks of access that
+        /// make it (docs/design/ecs.md amendment 24 point 7).
+        pub ACCESS_CONFLICT = "task.access_conflict"
+    );
+    t3dd_base::error_code!(
+        /// Two accesses of one system that contradict each other (a type written by one
+        /// parameter and read or written by another): refused when the system is built.
+        pub ACCESS_CONTRADICTION = "ecs.access_contradiction"
     );
 }
 
@@ -310,6 +324,21 @@ pub enum EcsError {
     RunWrongWorld,
     /// `ecs.node_not_bound`.
     NodeNotBound,
+    /// `task.access_conflict`: a task of `system` refused a borrow of the type `other`
+    /// (its stable name; who holds it is not known without a cost per borrow).
+    AccessConflict {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the type whose borrow was refused.
+        other: &'static str,
+    },
+    /// `ecs.access_contradiction`: two parameters of `system` touch `ty`, one writing it.
+    AccessContradiction {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the type, or what the two parameters both take.
+        ty: &'static str,
+    },
 }
 
 impl From<ReflectError> for EcsError {
@@ -371,6 +400,8 @@ impl HasErrorCode for EcsError {
             Self::NodeInputNotWorld => codes::NODE_INPUT_NOT_WORLD,
             Self::RunWrongWorld => codes::RUN_WRONG_WORLD,
             Self::NodeNotBound => codes::NODE_NOT_BOUND,
+            Self::AccessConflict { .. } => codes::ACCESS_CONFLICT,
+            Self::AccessContradiction { .. } => codes::ACCESS_CONTRADICTION,
         }
     }
 }
@@ -465,6 +496,14 @@ impl fmt::Display for EcsError {
             Self::NodeInputNotWorld => {
                 f.write_str("an exclusive node of the world was run with an input that is not a world")
             }
+            Self::AccessConflict { system, other } => write!(
+                f,
+                "a task of the system `{system}` was refused the borrow of `{other}`: held elsewhere, which only an access left undeclared makes"
+            ),
+            Self::AccessContradiction { system, ty } => write!(
+                f,
+                "two parameters of the system `{system}` touch `{ty}`, one writing it: a type written is touched by one parameter"
+            ),
         }
     }
 }
@@ -526,6 +565,14 @@ mod tests {
             EcsError::NodeInputNotWorld,
             EcsError::RunWrongWorld,
             EcsError::NodeNotBound,
+            EcsError::AccessConflict {
+                system: "a.b",
+                other: "a.c",
+            },
+            EcsError::AccessContradiction {
+                system: "a.b",
+                ty: "a.c",
+            },
         ];
         assert_eq!(all.len(), codes::ALL.len());
         for (error, code) in all.iter().zip(codes::ALL) {

@@ -1,0 +1,148 @@
+//! What the macros share: the grammar of the names, the refusal of a type with parameters, and
+//! the canonical form of a type, every lifetime made `'static`, by which the expansion names
+//! the implementation of a parameter.
+
+use proc_macro2::Span;
+use syn::spanned::Spanned;
+use syn::{DeriveInput, GenericArgument, Lifetime, PathArguments, Type, TypeParamBound};
+
+/// Whether `text` is one segment of a name: `[a-z][a-z0-9_]*`.
+pub(crate) fn is_segment(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_lowercase())
+        && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// Whether `text` is a stable name: segments joined by dots, two at least.
+pub(crate) fn is_stable_name(text: &str) -> bool {
+    let mut segments = 0_usize;
+    for segment in text.split('.') {
+        if !is_segment(segment) {
+            return false;
+        }
+        segments += 1;
+    }
+    segments >= 2
+}
+
+/// Refuses a type with parameters: its declaration is one static value.
+pub(crate) fn refuse_generics(input: &DeriveInput, what: &str) -> syn::Result<()> {
+    if input.generics.params.is_empty() {
+        Ok(())
+    } else {
+        Err(syn::Error::new(
+            input.generics.span(),
+            format!("{what} is a type without parameter: its declaration is one static value"),
+        ))
+    }
+}
+
+/// The lifetime every lifetime of a canonical type becomes.
+fn statik() -> Lifetime {
+    Lifetime::new("'static", Span::call_site())
+}
+
+/// `ty` with every lifetime, named or elided, made `'static`: the type the expansion names an
+/// implementation by. A lifetime elided in a path (`Query<(&A,)>` for `Query<'_, (&A,)>`)
+/// cannot be seen, and is refused by the compiler with its own words.
+pub(crate) fn canonical(ty: &Type) -> Type {
+    let mut ty = ty.clone();
+    make_static(&mut ty);
+    ty
+}
+
+/// Makes every lifetime of `ty` `'static`, in place.
+fn make_static(ty: &mut Type) {
+    match ty {
+        Type::Reference(reference) => {
+            reference.lifetime = Some(statik());
+            make_static(&mut reference.elem);
+        }
+        Type::Path(path) => {
+            if let Some(qself) = &mut path.qself {
+                make_static(&mut qself.ty);
+            }
+            for segment in &mut path.path.segments {
+                arguments_static(&mut segment.arguments);
+            }
+        }
+        Type::Tuple(tuple) => tuple.elems.iter_mut().for_each(make_static),
+        Type::Array(array) => make_static(&mut array.elem),
+        Type::Slice(slice) => make_static(&mut slice.elem),
+        Type::Paren(paren) => make_static(&mut paren.elem),
+        Type::Group(group) => make_static(&mut group.elem),
+        Type::TraitObject(object) => bounds_static(object.bounds.iter_mut()),
+        Type::ImplTrait(object) => bounds_static(object.bounds.iter_mut()),
+        Type::Ptr(pointer) => make_static(&mut pointer.elem),
+        // A function type has its own lifetimes, bound by it: never a parameter of a system.
+        _ => {}
+    }
+}
+
+/// Makes the lifetimes of the arguments of a segment of a path `'static`.
+fn arguments_static(arguments: &mut PathArguments) {
+    // The arguments of a trait of functions bind their own lifetimes: only those between angle
+    // brackets are made `'static`.
+    if let PathArguments::AngleBracketed(angle) = arguments {
+        for argument in &mut angle.args {
+            match argument {
+                GenericArgument::Lifetime(lifetime) => *lifetime = statik(),
+                GenericArgument::Type(ty) => make_static(ty),
+                GenericArgument::AssocType(assoc) => make_static(&mut assoc.ty),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Makes the lifetimes of `bounds` `'static`.
+fn bounds_static<'a>(bounds: impl Iterator<Item = &'a mut TypeParamBound>) {
+    for bound in bounds {
+        match bound {
+            TypeParamBound::Lifetime(lifetime) => *lifetime = statik(),
+            TypeParamBound::Trait(bound) => {
+                for segment in &mut bound.path.segments {
+                    arguments_static(&mut segment.arguments);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use quote::ToTokens;
+
+    use super::*;
+
+    #[test]
+    fn names_follow_the_grammar() {
+        assert!(is_segment("npc_decide"));
+        assert!(is_segment("a1"));
+        assert!(!is_segment("Npc"));
+        assert!(!is_segment("1a"));
+        assert!(!is_segment(""));
+        assert!(is_stable_name("physics.integrate"));
+        assert!(!is_stable_name("physics"));
+        assert!(!is_stable_name("physics..integrate"));
+        assert!(!is_stable_name("Physics.integrate"));
+    }
+
+    #[test]
+    fn every_lifetime_becomes_static() -> syn::Result<()> {
+        let ty: Type =
+            syn::parse_str("Query<'w, (&'w mut Placement, &Velocity), Enabled<Moving>>")?;
+        let made = canonical(&ty).to_token_stream().to_string();
+        assert_eq!(
+            made,
+            "Query < 'static , (& 'static mut Placement , & 'static Velocity) , Enabled < Moving > >"
+        );
+        let ty: Type = syn::parse_str("&mut DeferredWriter<'_>")?;
+        assert_eq!(
+            canonical(&ty).to_token_stream().to_string(),
+            "& 'static mut DeferredWriter < 'static >"
+        );
+        Ok(())
+    }
+}

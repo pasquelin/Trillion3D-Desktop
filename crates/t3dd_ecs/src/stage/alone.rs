@@ -1,0 +1,159 @@
+//! A system without a scheduler (docs/design/ecs.md §3.9): `World::run_system_alone` plays
+//! its plan then its run over every block, one after the other, on the calling thread, in a
+//! step of one node; `World::write_queued_now` then applies the three nodes of application in
+//! series. The result is the same as in the graph (invariance, §3.8). `TestWorld` makes a world
+//! of the types a test declares, and nothing else.
+
+use core::ops::{Deref, DerefMut};
+use std::sync::Arc;
+
+use t3dd_tasks::NodeRank;
+
+use crate::change::{NodeSet, VersionRange, WorldVersion};
+use crate::deferred::ApplyReport;
+use crate::entity::world::World;
+use crate::registry::decl::ComponentSet;
+use crate::registry::error::EcsError;
+use crate::registry::frozen::TypeRegistry;
+use crate::registry::rules::EcsRules;
+use crate::resource::ResourceSet;
+use crate::stage::decl::SystemDecl;
+use crate::stage::graph::{GraphSlot, GraphSystems};
+use crate::stage::node::StageNode;
+
+/// What a system run alone did.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct AloneReport {
+    /// The blocks its plan gave: 0 when it had nothing to do.
+    pub blocks: u32,
+    /// The version it ran at: the one node of its step.
+    pub version: WorldVersion,
+}
+
+impl World {
+    /// Runs the system of `system` alone, without a scheduler, on this thread: built for this
+    /// world at rank 0 of the graph of the systems run alone (`GraphSlot::ALONE`), the world
+    /// prepared for it, its node bound, then a step of one node opened, its plan and its run
+    /// over every block one after the other, and the step closed. Its deferred changes wait for
+    /// `write_queued_now` (or the next point of application). Out of a step (`StepOpen`).
+    pub fn run_system_alone(
+        &mut self,
+        system: &'static SystemDecl,
+    ) -> Result<AloneReport, EcsError> {
+        self.run_system_alone_at(system, NodeRank(0))
+    }
+
+    /// `run_system_alone`, the system at rank `rank`: its writer is `SystemId(rank)`, so that
+    /// two systems run alone one after the other keep their changes apart until they are
+    /// applied.
+    pub fn run_system_alone_at(
+        &mut self,
+        system: &'static SystemDecl,
+        rank: NodeRank,
+    ) -> Result<AloneReport, EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        let cells = Arc::clone(&self.cells);
+        let setup = crate::stage::decl::SystemSetup::new(self.id(), &cells.types, rank);
+        let built = system.build_for(&setup)?;
+        let mut systems = GraphSystems::new(self.id(), &cells.types);
+        systems.add(rank, system, &built)?;
+        self.prepare_systems(GraphSlot::ALONE, &systems)?;
+        let start = self.version.saturating_add(1);
+        let step = VersionRange {
+            start: WorldVersion(start),
+            end: WorldVersion(start.saturating_add(1)),
+        };
+        let version = WorldVersion(start);
+        let mut ran = NodeSet::for_graph(GraphSlot::ALONE, rank.0.saturating_add(1));
+        ran.insert(rank);
+        let blocks = match built.node {
+            StageNode::Parallel(mut task) => {
+                let mut binding = self.storage_binding()?;
+                let bound = task.bind_to(&mut binding);
+                drop(binding);
+                bound?;
+                self.open_step(step)?;
+                let plan = task.plan_at(version);
+                if let Err(error) = task.run_blocks(0, 0..plan.blocks) {
+                    self.abandon_step();
+                    return Err(error);
+                }
+                plan.blocks
+            }
+            StageNode::Exclusive(exclusive) => {
+                self.open_step(step)?;
+                if let Err(error) = exclusive.run_on(self, version) {
+                    self.abandon_step();
+                    return Err(error);
+                }
+                1
+            }
+        };
+        self.written_in(step, &ran);
+        Ok(AloneReport { blocks, version })
+    }
+}
+
+/// A world of the types a test declares, and those of the socle: what a system is tested on
+/// alone. It is a `World` (`Deref`), with `run` to play a system and apply its changes.
+pub struct TestWorld {
+    world: World,
+}
+
+impl TestWorld {
+    /// A world of the components of `components` and of the resources and events of
+    /// `resources`, made with `rules`.
+    pub fn new(
+        components: &[&'static ComponentSet],
+        resources: &[&'static ResourceSet],
+        rules: &EcsRules,
+    ) -> Result<Self, EcsError> {
+        let mut registry = TypeRegistry::new();
+        for set in components {
+            registry.declare(set);
+        }
+        for set in resources {
+            registry.declare_resources(set);
+        }
+        let types = registry.freeze()?;
+        Ok(Self {
+            world: World::new(&types, rules)?,
+        })
+    }
+
+    /// Plays `system` alone (`World::run_system_alone`), then applies its deferred changes
+    /// (`World::write_queued_now`).
+    pub fn run(&mut self, system: &'static SystemDecl) -> Result<ApplyReport, EcsError> {
+        self.world.run_system_alone(system)?;
+        self.world.write_queued_now()
+    }
+
+    /// The world.
+    pub fn into_world(self) -> World {
+        self.world
+    }
+}
+
+impl core::fmt::Debug for TestWorld {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TestWorld")
+            .field("world", &self.world.id())
+            .finish()
+    }
+}
+
+impl Deref for TestWorld {
+    type Target = World;
+
+    fn deref(&self) -> &World {
+        &self.world
+    }
+}
+
+impl DerefMut for TestWorld {
+    fn deref_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+}

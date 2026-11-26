@@ -1,0 +1,190 @@
+//! What a system reads and writes (docs/design/ecs.md §3.9): the list its parameters write
+//! when it is built, and whether two lists contradict each other (`conflicts`), which the
+//! scheduler orders. Written by the trait `SystemNeed` of each parameter, never guessed from a
+//! text.
+
+use t3dd_tasks::AccessSet;
+
+use crate::event::EventKey;
+use crate::query::AccessMode;
+use crate::registry::ComponentKey;
+use crate::registry::error::EcsError;
+use crate::registry::frozen::FrozenTypes;
+use crate::resource::ResourceKey;
+
+/// What one access names: a type of component, a resource, a type of event, or the right to
+/// record deferred changes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum AccessKey {
+    /// A type of component, read or written by a query or by the log of the structure.
+    Component(ComponentKey),
+    /// A resource.
+    Resource(ResourceKey),
+    /// A type of event: read by an inbox, emitted by an outbox. Emitting goes into the lanes
+    /// of the system and reading reads the queues of the steps: no two orders it.
+    Event(EventKey),
+    /// The right to record deferred changes in the lanes of the system: two systems that both
+    /// have it are not in conflict (each has its lanes).
+    Structural,
+}
+
+/// One access: what, and how.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct Access {
+    /// What the access names.
+    pub key: AccessKey,
+    /// Read or written.
+    pub mode: AccessMode,
+}
+
+/// The accesses of a system, in the order its parameters declared them, and what they say of
+/// its activation: built once, out of a frame.
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct AccessList {
+    entries: Vec<Access>,
+    every_step: bool,
+    deadline: bool,
+}
+
+/// The first key of the access sets of the scheduler a resource takes: the keys of the
+/// components (16 bits) come first.
+const RESOURCE_KEYS_START: u32 = 1 << 16;
+
+impl AccessList {
+    /// No access.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds an access.
+    pub fn push(&mut self, key: AccessKey, mode: AccessMode) {
+        self.entries.push(Access { key, mode });
+    }
+
+    /// A parameter reads a resource that changes at each step: the system runs at each step.
+    pub fn changes_every_step(&mut self) {
+        self.every_step = true;
+    }
+
+    /// A parameter asks to be called back at a step (`WakeAt`).
+    pub fn has_deadline(&mut self) {
+        self.deadline = true;
+    }
+
+    /// Whether a parameter reads a resource that changes at each step.
+    pub fn reads_every_step(&self) -> bool {
+        self.every_step
+    }
+
+    /// Whether a parameter asks to be called back at a step.
+    pub fn wants_deadline(&self) -> bool {
+        self.deadline
+    }
+
+    /// The accesses, in order.
+    pub fn iter(&self) -> impl Iterator<Item = Access> + '_ {
+        self.entries.iter().copied()
+    }
+
+    /// Whether the system records deferred changes.
+    pub fn is_structural(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|access| access.key == AccessKey::Structural)
+    }
+
+    /// The types of components written, each once.
+    pub fn components_written(&self, out: &mut Vec<ComponentKey>) {
+        for access in &self.entries {
+            if let (AccessKey::Component(key), AccessMode::Write) = (access.key, access.mode)
+                && !out.contains(&key)
+            {
+                out.push(key);
+            }
+        }
+    }
+
+    /// The resources written, each once.
+    pub fn resources_written(&self, out: &mut Vec<ResourceKey>) {
+        for access in &self.entries {
+            if let (AccessKey::Resource(key), AccessMode::Write) = (access.key, access.mode)
+                && !out.contains(&key)
+            {
+                out.push(key);
+            }
+        }
+    }
+
+    /// Refuses two accesses of the system `system` that contradict each other: a type or a
+    /// resource written by one access and read or written by another
+    /// (`ecs.access_contradiction`, naming the type), or the deferred writer taken twice.
+    pub fn check(&self, system: &'static str, types: &FrozenTypes) -> Result<(), EcsError> {
+        for (at, access) in self.entries.iter().enumerate() {
+            for other in self.entries.iter().skip(at + 1) {
+                let contradicts = match (access.key, other.key) {
+                    (AccessKey::Structural, AccessKey::Structural) => true,
+                    (AccessKey::Event(_), _) | (_, AccessKey::Event(_)) => false,
+                    (left, right) => {
+                        left == right
+                            && (access.mode == AccessMode::Write || other.mode == AccessMode::Write)
+                    }
+                };
+                if contradicts {
+                    return Err(EcsError::AccessContradiction {
+                        system,
+                        ty: name_of(access.key, types),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The set the scheduler orders the node by: the types of components and the resources,
+    /// read or written. A component keeps its key; a resource takes a key past every
+    /// component. Neither the events nor the deferred changes order two systems.
+    pub fn to_access_set(&self) -> AccessSet {
+        let mut set = AccessSet::new();
+        for access in &self.entries {
+            let key = match access.key {
+                AccessKey::Component(key) => u32::from(key.raw()),
+                AccessKey::Resource(key) => RESOURCE_KEYS_START + u32::from(key.raw()),
+                AccessKey::Event(_) | AccessKey::Structural => continue,
+            };
+            let key = t3dd_tasks::AccessKey(key);
+            set = match access.mode {
+                AccessMode::Read => set.read(key),
+                AccessMode::Write => set.write(key),
+            };
+        }
+        set
+    }
+}
+
+/// The stable name of what `key` names, for a message.
+fn name_of(key: AccessKey, types: &FrozenTypes) -> &'static str {
+    match key {
+        AccessKey::Component(key) => types.name_of(key),
+        AccessKey::Resource(key) => types
+            .resources()
+            .decl(key)
+            .map_or("", |decl| decl.desc.stable_name),
+        AccessKey::Event(key) => types
+            .events()
+            .decl(key)
+            .map_or("", |decl| decl.desc.stable_name),
+        AccessKey::Structural => "the deferred writer",
+    }
+}
+
+/// Whether two systems may not run at once: a type of component or a resource that one
+/// writes and the other reads or writes. The events and the deferred changes never conflict.
+pub fn conflicts(a: &AccessList, b: &AccessList) -> bool {
+    a.entries.iter().any(|left| {
+        matches!(left.key, AccessKey::Component(_) | AccessKey::Resource(_))
+            && b.entries.iter().any(|right| {
+                right.key == left.key
+                    && (left.mode == AccessMode::Write || right.mode == AccessMode::Write)
+            })
+    })
+}

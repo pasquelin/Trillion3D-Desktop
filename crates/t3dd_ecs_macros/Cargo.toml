@@ -16,5 +16,14 @@ chantier = "P1"
 couche = 1
 design = "docs/design/ecs.md"
 
+# The analysis of the syntax, and nothing of the engine: the expansion names `t3dd_ecs`,
+# which re-exports these macros (docs/design/ecs.md §3.1, amendment 24 point 8). No
+# dependency for the tests either: `t3dd_ecs` depends on this crate; the examples that must
+# not compile live in the documentation of `t3dd_ecs::stage`.
+[dependencies]
+syn = { workspace = true }
+quote = { workspace = true }
+proc-macro2 = { workspace = true }
+
 [lints]
 workspace = true

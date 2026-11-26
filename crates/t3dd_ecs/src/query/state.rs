@@ -87,6 +87,13 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
     /// The freeze the keys come from.
     stamp: u64,
     pub(crate) data: Vec<DataKey>,
+    /// Whether the query reads a keyed type: it is not walked by runs.
+    pub(crate) keyed_data: bool,
+    /// Whether the query reads a keyed type as `&T`: it is not walked at all, only read by
+    /// handle.
+    pub(crate) keyed_required: bool,
+    /// The stable name of the first keyed type it reads, for the refusal of a walk.
+    keyed_name: &'static str,
     required: Vec<ComponentKey>,
     excluded: Vec<ComponentKey>,
     /// The tests of the filter, group after group.
@@ -128,7 +135,13 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         }
         for (at, wanted) in data.iter().enumerate() {
             let decl = types.decl(wanted.key)?;
-            if !decl.has_column() {
+            if wanted.keyed && wanted.write {
+                return Err(refused(
+                    wanted.key,
+                    "a keyed type is read by a query, never written: its store is one cell the tasks of a node would share; write it by deferred changes, or in an exclusive node",
+                ));
+            }
+            if !wanted.keyed && !decl.has_column() {
                 return Err(refused(
                     wanted.key,
                     "a query reads the types of a column of the archetypes; filter a marker by `With`",
@@ -145,9 +158,10 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                 ));
             }
         }
+        // A keyed type is outside the archetypes: it never decides which match.
         let mut required: Vec<ComponentKey> = data
             .iter()
-            .filter(|wanted| !wanted.optional)
+            .filter(|wanted| !wanted.optional && !wanted.keyed)
             .map(|wanted| wanted.key)
             .collect();
         required.extend_from_slice(&filter.required);
@@ -218,8 +232,17 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             });
             start = end;
         }
+        let keyed_name = data
+            .iter()
+            .find(|wanted| wanted.keyed)
+            .map_or("", |wanted| types.name_of(wanted.key));
+        let keyed_data = data.iter().any(|wanted| wanted.keyed);
+        let keyed_required = data.iter().any(|wanted| wanted.keyed && !wanted.optional);
         Ok(Self {
             stamp: types.stamp(),
+            keyed_data,
+            keyed_required,
+            keyed_name,
             data,
             required,
             excluded: filter.excluded,
@@ -231,6 +254,14 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             checked: 0,
             types: PhantomData,
         })
+    }
+
+    /// The refusal of a walk of a query that reads a keyed type, naming the first.
+    pub(crate) fn keyed_walk_refused(&self, reason: &'static str) -> EcsError {
+        EcsError::QueryRefused {
+            ty: self.keyed_name,
+            reason,
+        }
     }
 
     /// The tests of the group `group`.
