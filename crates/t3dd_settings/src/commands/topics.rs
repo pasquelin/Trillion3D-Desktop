@@ -72,27 +72,59 @@ pub static TOPICS: &[&TopicDecl] = &[
 /// The words of one event.
 pub(crate) type Words = [u64; EVENT_PAYLOAD_WORDS];
 
-/// Where, in the first word of `setting.changed`, the cause and the source lie, and the marks
-/// of the values carried: a layout of the words, not a choice.
-const CAUSE_SHIFT: u32 = 32;
-const SOURCE_SHIFT: u32 = 40;
-const OLD_SHIFT: u32 = 48;
-const NEW_SHIFT: u32 = 56;
+/// Fixed (format): where, in the first word of `setting.changed`, the cause lies, above the
+/// key of the setting (32 bits): a layout of the words, not a choice.
+const CAUSE_SHIFT: u32 = u32::BITS;
+/// Fixed (format): where the source lies, one byte above the cause.
+const SOURCE_SHIFT: u32 = CAUSE_SHIFT + u8::BITS;
+/// Fixed (format): where the tag of the former value lies, one byte above the source.
+const OLD_SHIFT: u32 = SOURCE_SHIFT + u8::BITS;
+/// Fixed (format): where the tag of the new value lies, one byte above the former.
+const NEW_SHIFT: u32 = OLD_SHIFT + u8::BITS;
 /// One byte.
-const BYTE: u64 = 0xff;
+const BYTE: u64 = u8::MAX as u64;
 
-/// Where, in the last word of `setting.changed`, the kind of the target lies; below it, the
-/// number of a world or the head of the hash of a name.
-const TARGET_SHIFT: u32 = 56;
+/// Fixed (format): where, in the last word of `setting.changed`, the kind of the target lies,
+/// in its last byte; below it, the number of a world or the head of the hash of a name.
+const TARGET_SHIFT: u32 = u64::BITS - u8::BITS;
 /// The bytes of the head of the hash of a name a target word carries: the bytes below the
 /// kind of the target (`TARGET_SHIFT` bits).
-const NAME_HEAD_BYTES: usize = (TARGET_SHIFT / 8) as usize;
+const NAME_HEAD_BYTES: usize = (TARGET_SHIFT / u8::BITS) as usize;
 
 /// The bytes of the head of the hash of a content `setting.file.changed` carries: one word.
 pub(crate) const CONTENT_HEAD_BYTES: usize = size_of::<u64>();
 
 /// The bits below the kind of the target.
 const TARGET_BITS: u64 = (1 << TARGET_SHIFT) - 1;
+
+/// Fixed (format): the kind of the target a `setting.changed` names, the number in the last
+/// byte of its word.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TargetKind {
+    /// The common value: no target.
+    Common = 0,
+    /// A world.
+    Track = 1,
+    /// An output stage.
+    Output = 2,
+    /// A user profile.
+    User = 3,
+}
+
+impl TargetKind {
+    /// Every kind, by its rank.
+    const ALL: &[Self] = &[Self::Common, Self::Track, Self::Output, Self::User];
+
+    /// The kind whose rank is `rank`, if any.
+    fn of(rank: u64) -> Option<Self> {
+        Self::ALL.get(usize::try_from(rank).ok()?).copied()
+    }
+
+    /// The kind, above the bits of the target.
+    const fn word(self) -> u64 {
+        (self as u64) << TARGET_SHIFT
+    }
+}
 
 /// The world, output or user profile a `setting.changed` names. A name travels as the first
 /// seven bytes of the hash of its text, which `EventTarget::of` gives for a name known.
@@ -126,22 +158,22 @@ impl EventTarget {
     pub(crate) fn word(target: Option<Self>) -> u64 {
         match target {
             None => 0,
-            Some(Self::Track(track)) => (1 << TARGET_SHIFT) | u64::from(track.to_raw()),
-            Some(Self::Output(head)) => (2 << TARGET_SHIFT) | (head & TARGET_BITS),
-            Some(Self::User(head)) => (3 << TARGET_SHIFT) | (head & TARGET_BITS),
+            Some(Self::Track(track)) => TargetKind::Track.word() | u64::from(track.to_raw()),
+            Some(Self::Output(head)) => TargetKind::Output.word() | (head & TARGET_BITS),
+            Some(Self::User(head)) => TargetKind::User.word() | (head & TARGET_BITS),
         }
     }
 
     /// The target of `word`.
     fn of_word(word: u64) -> Option<Self> {
         let below = word & TARGET_BITS;
-        match word >> TARGET_SHIFT {
-            1 => u16::try_from(below)
+        match TargetKind::of(word >> TARGET_SHIFT)? {
+            TargetKind::Track => u16::try_from(below)
                 .ok()
                 .map(|raw| Self::Track(TrackId::from_raw(raw))),
-            2 => Some(Self::Output(below)),
-            3 => Some(Self::User(below)),
-            _ => None,
+            TargetKind::Output => Some(Self::Output(below)),
+            TargetKind::User => Some(Self::User(below)),
+            TargetKind::Common => None,
         }
     }
 }
@@ -181,14 +213,15 @@ impl SettingChangedEvent {
             source: *Source::ALL.get(usize::from(byte(SOURCE_SHIFT)))?,
             version,
             invocation,
-            old: scalar_of(byte(OLD_SHIFT), old),
-            new: scalar_of(byte(NEW_SHIFT), new),
+            // A mark no table knows loses its value only: the event stays.
+            old: ScalarTag::of(byte(OLD_SHIFT)).and_then(|tag| scalar_of(tag, old)),
+            new: ScalarTag::of(byte(NEW_SHIFT)).and_then(|tag| scalar_of(tag, new)),
         })
     }
 }
 
 /// The causes, by the rank their word carries.
-const CAUSES: [Cause; 6] = [
+const CAUSES: &[Cause] = &[
     Cause::Write,
     Cause::Clear,
     Cause::File,
@@ -213,42 +246,81 @@ pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> Word
     let head = u64::from(event.key.0)
         | (u64::try_from(cause).unwrap_or_default() << CAUSE_SHIFT)
         | (u64::try_from(source).unwrap_or_default() << SOURCE_SHIFT)
-        | (u64::from(old_tag) << OLD_SHIFT)
-        | (u64::from(new_tag) << NEW_SHIFT);
+        | ((old_tag as u64) << OLD_SHIFT)
+        | ((new_tag as u64) << NEW_SHIFT);
     [head, event.version, event.invocation, old, new, target]
 }
 
-/// The tag and the word of a scalar an event carries; tag 0 when there is none, or when it is
-/// not one word (a rate, a vector, a text).
-fn scalar_word(value: Option<&SettingValue>) -> (u8, u64) {
+/// Fixed (format): the kind of a scalar an event carries, the number in the byte of its
+/// mark.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ScalarTag {
+    /// No value carried: none, or not one word (a rate, a vector, a text).
+    None = 0,
+    /// A boolean.
+    Bool = 1,
+    /// A signed integer.
+    Signed = 2,
+    /// An unsigned integer.
+    Unsigned = 3,
+    /// A float.
+    Float = 4,
+    /// The rank of a choice.
+    Choice = 5,
+    /// An interned name.
+    Name = 6,
+}
+
+impl ScalarTag {
+    /// Every tag, by its rank.
+    const ALL: &[Self] = &[
+        Self::None,
+        Self::Bool,
+        Self::Signed,
+        Self::Unsigned,
+        Self::Float,
+        Self::Choice,
+        Self::Name,
+    ];
+
+    /// The tag whose rank is `byte`, if any.
+    fn of(byte: u8) -> Option<Self> {
+        Self::ALL.get(usize::from(byte)).copied()
+    }
+}
+
+/// The tag and the word of a scalar an event carries; `ScalarTag::None` when there is none,
+/// or when it is not one word (a rate, a vector, a text).
+fn scalar_word(value: Option<&SettingValue>) -> (ScalarTag, u64) {
     match value {
-        Some(SettingValue::Bool(value)) => (1, u64::from(*value)),
-        Some(SettingValue::Signed(value)) => (2, value.cast_unsigned()),
-        Some(SettingValue::Unsigned(value)) => (3, *value),
-        Some(SettingValue::Float(value)) => (4, value.to_bits()),
-        Some(SettingValue::Choice(rank)) => (5, u64::from(*rank)),
-        Some(SettingValue::Name(name)) => (6, u64::from(name.raw())),
-        _ => (0, 0),
+        Some(SettingValue::Bool(value)) => (ScalarTag::Bool, u64::from(*value)),
+        Some(SettingValue::Signed(value)) => (ScalarTag::Signed, value.cast_unsigned()),
+        Some(SettingValue::Unsigned(value)) => (ScalarTag::Unsigned, *value),
+        Some(SettingValue::Float(value)) => (ScalarTag::Float, value.to_bits()),
+        Some(SettingValue::Choice(rank)) => (ScalarTag::Choice, u64::from(*rank)),
+        Some(SettingValue::Name(name)) => (ScalarTag::Name, u64::from(name.raw())),
+        _ => (ScalarTag::None, 0),
     }
 }
 
 /// The scalar of `tag` and `word`.
-fn scalar_of(tag: u8, word: u64) -> Option<SettingValue> {
+fn scalar_of(tag: ScalarTag, word: u64) -> Option<SettingValue> {
     match tag {
-        1 => Some(SettingValue::Bool(word != 0)),
-        2 => Some(SettingValue::Signed(word.cast_signed())),
-        3 => Some(SettingValue::Unsigned(word)),
-        4 => Some(SettingValue::Float(f64::from_bits(word))),
-        5 => u16::try_from(word).ok().map(SettingValue::Choice),
-        6 => u32::try_from(word)
+        ScalarTag::Bool => Some(SettingValue::Bool(word != 0)),
+        ScalarTag::Signed => Some(SettingValue::Signed(word.cast_signed())),
+        ScalarTag::Unsigned => Some(SettingValue::Unsigned(word)),
+        ScalarTag::Float => Some(SettingValue::Float(f64::from_bits(word))),
+        ScalarTag::Choice => u16::try_from(word).ok().map(SettingValue::Choice),
+        ScalarTag::Name => u32::try_from(word)
             .ok()
             .and_then(t3dd_collections::NameId::from_raw)
             .map(SettingValue::Name),
-        _ => None,
+        ScalarTag::None => None,
     }
 }
 
-/// What a value waiting for its reload did, in `setting.pending.changed`.
+/// Fixed (format): what a value waiting for its reload did, the number `setting.pending.changed`
+/// carries.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PendingState {
     /// It began to wait for its target.
@@ -275,8 +347,8 @@ pub(crate) fn pending_words(
     ]
 }
 
-/// The moment a value waits for, as `setting.pending.changed` says it: the resource named is
-/// read again by the command that lists the waits.
+/// Fixed (format): the moment a value waits for, the number `setting.pending.changed` carries:
+/// the resource named is read again by the command that lists the waits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WaitMoment {
     /// A resource is loaded again.
@@ -290,6 +362,9 @@ pub enum WaitMoment {
 }
 
 impl WaitMoment {
+    /// Every moment, by the rank its word carries.
+    pub const ALL: &[Self] = &[Self::Resource, Self::Scene, Self::Module, Self::Program];
+
     /// The moment of `target`.
     fn of(target: ReloadTarget) -> Self {
         match target {
@@ -327,13 +402,7 @@ impl PendingChangedEvent {
                 1 => true,
                 _ => return None,
             },
-            moment: match moment {
-                0 => WaitMoment::Resource,
-                1 => WaitMoment::Scene,
-                2 => WaitMoment::Module,
-                3 => WaitMoment::Program,
-                _ => return None,
-            },
+            moment: *WaitMoment::ALL.get(usize::try_from(moment).ok()?)?,
             target: EventTarget::of_word(place),
         })
     }
@@ -376,4 +445,76 @@ fn source_of(layer: FileLayer) -> Source {
 /// The words of `setting.fact.changed`: the facts applied and those that wait to settle.
 pub(crate) fn fact_words(applied: u32, waiting: u32) -> Words {
     [u64::from(applied), u64::from(waiting), 0, 0, 0, 0]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_of_the_words_of_an_event_are_fixed() {
+        // A format: the numbers an event carries never move, and each table of decoding
+        // finds a variant at its number.
+        let targets = [
+            TargetKind::Common,
+            TargetKind::Track,
+            TargetKind::Output,
+            TargetKind::User,
+        ];
+        assert_eq!(targets.map(|kind| kind as u8), [0, 1, 2, 3]);
+        let tags = [
+            ScalarTag::None,
+            ScalarTag::Bool,
+            ScalarTag::Signed,
+            ScalarTag::Unsigned,
+            ScalarTag::Float,
+            ScalarTag::Choice,
+            ScalarTag::Name,
+        ];
+        assert_eq!(tags.map(|tag| tag as u8), [0, 1, 2, 3, 4, 5, 6]);
+        let moments = [
+            WaitMoment::Resource,
+            WaitMoment::Scene,
+            WaitMoment::Module,
+            WaitMoment::Program,
+        ];
+        assert_eq!(moments.map(|moment| moment as u8), [0, 1, 2, 3]);
+        for (rank, kind) in TargetKind::ALL.iter().enumerate() {
+            assert_eq!(*kind as usize, rank);
+        }
+        for (rank, tag) in ScalarTag::ALL.iter().enumerate() {
+            assert_eq!(*tag as usize, rank);
+        }
+        for (rank, moment) in WaitMoment::ALL.iter().enumerate() {
+            assert_eq!(*moment as usize, rank);
+        }
+    }
+
+    #[test]
+    fn an_unknown_mark_loses_its_value_only() {
+        // A mark of a scalar no table knows (a newer engine's): the event stays, without that
+        // value.
+        let event = SettingChanged {
+            key: SettingKey(7),
+            target: None,
+            position: crate::registry::types::Position::direct(Source::Session, false),
+            cause: Cause::Write,
+            version: 3,
+            invocation: 9,
+            old: Some(SettingValue::Bool(false)),
+            new: Some(SettingValue::Bool(true)),
+        };
+        let mut words = setting_changed_words(&event, 0);
+        let unknown = u64::try_from(ScalarTag::ALL.len()).unwrap_or(u64::MAX);
+        words[0] = (words[0] & !(BYTE << OLD_SHIFT)) | (unknown << OLD_SHIFT);
+        let Some(read) = SettingChangedEvent::from_words(&words) else {
+            panic!("the event stays");
+        };
+        assert_eq!(
+            (read.key, read.version, read.invocation),
+            (SettingKey(7), 3, 9)
+        );
+        assert_eq!(read.old, None);
+        assert_eq!(read.new, Some(SettingValue::Bool(true)));
+    }
 }

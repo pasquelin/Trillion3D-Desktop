@@ -22,8 +22,7 @@ use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::source::EntryValue;
 use crate::value::SettingValue;
 
-/// The text an entry gives for the rule of a derived default (§3.3, `machine`).
-pub(crate) const AUTO: &str = "auto";
+use crate::file::AUTO;
 
 /// The index a rank of a path or a slot of a key gives: a `u32` holds in a `usize` on every
 /// target the engine runs on; past it, an index no field has, which every read refuses.

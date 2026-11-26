@@ -782,7 +782,7 @@ pub(crate) fn diff_run(
             ([path(&work.a), path(&work.b)], work.read.limits)
         })
         .ok_or_else(internal)?;
-    let mut texts: [ReadText; 2] = [None, None];
+    let mut texts: [ReadText; DIFF_SIDES] = [None, None];
     for (text, path) in texts.iter_mut().zip(&paths) {
         if let Some(path) = path {
             *text = Some(read_existing(ctx, path, &limits)?);
@@ -972,9 +972,12 @@ fn conflicts_of(_text: &str, _file: &str) -> Vec<Finding> {
 
 // ----- setting.file.merge ------------------------------------------------------------------
 
+/// Fixed (structure): the sides a diff compares, `a` and `b`.
+const DIFF_SIDES: usize = 2;
+
 /// What `setting.file.merge` carries to its job.
 pub(crate) struct MergeWork {
-    paths: [StoragePath; 3],
+    paths: [StoragePath; crate::commands::work::MERGE_VERSIONS],
     out: Option<StoragePath>,
     limits: FileLimits,
 }
@@ -1637,18 +1640,41 @@ pub(crate) fn profile_check_run(
 
 // ----- setting.schema.generate -------------------------------------------------------------
 
-/// The job of `setting.schema.generate`: the schema of the catalogue written in the project.
-pub(crate) fn schema_generate(
+/// The place `setting.schema.generate` writes the schema at, chosen at node S2: the path the
+/// call names, or `setting.schema_path` of the moment, which the job then holds.
+pub(crate) struct SchemaPlace(String);
+
+/// The preparation of `setting.schema.generate` at node S2: the path the call names, or the
+/// setting `setting.schema_path` read on the service, handed to the job.
+pub(crate) fn schema_generate_prepare(
     args: &SchemaGenerateArgs,
+    ctx: &mut ControlCtx<'_>,
+) -> Result<Prepared, CommandError> {
+    let path = match args.path.as_deref() {
+        Some(path) => String::from(path),
+        None => ctx
+            .with_module_state::<SettingsService, _>(|service| {
+                service.file_settings().schema_path.clone()
+            })
+            .map_err(|_| no_service())?,
+    };
+    path_fits(&path)?;
+    Ok(Prepared::Job(Box::new(SchemaPlace(path))))
+}
+
+/// The job of `setting.schema.generate`: the schema of the catalogue written in the project,
+/// at the place its preparation chose.
+pub(crate) fn schema_generate(
     result: &mut SchemaWritten,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
     let catalog = catalog(ctx.registry())?;
-    if let Some(path) = args.path.as_deref() {
-        path_fits(path)?;
-    }
-    let file =
-        schema_file(catalog, args.path.as_deref()).map_err(|error| settings_file_error(&error))?;
+    let place = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_mut::<SchemaPlace>())
+        .map(|place| place.0.clone())
+        .ok_or_else(internal)?;
+    let file = schema_file(catalog, &place).map_err(|error| settings_file_error(&error))?;
     let (path, bytes, fingerprint) = (file.path.clone(), file.bytes.to_vec(), file.fingerprint);
     let written = ctx.replace_files(&[FileWrite {
         path: &path,

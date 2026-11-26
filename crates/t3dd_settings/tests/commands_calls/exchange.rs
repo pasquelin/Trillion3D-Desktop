@@ -204,6 +204,26 @@ fn fact(host: &mut Host, name: &str) -> FactValue {
 }
 
 #[test]
+fn a_simulated_topology_gives_its_levels() -> Outcome {
+    // `cpu.levels`, an array of levels, simulates the cores of another machine.
+    let mut host = Host::new(Start::default());
+    let simulate = host.run(
+        "setting.fact.simulate",
+        r#"{"facts":[{"name":"cpu.levels","value":"[{\"name\": \"big\", \"available\": 2, \"max\": 2, \"l1d_bytes\": 65536, \"l2_bytes\": 4194304, \"cores_per_l2\": 2}]"}]}"#,
+    );
+    assert_eq!(simulate.status, Status::Done, "{simulate:?}");
+    let FactValue::Levels(levels) = fact(&mut host, "cpu.levels") else {
+        return Err("the levels are simulated".into());
+    };
+    let simulated: Vec<(&str, u32, u32)> = levels
+        .iter()
+        .map(|level| (level.name.as_str(), level.max, level.cores_per_l2))
+        .collect();
+    assert_eq!(simulated, [("big", 2, 2)]);
+    Ok(())
+}
+
+#[test]
 fn a_simulated_fact_stays_until_cleared() -> Outcome {
     let mut host = Host::new(Start::default());
     let simulate = host.run(
