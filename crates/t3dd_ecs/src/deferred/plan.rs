@@ -129,6 +129,12 @@ pub(crate) struct ApplyState {
     pub(crate) applied: Vec<u32>,
     /// Whether a plan waits for its node "entities and log".
     pub(crate) planned: bool,
+    /// Where the last plan of application of the step open ended: its own version, or, when it
+    /// stopped on its way, the version of the system of the first writer it did not reach.
+    /// The changes of the nodes before it are applied, even if the step is abandoned, and their
+    /// events ranged; an abandon keeps those nodes, and takes back the others (amendment 24
+    /// points 17 and 20). `None` out of a step, or before the first plan of the step.
+    pub(crate) point_in_step: Option<u64>,
     pub(crate) counters: ApplyCounters,
     pub(crate) report: ApplyReport,
     /// What the last call of `write_queued_now` applied, an error or not.
@@ -327,6 +333,9 @@ struct Planner<'a> {
     inline: Inline,
     /// Whether a check of the records is plugged: read once.
     check: bool,
+    /// The system of the first writer a plan stopped on its way did not reach: its node and
+    /// those after it are taken back if the step is abandoned, and play their changes again.
+    first_not_reached: Option<SystemId>,
     /// The archetype a destruction in bulk empties at once: its rows are not taken one by one.
     clearing: Option<ArchetypeId>,
 }
@@ -340,6 +349,7 @@ impl World {
             u32::try_from(self.version.saturating_sub(step.start.0)).unwrap_or(u32::MAX)
         });
         let version = self.version;
+        let step_start = self.step.map(|step| step.start.0);
         let World {
             cells,
             apply,
@@ -382,14 +392,27 @@ impl World {
             node,
             inline,
             check,
+            first_not_reached: None,
             clearing: None,
         };
         let planned = planner.plan_writers(&table);
+        let first_not_reached = planner.first_not_reached;
         drop(table);
         // Even a plan stopped on its way gives its steps to the stores: the rows it moved in
         // the layouts are moved in the columns too, by the nodes of the stores or by the end
         // of the application (amendment 23 point 1).
         let finished = planner.finish();
+        if let Some(start) = step_start
+            && apply.planned
+        {
+            // Planned, even on its way: an abandon ends it, and keeps the nodes before it, but
+            // for those of the writers it did not reach, which are taken back and play their
+            // changes again (amendment 24 point 20).
+            let reached = first_not_reached.map_or(version, |system| {
+                start.saturating_add(u64::from(system.0.0)).min(version)
+            });
+            apply.point_in_step = Some(reached);
+        }
         planned.and(finished)
     }
 
@@ -596,7 +619,7 @@ impl Planner<'_> {
     /// Plans every writer whose round is written, in the order of the systems, its blocks in
     /// order.
     fn plan_writers(&mut self, table: &WriterTable) -> Result<(), EcsError> {
-        for &id in &table.order {
+        for (at, &id) in table.order.iter().enumerate() {
             let Some(writer) = table.writers.get(usize::try_from(id).unwrap_or(usize::MAX)) else {
                 continue;
             };
@@ -649,7 +672,19 @@ impl Planner<'_> {
             // again, what was not is dropped with its lanes, counted (amendment 23 point 1).
             writer.state.store(round::APPLIED, Ordering::Release);
             self.st.applied.push(id);
-            outcome?;
+            if outcome.is_err() {
+                // The writers left are not reached: they wait for the next application, never
+                // refused; in a step abandoned, their systems are taken back and play them
+                // again (amendment 24 point 20).
+                self.first_not_reached = table
+                    .order
+                    .iter()
+                    .skip(at.saturating_add(1))
+                    .filter_map(|&next| table.writers.get(usize::try_from(next).ok()?))
+                    .find(|next| next.state.load(Ordering::Acquire) == round::WRITTEN)
+                    .map(|next| next.system);
+                return outcome;
+            }
         }
         Ok(())
     }
