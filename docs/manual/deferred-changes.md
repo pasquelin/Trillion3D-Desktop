@@ -93,6 +93,22 @@ A `set_ref` whose field the value does not have at the moment it is applied (an 
 in another variant, a list too short) writes nothing and is counted in `refused`; the
 version of the type does not rise for it.
 
+### Giving back the emptied chunks
+
+The step `trim` of the service batch (S5) gives back the memory a world no longer needs.
+`trim_nodes(world.id(), world.types())` makes its nodes: one per store of columns, run in
+parallel with the others, each giving back the emptied chunks of its store past the reserve
+it keeps (`ecs.chunk.spare_per_column`). Where memory never returns to the system, they give
+back nothing. Once they ran, `world.take_trimmed_by_nodes()` gives the total they gave back,
+in bytes, and sets it back to zero:
+
+```rust
+let mut trim = trim_nodes(world.id(), world.types());
+graph.nodes.extend(trim.take_nodes());
+// after the run
+let given_back = world.take_trimmed_by_nodes();
+```
+
 ## Operations on many entities
 
 `destroy_matching`, `insert_matching` and `remove_matching` take a filter declared once, as a
