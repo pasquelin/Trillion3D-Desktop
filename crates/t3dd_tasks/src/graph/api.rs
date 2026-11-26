@@ -224,6 +224,15 @@ impl Scheduler {
             .enumerate()
             .map(|(rank, (node, state))| {
                 let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+                // The plan of a parallel node, as its last planning posed it; none otherwise.
+                let (plan_blocks, plan_rows, batch_blocks) = match node.task {
+                    NodeTask::Parallel(_) => (
+                        state.blocks.load(Ordering::Relaxed),
+                        Some(state.rows.load(Ordering::Relaxed)).filter(|rows| *rows != u32::MAX),
+                        state.batch.load(Ordering::Relaxed),
+                    ),
+                    NodeTask::Exclusive(_) | NodeTask::Milestone => (0, None, 0),
+                };
                 NodeReading {
                     rank: NodeRank(rank),
                     name: node.name,
@@ -243,19 +252,9 @@ impl Scheduler {
                         .iter()
                         .map(|next| NodeRank(*next))
                         .collect(),
-                    plan_blocks: match node.task {
-                        NodeTask::Parallel(_) => state.blocks.load(Ordering::Relaxed),
-                        NodeTask::Exclusive(_) | NodeTask::Milestone => 0,
-                    },
-                    plan_rows: match node.task {
-                        NodeTask::Parallel(_) => Some(state.rows.load(Ordering::Relaxed))
-                            .filter(|rows| *rows != u32::MAX),
-                        NodeTask::Exclusive(_) | NodeTask::Milestone => None,
-                    },
-                    batch_blocks: match node.task {
-                        NodeTask::Parallel(_) => state.batch.load(Ordering::Relaxed),
-                        NodeTask::Exclusive(_) | NodeTask::Milestone => 0,
-                    },
+                    plan_blocks,
+                    plan_rows,
+                    batch_blocks,
                     last_batches: state.last_batches.load(Ordering::Relaxed),
                     last_run_ns: Some(state.last_ns.load(Ordering::Relaxed))
                         .filter(|took| *took != super::body::NOT_TIMED),
@@ -984,7 +983,7 @@ mod tests {
         assert!(!me.bits_left(), "a post leaves the flag down");
     }
 
-    /// The posts of `leaves_a_task` refused: a panic inside a task would be caught there, and
+    /// The posts of `leaves` refused: a panic inside a task would be caught there, and
     /// seen only later as a task that never left.
     static LEFT_REFUSED: AtomicU64 = AtomicU64::new(0);
 
@@ -994,14 +993,7 @@ mod tests {
         let Ok(handle) = scheduler.spawn_boxed(
             Band::Service,
             crate::fixed::TaskTraits::default(),
-            Box::new(|ctx: &TaskContext<'_>| {
-                if ctx
-                    .spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
-                    .is_err()
-                {
-                    LEFT_REFUSED.fetch_add(1, Ordering::AcqRel);
-                }
-            }),
+            Box::new(|ctx: &TaskContext<'_>| leaves(ctx, crate::fixed::TaskPayload::default())),
         ) else {
             panic!("posted");
         };
@@ -1148,7 +1140,8 @@ mod tests {
         (scheduler, me)
     }
 
-    /// A task of a frame that posts another in the own queue of the thread that runs it.
+    /// A task that posts a task of a frame in the own queue of the thread that runs it: the
+    /// body of `leaves_a_task` and of `LEAVES`.
     fn leaves(ctx: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
         if ctx
             .spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)

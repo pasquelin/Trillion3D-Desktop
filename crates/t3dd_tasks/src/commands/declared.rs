@@ -330,12 +330,13 @@ mod set {
 
     /// Nodes of one graph: band, accesses, successors, last plan and time, cost, overruns.
     ///
-    /// Each node also says whether it is suspended. The plan of a parallel node is its blocks, its rows when it gives them, the blocks
-    /// of a batch, and the batches it ran in the last run ended. The time of a node is that
-    /// of its batches, or of its exclusive run, summed over the last run ended: given only
-    /// when `task.node_timing` was on, absent otherwise. The overruns and the learnt cost come
-    /// from every batch when `task.node_timing` is on, from one batch in
-    /// `task.cost_sample_period` otherwise; the answer says which.
+    /// Each node also says whether it is suspended. The plan of a parallel node is its
+    /// blocks, its rows when it gives them, the blocks of a batch, and the batches it ran in
+    /// the last run ended. The time of a node is that of its batches, or of its exclusive
+    /// run, summed over the last run ended: given only when `task.node_timing` was on, absent
+    /// otherwise. The overruns and the learnt cost come from every batch when
+    /// `task.node_timing` is on, from one batch in `task.cost_sample_period` otherwise; the
+    /// answer says which.
     #[command(
         name = "task.graph.get",
         effect = observe,
