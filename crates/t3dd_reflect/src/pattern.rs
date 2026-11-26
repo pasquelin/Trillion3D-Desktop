@@ -27,7 +27,7 @@
 //! derivation compiles too; this file holds the search.
 
 pub(crate) use crate::pattern_syntax::compile;
-use t3dd_base::{BuildSetting, DECIMAL_64_BYTES, build_setting};
+use t3dd_base::{BuildSetting, DECIMAL_64_BYTES, KIB, build_setting};
 
 use crate::pattern_syntax::{
     CompiledPattern, Compiler, INTERVAL_CAPACITY_SETTING, Inst, PROGRAM_CAPACITY_SETTING, Refusal,
@@ -265,15 +265,15 @@ pub const PATTERN_KEPT_ON_STACK: usize = KEPT_ON_STACK_SETTING.value_usize();
 /// check of patterns, 64 KiB (docs/design/ecs.md, amendment 25 point 14), room for what the
 /// defaults of the three capacities hold ([`PATTERN_STACK_BYTES`]), when the variable of the
 /// build `T3DD_REFLECT_PATTERN_STACK_ROOM_BYTES` is not set.
-pub const DEFAULT_PATTERN_STACK_ROOM_BYTES: u64 = 1 << 16;
+pub const DEFAULT_PATTERN_STACK_ROOM_BYTES: u64 = 64 * KIB;
 
 /// Setting bound (reflect.pattern.stack_room_bytes): the least room, 16 KiB
 /// (docs/design/ecs.md, amendment 25 point 14).
-pub const PATTERN_STACK_ROOM_BYTES_MIN: u64 = 1 << 14;
+pub const PATTERN_STACK_ROOM_BYTES_MIN: u64 = 16 * KIB;
 
 /// Setting bound (reflect.pattern.stack_room_bytes): the most room, 512 KiB, under the smallest
 /// stack the engine does not set itself, 1 MiB (docs/design/ecs.md, amendment 25 point 14).
-pub const PATTERN_STACK_ROOM_BYTES_MAX: u64 = 1 << 19;
+pub const PATTERN_STACK_ROOM_BYTES_MAX: u64 = 512 * KIB;
 
 /// The build setting `reflect.pattern.stack_room_bytes`, read once, at compile time.
 const STACK_ROOM_SETTING: BuildSetting = build_setting!(
