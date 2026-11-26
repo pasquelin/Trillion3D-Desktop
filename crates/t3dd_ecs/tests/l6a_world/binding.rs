@@ -10,28 +10,17 @@ use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
     ApplyPoint, EcsError, GraphSlot, GraphSystems, SystemSetup, World, WorldId, apply_nodes,
 };
-use t3dd_tasks::{BindRefused, CompiledGraph, GraphSpec, NodeRank};
+use t3dd_tasks::{GraphSpec, NodeRank};
 
-use crate::runner::{Machine, Runner, bound_to, compile};
+use crate::runner::{Machine, Runner, bound_to, compile, refused_by};
 use crate::support::{
     ADVANCE, FLOCK, FLOCK_RESOURCES, LISTEN, Outcome, Position, SPAWN, STEER, Speed, WRAP, Wrapped,
-    flock, open_step, rules, wrapped,
+    flock, open_step, readers, rules, wrapped,
 };
 
 /// The shares of the storage held by nodes of `world`.
 fn shares(world: &World) -> Result<u32, EcsError> {
     Ok(world.status()?.storage_shares)
-}
-
-/// The refusal of `graph` by the storage of `world`, the binding given back once refused;
-/// `why` if the graph binds.
-fn refused_by(
-    world: &World,
-    graph: CompiledGraph,
-    why: &'static str,
-) -> Result<BindRefused, Box<dyn std::error::Error>> {
-    let mut binding = world.storage_binding()?;
-    Ok(graph.bind(&mut binding).err().ok_or(why)?)
 }
 
 /// The count of nodes of store of the point of application of `world`.
@@ -249,13 +238,6 @@ fn two_graphs_keep_their_writes() -> Outcome {
     assert!(step_writing(&mut world, true, GraphSlot(2))?);
     assert!(!step_writing(&mut world, true, GraphSlot(0))?);
     Ok(())
-}
-
-/// The readers of the events `Wrapped` that `world` lists.
-fn readers(world: &World) -> Result<usize, EcsError> {
-    let mut count = 0_usize;
-    world.event_readers(wrapped(world)?, &mut |_, _| count += 1, &mut |_| {})?;
-    Ok(count)
 }
 
 #[test]

@@ -118,7 +118,7 @@ The parameters a system can take:
 | `&mut DeferredWriter<'_>` | creates and destroys entities, adds and removes components, sends events; the changes are applied at the end of the step, always in the same order |
 | `Random<'_>` | random draws that give the same results at every run of the same world |
 | `WakeAt<'_>` | asks to run again at a later step of the world (`wake.after(4)`), even when nothing changed; the steps of systems run alone are not steps of the world |
-| `RowsAdded<'_, T>` | the entities that received `T` since the system last ran (created with it, or given it) and still have it, each once, in the order they received it; `for_each` returns the versions it could not read when the log of the structure lost records, and the system then walks its rows again |
+| `RowsAdded<'_, T>` | the entities that received `T` since the system last ran (created with it, or given it) and still have it, each once, in the order they received it; `for_each` returns the versions it could not read when the log of the structure lost records: walk your rows again then |
 
 A type alias works as a parameter (`type Movers<'w> = Query<'w, (&'w mut Position, &'w Speed)>;`),
 and so does a function that receives a query (`fn push(movers: &mut Query<'_, …>)`). Several
@@ -180,10 +180,15 @@ ran in it after the last point of application already applied in the step does t
 only the one that failed; the deadlines and the inboxes are given back at once, so a graph
 built again before the next step reads the same events. A system that ran before that point
 keeps its run: its deferred changes are applied and its events sent, and it never makes them
-twice. Run again, each system taken back sees the same changes and the same events, and makes
-its deferred changes again, even if nothing else moved. The events a system lost are never
-given back: its inbox comes back no further than the oldest event still kept, so a loss is
-counted once and the total never goes down. A step abandoned, or a run alone that failed, does
+twice. A point of application that stops on its way (a store or a queue held elsewhere)
+counts the changes of the systems it did not reach as refused, in the report of the step
+(`deferred_refused`), and the step is abandoned: nothing is dropped without being counted.
+Run again, each system taken back sees the same changes and the same events, and makes its
+deferred changes again, even if nothing else moved. The events a system lost are never given
+back: its inbox comes back no further than the oldest event still kept, so a loss is counted
+once and the total never goes down. An inbox never comes back past where it is: a system that
+fails before it reads its inbox keeps the events it lost to count, and counts them when it
+runs again. A step abandoned, or a run alone that failed, does
 not use up the time events are kept: an event sent the step before is still read at the next
 step. Past `ecs.events.retention_steps` such steps in a row, the queues turn all the same and
 the oldest events are lost, and counted: a queue never grows without a bound, even when a
@@ -247,8 +252,8 @@ several systems record their deferred changes in the order of a graph; it does n
 (`world.write_queued_now()` does). A step played this way is exactly what the engine plays, so
 a test of a system alone tells you what the system does in the game.
 Each run alone that succeeds is a step for the events: it ages them as a step of the world
-does, and an event waits for as many as the world keeps queues; one that fails does not. Only
-`WakeAt` does not count it.
+does, and an event waits for as many as the world keeps queues; one that fails does not. It is
+not a step for `WakeAt`, whose deadlines count only the steps of the world.
 
 `world.run_system_alone(&ADVANCE)` runs a system on any world, without applying its deferred
 changes, but builds it afresh at each call: every run is its first, though an inbox goes on

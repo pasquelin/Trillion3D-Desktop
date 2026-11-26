@@ -209,7 +209,7 @@ fn failed_run_counts_its_losses_once() -> Outcome {
     // It finds the event lost, then fails: its cursor comes back no further than the oldest
     // event kept, so its run played again does not count the loss twice.
     lose_one_then_fail(&mut world, &HEAR_BEHIND, &HEAR_BEHIND_FAILS)?;
-    // Run again, it finds the same loss, counted once.
+    // Run again, it does not meet the loss again: counted once.
     world.run(&HEAR_BEHIND)?;
     assert_eq!(world.status()?.events_lost, 1);
     Ok(())

@@ -190,7 +190,7 @@ fn rows_added_come_from_the_log_once_each() -> Outcome {
     // Three, not six: the log is read from where the first run stopped.
     world.run(&GREET)?;
     assert_eq!(greeted(&world)? - first, 3);
-    // Nothing added since its last run: it does not run, and counts nothing more.
+    // Nothing added since its last run: it counts nothing more.
     world.run(&GREET)?;
     assert_eq!(greeted(&world)? - first, 3);
     assert_eq!(world.resource::<Tally>()?.lost, 0);

@@ -193,6 +193,10 @@ fn a_keyed_type_alone_is_read_by_handle_or_as_an_option() -> Outcome {
         .query(&mut by_handle, WorldVersion(0))?
         .for_each(|_| ());
     assert!(matches!(walked, Err(EcsError::QueryRefused { .. })));
+    let by_runs = world
+        .query(&mut by_handle, WorldVersion(0))?
+        .for_each_chunk(|_| ());
+    assert!(matches!(by_runs, Err(EcsError::QueryRefused { .. })));
     // `Option<&T>` alone: walked, each row with its own mark or none.
     let mut optional = QueryState::<Option<&Mark>>::new(world.types())?;
     let mut marks = Vec::new();

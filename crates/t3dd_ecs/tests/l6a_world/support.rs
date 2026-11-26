@@ -268,6 +268,17 @@ pub fn sprout(
     Ok(())
 }
 
+/// Woken when a place changes; creates an entity at each run: a system of `react` the
+/// abandon of its step takes back.
+#[system(module = "flock")]
+pub fn bloom(
+    _places: Query<'_, &Position>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    create_health(deferred);
+    Ok(())
+}
+
 /// Creates one entity with a health, then always fails, during its run: what it recorded is
 /// dropped.
 #[system(module = "flock", always)]
@@ -520,8 +531,8 @@ pub fn healths(world: &mut World) -> Result<u32, EcsError> {
 }
 
 /// Leaves the reader of `system` behind one event, then makes the run that finds it lost fail
-/// (`fails` raised): its first run makes its reader, an event is sent, then two steps of
-/// another system make the queue of the event go.
+/// (`fails` raised): its first run makes its reader, an event is sent, then as many steps of
+/// another system as the world keeps queues make the queue of the event go.
 pub fn lose_one_then_fail(
     world: &mut TestWorld,
     system: &'static SystemDecl,
@@ -530,11 +541,19 @@ pub fn lose_one_then_fail(
     let key = wrapped(world)?;
     world.run(system)?;
     world.add_event(key, &Wrapped { x: 1.0 })?;
-    world.run_system_alone(&ADVANCE)?;
-    world.run_system_alone(&ADVANCE)?;
+    for _ in 0..rules().events_retention_steps {
+        world.run_system_alone(&ADVANCE)?;
+    }
     fails.store(true, Ordering::Release);
     assert_eq!(world.run(system).err(), Some(EcsError::Full));
     Ok(())
+}
+
+/// The readers of the events `Wrapped` that `world` lists.
+pub fn readers(world: &World) -> Result<usize, EcsError> {
+    let mut count = 0_usize;
+    world.event_readers(wrapped(world)?, &mut |_, _| count += 1, &mut |_| {})?;
+    Ok(count)
 }
 
 /// The fingerprint of the layout of `world`.

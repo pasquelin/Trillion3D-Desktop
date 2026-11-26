@@ -16,9 +16,9 @@ use t3dd_ecs::{
     ApplyPoint, EcsError, GraphSlot, GraphSystems, SystemDecl, SystemSetup, World, apply_nodes,
 };
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, BoundGraph, CompiledGraph, CompletionPort, CoreOccupancy,
-    Count, ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind, NodeRank, NodeSpec, PortId,
-    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskFault,
+    AttachedRole, AttachedThread, Band, BindRefused, BoundGraph, CompiledGraph, CompletionPort,
+    CoreOccupancy, Count, ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind, NodeRank, NodeSpec,
+    PortId, RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskFault,
     VersionBase,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
@@ -127,6 +127,17 @@ pub fn bound_to(
     Ok(graph
         .bind(&mut binding)
         .map_err(|refused| format!("not bound: {}: {}", refused.node, refused.error.code))?)
+}
+
+/// The refusal of `graph` by the storage of `world`, the binding given back once refused;
+/// `why` if the graph binds.
+pub fn refused_by(
+    world: &World,
+    graph: CompiledGraph,
+    why: &'static str,
+) -> Result<BindRefused, Box<dyn std::error::Error>> {
+    let mut binding = world.storage_binding()?;
+    Ok(graph.bind(&mut binding).err().ok_or(why)?)
 }
 
 /// An exclusive node of a closure.
@@ -281,26 +292,22 @@ pub fn compile_phases(
     if !react.is_empty() {
         phases.push((react, apply_nodes(world, types, ApplyPoint::AfterReact)));
     }
-    // The rank of the node that closes the step: after the one that opens it and the phases.
-    let mut last = 1;
-    for (decls, apply) in &phases {
-        last += to_u32(decls.len())? + 2 + to_u32(apply.stores.len())?;
-    }
-    let mut spec = GraphSpec {
-        nodes: vec![open_node(last)],
-    };
+    // The nodes of the phases first, each at its rank (one plus its place, after the node that
+    // opens the step); the node that opens is put before them once their count is known.
+    let mut spec = GraphSpec { nodes: Vec::new() };
     let mut systems = GraphSystems::new(world, types);
     for (decls, apply) in phases {
         for decl in decls {
-            // Each node's rank is its place in the graph.
-            let rank = NodeRank(to_u32(spec.nodes.len())?);
+            let rank = NodeRank(to_u32(spec.nodes.len())? + 1);
             let built = decl.build_for(&SystemSetup::new(world, types, rank))?;
             systems.add(rank, decl, &built)?;
             spec.nodes.push(built.into_node_spec());
         }
         apply.append_to(&mut spec);
     }
-    debug_assert_eq!(to_u32(spec.nodes.len()).ok(), Some(last));
+    // The rank of the node that closes the step: after the one that opens it and the phases.
+    let last = to_u32(spec.nodes.len())? + 1;
+    spec.nodes.insert(0, open_node(last));
     let played = Arc::new(AtomicU64::new(0));
     let until = Arc::new(AtomicU64::new(0));
     let mut ran = NodeSet::for_graph(GraphSlot(0), last + 1);

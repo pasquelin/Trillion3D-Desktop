@@ -1,17 +1,18 @@
-//! What a run dropped leaves (docs/design/ecs.md amendment 24 points 14 to 17): a run alone
+//! What a run dropped leaves (docs/design/ecs.md amendment 24 points 14 to 19): a run alone
 //! that fails keeps the queues of the events as they were, up to `retention_steps` in a row;
 //! a plan that was not due keeps nothing to take back; an abandon keeps the nodes before the
-//! last point of application of its step; the losses of a reader are never given back;
-//! giving back, at an abandon and at the step after it, allocates nothing.
+//! last point of application of its step, and takes back those after it; the losses of a
+//! reader are never given back; the step that fails, the abandon and the step after it
+//! allocate nothing.
 
 use core::sync::atomic::Ordering;
 use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, SystemDecl, codes};
 
 use crate::runner::{Machine, Runner};
 use crate::support::{
-    ADVANCE, COLLAPSE, CRUMBLE, HEAR_MEASURED, HEAR_MEASURED_FAILS, HEAR_RETIRED,
+    ADVANCE, BLOOM, COLLAPSE, CRUMBLE, HEAR_MEASURED, HEAR_MEASURED_FAILS, HEAR_RETIRED,
     HEAR_RETIRED_FAILS, HERALD, LISTEN, Outcome, SNAG, SNAG_FAILS, SPROUT, STALL, STALL_FAILS,
-    Wrapped, flock, healths, heard, lose_one_then_fail, rules, wrapped,
+    Wrapped, flock, healths, heard, lose_one_then_fail, readers, rules, wrapped,
 };
 
 #[test]
@@ -25,9 +26,12 @@ fn failed_run_alone_keeps_the_queues_of_the_events() -> Outcome {
         world.run(&LISTEN)?;
         world.add_event(key, &Wrapped { x: 1.0 })?;
         world.run_system_alone(&ADVANCE)?;
-        // A system run alone fails, a parallel one or an exclusive one: the queues do not turn,
-        // and the event is still read, nothing lost.
-        assert_eq!(world.run_system_alone(system).err(), Some(EcsError::Full));
+        // A system run alone fails, a parallel one or an exclusive one, as many times in a row
+        // as the world keeps queues: the queues do not turn, and the event is still read,
+        // nothing lost.
+        for _ in 0..rules().events_retention_steps {
+            assert_eq!(world.run_system_alone(system).err(), Some(EcsError::Full));
+        }
         world.run(&LISTEN)?;
         assert_eq!(heard(&world)?, 1, "{}", system.name);
         assert_eq!(world.status()?.events_lost, 0, "{}", system.name);
@@ -54,22 +58,25 @@ fn plan_not_due_in_an_abandoned_step_takes_nothing_back() -> Outcome {
     Ok(())
 }
 
-/// The allocations of a round: an event; a step whose inbox reads it, keeps its reader, then
-/// fails; then, measured, the abandon that gives the reader back and the step after it, which
+/// The allocations of a round, each measured: an event; a step whose inbox reads it, keeps
+/// its reader, then fails; the abandon that gives the reader back; the step after it, which
 /// takes it back and reads the event again.
-fn round(machine: &mut Machine<'_>) -> Result<(u64, u64), Box<dyn std::error::Error>> {
+fn round(machine: &mut Machine<'_>) -> Result<(u64, u64, u64), Box<dyn std::error::Error>> {
     let key = wrapped(machine.world()?)?;
     let read = heard(machine.world()?)?;
     machine.world()?.add_event(key, &Wrapped { x: 2.0 })?;
     HEAR_MEASURED_FAILS.store(true, Ordering::Release);
-    machine.play_failing(1, codes::FULL)?;
+    let mut failed = Ok(());
+    let in_failed =
+        allocation_counter::measure(|| failed = machine.play_failing(1, codes::FULL)).count_total;
+    failed?;
     let world = machine.world()?;
     let in_abandon = allocation_counter::measure(|| world.abandon_step()).count_total;
     let mut again = Ok(());
     let in_again = allocation_counter::measure(|| again = machine.play(1)).count_total;
     again?;
     assert_eq!(heard(machine.world()?)?, read + 1);
-    Ok((in_abandon, in_again))
+    Ok((in_failed, in_abandon, in_again))
 }
 
 #[test]
@@ -78,15 +85,14 @@ fn giving_back_allocates_nothing() -> Outcome {
     let world = flock(0)?.into_world();
     let mut machine = Machine::new(&mut runner, world, &[&HEAR_MEASURED])?;
     // Zero workers: every node of the lot runs on this thread. The first rounds make the room
-    // of the queues of the events and of the lanes; past them, the abandon that gives back and
-    // the step that takes back and reads again allocate nothing. (The step that fails is not
-    // measured: the scheduler names its fault, on the path of a failed run only; its inbox
-    // keeps its reader as every step's does, measured in the step after.)
+    // of the queues of the events and of the lanes, and name the code of the fault once; past
+    // them, the step that fails, the abandon that gives back and the step that takes back and
+    // reads again allocate nothing.
     for _ in 0..3 {
         round(&mut machine)?;
     }
     for _ in 0..3 {
-        assert_eq!(round(&mut machine)?, (0, 0));
+        assert_eq!(round(&mut machine)?, (0, 0, 0));
     }
     machine.release()?;
     Ok(())
@@ -98,16 +104,19 @@ fn abandon_keeps_the_nodes_before_the_point_applied() -> Outcome {
     let mut world = flock(1)?.into_world();
     let reader = world.add_event_reader::<Wrapped>("test.direct")?;
     // `simulate`: the herald sends an event and the sprout makes an entity, both at their
-    // first run; the point after them applies both. `react`: a system that fails after it.
-    let mut machine = Machine::with_phases(&mut runner, world, &[&HERALD, &SPROUT], &[&STALL])?;
+    // first run; the point after them applies both. `react`: the bloom makes an entity at its
+    // first run, then a system fails, before the point after them.
+    let mut machine =
+        Machine::with_phases(&mut runner, world, &[&HERALD, &SPROUT], &[&BLOOM, &STALL])?;
     STALL_FAILS.store(true, Ordering::Release);
     machine.play_failing(1, codes::FULL)?;
     machine.world()?.abandon_step();
     // The next step: the nodes before the point applied keep their run, and make neither the
-    // entity nor the event again.
+    // entity nor the event again; the bloom, after it, is taken back and makes its entity
+    // again, which its abandoned run had only recorded.
     machine.play(1)?;
     let world = machine.world()?;
-    assert_eq!(healths(world)?, 1);
+    assert_eq!(healths(world)?, 2);
     assert_eq!(world.event_inbox::<Wrapped>(reader)?.for_each(|_| {}), 1);
     assert_eq!(world.status()?.events_lost, 0);
     machine.release()?;
@@ -150,6 +159,7 @@ fn losses_are_never_given_back() -> Outcome {
     let types = world.types().clone();
     let none = GraphSystems::new(world.id(), &types);
     world.prepare_systems(GraphSlot::TESTS, &none)?;
+    assert_eq!(readers(&world)?, 0);
     assert_eq!(world.status()?.events_lost, 1);
     Ok(())
 }
