@@ -480,11 +480,8 @@ impl<'r> Machine<'r> {
 
     /// The world, between two lots.
     pub fn world(&mut self) -> Result<&mut World, Box<dyn std::error::Error>> {
-        Ok(self
-            .world
-            .as_mut()
-            .and_then(|input| input.as_any_mut().downcast_mut::<World>())
-            .ok_or("the world is in a lot")?)
+        let input = self.world.as_mut().ok_or("the world is in a lot")?;
+        Ok(world_back(&mut **input)?)
     }
 }
 

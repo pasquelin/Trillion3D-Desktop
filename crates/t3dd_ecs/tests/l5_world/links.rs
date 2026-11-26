@@ -284,11 +284,7 @@ static UNSAID_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
 
 /// Checks that the types of `set` are refused at the freeze: for the type `ty`, by a reason
 /// that holds `because`, with the declared code of a refused declaration.
-fn refused_at_the_freeze(
-    set: &'static t3dd_ecs::ComponentSet,
-    ty: &str,
-    because: &str,
-) -> Outcome {
+fn refused_at_the_freeze(set: &'static t3dd_ecs::ComponentSet, ty: &str, because: &str) -> Outcome {
     let refused = crate::support::types_of(&[set]).err();
     let Some(EcsError::DeclarationRefused { ty: named, reason }) = refused else {
         return Err(format!("not refused: {refused:?}").into());

@@ -528,11 +528,7 @@ mod tests {
         let facts = EcsFacts {
             l1d_bytes: Some(128 * KIB),
             page_bytes: 4 * KIB,
-            allowed_bytes: 1 << 34,
-            returns_to_system: true,
-            memory_budget_bytes: 1 << 33,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
+            ..unread_cache_facts()
         };
         let mut rules = EcsRules::with_rules(facts);
         // The default is not set: derived at one half of the cache.

@@ -125,6 +125,12 @@ source when its target is destroyed is part of its declaration:
 An ordered link (`with_ordered_relation`) keeps the sources of a target sorted by a key of
 order read in the payload: changing the key moves the source among its siblings.
 
+When the types are frozen, three declarations of a link are refused, each with its reason
+(`ecs.declaration_refused`), so that an order is never lost in silence: a link said ordered
+without a key of order (`with_relation` with `ordered: true`), a key of order read in another
+type than the component itself, and a key of order on a link that does not say it is
+ordered.
+
 ## Creation batches
 
 A loader fills a `CreationBatch` off the frame: sections of entities that share the same

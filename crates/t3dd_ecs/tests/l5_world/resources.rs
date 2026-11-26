@@ -578,9 +578,11 @@ fn settings_copies_allocate_nothing() -> Outcome {
     let mut delta = delta_of(3, "three")?;
     world.open_step(step(base))?;
     world.enter_node(WorldVersion(base + 1))?;
-    let allocations = allocation_counter::measure(|| world.apply_delta(&mut delta)).count_total;
+    let info = allocation_counter::measure(|| world.apply_delta(&mut delta));
     world.written_in(step(base), &ran());
-    assert_eq!(allocations, 0);
+    // Nothing allocated, and nothing freed: the old text leaves in the buffer of the delta,
+    // freed off the frame when the delta goes.
+    assert_eq!((info.count_total, info.count_current), (0, 0));
     let mut copied = (SettingValue::Unsigned(0), SettingValue::Empty);
     world.with_settings(GameSettings::DECL, &mut |copy, _| {
         copied = (copy.read(FieldIndex(0)), copy.read(FieldIndex(1)));
