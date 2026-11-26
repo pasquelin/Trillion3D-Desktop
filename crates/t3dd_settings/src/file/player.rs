@@ -170,6 +170,7 @@ pub fn parse_player_file(
                 code: codes::FILE_VERSION_TOO_NEW,
                 at: FilePosition { line: 1, column: 1 },
                 message: Box::from(TOO_NEW),
+                key: None,
             });
             kept.too_new = true;
             return (parsed, kept);
@@ -358,18 +359,26 @@ impl Reading<'_, '_> {
                 at,
             });
         };
+        let index = self.values.index();
+        let looked = index.lookup(name);
         if key_token.duplicate {
-            // Kept as written, after the first: said, never lost.
-            parsed.errors.push(self.lines.error(
-                codes::FILE_INVALID,
-                key_token.span,
-                written_twice(name),
-            ));
+            // Kept as written, after the first: said, never lost; the error names the setting
+            // when it is one.
+            let message = written_twice(name);
+            let error = match looked {
+                Lookup::Found { key, .. } => {
+                    self.lines
+                        .entry_error(key, codes::FILE_INVALID, key_token.span, message)
+                }
+                _ => self
+                    .lines
+                    .error(codes::FILE_INVALID, key_token.span, message),
+            };
+            parsed.errors.push(error);
             keep(KeptReason::Refused(codes::FILE_INVALID), None);
             return;
         }
-        let index = self.values.index();
-        let (setting, renamed) = match index.lookup(name) {
+        let (setting, renamed) = match looked {
             Lookup::Found { key, renamed } => (key, renamed),
             Lookup::ModuleAbsent(_) => {
                 parsed.kept.push(KeptEntry {
@@ -392,15 +401,17 @@ impl Reading<'_, '_> {
         if let Some(decl) = index.decl(setting)
             && let Some((code, message)) = source_refusal(name, decl, self.source)
         {
-            parsed
-                .errors
-                .push(self.lines.error(code, key_token.span, message));
+            parsed.errors.push(
+                self.lines
+                    .entry_error(setting, code, key_token.span, message),
+            );
             keep(KeptReason::Refused(code), Some(setting));
             return;
         }
         // A number past what a setting holds refuses its entry alone.
         if let Some(span) = document.out_of_range(key + 1) {
-            parsed.errors.push(self.lines.error(
+            parsed.errors.push(self.lines.entry_error(
+                setting,
                 codes::OUT_OF_RANGE,
                 span,
                 format!(
@@ -435,9 +446,12 @@ impl Reading<'_, '_> {
             None => {
                 let code = errors.first().map_or(codes::WRONG_TYPE, |error| error.code);
                 for error in errors {
-                    parsed
-                        .errors
-                        .push(self.lines.error(error.code, error.span, error.message));
+                    parsed.errors.push(self.lines.entry_error(
+                        setting,
+                        error.code,
+                        error.span,
+                        error.message,
+                    ));
                 }
                 keep(KeptReason::Refused(code), Some(setting));
             }

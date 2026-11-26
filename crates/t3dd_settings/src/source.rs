@@ -162,6 +162,9 @@ pub struct FileError {
     pub at: FilePosition,
     /// What, for a person.
     pub message: Box<str>,
+    /// The setting whose entry is refused, when the error is one entry's: what a caller names
+    /// the refusal by, never read back from the message.
+    pub key: Option<SettingKey>,
 }
 
 /// An entry of a domain of a module absent from the project: kept in the file, not
@@ -230,6 +233,7 @@ impl ParsedSettingsFile {
                 code: codes::UNKNOWN,
                 at,
                 message: Box::from(name),
+                key: None,
             }),
         }
     }
@@ -379,6 +383,7 @@ pub fn prepare_source(old: &SourceSnapshot, new: ParsedSettingsFile) -> Prepared
                 code: codes::FILE_INVALID,
                 at: entry.at,
                 message: Box::from("the setting is given twice"),
+                key: Some(entry.key),
             });
             continue;
         }

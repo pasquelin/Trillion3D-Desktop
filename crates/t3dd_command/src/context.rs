@@ -15,7 +15,9 @@ use crate::error::CommandError;
 use crate::history::StepSink;
 use crate::ids::{DocumentId, GestureId, StepScope};
 use crate::jobs::JobControl;
-use crate::persist::{FileWrite, StorageCalls, StorageLog, WrittenFiles};
+use crate::persist::{
+    FileWrite, RemovedFile, RemovedFiles, StorageCalls, StorageLog, StoragePath, WrittenFiles, io,
+};
 use crate::play::PlayStamp;
 use crate::registry::Registry;
 
@@ -114,6 +116,66 @@ fn planned_write(
     planned
 }
 
+/// What a write or a removal of files settled on the way, said the one way for every context
+/// that writes: the interrupted writes resumed (a warning, and a record each in the name of
+/// `call`), the resume records that could not be read, the old copies left.
+fn say_settled(
+    settled: &Settled<'_>,
+    registry: &Registry,
+    call: &SettledCall,
+    warn: &mut dyn FnMut(ErrorCode),
+) {
+    if !settled.resumed.is_empty() {
+        warn(codes::WRITE_INTERRUPTED);
+    }
+    if !settled.unreadable_records.is_empty() {
+        warn(codes::RECORD_UNREADABLE);
+    }
+    if !settled.copies_left.is_empty() {
+        warn(codes::IO_FAILED);
+    }
+    for outcome in settled.resumed {
+        registry.write_resumed(call.track, call.tick, call.invocation, outcome);
+    }
+}
+
+/// What a write or a removal of files settled on the way, borrowed from its answer.
+struct Settled<'w> {
+    /// The interrupted writes resumed.
+    resumed: &'w [crate::persist::ResumeOutcome],
+    /// The resume records that could not be read.
+    unreadable_records: &'w [String],
+    /// The old kept copies left.
+    copies_left: &'w [StoragePath],
+}
+
+impl<'w> Settled<'w> {
+    /// What a write settled.
+    fn of_write(written: &'w WrittenFiles) -> Self {
+        Self {
+            resumed: &written.resumed,
+            unreadable_records: &written.unreadable_records,
+            copies_left: &written.copies_left,
+        }
+    }
+
+    /// What a removal settled.
+    fn of_removal(removed: &'w RemovedFiles) -> Self {
+        Self {
+            resumed: &removed.resumed,
+            unreadable_records: &removed.unreadable_records,
+            copies_left: &removed.copies_left,
+        }
+    }
+}
+
+/// The call a resumed write is recorded in the name of.
+struct SettledCall {
+    track: TrackId,
+    tick: TickIndex,
+    invocation: crate::ids::InvocationId,
+}
+
 /// The world of a context that may have none, or the error that says so.
 fn world_or_refuse<'s>(
     world: &'s mut Option<&mut dyn WorldAccess>,
@@ -149,7 +211,7 @@ pub struct CallSite<'a> {
     pub(crate) prepared: Option<&'a mut crate::envelope::PreparedCall>,
 }
 
-impl CallSite<'_> {
+impl<'a> CallSite<'a> {
     /// The files (docs/design/commandes.md §3.18.7). In a job, through the log of this
     /// handler; on a thread of a frame there are none: the call goes on as a job, where the
     /// handler runs again from its start. A handler therefore reaches its files before it
@@ -162,8 +224,10 @@ impl CallSite<'_> {
         }
     }
 
-    /// The registry, for the commands of the registry itself.
-    pub fn registry(&self) -> &Registry {
+    /// The registry, for the commands of the registry itself: for the whole life of the
+    /// call, what a handler reads of it (a state published) is borrowed while it also uses
+    /// its context.
+    pub fn registry(&self) -> &'a Registry {
         self.registry
     }
 
@@ -249,8 +313,8 @@ impl<'a> ControlCtx<'a> {
         &mut self.site
     }
 
-    /// The registry.
-    pub fn registry(&self) -> &Registry {
+    /// The registry, for the whole life of the call (see `CallSite::registry`).
+    pub fn registry(&self) -> &'a Registry {
         self.site.registry
     }
 
@@ -401,30 +465,21 @@ impl<'a> PersistCtx<'a> {
             return Ok(planned_write(self.site.prepared.as_deref_mut(), files));
         }
         let written = registry.replace_files(&mut self.site.files()?, files)?;
-        if !written.resumed.is_empty() {
-            self.site.warn(codes::WRITE_INTERRUPTED);
-        }
-        if !written.unreadable_records.is_empty() {
-            self.site.warn(codes::RECORD_UNREADABLE);
-        }
-        if !written.copies_left.is_empty() {
-            self.site.warn(codes::IO_FAILED);
-        }
-        for outcome in &written.resumed {
-            registry.write_resumed(
-                self.site.track,
-                self.site.tick,
-                self.site.invocation,
-                outcome,
-            );
-        }
+        let call = SettledCall {
+            track: self.site.track,
+            tick: self.site.tick,
+            invocation: self.site.invocation,
+        };
+        say_settled(&Settled::of_write(&written), registry, &call, &mut |code| {
+            self.site.warn(code)
+        });
         Ok(written)
     }
 
     /// The case of one file.
     pub fn replace_file(
         &mut self,
-        path: &crate::persist::StoragePath,
+        path: &StoragePath,
         bytes: &[u8],
     ) -> Result<WrittenFiles, CommandError> {
         self.replace_files(&[FileWrite { path, bytes }])
@@ -527,7 +582,7 @@ pub struct JobCtx<'a> {
     pub(crate) prepared: Option<&'a mut crate::envelope::PreparedCall>,
 }
 
-impl JobCtx<'_> {
+impl<'a> JobCtx<'a> {
     /// Whether a cancellation was asked: the job stops between two steps.
     pub fn is_cancelled(&self) -> bool {
         self.control.is_cancelled(self.registry)
@@ -612,28 +667,57 @@ impl JobCtx<'_> {
         }
         let registry = self.registry;
         let written = registry.replace_files(&mut self.files(), files)?;
-        if !written.resumed.is_empty() {
-            self.warnings.push(codes::WRITE_INTERRUPTED);
-        }
-        if !written.unreadable_records.is_empty() {
-            self.warnings.push(codes::RECORD_UNREADABLE);
-        }
-        if !written.copies_left.is_empty() {
-            self.warnings.push(codes::IO_FAILED);
-        }
-        for outcome in &written.resumed {
-            registry.write_resumed(
-                self.control.track,
-                t3dd_base::TickIndex(0),
-                self.control.invocation,
-                outcome,
-            );
-        }
+        self.job_settled(&Settled::of_write(&written));
         Ok(written)
     }
 
-    /// The registry.
-    pub fn registry(&self) -> &Registry {
+    /// Removes files, for a job of class `persist`, the last version of each kept in the
+    /// common store of copies (`persist::remove_files`). In a dry run nothing is touched: the
+    /// answer names the files that exist, without copies (`RemovedFiles::dry_run`), and so
+    /// does the plan.
+    pub fn remove_files(&mut self, paths: &[&StoragePath]) -> Result<RemovedFiles, CommandError> {
+        if self.dry_run() {
+            let mut planned = RemovedFiles {
+                dry_run: true,
+                ..RemovedFiles::default()
+            };
+            for path in paths {
+                if self.files().exists(path).map_err(io)? {
+                    planned.files.push(RemovedFile {
+                        path: (*path).clone(),
+                        backup: None,
+                    });
+                }
+            }
+            if let Some(prepared) = self.prepared.as_deref_mut() {
+                prepared
+                    .staged_removals
+                    .extend(planned.files.iter().map(|file| file.path.clone()));
+            }
+            return Ok(planned);
+        }
+        let registry = self.registry;
+        let removed = registry.remove_files(&mut self.files(), paths)?;
+        self.job_settled(&Settled::of_removal(&removed));
+        Ok(removed)
+    }
+
+    /// What a write or a removal of files of the job settled on the way (`say_settled`).
+    fn job_settled(&mut self, settled: &Settled<'_>) {
+        let call = SettledCall {
+            track: self.control.track,
+            tick: t3dd_base::TickIndex(0),
+            invocation: self.control.invocation,
+        };
+        let warnings = &mut *self.warnings;
+        say_settled(settled, self.registry, &call, &mut |code| {
+            warnings.push(code)
+        });
+    }
+
+    /// The registry, for the whole life of the context: what a job reads of it (a catalogue
+    /// published) is borrowed while the job also uses its files.
+    pub fn registry(&self) -> &'a Registry {
         self.registry
     }
 }

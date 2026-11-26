@@ -254,6 +254,25 @@ fn foundation_set_has_no_module() -> Result<(), String> {
 }
 
 #[test]
+fn a_family_of_codes_is_written_as_its_path() -> Result<(), String> {
+    let code = written(
+        module(),
+        one_command(
+            quote!(
+                name = "demo.sim.step",
+                effect = control,
+                errors = codes::SIM,
+                example(args = "{}")
+            ),
+            control_step(),
+        ),
+    )?;
+    // The constant itself, shared by the commands that name it: never its codes one by one.
+    holds(&code, "errors : codes :: SIM ,")?;
+    lacks(&code, "errors : & [")
+}
+
+#[test]
 fn names_follow_grammar() -> Result<(), String> {
     let code = written(
         module(),
@@ -968,6 +987,14 @@ fn keys_stand_in_their_place() -> Result<(), String> {
         (
             quote!(phase = later),
             "this is a phase: `immediate`, `frame_boundary` or `background`",
+        ),
+        (
+            quote!(errors = "demo.not_paused"),
+            "a family of codes is the path of a constant `&[&ErrorCode]`: `errors = FAMILY`",
+        ),
+        (
+            quote!(errors(codes::NOT_PAUSED), errors = codes::SIM),
+            "this key is given twice",
         ),
         (
             quote!(errors("demo.not_paused")),

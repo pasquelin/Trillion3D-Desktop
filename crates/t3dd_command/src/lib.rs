@@ -150,9 +150,9 @@ pub use pair_queue::{PairConsumer, PairQueue, PairSlot};
 #[cfg(not(target_family = "wasm"))]
 pub use persist::NativeFiles;
 pub use persist::{
-    FileWrite, MemoryStorage, StorageAnswer, StorageBackend, StorageCalls, StorageError,
-    StorageLog, StorageOp, StoragePath, StorageResult, StorageRoot, StorageStart, StorageTicket,
-    StorageWake, WrittenFile, WrittenFiles,
+    FileWrite, MemoryStorage, RemovedFile, RemovedFiles, StorageAnswer, StorageBackend,
+    StorageCalls, StorageError, StorageLog, StorageOp, StoragePath, StorageResult, StorageRoot,
+    StorageStart, StorageTicket, StorageWake, WrittenFile, WrittenFiles,
 };
 pub use play::{
     Admission, AudioClockId, DUPLICATE_WINDOW, DateKind, DateTarget, LatePolicy, PlayBindings,

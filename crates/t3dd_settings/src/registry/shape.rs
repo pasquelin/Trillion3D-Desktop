@@ -114,7 +114,26 @@ impl ProfileCompiler {
         if !(new || prepared.shape_changed || prepared.moved) {
             return;
         }
-        shadow.own.clone_from(own);
+        prepared.shape = Some(Box::new(self.recompile(own)));
+    }
+
+    /// Compiles again the shape of the files it holds, as they are, no file taken in, with the
+    /// settings of the registry `own` as they are now: off the frame, without a copy of a file.
+    pub fn recompile(&mut self, own: &RegistrySettings) -> CompiledShape {
+        self.shadow.own.clone_from(own);
+        self.compile_held()
+    }
+
+    /// Takes `own`, the settings of the registry, for its next compilation: moved in, never
+    /// copied again (a compiler made for one compilation, off the frame).
+    pub(crate) fn hold_own(&mut self, own: RegistrySettings) {
+        self.shadow.own = own;
+    }
+
+    /// Compiles again the shape of the files it holds, with the settings of the registry it
+    /// holds.
+    pub(crate) fn compile_held(&mut self) -> CompiledShape {
+        let shadow = &mut self.shadow;
         let mut notes = shadow.compile_profiles();
         notes.extend(shadow.rank_platforms());
         let ranks = shadow
@@ -122,12 +141,13 @@ impl ProfileCompiler {
             .iter()
             .map(|platform| (platform.name, platform.rank))
             .collect();
-        prepared.shape = Some(Box::new(CompiledShape {
+        let shape = CompiledShape {
             book: core::mem::take(&mut shadow.book),
             ranks,
             notes,
-        }));
+        };
         shadow.leaving.clear();
+        shape
     }
 }
 
