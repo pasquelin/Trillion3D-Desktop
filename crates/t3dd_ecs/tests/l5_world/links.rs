@@ -282,45 +282,45 @@ static UNSAID_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
     components: &[<Unsaid as t3dd_ecs::Component>::DECL],
 };
 
-/// The type and the reason of the refusal of the types of `set` at the freeze, checked to
-/// carry the declared code of a refused declaration.
+/// Checks that the types of `set` are refused at the freeze: for the type `ty`, by a reason
+/// that holds `because`, with the declared code of a refused declaration.
 fn refused_at_the_freeze(
     set: &'static t3dd_ecs::ComponentSet,
-) -> Result<(&'static str, &'static str), Box<dyn std::error::Error>> {
+    ty: &str,
+    because: &str,
+) -> Outcome {
     let refused = crate::support::types_of(&[set]).err();
-    let Some(EcsError::DeclarationRefused { ty, reason }) = refused else {
+    let Some(EcsError::DeclarationRefused { ty: named, reason }) = refused else {
         return Err(format!("not refused: {refused:?}").into());
     };
+    assert_eq!(named, ty);
+    assert!(reason.contains(because), "{reason}");
     assert_eq!(
-        t3dd_base::HasErrorCode::code(&EcsError::DeclarationRefused { ty, reason }),
+        t3dd_base::HasErrorCode::code(&EcsError::DeclarationRefused { ty: named, reason }),
         t3dd_ecs::codes::DECLARATION_REFUSED
     );
-    Ok((ty, reason))
+    Ok(())
 }
 
 #[test]
 fn an_ordered_link_without_a_key_of_order_is_refused_at_the_freeze() -> Outcome {
-    let (ty, reason) = refused_at_the_freeze(&RANK_TYPES)?;
-    assert_eq!(ty, "rank.ranked");
-    assert!(reason.contains("with_ordered_relation"), "{reason}");
-    Ok(())
+    refused_at_the_freeze(&RANK_TYPES, "rank.ranked", "with_ordered_relation")
 }
 
 #[test]
 fn a_key_of_order_of_another_type_is_refused_at_the_freeze() -> Outcome {
-    let (ty, reason) = refused_at_the_freeze(&BORROW_TYPES)?;
-    assert_eq!(ty, "borrow.borrowed");
-    assert!(
-        reason.contains("the type of the component itself"),
-        "{reason}"
-    );
-    Ok(())
+    refused_at_the_freeze(
+        &BORROW_TYPES,
+        "borrow.borrowed",
+        "the type of the component itself",
+    )
 }
 
 #[test]
 fn a_key_of_order_on_a_link_not_said_ordered_is_refused_at_the_freeze() -> Outcome {
-    let (ty, reason) = refused_at_the_freeze(&UNSAID_TYPES)?;
-    assert_eq!(ty, "unsaid.unsaid");
-    assert!(reason.contains("its declaration must say so"), "{reason}");
-    Ok(())
+    refused_at_the_freeze(
+        &UNSAID_TYPES,
+        "unsaid.unsaid",
+        "its declaration must say so",
+    )
 }
