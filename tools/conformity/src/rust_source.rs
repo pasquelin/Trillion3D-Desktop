@@ -62,21 +62,28 @@ pub struct Unreadable {
 
 /// The extension of a file of Rust.
 const RUST_EXTENSION: &str = ".rs";
-/// The attributes the reading looks for, each as it is written and raw (`r#allow` is
-/// `allow`): compared to an identifier without a text of its own. The attribute that lowers a
-/// lint level, the one that expects a lint, the one that gives the file of a module, and the
-/// condition that holds attributes.
+// The words the reading looks for, each as it is written and raw (`r#allow` is `allow`):
+// compared to an identifier without a text of its own. A keyword written raw (`r#unsafe`) is
+// an identifier, not the keyword.
+/// The attribute that lowers a lint level.
 const ALLOW: [&str; 2] = ["allow", "r#allow"];
+/// The attribute that expects a lint, with its reason.
 const EXPECT: [&str; 2] = ["expect", "r#expect"];
+/// The attribute that gives the file of a module.
 const PATH: [&str; 2] = ["path", "r#path"];
+/// The condition that holds attributes.
 const CFG_ATTR: [&str; 2] = ["cfg_attr", "r#cfg_attr"];
 /// The attributes that set a lint level, or hold one: read in the content of a call of a
 /// macro.
 const LINT_ATTRIBUTES: [[&str; 2]; 3] = [ALLOW, EXPECT, CFG_ATTR];
-/// The words of the paths and macros the reading looks for, each as it is written and raw
-/// (`r#mem` is `mem`); a keyword written raw (`r#unsafe`) is an identifier, not the keyword.
+/// The attributes read by `syn`: every other one (`doc`, `derive`, `cfg`…) finds nothing, and
+/// is left to the reading of its tokens.
+const READ_ATTRIBUTES: [[&str; 2]; 4] = [ALLOW, EXPECT, PATH, CFG_ATTR];
+/// The module of `forget`.
 const MEM: [&str; 2] = ["mem", "r#mem"];
+/// The function that skips the drop of a value.
 const FORGET: [&str; 2] = ["forget", "r#forget"];
+/// The macro that brings in the text of a file.
 const INCLUDE: [&str; 2] = ["include", "r#include"];
 /// The keywords that may stand before `!` in an expression (`if !(…)`): no name of a macro.
 const EXPRESSION_KEYWORDS: [&str; 7] = ["if", "while", "match", "return", "break", "in", "yield"];
@@ -106,7 +113,7 @@ pub fn read(text: &str) -> Result<Reading, Unreadable> {
             unchecked_in_text: text.contains(UNCHECKED_SUFFIX),
             ..Reading::default()
         };
-        walk(tokens, false, &mut reading);
+        walk(tokens, Content::Plain, &mut reading);
         reading
     });
     // Every token of the file is gone: the positions this thread kept for it are let go, so
@@ -120,18 +127,29 @@ fn line_of(span: Span) -> u32 {
     u32::try_from(span.start().line).unwrap_or(u32::MAX)
 }
 
-/// Reads the tokens of `stream`, and of every group in it; `macro_content` when they are the
-/// content of a call of a macro, whose first element is read also as an attribute
-/// ([`read_macro_content`]).
-fn walk(stream: TokenStream, macro_content: bool, reading: &mut Reading) {
+/// What the tokens of a group are, for what is read of them before their tokens one by one.
+#[derive(Clone, Copy)]
+enum Content {
+    /// Tokens of code.
+    Plain,
+    /// The content of a call of a macro, whose first element is read also as an attribute
+    /// ([`read_macro_content`]).
+    MacroCall,
+    /// An attribute, the tokens between its brackets ([`attribute`]).
+    Attribute,
+}
+
+/// Reads the tokens of `stream`, and of every group in it; `content` says what they are.
+fn walk(stream: TokenStream, content: Content, reading: &mut Reading) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    if macro_content {
-        read_macro_content(&tokens, reading);
+    match content {
+        Content::Plain => {}
+        Content::MacroCall => read_macro_content(&tokens, reading),
+        Content::Attribute => attribute(&tokens, reading),
     }
     for (at, token) in tokens.iter().enumerate() {
         reading.line = line_of(token.span());
         let next = tokens.get(at + 1);
-        let after_next = tokens.get(at + 2);
         match token {
             TokenTree::Ident(ident) => ident_hatches(ident, &tokens, at, reading),
             TokenTree::Punct(punct) if punct.as_char() == '*' => {
@@ -141,24 +159,17 @@ fn walk(stream: TokenStream, macro_content: bool, reading: &mut Reading) {
                     reading.hatch("raw-pointer", format!("a raw pointer `*{ident}`"));
                 }
             }
-            TokenTree::Punct(punct) if punct.as_char() == '#' => {
-                let brackets = match (next, after_next) {
-                    (Some(TokenTree::Group(group)), _) => Some(group),
-                    (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group)))
-                        if bang.as_char() == '!' =>
-                    {
-                        Some(group)
-                    }
-                    _ => None,
-                };
-                if let Some(group) = brackets
-                    && group.delimiter() == Delimiter::Bracket
-                {
-                    attribute(group.stream(), reading);
-                }
-            }
             TokenTree::Group(group) => {
-                walk(group.stream(), is_macro_call(&tokens, at), reading);
+                let content = if is_macro_call(&tokens, at) {
+                    Content::MacroCall
+                } else if let Some(line) = attribute_line(&tokens, at) {
+                    // A finding of an attribute says the line of its `#`.
+                    reading.line = line;
+                    Content::Attribute
+                } else {
+                    Content::Plain
+                };
+                walk(group.stream(), content, reading);
             }
             TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
@@ -172,6 +183,25 @@ fn is_macro_call(tokens: &[TokenTree], at: usize) -> bool {
     let before = |back: usize| at.checked_sub(back).and_then(|place| tokens.get(place));
     matches!(before(1), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
         && matches!(before(2), Some(TokenTree::Ident(name)) if !is_one_of(name, &EXPRESSION_KEYWORDS))
+}
+
+/// When the group at `at` of `tokens` is an attribute, brackets after `#` or `#!`: the line of
+/// its `#`.
+fn attribute_line(tokens: &[TokenTree], at: usize) -> Option<u32> {
+    let before = |back: usize| at.checked_sub(back).and_then(|place| tokens.get(place));
+    let is_punct = |token: Option<&TokenTree>, wanted: char| matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == wanted);
+    if !matches!(tokens.get(at), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
+    {
+        return None;
+    }
+    let hash = if is_punct(before(1), '#') {
+        before(1)
+    } else if is_punct(before(1), '!') && is_punct(before(2), '#') {
+        before(2)
+    } else {
+        None
+    };
+    hash.map(|hash| line_of(hash.span()))
 }
 
 /// Whether `ident` is one of `words`, compared without a text of its own.
@@ -298,31 +328,36 @@ fn is_path_separator(first: Option<&TokenTree>, second: Option<&TokenTree>) -> b
     colon(first) && colon(second)
 }
 
-/// Reads one attribute, the tokens between its brackets, as a meta item. Its tokens are read
-/// like any other by the loop of [`walk`], which reaches its group right after its `#`.
-fn attribute(stream: TokenStream, reading: &mut Reading) {
-    match syn::parse2::<Meta>(stream.clone()) {
+/// Reads one attribute, `tokens`, those between its brackets, as a meta item, when its first
+/// word is one of [`READ_ATTRIBUTES`]: any other finds nothing, and is not given to `syn`, so
+/// that a line of documentation (`#[doc = "…"]`) costs no reading of its own. Its tokens are
+/// read like any other by the loop of [`walk`].
+fn attribute(tokens: &[TokenTree], reading: &mut Reading) {
+    let Some(TokenTree::Ident(ident)) = tokens.first() else {
+        return;
+    };
+    if !READ_ATTRIBUTES.iter().any(|words| is_one_of(ident, words)) {
+        return;
+    }
+    match syn::parse2::<Meta>(tokens.iter().cloned().collect()) {
         Ok(meta) => meta_item(&meta, reading),
+        // An attribute `syn` cannot read as a meta item: its first word still says what it
+        // is, and a lint level without a reason it can see is refused.
         Err(_) => {
-            // An attribute `syn` cannot read as a meta item: its first word still says what it
-            // is, and a lint level without a reason it can see is refused.
-            if let Some(TokenTree::Ident(ident)) = stream.into_iter().next() {
-                if is_one_of(&ident, &ALLOW) {
-                    reading.hatch("allow-attribute", "`#[allow]`".to_owned());
-                } else if is_one_of(&ident, &EXPECT) {
-                    reading.hatch(
-                        "expect-without-reason",
-                        "`#[expect]` the check cannot read".to_owned(),
-                    );
-                }
+            if is_one_of(ident, &ALLOW) {
+                reading.hatch("allow-attribute", "`#[allow]`".to_owned());
+            } else if is_one_of(ident, &EXPECT) {
+                reading.hatch(
+                    "expect-without-reason",
+                    "`#[expect]` the check cannot read".to_owned(),
+                );
             }
         }
     }
 }
 
-/// Reads one meta item of an attribute, or of what a macro takes first and may make one. Each
-/// line of documentation is one (`#[doc = "…"]`): its name is compared without a text of its
-/// own.
+/// Reads one meta item of an attribute, or of what a macro takes first and may make one: its
+/// name is compared without a text of its own.
 fn meta_item(meta: &Meta, reading: &mut Reading) {
     let Some(name) = meta.path().get_ident() else {
         return;
@@ -493,6 +528,14 @@ mod tests {
             word(&["al", "low"])
         );
         assert_eq!(lines(&text), [("unsafe-code", 4), ("allow-attribute", 7)]);
+        // The line of the `#`, when its brackets open on another one.
+        let allow = word(&["al", "low"]);
+        assert_eq!(
+            lines(&format!(
+                "#\n[{allow}(x)]\nfn g() {{}}\n#!\n\n[{allow}(y)]\n"
+            )),
+            [("allow-attribute", 1), ("allow-attribute", 4)]
+        );
     }
 
     /// What a macro takes first, read as an attribute, is refused once, at the line of its word;
@@ -536,10 +579,6 @@ mod tests {
             whats(&format!("let x: r#{part} = y;")),
             [format!("`{part}`")]
         );
-        assert_eq!(
-            kinds(&format!("#[r#{} + 1] fn f() {{}}", word(&["al", "low"]))),
-            ["allow-attribute"]
-        );
     }
 
     /// Each attribute the reading looks for is found written raw too, its name compared
@@ -549,6 +588,10 @@ mod tests {
         let allow = word(&["al", "low"]);
         assert_eq!(
             kinds(&format!("#[r#{allow}(dead_code)] fn f() {{}}")),
+            ["allow-attribute"]
+        );
+        assert_eq!(
+            kinds(&format!("#[r#{allow} + 1] fn f() {{}}")),
             ["allow-attribute"]
         );
         assert_eq!(
