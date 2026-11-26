@@ -109,18 +109,69 @@ pub fn game_point(root: &Path, game: &str) -> Result<GamePoint> {
     })
 }
 
+/// What separates the parts of a path of Rust.
+const PATH_SEPARATOR: &str = "::";
+
+/// The identity of a constant, whatever path names it: its crate, the type of its `impl` when it
+/// has one, and its name. A constant listed by its module (`t3dd_reflect::pattern_syntax::MOST`)
+/// and read by a declaration through the re-export at the root of its crate (`t3dd_reflect::MOST`)
+/// is the same constant (workspace.md, amendment 16, point 6 (d)).
+fn identity(crate_name: &str, owner: Option<&str>, name: &str) -> String {
+    let mut parts = vec![crate_name];
+    parts.extend(owner);
+    parts.push(name);
+    parts.join(PATH_SEPARATOR)
+}
+
+/// The identity of the constant `listed`.
+pub fn listed_identity(listed: &crate::hardcoded::ListedConstant) -> String {
+    let crate_name = listed.path.split(PATH_SEPARATOR).next().unwrap_or_default();
+    identity(
+        crate_name,
+        listed.constant.owner.as_deref(),
+        &listed.constant.name,
+    )
+}
+
+/// The identity of the constant a declaration names by the path `written`
+/// (`::t3dd_reflect::MOST`, `t3dd_alloc::budget::Budget::POOLS`): its first part, the crate; its
+/// last, the name; the part before the name when it names a type (it starts with a capital).
+pub fn written_identity(written: &str) -> String {
+    let parts: Vec<&str> = written
+        .split(PATH_SEPARATOR)
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let (Some(crate_name), Some((name, before))) = (parts.first(), parts.split_last()) else {
+        return written.to_owned();
+    };
+    let owner = before
+        .last()
+        .filter(|part| {
+            before.len() > 1 && part.starts_with(|first: char| first.is_ascii_uppercase())
+        })
+        .copied();
+    identity(crate_name, owner, name)
+}
+
 /// The point of the constants of settings `constants` and the game `game`, in the repository at
-/// `root`: each constant as `<key> (<kind>) <- <path> (<file>:<line>)`, unverified, while the
-/// game does not exist; a failure once it exists and a constant is there to join, since the join
-/// to the texts of the declarations is not written yet (reglages.md, amendment 19, points 15 and
-/// 16).
+/// `root`: a constant is joined when a declaration reads it, by any path that names it
+/// (`read_by_declarations`, the texts of the declarations, reglages.md amendment 19 point 15);
+/// each other one as `<key> (<kind>) <- <path> (<file>:<line>)`, unverified while the game does
+/// not exist; a failure once it exists and a constant is not joined (point 16).
 pub fn constants_point(
     root: &Path,
     game: &str,
     constants: &[crate::hardcoded::ListedConstant],
+    read_by_declarations: &[String],
 ) -> Result<Vec<String>> {
+    let read: Vec<String> = read_by_declarations
+        .iter()
+        .map(|written| written_identity(written))
+        .collect();
     let unverified: Vec<String> = constants
         .iter()
+        .filter(|listed| !read.contains(&listed_identity(listed)))
         .map(|listed| {
             format!(
                 "{} ({}) <- {} ({}:{})",
@@ -299,6 +350,65 @@ mod tests {
         assert!(printed_lines(&output, "other").is_empty());
     }
 
+    /// A constant listed by its module is joined to a declaration that reads it through the
+    /// re-export at the root of its crate, or by its whole path: the join compares the
+    /// constant, never the path written (workspace.md, amendment 16, point 6 (d)).
+    #[test]
+    fn the_join_compares_the_constant_not_the_path() -> Result<()> {
+        let root = TemporaryDirectory::create("coverage-join")?;
+        root.write("examples/game/Cargo.toml", "")?;
+        let constant =
+            |path: &str, name: &str, owner: Option<&str>| crate::hardcoded::ListedConstant {
+                file: "crates/t3dd_reflect/src/pattern_syntax.rs".to_owned(),
+                path: path.to_owned(),
+                constant: crate::hardcoded::SettingConstant {
+                    kind: crate::hardcoded::reader::SettingConstantKind::Bound,
+                    key: "reflect.pattern.most".to_owned(),
+                    name: name.to_owned(),
+                    line: 3,
+                    within: Vec::new(),
+                    owner: owner.map(str::to_owned),
+                },
+            };
+        let by_module = constant("t3dd_reflect::pattern_syntax::MOST", "MOST", None);
+        let associated = constant("t3dd_alloc::budget::Budget::POOLS", "POOLS", Some("Budget"));
+        let both = [by_module.clone(), associated.clone()];
+        for read in [
+            ["t3dd_reflect::MOST", "t3dd_alloc::Budget::POOLS"],
+            [
+                "::t3dd_reflect::pattern_syntax::MOST",
+                "t3dd_alloc::budget::Budget::POOLS",
+            ],
+        ] {
+            let read: Vec<String> = read.map(str::to_owned).to_vec();
+            assert_eq!(
+                constants_point(root.path(), "examples/game", &both, &read)?,
+                Vec::<String>::new()
+            );
+        }
+        // Another crate, another name, or the name without its type is another constant.
+        for other in [
+            "t3dd_base::MOST",
+            "t3dd_reflect::LEAST",
+            "t3dd_alloc::POOLS",
+        ] {
+            let read = vec![other.to_owned(), "t3dd_alloc::Budget::POOLS".to_owned()];
+            let joined = constants_point(root.path(), "examples/game", &both, &read);
+            let missed = if other == "t3dd_alloc::POOLS" {
+                constants_point(
+                    root.path(),
+                    "examples/game",
+                    std::slice::from_ref(&associated),
+                    &[other.to_owned()],
+                )
+            } else {
+                joined
+            };
+            assert!(matches!(missed, Err(Error::Failed { .. })), "{other}");
+        }
+        Ok(())
+    }
+
     /// The constants of settings are unverified while the game does not exist; once it
     /// exists, the join that is not written fails rather than pass them in silence.
     #[test]
@@ -317,15 +427,26 @@ mod tests {
             },
         };
         assert_eq!(
-            constants_point(root.path(), "examples/game", std::slice::from_ref(&listed))?,
+            constants_point(
+                root.path(),
+                "examples/game",
+                std::slice::from_ref(&listed),
+                &[]
+            )?,
             ["memory.budget_bytes (bound) <- t3dd_alloc::BUDGET (crates/t3dd_alloc/src/lib.rs:3)"]
         );
         root.write("examples/game/Cargo.toml", "")?;
         assert!(
-            constants_point(root.path(), "examples/game", &[]).is_ok_and(|said| said.is_empty())
+            constants_point(root.path(), "examples/game", &[], &[])
+                .is_ok_and(|said| said.is_empty())
         );
         assert!(matches!(
-            constants_point(root.path(), "examples/game", &[listed]),
+            constants_point(
+                root.path(),
+                "examples/game",
+                std::slice::from_ref(&listed),
+                &[]
+            ),
             Err(Error::Failed { .. })
         ));
         Ok(())

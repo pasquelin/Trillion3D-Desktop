@@ -142,7 +142,9 @@ pub mod commands {
             crate::hardcoded::check(&root, &crate::commands::hardcoded::options(&resolved))
                 .map_err(|error| incomplete(&error))
                 .and_then(|found| {
-                    coverage::constants_point(&root, &args.game, &found.setting_constants)
+                    // The texts of the declarations the constants are read by come with the
+                    // lot `levee-settings` (reglages.md, amendment 19, point 15): none yet.
+                    coverage::constants_point(&root, &args.game, &found.setting_constants, &[])
                         .map_err(|error| incomplete(&error))
                 });
         done(CONSTANTS_POINT, constants.is_ok());

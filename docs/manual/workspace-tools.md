@@ -966,6 +966,32 @@ and with it the step `hardcoded` and the CI. A file that does not read as Rust f
 (`dev.hardcoded.read_failed`): it is never read as « nothing found ». So is a path that names no
 file of Rust (status `2`), so that a misspelt path never checks nothing.
 
+A path given by hand reads what the default path reads: a folder that holds a package
+(`crates/t3dd_math`) is read without its `tests/`, `benches/`, `examples/` and `target/`; a
+folder of tests named itself (`crates/t3dd_math/tests`) is read, since it is what was asked.
+The written numbers of the variants of an enumeration are admitted when the documentation of
+the enumeration starts with `Fixed (<kind>):` and a reason, as for a constant:
+
+```
+/// Fixed (format): the kinds of a value, numbered as the format writes them.
+#[repr(u8)]
+pub enum ValueKind {
+    Unsigned = 1,
+    Signed = 2,
+}
+```
+
+**Check another working tree.** The check reads the repository that holds the folder it runs
+in, and a path is always relative to its root: an absolute path is refused. To check the files
+of another working tree with the check of this one, run the program this tree built from the
+folder of the other tree:
+
+```
+cargo build --package xtask
+cd <the other working tree>
+<this working tree>/target/debug/xtask call dev.hardcoded.check --args '{"paths": ["crates/t3dd_math/src"]}'
+```
+
 A false alert is lifted by a constant named and justified, or by the list admitted, through the
 project file: each addition is then reviewed. What the check cannot judge stays with the
 review: a constant said `structure` that is a choice of behaviour, a value hidden in a
@@ -998,8 +1024,9 @@ synthetic machine. The command, in four points, each the event
    fails until the call is written, so that the check never passes over a game it did not read;
 3. it joins the constants of settings that `dev.hardcoded.check` lists (`Setting default
    (<key>):`, `Setting bound (<key>):`, under `dev.hardcoded.paths`) to the declarations of the
-   game: each must be read by the declaration of the setting it names, and the setting must
-   exist. Until the game exists, the constants are said unverified
+   game: each must be read by the declaration of the setting it names, by any path that names
+   it (its module, or the re-export at the root of its crate: the join compares the constant,
+   its crate, its type and its name, never the path written), and the setting must exist. Until the game exists, the constants are said unverified
    (`unverified_setting_constants`, `<key> (<kind>) <- <path> (<file>:<line>)`), without a
    failure; once the game exists, the point fails until the join is written;
 4. it writes the dated report, `settings-coverage.json` (format `t3dd.settings-coverage.v1`: the
