@@ -480,3 +480,13 @@ unsafe_code = "allow"
 === .cargo/config.toml
 [build]
 rustflags = ["--allow", "warnings"]
+
+### case an-allow-given-to-a-macro-in-brackets | tool: 7 | change: an allow given to a macro as the first thing between brackets is refused, as the former check refused it: the macro may make it an attribute (conformity review of LT4, major 1)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m![allow(dead_code)];
+
+### case an-allow-with-its-reason-given-to-a-macro-in-brackets | tool: 7 | change: an allow given to a macro between brackets is refused even with its reason (conformity review of LT4, major 1)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m![allow(dead_code, reason = "a probe")];

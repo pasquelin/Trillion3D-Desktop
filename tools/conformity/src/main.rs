@@ -2,8 +2,11 @@
 //! from a terminal.
 //!
 //! ```text
-//! conformity-check [--json] [--section <name or number>]... [--help]
+//! conformity-check [--json] [--section <name or number>]... [--threads <count>] [--help]
 //! ```
+//!
+//! `--threads` is the setting `dev.conformity.threads`: how many threads read the files, one per
+//! core when 0 (its default); 1 while a bench holds the machine.
 //!
 //! It writes each section and what it found, or, with `--json`, one JSON object
 //! (`t3dd.conformity.v1`). Its exit status is the one of the terminal of the commands
@@ -13,7 +16,7 @@
 //! (`sources_changed`). Its sources are read in the pass of the check, with the other files.
 //!
 //! Built once outside a measure (`cargo build -p conformity-check`), it runs straight from the
-//! build folder while a measure holds the machine, without Cargo.
+//! build folder while a measure holds the machine, without Cargo, with `--threads 1`.
 
 mod sources;
 
@@ -21,7 +24,9 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use conformity_check::{Report, Section, Severity, check_and_fingerprint, root_of};
+use conformity_check::{
+    DEFAULT_THREADS, Report, Section, Severity, check_and_fingerprint, root_of,
+};
 use serde_json::{Value, json};
 
 /// The exit statuses (docs/design/commandes.md §3.12.1).
@@ -39,16 +44,34 @@ const SOURCES_CHANGED: &str = "sources_changed";
 const REBUILD: &str = "cargo build -p conformity-check";
 
 /// What the command line asks.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Asked {
     json: bool,
     sections: Vec<Section>,
+    /// The setting `dev.conformity.threads`.
+    threads: usize,
     help: bool,
 }
 
-const USAGE: &str = "Usage: conformity-check [--json] [--section <name or number>]... [--help]\n\
+impl Default for Asked {
+    fn default() -> Self {
+        Self {
+            json: false,
+            sections: Vec::new(),
+            threads: DEFAULT_THREADS,
+            help: false,
+        }
+    }
+}
+
+const USAGE: &str = "Usage: conformity-check [--json] [--section <name or number>]... \
+[--threads <count>] [--help]\n\
 \n\
-Checks the repository that holds the current folder against the rules of the project. Sections:\n";
+Checks the repository that holds the current folder against the rules of the project.\n\
+--threads is the setting dev.conformity.threads: how many threads read the files, one per core \
+when 0 (the default); give 1 while a bench holds the machine.\n\
+\n\
+Sections:\n";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -87,9 +110,9 @@ fn run(
             return failed(&message, asked.json, out, errors);
         }
     };
-    let report = match root_of(start)
-        .and_then(|root| check_and_fingerprint(&root, &asked.sections, sources::is_source))
-    {
+    let report = match root_of(start).and_then(|root| {
+        check_and_fingerprint(&root, &asked.sections, asked.threads, sources::is_source)
+    }) {
         Ok(report) => report,
         Err(error) => return failed(&error.to_string(), asked.json, out, errors),
     };
@@ -180,6 +203,14 @@ fn asked(arguments: &[String]) -> Result<Asked, String> {
                 let section =
                     Section::named(name).ok_or_else(|| format!("`{name}` is not a section"))?;
                 asked.sections.push(section);
+            }
+            "--threads" => {
+                let count = words
+                    .next()
+                    .ok_or_else(|| "`--threads` needs a count".to_owned())?;
+                asked.threads = count
+                    .parse()
+                    .map_err(|_| format!("`{count}` is not a count of threads"))?;
             }
             other => return Err(format!("`{other}` is not understood")),
         }
@@ -275,9 +306,16 @@ mod tests {
             Ok(Asked {
                 json: true,
                 sections: vec![Section::Documentation, Section::Gate],
+                threads: DEFAULT_THREADS,
                 help: false,
             })
         );
+        assert_eq!(
+            asked(&words("--threads 1")).map(|asked| asked.threads),
+            Ok(1)
+        );
+        assert!(asked(&words("--threads")).is_err());
+        assert!(asked(&words("--threads many")).is_err());
         assert!(asked(&words("--section")).is_err());
         assert!(asked(&words("--section nine")).is_err());
         assert!(asked(&words("--licences")).is_err());
@@ -345,6 +383,7 @@ mod tests {
                 message: "stopped".to_owned(),
             }],
             fingerprints: Vec::new(),
+            threads: 1,
         }
     }
 

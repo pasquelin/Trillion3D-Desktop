@@ -14,12 +14,24 @@ use crate::error::{Error, Result};
 /// The arguments of `dev.conformity.check`.
 #[command_args]
 #[reflect(name = "dev.conformity_check_args", default)]
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ConformityArgs {
     /// The sections to check, by name (`provenance`, `languages`, `documentation`,
     /// `structure`, `gate`, `vocabulary`, `clean-code`) or by number (1 to 7); every section
     /// when empty.
     pub sections: Vec<String>,
+    /// How many threads read the files (the setting `dev.conformity.threads`): one per core
+    /// the machine has when 0, its default; 1 while a bench holds the machine.
+    pub threads: u32,
+}
+
+impl Default for ConformityArgs {
+    fn default() -> Self {
+        Self {
+            sections: Vec::new(),
+            threads: u32::try_from(conformity_check::DEFAULT_THREADS).unwrap_or_default(),
+        }
+    }
 }
 
 /// One thing the check found.
@@ -225,7 +237,8 @@ pub mod commands {
         let sections =
             chosen_sections(&args.sections).map_err(|error| command_error(&error, READ_FAILED))?;
         let root = start_root()?;
-        let report = conformity_check::check(&root, &sections)
+        let threads = usize::try_from(args.threads).unwrap_or(usize::MAX);
+        let report = conformity_check::check_with(&root, &sections, threads)
             .map_err(|error| command_error(&failed(&error), READ_FAILED))?;
         *result = ConformityReport::of(&report);
         verdict(&report)
@@ -406,6 +419,7 @@ mod tests {
             files: 1,
             findings: vec![defect],
             fingerprints: Vec::new(),
+            threads: 1,
         };
         let code = super::commands::verdict(&report)
             .err()

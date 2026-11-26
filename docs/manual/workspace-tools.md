@@ -905,15 +905,18 @@ After you add a crate to the table, write the map again with `dev.crate_map.gene
 cargo run --package conformity-check
 cargo run --package conformity-check -- --section vocabulary --section 7
 cargo run --package conformity-check -- --json
-cargo xtask call dev.conformity.check --args '{"sections": ["gate"]}'
+target/debug/conformity-check --threads 1
+cargo xtask call dev.conformity.check --args '{"sections": ["gate"], "threads": 1}'
 ```
 
 The check reads every file git lists in the repository that holds the current folder (what
 `git ls-files` gives, the files git would add included, the files it ignores left out). It
 compiles nothing of the repository, so it runs on a lot whose code does not build. It reads
-the repository in one pass, on as many threads as the machine has cores: each file is read
-once, given to every section that reads it, then let go, so that its memory stays that of a few
-files, however large the repository grows. It has seven sections; without a section named, it
+the repository in one pass: each file is read once, given to every section that reads it, then
+let go, so that its memory stays that of a few files, however large the repository grows. The
+setting `dev.conformity.threads` says how many threads read the files: its default, `0`, is one
+per core the machine has, read where it runs; give it as `--threads <count>` to the program, or
+as the argument `threads` to the command. It has seven sections; without a section named, it
 checks them all. Name a section by its name or its number.
 
 | # | Name | What it refuses |
@@ -947,7 +950,8 @@ object `failed` with its `message`, beside `format`.
 
 **While a measure holds the machine,** no compiler may run. Build the program once before
 the measure (`cargo build --package conformity-check`), then run it straight from the build
-folder, without Cargo: `target/debug/conformity-check`. It compares the fingerprint of the
+folder, without Cargo, on one thread, so that it takes no core from the bench:
+`target/debug/conformity-check --threads 1`. It compares the fingerprint of the
 sources it was built from with that of the sources present (`tools/conformity/`: its
 manifest, its files of Rust under `src/`, its templates), which it reads in its pass, among the
 files git lists: a file git ignores, a hidden file, or a file an editor leaves beside a source
@@ -1002,8 +1006,18 @@ this check.
 - A mesh or task stage written without a version directive passes (a file included by
   another may do without one), and a file of data that starts with such a directive is
   refused wrongly.
-- A word refused wrongly is let through only by the list of admitted words, which the
-  maintainer extends.
+- Three roots are refused only where a word starts: the two major versions of the studied
+  engine and its word for the layer over the graphics APIs. The other roots are refused
+  wherever a word holds them, so a common English word that starts with one of the three, or
+  holds the name of the studied engine, is refused wrongly.
+- A word refused wrongly is let through only by the list of admitted words
+  (`ADMITTED_WORDS`, in `tools/conformity/src/maintainer_rules.rs`), which the maintainer
+  extends.
+- A submodule of git (another repository inside this one) is not read; the repository has
+  none.
+- An `allow` given to a macro as the first thing between its brackets (`m![allow(…)]`) is
+  refused, reason or not, since the macro may make it an attribute; one given after a comma is
+  read as a call, and passes.
 - The check catches what a reading of the files can see. A disguised translation is left to
   the review.
 

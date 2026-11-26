@@ -8,7 +8,8 @@ resolver = "3"
 members = ["crates/*", "examples/p0-profilage", "xtask", "bench/shared", "tools/conformity"]
 # A plain `cargo build` builds the engine, not its tooling nor its examples: the build-time
 # measure times that command, and must not time the build of the tool that runs it.
-# Commands given `--workspace` still cover `xtask`, `bench-runner` and the examples.
+# Commands given `--workspace` still cover `xtask`, `bench-runner`, `conformity-check` and the
+# examples.
 default-members = ["crates/*"]
 
 [workspace.package]

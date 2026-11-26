@@ -162,7 +162,14 @@ pub struct Report {
     pub findings: Vec<Finding>,
     /// The fingerprints of the files asked for ([`check_and_fingerprint`]), by path.
     pub fingerprints: Vec<FileFingerprint>,
+    /// How many threads read the files.
+    pub threads: usize,
 }
+
+/// The default of the setting `dev.conformity.threads`, how many threads read the files: 0,
+/// one per core the machine has, read where it runs. Set it to 1 while a bench holds the
+/// machine (`docs/design/workspace.md`, amendment 15, point 11).
+pub const DEFAULT_THREADS: usize = 0;
 
 /// The fingerprint of a file the pass read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,7 +270,13 @@ impl std::error::Error for CheckError {}
 /// Checks the repository at `root` on `sections` (every section when empty), in one pass over
 /// its files.
 pub fn check(root: &Path, sections: &[Section]) -> Result<Report, CheckError> {
-    check_and_fingerprint(root, sections, |_| false)
+    check_with(root, sections, DEFAULT_THREADS)
+}
+
+/// Checks the repository at `root` on `sections` (every section when empty), its files read by
+/// `threads` threads (the setting `dev.conformity.threads`; 0, one per core).
+pub fn check_with(root: &Path, sections: &[Section], threads: usize) -> Result<Report, CheckError> {
+    check_and_fingerprint(root, sections, threads, |_| false)
 }
 
 /// Checks the repository at `root` on `sections` (every section when empty), and gives in the
@@ -272,6 +285,7 @@ pub fn check(root: &Path, sections: &[Section]) -> Result<Report, CheckError> {
 pub fn check_and_fingerprint(
     root: &Path,
     sections: &[Section],
+    threads: usize,
     fingerprinted: fn(&str) -> bool,
 ) -> Result<Report, CheckError> {
     let repository = Repository::open(root)?;
@@ -282,11 +296,12 @@ pub fn check_and_fingerprint(
     };
     chosen.sort();
     chosen.dedup();
-    let outcome = sections::run(&repository, &chosen, fingerprinted);
+    let outcome = sections::run(&repository, &chosen, threads, fingerprinted);
     Ok(Report {
         sections: chosen,
         files: repository.files.len(),
         findings: outcome.findings,
         fingerprints: outcome.fingerprints,
+        threads: outcome.threads,
     })
 }

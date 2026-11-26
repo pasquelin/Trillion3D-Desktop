@@ -7,8 +7,9 @@
 //! of its uses, `transmute`, an item `static mut` (a type `&'static mut` is safe Rust, DEC-224
 //! answer A6), a function of ours named `…_unchecked` (calling one of a library is allowed, an
 //! `unsafe` call being refused anyway, A6), `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw
-//! pointers, `#[allow]` in any of its forms, `#[expect]` without a reason, and an `include!` or
-//! a `#[path]` aimed at a file that is not Rust.
+//! pointers, `#[allow]` in any of its forms (an `allow` a macro takes between brackets too),
+//! `#[expect]` without a reason, and an `include!` or a `#[path]` aimed at a file that is not
+//! Rust.
 //!
 //! Each finding says its line: `proc_macro2` keeps the positions of its tokens, its option
 //! `span-locations` (docs/design/workspace.md, amendment 15). A finding of an attribute says the
@@ -56,6 +57,8 @@ pub struct Unreadable {
 
 /// The extension of a file of Rust.
 const RUST_EXTENSION: &str = ".rs";
+/// The attribute that lowers a lint level.
+const ALLOW: &str = "allow";
 /// The ending of the name of a function that skips a check of its caller's.
 const UNCHECKED_SUFFIX: &str = "_unchecked";
 /// The parts of an identifier refused wherever they stand in it, each with the kind of its
@@ -124,9 +127,43 @@ fn walk(stream: TokenStream, reading: &mut Reading) {
                     attribute(group.stream(), reading);
                 }
             }
-            TokenTree::Group(group) => walk(group.stream(), reading),
+            TokenTree::Group(group) => {
+                if group.delimiter() == Delimiter::Bracket && !is_attribute(&tokens, at) {
+                    bracketed_allow(group.stream(), reading);
+                }
+                walk(group.stream(), reading);
+            }
             TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
+    }
+}
+
+/// Whether the group at `at` of `tokens` is the brackets of an attribute: after `#` or `#!`.
+fn is_attribute(tokens: &[TokenTree], at: usize) -> bool {
+    let punct_at = |back: usize| {
+        at.checked_sub(back)
+            .and_then(|place| tokens.get(place))
+            .and_then(|token| match token {
+                TokenTree::Punct(punct) => Some(punct.as_char()),
+                _ => None,
+            })
+    };
+    punct_at(1) == Some('#') || (punct_at(1) == Some('!') && punct_at(2) == Some('#'))
+}
+
+/// Refuses an `allow` that opens brackets other than an attribute's, followed by its
+/// parentheses (`m![allow(dead_code)]`): a macro may make it an attribute, reason or not.
+fn bracketed_allow(stream: TokenStream, reading: &mut Reading) {
+    let mut tokens = stream.into_iter();
+    if let (Some(TokenTree::Ident(ident)), Some(TokenTree::Group(group))) =
+        (tokens.next(), tokens.next())
+        && ident.unraw() == ALLOW
+        && group.delimiter() == Delimiter::Parenthesis
+    {
+        reading.hatch(
+            "allow-attribute",
+            "`allow` given between brackets, which a macro may make an attribute".to_owned(),
+        );
     }
 }
 

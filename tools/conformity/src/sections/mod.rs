@@ -31,6 +31,8 @@ const FILES_PER_BATCH: usize = 8;
 pub struct Outcome {
     pub findings: Vec<Finding>,
     pub fingerprints: Vec<FileFingerprint>,
+    /// How many threads read the files.
+    pub threads: usize,
 }
 
 /// What the sections set up before the pass.
@@ -39,6 +41,9 @@ struct Setup {
     chosen: Vec<Section>,
     /// Which files have their fingerprint taken.
     fingerprinted: fn(&str) -> bool,
+    /// How many threads read the files: the setting `dev.conformity.threads`, 0 for one per
+    /// core.
+    threads: usize,
     /// The gate, when chosen and the table of the crates is there.
     gate: Option<gate::Setup>,
     /// The clean code, when chosen.
@@ -57,6 +62,8 @@ struct Gathered {
     gate: gate::Gathered,
     clean_code: clean_code::Gathered,
     fingerprints: Vec<FileFingerprint>,
+    /// How many threads the pass ran on.
+    threads: usize,
 }
 
 /// Runs the sections `chosen`, given in their order and each once, over `repository`, and
@@ -64,10 +71,11 @@ struct Gathered {
 pub fn run(
     repository: &Repository,
     chosen: &[Section],
+    threads: usize,
     fingerprinted: fn(&str) -> bool,
 ) -> Outcome {
     let mut found = Found::new();
-    let setup = set_up(repository, chosen, fingerprinted, &mut found);
+    let setup = set_up(repository, chosen, threads, fingerprinted, &mut found);
     finish(repository, &setup, found)
 }
 
@@ -103,6 +111,7 @@ fn finish(repository: &Repository, setup: &Setup, mut found: Found) -> Outcome {
     Outcome {
         findings: found.list,
         fingerprints: gathered.fingerprints,
+        threads: gathered.threads,
     }
 }
 
@@ -110,6 +119,7 @@ fn finish(repository: &Repository, setup: &Setup, mut found: Found) -> Outcome {
 fn set_up(
     repository: &Repository,
     chosen: &[Section],
+    threads: usize,
     fingerprinted: fn(&str) -> bool,
     found: &mut Found,
 ) -> Setup {
@@ -151,6 +161,7 @@ fn set_up(
     Setup {
         chosen,
         fingerprinted,
+        threads,
         gate: gate.flatten(),
         clean_code,
         prepared,
@@ -167,7 +178,12 @@ fn pass(repository: &Repository, setup: &Setup, found: &mut Found) -> Gathered {
     // runs on threads of its own even with one core: what it reads keeps nothing on the thread
     // of its caller.
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let threads = cores.min(batches).max(1);
+    let asked = if setup.threads == 0 {
+        cores
+    } else {
+        setup.threads
+    };
+    let threads = asked.min(batches).max(1);
     let next = AtomicUsize::new(0);
     let finished: Vec<Option<Vec<(usize, Gathered)>>> = std::thread::scope(|scope| {
         let running: Vec<_> = (0..threads)
@@ -230,7 +246,10 @@ fn pass(repository: &Repository, setup: &Setup, found: &mut Found) -> Gathered {
         }
     }
     batches.sort_by_key(|(batch, _)| *batch);
-    let mut all = Gathered::default();
+    let mut all = Gathered {
+        threads,
+        ..Gathered::default()
+    };
     for (_, mut gathered) in batches {
         all.found.append(&mut gathered.found);
         all.gate.merge(gathered.gate);
@@ -431,7 +450,7 @@ mod tests {
         let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
             .map_err(|error| error.to_string())?;
         let repository = Repository::open(&root).map_err(|error| error.to_string())?;
-        let outcome = run(&repository, &Section::ALL, |path| {
+        let outcome = run(&repository, &Section::ALL, crate::DEFAULT_THREADS, |path| {
             path.starts_with("tools/conformity/")
         });
         // The documentation reads every file: each is read, and no file twice.
@@ -449,12 +468,18 @@ mod tests {
             .map_err(|error| error.to_string())?;
         let repository = Repository::open(&root).map_err(|error| error.to_string())?;
         let fingerprinted = |path: &str| path.starts_with("tools/conformity/");
-        let whole = run(&repository, &[Section::Provenance], fingerprinted);
+        let whole = run(
+            &repository,
+            &[Section::Provenance],
+            crate::DEFAULT_THREADS,
+            fingerprinted,
+        );
         let broken = "tools/conformity/src/lib.rs";
         let mut found = Found::new();
         let mut setup = set_up(
             &repository,
             &[Section::Provenance],
+            crate::DEFAULT_THREADS,
             fingerprinted,
             &mut found,
         );
@@ -468,6 +493,30 @@ mod tests {
             .collect();
         assert_eq!(defects, [("check-defect", broken)]);
         assert_eq!(outcome.fingerprints, whole.fingerprints);
+        Ok(())
+    }
+
+    /// The setting `dev.conformity.threads` at 1 reads the files on one thread, and the check
+    /// says the same as on one thread per core (conformity review of LT4; amendment 15,
+    /// point 11).
+    #[test]
+    fn one_thread_gives_the_same_report() -> Result<(), String> {
+        let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
+            .map_err(|error| error.to_string())?;
+        let repository = Repository::open(&root).map_err(|error| error.to_string())?;
+        let fingerprinted = |path: &str| path.starts_with("tools/conformity/");
+        let every = run(
+            &repository,
+            &Section::ALL,
+            crate::DEFAULT_THREADS,
+            fingerprinted,
+        );
+        let one = run(&repository, &Section::ALL, 1, fingerprinted);
+        assert_eq!(one.threads, 1);
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        assert_eq!(every.threads, cores);
+        assert_eq!(one.findings, every.findings);
+        assert_eq!(one.fingerprints, every.fingerprints);
         Ok(())
     }
 }

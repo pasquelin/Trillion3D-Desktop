@@ -18,7 +18,7 @@
   qui les expliquent, dans le seul fichier `tools/conformity/src/vocabulary_patterns.rs`
   (confirmé par le mainteneur, DEC-119) ; et ses gabarits (`tools/conformity/templates/`),
   qui sont le texte des documents de développement qu'ils produisent
-  (`docs/design/workspace.md`, amendement 15).
+  (`docs/design/workspace.md`, §15.7 et amendement 15, point 10).
 - Les termes génériques du métier sont permis : ils n'appartiennent à personne.
 - **Rien en dur.** Aucun nombre littéral nu sur une valeur de comportement, de qualité, de
   coût ou de limite : c'est un réglage déclaré, avec un défaut (règle n°4). Les rares

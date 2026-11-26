@@ -432,7 +432,7 @@ fn the_conformity_check_answers_its_report() -> Result<()> {
     let envelope = call(
         &tool,
         "dev.conformity.check",
-        r#"{"sections": ["structure", "5"]}"#,
+        r#"{"sections": ["structure", "5"], "threads": 1}"#,
     )?;
     let answer = json(&envelope.to_json(&tool.registry))?;
     assert_eq!(
