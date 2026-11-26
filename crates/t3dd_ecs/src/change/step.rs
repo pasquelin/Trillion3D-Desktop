@@ -385,8 +385,8 @@ impl RunVersions {
     }
 }
 
-/// The versions of the boundary at `version`: that version alone.
-fn boundary(version: u64) -> VersionRange {
+/// The version `version` alone: the boundary out of a step, or the step of a run alone.
+pub(crate) fn one_version(version: u64) -> VersionRange {
     VersionRange {
         start: WorldVersion(version),
         end: WorldVersion(version.saturating_add(1)),
@@ -552,7 +552,7 @@ impl World {
     pub(crate) fn close_step(&mut self, turn_events: bool) {
         if let Some(step) = self.step.take() {
             self.version = self.version.max(step.end.0);
-            self.cells.run_versions.set(boundary(self.version));
+            self.cells.run_versions.set(one_version(self.version));
             // Read shared: only the world writes the log, and it is here.
             if let Ok(log) = self.cells.log.shared() {
                 log.end_step(self.cells.rules.log_max_bytes);

@@ -335,11 +335,10 @@ impl<'w, T: Resource> SystemNeed for ResourceWrite<'w, T> {
     }
 }
 
-/// The state of an inbox: the type of its events, and its reader, made when the world is
-/// prepared for the graph (`World::prepare_systems`), with the graph it was made for.
+/// The state of an inbox: its reader, made when the world is prepared for the graph
+/// (`World::prepare_systems`), with the graph it was made for, and what a run keeps of it,
+/// shared with the node: given back if the run is dropped.
 pub struct InboxNeed {
-    reader: Arc<OnceLock<(GraphSlot, EventReaderId)>>,
-    /// What the run keeps of the reader, shared with the node: given back if it is dropped.
     kept: Arc<KeptReader>,
 }
 
@@ -421,16 +420,16 @@ impl<'w, E: Event> SystemNeed for EventInbox<'w, E> {
             name: need.system(),
             cell: Arc::clone(&reader),
         });
-        let kept = Arc::new(KeptReader::new(Arc::clone(&reader)));
+        let kept = Arc::new(KeptReader::new(reader));
         need.kept_readers.push(Arc::clone(&kept));
-        Ok(InboxNeed { reader, kept })
+        Ok(InboxNeed { kept })
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(
         state: &'a Self::State,
         ctx: &'a RunCtx<'c, 'b>,
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
-        let &(_, reader) = state.reader.get().ok_or(EcsError::NodeNotBound)?;
+        let &(_, reader) = state.kept.reader.get().ok_or(EcsError::NodeNotBound)?;
         let inbox = ctx.share.event_inbox::<E>(reader)?;
         // Read with the borrow the inbox already holds: nothing more borrowed per run.
         if let Some((cursor, lost)) = inbox.position() {

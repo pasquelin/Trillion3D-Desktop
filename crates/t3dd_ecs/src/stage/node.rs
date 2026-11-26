@@ -23,8 +23,8 @@ use t3dd_tasks::{
     TaskContext, TaskFault, WorkPlan,
 };
 
-use crate::change::step::NodeRewind;
-use crate::change::{VersionRange, WorldVersion};
+use crate::change::WorldVersion;
+use crate::change::step::{NodeRewind, one_version};
 use crate::deferred::{SystemId, WriterId};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::event::{EventKey, EventReaderId};
@@ -352,11 +352,13 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             state.began = true;
         }
         state.before = Some(state.seen);
-        if self.deadline.is_some() {
+        if let Some(cell) = &self.deadline {
             // Only a node that asks to be called back writes at its plan: the world takes its
-            // deadline back at once when the step is abandoned.
+            // deadline back at once when the step is abandoned. A run that does not ask again
+            // has no deadline.
             self.rewind
-                .planned_with_deadline(version.0, self.deadline_now());
+                .planned_with_deadline(version.0, cell.load(Ordering::Acquire));
+            cell.store(NO_DEADLINE, Ordering::Release);
         }
         state.seen = Seen {
             last: Some(version.0),
@@ -364,10 +366,6 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             since: WorldVersion(state.seen.last.unwrap_or(0)),
             steps: share.cells.run_versions.steps(),
         };
-        if let Some(cell) = &self.deadline {
-            // A run that does not ask again has no deadline.
-            cell.store(NO_DEADLINE, Ordering::Release);
-        }
         work
     }
 
@@ -452,13 +450,10 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             _ => Ok(()),
         };
         state.began = false;
-        if let (Some(share), Some(_), Some(last)) = (&self.share, state.before, state.seen.last) {
+        if let (Some(share), Some(_)) = (&self.share, state.before) {
             // The run of the last plan, alone: what it changed outside the node comes back now.
-            let run = VersionRange {
-                start: WorldVersion(last),
-                end: WorldVersion(last.saturating_add(1)),
-            };
-            self.rewind.give_back(run, &share.cells.events);
+            self.rewind
+                .give_back(one_version(state.seen.version.0), &share.cells.events);
         }
         Self::take_back(&mut state);
         dropped

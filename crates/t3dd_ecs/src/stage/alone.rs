@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use t3dd_tasks::NodeRank;
 
-use crate::change::{NodeSet, VersionRange, WorldVersion};
+use crate::change::step::one_version;
+use crate::change::{NodeSet, WorldVersion};
 use crate::deferred::ApplyReport;
 use crate::entity::world::World;
 use crate::registry::decl::ComponentSet;
@@ -82,12 +83,8 @@ impl World {
         graph: GraphSlot,
         rank: NodeRank,
     ) -> Result<AloneReport, EcsError> {
-        let start = self.version.saturating_add(1);
-        let step = VersionRange {
-            start: WorldVersion(start),
-            end: WorldVersion(start.saturating_add(1)),
-        };
-        let version = WorldVersion(start);
+        let step = one_version(self.version.saturating_add(1));
+        let version = step.start;
         let mut ran = NodeSet::for_graph(graph, rank.0.saturating_add(1));
         ran.insert(rank);
         let blocks = match node {
