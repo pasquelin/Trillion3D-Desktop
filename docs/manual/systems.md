@@ -239,12 +239,13 @@ fn advance_counts_its_chunks(rules: &EcsRules) -> Result<(), EcsError> {
 
 The second argument lists the resources and events of your modules (each module's
 `ResourceSet`), the third the rules of the world (`EcsRules`, made from what the engine read of
-the machine). A resource the systems use is inserted before they run. A test world keeps each system it ran, as the game does: a second run
-compares with the first, an inbox goes on from where it stopped, `RowsAdded` reads only what
-was added since. `world.run_alone_at(&ADVANCE, rank)` places the system at a rank of your
-choice, so that several systems record their deferred changes in the order of a graph; it
-does not apply them (`world.write_queued_now()` does). A step played this way is exactly what
-the engine plays, so a test of a system alone tells you what the system does in the game.
+the machine). A resource the systems use is inserted before they run. A test world keeps each
+system it ran, as the game does: a second run compares with the first, an inbox goes on from
+where it stopped, `RowsAdded` reads only what was added since.
+`world.run_alone_at(&ADVANCE, rank)` places the system at a rank of your choice, so that
+several systems record their deferred changes in the order of a graph; it does not apply them
+(`world.write_queued_now()` does). A step played this way is exactly what the engine plays, so
+a test of a system alone tells you what the system does in the game.
 Each run alone that succeeds is a step for the events: it ages them as a step of the world
 does, and an event waits for as many as the world keeps queues; one that fails does not. Only
 `WakeAt` does not count it.

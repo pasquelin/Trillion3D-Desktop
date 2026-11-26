@@ -5,12 +5,14 @@
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{QueryState, RowsChanged, Without};
 use t3dd_ecs::{
-    Component, ComponentDecl, ComponentSet, EcsError, OnTargetDestroyed, ReflectedValues,
-    RelationDecl, RelationTargets, Storage, TestWorld, World, component_set,
+    Component, ComponentDecl, ComponentSet, EcsError, OnTargetDestroyed, RelationDecl,
+    RelationTargets, Storage, TestWorld, World, component_set,
 };
 use t3dd_reflect::Reflect;
 
-use crate::support::{Health, Mark, Outcome, Position, Speed, close_step, flock, open_step, rules};
+use crate::support::{
+    Health, Mark, Outcome, Position, Speed, close_step, flock, open_step, populate, rules,
+};
 
 /// The entities the flock holds, in the order of the walk.
 fn entities(world: &mut World) -> Result<Vec<t3dd_ecs::EntityHandle>, EcsError> {
@@ -61,20 +63,11 @@ fn get_mut_writes_one_row_by_its_handle() -> Outcome {
     assert_eq!(refused.err(), Some(EcsError::NoComponent));
     // So is the handle of an entity destroyed, its place given to another since.
     world.destroy_now(target)?;
-    populate_one(&mut world)?;
+    populate(&mut world, 1)?;
     let stale = world
         .query(&mut writer, WorldVersion(0))?
         .get_mut(target, |_| ());
     assert_eq!(stale.err(), Some(EcsError::Stale));
-    Ok(())
-}
-
-/// Adds one mover at the start.
-fn populate_one(world: &mut World) -> Result<(), EcsError> {
-    world.create_now(&mut ReflectedValues(&[
-        (Position::DECL, &Position::default()),
-        (Speed::DECL, &Speed::default()),
-    ]))?;
     Ok(())
 }
 

@@ -15,7 +15,8 @@ use crate::support::{
     ADVANCE, CRUMBLE, FALTER, FALTER_ALONE_FAILS, FALTER_IN_GRAPH, FALTER_IN_GRAPH_FAILS, HEAR,
     HEAR_ALONE_FAILS, HEAR_BEHIND, HEAR_BEHIND_FAILS, HEAR_IN_GRAPH, HEAR_IN_GRAPH_FAILS,
     HEAR_LATE, HEAR_LATE_FAILS, HEAR_RELOADED, HEAR_RELOADED_FAILS, HERALD, LISTEN, MIRROR,
-    Outcome, SPAWN, STEER, WRAP, Wrapped, flock, healths, heard, populate, wrapped,
+    Outcome, SPAWN, STEER, WRAP, Wrapped, flock, healths, heard, lose_one_then_fail, populate,
+    wrapped,
 };
 
 #[test]
@@ -205,16 +206,9 @@ fn graph_prepared_again_reads_the_events_of_an_abandoned_step() -> Outcome {
 #[test]
 fn failed_run_counts_its_losses_once() -> Outcome {
     let mut world = flock(0)?;
-    let key = wrapped(&world)?;
-    world.run(&HEAR_BEHIND)?;
-    world.add_event(key, &Wrapped { x: 1.0 })?;
-    // Two steps of another system: the queue of the event is gone, the reader behind it.
-    world.run_system_alone(&ADVANCE)?;
-    world.run_system_alone(&ADVANCE)?;
     // It finds the event lost, then fails: its cursor comes back no further than the oldest
     // event kept, so its run played again does not count the loss twice.
-    HEAR_BEHIND_FAILS.store(true, Ordering::Release);
-    assert_eq!(world.run(&HEAR_BEHIND).err(), Some(EcsError::Full));
+    lose_one_then_fail(&mut world, &HEAR_BEHIND, &HEAR_BEHIND_FAILS)?;
     // Run again, it finds the same loss, counted once.
     world.run(&HEAR_BEHIND)?;
     assert_eq!(world.status()?.events_lost, 1);

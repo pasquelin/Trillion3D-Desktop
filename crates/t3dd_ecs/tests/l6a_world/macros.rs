@@ -186,8 +186,8 @@ fn socle_types_compare_by_bits() -> Result<(), EcsError> {
             ..door
         },
     ];
-    for (at, other) in changed.iter().enumerate() {
-        assert!(!door.same_bits(other), "field {at}");
+    for (field, differing) in changed.iter().enumerate() {
+        assert!(!door.same_bits(differing), "field {field}");
     }
     assert_eq!(<Door as Component>::DECL.desc.stable_name, "flock.door");
     Ok(())

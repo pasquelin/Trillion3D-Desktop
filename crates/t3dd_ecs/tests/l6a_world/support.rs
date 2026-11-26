@@ -8,7 +8,7 @@ use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, EcsRules, Event, EventInbox, EventKey,
     EventOutbox, FingerprintForm, Query, ReflectedValues, Resource, ResourceSet, ResourceWrite,
-    RowsAdded, SystemNeeds, TestWorld, World, component_set, system,
+    RowsAdded, SystemDecl, SystemNeeds, TestWorld, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -206,10 +206,23 @@ pub fn heal(
     Ok(())
 }
 
+/// Records the creation of one entity with a health.
+fn create_health(deferred: &mut DeferredWriter<'_>) {
+    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
+}
+
+/// Fails if `fails` says so, and lowers it: a run that fails once when asked.
+fn fail_if(fails: &AtomicBool) -> Result<(), EcsError> {
+    if fails.swap(false, Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    Ok(())
+}
+
 /// Creates one entity at each run, by a deferred change.
 #[system(module = "flock", always)]
 pub fn spawn(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
-    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
+    create_health(deferred);
     Ok(())
 }
 
@@ -222,11 +235,8 @@ pub static FALTER_IN_GRAPH_FAILS: AtomicBool = AtomicBool::new(false);
 /// Creates one entity with a health, then fails if `fails` says so: what it recorded is
 /// dropped.
 fn create_then_fail(deferred: &mut DeferredWriter<'_>, fails: &AtomicBool) -> Result<(), EcsError> {
-    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
-    if fails.swap(false, Ordering::AcqRel) {
-        return Err(EcsError::Full);
-    }
-    Ok(())
+    create_health(deferred);
+    fail_if(fails)
 }
 
 /// Woken when a speed changes; creates an entity, and fails once when asked.
@@ -254,7 +264,7 @@ pub fn sprout(
     _speeds: Query<'_, &Speed>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
+    create_health(deferred);
     Ok(())
 }
 
@@ -262,7 +272,7 @@ pub fn sprout(
 /// dropped.
 #[system(module = "flock", always)]
 pub fn crumble(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
-    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
+    create_health(deferred);
     Err(EcsError::Full)
 }
 
@@ -278,10 +288,7 @@ pub static SNAG_FAILS: AtomicBool = AtomicBool::new(false);
 /// Runs at every step, and fails once when asked: what makes a step be abandoned.
 #[system(module = "flock", always)]
 pub fn snag() -> Result<(), EcsError> {
-    if SNAG_FAILS.swap(false, Ordering::AcqRel) {
-        return Err(EcsError::Full);
-    }
-    Ok(())
+    fail_if(&SNAG_FAILS)
 }
 
 /// Whether `stall` fails at its next run.
@@ -291,10 +298,7 @@ pub static STALL_FAILS: AtomicBool = AtomicBool::new(false);
 /// application.
 #[system(module = "flock", always)]
 pub fn stall() -> Result<(), EcsError> {
-    if STALL_FAILS.swap(false, Ordering::AcqRel) {
-        return Err(EcsError::Full);
-    }
-    Ok(())
+    fail_if(&STALL_FAILS)
 }
 
 /// Creates one entity with a health for each speed added since its last run, by deferred
@@ -304,9 +308,7 @@ pub fn mirror(
     added: RowsAdded<'_, Speed>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    let gap = added.for_each(|_| {
-        deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
-    })?;
+    let gap = added.for_each(|_| create_health(deferred))?;
     if gap.is_some() {
         return Err(EcsError::Stale);
     }
@@ -326,9 +328,7 @@ fn hear_then_fail(
     fails: &AtomicBool,
 ) -> Result<(), EcsError> {
     let heard = wrapped.for_each(|_| {});
-    if fails.swap(false, Ordering::AcqRel) {
-        return Err(EcsError::Full);
-    }
+    fail_if(fails)?;
     tally.heard += u64::from(heard);
     Ok(())
 }
@@ -517,6 +517,24 @@ pub fn healths(world: &mut World) -> Result<u32, EcsError> {
         .query(&mut all, WorldVersion(0))?
         .for_each(|_| count += 1)?;
     Ok(count)
+}
+
+/// Leaves the reader of `system` behind one event, then makes the run that finds it lost fail
+/// (`fails` raised): its first run makes its reader, an event is sent, then two steps of
+/// another system make the queue of the event go.
+pub fn lose_one_then_fail(
+    world: &mut TestWorld,
+    system: &'static SystemDecl,
+    fails: &AtomicBool,
+) -> Outcome {
+    let key = wrapped(world)?;
+    world.run(system)?;
+    world.add_event(key, &Wrapped { x: 1.0 })?;
+    world.run_system_alone(&ADVANCE)?;
+    world.run_system_alone(&ADVANCE)?;
+    fails.store(true, Ordering::Release);
+    assert_eq!(world.run(system).err(), Some(EcsError::Full));
+    Ok(())
 }
 
 /// The fingerprint of the layout of `world`.

@@ -271,39 +271,36 @@ pub fn compile_phases(
     simulate: &[&'static SystemDecl],
     react: &[&'static SystemDecl],
 ) -> Result<Compiled, EcsError> {
-    let count = |decls: &[&'static SystemDecl]| u32::try_from(decls.len());
-    let stores = apply_nodes(world, types, ApplyPoint::AfterSimulate)
-        .stores
-        .len();
-    let point = 2 + u32::try_from(stores).map_err(|_| EcsError::Full)?;
-    let reacts = count(react).map_err(|_| EcsError::Full)?;
-    let last = 1
-        + count(simulate).map_err(|_| EcsError::Full)?
-        + point
-        + if reacts > 0 { reacts + point } else { 0 };
+    let to_u32 = |count: usize| u32::try_from(count).map_err(|_| EcsError::Full);
+    // Each phase: its systems, then the nodes of its point of application (the plan, the
+    // stores, the entities and the log); `react` only when it has systems.
+    let mut phases = vec![(
+        simulate,
+        apply_nodes(world, types, ApplyPoint::AfterSimulate),
+    )];
+    if !react.is_empty() {
+        phases.push((react, apply_nodes(world, types, ApplyPoint::AfterReact)));
+    }
+    // The rank of the node that closes the step: after the one that opens it and the phases.
+    let mut last = 1;
+    for (decls, apply) in &phases {
+        last += to_u32(decls.len())? + 2 + to_u32(apply.stores.len())?;
+    }
     let mut spec = GraphSpec {
         nodes: vec![open_node(last)],
     };
     let mut systems = GraphSystems::new(world, types);
-    let points: &[(&[&'static SystemDecl], ApplyPoint)] = if reacts > 0 {
-        &[
-            (simulate, ApplyPoint::AfterSimulate),
-            (react, ApplyPoint::AfterReact),
-        ]
-    } else {
-        &[(simulate, ApplyPoint::AfterSimulate)]
-    };
-    for &(decls, at) in points {
+    for (decls, apply) in phases {
         for decl in decls {
             // Each node's rank is its place in the graph.
-            let rank = NodeRank(u32::try_from(spec.nodes.len()).map_err(|_| EcsError::Full)?);
+            let rank = NodeRank(to_u32(spec.nodes.len())?);
             let built = decl.build_for(&SystemSetup::new(world, types, rank))?;
             systems.add(rank, decl, &built)?;
             spec.nodes.push(built.into_node_spec());
         }
-        apply_nodes(world, types, at).append_to(&mut spec);
+        apply.append_to(&mut spec);
     }
-    debug_assert_eq!(u32::try_from(spec.nodes.len()).ok(), Some(last));
+    debug_assert_eq!(to_u32(spec.nodes.len()).ok(), Some(last));
     let played = Arc::new(AtomicU64::new(0));
     let until = Arc::new(AtomicU64::new(0));
     let mut ran = NodeSet::for_graph(GraphSlot(0), last + 1);

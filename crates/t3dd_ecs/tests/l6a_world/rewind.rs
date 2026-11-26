@@ -5,15 +5,14 @@
 //! giving back, at an abandon and at the step after it, allocates nothing.
 
 use core::sync::atomic::Ordering;
-use t3dd_ecs::{EcsError, SystemDecl, codes};
+use t3dd_ecs::{EcsError, GraphSlot, GraphSystems, SystemDecl, codes};
 
 use crate::runner::{Machine, Runner};
 use crate::support::{
     ADVANCE, COLLAPSE, CRUMBLE, HEAR_MEASURED, HEAR_MEASURED_FAILS, HEAR_RETIRED,
     HEAR_RETIRED_FAILS, HERALD, LISTEN, Outcome, SNAG, SNAG_FAILS, SPROUT, STALL, STALL_FAILS,
-    Wrapped, flock, healths, heard, rules, wrapped,
+    Wrapped, flock, healths, heard, lose_one_then_fail, rules, wrapped,
 };
-use t3dd_ecs::{GraphSlot, GraphSystems};
 
 #[test]
 fn failed_run_alone_keeps_the_queues_of_the_events() -> Outcome {
@@ -67,10 +66,7 @@ fn round(machine: &mut Machine<'_>) -> Result<(u64, u64), Box<dyn std::error::Er
     let world = machine.world()?;
     let in_abandon = allocation_counter::measure(|| world.abandon_step()).count_total;
     let mut again = Ok(());
-    let in_again = allocation_counter::measure(|| {
-        again = machine.play(1).map_err(|error| error.to_string());
-    })
-    .count_total;
+    let in_again = allocation_counter::measure(|| again = machine.play(1)).count_total;
     again?;
     assert_eq!(heard(machine.world()?)?, read + 1);
     Ok((in_abandon, in_again))
@@ -112,11 +108,7 @@ fn abandon_keeps_the_nodes_before_the_point_applied() -> Outcome {
     machine.play(1)?;
     let world = machine.world()?;
     assert_eq!(healths(world)?, 1);
-    let mut sent = 0_u32;
-    world
-        .event_inbox::<Wrapped>(reader)?
-        .for_each(|_| sent += 1);
-    assert_eq!(sent, 1);
+    assert_eq!(world.event_inbox::<Wrapped>(reader)?.for_each(|_| {}), 1);
     assert_eq!(world.status()?.events_lost, 0);
     machine.release()?;
     Ok(())
@@ -150,15 +142,8 @@ fn failed_runs_in_a_row_turn_the_queues_past_their_bound() -> Outcome {
 #[test]
 fn losses_are_never_given_back() -> Outcome {
     let mut world = flock(0)?;
-    let key = wrapped(&world)?;
-    world.run(&HEAR_RETIRED)?;
-    world.add_event(key, &Wrapped { x: 1.0 })?;
-    // Two steps of another system: the queue of the event is gone, the reader behind it.
-    world.run_system_alone(&ADVANCE)?;
-    world.run_system_alone(&ADVANCE)?;
     // It finds the event lost, then fails: the loss stays counted.
-    HEAR_RETIRED_FAILS.store(true, Ordering::Release);
-    assert_eq!(world.run(&HEAR_RETIRED).err(), Some(EcsError::Full));
+    lose_one_then_fail(&mut world, &HEAR_RETIRED, &HEAR_RETIRED_FAILS)?;
     assert_eq!(world.status()?.events_lost, 1);
     // Its reader retired before its run is played again: the total never goes down.
     let mut world = world.into_world();

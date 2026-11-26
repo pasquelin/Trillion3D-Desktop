@@ -52,6 +52,18 @@ fn step(world: &mut World, next: impl Fn(&Level) -> Level) -> Result<(u32, bool)
     Ok((marked, close_step(world, range)))
 }
 
+/// The `next` of a step: the levels whose value `pick` chooses take `value`, the others keep
+/// theirs.
+fn set_where(pick: impl Fn(f32) -> bool, value: f32) -> impl Fn(&Level) -> Level {
+    move |level| {
+        if pick(level.value) {
+            Level { value, ..*level }
+        } else {
+            *level
+        }
+    }
+}
+
 #[test]
 fn tracked_slice_compares_bits() -> Outcome {
     let mut world = TestWorld::new(&[&GAUGE], &[], &rules())?;
@@ -69,43 +81,22 @@ fn tracked_slice_compares_bits() -> Outcome {
             &Level { value, rank: 1 },
         )]))?;
     }
-    let made_nan = step(&mut world, |level| {
-        if level.value == placeholder {
-            Level {
-                value: quiet_nan,
-                ..*level
-            }
-        } else {
-            *level
-        }
-    })?;
+    let made_nan = step(
+        &mut world,
+        set_where(move |value| value == placeholder, quiet_nan),
+    )?;
     assert_eq!(made_nan, (1, true));
     // The same bits written back, the NaN with them: nothing marked, and the step wrote
     // nothing.
     assert_eq!(step(&mut world, |level| *level)?, (0, false));
     // `+0.0` made `-0.0`: one row marked, the others kept.
-    let flipped = step(&mut world, |level| {
-        if level.value == 0.0 {
-            Level {
-                value: -0.0,
-                ..*level
-            }
-        } else {
-            *level
-        }
-    })?;
+    let flipped = step(&mut world, set_where(|value| value == 0.0, -0.0))?;
     assert_eq!(flipped, (1, true));
     // Another NaN: its bits changed, its row marked.
-    let other_nan = step(&mut world, |level| {
-        if level.value.is_nan() {
-            Level {
-                value: f32::from_bits(0x7FC0_0002),
-                ..*level
-            }
-        } else {
-            *level
-        }
-    })?;
+    let other_nan = step(
+        &mut world,
+        set_where(f32::is_nan, f32::from_bits(0x7FC0_0002)),
+    )?;
     assert_eq!(other_nan, (1, true));
     // The derivation compares as the hand does.
     let pairs = [
