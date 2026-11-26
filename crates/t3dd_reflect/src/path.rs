@@ -248,13 +248,6 @@ struct PathWalk {
     walked: Vec<(&'static TypeDesc, usize)>,
 }
 
-/// The bytes a step of `rank` takes in a path: seven bits of the rank per byte.
-fn step_bytes(rank: u32) -> usize {
-    let bits = u32::BITS - rank.leading_zeros();
-    // At most five bytes for 32 bits: the conversion is exact.
-    usize::try_from(bits.div_ceil(7).max(1)).unwrap_or(usize::MAX)
-}
-
 /// A rank of a field as a step.
 fn rank_step(rank: usize) -> u32 {
     // A type has far fewer than 2³² fields; past that, the widest step is counted.
@@ -272,14 +265,14 @@ impl PathWalk {
                 path: cut,
             }
         })?;
-        self.bytes += step_bytes(rank);
+        self.bytes += FieldPath::step_bytes(rank);
         Ok(())
     }
 
     /// Removes the step `rank`, the last one.
     fn pop_step(&mut self, rank: u32) {
         self.path.pop();
-        self.bytes -= step_bytes(rank);
+        self.bytes -= FieldPath::step_bytes(rank);
     }
 
     /// Walks the value at `rank` of type `desc`, one step further.

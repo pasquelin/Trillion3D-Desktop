@@ -46,10 +46,6 @@
 //! `PhotometricUnit` of the foundation; `Vec3`, `Vec4`, `Quat`, `Mat3`, `Mat4` and
 //! `WorldPosition` of the maths; `CellCoords`, the carrier of the kind `cell_key`.
 
-// First, so that its `build_setting!` serves the modules after it.
-#[macro_use]
-mod pattern_syntax;
-
 mod bounds;
 mod catalog;
 mod cell;
@@ -61,6 +57,7 @@ mod desc;
 mod error;
 mod path;
 mod pattern;
+mod pattern_syntax;
 mod provided;
 mod reader;
 mod reflect;
