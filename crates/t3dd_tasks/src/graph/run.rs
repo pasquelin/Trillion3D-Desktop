@@ -1274,6 +1274,7 @@ impl<'a> Exec<'a> {
         if spec.affinity.is_none() {
             // The plan of this run and its batch, one read of their word.
             let (plan, batch) = state.plan();
+            // Keeps the halving loop finite even on a word with no batch.
             let batch = batch.max(1);
             let seed = self.tunables.shuffle();
             // Each half given away decides its wake alone: a fresh gather per half, its

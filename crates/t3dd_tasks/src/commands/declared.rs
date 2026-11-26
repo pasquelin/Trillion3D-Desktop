@@ -330,15 +330,16 @@ mod set {
 
     /// Nodes of one graph: band, accesses, successors, last plan and time, cost, overruns.
     ///
-    /// Each node also says whether it is suspended. The plan of a parallel node is that of
-    /// the last step it planned, in the run under way or the last one: its blocks, its rows
-    /// when it gives them, the blocks of a batch. The batches it ran are those of the last
-    /// run ended: a reading made during a run may mix the two runs. The time of a node is that
-    /// of its batches, or of its exclusive run, summed over the last run ended (0 for a node
-    /// that did not run in it): given only when `task.node_timing` was on at the start of that
-    /// run (`last_run_timed`), absent otherwise. The overruns and the learnt cost come from
-    /// every batch when `task.node_timing` is on, from one batch in `task.cost_sample_period`
-    /// otherwise; the answer says which (`node_timing`, the setting now).
+    /// Each node also says whether it is suspended. The plan of a parallel node (its blocks,
+    /// its rows when it gives them, the blocks of a batch) is the plan of the last step the
+    /// node was ready in, in the run under way or the last one; none when that step planned
+    /// nothing. The batches it ran are those of the last run ended: a reading made during a
+    /// run may mix the two runs. The time of a node is that of its batches, or of its
+    /// exclusive run, summed over the last run ended (0 for a node that did not run in it):
+    /// given only when `task.node_timing` was on at the start of that run (`last_run_timed`),
+    /// absent otherwise. The overruns and the learnt cost come from every batch when
+    /// `task.node_timing` is on, from one batch in `task.cost_sample_period` otherwise; the
+    /// answer says which (`node_timing`, the setting now).
     #[command(
         name = "task.graph.get",
         effect = observe,
