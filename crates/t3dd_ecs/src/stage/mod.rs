@@ -152,6 +152,7 @@ pub use access::{Access, AccessKey, AccessList, conflicts};
 pub use alone::{AloneReport, TestWorld};
 pub use decl::{Activation, BuiltSystem, PhaseName, SystemDecl, SystemOrder, SystemSetup};
 pub use graph::{GraphSlot, GraphSystems};
+pub(crate) use need::KeptReader;
 pub use need::{
     InboxNeed, NeedBuild, NeedPlan, QueryNeed, RowsAdded, RowsAddedNeed, RunCtx, SystemNeed, WakeAt,
 };

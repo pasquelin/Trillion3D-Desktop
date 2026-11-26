@@ -23,8 +23,8 @@ use t3dd_tasks::{
     TaskContext, TaskFault, WorkPlan,
 };
 
-use crate::change::WorldVersion;
 use crate::change::step::NodeRewind;
+use crate::change::{VersionRange, WorldVersion};
 use crate::deferred::{SystemId, WriterId};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::event::{EventKey, EventReaderId};
@@ -61,9 +61,6 @@ pub trait SystemBody: Send + Sync + 'static {
     ///
     /// A parameter cannot be planned.
     fn plan(states: &mut Self::States, plan: &mut NeedPlan<'_>) -> Result<(), EcsError>;
-
-    /// A run that failed: each parameter takes back what it was before the plan.
-    fn rewind(states: &mut Self::States, share: &StorageShare);
 
     /// Takes the parameters and calls the function, for one task.
     ///
@@ -175,8 +172,8 @@ struct NodeState<S> {
     walk: u32,
     /// Whether the last plan began a round of its writer.
     began: bool,
-    /// The state before the last plan that ran the node: taken back when its run fails.
-    before: Option<Before>,
+    /// What the last plan that ran the node had before it: taken back when its run fails.
+    before: Option<Seen>,
     /// What the plan failed with: the run gives it as its fault.
     failure: Option<EcsError>,
 }
@@ -189,13 +186,6 @@ struct Seen {
     version: WorldVersion,
     since: WorldVersion,
     steps: u64,
-}
-
-/// What a node had before a plan that ran it: what a failure gives back.
-#[derive(Clone, Copy)]
-struct Before {
-    seen: Seen,
-    deadline: u64,
 }
 
 /// The node of a parallel system of body `B`.
@@ -281,15 +271,12 @@ impl<B: SystemBody> SystemNode<B> {
         }
     }
 
-    /// Takes back the state before the last plan that ran the node: what it compares with,
-    /// its deadline, the cursors of its inboxes. Nothing when that plan did not run it.
-    fn take_back(&self, state: &mut NodeState<B::States>, share: &StorageShare) {
+    /// Takes back what the node compared with before the last plan that ran it; nothing when
+    /// that plan did not run it. Its deadline and its readers are given back by the world at
+    /// the abandon, or by `abandon_writes` for a run alone.
+    fn take_back(state: &mut NodeState<B::States>) {
         if let Some(before) = state.before.take() {
-            state.seen = before.seen;
-            if let Some(cell) = &self.deadline {
-                cell.store(before.deadline, Ordering::Release);
-            }
-            B::rewind(&mut state.states, share);
+            state.seen = before;
         }
     }
 
@@ -326,7 +313,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         // The step of the last plan was abandoned: the state before it comes back. One plain
         // read when no step was.
         if self.rewind.abandoned(state.seen.last) {
-            self.take_back(&mut state, share);
+            Self::take_back(&mut state);
         }
         // What is kept is that of this plan, or nothing: a plan refused or not due never takes
         // back a run before it, which succeeded.
@@ -364,15 +351,12 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             }
             state.began = true;
         }
-        let deadline = self.deadline_now();
-        state.before = Some(Before {
-            seen: state.seen,
-            deadline,
-        });
+        state.before = Some(state.seen);
         if self.deadline.is_some() {
             // Only a node that asks to be called back writes at its plan: the world takes its
             // deadline back at once when the step is abandoned.
-            self.rewind.planned_with_deadline(version.0, deadline);
+            self.rewind
+                .planned_with_deadline(version.0, self.deadline_now());
         }
         state.seen = Seen {
             last: Some(version.0),
@@ -468,9 +452,15 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             _ => Ok(()),
         };
         state.began = false;
-        if let Some(share) = &self.share {
-            self.take_back(&mut state, share);
+        if let (Some(share), Some(_), Some(last)) = (&self.share, state.before, state.seen.last) {
+            // The run of the last plan, alone: what it changed outside the node comes back now.
+            let run = VersionRange {
+                start: WorldVersion(last),
+                end: WorldVersion(last.saturating_add(1)),
+            };
+            self.rewind.give_back(run, &share.cells.events);
         }
+        Self::take_back(&mut state);
         dropped
     }
 
@@ -494,6 +484,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
     let NeedBuild {
         accesses,
         readers,
+        kept_readers,
         deadline,
         single_task,
         ..
@@ -530,7 +521,10 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         })
         .collect();
     let writer = structural.then(|| Arc::new(OnceLock::new()));
-    let rewind = Arc::new(NodeRewind::new(deadline.clone()));
+    let rewind = Arc::new(NodeRewind::new(
+        deadline.clone(),
+        kept_readers.into_boxed_slice(),
+    ));
     let node = SystemNode::<B> {
         world: setup.world,
         rank: setup.rank,

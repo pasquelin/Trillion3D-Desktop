@@ -16,9 +16,11 @@ use crate::change::log::{LogRead, LogReaderId};
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::observer::StructureRecord;
 use crate::entity::world::{StorageShare, World, WorldCells};
+use crate::event::EventCells;
 use crate::registry::ComponentKey;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::stage::GraphSlot;
+use crate::stage::KeptReader;
 
 /// The nodes of a graph that ran in a step, by rank, and the graph they are of: what the end
 /// of the step gives `written_in`. A world plays several graphs whose ranks overlap (the step,
@@ -212,29 +214,35 @@ impl GraphWrites {
 }
 
 /// What the world tells a node of a system of the steps abandoned, so that the node takes
-/// back, at its next plan, the state it had before a plan made in one of them (docs/design/
-/// ecs.md amendment 24 points 14 and 15). Nothing is written in it at a plan, but for a node
-/// that asks to be called back: its deadline is taken back at once, by the world.
+/// back, at its next plan, the state it had before a plan made in one of them; and what the
+/// world gives back at once, at the abandon: the deadline of the node and the readers of its
+/// inboxes (docs/design/ecs.md amendment 24 points 14 to 16). Nothing is written in it at a
+/// plan, but for a node that asks to be called back; the readers are kept by the runs.
 #[derive(Debug)]
 pub(crate) struct NodeRewind {
     /// A step was abandoned since the node last read it.
     pending: AtomicBool,
-    /// The versions of the steps abandoned since: from the first one's start to the last
-    /// one's end (no plan of the node between them, or it would have read the mark).
+    /// The first version of the steps abandoned since the node last read the mark: those of
+    /// several steps in a row, no plan of the node between them, or it would have read it.
     start: AtomicU64,
+    /// The version after the last of those steps.
     end: AtomicU64,
     /// Registered with its world, once.
     registered: AtomicBool,
-    /// For a node that asks to be called back: its cell, the version of its last plan and
-    /// the deadline before it.
+    /// The cell of the deadline, for a node that asks to be called back.
     deadline: Option<Arc<AtomicU64>>,
+    /// The version of the last plan of a node with a deadline; `u64::MAX` before the first.
     planned: AtomicU64,
+    /// The deadline before that plan: the one copy, given back by the world or by the node.
     deadline_before: AtomicU64,
+    /// What each inbox of the node keeps of its reader at a run.
+    readers: Box<[Arc<KeptReader>]>,
 }
 
 impl NodeRewind {
-    /// The rewind of a node, with the cell of its deadline if it has one.
-    pub(crate) fn new(deadline: Option<Arc<AtomicU64>>) -> Self {
+    /// The rewind of a node, with the cell of its deadline if it has one and what its
+    /// inboxes keep of their readers.
+    pub(crate) fn new(deadline: Option<Arc<AtomicU64>>, readers: Box<[Arc<KeptReader>]>) -> Self {
         Self {
             pending: AtomicBool::new(false),
             start: AtomicU64::new(0),
@@ -243,6 +251,7 @@ impl NodeRewind {
             deadline,
             planned: AtomicU64::new(u64::MAX),
             deadline_before: AtomicU64::new(0),
+            readers,
         }
     }
 
@@ -252,9 +261,11 @@ impl NodeRewind {
         if !self.pending.load(Ordering::Acquire) || !self.pending.swap(false, Ordering::AcqRel) {
             return false;
         }
-        let start = self.start.load(Ordering::Acquire);
-        let end = self.end.load(Ordering::Acquire);
-        last.is_some_and(|last| start <= last && last < end)
+        let abandoned = VersionRange {
+            start: WorldVersion(self.start.load(Ordering::Acquire)),
+            end: WorldVersion(self.end.load(Ordering::Acquire)),
+        };
+        last.is_some_and(|last| abandoned.contains(WorldVersion(last)))
     }
 
     /// A plan of a node with a deadline at `version`, the deadline before it `before`: what
@@ -264,22 +275,33 @@ impl NodeRewind {
         self.planned.store(version, Ordering::Release);
     }
 
-    /// The step `step` is abandoned: marked, the versions widened to it, and the deadline of
-    /// a node planned in it taken back.
-    fn abandon(&self, step: VersionRange) {
-        if !self.pending.load(Ordering::Acquire) {
-            self.start.store(step.start.0, Ordering::Release);
-        }
-        self.end.store(step.end.0, Ordering::Release);
-        self.pending.store(true, Ordering::Release);
+    /// Gives back, out of a run, what a run of the node in `step` changed outside it: the
+    /// deadline it had before, and the cursor and the losses of each reader it took. Once:
+    /// what is given back is forgotten.
+    pub(crate) fn give_back(&self, step: VersionRange, events: &EventCells) {
         if let Some(cell) = &self.deadline
             && step.contains(WorldVersion(self.planned.load(Ordering::Acquire)))
         {
+            self.planned.store(u64::MAX, Ordering::Release);
             cell.store(
                 self.deadline_before.load(Ordering::Acquire),
                 Ordering::Release,
             );
         }
+        for reader in &self.readers {
+            reader.give_back(step, events);
+        }
+    }
+
+    /// The step `step` is abandoned: marked, the versions widened to it, and what a run in it
+    /// changed outside the node given back.
+    fn abandon(&self, step: VersionRange, events: &EventCells) {
+        if !self.pending.load(Ordering::Acquire) {
+            self.start.store(step.start.0, Ordering::Release);
+        }
+        self.end.store(step.end.0, Ordering::Release);
+        self.pending.store(true, Ordering::Release);
+        self.give_back(step, events);
     }
 }
 
@@ -329,13 +351,13 @@ impl RunVersions {
     }
 
     /// Tells every node bound that `step` is abandoned: each compares its last plan with it at
-    /// its next one; nothing allocated.
-    fn rewind_in(&self, step: VersionRange) {
+    /// its next one; its deadline and its readers are given back now. Nothing allocated.
+    fn rewind_in(&self, step: VersionRange, events: &EventCells) {
         let Ok(rewinds) = self.rewinds.try_borrow() else {
             return;
         };
         for rewind in rewinds.iter().filter_map(Weak::upgrade) {
-            rewind.abandon(step);
+            rewind.abandon(step, events);
         }
     }
 
@@ -472,7 +494,7 @@ impl World {
     /// its end, the version of the boundary.
     pub fn written_in(&mut self, step: VersionRange, executed: &NodeSet) -> bool {
         let written = self.wrote(step, executed);
-        self.close_step();
+        self.close_step(true);
         written
     }
 
@@ -510,20 +532,24 @@ impl World {
     /// end of the run, on the worker): the world is out of a step, a binding can be taken; the
     /// deferred changes and the commands the systems of the step recorded are dropped, their
     /// lanes keep their capacity (lot L5). Each node of a system planned in the step takes
-    /// back, at its next plan, the state it had before, the cursors of its inboxes with it
-    /// (amendment 24 points 14 and 15): a system run again sees the changes and the events
-    /// again. A deadline is taken back at once. Out of a step, nothing changes.
+    /// back, at its next plan, the state it had before; its deadline, and the cursor and the
+    /// losses of each reader of its inboxes, are given back at once (amendment 24 points 14
+    /// to 16): a system run again sees the changes and the events again, and counts a loss
+    /// once. The queues of the events do not turn: an event of the step before is still read
+    /// at the next. Out of a step, nothing changes.
     pub fn abandon_step(&mut self) {
         if let Some(step) = self.step {
-            self.cells.run_versions.rewind_in(step);
+            self.cells.run_versions.rewind_in(step, &self.cells.events);
             self.drop_deferred();
         }
-        self.close_step();
+        self.close_step(false);
     }
 
     /// The step open ends: the current version is its end, the version of the boundary.
     /// A step that alone passed `ecs.log.max_bytes` is counted here, once (`log_oversized_steps`).
-    fn close_step(&mut self) {
+    /// The queues of the events turn only for a step played (`turn_events`): a step abandoned,
+    /// or a run alone that failed, keeps what the readers have to read again.
+    pub(crate) fn close_step(&mut self, turn_events: bool) {
         if let Some(step) = self.step.take() {
             self.version = self.version.max(step.end.0);
             self.cells.run_versions.set(boundary(self.version));
@@ -531,8 +557,10 @@ impl World {
             if let Ok(log) = self.cells.log.shared() {
                 log.end_step(self.cells.rules.log_max_bytes);
             }
-            // The queues of the events turn: the next step ranges in its own (lot L5).
-            self.cells.events.next_step();
+            if turn_events {
+                // The queues of the events turn: the next step ranges in its own (lot L5).
+                self.cells.events.next_step();
+            }
         }
     }
 

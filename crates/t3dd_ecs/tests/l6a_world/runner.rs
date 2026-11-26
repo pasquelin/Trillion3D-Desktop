@@ -287,6 +287,30 @@ pub fn compile(
     })
 }
 
+/// Compiles the graph of `decls` for `world`, prepares the world for it, binds it and installs
+/// it in `slot`; the counts of the steps it plays.
+fn install(
+    runner: &Runner,
+    slot: t3dd_tasks::GraphSlot,
+    world: &mut World,
+    decls: &[&'static SystemDecl],
+) -> Result<(Arc<AtomicU64>, Arc<AtomicU64>), Box<dyn std::error::Error>> {
+    let types = world.types().clone();
+    let compiled = compile(world.id(), &types, decls)?;
+    world.prepare_systems(GraphSlot(0), &compiled.systems)?;
+    let graph = runner.scheduler.compile_graph(compiled.spec)?;
+    let mut binding = world.storage_binding()?;
+    let bound = match graph.bind(&mut binding) {
+        Ok(bound) => bound,
+        Err(refused) => return Err(format!("not bound: {}", refused.node).into()),
+    };
+    drop(binding);
+    if let Err(refused) = runner.scheduler.install_graph(slot, bound) {
+        return Err(format!("not installed: {}", refused.error).into());
+    }
+    Ok((compiled.played, compiled.until))
+}
+
 /// A world played by a scheduler: its graph installed in a slot of the runner.
 pub struct Machine<'r> {
     runner: &'r mut Runner,
@@ -306,20 +330,8 @@ impl<'r> Machine<'r> {
         decls: &[&'static SystemDecl],
     ) -> Result<Self, Box<dyn std::error::Error>> {
         world.set_lanes(runner.lanes()?)?;
-        let types = world.types().clone();
-        let compiled = compile(world.id(), &types, decls)?;
-        world.prepare_systems(GraphSlot(0), &compiled.systems)?;
         let slot = runner.scheduler.reserve_graph_slot()?;
-        let graph = runner.scheduler.compile_graph(compiled.spec)?;
-        let mut binding = world.storage_binding()?;
-        let bound = match graph.bind(&mut binding) {
-            Ok(bound) => bound,
-            Err(refused) => return Err(format!("not bound: {}", refused.node).into()),
-        };
-        drop(binding);
-        if let Err(refused) = runner.scheduler.install_graph(slot, bound) {
-            return Err(format!("not installed: {}", refused.error).into());
-        }
+        let (played, until) = install(runner, slot, &mut world, decls)?;
         // The base of the first step after the boundary of the world.
         let base = world.version().0 + 1;
         Ok(Self {
@@ -327,9 +339,24 @@ impl<'r> Machine<'r> {
             slot,
             world: Some(Box::new(world)),
             base,
-            played: compiled.played,
-            until: compiled.until,
+            played,
+            until,
         })
+    }
+
+    /// The graph of `decls` built again, the world prepared again for it, then bound and
+    /// installed in the same slot, between two lots: as a reload of the game code does. The
+    /// nodes are new; the readers of their inboxes are those of the same ranks and names.
+    pub fn rebuild(
+        &mut self,
+        decls: &[&'static SystemDecl],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let input = self.world.as_mut().ok_or("the world is in a lot")?;
+        let world = world_of(&mut **input).map_err(|_| "the world")?;
+        let (played, until) = install(self.runner, self.slot, world, decls)?;
+        self.played = played;
+        self.until = until;
+        Ok(())
     }
 
     /// Plays `steps` steps in one lot.

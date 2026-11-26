@@ -211,7 +211,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// (`ecs.query_refused`): the change of a value kept by entity is not seen in the marks of
     /// the chunks, and a change is never lost in silence. A query that reads it as
     /// `Option<&T>` is built all the same, and `for_each` walks it; one that reads it as `&T`
-    /// is walked by none (it is read by handle).
+    /// is walked by neither (it is read by handle).
     pub fn for_each_changed(
         &mut self,
         since: WorldVersion,

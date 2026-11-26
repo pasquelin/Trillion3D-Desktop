@@ -77,11 +77,6 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::core::result::Result::Ok(())
             }
 
-            fn rewind(state: &mut Self::State, share: &::t3dd_ecs::StorageShare) {
-                #(<#types as #need>::rewind(&mut state.#ranks, share);)*
-                let _ = (state, share);
-            }
-
             fn fetch<'a, 'c: 'a, 'b: 'c>(
                 state: &'a Self::State,
                 ctx: &'a #support::RunCtx<'c, 'b>,

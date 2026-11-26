@@ -2,7 +2,8 @@
 //! readers and its writer without retiring those of the others; a `TestWorld` has its own graph;
 //! a run alone that fails drops only its own deferred changes; a system run alone never shares
 //! the writer of a node of a graph bound. A run that fails, alone or in a step abandoned, is
-//! made again from the state before it, its events read again (points 14 and 15); a run
+//! made again from the state before it, its events read again, those of the step before
+//! included, its losses counted once, even by a graph built again (points 14 to 16); a run
 //! refused never takes back the one before it.
 
 use t3dd_ecs::change::WorldVersion;
@@ -15,8 +16,9 @@ use core::sync::atomic::Ordering;
 
 use crate::support::{
     ADVANCE, FALTER, FALTER_ALONE_FAILS, FALTER_IN_GRAPH, FALTER_IN_GRAPH_FAILS, HEAR,
-    HEAR_ALONE_FAILS, HEAR_IN_GRAPH, HEAR_IN_GRAPH_FAILS, Health, LISTEN, MIRROR, Outcome, SPAWN,
-    STEER, Tally, WRAP, Wrapped, flock, populate,
+    HEAR_ALONE_FAILS, HEAR_BEHIND, HEAR_BEHIND_FAILS, HEAR_IN_GRAPH, HEAR_IN_GRAPH_FAILS,
+    HEAR_LATE, HEAR_LATE_FAILS, HEAR_RELOADED, HEAR_RELOADED_FAILS, HERALD, Health, LISTEN, MIRROR,
+    Outcome, SPAWN, STEER, Tally, WRAP, Wrapped, flock, populate,
 };
 
 /// The key of the events `Wrapped`.
@@ -168,6 +170,65 @@ fn abandoned_step_reads_its_events_again() -> Outcome {
     machine.play(1)?;
     assert_eq!(heard(machine.world()?)?, 2);
     machine.release()?;
+    Ok(())
+}
+
+#[test]
+fn abandoned_step_keeps_the_events_of_the_step_before() -> Outcome {
+    let mut runner = Runner::start(0)?;
+    let world = flock(1)?.into_world();
+    let mut machine = Machine::new(&mut runner, world, &[&HERALD, &HEAR_LATE])?;
+    // Step k: the herald sends one event, ranged at the end of the step, after the inbox read.
+    machine.play(1)?;
+    assert_eq!(heard(machine.world()?)?, 0);
+    // Step k+1: the inbox reads it, then fails; the step is abandoned.
+    HEAR_LATE_FAILS.store(true, Ordering::Release);
+    assert!(machine.play(1).is_err());
+    machine.world()?.abandon_step();
+    // Step k+2: the queue of step k was kept, with the default of two queues: read again,
+    // nothing lost.
+    machine.play(1)?;
+    assert_eq!(heard(machine.world()?)?, 1);
+    assert_eq!(machine.world()?.status()?.events_lost, 0);
+    machine.release()?;
+    Ok(())
+}
+
+#[test]
+fn graph_prepared_again_reads_the_events_of_an_abandoned_step() -> Outcome {
+    let mut runner = Runner::start(0)?;
+    let world = flock(0)?.into_world();
+    let mut machine = Machine::new(&mut runner, world, &[&HEAR_RELOADED])?;
+    let key = wrapped(machine.world()?)?;
+    machine.world()?.add_event(key, &Wrapped { x: 1.0 })?;
+    machine.world()?.add_event(key, &Wrapped { x: 2.0 })?;
+    HEAR_RELOADED_FAILS.store(true, Ordering::Release);
+    assert!(machine.play(1).is_err());
+    machine.world()?.abandon_step();
+    // The graph is built and prepared again before any plan: its new node takes the same
+    // reader, given back at the abandon, and reads the two events again.
+    machine.rebuild(&[&HEAR_RELOADED])?;
+    machine.play(1)?;
+    assert_eq!(heard(machine.world()?)?, 2);
+    machine.release()?;
+    Ok(())
+}
+
+#[test]
+fn failed_run_counts_its_losses_once() -> Outcome {
+    let mut world = flock(0)?;
+    let key = wrapped(&world)?;
+    world.run(&HEAR_BEHIND)?;
+    world.add_event(key, &Wrapped { x: 1.0 })?;
+    // Two steps of another system: the queue of the event is gone, the reader behind it.
+    world.run_system_alone(&ADVANCE)?;
+    world.run_system_alone(&ADVANCE)?;
+    // It finds the event lost, then fails: its losses are given back with its cursor.
+    HEAR_BEHIND_FAILS.store(true, Ordering::Release);
+    assert_eq!(world.run(&HEAR_BEHIND).err(), Some(EcsError::Full));
+    // Run again, it finds the same loss, counted once.
+    world.run(&HEAR_BEHIND)?;
+    assert_eq!(world.status()?.events_lost, 1);
     Ok(())
 }
 

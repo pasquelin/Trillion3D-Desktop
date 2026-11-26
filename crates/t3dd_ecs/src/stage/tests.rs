@@ -497,6 +497,36 @@ fn failed_run_keeps_its_deadline() -> Result<(), EcsError> {
 }
 
 #[test]
+fn two_steps_abandoned_in_a_row_give_back_the_state_before_the_first() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let watch = bound(&mut world, &WATCH, 0)?;
+    // Its first run, in a step played.
+    let (step, version) = open(&mut world)?;
+    let blocks = watch.plan_at(version).blocks;
+    assert!(blocks > 0);
+    watch.run_blocks(0, 0..blocks)?;
+    close(&mut world, step);
+    // A place made: it runs in the next step, which is abandoned.
+    world.create_now(&mut ReflectedValues(&[(
+        Position::DECL,
+        &Position { x: 9.0 },
+    )]))?;
+    let (_, version) = open(&mut world)?;
+    let blocks = watch.plan_at(version).blocks;
+    assert!(blocks > 0);
+    watch.run_blocks(0, 0..blocks)?;
+    world.abandon_step();
+    // A second step abandoned, the node not planned in it (another graph of the world).
+    open(&mut world)?;
+    world.abandon_step();
+    // Its next plan takes back the state before the first: the place made is seen again.
+    let (step, version) = open(&mut world)?;
+    assert!(watch.plan_at(version).blocks > 0);
+    close(&mut world, step);
+    Ok(())
+}
+
+#[test]
 fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     let mut world = world(4)?;
     let (nap, systems) = bound_in(&mut world, &NAP, 0)?;

@@ -100,7 +100,8 @@ impl World {
                 let plan = task.plan_at(version);
                 if let Err(error) = task.run_blocks(0, 0..plan.blocks) {
                     let dropped = task.abandon_writes();
-                    self.written_in(step, &ran);
+                    // A run that failed: the queues of the events keep what it read.
+                    self.close_step(false);
                     dropped?;
                     return Err(error);
                 }
@@ -109,8 +110,9 @@ impl World {
             StageNode::Exclusive(exclusive) => {
                 self.open_step_counted(step, false)?;
                 if let Err(error) = exclusive.run_on(self, version) {
-                    // It records no deferred change of its own: nothing to drop.
-                    self.written_in(step, &ran);
+                    // It records no deferred change of its own: nothing to drop. The queues of
+                    // the events do not turn.
+                    self.close_step(false);
                     return Err(error);
                 }
                 1

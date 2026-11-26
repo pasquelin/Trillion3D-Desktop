@@ -280,6 +280,56 @@ fn hear_then_fail(
     Ok(())
 }
 
+/// Whether `hear_late` fails at its next run (a step abandoned after the step of the events).
+pub static HEAR_LATE_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// Whether `hear_reloaded` fails at its next run (a graph prepared again after the abandon).
+pub static HEAR_RELOADED_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// Whether `hear_behind` fails at its next run (a reader that lost events).
+pub static HEAR_BEHIND_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// `hear`, for a step abandoned after the step its events were sent in.
+#[system(module = "flock")]
+pub fn hear_late(
+    mut wrapped: EventInbox<'_, Wrapped>,
+    mut tally: ResourceWrite<'_, Tally>,
+) -> Result<(), EcsError> {
+    hear_then_fail(&mut wrapped, &mut tally, &HEAR_LATE_FAILS)
+}
+
+/// `hear`, for a graph prepared again after a step abandoned.
+#[system(module = "flock")]
+pub fn hear_reloaded(
+    mut wrapped: EventInbox<'_, Wrapped>,
+    mut tally: ResourceWrite<'_, Tally>,
+) -> Result<(), EcsError> {
+    hear_then_fail(&mut wrapped, &mut tally, &HEAR_RELOADED_FAILS)
+}
+
+/// `hear`, for a reader left behind.
+#[system(module = "flock")]
+pub fn hear_behind(
+    mut wrapped: EventInbox<'_, Wrapped>,
+    mut tally: ResourceWrite<'_, Tally>,
+) -> Result<(), EcsError> {
+    hear_then_fail(&mut wrapped, &mut tally, &HEAR_BEHIND_FAILS)
+}
+
+/// Emits one event for each mover at the start when the places change: at its first run, then
+/// not while nothing moves.
+#[system(module = "flock")]
+pub fn herald(
+    mut movers: Query<'_, &Position>,
+    mut outbox: EventOutbox<'_, '_, Wrapped>,
+) -> Result<(), EcsError> {
+    movers.for_each(|position| {
+        if position.x == 0.0 {
+            outbox.send(Wrapped { x: position.x });
+        }
+    })
+}
+
 /// Counts the events of the wraps; fails once when asked, after it read them.
 #[system(module = "flock")]
 pub fn hear(
