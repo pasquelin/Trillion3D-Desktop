@@ -42,7 +42,7 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 |------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 @@spec-rows@@
 
-`core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux cinq
+`core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
 
 ## Défauts constatés, par référence D1–D16

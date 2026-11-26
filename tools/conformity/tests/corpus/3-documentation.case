@@ -57,11 +57,11 @@ x
 
 ### case a-reflection-marker | tool: 3
 === docs/notes/a.md
-{marker:0}MinimalAPI)
+{marker:0}Abcd)
 
 ### case a-property-marker | tool: 3
 === docs/notes/a.md
-{marker:2}EditAnywhere)
+{marker:2}Visible)
 
 ### case a-body-marker | tool: 3
 === docs/notes/a.md
@@ -152,3 +152,11 @@ the folder is {home-linux}/ann
 ### case a-local-path-of-windows-in-a-text | tool: 3 | change: the home of Windows written with doubled separators is a local path (review of LT4, F8) | report: local-paths
 === src/a.rs
 const ROOT: &str = "{home-windows-doubled}\\ann";
+
+### case code-blocks-markers-and-source-paths-outside-the-documentation | tool: - | change: the code blocks, the markers and the paths of the studied engine's source are refused in `docs/` only
+=== bench/x/README.md
+```cpp
+int x;
+```
+{marker:0}Abcd)
+see {folder:0}

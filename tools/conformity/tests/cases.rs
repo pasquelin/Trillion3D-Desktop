@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use common::Scratch;
-use conformity_check::{Section, check};
+use conformity_check::vocabulary_patterns::pattern;
+use conformity_check::{Section, Severity, check};
 use corpus::{Action, Case, cases, make};
 
 /// The reports the port answers (`docs/design/workspace.md`, §15.7; `docs/plan/ETAT.md`): each
@@ -35,9 +36,6 @@ const REPORTS: [&str; 17] = [
     "studies",
 ];
 
-/// How many cases one thread makes and checks.
-const CASES_PER_THREAD: usize = 8;
-
 /// The cases this system can make: a symbolic link needs the rights of a developer on Windows.
 fn makeable(cases: Vec<Case>) -> Vec<Case> {
     let makes_links = |case: &Case| {
@@ -51,8 +49,19 @@ fn makeable(cases: Vec<Case>) -> Vec<Case> {
         .collect()
 }
 
-/// What is wrong with the verdict of the tool on `case`, made in `root`.
+/// What is wrong with the verdict of the tool on `case`, made in `root`. The repository of a
+/// case that gets its verdict is removed at once; that of a case in fault is kept, to look at,
+/// until the end of the test.
 fn tool_fault(case: &Case, root: &Path) -> Option<String> {
+    let fault = verdict_fault(case, root);
+    if fault.is_none() {
+        let _removed = std::fs::remove_dir_all(root).is_ok();
+    }
+    fault
+}
+
+/// What is wrong with the verdict of the tool on `case`, made in `root`.
+fn verdict_fault(case: &Case, root: &Path) -> Option<String> {
     if let Err(error) = make(case, root) {
         return Some(format!(
             "{}: {}: cannot be made: {error}",
@@ -93,9 +102,13 @@ fn every_case_gets_its_verdict_from_the_tool() -> Result<(), String> {
     let cases = makeable(cases()?);
     assert!(cases.len() > 100, "{} cases", cases.len());
     let scratch = Scratch::new("cases")?;
+    // As many runs of cases as the machine has cores, read where it runs; one when the system
+    // does not say.
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let per_thread = cases.len().div_ceil(cores);
     let faults: Vec<String> = std::thread::scope(|scope| {
         let running: Vec<_> = cases
-            .chunks(CASES_PER_THREAD)
+            .chunks(per_thread.max(1))
             .enumerate()
             .map(|(chunk_number, chunk)| {
                 let scratch = &scratch;
@@ -106,7 +119,7 @@ fn every_case_gets_its_verdict_from_the_tool() -> Result<(), String> {
                         .filter_map(|(number, case)| {
                             let root = scratch
                                 .0
-                                .join(format!("{}", chunk_number * CASES_PER_THREAD + number));
+                                .join(format!("{}", chunk_number * per_thread + number));
                             tool_fault(case, &root)
                         })
                         .collect::<Vec<_>>()
@@ -156,6 +169,17 @@ fn errors_of(
     files: &[(&str, &str)],
     section: Section,
 ) -> Result<Vec<(&'static str, String, u32)>, String> {
+    findings_of(label, files, section, Severity::Error)
+}
+
+/// The findings of `severity` that `section` finds in a repository made of `files`, each as its
+/// identifier, its file and its line.
+fn findings_of(
+    label: &str,
+    files: &[(&str, &str)],
+    section: Section,
+    severity: Severity,
+) -> Result<Vec<(&'static str, String, u32)>, String> {
     let scratch = Scratch::new(label)?;
     let case = Case {
         file: "cases.rs".to_owned(),
@@ -175,9 +199,48 @@ fn errors_of(
     make(&case, &root)?;
     let report = check(&root, &[section]).map_err(|error| error.to_string())?;
     Ok(report
-        .errors()
+        .findings
+        .iter()
+        .filter(|finding| finding.severity == severity)
         .map(|finding| (finding.kind, finding.file.clone(), finding.line))
         .collect())
+}
+
+/// An identifier in the studied engine's form is a warning in a spec and in a design, never an
+/// error, and nothing elsewhere in `docs/`; an identifier the patterns admit is none (review of
+/// LT4, zone C, T1).
+#[test]
+fn an_identifier_of_the_studied_form_is_a_warning_in_specs_and_designs() -> Result<(), String> {
+    let admitted = pattern("identifier-allowed", 0).ok_or("no identifier admitted")?;
+    let text = format!("# Notes\n\nthe type FAbcd, and {admitted}\n");
+    let files = [
+        ("docs/specs/more/a.md", text.as_str()),
+        ("docs/design/more/b.md", text.as_str()),
+        ("docs/notes/c.md", text.as_str()),
+    ];
+    let warnings = findings_of(
+        "warnings",
+        &files,
+        Section::Documentation,
+        Severity::Warning,
+    )?;
+    assert_eq!(
+        warnings,
+        [
+            (
+                "engine-like-identifier",
+                "docs/design/more/b.md".to_owned(),
+                3
+            ),
+            (
+                "engine-like-identifier",
+                "docs/specs/more/a.md".to_owned(),
+                3
+            ),
+        ]
+    );
+    assert!(errors_of("no-errors", &files, Section::Documentation)?.is_empty());
+    Ok(())
 }
 
 /// A refusal of the Rust says the line it is on, as the other findings do

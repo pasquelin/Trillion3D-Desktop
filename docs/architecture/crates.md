@@ -12,7 +12,7 @@
 Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 
 - **Petites crates**, une responsabilité chacune, préfixe `t3dd_`.
-- **Six couches.** Une crate ne dépend que de crates de sa couche ou d'une couche
+- **En couches.** Une crate ne dépend que de crates de sa couche ou d'une couche
   inférieure. Aucun cycle, aucune exception tolérée.
 - **Pas de générique dans une API publique entre crates**, sauf justification dans un
   design : c'est ce qui garde les recompilations locales.

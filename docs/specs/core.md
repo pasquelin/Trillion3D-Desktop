@@ -8,10 +8,10 @@
 | **Statut** | BROUILLON |
 | **Version UE lue** | 5.8 |
 | **Date** | 2026-11-16 |
-| **Rôle de ce fichier** | Point d'entrée des specs de P1. Le brief demande `docs/specs/core.md` ; le périmètre étant trop large pour une seule lecture, il est réparti en cinq specs. |
+| **Rôle de ce fichier** | Point d'entrée des specs de P1. Le brief demande `docs/specs/core.md` ; le périmètre étant trop large pour une seule lecture, il est réparti en plusieurs specs, listées ci-dessous. |
 | **Design associé** | `docs/design/core.md` et ses six compagnons (`docs/plan/P1-coeur.md`) |
 
-## Les cinq specs de P1
+## Les specs de P1
 
 | Spec | Ce qu'elle couvre | Design qui s'en nourrit |
 |------|-------------------|--------------------------|
@@ -40,7 +40,7 @@ Le moteur Rust doit offrir ces services, sous une autre forme :
 
 ## Défauts graves relevés par les specs de P1
 
-Rassemblés mécaniquement depuis les tables « Défauts identifiés » des cinq specs
+Rassemblés mécaniquement depuis les tables « Défauts identifiés » des specs de P1
 (gravité haute). Le design correspondant répond à chacun.
 
 | Id | Défaut | Réf. | Spec |
@@ -119,4 +119,4 @@ Chaque spec pose ses questions en section 14. Les plus structurantes :
 ## Limites
 
 Les limites de lecture sont celles de chaque spec (section 15). Ce chapeau n'ajoute
-aucune lecture : il n'affirme rien qui ne soit dans les cinq specs.
+aucune lecture : il n'affirme rien qui ne soit dans les specs de P1.

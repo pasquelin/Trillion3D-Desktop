@@ -47,17 +47,24 @@ const QUESTION: &str = "Q-";
 /// What marks an assertion not confirmed.
 const TO_CHECK: &str = "à vérifier";
 
-/// The index and the head of the specs of the repository at `root`: each file, relative to the
-/// root, with its text.
-pub fn generate(root: &Path) -> Result<[(&'static str, String); 2], GenerateError> {
-    let order: Vec<(&str, bool)> = ORDER
+/// The specs the index lists, in their order, each with whether it is one of P1: the lines of
+/// `templates/spec-order.txt`, its comments and its blank lines left out. Read here only, for
+/// the generator and its tests.
+pub fn ordered_specs() -> Vec<(&'static str, bool)> {
+    ORDER
         .lines()
         .filter(|line| !line.starts_with(ORDER_COMMENT) && !line.trim().is_empty())
         .map(|line| match line.strip_prefix(OF_P1) {
             Some(name) => (name, true),
             None => (line, false),
         })
-        .collect();
+        .collect()
+}
+
+/// The index and the head of the specs of the repository at `root`: each file, relative to the
+/// root, with its text.
+pub fn generate(root: &Path) -> Result<[(&'static str, String); 2], GenerateError> {
+    let order = ordered_specs();
     let mut specs = Vec::with_capacity(order.len());
     for (name, of_p1) in &order {
         let path = format!("{SPECS}/{name}.md");

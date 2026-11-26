@@ -300,7 +300,7 @@ package.name = "probe"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-### case a-table-name-in-quotes | tool: 7
+### case a-quoted-workspace-table-makes-a-workspace-without-its-lints | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
 === tools/x/Cargo.toml
 [package]
 name = "probe"
@@ -308,7 +308,7 @@ name = "probe"
 [lints]
 workspace = true
 
-### case a-name-in-quotes-after-a-prefix | tool: 7
+### case a-quoted-key-after-a-prefix-lets-unsafe-through | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
 === tools/x/Cargo.toml
 [package]
 name = "probe"
@@ -317,7 +317,7 @@ workspace = true
 [workspace.'lints'.rust]
 unsafe_code = "allow"
 
-### case a-key-in-quotes-at-the-root | tool: 7
+### case a-quoted-package-key-makes-a-package-that-does-not-inherit | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
 === tools/x/Cargo.toml
 "package".name = "probe"
 [workspace]
@@ -438,3 +438,45 @@ unsafe_code = "allow"
 
 [lints.rust]
 unsafe_code = "forbid"
+
+### case a-quoted-table-name-is-the-table | tool: - | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+["lints"]
+workspace = true
+
+### case a-boundary-crate-with-lints-of-its-own | tool: - | change: the manifest of a boundary crate is left to its review, as the former check left it
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== tools/frontieres-autorisees.txt
+t3dd_a    a-library    plans/a.md
+=== crates/t3dd_a/Cargo.toml
+[package]
+name = "t3dd_a"
+
+[package.metadata.t3dd]
+chantier = "P1"
+design = "plans/a.md"
+
+[lints.rust]
+unsafe_code = "allow"
+
+### case a-crate-with-lints-of-its-own | tool: 7
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== crates/t3dd_a/Cargo.toml
+[package]
+name = "t3dd_a"
+
+[package.metadata.t3dd]
+chantier = "P1"
+design = "plans/a.md"
+
+[lints.rust]
+unsafe_code = "allow"
+
+### case a-lowered-lint-in-its-long-form | tool: 7
+=== .cargo/config.toml
+[build]
+rustflags = ["--allow", "warnings"]

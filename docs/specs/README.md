@@ -69,7 +69,7 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
 | **Total : 27 specs** | | | **444** | **147** | | | | **260607** |
 
-`core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux cinq
+`core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
 
 ## Défauts constatés, par référence D1–D16

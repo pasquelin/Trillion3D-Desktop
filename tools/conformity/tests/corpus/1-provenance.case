@@ -85,3 +85,7 @@ x
 === data/outside.txt
 static mut COUNT: u32 = 0;
 === untracked-link tools/a.rs -> ../data/outside.txt
+
+### case header-h | tool: 1
+=== src/a.h
+x

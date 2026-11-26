@@ -31,6 +31,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use conformity_check::Section;
 use conformity_check::vocabulary_patterns::pattern;
 
 use crate::common::{git, write};
@@ -218,41 +219,73 @@ fn sections(value: &str) -> Result<BTreeSet<u8>, String> {
                 .trim()
                 .parse::<u8>()
                 .ok()
-                .filter(|number| (1..=7).contains(number))
+                .filter(|number| {
+                    Section::ALL
+                        .iter()
+                        .any(|section| section.number() == *number)
+                })
                 .ok_or_else(|| format!("`{number}` is not a section"))
         })
         .collect()
 }
 
-/// `text` with its markers filled.
-fn expand(text: &str) -> String {
+/// `text` with its markers filled. A brace that opens no marker is a brace of the text itself,
+/// as in Rust, and the reading goes on right after it, so that a marker after it on the line is
+/// still filled. A marker of a known kind that its list does not hold (`{root:99}`) is an
+/// error: the case would be made wrong without a word.
+fn expand(text: &str) -> Result<String, String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('{') {
         out.push_str(rest.get(..start).unwrap_or_default());
         let after = rest.get(start + 1..).unwrap_or_default();
-        let Some(end) = after.find('}') else {
-            out.push('{');
-            rest = after;
-            continue;
-        };
-        let marker = after.get(..end).unwrap_or_default();
-        match filled(marker) {
-            Some(value) => out.push_str(&value),
-            // A brace of the text itself, as in Rust.
-            None => {
+        let marker = after
+            .find(['{', '}'])
+            .filter(|end| after.get(*end..).is_some_and(|rest| rest.starts_with('}')))
+            .and_then(|end| after.get(..end));
+        match marker.map(|marker| (marker, filled(marker))) {
+            Some((marker, Some(value))) => {
+                out.push_str(&value);
+                rest = after.get(marker.len() + 1..).unwrap_or_default();
+            }
+            Some((marker, None)) if names_a_known_kind(marker) => {
+                return Err(format!("`{{{marker}}}`: no such marker in the patterns"));
+            }
+            _ => {
                 out.push('{');
-                out.push_str(marker);
-                out.push('}');
+                rest = after;
             }
         }
-        rest = after.get(end + 1..).unwrap_or_default();
     }
     out.push_str(rest);
-    out
+    Ok(out)
 }
 
-/// What a marker stands for; `None` when it is no marker.
+/// The kinds of the markers filled from the patterns, besides `cut` and `split`.
+const PATTERN_KINDS: [&str; 9] = [
+    "root",
+    "unit",
+    "unit-word",
+    "extension",
+    "build-ending",
+    "marker",
+    "folder",
+    "source-extension",
+    "identifier-allowed",
+];
+
+/// Whether `marker` is of a kind of marker, whatever its index: `{kind:…}`, the kind in any
+/// case, with or without `-lower`.
+fn names_a_known_kind(marker: &str) -> bool {
+    let Some((kind, _)) = marker.split_once(':') else {
+        return false;
+    };
+    let lower = kind.to_ascii_lowercase();
+    let base = lower.strip_suffix("-lower").unwrap_or(&lower);
+    base == "cut" || base == "split" || PATTERN_KINDS.contains(&base)
+}
+
+/// What a marker stands for; `None` when it is no marker, or names nothing in the patterns.
 fn filled(marker: &str) -> Option<String> {
     // The homes of the users, put together here: no file of the repository writes one.
     match marker {
@@ -322,7 +355,7 @@ pub fn make(case: &Case, root: &Path) -> Result<(), String> {
     let mut untracked = Vec::new();
     for action in &case.actions {
         match action {
-            Action::File { path, content } => write(&root.join(expand(path)), &expand(content))?,
+            Action::File { path, content } => write(&root.join(expand(path)?), &expand(content)?)?,
             Action::Link { path, target } => link(&root.join(path), target)?,
             Action::UntrackedLink { path, target } => untracked.push((path, target)),
             Action::Delete { path } => {
@@ -394,4 +427,25 @@ fn link(path: &Path, _target: &str) -> Result<(), String> {
         "{}: no symbolic link on this system",
         path.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A marker its list does not hold fails the case; a brace of the text before a marker
+    /// leaves the marker filled; a brace that opens no marker stays (review of LT4, zone C, F1).
+    #[test]
+    fn the_markers_are_filled_or_refused() -> Result<(), String> {
+        assert!(expand("mod {root:99999};").is_err());
+        assert!(expand("{ROOT-lower:99999}").is_err());
+        let home = expand("{home}")?;
+        assert_eq!(
+            expand("fn f() { let p = \"{home}/x\"; }")?,
+            format!("fn f() {{ let p = \"{home}/x\"; }}")
+        );
+        assert_eq!(expand("struct S { x: u8 }")?, "struct S { x: u8 }");
+        assert_eq!(expand("{{x}}")?, "{{x}}");
+        Ok(())
+    }
 }

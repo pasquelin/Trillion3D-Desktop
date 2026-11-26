@@ -53,13 +53,14 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
     assert!(map.contains("\n3 crates.\n"));
     assert!(map.contains("| P1 | `t3dd_early`, `t3dd_top` |\n| P2 | `t3dd_late` |\n"));
     assert!(!map.contains("@@"), "{map}");
-    // A work package outside the list, a layer out of the six, are refused.
-    for row in [
-        "t3dd_x\tP99\t0\t-\tlib\tX.\n",
-        "t3dd_x\tP1\t6\t-\tlib\tX.\n",
+    // A work package outside the list, a layer out of the six, are refused, each for its
+    // reason.
+    for (row, reason) in [
+        ("t3dd_x\tP99\t0\t-\tlib\tX.\n", "unknown work package"),
+        ("t3dd_x\tP1\t6\t-\tlib\tX.\n", "invalid layer"),
     ] {
         scratch.write(CRATE_TABLE, row)?;
-        assert!(crate_map::generate(&scratch.0).is_err(), "{row}");
+        assert_refused(crate_map::generate(&scratch.0), reason);
     }
     assert_eq!(CRATE_MAP, "docs/architecture/crates.md");
     Ok(())
@@ -107,33 +108,46 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
     assert!(order.is_sorted(), "{map}");
     // A work package without a brief in the plan is refused.
     scratch.write(CRATE_TABLE, "t3dd_x\tP6c\t0\t-\tlib\tX.\n")?;
-    assert!(crate_map::generate(&scratch.0).is_err());
+    assert_refused(crate_map::generate(&scratch.0), "unknown work package");
     // So is one whose brief git does not follow: a draft on one machine names no work package
     // (second review of LT4, F5).
     scratch.write("docs/plan/P12-brouillon.md", "# Draft\n")?;
     scratch.write(CRATE_TABLE, "t3dd_x\tP12\t0\t-\tlib\tX.\n")?;
-    assert!(crate_map::generate(&scratch.0).is_err());
+    assert_refused(crate_map::generate(&scratch.0), "unknown work package");
     Ok(())
 }
 
-/// The specs the index lists, in their order, and whether each is one of P1.
-fn ordered_specs() -> Result<Vec<(String, bool)>, String> {
-    let order = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates/spec-order.txt");
-    Ok(fs::read_to_string(order)
-        .map_err(|error| error.to_string())?
-        .lines()
-        .filter(|line| !line.starts_with('#') && !line.is_empty())
-        .map(|line| match line.strip_prefix('*') {
-            Some(name) => (name.to_owned(), true),
-            None => (line.to_owned(), false),
-        })
-        .collect())
+/// Fails unless `generated` is refused with a message that says `reason` (review of LT4, zone
+/// C, T4): a refusal for another reason (the plan unread, git missing) is no proof.
+fn assert_refused<T>(generated: Result<T, crate_map::GenerateError>, reason: &str) {
+    match generated {
+        Ok(_) => panic!("generated, where `{reason}` was expected"),
+        Err(error) => assert!(error.message.contains(reason), "{}", error.message),
+    }
+}
+
+/// The files the generators write, as git keeps them in the repository, are those they make
+/// from it now: no generated file is out of date (review of LT4, zone C, T7).
+#[test]
+fn the_generated_files_of_the_repository_are_up_to_date() -> Result<(), String> {
+    let root = conformity_check::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
+        .map_err(|error| error.to_string())?;
+    let map = crate_map::generate(&root).map_err(|error| error.to_string())?;
+    let [index, head] = spec_index::generate(&root).map_err(|error| error.to_string())?;
+    for (path, made) in [(CRATE_MAP, map), index, head] {
+        let kept = fs::read_to_string(root.join(path)).map_err(|error| error.to_string())?;
+        assert!(
+            kept == made,
+            "{path} is not what its generator makes: generate it again"
+        );
+    }
+    Ok(())
 }
 
 #[test]
 fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Result<(), String> {
     let scratch = Scratch::new("generators-index")?;
-    let specs = ordered_specs()?;
+    let specs = spec_index::ordered_specs();
     for (name, of_p1) in &specs {
         let work_package = if *of_p1 { "P1" } else { "P5 (transverse)" };
         scratch.write(
@@ -161,10 +175,10 @@ fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Resul
         "{index}"
     );
     let count = specs.len();
-    let of_p1: Vec<&String> = specs
+    let of_p1: Vec<&str> = specs
         .iter()
         .filter(|(_, p1)| *p1)
-        .map(|(name, _)| name)
+        .map(|(name, _)| *name)
         .collect();
     assert!(
         index.contains(&format!(
@@ -189,6 +203,6 @@ fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Resul
     let (absent, _) = specs.last().ok_or("no spec in the order")?;
     fs::remove_file(scratch.0.join(format!("docs/specs/{absent}.md")))
         .map_err(|error| error.to_string())?;
-    assert!(spec_index::generate(&scratch.0).is_err());
+    assert_refused(spec_index::generate(&scratch.0), "spec absent");
     Ok(())
 }
