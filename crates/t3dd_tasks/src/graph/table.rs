@@ -95,6 +95,9 @@ pub(crate) struct RunState {
     /// change during a run takes effect at the next, so that a time is never of a run timed
     /// in part.
     pub(crate) timed: AtomicBool,
+    /// Whether the last run ended was timed: what the times of its nodes follow, for
+    /// `task.graph.get`.
+    pub(crate) last_timed: AtomicBool,
 }
 
 /// A slot of the table.
@@ -281,6 +284,7 @@ impl SlotState {
                 nodes_run: AtomicU32::new(0),
                 nodes_skipped: AtomicU32::new(0),
                 timed: AtomicBool::new(false),
+                last_timed: AtomicBool::new(false),
             }),
             input: BoundedQueue::new(NonZeroUsize::MIN),
             reservation: AtomicU64::new(0),

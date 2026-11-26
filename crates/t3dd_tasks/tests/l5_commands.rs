@@ -9,7 +9,7 @@ mod l5_graphs;
 mod l5_topics;
 
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
@@ -20,12 +20,12 @@ use t3dd_command::{
     CallRequest, Plan, Registry, SourceId, Status, TopicId, codes as command_codes,
 };
 use t3dd_tasks::{
-    AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
-    ExclusiveOutcome, ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec, LaneList,
-    LaneSpec, NodeKind, NodeSpec, PlanInput, ProbeValue, RunInput, RunOutcome, RunWait, Scheduler,
-    StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind, TaskPayload, TaskSettingSets,
-    ThreadList, ThrottleEvents, ThrottleReading, TimerList, TimerSpec, TopologyReport, VersionBase,
-    WorkPlan, WorkerList, WorkerRuleEntry, graph_codes, task_codes,
+    AccessKey, AccessSet, AttachedRole, AttachedThread, Band, CoreOccupancy, Count, DedicatedRole,
+    DedicatedSpec, ExclusiveOutcome, ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec,
+    LaneList, LaneSpec, NodeKind, NodeSpec, PlanInput, ProbeValue, RunInput, RunOutcome, RunWait,
+    Scheduler, StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind, TaskPayload,
+    TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading, TimerList, TimerSpec,
+    TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes, task_codes,
 };
 use t3dd_topology::{
     AbsentFact, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel, ThreadClass,
@@ -425,15 +425,18 @@ impl t3dd_tasks::FrameTask for Quiet {
     }
 }
 
-/// A system that panics at each run.
-struct Panics;
+/// A system that plans its plan, then panics at each run.
+struct Panics(WorkPlan);
+
+/// The plan of one block, rows not given.
+const ONE_BLOCK: WorkPlan = WorkPlan {
+    blocks: 1,
+    rows: None,
+};
 
 impl t3dd_tasks::FrameTask for Panics {
     fn plan(&self, _input: &PlanInput) -> WorkPlan {
-        WorkPlan {
-            blocks: 1,
-            rows: None,
-        }
+        self.0
     }
 
     fn run(&self, _ctx: &TaskContext<'_>, _blocks: core::ops::Range<u32>) -> Result<(), TaskFault> {
@@ -911,7 +914,7 @@ fn install_panicking(
             vec![NodeSpec::new(
                 node,
                 MODULE,
-                NodeKind::Parallel(Box::new(Panics)),
+                NodeKind::Parallel(Box::new(Panics(ONE_BLOCK))),
             )],
         ),
     );
@@ -978,7 +981,7 @@ fn state_topics_follow_the_scheduler() {
                     NodeSpec::new(
                         "test.other_failing",
                         MODULE,
-                        NodeKind::Parallel(Box::new(Panics)),
+                        NodeKind::Parallel(Box::new(Panics(ONE_BLOCK))),
                     ),
                 ],
             ),
@@ -1108,21 +1111,11 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
     });
 }
 
-/// A system of four blocks over four hundred rows that panics in each batch.
-struct PlansThenPanics;
-
-impl t3dd_tasks::FrameTask for PlansThenPanics {
-    fn plan(&self, _input: &PlanInput) -> WorkPlan {
-        WorkPlan {
-            blocks: 4,
-            rows: Some(400),
-        }
-    }
-
-    fn run(&self, _ctx: &TaskContext<'_>, _blocks: core::ops::Range<u32>) -> Result<(), TaskFault> {
-        panic!("the system of the test panics");
-    }
-}
+/// The plan of four blocks over four hundred rows.
+const FOUR_BLOCKS: WorkPlan = WorkPlan {
+    blocks: 4,
+    rows: Some(400),
+};
 
 #[test]
 fn a_system_suspended_shows_no_plan_of_a_run_gone() {
@@ -1139,7 +1132,7 @@ fn a_system_suspended_shows_no_plan_of_a_run_gone() {
                 vec![NodeSpec::new(
                     "test.failing",
                     MODULE,
-                    NodeKind::Parallel(Box::new(PlansThenPanics)),
+                    NodeKind::Parallel(Box::new(Panics(FOUR_BLOCKS))),
                 )],
             ),
         );
@@ -1260,6 +1253,7 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         };
         // Started off, turned on during the run: the run stays untimed, every node.
         let graph = toggled(false, true);
+        assert_eq!((graph.node_timing, graph.last_run_timed), (true, false));
         assert!(
             graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
             "{:?}",
@@ -1267,6 +1261,8 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         );
         // Started on, turned off during the run: the run stays timed, every node.
         let graph = toggled(true, false);
+        // The setting now off, the last run timed: the answer says both.
+        assert_eq!((graph.node_timing, graph.last_run_timed), (false, true));
         assert!(
             graph.nodes.iter().all(|node| node.last_run_ns.is_some()),
             "{:?}",
@@ -1280,6 +1276,148 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
             "{:?}",
             graph.nodes
         );
+        drop(me);
+    });
+}
+
+/// What a switched system does in its plan.
+const PLANS_FOUR: u8 = 0;
+const PANICS_IN_PLAN: u8 = 1;
+const PLANS_TOO_MANY: u8 = 2;
+
+/// A system that plans four blocks, panics in its plan, or plans too many blocks, as its
+/// switch says; its batches do nothing.
+struct Switched(Arc<AtomicU8>);
+
+impl t3dd_tasks::FrameTask for Switched {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        match self.0.load(Ordering::Acquire) {
+            PANICS_IN_PLAN => panic!("the plan of the test panics"),
+            PLANS_TOO_MANY => WorkPlan {
+                blocks: u32::MAX,
+                rows: Some(400),
+            },
+            _ => FOUR_BLOCKS,
+        }
+    }
+
+    fn run(&self, _ctx: &TaskContext<'_>, _blocks: core::ops::Range<u32>) -> Result<(), TaskFault> {
+        Ok(())
+    }
+}
+
+/// An exclusive node that ends the run when the test arms it.
+struct EndsWhenArmed(Arc<AtomicBool>);
+
+impl ExclusiveTask for EndsWhenArmed {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        Ok(if self.0.swap(false, Ordering::AcqRel) {
+            ExclusiveOutcome::EndRun
+        } else {
+            ExclusiveOutcome::Continue
+        })
+    }
+}
+
+/// Runs the graph of `slot` once on `me`, to its end, whatever it is.
+fn run_to_end(me: &mut AttachedThread, slot: GraphSlot) -> RunOutcome {
+    let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
+        Ok(ticket) => ticket,
+        Err(error) => panic!("the run starts: {error}"),
+    };
+    match me.wait(ticket) {
+        Ok(RunWait::Finished(outcome)) => outcome,
+        other => panic!("the run ends: {other:?}"),
+    }
+}
+
+/// The plan `task.graph.get` gives for the node of rank `rank`: blocks, rows, batch.
+fn plan_of(registry: &Registry, args: &str, rank: usize) -> (u32, Option<u32>, u32) {
+    let graph: GraphReport = result(registry, "task.graph.get", args);
+    let Some(node) = graph.nodes.get(rank) else {
+        panic!("the node {rank}: {:?}", graph.nodes);
+    };
+    (node.plan_blocks, node.plan_rows, node.batch_blocks)
+}
+
+#[test]
+fn a_plan_that_panics_or_is_too_large_shows_no_plan_of_a_run_gone() {
+    for mode in [PANICS_IN_PLAN, PLANS_TOO_MANY] {
+        within(move || {
+            let scheduler = start(&quiet(), &one_level(4));
+            let registry = registry(Some(&scheduler));
+            let mut me = participant(&scheduler);
+            let slot = slot(&scheduler);
+            let switch = Arc::new(AtomicU8::new(PLANS_FOUR));
+            install(
+                &scheduler,
+                slot,
+                GraphSpec::new(
+                    "test.switched",
+                    vec![NodeSpec::new(
+                        "test.switched",
+                        MODULE,
+                        NodeKind::Parallel(Box::new(Switched(Arc::clone(&switch)))),
+                    )],
+                ),
+            );
+            let args = format!(
+                "{{\"slot\":\"{}\"}}",
+                listed_slot(&registry, "test.switched")
+            );
+            assert_eq!(run_to_end(&mut me, slot), RunOutcome::Done);
+            let (blocks, rows, _) = plan_of(&registry, &args, 0);
+            assert_eq!((blocks, rows), (4, Some(400)));
+            // Its plan panics, or plans past the most blocks: no plan of this run.
+            switch.store(mode, Ordering::Release);
+            let _ = run_to_end(&mut me, slot);
+            assert_eq!(plan_of(&registry, &args, 0), (0, None, 0), "mode {mode}");
+            drop(me);
+        });
+    }
+}
+
+#[test]
+fn a_run_ended_early_shows_no_plan_for_the_nodes_it_never_reached() {
+    within(|| {
+        let scheduler = start(&quiet(), &one_level(4));
+        let registry = registry(Some(&scheduler));
+        let mut me = participant(&scheduler);
+        let slot = slot(&scheduler);
+        let end = Arc::new(AtomicBool::new(false));
+        // The exclusive node, then the system after it: it writes what the system reads.
+        let mut first = NodeSpec::new(
+            "test.ends",
+            MODULE,
+            NodeKind::Exclusive(Box::new(EndsWhenArmed(Arc::clone(&end)))),
+        );
+        first.access = AccessSet::new().write(AccessKey(1));
+        let mut then = NodeSpec::new(
+            "test.after",
+            MODULE,
+            NodeKind::Parallel(Box::new(Switched(Arc::new(AtomicU8::new(PLANS_FOUR))))),
+        );
+        then.access = AccessSet::new().read(AccessKey(1));
+        install(
+            &scheduler,
+            slot,
+            GraphSpec::new("test.ended", vec![first, then]),
+        );
+        let args = format!("{{\"slot\":\"{}\"}}", listed_slot(&registry, "test.ended"));
+        assert_eq!(run_to_end(&mut me, slot), RunOutcome::Done);
+        let (blocks, rows, _) = plan_of(&registry, &args, 1);
+        assert_eq!((blocks, rows), (4, Some(400)));
+        // Ended by the exclusive node: the system after it never plans.
+        end.store(true, Ordering::Release);
+        assert!(matches!(
+            run_to_end(&mut me, slot),
+            RunOutcome::Ended { .. }
+        ));
+        assert_eq!(plan_of(&registry, &args, 1), (0, None, 0));
         drop(me);
     });
 }

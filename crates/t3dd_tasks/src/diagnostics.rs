@@ -469,8 +469,9 @@ pub struct StatusReport {
     pub counters: Vec<CounterValue>,
     /// Whether the counters count (`task.counters`).
     pub counters_on: bool,
-    /// Whether every batch is timed (`task.node_timing`): when off, the durations and the
-    /// overruns of the nodes are those of one batch in `task.cost_sample_period`.
+    /// Whether every batch and every exclusive node is timed (`task.node_timing`), from the
+    /// next run of each graph: when off, the overruns of the nodes are those of one batch in
+    /// `task.cost_sample_period`, and no time of a node is kept.
     pub node_timing: bool,
     /// The tasks of fixed payload in flight.
     pub pool_in_use: u64,
@@ -1497,10 +1498,14 @@ pub struct GraphReport {
     /// The slot.
     #[reflect(trusted)]
     pub slot: String,
-    /// Whether every batch and every exclusive run is timed: when off, no time of a node is
-    /// given, and the overruns and the learnt cost come from one batch in
+    /// `task.node_timing` now: whether the next run times every batch and every exclusive
+    /// node. When off, the overruns and the learnt cost come from one batch in
     /// `task.cost_sample_period`.
     pub node_timing: bool,
+    /// Whether the last run ended was timed (`task.node_timing` as it read it at its start):
+    /// what the time of each node follows, given only then. It may differ from
+    /// `node_timing`, changed since.
+    pub last_run_timed: bool,
     /// The nodes, by rank.
     pub nodes: Vec<NodeEntry>,
 }
@@ -1561,6 +1566,11 @@ pub(crate) fn graph_of(scheduler: &Scheduler, slot: GraphSlot) -> Result<GraphRe
     Ok(GraphReport {
         slot: slot_text(slot),
         node_timing: node_timing_on(scheduler),
+        last_run_timed: scheduler
+            .shared
+            .graphs
+            .slot(slot.index)
+            .is_some_and(|state| state.run.last_timed.load(Ordering::Relaxed)),
         nodes: nodes.iter().map(NodeEntry::of).collect(),
     })
 }

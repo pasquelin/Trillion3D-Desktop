@@ -1606,7 +1606,18 @@ mod energy_tests {
         assert_eq!(thermal_of(thermal_code(None)), None);
         let codes = THERMAL_LEVELS.map(|level| thermal_code(Some(level)));
         assert!(codes.is_sorted(), "{codes:?}");
-        assert_eq!(THERMAL_LEVELS.first(), Some(&ThermalLevel::Cool));
-        assert_eq!(THERMAL_LEVELS.last(), Some(&ThermalLevel::Overheat));
+        // Each level at its rank, the ranks told by a match without a joker: a level added
+        // to the scale fails to build here, and one left out of the list, even in the
+        // middle, puts the others out of their rank.
+        let rank = |level: ThermalLevel| match level {
+            ThermalLevel::Cool => 0,
+            ThermalLevel::Warm => 1,
+            ThermalLevel::Hot => 2,
+            ThermalLevel::Overheat => 3,
+        };
+        assert_eq!(THERMAL_LEVELS.len(), rank(ThermalLevel::Overheat) + 1);
+        for (at, level) in THERMAL_LEVELS.into_iter().enumerate() {
+            assert_eq!(rank(level), at, "{level:?}");
+        }
     }
 }

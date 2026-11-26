@@ -19,8 +19,9 @@ use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NanoDuration};
 
 use super::GraphWork;
 use super::body::{
-    GraphBody, NOT_TIMED, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH, OUTCOME_REPEAT,
-    arm_past, end_then_release, mark_of_range, open_step, play_signal, rearm_count, release_one,
+    GraphBody, NOT_TIMED, NodePlan, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH,
+    OUTCOME_REPEAT, arm_past, end_then_release, mark_of_range, open_step, play_signal, rearm_count,
+    release_one,
 };
 use super::config::GraphTunables;
 use super::error::{GraphError, codes};
@@ -919,17 +920,16 @@ impl<'a> Exec<'a> {
         (shared.family_size(Family::Frame) + service).max(1)
     }
 
-    /// The estimated cost of `blocks` blocks of node `node`, when its rows and its cost per
-    /// row are known.
-    fn estimate(&self, node: u32, blocks: u32) -> Option<f64> {
+    /// The estimated cost of `blocks` blocks of node `node` under `plan`, the plan of this
+    /// run given by the caller, when its rows and the cost per row are known.
+    fn estimate(&self, node: u32, blocks: u32, plan: NodePlan) -> Option<f64> {
         let state = &self.body.state.get(node as usize)?.0;
-        let rows = state.rows.load(Ordering::Relaxed);
-        let total = state.blocks.load(Ordering::Relaxed);
         let cost = GraphTunables::real(&state.cost_per_row);
-        if rows == u32::MAX || total == 0 || cost <= 0.0 {
+        let rows = plan.rows?;
+        if plan.blocks == 0 || cost <= 0.0 {
             return None;
         }
-        Some(cost * f64::from(rows) * f64::from(blocks) / f64::from(total))
+        Some(cost * f64::from(rows) * f64::from(blocks) / f64::from(plan.blocks))
     }
 
     /// A node ended: its parallel `finish` if it ran, its counters set back, the run counted
@@ -1125,11 +1125,11 @@ impl<'a> Exec<'a> {
         if self.failed() || absent || state.suspended.load(Ordering::Relaxed) {
             // No plan in this run, as `task.graph.get` reads it: the one of a run gone is not
             // shown as this one's.
-            state.blocks.store(0, Ordering::Relaxed);
+            state.set_plan(NodePlan::NONE);
             self.end_node(node, false);
             return;
         }
-        let task = match &spec.task {
+        let (task, posed) = match &spec.task {
             NodeTask::Milestone => {
                 let mark = self.state.run.step_mark.load(Ordering::Acquire);
                 if state.milestone.take_unit(mark) {
@@ -1137,12 +1137,15 @@ impl<'a> Exec<'a> {
                 }
                 return;
             }
-            NodeTask::Exclusive(_) => GraphWork::Node {
-                slot: self.index,
-                node,
-                start: 0,
-                end: 0,
-            },
+            NodeTask::Exclusive(_) => (
+                GraphWork::Node {
+                    slot: self.index,
+                    node,
+                    start: 0,
+                    end: 0,
+                },
+                NodePlan::NONE,
+            ),
             NodeTask::Parallel(task) => {
                 let participants = self.participants();
                 let input = PlanInput {
@@ -1166,26 +1169,32 @@ impl<'a> Exec<'a> {
                 let Some(plan) = planned else {
                     // A plan of nothing, refused or panicked is no plan of this run, as
                     // `task.graph.get` reads it.
-                    state.blocks.store(0, Ordering::Relaxed);
+                    state.set_plan(NodePlan::NONE);
                     self.end_node(node, false);
                     return;
                 };
-                state.blocks.store(plan.blocks, Ordering::Relaxed);
-                state
-                    .rows
-                    .store(plan.rows.unwrap_or(u32::MAX), Ordering::Relaxed);
+                // Its blocks and rows in one word, so that a reading never mixes two plans;
+                // the batch from the same plan, given rather than read again.
+                let posed = NodePlan {
+                    blocks: plan.blocks,
+                    rows: plan.rows,
+                };
+                state.set_plan(posed);
                 state.batch.store(
-                    self.batch_size(node, plan.blocks, participants),
+                    self.batch_size(node, posed, participants),
                     Ordering::Relaxed,
                 );
                 state.unclaimed.store(plan.blocks, Ordering::Relaxed);
                 state.units_left.store(plan.blocks, Ordering::Release);
-                GraphWork::Node {
-                    slot: self.index,
-                    node,
-                    start: 0,
-                    end: plan.blocks,
-                }
+                (
+                    GraphWork::Node {
+                        slot: self.index,
+                        node,
+                        start: 0,
+                        end: plan.blocks,
+                    },
+                    posed,
+                )
             }
         };
         if let Some(place) = spec.affinity {
@@ -1200,15 +1209,16 @@ impl<'a> Exec<'a> {
             GraphWork::Node { start, end, .. } => end - start,
             _ => 1,
         };
-        let wake = gather.wake_for(self.estimate(node, blocks));
+        let wake = gather.wake_for(self.estimate(node, blocks, posed));
         self.post_or_spill(task, wake);
     }
 
-    /// The blocks of a batch of node `node`, of `blocks` blocks in this run (§3.7, §3.20):
+    /// The blocks of a batch of node `node` under `plan`, its plan in this run (§3.7, §3.20):
     /// `max(1, min(k, participants × task.batches_per_participant))` batches of at least
     /// `task.min_blocks_per_batch` blocks, fewer blocks when the learnt cost would pass the
     /// budget of a batch.
-    fn batch_size(&self, node: u32, blocks: u32, participants: u32) -> u32 {
+    fn batch_size(&self, node: u32, plan: NodePlan, participants: u32) -> u32 {
+        let blocks = plan.blocks;
         let per = self
             .tunables
             .batches_per_participant
@@ -1217,7 +1227,7 @@ impl<'a> Exec<'a> {
         let batches = blocks.min(participants.saturating_mul(per)).max(1);
         let mut size = blocks.div_ceil(batches).max(least);
         let budget = self.shared.tunables.batch_budget_ns.load(Ordering::Relaxed);
-        if let Some(cost) = self.estimate(node, 1)
+        if let Some(cost) = self.estimate(node, 1, plan)
             && budget > 0
             && cost > 0.0
         {
@@ -1269,6 +1279,8 @@ impl<'a> Exec<'a> {
             // Each half given away decides its wake alone: a fresh gather per half, its
             // threshold read once, and only when the range is cut.
             let mut fresh: Option<Gather> = None;
+            // The plan of this run, read once for every half.
+            let plan = state.plan();
             while end - start > batch {
                 let mid = start + (end - start).div_ceil(2);
                 let upper_kept = seed.is_some_and(|seed| mix(seed ^ u64::from(start)) & 1 == 1);
@@ -1279,7 +1291,7 @@ impl<'a> Exec<'a> {
                 };
                 let mut gather =
                     *fresh.get_or_insert_with(|| Gather::new(self.shared, self.tunables));
-                let wake = gather.wake_for(self.estimate(node, given.1 - given.0));
+                let wake = gather.wake_for(self.estimate(node, given.1 - given.0, plan));
                 self.post_or_spill(
                     GraphWork::Node {
                         slot: self.index,
@@ -1351,8 +1363,10 @@ impl<'a> Exec<'a> {
                 || !shared.sleep.sleepers[Family::Frame.index()].is_empty(Ordering::Relaxed))
     }
 
-    /// Runs one batch of a parallel node, under the catch of a panic (§3.24), timed when
-    /// `task.node_timing` is on or one batch in `task.cost_sample_period`.
+    /// Runs one batch of a parallel node, under the catch of a panic (§3.24), timed when the
+    /// run is (`task.node_timing` as the run read it at its start), or one batch in
+    /// `task.cost_sample_period`; the time covers the batch alone, not its zone of the
+    /// profiler nor the windows of the probe.
     fn run_batch(&mut self, node: u32, task: &dyn super::spec::FrameTask, start: u32, end: u32) {
         let (Some(place), Some(scratch)) = (self.place, self.scratch) else {
             return;
@@ -1373,7 +1387,6 @@ impl<'a> Exec<'a> {
                     .max(1),
             )
         };
-        let began = timed.then(|| shared.clock.now());
         // A zone per batch, named after its node (§3.17): nothing without instrumentation.
         // What it allocates is the scheduler's, outside every window of the probe.
         let zone = crate::probe::outside(|| {
@@ -1383,14 +1396,15 @@ impl<'a> Exec<'a> {
         });
         #[cfg(feature = "allocation-probe")]
         let probed = crate::probe::open();
+        let began = timed.then(|| shared.clock.now());
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, start..end)));
+        let took = began.map(|began| shared.clock.now().saturating_since(began));
         #[cfg(feature = "allocation-probe")]
         crate::probe::close(probed, spec.name);
         crate::probe::outside(|| drop(zone));
         if let Some(state) = self.body.state.get(node as usize) {
             state.batches.fetch_add(1, Ordering::Relaxed);
-            if let Some(began) = began {
-                let took = shared.clock.now().saturating_since(began);
+            if let Some(took) = took {
                 if every {
                     state.run_ns.fetch_add(took.0, Ordering::Relaxed);
                 }
@@ -1423,9 +1437,14 @@ impl<'a> Exec<'a> {
                 );
             }
         }
-        let rows = state.rows.load(Ordering::Relaxed);
-        let total = state.blocks.load(Ordering::Relaxed);
-        if rows == u32::MAX || rows == 0 || total == 0 {
+        let NodePlan {
+            blocks: total,
+            rows: Some(rows),
+        } = state.plan()
+        else {
+            return;
+        };
+        if rows == 0 || total == 0 {
             return;
         }
         let rows_here = f64::from(rows) * f64::from(blocks) / f64::from(total);
@@ -1536,17 +1555,17 @@ impl<'a> Exec<'a> {
             zone.attach_text(spec.name);
             zone
         });
+        let has_input = self.state.run.port.load(Ordering::Relaxed) != NO_PORT;
+        #[cfg(feature = "allocation-probe")]
+        let probed = crate::probe::open();
         // Timed only while `task.node_timing` is on, as the run read it at its start: two
-        // reads of the clock, none otherwise.
+        // reads of the clock, none otherwise, inside the zone and the window of the probe.
         let began = self
             .state
             .run
             .timed
             .load(Ordering::Relaxed)
             .then(|| self.shared.clock.now());
-        let has_input = self.state.run.port.load(Ordering::Relaxed) != NO_PORT;
-        #[cfg(feature = "allocation-probe")]
-        let probed = crate::probe::open();
         let result = if has_input {
             // One take and one return: the input comes back whatever the node did.
             self.state.input.pop().map(|mut input| {
@@ -1563,8 +1582,8 @@ impl<'a> Exec<'a> {
                 task.run(&ctx, &mut none)
             })))
         };
-        // The time, then the zone, cover the task alone, not what its outcome asks: the time
-        // neither the opening of the zone nor its end.
+        // The time, then the window and the zone, cover the task alone, not what its outcome
+        // asks: the time counts neither the zone nor the window.
         if let (Some(began), Some(state)) = (began, body.state.get(node as usize)) {
             let took = self.shared.clock.now().saturating_since(began);
             state.run_ns.fetch_add(took.0, Ordering::Relaxed);
@@ -1668,11 +1687,17 @@ impl<'a> Exec<'a> {
         // here, once per node and per run, read off the frame.
         // Timed or not as the run read `task.node_timing` at its start, for all of it.
         let timed = run.timed.load(Ordering::Relaxed);
+        run.last_timed.store(timed, Ordering::Relaxed);
         for state in body.state.iter() {
             let ran = state.batches.swap(0, Ordering::Relaxed);
             batches = batches.saturating_add(ran);
             overruns = overruns.saturating_add(state.overruns_run.swap(0, Ordering::Relaxed));
             state.last_batches.store(ran, Ordering::Relaxed);
+            if ran == 0 {
+                // No batch in this run — a node past the barrier of an `EndRun`, which never
+                // came to plan — so no plan of a run gone is shown as this one's.
+                state.set_plan(NodePlan::NONE);
+            }
             // Only a timed run adds to the sum, and its end takes it back to zero: a run not
             // timed finds it at zero and leaves it there.
             state.last_ns.store(

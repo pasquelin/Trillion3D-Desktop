@@ -323,9 +323,9 @@ pub(crate) struct NodeState {
     pub(crate) units_left: AtomicU32,
     /// The blocks of a batch of this run.
     pub(crate) batch: AtomicU32,
-    /// The blocks and rows of this run, as its plan gave them (`u32::MAX`: rows unknown).
-    pub(crate) blocks: AtomicU32,
-    pub(crate) rows: AtomicU32,
+    /// The blocks and rows of this run, as its plan gave them, in one word written and read
+    /// at once (`NodePlan`), so that a reading never mixes two plans.
+    plan: AtomicU64,
     /// A batch panicked in this step: the batches not begun are not taken.
     pub(crate) panicked: AtomicBool,
     /// Suspended after a panic (§3.24): its plan is nothing until it is resumed.
@@ -342,10 +342,11 @@ pub(crate) struct NodeState {
     /// The batches of the last run ended, for `task.graph.get`.
     pub(crate) last_batches: AtomicU32,
     /// The time of this node in this run, in nanoseconds: its batches, or its exclusive
-    /// run, summed while `task.node_timing` is on; untouched otherwise.
+    /// run, summed when the run is timed (`task.node_timing` as the run read it at its
+    /// start); untouched otherwise.
     pub(crate) run_ns: AtomicU64,
-    /// The time of this node in the last run ended, in nanoseconds; `NOT_TIMED` when
-    /// `task.node_timing` was off at its end.
+    /// The time of this node in the last run ended, in nanoseconds; `NOT_TIMED` when that
+    /// run was not timed (`task.node_timing` off at its start).
     pub(crate) last_ns: AtomicU64,
     /// The overruns of this run, for its report; `overruns` keeps the total.
     pub(crate) overruns_run: AtomicU32,
@@ -379,6 +380,39 @@ pub(crate) struct NodeState {
 /// The time of a node in a run not timed: `task.node_timing` off.
 pub(crate) const NOT_TIMED: u64 = u64::MAX;
 
+/// The rows of a plan that did not give them, in the word of a plan.
+const NO_ROWS: u32 = u32::MAX;
+
+/// The plan of a parallel node in a run: its blocks (0: no plan in this run) and its rows,
+/// when it gave them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct NodePlan {
+    pub(crate) blocks: u32,
+    pub(crate) rows: Option<u32>,
+}
+
+impl NodePlan {
+    /// No plan.
+    pub(crate) const NONE: Self = Self {
+        blocks: 0,
+        rows: None,
+    };
+
+    /// The word of the plan: its blocks in the high half, its rows in the low.
+    fn word(self) -> u64 {
+        (u64::from(self.blocks) << HALF_WORD) | u64::from(self.rows.unwrap_or(NO_ROWS))
+    }
+
+    /// The plan of a word.
+    fn of(word: u64) -> Self {
+        let low = word & ((1 << HALF_WORD) - 1);
+        Self {
+            blocks: u32::try_from(word >> HALF_WORD).unwrap_or(0),
+            rows: u32::try_from(low).ok().filter(|rows| *rows != NO_ROWS),
+        }
+    }
+}
+
 /// What an exclusive node gave (`ExclusiveOutcome`), kept in its state.
 pub(crate) const OUTCOME_CONTINUE: u8 = 0;
 /// `RepeatStep`.
@@ -394,8 +428,7 @@ impl NodeState {
             preds_left: AtomicU32::new(preds),
             units_left: AtomicU32::new(units),
             batch: AtomicU32::new(1),
-            blocks: AtomicU32::new(0),
-            rows: AtomicU32::new(u32::MAX),
+            plan: AtomicU64::new(NodePlan::NONE.word()),
             panicked: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             suspended_step: AtomicU64::new(0),
@@ -415,6 +448,18 @@ impl NodeState {
             below: AtomicU32::new(u32::MAX),
             stack: AtomicRefCell::new(None),
         }
+    }
+
+    /// The plan of this run, read at once.
+    #[inline]
+    pub(crate) fn plan(&self) -> NodePlan {
+        NodePlan::of(self.plan.load(Ordering::Relaxed))
+    }
+
+    /// Poses the plan of this run, written at once.
+    #[inline]
+    pub(crate) fn set_plan(&self, plan: NodePlan) {
+        self.plan.store(plan.word(), Ordering::Relaxed);
     }
 }
 
@@ -529,7 +574,20 @@ pub(crate) fn starting_units(task: &NodeTask) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{mark_as_range, mark_of_range};
+    use super::{NodePlan, mark_as_range, mark_of_range};
+
+    /// A plan comes back whole from its word: its blocks and its rows, given or not, at
+    /// every width.
+    #[test]
+    fn a_plan_comes_back_from_its_word() {
+        for blocks in [0, 1, 4, 0xFFFF, u32::MAX] {
+            for rows in [None, Some(0), Some(400), Some(u32::MAX - 1)] {
+                let plan = NodePlan { blocks, rows };
+                assert_eq!(NodePlan::of(plan.word()), plan, "{plan:?}");
+            }
+        }
+        assert_eq!(NodePlan::of(NodePlan::NONE.word()), NodePlan::NONE);
+    }
 
     /// The mark of a step crosses the range of a task of a node and comes back whole, at every
     /// width: past the low half, and at the last mark before it wraps (amendment 16 point 2).
