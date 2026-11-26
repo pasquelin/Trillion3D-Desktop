@@ -177,15 +177,13 @@ pub struct FileFingerprint {
 /// compile time as well, for the sources carved into the binary.
 pub const fn fingerprint(bytes: &[u8]) -> u64 {
     const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const PRIME: u64 = 0x0100_0000_01b3;
-    let mut hash = OFFSET_BASIS;
     let length = (bytes.len() as u64).to_le_bytes();
-    let mut rest: &[u8] = &length;
-    while let Some((byte, after)) = rest.split_first() {
-        hash = (hash ^ *byte as u64).wrapping_mul(PRIME);
-        rest = after;
-    }
-    rest = bytes;
+    fingerprint_more(fingerprint_more(OFFSET_BASIS, &length), bytes)
+}
+
+/// `hash`, FNV-1a, carried on over `bytes`.
+const fn fingerprint_more(mut hash: u64, mut rest: &[u8]) -> u64 {
+    const PRIME: u64 = 0x0100_0000_01b3;
     while let Some((byte, after)) = rest.split_first() {
         hash = (hash ^ *byte as u64).wrapping_mul(PRIME);
         rest = after;

@@ -88,19 +88,13 @@ fn run(arguments: &[String], start: &Path, out: &mut dyn Write, errors: &mut dyn
              outside a measure: {REBUILD}",
             changed.join(", ")
         );
-        let written = if asked.json {
-            writeln!(
-                out,
-                "{}",
-                json!({
-                    "format": FORMAT,
-                    "refused": { "reason": SOURCES_CHANGED, "message": message, "rebuild": REBUILD },
-                })
-            )
-        } else {
-            Ok(())
-        };
-        let _said = writeln!(errors, "refused: {message}").is_ok() && written.is_ok();
+        let answer = asked.json.then(|| {
+            json!({
+                "format": FORMAT,
+                "refused": { "reason": SOURCES_CHANGED, "message": message, "rebuild": REBUILD },
+            })
+        });
+        tell(answer, &format!("refused: {message}"), out, errors);
         return EXIT_REFUSED;
     }
     let written = if asked.json {
@@ -121,17 +115,16 @@ fn run(arguments: &[String], start: &Path, out: &mut dyn Write, errors: &mut dyn
 /// Says that the check could not run, for `message`: on the standard error, and with `json`
 /// also as an object on the standard output; gives the exit status.
 fn failed(message: &str, json: bool, out: &mut dyn Write, errors: &mut dyn Write) -> u8 {
-    let written = if json {
-        writeln!(
-            out,
-            "{}",
-            json!({ "format": FORMAT, "failed": { "message": message } })
-        )
-    } else {
-        Ok(())
-    };
-    let _said = writeln!(errors, "error: {message}").is_ok() && written.is_ok();
+    let answer = json.then(|| json!({ "format": FORMAT, "failed": { "message": message } }));
+    tell(answer, &format!("error: {message}"), out, errors);
     EXIT_FAILED
+}
+
+/// Writes `said` on the standard error, and `answer`, when there is one, as a line of JSON on
+/// the standard output.
+fn tell(answer: Option<Value>, said: &str, out: &mut dyn Write, errors: &mut dyn Write) {
+    let written = answer.map_or(Ok(()), |answer| writeln!(out, "{answer}"));
+    let _said = writeln!(errors, "{said}").is_ok() && written.is_ok();
 }
 
 /// The usage, with the sections.

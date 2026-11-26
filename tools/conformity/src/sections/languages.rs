@@ -50,8 +50,8 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
             "the extension of a Rust or Slang file is not in lower case".to_owned(),
         );
     }
-    if reads(file)
-        && let Some(text) = text
+    // The pass gives the text of a file only when `reads` chooses it.
+    if let Some(text) = text
         && let Some((number, line)) = first_useful_line(text)
         && line.starts_with(VERSION_DIRECTIVE)
     {

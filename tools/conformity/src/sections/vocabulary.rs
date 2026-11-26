@@ -45,11 +45,15 @@ enum Reading {
 /// Whether the section reads the text of `file`: code, the user documentation, a manifest or
 /// the table of the crates; never the file of the patterns.
 pub fn reads(file: &File) -> bool {
-    file.path != PATTERNS_FILE
-        && ((is_code(file) && !in_bench_results(&file.path))
-            || file.under(MANUAL)
-            || file.path == CRATE_TABLE
-            || is_manifest(file.name()))
+    file.path != PATTERNS_FILE && (lines_read(file) || is_manifest(file.name()))
+}
+
+/// Whether the section reads each line of `file`: code outside the results of the benches, the
+/// user documentation, the table of the crates.
+fn lines_read(file: &File) -> bool {
+    (is_code(file) && !in_bench_results(&file.path))
+        || file.under(MANUAL)
+        || file.path == CRATE_TABLE
 }
 
 /// Refuses the names `file` holds, in its path, and in `text`, its text, when the section reads
@@ -60,7 +64,7 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
     }
     let manual = file.under(MANUAL);
     if let Some(text) = text
-        && ((is_code(file) && !in_bench_results(&file.path)) || manual || file.path == CRATE_TABLE)
+        && lines_read(file)
     {
         text_of_file(file, text, found);
     }
