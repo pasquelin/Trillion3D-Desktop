@@ -8,9 +8,10 @@
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
-    ApplyPoint, EcsError, GraphSlot, GraphSystems, SystemSetup, World, WorldId, apply_nodes,
+    ApplyPoint, EcsError, EventKey, GraphSlot, GraphSystems, SystemSetup, World, WorldId,
+    apply_nodes,
 };
-use t3dd_tasks::NodeRank;
+use t3dd_tasks::{BindRefused, BoundGraph, CompiledGraph, GraphSpec, NodeRank};
 
 use crate::runner::{Machine, Runner, compile};
 use crate::support::{
@@ -21,6 +22,32 @@ use crate::support::{
 /// The shares of the storage held by nodes of `world`.
 fn shares(world: &World) -> Result<u32, EcsError> {
     Ok(world.status()?.storage_shares)
+}
+
+/// `graph` bound to the storage of `world`, the binding given back once bound.
+fn bound_to(world: &World, graph: CompiledGraph) -> Result<BoundGraph, Box<dyn std::error::Error>> {
+    let mut binding = world.storage_binding()?;
+    Ok(graph.bind(&mut binding).map_err(|refused| refused.node)?)
+}
+
+/// The refusal of `graph` by the storage of `world`, the binding given back once refused;
+/// `why` if the graph binds.
+fn refused_by(
+    world: &World,
+    graph: CompiledGraph,
+    why: &'static str,
+) -> Result<BindRefused, Box<dyn std::error::Error>> {
+    let mut binding = world.storage_binding()?;
+    Ok(graph.bind(&mut binding).err().ok_or(why)?)
+}
+
+/// The key of the events `Wrapped`.
+fn wrapped(world: &World) -> Result<EventKey, EcsError> {
+    world
+        .types()
+        .events()
+        .key_of::<Wrapped>()
+        .ok_or(EcsError::UnknownType)
 }
 
 /// The count of nodes of store of the point of application of `world`.
@@ -37,12 +64,7 @@ fn one_share_per_bound_node() -> Outcome {
     let types = world.types().clone();
     let compiled = compile(world.id(), &types, &[&ADVANCE, &WRAP])?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
-    let graph = runner.scheduler.compile_graph(compiled.spec)?;
-    let mut binding = world.storage_binding()?;
-    let bound = graph
-        .bind(&mut binding)
-        .map_err(|refused| refused.node.to_owned())?;
-    drop(binding);
+    let bound = bound_to(&world, runner.scheduler.compile_graph(compiled.spec)?)?;
     // Two systems and the nodes of store take one share each; the exclusive nodes (open,
     // plan, entities and log, close) none.
     assert_eq!(usize::try_from(shares(&world)?)?, 2 + store_nodes(&world));
@@ -57,12 +79,7 @@ fn storage_shares_released_with_graph() -> Outcome {
     let types = world.types().clone();
     let compiled = compile(world.id(), &types, &[&ADVANCE, &WRAP])?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
-    let graph = runner.scheduler.compile_graph(compiled.spec)?;
-    let mut binding = world.storage_binding()?;
-    let bound = graph
-        .bind(&mut binding)
-        .map_err(|refused| refused.node.to_owned())?;
-    drop(binding);
+    let bound = bound_to(&world, runner.scheduler.compile_graph(compiled.spec)?)?;
     assert!(shares(&world)? > 0);
     // Installed, then the slot given back: every share with it, once the task of service
     // frees the body given back.
@@ -117,12 +134,7 @@ fn graph_for_other_world_refused() -> Outcome {
     );
     first.prepare_systems(GraphSlot(0), &compiled.systems)?;
     let graph = runner.scheduler.compile_graph(compiled.spec)?;
-    let mut binding = second.storage_binding()?;
-    let refused = graph
-        .bind(&mut binding)
-        .err()
-        .ok_or("bound to another world")?;
-    drop(binding);
+    let refused = refused_by(&second, graph, "bound to another world")?;
     assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
     // The first node of a system refuses: it names its world, not only its writer.
     assert_eq!(refused.node, "flock.advance");
@@ -145,11 +157,7 @@ fn newborn_track_graphs_bind_to_reserved_world() -> Outcome {
     let graph = runner.scheduler.compile_graph(compiled.spec)?;
     let mut world = World::with_reserved_id(reserved, &types, &rules())?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
-    let mut binding = world.storage_binding()?;
-    let bound = graph
-        .bind(&mut binding)
-        .map_err(|refused| refused.node.to_owned())?;
-    drop(binding);
+    let bound = bound_to(&world, graph)?;
     assert_eq!(usize::try_from(shares(&world)?)?, 2 + store_nodes(&world));
     drop(bound);
     assert_eq!(shares(&world)?, 0);
@@ -229,30 +237,20 @@ fn prepared_systems_match_graph() -> Outcome {
     // refused at its binding; prepared again, it binds.
     let runner = Runner::start(0)?;
     let wrap = WRAP.build_for(&SystemSetup::new(world.id(), &types, NodeRank(2)))?;
-    let mut spec = t3dd_tasks::GraphSpec { nodes: Vec::new() };
-    spec.nodes.push(wrap.into_node_spec());
-    let graph = runner.scheduler.compile_graph(spec)?;
-    let mut binding = world.storage_binding()?;
-    let refused = graph
-        .bind(&mut binding)
-        .err()
-        .ok_or("bound without writer")?;
-    drop(binding);
+    let graph = runner.scheduler.compile_graph(GraphSpec {
+        nodes: vec![wrap.into_node_spec()],
+    })?;
+    let refused = refused_by(&world, graph, "bound without writer")?;
     assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
     drop(refused);
     let mut systems = GraphSystems::new(world.id(), &types);
     let wrap = WRAP.build_for(&SystemSetup::new(world.id(), &types, NodeRank(2)))?;
     systems.add(NodeRank(2), &WRAP, &wrap)?;
     world.prepare_systems(GraphSlot(0), &systems)?;
-    let mut spec = t3dd_tasks::GraphSpec { nodes: Vec::new() };
-    spec.nodes.push(wrap.into_node_spec());
-    let graph = runner.scheduler.compile_graph(spec)?;
-    let mut binding = world.storage_binding()?;
-    let bound = graph
-        .bind(&mut binding)
-        .map_err(|refused| refused.node.to_owned())?;
-    drop(binding);
-    drop(bound);
+    let graph = runner.scheduler.compile_graph(GraphSpec {
+        nodes: vec![wrap.into_node_spec()],
+    })?;
+    drop(bound_to(&world, graph)?);
     Ok(())
 }
 
@@ -278,13 +276,8 @@ fn two_graphs_keep_their_writes() -> Outcome {
 
 /// The readers of the events `Wrapped` that `world` lists.
 fn readers(world: &World) -> Result<usize, EcsError> {
-    let key = world
-        .types()
-        .events()
-        .key_of::<Wrapped>()
-        .ok_or(EcsError::UnknownType)?;
     let mut count = 0_usize;
-    world.event_readers(key, &mut |_, _| count += 1, &mut |_| {})?;
+    world.event_readers(wrapped(world)?, &mut |_, _| count += 1, &mut |_| {})?;
     Ok(count)
 }
 
@@ -329,10 +322,7 @@ fn retired_reader_reads_stale() -> Outcome {
     world.prepare_systems(GraphSlot(0), &without.systems)?;
     assert_eq!(readers(world)?, 0);
     // An event at the boundary: the old inbox is due.
-    let key = types
-        .events()
-        .key_of::<Wrapped>()
-        .ok_or(EcsError::UnknownType)?;
+    let key = wrapped(world)?;
     world.add_event(key, &Wrapped { x: 1.0 })?;
     let error = machine.play(1).err().ok_or("the old inbox read")?;
     assert!(error.to_string().contains("ecs.stale"), "{error}");
@@ -391,15 +381,10 @@ fn replacing_a_rank_replaces_all_it_brought() -> Outcome {
     world.prepare_systems(GraphSlot(0), &systems)?;
     assert_eq!(readers(&world)?, 0);
     let runner = Runner::start(0)?;
-    let mut spec = t3dd_tasks::GraphSpec { nodes: Vec::new() };
-    spec.nodes.push(wrap.into_node_spec());
-    let graph = runner.scheduler.compile_graph(spec)?;
-    let mut binding = world.storage_binding()?;
-    let refused = graph
-        .bind(&mut binding)
-        .err()
-        .ok_or("bound without writer")?;
-    drop(binding);
+    let graph = runner.scheduler.compile_graph(GraphSpec {
+        nodes: vec![wrap.into_node_spec()],
+    })?;
+    let refused = refused_by(&world, graph, "bound without writer")?;
     assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
     Ok(())
 }
@@ -436,11 +421,7 @@ fn retired_writer_reads_stale() -> Outcome {
 #[test]
 fn losses_of_events_never_go_down() -> Outcome {
     let mut world = flock(2)?;
-    let key = world
-        .types()
-        .events()
-        .key_of::<Wrapped>()
-        .ok_or(EcsError::UnknownType)?;
+    let key = wrapped(&world)?;
     // A kept inbox that misses events: they leave the ring before it reads.
     world.run(&LISTEN)?;
     world.add_event(key, &Wrapped { x: 1.0 })?;

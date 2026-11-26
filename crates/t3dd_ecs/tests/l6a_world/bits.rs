@@ -80,7 +80,7 @@ fn tracked_slice_compares_bits() -> Outcome {
         if level.value == placeholder {
             Level {
                 value: quiet_nan,
-                rank: level.rank,
+                ..*level
             }
         } else {
             *level
@@ -94,7 +94,7 @@ fn tracked_slice_compares_bits() -> Outcome {
         if level.value == 0.0 {
             Level {
                 value: -0.0,
-                rank: level.rank,
+                ..*level
             }
         } else {
             *level
@@ -106,7 +106,7 @@ fn tracked_slice_compares_bits() -> Outcome {
         if level.value.is_nan() {
             Level {
                 value: f32::from_bits(0x7FC0_0002),
-                rank: level.rank,
+                ..*level
             }
         } else {
             *level

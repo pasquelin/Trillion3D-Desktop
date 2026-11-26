@@ -6,14 +6,13 @@
 //! included, its losses counted once, even by a graph built again (points 14 to 16); a run
 //! refused never takes back the one before it.
 
+use core::sync::atomic::Ordering;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{EcsError, EventKey, World};
 use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner};
-use core::sync::atomic::Ordering;
-
 use crate::support::{
     ADVANCE, FALTER, FALTER_ALONE_FAILS, FALTER_IN_GRAPH, FALTER_IN_GRAPH_FAILS, HEAR,
     HEAR_ALONE_FAILS, HEAR_BEHIND, HEAR_BEHIND_FAILS, HEAR_IN_GRAPH, HEAR_IN_GRAPH_FAILS,
