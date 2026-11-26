@@ -2,7 +2,8 @@
 
 use core::ops::{Deref, DerefMut};
 
-/// The alignment of `CacheAligned`, in bytes. A type's alignment is fixed at compile time,
+/// Fixed (standard): the alignment of `CacheAligned`, in bytes, which the hardware imposes
+/// and the start checks. A type's alignment is fixed at compile time,
 /// so it cannot follow the line read at start. 128 on `aarch64`, the largest cache line
 /// known there; on `x86_64`, two lines of 64 bytes, which the prefetcher of recent x86
 /// cores loads by pairs; on any other target, the largest line known, 128. Too large an

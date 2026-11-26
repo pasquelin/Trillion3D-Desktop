@@ -3,10 +3,11 @@
 //! The settings themselves (`memory.*`) are declared by the facade, which owns the settings
 //! of the crates of layer 0: their names, bounds, scopes and the moment each takes effect.
 //! This crate gives what the declaration needs, written once: the default of each setting
-//! whose value does not depend on the machine, the rule of each one that does
-//! (`crate::rules`), and the plain values that the facade hands back, here and to the
-//! owners of pools and arenas. Changing an option measured later is a change of value,
-//! never a rewrite.
+//! whose value does not depend on the machine (a constant `Setting default (<key>):`), the
+//! rule of each one that does and the defaults of its factors (`crate::rules`), and the
+//! plain values that the facade hands back, here and to the owners of pools and arenas.
+//! The values arrive checked by the registry: none is brought back within its bounds here.
+//! Changing an option measured later is a change of value, never a rewrite.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
@@ -23,58 +24,65 @@ const NS_PER_MS: u64 = 1_000_000;
 /// Nanoseconds in a second.
 const NS_PER_SECOND: u64 = 1_000_000_000;
 
-/// Default of `memory.arena.retention`: nothing shrinks unless asked.
+/// Setting default (memory.arena.retention): nothing shrinks unless asked.
 pub const DEFAULT_ARENA_RETENTION: ArenaRetention = ArenaRetention::Keep;
-/// Default of `memory.arena.high_water_window_s`: 10 s, long enough to cover the peaks of
-/// a scene that alternates. A duration of play, not a budget.
+/// Setting default (memory.arena.high_water_window_s): 10 s, long enough to cover the peaks
+/// of a scene that alternates. A duration of play, not a budget.
 pub const DEFAULT_ARENA_HIGH_WATER_WINDOW_S: u64 = 10;
 /// `DEFAULT_ARENA_HIGH_WATER_WINDOW_S`, in nanoseconds.
 const DEFAULT_ARENA_HIGH_WATER_WINDOW: NanoDuration =
     NanoDuration(DEFAULT_ARENA_HIGH_WATER_WINDOW_S.saturating_mul(NS_PER_SECOND));
-/// Default of `memory.pool.default_overflow`: an overflow shows (in the counts and the
+/// Setting default (memory.pool.default_overflow): an overflow shows (in the counts and the
 /// log) without breaking the game, and moves nothing.
 pub const DEFAULT_POOL_OVERFLOW: PoolOverflow = PoolOverflow::GrowAndReport;
-/// Default of `memory.pool.layout`: blocks, the only layout that grows without moving an
-/// object and gives a free block back; `flat` reads faster in a small hot pool whose size
+/// Setting default (memory.pool.layout): blocks, the only layout that grows without moving
+/// an object and gives a free block back; `flat` reads faster in a small hot pool whose size
 /// its owner knows at load, chosen pool by pool.
 pub const DEFAULT_POOL_LAYOUT: PoolLayout = PoolLayout::Blocks;
-/// Default of `memory.pool.min_slots_per_block`: under it, a block serves only a few
+/// Setting default (memory.pool.min_slots_per_block): under 16, a block serves only a few
 /// insertions and the table of blocks grows almost as fast as the pool.
 pub const DEFAULT_POOL_MIN_SLOTS_PER_BLOCK: u32 = 16;
-/// Default of `memory.trim.on_pressure`: give back before the system's critical alert.
+/// Setting default (memory.trim.on_pressure): give back before the system's critical alert.
 pub const DEFAULT_TRIM_ON_PRESSURE: TrimOnPressure = TrimOnPressure::Warning;
-/// Default of `memory.trim.scope_on_pressure`: under pressure, what the engine keeps above
-/// its recent high-water mark costs the least to give back.
+/// Setting default (memory.trim.scope_on_pressure): under pressure, what the engine keeps
+/// above its recent high-water mark costs the least to give back.
 pub const DEFAULT_TRIM_SCOPE_ON_PRESSURE: TrimScope = TrimScope::All;
-/// Default of `memory.release.on`: nothing is forced until a way of giving the allocator's
-/// memory back to the system is chosen by its measure.
+/// Setting default (memory.release.on): nothing is forced until a way of giving the
+/// allocator's memory back to the system is chosen by its measure.
 pub const DEFAULT_RELEASE_ON: ReleaseOn = ReleaseOn::Never;
-/// Default of `memory.allocator.purge_delay_ms`: the purge delay of mimalloc 3 itself.
+/// Setting default (memory.allocator.purge_delay_ms): 1000 ms, the purge delay of mimalloc 3
+/// itself.
 pub const DEFAULT_ALLOCATOR_PURGE_DELAY_MS: u32 = 1000;
-/// Default of `memory.release.nudge_bytes`: 64 MiB, far above the size classes of the
+/// Setting default (memory.release.nudge_bytes): 64 MiB, far above the size classes of the
 /// allocator, so that the block takes and gives back pages of its own.
 pub const DEFAULT_RELEASE_NUDGE_BYTES: u64 = 64 * rules::MIB;
-/// Default of `memory.pressure.poll_interval_ms`: a reading costs about 1.7 µs; once a
-/// second takes a negligible share of a core. A reaction delay, not a frame budget.
+/// Setting default (memory.pressure.poll_interval_ms): 1000 ms; a reading costs about 1.7 µs,
+/// and once a second takes a negligible share of a core. A reaction delay, not a frame
+/// budget.
 pub const DEFAULT_PRESSURE_POLL_INTERVAL_MS: u32 = 1000;
-/// Default of `memory.pressure.idle_poll_max_ms`: at rest the engine allocates nothing and
-/// its caches do not grow; 10 s only delays the trimming of stable caches.
+/// Setting default (memory.pressure.idle_poll_max_ms): 10 s; at rest the engine allocates
+/// nothing and its caches do not grow, so the ceiling only delays the trimming of stable
+/// caches.
 pub const DEFAULT_PRESSURE_IDLE_POLL_MAX_MS: u32 = 10_000;
-/// Default of `memory.pressure.idle_backoff_factor`: from 1 s to 10 s in four readings
-/// without a change.
+/// Setting default (memory.pressure.idle_backoff_factor): twice, from 1 s to 10 s in four
+/// readings without a change.
 pub const DEFAULT_PRESSURE_IDLE_BACKOFF_FACTOR: f64 = 2.0;
-/// Default of `memory.pressure.psi_warning_percent` (Linux): the partial stall threshold
-/// of the daemon that frees memory under Android, 70 ms per second.
+/// Setting default (memory.pressure.psi_warning_percent): (Linux) 7 %, the partial stall
+/// threshold of the daemon that frees memory under Android, 70 ms per second.
 pub const DEFAULT_PSI_WARNING_PERCENT: f64 = 7.0;
-/// Default of `memory.pressure.psi_critical_percent` (Linux): its full stall threshold,
-/// 700 ms per second.
+/// Setting default (memory.pressure.psi_critical_percent): (Linux) 70 %, its full stall
+/// threshold, 700 ms per second.
 pub const DEFAULT_PSI_CRITICAL_PERCENT: f64 = 70.0;
-/// Default of `memory.huge_pages`: off, by decision; refused with its reason where the
+/// Setting default (memory.huge_pages): off, by decision; refused with its reason where the
 /// system has none.
 pub const DEFAULT_HUGE_PAGES: HugePages = HugePages::Off;
-/// Default of `memory.allocator`: the system's allocator on phones and tablets, mimalloc 3
-/// elsewhere.
+/// Setting default (memory.allocator): the system's allocator on phones and tablets,
+/// mimalloc 3 elsewhere.
 pub const DEFAULT_ALLOCATOR: AllocatorChoice = AllocatorChoice::Auto;
+/// Setting default (memory.unread_total_bytes): 2 GiB, the physical memory the rules read
+/// when the fact `memory.total_bytes` is absent: the small end of the smallest machines the
+/// engine is designed for, so that no rule "per GiB" overcommits.
+pub const DEFAULT_UNREAD_TOTAL_BYTES: u64 = 2 * rules::GIB;
 
 /// What an arena keeps after its stage (`memory.arena.retention`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -234,8 +242,9 @@ pub struct MemoryRuleFacts {
     pub os: &'static str,
 }
 
-/// The values of the memory settings that this crate reads, as the facade hands them over.
-/// `with_rules` gives every default: the fixed ones and the rules on the facts.
+/// The values of the memory settings that this crate reads, as the facade hands them over,
+/// checked by the registry. `with_rules` gives every default: the fixed ones and the rules
+/// on the facts, with the defaults of their factors.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct MemorySettingsValues {
     /// The facts the rules below were computed from.
@@ -248,6 +257,9 @@ pub struct MemorySettingsValues {
     pub arena_high_water_window: NanoDuration,
     /// `memory.pool.default_overflow`.
     pub pool_default_overflow: PoolOverflow,
+    /// `memory.pool.layout`, the layout of a pool without a value of its own; each owner of
+    /// a pool builds its `PoolSizing` from these values.
+    pub pool_layout: PoolLayout,
     /// `memory.pool.default_block_bytes`.
     pub pool_default_block_bytes: u64,
     /// `memory.pool.min_slots_per_block`.
@@ -293,20 +305,32 @@ pub struct MemorySettingsValues {
     pub budget_bytes: u64,
     /// `memory.allocator`: chosen at build time; read here to say which one runs.
     pub allocator: AllocatorChoice,
+    /// `memory.unread_total_bytes`: the physical memory taken in place of the fact
+    /// `memory.total_bytes` when it is absent, by the pressure watcher that re-reads the
+    /// allowed memory.
+    pub unread_total_bytes: u64,
 }
 
 impl MemorySettingsValues {
-    /// Every default: the fixed values, and the rules on `facts`.
+    /// Every default: the fixed values, and the rules on `facts` with the defaults of
+    /// their factors.
     pub fn with_rules(facts: &MemoryRuleFacts) -> Self {
         let class_cap = rules::class_cap_rule(facts.device_class);
         let budget = rules::memory_budget_rule(facts.allowed_bytes, class_cap);
         Self {
             facts: *facts,
-            arena_initial_bytes: rules::arena_initial_rule(facts.page_bytes),
+            arena_initial_bytes: rules::arena_initial_rule(
+                facts.page_bytes,
+                rules::DEFAULT_ARENA_INITIAL_PAGES,
+            ),
             arena_retention: DEFAULT_ARENA_RETENTION,
             arena_high_water_window: DEFAULT_ARENA_HIGH_WATER_WINDOW,
             pool_default_overflow: DEFAULT_POOL_OVERFLOW,
-            pool_default_block_bytes: rules::pool_block_rule(facts.page_bytes),
+            pool_layout: DEFAULT_POOL_LAYOUT,
+            pool_default_block_bytes: rules::pool_block_rule(
+                facts.page_bytes,
+                rules::DEFAULT_POOL_DEFAULT_BLOCK_PAGES,
+            ),
             pool_min_slots_per_block: DEFAULT_POOL_MIN_SLOTS_PER_BLOCK,
             pool_max_bytes: rules::pool_max_rule(budget),
             trim_on_pressure: DEFAULT_TRIM_ON_PRESSURE,
@@ -314,20 +338,36 @@ impl MemorySettingsValues {
             release_on: DEFAULT_RELEASE_ON,
             allocator_purge_delay_ms: DEFAULT_ALLOCATOR_PURGE_DELAY_MS,
             release_nudge_bytes: DEFAULT_RELEASE_NUDGE_BYTES,
-            release_nudge_delay_ms: rules::nudge_delay_rule(DEFAULT_ALLOCATOR_PURGE_DELAY_MS),
+            release_nudge_delay_ms: rules::nudge_delay_rule(
+                DEFAULT_ALLOCATOR_PURGE_DELAY_MS,
+                rules::DEFAULT_NUDGE_DELAY_MARGIN_MS,
+            ),
             pressure_poll_interval_ms: DEFAULT_PRESSURE_POLL_INTERVAL_MS,
             pressure_idle_poll_max_ms: DEFAULT_PRESSURE_IDLE_POLL_MAX_MS,
             pressure_idle_backoff_factor: DEFAULT_PRESSURE_IDLE_BACKOFF_FACTOR,
             pressure_psi_warning_percent: DEFAULT_PSI_WARNING_PERCENT,
             pressure_psi_critical_percent: DEFAULT_PSI_CRITICAL_PERCENT,
-            pressure_available_warning_bytes: rules::pressure_warning_rule(facts.allowed_bytes),
-            pressure_available_critical_bytes: rules::pressure_critical_rule(facts.allowed_bytes),
-            direct_min_bytes: rules::direct_block_rule(facts.page_bytes),
+            pressure_available_warning_bytes: rules::pressure_warning_rule(
+                facts.allowed_bytes,
+                rules::DEFAULT_PRESSURE_AVAILABLE_WARNING_FRACTION,
+                rules::DEFAULT_PRESSURE_AVAILABLE_WARNING_CAP_BYTES,
+            ),
+            pressure_available_critical_bytes: rules::pressure_critical_rule(
+                facts.allowed_bytes,
+                rules::DEFAULT_PRESSURE_AVAILABLE_CRITICAL_FRACTION,
+                rules::DEFAULT_PRESSURE_AVAILABLE_CRITICAL_CAP_BYTES,
+            ),
+            direct_min_bytes: rules::direct_block_rule(
+                facts.page_bytes,
+                rules::DEFAULT_DIRECT_MIN_PAGES,
+                rules::DEFAULT_DIRECT_MIN_FLOOR_BYTES,
+            ),
             prefault: rules::prefault_rule(facts.os),
             huge_pages: DEFAULT_HUGE_PAGES,
             budget_class_cap_bytes: class_cap,
             budget_bytes: budget,
             allocator: DEFAULT_ALLOCATOR,
+            unread_total_bytes: DEFAULT_UNREAD_TOTAL_BYTES,
         }
     }
 
@@ -427,9 +467,12 @@ mod in_force {
     /// applied.
     pub(super) static PREFAULT: AtomicU8 = AtomicU8::new(PREFAULT_BY_RULE);
     /// `memory.block.direct_min_bytes`, through `direct_min_code`.
-    pub(super) static DIRECT_MIN_BYTES: AtomicU64 = AtomicU64::new(direct_min_code(
-        rules::direct_block_rule(FALLBACK_PAGE_BYTES),
-    ));
+    pub(super) static DIRECT_MIN_BYTES: AtomicU64 =
+        AtomicU64::new(direct_min_code(rules::direct_block_rule(
+            FALLBACK_PAGE_BYTES,
+            rules::DEFAULT_DIRECT_MIN_PAGES,
+            rules::DEFAULT_DIRECT_MIN_FLOOR_BYTES,
+        )));
     /// `memory.huge_pages` is `on`.
     pub(super) static HUGE_PAGES: AtomicBool =
         AtomicBool::new(matches!(DEFAULT_HUGE_PAGES, HugePages::On));
@@ -438,22 +481,28 @@ mod in_force {
 
     /// The value of `PREFAULT` before any setting is applied: the rule on this system.
     const PREFAULT_BY_RULE: u8 = u8::MAX;
+    /// `PREFAULT` holds `off`.
+    const PREFAULT_OFF: u8 = 0;
+    /// `PREFAULT` holds `arenas`.
+    const PREFAULT_ARENAS: u8 = 1;
+    /// Fixed (structure): `PREFAULT` holds `arenas_and_pools`, the third code of the byte.
+    const PREFAULT_ARENAS_AND_POOLS: u8 = 2;
 
     /// `memory.prefault` as `PREFAULT` holds it.
     pub(super) const fn prefault_code(prefault: Prefault) -> u8 {
         match prefault {
-            Prefault::Off => 0,
-            Prefault::Arenas => 1,
-            Prefault::ArenasAndPools => 2,
+            Prefault::Off => PREFAULT_OFF,
+            Prefault::Arenas => PREFAULT_ARENAS,
+            Prefault::ArenasAndPools => PREFAULT_ARENAS_AND_POOLS,
         }
     }
 
     /// What `PREFAULT` holds, as `memory.prefault`.
     pub(super) fn prefault_from_code(code: u8) -> Prefault {
         match code {
-            0 => Prefault::Off,
-            1 => Prefault::Arenas,
-            2 => Prefault::ArenasAndPools,
+            PREFAULT_OFF => Prefault::Off,
+            PREFAULT_ARENAS => Prefault::Arenas,
+            PREFAULT_ARENAS_AND_POOLS => Prefault::ArenasAndPools,
             _ => rules::prefault_rule(std::env::consts::OS),
         }
     }
@@ -486,7 +535,8 @@ mod in_force {
 /// Puts `values` in force for the arenas and the direct buffers created afterwards, which
 /// read them at their creation. An arena that exists already takes new values through
 /// `WorkerArena::set_policy`, called by the owner of its worker. The facade calls this at
-/// start and from its `settings_changed`; never in a frame.
+/// start and from its `settings_changed`; never in a frame. The values arrive checked by the
+/// registry, and are put in force as they are: none is brought back within its bounds.
 pub fn apply_memory_settings(values: &MemorySettingsValues) {
     in_force::ARENA_HIGH_WATER.store(
         matches!(values.arena_retention, ArenaRetention::HighWater),
@@ -580,6 +630,8 @@ mod tests {
             NanoDuration(10 * NS_PER_SECOND)
         );
         assert_eq!(DEFAULT_POOL_LAYOUT, PoolLayout::Blocks);
+        assert_eq!(values.pool_layout, PoolLayout::Blocks);
+        assert_eq!(values.unread_total_bytes, 2 * rules::GIB);
     }
 
     #[test]

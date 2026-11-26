@@ -172,7 +172,7 @@ impl WorkerArena {
         let ended = elapsed >= window;
         if ended {
             // Two windows or more without a stage: the last window saw nothing.
-            let skipped = elapsed.0 >= window.0.saturating_mul(2);
+            let skipped = elapsed.0 >= window.0.saturating_mul(WINDOWS_HELD);
             self.peak_last_window = if skipped { 0 } else { self.peak_this_window };
             self.peak_this_window = 0;
             self.window_started = now;
@@ -197,10 +197,14 @@ impl WorkerArena {
     }
 }
 
-/// The step by which the arena's chunk allocator sizes a chunk: bumpalo rounds a chunk of a
-/// page or more up to a multiple of 4 KiB, whatever the system's page (bumpalo 3.20.4,
-/// `TYPICAL_PAGE_SIZE` in `new_chunk_memory_details`).
+/// Fixed (standard): the step by which the arena's chunk allocator sizes a chunk; bumpalo
+/// rounds a chunk of a page or more up to a multiple of 4 KiB, whatever the system's page
+/// (bumpalo 3.20.4, `TYPICAL_PAGE_SIZE` in `new_chunk_memory_details`).
 const CHUNK_STEP_BYTES: usize = 4096;
+
+/// Fixed (structure): the windows the recent high-water mark spans, the running one and the
+/// one before; once this many have passed without a stage, the last one saw nothing.
+const WINDOWS_HELD: u64 = 2;
 
 /// The chunk bytes above which shrinking to `target` is worth it: the target rounded to the
 /// page, plus one chunk step. The chunk allocator rounds a capacity up to its step, so a

@@ -113,7 +113,9 @@ fn reading_the_pressure_and_the_trim_number_allocates_nothing() {
 
 #[test]
 fn writing_a_direct_buffer_allocates_nothing() -> Outcome {
-    let page = t3dd_alloc::read_machine_memory_facts().page_bytes;
+    let page =
+        t3dd_alloc::read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES)
+            .page_bytes;
     let policy = DirectBufferPolicy {
         min_bytes: DirectMinBytes::Bytes(0),
         huge_pages: HugePages::Off,

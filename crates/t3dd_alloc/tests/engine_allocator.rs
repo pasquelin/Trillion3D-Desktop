@@ -112,7 +112,9 @@ fn a_trim_reports_what_owners_gave_back() -> Outcome {
     assert_eq!(report.total_bytes(), gave_back);
     assert!(gave_back >= 48 << 20, "{report:?}");
     assert_eq!(account.stats().reserved_bytes, held - gave_back);
-    let status = memory_status(&read_machine_memory_facts());
+    let status = memory_status(&read_machine_memory_facts(
+        t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES,
+    ));
     assert!(status.resident_bytes.is_some());
 
     // What the footprint loses next depends on the way memory goes back to the system,

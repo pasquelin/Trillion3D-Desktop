@@ -35,27 +35,36 @@ impl MemoryPressure {
 
     const fn bits(self) -> u8 {
         match self {
-            Self::Normal => 0,
-            Self::Warning => 1,
-            Self::Critical => 2,
+            Self::Normal => NORMAL_BITS,
+            Self::Warning => WARNING_BITS,
+            Self::Critical => CRITICAL_BITS,
         }
     }
 
     const fn from_bits(bits: u8) -> Self {
         match bits {
-            0 => Self::Normal,
-            1 => Self::Warning,
+            NORMAL_BITS => Self::Normal,
+            WARNING_BITS => Self::Warning,
             _ => Self::Critical,
         }
     }
 }
 
+/// The code of `normal` in the published byte.
+const NORMAL_BITS: u8 = 0;
+/// The code of `warning` in the published byte.
+const WARNING_BITS: u8 = 1;
+/// Fixed (structure): the code of `critical` in the published byte, the third value the two
+/// bits of a level hold.
+const CRITICAL_BITS: u8 = 2;
+
 /// The published pressure, in one byte: the two low bits hold the level read, the next
 /// two the simulated one plus one (zero: no simulation). One relaxed load reads both.
 static PUBLISHED: AtomicU8 = AtomicU8::new(0);
-/// The bits of the level read.
+/// Fixed (structure): the two bits of the level read, low in the published byte.
 const READ_MASK: u8 = 0b0011;
-/// Where the simulated level starts.
+/// Fixed (structure): where the simulated level starts, after the two bits of the level
+/// read.
 const SIMULATED_SHIFT: u32 = 2;
 
 /// The pressure in force: the simulated level if one is set, else the level read. One
@@ -203,6 +212,9 @@ pub struct PressureWatcher {
     idle_poll_max_ms: u32,
     idle_backoff_factor: f64,
     interval_ms: u32,
+    /// The physical memory the allowed memory is read against: the fact, or
+    /// `memory.unread_total_bytes` when it is absent, fixed at creation (the setting takes
+    /// effect at the next start of the host).
     total_bytes: u64,
     /// The allowed memory last known: at start, the one read with the facts.
     allowed_bytes: u64,
@@ -212,9 +224,14 @@ pub struct PressureWatcher {
 
 impl PressureWatcher {
     /// A watcher with the settings `values`, for a machine of `total_bytes` of physical
-    /// memory whose process was allowed `allowed_bytes` at start (the facts read then). The
-    /// first poll already tells a change from these, and from the pressure published.
-    pub fn new(values: &MemorySettingsValues, total_bytes: u64, allowed_bytes: u64) -> Self {
+    /// memory (`None`: the fact is absent, and `values.unread_total_bytes` stands for it)
+    /// whose process was allowed `allowed_bytes` at start (the facts read then). The first
+    /// poll already tells a change from these, and from the pressure published.
+    pub fn new(
+        values: &MemorySettingsValues,
+        total_bytes: Option<u64>,
+        allowed_bytes: u64,
+    ) -> Self {
         let mut watcher = Self {
             probe: PressureProbe::new(),
             thresholds: PressureThresholds::from_values(values),
@@ -222,7 +239,7 @@ impl PressureWatcher {
             idle_poll_max_ms: 0,
             idle_backoff_factor: 1.0,
             interval_ms: 0,
-            total_bytes,
+            total_bytes: total_bytes.unwrap_or(values.unread_total_bytes),
             allowed_bytes,
             in_force: pressure(),
         };
@@ -230,14 +247,13 @@ impl PressureWatcher {
         watcher
     }
 
-    /// Takes new values of the settings; the next interval starts from the base again.
+    /// Takes new values of the settings, checked by the registry and taken as they are;
+    /// the next interval starts from the base again.
     pub fn apply_settings(&mut self, values: &MemorySettingsValues) {
         self.thresholds = PressureThresholds::from_values(values);
         self.poll_interval_ms = values.pressure_poll_interval_ms;
-        self.idle_poll_max_ms = values
-            .pressure_idle_poll_max_ms
-            .max(values.pressure_poll_interval_ms);
-        self.idle_backoff_factor = values.pressure_idle_backoff_factor.max(1.0);
+        self.idle_poll_max_ms = values.pressure_idle_poll_max_ms;
+        self.idle_backoff_factor = values.pressure_idle_backoff_factor;
         self.interval_ms = self.poll_interval_ms;
     }
 
@@ -367,7 +383,7 @@ mod tests {
         assert_eq!(grow_interval(8000, 2.0, 10_000), 10_000);
         assert_eq!(grow_interval(1000, 1.0, 10_000), 1000);
         assert_eq!(grow_interval(1000, 1.5, 10_000), 1500);
-        let mut watcher = PressureWatcher::new(&values(), 16 * GIB, 16 * GIB);
+        let mut watcher = PressureWatcher::new(&values(), Some(16 * GIB), 16 * GIB);
         let mut intervals = Vec::new();
         for _ in 0..6 {
             intervals.push(watcher.next_interval(true));
@@ -391,16 +407,58 @@ mod tests {
     }
 
     #[test]
+    fn the_watcher_takes_its_values_as_given() {
+        // The registry checks the values; the watcher brings none back within bounds. A
+        // ceiling set at 1.5 s and a factor of 3 give exactly those.
+        let mut given = values();
+        given.pressure_idle_poll_max_ms = 1500;
+        given.pressure_idle_backoff_factor = 3.0;
+        let mut watcher = PressureWatcher::new(&given, Some(16 * GIB), 16 * GIB);
+        assert_eq!(watcher.next_interval(true), Some(1500));
+        given.pressure_idle_poll_max_ms = 600_000;
+        watcher.apply_settings(&given);
+        assert_eq!(watcher.next_interval(true), Some(3000));
+        assert_eq!(watcher.next_interval(true), Some(9000));
+        // A ceiling under the base interval is not raised to it here: the declaration
+        // refuses it, and what reaches the watcher is used as it is.
+        given.pressure_idle_poll_max_ms = 500;
+        watcher.apply_settings(&given);
+        assert_eq!(watcher.next_interval(true), Some(500));
+    }
+
+    #[test]
+    fn an_absent_physical_memory_reads_its_setting() {
+        let _alone = published_alone();
+        // The fact absent, the allowed memory is re-read against `memory.unread_total_bytes`.
+        for unread in [3 * GIB, 5 * GIB] {
+            let mut given = values();
+            given.unread_total_bytes = unread;
+            let mut watcher = PressureWatcher::new(&given, None, unread);
+            let poll = watcher.poll(false);
+            assert!(
+                poll.allowed_bytes > 0 && poll.allowed_bytes <= unread,
+                "{unread} {poll:?}"
+            );
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            assert_eq!(poll.allowed_bytes, unread, "{poll:?}");
+        }
+    }
+
+    #[test]
     fn a_poll_reads_the_machine() {
         let _alone = published_alone();
-        let facts = crate::machine::read_machine_memory_facts();
+        let facts =
+            crate::machine::read_machine_memory_facts(crate::settings::DEFAULT_UNREAD_TOTAL_BYTES);
         let before = pressure();
         let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, facts.allowed_bytes);
         let first = watcher.poll(false);
         assert_eq!(first.changed, first.in_force != before);
         assert!(!first.allowed_changed);
         assert_eq!(first.next_poll_ms, Some(1000));
-        assert!(first.allowed_bytes > 0 && first.allowed_bytes <= facts.total_bytes);
+        let total = facts
+            .total_bytes
+            .unwrap_or(crate::settings::DEFAULT_UNREAD_TOTAL_BYTES);
+        assert!(first.allowed_bytes > 0 && first.allowed_bytes <= total);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         assert_eq!(first.reading.source, PressureSource::KernelLevel);
         #[cfg(target_os = "windows")]
@@ -419,7 +477,8 @@ mod tests {
         let _alone = published_alone();
         publish_read(MemoryPressure::Normal);
         simulate_pressure(None);
-        let facts = crate::machine::read_machine_memory_facts();
+        let facts =
+            crate::machine::read_machine_memory_facts(crate::settings::DEFAULT_UNREAD_TOTAL_BYTES);
         // Started at what the facts said, then the system's limit seen as different.
         let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, 1);
         // A critical pressure before the first poll is a change, not a starting point.

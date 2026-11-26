@@ -26,7 +26,7 @@ use blocks::BlockStore;
 use flat::FlatStore;
 use slot::Slot;
 
-/// The most slots a pool may hold: every 32-bit index.
+/// Fixed (structure): the most slots a pool may hold, every 32-bit index.
 const HANDLE_SPACE: u64 = 1 << 32;
 
 /// How a pool keeps its slots (`memory.pool.layout`, per pool).

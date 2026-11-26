@@ -6,6 +6,20 @@ use std::path::{Path, PathBuf};
 
 use crate::pressure::{MemoryPressure, PressureThresholds};
 
+/// Fixed (format): the fields of a line of `/proc/self/cgroup`, `<id>:<controllers>:<path>`.
+const GROUP_LINE_FIELDS: usize = 3;
+
+/// Fixed (format): the fields of a line of `mountinfo` before the root of the mount: the
+/// mount's identifier, its parent's and the device.
+const MOUNT_FIELDS_BEFORE_ROOT: usize = 3;
+
+/// Fixed (format): the bytes of an escape in a path of `mountinfo`, a backslash and three
+/// octal digits.
+const OCTAL_ESCAPE_BYTES: usize = 4;
+
+/// Fixed (math): the base of an octal digit.
+const OCTAL_BASE: u8 = 8;
+
 /// The shares of time the tasks of the group stalled on memory over the last 10 seconds,
 /// in percent: `some` (at least one task), `full` (all of them).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -69,7 +83,7 @@ pub(crate) fn unified_group_path(text: &str) -> Option<&str> {
 /// controllers name `memory`.
 pub(crate) fn legacy_memory_group_path(text: &str) -> Option<&str> {
     text.lines().find_map(|line| {
-        let mut fields = line.splitn(3, ':');
+        let mut fields = line.splitn(GROUP_LINE_FIELDS, ':');
         let _id = fields.next()?;
         let controllers = fields.next()?;
         let path = fields.next()?.trim();
@@ -103,7 +117,7 @@ pub(crate) fn group_folders(
     let mounted = mountinfo.lines().filter_map(|line| {
         let mut fields = line.split(' ');
         // The mount's identifier, its parent's and the device come first.
-        let root = fields.nth(3)?;
+        let root = fields.nth(MOUNT_FIELDS_BEFORE_ROOT)?;
         let mount_point = fields.next()?;
         // The optional fields end with a lone dash.
         if !fields.by_ref().any(|field| field == "-") {
@@ -143,14 +157,16 @@ fn decode_mount_path(field: &str) -> String {
     let mut at = 0;
     while let Some(&byte) = bytes.get(at) {
         let escaped = if byte == b'\\' {
-            bytes.get(at + 1..at + 4).and_then(octal_byte)
+            bytes
+                .get(at + 1..at + OCTAL_ESCAPE_BYTES)
+                .and_then(octal_byte)
         } else {
             None
         };
         match escaped {
             Some(value) => {
                 decoded.push(value);
-                at += 4;
+                at += OCTAL_ESCAPE_BYTES;
             }
             None => {
                 decoded.push(byte);
@@ -164,8 +180,10 @@ fn decode_mount_path(field: &str) -> String {
 /// The byte three octal digits write.
 fn octal_byte(digits: &[u8]) -> Option<u8> {
     digits.iter().try_fold(0_u8, |value, digit| {
-        let digit = digit.checked_sub(b'0').filter(|digit| *digit < 8)?;
-        value.checked_mul(8)?.checked_add(digit)
+        let digit = digit
+            .checked_sub(b'0')
+            .filter(|digit| *digit < OCTAL_BASE)?;
+        value.checked_mul(OCTAL_BASE)?.checked_add(digit)
     })
 }
 
