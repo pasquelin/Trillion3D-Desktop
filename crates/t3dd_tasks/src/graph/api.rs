@@ -543,8 +543,8 @@ mod tests {
     }
 
     /// One run of `slot`, waited for.
-    fn run_once(me: &mut AttachedThread, slot: GraphSlot) {
-        let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+    fn run_once(me: &mut AttachedThread, slot: GraphSlot, band: Band) {
+        let Ok(ticket) = me.run_graph(slot, band, VersionBase(0)) else {
             panic!("refused");
         };
         assert_eq!(me.wait(ticket), Ok(RunWait::Finished(RunOutcome::Done)));
@@ -560,18 +560,18 @@ mod tests {
         };
         install_in(&scheduler, slot, blocks_then_finish());
         for _ in 0..50 {
-            run_once(&mut me, slot);
+            run_once(&mut me, slot, Band::Frame);
         }
         install_in(&scheduler, slot, blocks_then_finish());
         let started = std::time::Instant::now();
         while RETIRED.load(Ordering::Acquire) == 0 {
-            run_once(&mut me, slot);
+            run_once(&mut me, slot, Band::Frame);
             assert!(started.elapsed() < core::time::Duration::from_secs(10));
         }
         let wakes = &scheduler.shared.graphs.retire_wakes;
         let before = wakes.load(Ordering::Relaxed);
         for _ in 0..1_000 {
-            run_once(&mut me, slot);
+            run_once(&mut me, slot, Band::Frame);
         }
         assert_eq!(wakes.load(Ordering::Relaxed) - before, 0);
     }
@@ -593,14 +593,14 @@ mod tests {
             .collect();
         for _ in 0..2 {
             for &slot in &slots {
-                run_once(&mut me, slot);
+                run_once(&mut me, slot, Band::Frame);
             }
         }
         let misses = &scheduler.shared.graphs.cache_misses;
         let before = misses.load(Ordering::Relaxed);
         for _ in 0..50 {
             for &slot in &slots {
-                run_once(&mut me, slot);
+                run_once(&mut me, slot, Band::Frame);
             }
         }
         assert_eq!(misses.load(Ordering::Relaxed) - before, 0);
@@ -665,10 +665,7 @@ mod tests {
                 panic!("no slot");
             };
             install_in(&scheduler, slot, halves(band));
-            let Ok(ticket) = me.run_graph(slot, band, VersionBase(0)) else {
-                panic!("refused");
-            };
-            assert_eq!(me.wait(ticket), Ok(RunWait::Finished(RunOutcome::Done)));
+            run_once(&mut me, slot, band);
             assert!(
                 scheduler.shared.band_masks[band.index()].is_empty(Ordering::Acquire),
                 "the bit of its queue left the mask: {band:?}"
@@ -704,33 +701,86 @@ mod tests {
         );
     }
 
-    /// An attached thread that launches a run and never comes back to its queue — neither
-    /// pump nor wait (amendment 14 points 1 and 4): a frame worker steals its task of start,
-    /// and the bit of its queue stays posed. Once the run ended, nothing of a frame waits all
-    /// the same: the work of the background does not give the hand back at every element,
-    /// and the measure of the levels is not cut.
+    /// What a background task of the test read of `should_yield`, and whether it ran.
+    static YIELDED: AtomicU64 = AtomicU64::new(0);
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+
+    /// A task of the band of service that asks whether it should give the hand back.
+    fn asks_to_yield(ctx: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
+        if ctx.should_yield() {
+            YIELDED.fetch_add(1, Ordering::AcqRel);
+        }
+        ASKED.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static ASKS_TO_YIELD: crate::fixed::TaskKind = crate::fixed::TaskKind {
+        name: "test.asks_to_yield",
+        run: asks_to_yield,
+    };
+
+    /// An attached thread that launches image after image and only reads `is_done` — neither
+    /// pump nor wait (amendment 14 points 1 and 4): what it launches goes on the global shelf,
+    /// a worker takes it, and no bit of its own queue is ever posed (amendment 25 point 16).
+    /// Between two images, while a run of its own is open beside them, nothing of a frame
+    /// waits, and a task of the background does not give the hand back.
     #[test]
-    fn a_bit_left_by_a_thread_that_never_comes_back_says_nothing() {
+    fn a_thread_that_launches_and_never_comes_back_leaves_no_bit() {
         let (scheduler, mut me) = started(1);
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
         install_in(&scheduler, slot, halves(Band::Frame));
-        let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
-            panic!("refused");
+        // A run open beside the images: a bit posed would be taken for work.
+        scheduler.open_frame_run();
+        let idle = |scheduler: &Scheduler| {
+            scheduler
+                .shared
+                .slots
+                .iter()
+                .all(|slot| slot.state.running.load(Ordering::Acquire) == 0)
+        };
+        for _ in 0..5 {
+            let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+                panic!("refused");
+            };
+            let mut tries = 0_u32;
+            while me.is_done(ticket).is_none() || !idle(&scheduler) {
+                tries += 1;
+                assert!(tries < 60_000, "the run ends");
+                std::thread::sleep(core::time::Duration::from_millis(1));
+            }
+            let mut posed = false;
+            scheduler.shared.band_masks[Band::Frame.index()].each_from(
+                0,
+                usize::MAX,
+                crate::queue::Within::All,
+                |at| {
+                    posed |= at == place;
+                    !posed
+                },
+            );
+            assert!(!posed, "no bit of the queue of the thread");
+            assert!(!scheduler.shared.frame_queued(), "no task of a frame waits");
+        }
+        // A task of the background between two images: it is not told to give the hand back.
+        let asked = ASKED.load(Ordering::Acquire);
+        let Ok(()) = scheduler.spawn_fixed(
+            &ASKS_TO_YIELD,
+            crate::fixed::TaskPayload::default(),
+            Band::Service,
+        ) else {
+            panic!("posted");
         };
         let mut tries = 0_u32;
-        while me.is_done(ticket).is_none() || scheduler.shared.runs_open.load(Ordering::Acquire) > 0
-        {
+        while ASKED.load(Ordering::Acquire) == asked {
             tries += 1;
-            assert!(tries < 60_000, "the run ends");
+            assert!(tries < 60_000, "the task runs");
             std::thread::sleep(core::time::Duration::from_millis(1));
         }
-        assert!(
-            !scheduler.shared.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire),
-            "the bit of the queue of the thread stays posed"
-        );
-        assert!(!scheduler.shared.frame_queued(), "no task of a frame waits");
-        assert!(!scheduler.shared.frame_in_flight());
+        assert_eq!(YIELDED.load(Ordering::Acquire), 0, "not told to yield");
+        scheduler.close_frame_run();
     }
 }

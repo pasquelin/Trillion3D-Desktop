@@ -471,10 +471,12 @@ impl AttachedThread {
         }
     }
 
-    /// Who posts from this thread: a `Participant` as itself, any other from outside.
+    /// Who posts from this thread, outside a task it runs: a `Participant` as a launcher —
+    /// a task of a frame band on the global shelf, never in its own queue (amendment 25 point
+    /// 16) — any other from outside.
     fn poster(&self) -> Poster {
         match (self.role, self.place) {
-            (AttachedRole::Participant(_), Some(place)) => Poster::Participant(place),
+            (AttachedRole::Participant(_), Some(place)) => Poster::Launcher(place),
             _ => Poster::Outside,
         }
     }

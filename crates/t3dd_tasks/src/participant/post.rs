@@ -18,8 +18,13 @@ use crate::sleep::{notify, wake_worker};
 pub(crate) enum Poster {
     /// A thread that does not participate: the conductor, a dedicated thread, any other.
     Outside,
-    /// The participant of this place, from its own thread.
+    /// The participant of this place, from its own thread, inside a task it runs.
     Participant(usize),
+    /// The attached participant of this place, from its own thread outside a task it runs —
+    /// the start of a run, a post of `AttachedThread` (amendment 25 point 16): a task of a
+    /// frame band goes on the global shelf of its band, counted exactly, never in its own
+    /// queue, which it may never come back to and whose bit would stay posed.
+    Launcher(usize),
 }
 
 /// Where a task landed.
@@ -149,9 +154,22 @@ pub(crate) fn route(
             }
             Route::RunNow
         }
+        Poster::Launcher(place) if band.is_frame() && serves_frame(shared, place) => {
+            if shared.globals.push(shelf, task).is_ok() {
+                notify_shelf(shared, shelf, place, false);
+                return Route::Queued;
+            }
+            // The shelf full: the launcher, which serves the band, runs it now.
+            if shared.counting()
+                && let Some(slot) = shared.slots.get(place)
+            {
+                slot.counters.add(Counter::OverflowInline, 1);
+            }
+            Route::RunNow
+        }
         _ => {
             if shared.globals.push(shelf, task).is_err() {
-                if let Poster::Participant(place) = poster
+                if let Poster::Participant(place) | Poster::Launcher(place) = poster
                     && shared.counting()
                     && let Some(slot) = shared.slots.get(place)
                 {
@@ -160,7 +178,7 @@ pub(crate) fn route(
                 return Route::Refused;
             }
             let start = match poster {
-                Poster::Participant(place) => place,
+                Poster::Participant(place) | Poster::Launcher(place) => place,
                 // Spread over the sleepers: by the slot of the reserve, or of the graph.
                 Poster::Outside => task
                     .pool_slot()

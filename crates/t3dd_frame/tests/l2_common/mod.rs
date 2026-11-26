@@ -201,13 +201,14 @@ pub fn graph_of(
     + Sync
     + 'static,
 ) -> BoundGraph {
-    let spec = GraphSpec {
-        nodes: vec![NodeSpec::new(
+    let spec = GraphSpec::new(
+        name,
+        vec![NodeSpec::new(
             name,
             MODULE,
             NodeKind::Exclusive(Box::new(Excl(Box::new(run)))),
         )],
-    };
+    );
     let compiled = match scheduler.compile_graph(spec) {
         Ok(compiled) => compiled,
         Err(error) => panic!("not compiled: {error}"),

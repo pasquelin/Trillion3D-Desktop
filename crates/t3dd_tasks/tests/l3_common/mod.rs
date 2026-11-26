@@ -340,12 +340,30 @@ pub fn small_queues(frame: u32) -> SchedulerConfig {
     config
 }
 
+/// Fills, from inside a task, the queue of its own thread with as many tasks counted at the
+/// first word of the payload as the second word says.
+fn fill_own(ctx: &TaskContext<'_>, payload: TaskPayload) {
+    for _ in 0..payload.0[1] {
+        assert!(
+            ctx.spawn_fixed(&FILL, TaskPayload([payload.0[0], 0, 0, 0]), Band::Frame)
+                .is_ok()
+        );
+    }
+}
+
+static FILL_OWN: TaskKind = TaskKind {
+    name: "test.fill_own",
+    run: fill_own,
+};
+
 /// Fills the queue of the test thread and the global shelf of the bands of a frame with tasks
-/// counted at `at`; how many.
+/// counted at `at`; how many. What the thread posts outside a task goes on the global shelf
+/// (amendment 25 point 16): the shelf is filled first, then a task that finds it full runs
+/// here and fills the thread's own queue from inside.
 pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
-    let room =
-        harness.scheduler.local_queue_slots() + harness.scheduler.status().global_queue_slots;
-    for _ in 0..room {
+    let local = harness.scheduler.local_queue_slots();
+    let global = harness.scheduler.status().global_queue_slots;
+    for _ in 0..global {
         assert!(
             harness
                 .me
@@ -353,7 +371,17 @@ pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
                 .is_ok()
         );
     }
-    room as u64
+    assert!(
+        harness
+            .me
+            .spawn_fixed(
+                &FILL_OWN,
+                TaskPayload([at, local as u64, 0, 0]),
+                Band::Frame
+            )
+            .is_ok()
+    );
+    (local + global) as u64
 }
 
 /// Runs every task that filled the queues, at `at`: they all ran within `LIMIT`.

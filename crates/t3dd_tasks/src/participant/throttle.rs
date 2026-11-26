@@ -817,7 +817,7 @@ impl Throttle {
             && let Ok(mut durations) = cell.try_borrow_mut()
         {
             while shared.clock.now() < deadline {
-                if shared.frame_queued() || shared.runs_open.load(Ordering::Acquire) > 0 {
+                if shared.runs_open.load(Ordering::Acquire) > 0 || shared.frame_waiting() {
                     level.cut.store(true, Ordering::Release);
                     break;
                 }
