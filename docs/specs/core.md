@@ -1,6 +1,6 @@
 # Spec — Cœur (chapeau de P1)
 
-<!-- Fichier produit par tools/gen-index-specs.sh : modifier le script, pas ce fichier. -->
+<!-- Fichier produit par la commande dev.spec_index.generate : modifier son gabarit, dans tools/conformity/templates/, pas ce fichier. -->
 
 | | |
 |---|---|
@@ -65,6 +65,11 @@ Rassemblés mécaniquement depuis les tables « Défauts identifiés » des cinq
 | `OBJ-F9` | Réflexion lourde au runtime pour des usages variés | D5 | `core-modele-objet` |
 | `OBJ-F11` | Références non déclarées invisibles au GC | D1 | `core-modele-objet` |
 | `OBJ-F19` | Mass : aucune détection de changement | D16 | `core-modele-objet` |
+| `OBJ-F25` | Une propriété non écrite suit le défaut courant | hors liste (voisin de D10) | `core-modele-objet` |
+| `OBJ-F28` | La donnée que le code ne connaît plus disparaît en silence | hors liste (D10) | `core-modele-objet` |
+| `OBJ-F29` | Les liens entre documents sont des chemins de noms | D10 | `core-modele-objet` |
+| `OBJ-F32` | Quatre mécanismes de composition qui se recouvrent, aux garanties inégales | hors liste | `core-modele-objet` |
+| `OBJ-F34` | Chaque instance de niveau charge sa propre copie de la source | D4, D1 | `core-modele-objet` |
 | `AUT-F1` | Aucun modèle unifié entre canaux | hors liste | `pilotage-et-automatisation` |
 | `AUT-F2` | Console en texte libre sans schéma | hors liste | `pilotage-et-automatisation` |
 | `AUT-F4` | Tout s'exécute sur le thread de jeu, hors frontière de frame | D2 | `pilotage-et-automatisation` |
@@ -72,6 +77,12 @@ Rassemblés mécaniquement depuis les tables « Défauts identifiés » des cinq
 | `AUT-F7` | Pas de transaction ni d'essai à blanc par défaut | hors liste | `pilotage-et-automatisation` |
 | `AUT-F8` | Commandes d'interface non pilotables | hors liste | `pilotage-et-automatisation` |
 | `AUT-F9` | Codes d'erreur non stables | hors liste | `pilotage-et-automatisation` |
+| `AUT-F19` | Ordre des sources qui contredit l'intuition | hors liste | `pilotage-et-automatisation` |
+| `AUT-F20` | Un réglage inconnu au chargement est ignoré en silence | hors liste | `pilotage-et-automatisation` |
+| `AUT-F21` | Écriture non typée, non validée | hors liste | `pilotage-et-automatisation` |
+| `AUT-F22` | Pas de bornes, d'unité ni de description structurée sur un réglage | hors liste | `pilotage-et-automatisation` |
+| `AUT-F24` | La valeur déclarée peut n'être pas la valeur effective | hors liste | `pilotage-et-automatisation` |
+| `AUT-F27` | L'intention de l'utilisateur est perdue à l'enregistrement | hors liste | `pilotage-et-automatisation` |
 
 Les défauts de gravité moyenne et basse restent dans chaque spec.
 
