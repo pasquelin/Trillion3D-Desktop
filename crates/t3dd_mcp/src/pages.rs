@@ -45,12 +45,13 @@ impl Catalogue {
         // docs/design/commandes.md): the initial call stays under 8 KiB; `command.describe`
         // gives the schema of a tool found by the search.
         let output = settings.exposure() != Exposure::Search;
+        let grants = settings.grants();
         let mut tools = Vec::new();
         let mut views = Vec::with_capacity(commands.len());
         for mut command in commands {
             let name = command["name"].as_str().unwrap_or_default().to_owned();
             if exposed(&name, settings) {
-                tools.push(tool_of(&command, settings.grants(), output));
+                tools.push(tool_of(&command, grants, output));
             }
             views.push(CommandView {
                 name,
@@ -98,17 +99,11 @@ impl Catalogue {
 
 /// Whether `name` is a tool of the list under `settings`.
 fn exposed(name: &str, settings: &McpSettings) -> bool {
-    let pinned = settings.pinned().iter().any(|pin| pin == name);
+    let pinned = settings.pinned().any(|pin| pin == name);
     match settings.exposure() {
         Exposure::All => true,
         Exposure::Search => pinned,
-        Exposure::Domains => {
-            pinned
-                || settings
-                    .domains()
-                    .iter()
-                    .any(|domain| domain == domain_of(name))
-        }
+        Exposure::Domains => pinned || settings.domains().any(|domain| domain == domain_of(name)),
     }
 }
 

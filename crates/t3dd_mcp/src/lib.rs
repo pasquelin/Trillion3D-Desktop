@@ -1,7 +1,7 @@
 //! MCP server generated from the command registry.
 //!
 //! Work package P1, lot `commandes-L4`. Design: `docs/design/commandes.md` (§3.9.2, §3.9.4,
-//! §3.12.2, §9.4, §12, §14; amendments 26 to 30).
+//! §3.12.2, §9.4, §12, §14; amendments 26 to 30, 32).
 //!
 //! An agent of AI reaches the commands of the engine as tools of MCP: one tool per command of
 //! the catalogue `t3dd.catalog.v1`, named as the command, with the schema of its arguments
@@ -12,6 +12,9 @@
 //!   call of a command. The tool implements it over its connection to a host, whose scopes
 //!   are those of [`McpSettings::grants`]: read-only by default, every change confirmed by a
 //!   person (DEC-210).
+//! - [`McpSettings`]: the settings `mcp.*`, declared here by the derivation of `t3dd_settings`
+//!   (amendment 32, point 14), each default and each bound written once, in its declaration;
+//!   the host that serves MCP inscribes the set.
 //! - [`McpServer`]: what both servers share: the pages of `tools/list`, serialized once per
 //!   generation of the catalogue ([`McpServer::page_builds`]); `tools/call` through the host,
 //!   its envelope as `structuredContent`, a text block that bounds every text that comes from
@@ -90,10 +93,4 @@ pub use server::{
     INSTRUCTIONS, McpServer, PROTOCOL_LATEST, PROTOCOL_VERSIONS, PROTOCOL_WITH_INITIALIZE,
     SERVER_NAME,
 };
-pub use settings::{
-    CONCURRENT_CALLS_MAX, CONCURRENT_CALLS_MIN, DEFAULT_CONCURRENT_CALLS, DEFAULT_CONFIRMED,
-    DEFAULT_FOLLOWED_JOBS, DEFAULT_GRANTED, DEFAULT_LIST_PAGE_SIZE, DEFAULT_LIST_TTL_MS,
-    DEFAULT_MAX_MESSAGE_BYTES, DEFAULT_PINNED, Exposure, FOLLOWED_JOBS_MAX, FOLLOWED_JOBS_MIN,
-    LIST_PAGE_SIZE_MAX, LIST_PAGE_SIZE_MIN, LIST_TTL_MS_MAX, MAX_MESSAGE_BYTES_MAX,
-    MAX_MESSAGE_BYTES_MIN, McpSettings, OutOfBounds, TextMirror,
-};
+pub use settings::{ConfirmedClass, Exposure, GrantedScope, McpSettings, OutOfBounds, TextMirror};

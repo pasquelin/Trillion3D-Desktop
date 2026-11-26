@@ -372,6 +372,13 @@ fn inputs_wrap_the_arguments_by_template() -> Outcome {
             .is_some_and(|text| text.contains("command.call") && text.contains("dry_run")),
         "{inputs}"
     );
+    // Written as sentences: no run of spaces left by a line cut in the source.
+    assert!(
+        inputs["properties"]["args"]["description"]
+            .as_str()
+            .is_some_and(|text| !text.contains("  ")),
+        "{inputs}"
+    );
     let http = manual_of(&UtcpEndpoints::new(asked(&[Template::Http])).with_http(http()?))?;
     let inputs = &http["tools"][1]["inputs"];
     assert_eq!(inputs["properties"]["args"], schema);

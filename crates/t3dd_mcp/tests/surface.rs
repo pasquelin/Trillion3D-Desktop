@@ -23,9 +23,10 @@ use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
     Exposure, HostCall, HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, McpHost,
-    McpServer, McpSettings, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http,
-    finish_http, serve_lines,
+    McpServer, McpSettings, OutOfBounds, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN,
+    answer_http, finish_http, serve_lines,
 };
+use t3dd_reflect::NumericRange;
 
 const BOTH: [Served; 2] = [Served::PlanB, Served::Rmcp];
 
@@ -37,6 +38,17 @@ fn mcp_over(
 ) -> Result<(McpServer, RegistryHost), Box<dyn std::error::Error>> {
     let host = RegistryHost::new(registry(present, None)?, &settings);
     Ok((McpServer::new(Box::new(host.clone()), settings), host))
+}
+
+/// The least bound of a message `mcp.max_message_bytes` admits, as its declaration gives it.
+fn least_message_bytes() -> Result<u64, Box<dyn std::error::Error>> {
+    match McpSettings::default().with_max_message_bytes(0) {
+        Err(OutOfBounds {
+            bounds: Some(NumericRange::Unsigned { min, .. }),
+            ..
+        }) => Ok(min),
+        other => Err(format!("mcp.max_message_bytes has unsigned bounds: {other:?}").into()),
+    }
 }
 
 /// Settings that list every tool, `size` a page.
@@ -179,9 +191,9 @@ fn plan_b_refuses_what_is_not_a_request() -> Outcome {
 
 #[test]
 fn a_message_too_long_is_refused_and_the_server_goes_on() -> Outcome {
-    let settings =
-        McpSettings::default().with_max_message_bytes(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)?;
-    let padding = "x".repeat(usize::try_from(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)?);
+    let least = least_message_bytes()?;
+    let settings = McpSettings::default().with_max_message_bytes(least)?;
+    let padding = "x".repeat(usize::try_from(least)?);
     for served in BOTH {
         let (server, _host) = mcp_over(&[], settings.clone())?;
         let answers = session_unwaited(
@@ -491,7 +503,7 @@ fn mcp_search_mode_under_8k() -> Outcome {
             let (bytes, lines) = (written.bytes, written.lines);
             assert!(bytes <= SEARCH_INITIAL_BYTES, "{served:?}: {bytes} bytes");
             let tools = tools_of(answer_of(&lines[1])?)?;
-            assert_eq!(tools.len(), t3dd_mcp::DEFAULT_PINNED.len(), "{served:?}");
+            assert_eq!(tools.len(), settings.pinned().count(), "{served:?}");
             // The pinned tools carry no schema of their result (amendment 26).
             for tool in tools {
                 assert!(tool.get("outputSchema").is_none(), "{served:?}: {tool}");
@@ -505,7 +517,7 @@ fn mcp_search_mode_under_8k() -> Outcome {
 fn the_mode_domains_lists_its_domains_and_the_pinned() -> Outcome {
     let settings = McpSettings::default()
         .with_exposure(Exposure::Domains)
-        .with_domains(vec!["weather".to_owned()]);
+        .with_domains(&["weather".to_owned()]);
     for served in BOTH {
         let (server, _host) = mcp_over(&["garden", "weather"], settings.clone())?;
         let lines = session(served, server, &[request(1, "tools/list", json!({}))])?;
@@ -685,11 +697,12 @@ fn http_of_the_plan_b() -> Outcome {
     let step = answer_http(&mut server, &exchange("POST", None, notification));
     assert_eq!(answered_http(step, &mut server).status, 202);
     // A body longer than `mcp.max_message_bytes` is refused unread.
+    let least = least_message_bytes()?;
     let mut small = McpServer::new(
         Box::new(Jobs::default()),
-        McpSettings::default().with_max_message_bytes(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)?,
+        McpSettings::default().with_max_message_bytes(least)?,
     );
-    let long = vec![b' '; usize::try_from(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)? + 1];
+    let long = vec![b' '; usize::try_from(least)? + 1];
     let step = answer_http(&mut small, &exchange("POST", None, &long));
     let reply = answered_http(step, &mut small);
     assert_eq!(reply.status, 400);
@@ -1604,9 +1617,9 @@ fn a_call_cancelled_before_its_place_never_reaches_the_host() -> Outcome {
 
 #[test]
 fn a_message_of_exactly_the_bound_is_read() -> Outcome {
-    let max = usize::try_from(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)?;
-    let settings =
-        McpSettings::default().with_max_message_bytes(t3dd_mcp::MAX_MESSAGE_BYTES_MIN)?;
+    let least = least_message_bytes()?;
+    let max = usize::try_from(least)?;
+    let settings = McpSettings::default().with_max_message_bytes(least)?;
     let mut list = request(1, "tools/list", json!({"_meta": meta_latest(), "pad": ""}));
     let short = list.to_string().len();
     list["params"]["pad"] = Value::from("x".repeat(max - short));
