@@ -77,42 +77,58 @@ impl NodeSet {
     }
 }
 
-/// The types each node of each graph of the world writes: one table per graph prepared, found
-/// by its slot among the few a world has (a world pays only for the graphs it prepared).
-#[derive(Default, Debug)]
-pub(crate) struct NodeWrites {
-    graphs: Vec<(GraphSlot, GraphWrites)>,
+/// One table per graph prepared, found by its slot among the few a world has: a world pays
+/// only for the graphs it prepared (the types and the resources each node writes).
+#[derive(Debug)]
+pub(crate) struct PerGraph<T> {
+    graphs: Vec<(GraphSlot, T)>,
 }
 
-impl NodeWrites {
+impl<T> Default for PerGraph<T> {
+    fn default() -> Self {
+        Self { graphs: Vec::new() }
+    }
+}
+
+impl<T> PerGraph<T> {
+    /// The table of `graph`, if the world has one.
+    pub(crate) fn get(&self, graph: GraphSlot) -> Option<&T> {
+        self.graphs
+            .iter()
+            .find(|(slot, _)| *slot == graph)
+            .map(|(_, table)| table)
+    }
+}
+
+impl<T: Default> PerGraph<T> {
     /// The table of `graph`, made empty when the world has none yet.
-    fn graph_mut(&mut self, graph: GraphSlot) -> &mut GraphWrites {
+    pub(crate) fn get_mut(&mut self, graph: GraphSlot) -> &mut T {
         let at = match self.graphs.iter().position(|(slot, _)| *slot == graph) {
             Some(at) => at,
             None => {
-                self.graphs.push((graph, GraphWrites::default()));
+                self.graphs.push((graph, T::default()));
                 self.graphs.len() - 1
             }
         };
         // Found, or pushed just above.
         &mut self.graphs[at].1
     }
+}
 
-    /// The table of `graph`, if the world has one.
-    fn graph(&self, graph: GraphSlot) -> Option<&GraphWrites> {
-        self.graphs
-            .iter()
-            .find(|(slot, _)| *slot == graph)
-            .map(|(_, table)| table)
-    }
+/// The types each node of each graph of the world writes: one table per graph prepared.
+#[derive(Default, Debug)]
+pub(crate) struct NodeWrites {
+    graphs: PerGraph<GraphWrites>,
+}
 
+impl NodeWrites {
     /// Replaces the table of `graph`: the types each of `nodes` writes.
     pub(crate) fn replace_graph<'a>(
         &mut self,
         graph: GraphSlot,
         nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey])>,
     ) -> Result<(), EcsError> {
-        let table = self.graph_mut(graph);
+        let table = self.graphs.get_mut(graph);
         table.clear();
         Self::declare_all(table, nodes)
     }
@@ -124,7 +140,7 @@ impl NodeWrites {
         graph: GraphSlot,
         nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey])>,
     ) -> Result<(), EcsError> {
-        Self::declare_all(self.graph_mut(graph), nodes)
+        Self::declare_all(self.graphs.get_mut(graph), nodes)
     }
 
     /// Declares the types of each of `nodes` in `table`.
@@ -341,7 +357,7 @@ impl World {
     /// record of the log, is in `step`.
     fn wrote(&self, step: VersionRange, executed: &NodeSet) -> bool {
         let stores = &self.cells.stores;
-        let graph = self.node_writes.graph(executed.graph);
+        let graph = self.node_writes.graphs.get(executed.graph);
         for rank in executed.ranks.iter() {
             let keys = graph.map_or(&[][..], |graph| graph.of(rank));
             for &key in keys {
@@ -407,7 +423,8 @@ impl World {
         }
         let rank = usize::try_from(node.0).map_err(|_| EcsError::Full)?;
         self.node_writes
-            .graph_mut(GraphSlot::default())
+            .graphs
+            .get_mut(GraphSlot::default())
             .declare(rank, keys)
     }
 
@@ -417,7 +434,8 @@ impl World {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        self.node_writes.graph_mut(GraphSlot::default()).clear();
+        let table = self.node_writes.graphs.get_mut(GraphSlot::default());
+        table.clear();
         Ok(())
     }
 

@@ -36,6 +36,7 @@ use t3dd_math::draw;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc, ValueKind};
 use t3dd_tasks::NodeRank;
 
+use crate::change::step::PerGraph;
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::event::EventDecl;
@@ -507,33 +508,10 @@ impl StorageShare {
 }
 
 /// The resources each node of each graph writes, by graph then by rank, for the step's write
-/// summary: one table per graph prepared, found by its slot among the few a world has.
+/// summary: one table per graph prepared.
 #[derive(Default, Debug)]
 pub(crate) struct NodeResources {
-    graphs: Vec<(GraphSlot, Vec<Vec<ResourceKey>>)>,
-}
-
-impl NodeResources {
-    /// The table of `graph`, made empty when the world has none yet.
-    fn graph_mut(&mut self, graph: GraphSlot) -> &mut Vec<Vec<ResourceKey>> {
-        let at = match self.graphs.iter().position(|(slot, _)| *slot == graph) {
-            Some(at) => at,
-            None => {
-                self.graphs.push((graph, Vec::new()));
-                self.graphs.len() - 1
-            }
-        };
-        // Found, or pushed just above.
-        &mut self.graphs[at].1
-    }
-
-    /// The table of `graph`, if the world has one.
-    fn graph(&self, graph: GraphSlot) -> Option<&Vec<Vec<ResourceKey>>> {
-        self.graphs
-            .iter()
-            .find(|(slot, _)| *slot == graph)
-            .map(|(_, table)| table)
-    }
+    graphs: PerGraph<Vec<Vec<ResourceKey>>>,
 }
 
 impl World {
@@ -664,7 +642,7 @@ impl World {
         keys: &[ResourceKey],
     ) -> Result<(), EcsError> {
         let rank = usize::try_from(node.0).map_err(|_| EcsError::Full)?;
-        let by_rank = self.node_resources.graph_mut(graph);
+        let by_rank = self.node_resources.graphs.get_mut(graph);
         if by_rank.len() <= rank {
             by_rank.resize_with(rank.saturating_add(1), Vec::new);
         }
@@ -683,7 +661,7 @@ impl World {
 
     /// Forgets the resources every node of the graph `graph` writes: it is prepared again.
     pub(crate) fn clear_graph_resource_writes(&mut self, graph: GraphSlot) {
-        for entry in self.node_resources.graph_mut(graph) {
+        for entry in self.node_resources.graphs.get_mut(graph) {
             entry.clear();
         }
     }
@@ -696,7 +674,7 @@ impl World {
         executed: &crate::change::NodeSet,
     ) -> bool {
         // The nodes that ran, not every node of the graph.
-        let by_rank = self.node_resources.graph(executed.graph);
+        let by_rank = self.node_resources.graphs.get(executed.graph);
         for rank in executed.ranks.iter() {
             let Some(keys) = by_rank.and_then(|by_rank| by_rank.get(rank)) else {
                 continue;

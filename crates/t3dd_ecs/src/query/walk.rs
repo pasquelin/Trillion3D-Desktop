@@ -250,12 +250,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         }
         let version = self.version;
         self.walk(walk, &mut |chunks, rows, _, entities| {
-            let first = rows.start;
-            for row in rows {
-                // The entities of the run start at its first row.
-                let Some(&entity) = entities.get(row - first) else {
-                    break;
-                };
+            // The entities of the run start at its first row.
+            for (row, &entity) in rows.zip(entities) {
                 f(D::item(chunks, row, entity, version));
             }
         })

@@ -31,11 +31,12 @@ pub trait SameBits {
 }
 
 /// The types whose equality is the equality of their bits: integers, booleans, characters,
-/// texts, and the foundation types made of them (no float inside).
+/// texts, and the foundation types made of them (no float inside). Used too by the components
+/// of the socle written by hand (`identity`).
 macro_rules! same_bits_by_equality {
     ($($ty:ty),* $(,)?) => {
         $(
-            impl SameBits for $ty {
+            impl $crate::query::SameBits for $ty {
                 #[inline]
                 fn same_bits(&self, other: &Self) -> bool {
                     self == other
@@ -44,6 +45,8 @@ macro_rules! same_bits_by_equality {
         )*
     };
 }
+
+pub(crate) use same_bits_by_equality;
 
 same_bits_by_equality!(
     bool,
