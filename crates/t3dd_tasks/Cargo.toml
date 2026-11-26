@@ -23,7 +23,10 @@ web-target = true
 # t3dd_alloc (the arena lent to each task), and t3dd_topology (the topology the scheduler
 # starts from, the classes of threads), and t3dd_command (lot L4: `JobRunner` implements its
 # `BackgroundRunner`, `job_runner` takes its registry, `JobTraits` carries its `JobPriority`).
-public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology", "t3dd_command"]
+# Lot L5: t3dd_settings (the sets of settings `task.*` are its declarations, `declare_sets`
+# takes its builder) and t3dd_reflect (every set and every value of a command is a reflected
+# value).
+public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology", "t3dd_command", "t3dd_settings", "t3dd_reflect"]
 
 # Each lot of docs/design/ordonnanceur.md adds the lines of the dependencies its code
 # starts to use, with their targets from §10 (DEC-234, amendment 2), and names in
@@ -32,6 +35,12 @@ public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology", "t3dd_command"]
 # queues and the inboxes are the `BoundedQueue` of t3dd_collections (amendment 2); the
 # borrows checked at run time, without waiting, of `atomic_refcell` hold the cells a thread
 # owns and others read rarely; the journal says what the scheduler refuses.
+# The probe of allocation per task (§3.17, amendment 25 point 11), for a program of diagnosis
+# only: it reads the count of the process kept by the counting allocator of t3dd_alloc, which
+# that program installs; it installs no allocator. Builds on every system.
+[features]
+allocation-probe = ["t3dd_alloc/counting"]
+
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_alloc = { path = "../t3dd_alloc" }
@@ -39,6 +48,13 @@ t3dd_collections = { path = "../t3dd_collections" }
 # Lot L4 (amendment 21 point 1): the background jobs of the commands run on the scheduler.
 t3dd_command = { path = "../t3dd_command" }
 t3dd_journal = { path = "../t3dd_journal" }
+# Lot L5 (DEC-234): the settings `task.*`, declared by the derivation of t3dd_settings, each
+# set a reflected value of t3dd_reflect.
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+# Lot L5 (amendment 25 point 3): a zone of the profiler per task, nothing without its
+# instrumentation.
+t3dd_profiling = { path = "../t3dd_profiling" }
 t3dd_topology = { path = "../t3dd_topology" }
 atomic_refcell = { workspace = true }
 
@@ -58,3 +74,7 @@ loom = { workspace = true }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "l5_probe"
+required-features = ["allocation-probe"]

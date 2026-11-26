@@ -9,6 +9,7 @@
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::backtrace::Backtrace;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
@@ -22,7 +23,7 @@ use super::error::GraphError;
 use super::run::{CompletionPort, RunOutcome};
 use super::spec::RunInput;
 use crate::atomics::{AtomicWord, Atomics, Hardware};
-use crate::participant::{Occupant, Shared, lock};
+use crate::participant::{Occupant, Shared, lock, put_cell};
 use crate::queue::Band;
 
 /// The segments the table may ever have (§9, constant of structure): 32 segments doubled from
@@ -77,8 +78,8 @@ pub(crate) struct RunState {
     pub(crate) band: AtomicU8,
     /// The port of end, `NO_PORT` for none.
     pub(crate) port: AtomicU32,
-    /// The first fault: the node plus one in the high half, the place of its code in the
-    /// list of the run's codes in the low; 0: none.
+    /// The first fault: the node plus one in the high half, the low half unused (its code
+    /// waits in the slot's `fault`); 0: none.
     pub(crate) failure: AtomicU64,
     /// The node that ended the run by `EndRun`, plus one; 0: none.
     pub(crate) ended_by: AtomicU32,
@@ -90,6 +91,10 @@ pub(crate) struct RunState {
     /// The nodes run and skipped in this run.
     pub(crate) nodes_run: AtomicU32,
     pub(crate) nodes_skipped: AtomicU32,
+    /// `task.node_timing`, read once at the start of the run and kept for all of it: a
+    /// change during a run takes effect at the next, so that a time is never of a run timed
+    /// in part.
+    pub(crate) timed: AtomicBool,
 }
 
 /// A slot of the table.
@@ -275,6 +280,7 @@ impl SlotState {
                 after: AtomicU64::new(0),
                 nodes_run: AtomicU32::new(0),
                 nodes_skipped: AtomicU32::new(0),
+                timed: AtomicBool::new(false),
             }),
             input: BoundedQueue::new(NonZeroUsize::MIN),
             reservation: AtomicU64::new(0),
@@ -326,6 +332,16 @@ struct SlotBook {
     free: Vec<u32>,
 }
 
+/// The stack of a panic a body kept and has not written, taken out of the body when it is
+/// replaced or given back: it survives the body until the pump writes it (amendment 25
+/// point 15).
+pub(crate) struct KeptStack {
+    /// The node that panicked.
+    pub(crate) node: &'static str,
+    /// Its stack, captured without its symbols.
+    pub(crate) stack: Box<Backtrace>,
+}
+
 /// The graphs and the ports of the scheduler: a field of `Shared` (amendment 12 point 1).
 pub(crate) struct GraphRuntime {
     segments: [OnceLock<Box<[SlotState]>>; SEGMENTS],
@@ -338,6 +354,9 @@ pub(crate) struct GraphRuntime {
     /// Per place of participant: the installation its cache was clean of, at its last rest.
     announced: Box<[CacheAligned<AtomicU64>]>,
     retired: BoundedQueue<Retired>,
+    /// The stacks of the bodies replaced or given back, not written yet: written to by an
+    /// installation and read by the pump, both off the frame.
+    kept_stacks: Mutex<Vec<KeptStack>>,
     /// The places of `retired` taken: reserved before a body is replaced, given back when it
     /// is freed — so that a body retired always finds its place, and the task of retirement,
     /// which takes one out and may put it back, always finds room.
@@ -405,6 +424,7 @@ impl GraphRuntime {
                 .map(|_| CacheAligned(AtomicU64::new(0)))
                 .collect(),
             retired: BoundedQueue::new(retired),
+            kept_stacks: Mutex::new(Vec::new()),
             retired_taken: AtomicU32::new(0),
             retire_posted: AtomicBool::new(false),
             kept_inbox: (0..places * Band::COUNT)
@@ -526,6 +546,7 @@ impl GraphRuntime {
         state.run.busy.store(false, Ordering::Release);
         if let Some(old) = old {
             self.unkeep_inbox(&old);
+            self.keep_stacks(&old);
             self.retire(shared, old);
         }
         let mut book = lock(&self.book);
@@ -592,9 +613,35 @@ impl GraphRuntime {
         state.version.fetch_add(1, Ordering::AcqRel);
         if let Some(old) = old {
             self.unkeep_inbox(&old);
+            self.keep_stacks(&old);
             self.retire(shared, old);
         }
         Ok(())
+    }
+
+    /// Takes out of `old` the stacks of panics it holds and has not written, for the pump:
+    /// no run of it is in flight. Off the frame.
+    fn keep_stacks(&self, old: &GraphBody) {
+        for (node, state) in old.nodes.iter().zip(old.state.iter()) {
+            if let Some(stack) = put_cell(&state.stack, None) {
+                lock(&self.kept_stacks).push(KeptStack {
+                    node: node.name,
+                    stack,
+                });
+            }
+        }
+    }
+
+    /// The stacks taken out of the bodies replaced or given back, for the pump to write.
+    pub(crate) fn take_kept_stacks(&self) -> Vec<KeptStack> {
+        core::mem::take(&mut *lock(&self.kept_stacks))
+    }
+
+    /// Whether a run of a graph is in flight, of any band. Off the frame.
+    pub(crate) fn any_run_in_flight(&self) -> bool {
+        let mut busy = false;
+        self.each_slot(|_, state| busy |= state.run.busy.load(Ordering::Acquire));
+        busy
     }
 
     /// Keeps the places of the inboxes the bound nodes of `new` need, net of `old`: refused
@@ -955,6 +1002,33 @@ impl GraphRuntime {
             }
         }
     }
+
+    /// Visits the body installed in each slot, with its slot: the body is copied out of its
+    /// borrow, which is let go at once — an installation meanwhile is refused `Busy` only for
+    /// the copy. A slot whose body an installation holds is passed over. Off the frame. Whether
+    /// no slot was passed over.
+    pub(crate) fn each_body(
+        &self,
+        mut visit: impl FnMut(GraphSlot, &SlotState, &GraphBody),
+    ) -> bool {
+        let mut whole = true;
+        self.each_slot(|index, state| {
+            let Ok(held) = state.body.try_borrow() else {
+                whole = false;
+                return;
+            };
+            let body = held.as_ref().map(Arc::clone);
+            drop(held);
+            if let Some(body) = body {
+                let slot = GraphSlot {
+                    index,
+                    generation: state.reservation.load(Ordering::Acquire),
+                };
+                visit(slot, state, &body);
+            }
+        });
+        whole
+    }
 }
 
 /// An entry of the cache of a participant: the body of a slot at a version.
@@ -1049,13 +1123,14 @@ mod tests {
             let Ok(slot) = scheduler.reserve_graph_slot() else {
                 panic!("no slot");
             };
-            let Ok(compiled) = scheduler.compile_graph(GraphSpec {
-                nodes: vec![NodeSpec::new(
+            let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
                     "finishes",
                     t3dd_base::ModuleName("test"),
                     NodeKind::Exclusive(Box::new(Finishes)),
                 )],
-            }) else {
+            )) else {
                 panic!("not compiled");
             };
             let Ok(bound) = compiled.bind(&mut ()) else {

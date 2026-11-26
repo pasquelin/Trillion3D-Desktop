@@ -3,6 +3,7 @@
 //! once, kept as atomics the workers read without a lock.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 
 /// What a panic in a system does (`task.panic.on_system`, §3.24 point 1).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -41,10 +42,14 @@ pub struct GraphConfig {
     pub cost_learning_weight: f64,
     /// `task.cost_sample_period`: one batch timed out of this many when `node_timing` is off.
     pub cost_sample_period: u32,
-    /// `task.node_timing`: every batch timed (two reads of the clock), its overruns counted.
+    /// `task.node_timing`: every batch and every exclusive node timed (two reads of the
+    /// clock), the overruns counted, the time of each node kept; read by a run at its start.
     pub node_timing: bool,
     /// `task.panic.on_system`.
     pub panic_on_system: PanicPolicy,
+    /// `task.panic.capture_backtrace` (§3.24 point 1, question 5; amendment 25 point 6): the
+    /// stack of a panic captured, unresolved, and written to the journal with its message.
+    pub capture_backtrace: bool,
     /// `task.test.shuffle_seed`: the order of the nodes ready together and of the halves of a
     /// range, mixed by this seed (development and tests only).
     pub shuffle_seed: Option<u64>,
@@ -67,6 +72,7 @@ impl Default for GraphConfig {
             // `by_host(development = true, shipped = false)`: the facade sets it by host.
             node_timing: true,
             panic_on_system: PanicPolicy::Suspend,
+            capture_backtrace: true,
             shuffle_seed: None,
         }
     }
@@ -89,6 +95,9 @@ pub(crate) struct GraphTunables {
     pub(crate) cost_sample_period: AtomicU32,
     pub(crate) node_timing: AtomicBool,
     pub(crate) panic_stop: AtomicBool,
+    /// `task.panic.capture_backtrace` of this scheduler: the switch its threads carry, read by
+    /// the hook of panics on the thread that panics (amendment 25 point 13).
+    pub(crate) capture_backtrace: Arc<AtomicBool>,
     /// `shuffle_seed`, and whether it is set.
     pub(crate) shuffle_seed: AtomicU64,
     pub(crate) shuffle_on: AtomicU8,
@@ -108,6 +117,7 @@ impl GraphTunables {
             cost_sample_period: AtomicU32::new(0),
             node_timing: AtomicBool::new(false),
             panic_stop: AtomicBool::new(false),
+            capture_backtrace: Arc::new(AtomicBool::new(false)),
             shuffle_seed: AtomicU64::new(0),
             shuffle_on: AtomicU8::new(0),
         };
@@ -138,6 +148,11 @@ impl GraphTunables {
         self.node_timing.store(config.node_timing, relaxed);
         self.panic_stop
             .store(config.panic_on_system == PanicPolicy::Stop, relaxed);
+        self.capture_backtrace
+            .store(config.capture_backtrace, relaxed);
+        if config.capture_backtrace {
+            crate::diagnostics::install_panic_hook();
+        }
         self.shuffle_seed
             .store(config.shuffle_seed.unwrap_or(0), relaxed);
         self.shuffle_on

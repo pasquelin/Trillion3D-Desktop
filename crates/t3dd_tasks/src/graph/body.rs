@@ -4,12 +4,17 @@
 //! it is installed in and by the cache of each participant that runs it.
 
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::backtrace::Backtrace;
+
+use atomic_refcell::AtomicRefCell;
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::ModuleName;
 
 use super::spec::NodeOrigin;
-use super::spec::{AccessSet, Determinism, ExclusiveTask, FrameTask, GpuVariantId, ModulePresence};
+use super::spec::{
+    AccessSet, Determinism, ExclusiveTask, FrameTask, GpuVariantId, ModulePresence, WorkPlan,
+};
 use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
 use crate::queue::{Band, HALF_WORD, START_SHIFT};
 
@@ -318,11 +323,10 @@ pub(crate) struct NodeState {
     /// The units of work left: blocks and children of a parallel node, 1 for an exclusive
     /// node; none for a milestone, whose units are in its word.
     pub(crate) units_left: AtomicU32,
-    /// The blocks of a batch of this run.
-    pub(crate) batch: AtomicU32,
-    /// The blocks and rows of this run, as its plan gave them (`u32::MAX`: rows unknown).
-    pub(crate) blocks: AtomicU32,
-    pub(crate) rows: AtomicU32,
+    /// The plan of this run — its blocks and rows, as the node gave them — and the blocks
+    /// of a batch drawn from it, in one word written and read at once (`plan_word`), so
+    /// that a reading never mixes two plans, nor a plan and the batch of another.
+    plan: AtomicU64,
     /// A batch panicked in this step: the batches not begun are not taken.
     pub(crate) panicked: AtomicBool,
     /// Suspended after a panic (§3.24): its plan is nothing until it is resumed.
@@ -336,6 +340,15 @@ pub(crate) struct NodeState {
     pub(crate) longest_ns: AtomicU64,
     /// The batches run in this run.
     pub(crate) batches: AtomicU32,
+    /// The batches of the last run ended, for `task.graph.get`.
+    pub(crate) last_batches: AtomicU32,
+    /// The time of this node in this run, in nanoseconds: its batches, or its exclusive
+    /// run, summed when the run is timed (`task.node_timing` as the run read it at its
+    /// start); untouched otherwise.
+    pub(crate) run_ns: AtomicU64,
+    /// The time of this node in the last run ended, in nanoseconds; `NOT_TIMED` when that
+    /// run was not timed (`task.node_timing` off at its start).
+    pub(crate) last_ns: AtomicU64,
     /// The overruns of this run, for its report; `overruns` keeps the total.
     pub(crate) overruns_run: AtomicU32,
     /// The blocks of this run no batch has begun: a slow helper leaves the last ones to the
@@ -359,6 +372,68 @@ pub(crate) struct NodeState {
     /// by the one participant that ended it: the stack lives in the nodes, reserved by the
     /// compilation, and never grows (§3.7, point 2).
     pub(crate) below: AtomicU32,
+    /// The stack of its last panic reported, captured without its symbols, until the pump
+    /// of the topics writes it to the journal at a service point, off the frame (amendment
+    /// 25 point 13); boxed, so that a node without panic keeps a word.
+    pub(crate) stack: AtomicRefCell<Option<Box<Backtrace>>>,
+}
+
+/// The time of a node in a run not timed: `task.node_timing` off.
+pub(crate) const NOT_TIMED: u64 = u64::MAX;
+
+/// The rows of a plan that did not give them, in the word of a plan: past `MOST_ROWS`,
+/// which the planning refuses.
+const NO_ROWS: u32 = u32::MAX;
+
+/// No plan of a parallel node in a run: no blocks, no rows (`WorkPlan::default()`).
+///
+/// The rule it serves, said here once: after a run, `task.graph.get` never shows the plan of
+/// a run gone for a node that planned nothing in it. The end of a run poses it on every node
+/// that ran no batch in it (one past the barrier of an `EndRun` included). The starts without
+/// plan (`ready`: failed, absent, suspended; a plan of nothing, refused or panicked) pose it
+/// too, for a reading during the run and for the steps after the first. During a run, a
+/// node not reached yet still shows its plan of the run before.
+pub(crate) const NO_PLAN: WorkPlan = WorkPlan {
+    blocks: 0,
+    rows: None,
+};
+
+/// The bits of the blocks and of the batch in the word of a plan, each: `MOST_BLOCKS` fits,
+/// and a batch holds at most the blocks of its plan.
+const QUARTER: u32 = 16;
+
+/// Where the blocks sit in the word of a plan, above the batch, itself above the rows.
+const BLOCKS_SHIFT: u32 = HALF_WORD + QUARTER;
+
+/// The word of plan `plan` and of its batch of `batch` blocks: its blocks in the high
+/// quarter, the batch in the next, its rows in the low half. The planning (`ready`) refuses
+/// what does not fit (`MOST_BLOCKS`, `MOST_ROWS`); a batch holds at least one block and never
+/// more than the blocks, and a batch of none goes only with no plan.
+fn plan_word(plan: WorkPlan, batch: u32) -> u64 {
+    // A rule broken shows in the tests; a shipped game pays nothing.
+    debug_assert!(
+        plan.blocks <= super::run::MOST_BLOCKS
+            && batch <= plan.blocks
+            && (batch == 0) == (plan.blocks == 0)
+            && plan.rows.is_none_or(|rows| rows <= super::run::MOST_ROWS),
+        "a plan past the bounds of its word: {plan:?}, a batch of {batch}"
+    );
+    (u64::from(plan.blocks) << BLOCKS_SHIFT)
+        | (u64::from(batch) << HALF_WORD)
+        | u64::from(plan.rows.unwrap_or(NO_ROWS))
+}
+
+/// The plan of word `word`, and the blocks of its batch.
+fn plan_of_word(word: u64) -> (WorkPlan, u32) {
+    let quarter = |shift: u32| u32::try_from((word >> shift) & ((1 << QUARTER) - 1)).unwrap_or(0);
+    let rows = u32::try_from(word & ((1 << HALF_WORD) - 1)).unwrap_or(NO_ROWS);
+    (
+        WorkPlan {
+            blocks: quarter(BLOCKS_SHIFT),
+            rows: (rows != NO_ROWS).then_some(rows),
+        },
+        quarter(HALF_WORD),
+    )
 }
 
 /// What an exclusive node gave (`ExclusiveOutcome`), kept in its state.
@@ -375,9 +450,7 @@ impl NodeState {
         Self {
             preds_left: AtomicU32::new(preds),
             units_left: AtomicU32::new(units),
-            batch: AtomicU32::new(1),
-            blocks: AtomicU32::new(0),
-            rows: AtomicU32::new(u32::MAX),
+            plan: AtomicU64::new(plan_word(NO_PLAN, 0)),
             panicked: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             suspended_step: AtomicU64::new(0),
@@ -385,6 +458,9 @@ impl NodeState {
             overruns: AtomicU32::new(0),
             longest_ns: AtomicU64::new(0),
             batches: AtomicU32::new(0),
+            last_batches: AtomicU32::new(0),
+            run_ns: AtomicU64::new(0),
+            last_ns: AtomicU64::new(NOT_TIMED),
             overruns_run: AtomicU32::new(0),
             unclaimed: AtomicU32::new(0),
             outcome: AtomicU8::new(OUTCOME_CONTINUE),
@@ -392,12 +468,27 @@ impl NodeState {
             handed_back: AtomicBool::new(false),
             name: AtomicU32::new(super::table::NO_TEXT),
             below: AtomicU32::new(u32::MAX),
+            stack: AtomicRefCell::new(None),
         }
+    }
+
+    /// The plan of this run and the blocks of its batch, read at once.
+    #[inline]
+    pub(crate) fn plan(&self) -> (WorkPlan, u32) {
+        plan_of_word(self.plan.load(Ordering::Relaxed))
+    }
+
+    /// Poses the plan of this run and the blocks of its batch, written at once.
+    #[inline]
+    pub(crate) fn set_plan(&self, plan: WorkPlan, batch: u32) {
+        self.plan.store(plan_word(plan, batch), Ordering::Relaxed);
     }
 }
 
 /// A compiled graph.
 pub(crate) struct GraphBody {
+    /// The name of the graph (amendment 25 point 7).
+    pub(crate) name: &'static str,
     /// The nodes, by rank.
     pub(crate) nodes: Box<[NodeBody]>,
     /// Their counters, by rank.
@@ -416,8 +507,9 @@ pub(crate) struct GraphBody {
 }
 
 impl GraphBody {
-    /// A body of `nodes` in rank order with their successors.
+    /// The body of the graph `name`: `nodes` in rank order with their successors.
     pub(crate) fn new(
+        name: &'static str,
         nodes: Vec<NodeBody>,
         succ_start: Vec<u32>,
         succs: Vec<u32>,
@@ -434,6 +526,7 @@ impl GraphBody {
             .map(|(rank, _)| rank)
             .collect();
         Self {
+            name,
             nodes: nodes.into_boxed_slice(),
             state,
             succ_start: succ_start.into_boxed_slice(),
@@ -503,7 +596,67 @@ pub(crate) fn starting_units(task: &NodeTask) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{mark_as_range, mark_of_range};
+    use super::{NO_PLAN, WorkPlan, mark_as_range, mark_of_range, plan_of_word, plan_word};
+    use crate::graph::run::{MOST_BLOCKS, MOST_ROWS};
+
+    /// A plan and its batch come back whole from their word, at every bound the planning
+    /// lets through: blocks and batch up to `MOST_BLOCKS`, rows up to `MOST_ROWS` or not
+    /// given.
+    #[test]
+    fn a_plan_comes_back_from_its_word() {
+        // Only the words the code writes, each once: a plan of blocks with a batch of 1 up to
+        // all its blocks; `NO_PLAN` with a batch of 0, below.
+        for blocks in [1, 2, 4, 0xFFFE, MOST_BLOCKS] {
+            let mut batches = vec![1, (blocks / 2).max(1), blocks];
+            batches.dedup();
+            for batch in batches {
+                for rows in [None, Some(0), Some(1), Some(400), Some(MOST_ROWS)] {
+                    let plan = WorkPlan { blocks, rows };
+                    assert_eq!(
+                        plan_of_word(plan_word(plan, batch)),
+                        (plan, batch),
+                        "{plan:?}, a batch of {batch}"
+                    );
+                }
+            }
+        }
+        assert_eq!(plan_of_word(plan_word(NO_PLAN, 0)), (NO_PLAN, 0));
+        assert_eq!(NO_PLAN, WorkPlan::default());
+    }
+
+    /// A plan past the bounds of its word, which the planning refuses, breaks a rule the
+    /// tests see.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "past the bounds of its word")]
+    fn a_plan_past_its_word_is_seen() {
+        let plan = WorkPlan {
+            blocks: MOST_BLOCKS + 1,
+            rows: None,
+        };
+        let _ = plan_word(plan, 1);
+    }
+
+    /// A batch for no plan, which the code never writes, breaks a rule the tests see.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "past the bounds of its word")]
+    fn a_batch_without_a_plan_is_seen() {
+        let _ = plan_word(NO_PLAN, 1);
+    }
+
+    /// A plan of blocks with a batch of none, which the code never writes, breaks a rule the
+    /// tests see.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "past the bounds of its word")]
+    fn a_plan_without_a_batch_is_seen() {
+        let plan = WorkPlan {
+            blocks: 4,
+            rows: None,
+        };
+        let _ = plan_word(plan, 0);
+    }
 
     /// The mark of a step crosses the range of a task of a node and comes back whole, at every
     /// width: past the low half, and at the last mark before it wraps (amendment 16 point 2).

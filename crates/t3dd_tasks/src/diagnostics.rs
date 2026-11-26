@@ -1,1 +1,1767 @@
+//! What the commands `task.*` read of the scheduler (`docs/design/ordonnanceur.md` §9, §3.17,
+//! §3.23, §3.24, §3.25 point 3; lot L5), and the form they give it.
+//!
+//! The commands reach the scheduler through the state the facade publishes with the registry
+//! of the commands (`RegistryBuilder::publish`): a `SchedulerHandle`, which holds the scheduler
+//! weakly. A command reads it off the frame, on the caller's thread: the readings allocate
+//! their answer and may take the ordinary locks of the scheduler that serve off the frame (the
+//! list of the threads, the topology), never a lock of the path of a frame.
 
+use core::cell::RefCell;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::backtrace::Backtrace;
+use std::sync::{Arc, OnceLock, Weak};
+
+use t3dd_alloc::CacheAligned;
+
+use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
+use t3dd_command::{CommandError, Registry, published};
+use t3dd_topology::{
+    BLOCKING_SHARE, COUNT_HARDWARE_THREADS, CpuTopology, FAST_LEVEL_MIN_CAPACITY, FRAME_MIN_SHARE,
+    HARDWARE_THREADS_NOT_TOLD, ReadBack, SERVICE_MIN_SHARE, Share, ThermalLevel, ThreadClass,
+    TopologyError, TopologySource, WorkerPlan, WorkerRules, plan_workers, read_topology,
+};
+
+use crate::atomics::{Atomics, Hardware};
+use crate::counters::Counter;
+use crate::graph::{
+    Determinism, GraphError, GraphSlot, NodeOrigin, NodeReading, SuspendedSystem,
+    codes as graph_codes,
+};
+use crate::lane::LaneReading;
+use crate::participant::{
+    AttachedRole, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, lock,
+};
+use crate::queue::{Band, Within};
+use crate::threads::{
+    CoreOccupancy, DedicatedRole, PinState, ThreadKind, ThreadRecord, ThreadState,
+};
+use crate::timer::TimerReading;
+
+/// The scheduler as the commands reach it: published by the facade with the registry of the
+/// commands, it holds the scheduler weakly, so that the registry never keeps it alive. The
+/// facade keeps the scheduler in an `Arc` and stops it in its order; a command that comes after
+/// is told the scheduler stops.
+pub struct SchedulerHandle {
+    scheduler: Weak<Scheduler>,
+}
+
+impl SchedulerHandle {
+    /// The handle of `scheduler`.
+    pub fn new(scheduler: &Arc<Scheduler>) -> Self {
+        Self {
+            scheduler: Arc::downgrade(scheduler),
+        }
+    }
+
+    /// The scheduler, while it lives.
+    ///
+    /// # Errors
+    ///
+    /// `task.stopping` once it is gone.
+    pub fn scheduler(&self) -> Result<Arc<Scheduler>, CommandError> {
+        self.scheduler.upgrade().ok_or_else(|| {
+            CommandError::new(
+                crate::participant::codes::STOPPING,
+                t3dd_base::message!(
+                    "the scheduler has stopped: no command of the domain `task` reads it now"
+                ),
+            )
+        })
+    }
+}
+
+// ----- what the sites of the scheduler tell the commands and the topics -------------------
+
+/// A state change the scheduler tells by a topic (§9, amendment 25 point 5): each has a
+/// counter of generations, moved where the change is born, which the pump of the topics
+/// compares at each service point of the facade.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Signal {
+    /// A system was suspended after a panic: its slot and node.
+    SystemSuspended,
+    /// The system did not take the class asked for a thread: its place and the class.
+    ClassRefused,
+    /// A reading of the topology changed what the process may use.
+    TopologyChanged,
+    /// The numbers of workers applied changed: frame and service.
+    WorkersChanged,
+    /// A batch of a node passed its budget: its slot and node.
+    BatchOverran,
+    /// A run ended in failure: its slot and node.
+    RunFailed,
+    /// A graph was installed: its slot.
+    GraphInstalled,
+}
+
+impl Signal {
+    /// Every signal, in the order of their places.
+    pub(crate) const ALL: [Signal; 7] = [
+        Self::SystemSuspended,
+        Self::ClassRefused,
+        Self::TopologyChanged,
+        Self::WorkersChanged,
+        Self::BatchOverran,
+        Self::RunFailed,
+        Self::GraphInstalled,
+    ];
+
+    /// Its place.
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The generation of a signal and the word of its last change, on a line of their own: the
+/// writer touches one line, never the line of another signal.
+struct SignalEntry {
+    generation: AtomicU64,
+    last: AtomicU64,
+}
+
+/// The counters of generations of the signals, and the word of the last change of each:
+/// written where the change is born, never on the path of a task in steady state (a panic, the
+/// first overrun of a node in a run, a failure, an installation, a change of settings or of
+/// topology), read by the pump without a lock. And the request of a rereading of the topology,
+/// which the facade serves (`task.topology.reread`, amendment 25 point 2), and the count of
+/// the stacks of panics captured, which the pump writes to the journal (amendment 25 point
+/// 13).
+pub(crate) struct TaskSignals {
+    entries: [CacheAligned<SignalEntry>; Signal::ALL.len()],
+    /// `task.overflow_report_interval_ms`, in nanoseconds.
+    report_interval_ns: AtomicU64,
+    /// A rereading of the topology is asked.
+    reread_asked: AtomicBool,
+    /// The stacks of panics kept in the nodes for the pump, counted.
+    stacks_kept: AtomicU64,
+}
+
+impl TaskSignals {
+    /// No change yet.
+    pub(crate) fn new(config: &SchedulerConfig) -> Self {
+        let signals = Self {
+            entries: core::array::from_fn(|_| {
+                CacheAligned(SignalEntry {
+                    generation: AtomicU64::new(0),
+                    last: AtomicU64::new(0),
+                })
+            }),
+            report_interval_ns: AtomicU64::new(0),
+            reread_asked: AtomicBool::new(false),
+            stacks_kept: AtomicU64::new(0),
+        };
+        signals.configure(config);
+        signals
+    }
+
+    /// Takes the settings that change at once.
+    pub(crate) fn configure(&self, config: &SchedulerConfig) {
+        self.report_interval_ns
+            .store(config.overflow_report_interval.0, Ordering::Relaxed);
+    }
+
+    /// `signal` happened, with `word`: the word first, then the generation, which publishes
+    /// it.
+    pub(crate) fn raise(&self, signal: Signal, word: u64) {
+        let entry = &self.entries[signal.index()];
+        entry.last.store(word, Ordering::Relaxed);
+        entry.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// The generation of `signal`, and the word of its last change.
+    pub(crate) fn read(&self, signal: Signal) -> (u64, u64) {
+        let entry = &self.entries[signal.index()];
+        let generation = entry.generation.load(Ordering::Acquire);
+        (generation, entry.last.load(Ordering::Relaxed))
+    }
+
+    /// The interval of the reports of overflows and overruns.
+    pub(crate) fn report_interval(&self) -> NanoDuration {
+        NanoDuration(self.report_interval_ns.load(Ordering::Relaxed))
+    }
+
+    /// A stack of a panic was kept in its node, for the pump.
+    pub(crate) fn stack_kept(&self) {
+        self.stacks_kept.fetch_add(1, Ordering::Release);
+    }
+
+    /// The stacks kept so far.
+    pub(crate) fn stacks_kept(&self) -> u64 {
+        self.stacks_kept.load(Ordering::Acquire)
+    }
+}
+
+/// Two numbers of 32 bits in one word: `high` above `low`.
+pub(crate) fn pair_word(high: u32, low: u32) -> u64 {
+    (u64::from(high) << u32::BITS) | u64::from(low)
+}
+
+/// The two numbers of `word`, `(high, low)`.
+pub(crate) fn word_pair(word: u64) -> (u32, u32) {
+    let low = u32::try_from(word & u64::from(u32::MAX)).unwrap_or(u32::MAX);
+    let high = u32::try_from(word >> u32::BITS).unwrap_or(u32::MAX);
+    (high, low)
+}
+
+/// The bits of the slot of a graph in the word of a node: every slot is below `MOST_GRAPHS`.
+const SLOT_BITS: u32 = crate::graph::MOST_GRAPHS.trailing_zeros();
+
+/// The bits of the rank of a node: every rank is below `MOST_NODES`.
+const RANK_BITS: u32 = u32::BITS - crate::graph::MOST_NODES.leading_zeros();
+
+/// The bits of the version of the body, the rest of the word: enough to tell a body from the
+/// one installed after it.
+const VERSION_BITS: u32 = u64::BITS - SLOT_BITS - RANK_BITS;
+
+/// The low bits of the version `version` of a body, as the word of a node keeps them.
+pub(crate) fn version_bits(version: u64) -> u64 {
+    version & ((1_u64 << VERSION_BITS) - 1)
+}
+
+/// The node `node` of the body of version `version` in slot `slot`, in one word: the word
+/// names the node of that body only, never a node of a body installed after it.
+pub(crate) fn node_word(slot: u32, version: u64, node: u32) -> u64 {
+    let slot = u64::from(slot) & ((1_u64 << SLOT_BITS) - 1);
+    let node = u64::from(node) & ((1_u64 << RANK_BITS) - 1);
+    (slot << (RANK_BITS + VERSION_BITS)) | (node << VERSION_BITS) | version_bits(version)
+}
+
+/// The slot, the low bits of the version and the node of `word`.
+pub(crate) fn word_node(word: u64) -> (u32, u64, u32) {
+    let slot = u32::try_from(word >> (RANK_BITS + VERSION_BITS)).unwrap_or(u32::MAX);
+    let node =
+        u32::try_from((word >> VERSION_BITS) & ((1_u64 << RANK_BITS) - 1)).unwrap_or(u32::MAX);
+    (slot, version_bits(word), node)
+}
+
+impl Scheduler {
+    /// Whether `task.topology.reread` asked a rereading of the topology since the last call,
+    /// and forgets the request: the facade, which holds the reader of the topology and the
+    /// registry of the settings, calls it at its service point, rereads, pushes the facts
+    /// changed and applies them (amendment 25 point 2).
+    pub fn take_reread_request(&self) -> bool {
+        self.shared
+            .signals
+            .reread_asked
+            .swap(false, Ordering::AcqRel)
+    }
+}
+
+/// Asks a rereading of the topology, which the facade serves at its service point.
+pub(crate) fn ask_reread(scheduler: &Scheduler) {
+    scheduler
+        .shared
+        .signals
+        .reread_asked
+        .store(true, Ordering::Release);
+}
+
+// ----- the stack of a panic -----------------------------------------------------------------
+
+/// The hook of panics is installed once, chained to the one before it.
+static PANIC_HOOK: OnceLock<()> = OnceLock::new();
+
+thread_local! {
+    /// The switch `task.panic.capture_backtrace` of the scheduler this thread runs for: set
+    /// when a worker starts or a thread is attached, taken off when it leaves; none on any
+    /// other thread, whose panics the hook leaves alone.
+    static CAPTURE_SWITCH: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    /// The stack of the last panic of this thread, captured by the hook and taken by the one
+    /// who reports the panic.
+    static CAUGHT_STACK: RefCell<Option<Backtrace>> = const { RefCell::new(None) };
+}
+
+/// Installs the hook of panics, once for the process, the hook that was there before still
+/// running after it: on a thread of a scheduler, it captures the stack where the panic
+/// happens when that scheduler's switch is on, without resolving its symbols (the standard
+/// library resolves them only when the stack is written), and writes the place of the stack
+/// at every panic — empty when the switch is off — so that a stack never outlives its panic.
+/// Off the frame (start, change of settings).
+pub(crate) fn install_panic_hook() {
+    PANIC_HOOK.get_or_init(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            capture_here();
+            before(info);
+        }));
+    });
+}
+
+/// What the hook does on the thread that panics.
+fn capture_here() {
+    // A thread that ends has no place left: nothing is kept.
+    let _ = CAPTURE_SWITCH.try_with(|switch| {
+        let Ok(switch) = switch.try_borrow() else {
+            return;
+        };
+        let Some(switch) = switch.as_ref() else {
+            return;
+        };
+        let stack = switch
+            .load(Ordering::Relaxed)
+            .then(Backtrace::force_capture);
+        let _ = CAUGHT_STACK.try_with(|caught| {
+            if let Ok(mut caught) = caught.try_borrow_mut() {
+                *caught = stack;
+            }
+        });
+    });
+}
+
+/// This thread runs for the scheduler whose switch is `switch`, or for none: its panics are
+/// captured by that switch, or left alone, and a stack kept from before is dropped. Off the
+/// frame (a worker that starts, a thread attached or detached).
+pub(crate) fn capture_for_this_thread(switch: Option<&Arc<AtomicBool>>) {
+    let _ = CAPTURE_SWITCH.try_with(|held| {
+        if let Ok(mut held) = held.try_borrow_mut() {
+            *held = switch.map(Arc::clone);
+        }
+    });
+    let _ = take_panic_stack();
+}
+
+/// The stack of the last panic of this thread, when it was captured.
+pub(crate) fn take_panic_stack() -> Option<Backtrace> {
+    CAUGHT_STACK
+        .try_with(|caught| {
+            caught
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut caught| caught.take())
+        })
+        .ok()
+        .flatten()
+}
+
+/// The scheduler the facade published with `registry`.
+///
+/// # Errors
+///
+/// `command.unavailable` when no scheduler was published; `task.stopping` once it is gone.
+pub(crate) fn scheduler_of(registry: &Registry) -> Result<Arc<Scheduler>, CommandError> {
+    published::<SchedulerHandle>(registry)
+        .ok_or_else(|| {
+            CommandError::new(
+                t3dd_command::codes::UNAVAILABLE,
+                t3dd_base::message!("this host published no scheduler: the commands of the domain `task` have nothing to read"),
+            )
+        })?
+        .scheduler()
+}
+
+/// A refusal of the graphs as a command answers it.
+pub(crate) fn graph_error(error: &GraphError) -> CommandError {
+    CommandError::new(
+        error.code(),
+        t3dd_base::message!("the graphs refused: {reason}", reason = error.to_string()),
+    )
+}
+
+// ----- the slot of a graph, as a text -----------------------------------------------------
+
+/// A slot of graph as the commands write it: `<index>v<generation>`.
+pub(crate) fn slot_text(slot: GraphSlot) -> String {
+    format!("{}v{}", slot.index, slot.generation)
+}
+
+/// The slot `text` names.
+///
+/// # Errors
+///
+/// `task.unknown_graph` for a text of another form.
+pub(crate) fn parse_slot(text: &str) -> Result<GraphSlot, CommandError> {
+    text.split_once('v')
+        .and_then(|(index, generation)| {
+            Some(GraphSlot {
+                index: index.parse().ok()?,
+                generation: generation.parse().ok()?,
+            })
+        })
+        .ok_or_else(|| {
+            CommandError::new(
+                graph_codes::UNKNOWN_GRAPH,
+                t3dd_base::message!("a slot of graph is written `<index>v<generation>`, as `task.graph.list` gives it"; hint_command = "task.graph.list"),
+            )
+        })
+}
+
+// ----- the forms the commands answer --------------------------------------------------------
+
+/// A count of the participants, by its name.
+#[t3dd_command::command_result]
+#[reflect(name = "task.counter_value", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CounterValue {
+    /// Its name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its value since start or the last clear.
+    pub value: u64,
+}
+
+/// The counters in the order of `Counter::ALL`, with their names.
+fn counter_values(read: impl Fn(Counter) -> u64) -> Vec<CounterValue> {
+    Counter::ALL
+        .iter()
+        .map(|counter| CounterValue {
+            name: counter.name().to_owned(),
+            value: read(*counter),
+        })
+        .collect()
+}
+
+/// A system suspended after a panic (§3.24 point 1).
+#[t3dd_command::command_result]
+#[reflect(name = "task.suspended_system", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SuspendedEntry {
+    /// The slot of its graph, `<index>v<generation>`.
+    #[reflect(trusted)]
+    pub slot: String,
+    /// Its node, by rank.
+    pub node: u32,
+    /// Its name.
+    #[reflect(trusted)]
+    pub system: String,
+    /// Its module.
+    #[reflect(trusted)]
+    pub module: String,
+    /// The mark of the step it panicked at, given by the owner of the input.
+    pub step: u64,
+}
+
+impl SuspendedEntry {
+    /// The entry of `system`.
+    pub(crate) fn of(system: &SuspendedSystem) -> Self {
+        Self {
+            slot: slot_text(system.slot),
+            node: system.node.0,
+            system: system.name.to_owned(),
+            module: system.module.0.to_owned(),
+            step: system.step,
+        }
+    }
+}
+
+/// What `task.status` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "task.status_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatusReport {
+    /// The workers of the frame family applied.
+    pub frame_workers: u32,
+    /// The workers of the service family applied.
+    pub service_workers: u32,
+    /// The blocking tasks allowed at once.
+    pub blocking_allowed: u32,
+    /// The workers alive.
+    pub live_workers: u32,
+    /// The workers of the frame family asleep.
+    pub frame_asleep: u32,
+    /// The workers of the service family asleep.
+    pub service_asleep: u32,
+    /// The workers of the frame family searching for work.
+    pub frame_searching: u32,
+    /// The workers of the service family searching for work.
+    pub service_searching: u32,
+    /// The counters, summed over the participants: tasks by band, steals, sleeps, wakes,
+    /// overflows, blocking waits, probes.
+    pub counters: Vec<CounterValue>,
+    /// Whether the counters count (`task.counters`).
+    pub counters_on: bool,
+    /// Whether every batch and every exclusive node is timed (`task.node_timing`), from the
+    /// next run of each graph: when off, the overruns of the nodes are those of one batch in
+    /// `task.cost_sample_period`, and no time of a node is kept.
+    pub node_timing: bool,
+    /// The tasks of fixed payload in flight.
+    pub pool_in_use: u64,
+    /// The places of the reserve of tasks.
+    pub pool_capacity: u64,
+    /// The places of each global queue.
+    pub global_queue_slots: u64,
+    /// The places of participants: workers and attached threads.
+    pub participant_places: u64,
+    /// The tasks that wait in the inboxes of the attached threads.
+    pub inbox_waiting: u64,
+    /// The units the threads that occupy a core during the frame hold (`cpu.occupied_units`).
+    pub occupied_units: u32,
+    /// The session of the performance hint: `absent`, `active` or `refused`.
+    #[reflect(trusted)]
+    pub perf_hint: String,
+    /// The lists of waiting tasks of the graphs grown during a run, every queue full.
+    pub graph_spill_growths: u64,
+    /// The last batches of a node a slow helper gave back to the fast family.
+    pub graph_tail_handoffs: u64,
+    /// The systems suspended after a panic.
+    pub suspended_systems: Vec<SuspendedEntry>,
+    /// The places of the jobs of the commands.
+    pub job_command_places: u32,
+    /// The places of the jobs in steps.
+    pub job_stepped_places: u32,
+    /// The places that hold a job now.
+    pub jobs_in_use: u32,
+    /// Whether the background jobs are paused for energy.
+    pub background_paused: bool,
+    /// Why: `low_power`, `heat`; empty when not paused.
+    #[reflect(trusted)]
+    pub background_paused_for: Vec<String>,
+    /// The jobs paused for energy now.
+    pub jobs_paused: u32,
+    /// The tokens a full shelf refused and kept (`task.overflowed`).
+    pub jobs_overflowed: u64,
+    /// The jobs of the commands dropped because their registry was gone.
+    pub jobs_registry_gone: u64,
+    /// The steps longer than their budget (`task.step_overran`).
+    pub step_overruns: u64,
+    /// The jobs in steps sent to the service family for their overruns.
+    pub job_demotions: u64,
+    /// The name of the last job whose step overran; empty for none.
+    #[reflect(trusted)]
+    pub last_step_overran: String,
+    /// The timers armed.
+    pub timers_armed: u32,
+    /// The rounds of departures of the timers: the wakes they cost.
+    pub timer_rounds: u64,
+    /// The departures of the timers.
+    pub timers_fired: u64,
+    /// The periods a late round skipped.
+    pub timer_periods_skipped: u64,
+}
+
+/// `task.status`, read off the frame.
+pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
+    let status = scheduler.status();
+    let jobs = status.jobs;
+    let mut paused_for = Vec::new();
+    if jobs.paused_for_low_power {
+        paused_for.push("low_power".to_owned());
+    }
+    if jobs.paused_for_heat {
+        paused_for.push("heat".to_owned());
+    }
+    StatusReport {
+        frame_workers: status.counts.frame,
+        service_workers: status.counts.service,
+        blocking_allowed: status.counts.blocking_allowed,
+        live_workers: status.live_workers,
+        frame_asleep: status.asleep[0],
+        service_asleep: status.asleep[1],
+        frame_searching: status.searching[0],
+        service_searching: status.searching[1],
+        counters: counter_values(|counter| status.counter(counter)),
+        counters_on: status.counters_on,
+        node_timing: node_timing_on(scheduler),
+        pool_in_use: wide(status.pool_in_use),
+        pool_capacity: wide(status.pool_capacity),
+        global_queue_slots: wide(status.global_queue_slots),
+        participant_places: wide(status.participant_places),
+        inbox_waiting: wide(status.inbox_waiting),
+        occupied_units: status.occupied_units,
+        perf_hint: status.perf_hint.name().to_owned(),
+        graph_spill_growths: status.graph_spill_growths,
+        graph_tail_handoffs: status.graph_tail_handoffs,
+        suspended_systems: scheduler
+            .suspended_systems()
+            .iter()
+            .map(SuspendedEntry::of)
+            .collect(),
+        job_command_places: jobs.command_places,
+        job_stepped_places: jobs.stepped_places,
+        jobs_in_use: jobs.in_use,
+        background_paused: jobs.background_paused,
+        background_paused_for: paused_for,
+        jobs_paused: jobs.paused,
+        jobs_overflowed: jobs.overflowed,
+        jobs_registry_gone: jobs.registry_gone,
+        step_overruns: jobs.step_overruns,
+        job_demotions: jobs.demotions,
+        last_step_overran: jobs.last_overran.unwrap_or_default().to_owned(),
+        timers_armed: status.timers.armed,
+        timer_rounds: status.timers.rounds,
+        timers_fired: status.timers.fired,
+        timer_periods_skipped: status.timers.skipped_periods,
+    }
+}
+
+/// Whether every batch is timed (`task.node_timing`).
+fn node_timing_on(scheduler: &Scheduler) -> bool {
+    scheduler
+        .shared
+        .graphs
+        .tunables
+        .node_timing
+        .load(Ordering::Relaxed)
+}
+
+/// A count of places, as a command writes it.
+fn wide(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}
+
+/// A level of cores, as `task.topology.get` gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "task.level", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LevelEntry {
+    /// Its rank: 0 is the fastest.
+    pub rank: u32,
+    /// Its name.
+    #[reflect(untrusted)]
+    pub label: String,
+    /// Its capacity relative to the fastest level in use, when the system gives it.
+    pub capacity: Option<f64>,
+    /// The cores the process may use.
+    pub cores_permitted: u32,
+    /// The most cores the level may ever have.
+    pub cores_max: u32,
+    /// The hardware threads of each core.
+    pub threads_per_core: u32,
+    /// The logical processors the process may use.
+    pub units_permitted: u32,
+    /// The first level data cache of a core, in bytes (0: not given).
+    pub l1d_bytes: u64,
+    /// The second level cache, in bytes (0: not given).
+    pub l2_bytes: u64,
+    /// The cores that share one cache of the second level (0: not given).
+    pub cores_per_l2: u32,
+}
+
+/// A group of units that share a last level of cache.
+#[t3dd_command::command_result]
+#[reflect(name = "task.domain", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DomainEntry {
+    /// Its units.
+    pub units: u32,
+    /// The size of the cache they share, when given.
+    pub last_level_bytes: Option<u64>,
+    /// The memory node it sits on.
+    pub memory_node: u32,
+}
+
+/// A fact that is not known, and why.
+#[t3dd_command::command_result]
+#[reflect(name = "task.absent_fact", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AbsentEntry {
+    /// The fact, as the settings name it.
+    #[reflect(trusted)]
+    pub fact: String,
+    /// Why it is absent, and what is taken instead.
+    #[reflect(trusted)]
+    pub reason: String,
+}
+
+/// The rule of the numbers of workers (§3.3, EX-12): its constants and what it gives.
+#[t3dd_command::command_result]
+#[reflect(name = "task.worker_rule", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkerRuleEntry {
+    /// The least share of the units the frame family takes, `numerator/denominator`.
+    #[reflect(trusted)]
+    pub frame_min_share: String,
+    /// The least share of the units the service family takes.
+    #[reflect(trusted)]
+    pub service_min_share: String,
+    /// The least capacity of a fast level.
+    pub fast_level_min_capacity: f64,
+    /// The share of the service family that may block.
+    #[reflect(trusted)]
+    pub blocking_share: String,
+    /// Whether the rule counts hardware threads rather than cores.
+    pub count_hardware_threads: bool,
+    /// The units the rule counted.
+    pub units: u32,
+    /// The units of the fast levels.
+    pub fast_units: u32,
+    /// What it gives for the frame family.
+    pub frame: u32,
+    /// What it gives for the service family.
+    pub service: u32,
+    /// What it gives for the blocking tasks.
+    pub blocking: u32,
+    /// Whether it makes more threads than units.
+    pub oversubscribed: bool,
+}
+
+/// The rule of the workers, its constants and what it gives in `plan`.
+pub(crate) fn rule_entry(plan: &WorkerPlan) -> WorkerRuleEntry {
+    WorkerRuleEntry {
+        frame_min_share: share_text(FRAME_MIN_SHARE),
+        service_min_share: share_text(SERVICE_MIN_SHARE),
+        fast_level_min_capacity: f64::from(FAST_LEVEL_MIN_CAPACITY),
+        blocking_share: share_text(BLOCKING_SHARE),
+        count_hardware_threads: COUNT_HARDWARE_THREADS,
+        units: plan.units,
+        fast_units: plan.fast_units,
+        frame: plan.frame,
+        service: plan.service,
+        blocking: plan.blocking,
+        oversubscribed: plan.oversubscribed,
+    }
+}
+
+/// What a rereading of the topology would change (the dry run of `task.topology.reread`).
+pub(crate) struct RereadPreview {
+    /// Whether a rereading would change what the scheduler follows: one of the `changes` at
+    /// least.
+    pub(crate) changed: bool,
+    /// What changes, one line each.
+    pub(crate) changes: Vec<String>,
+}
+
+/// Reads the machine now, on the caller's thread, off the frame, and says what would change
+/// against the topology the scheduler follows: what a rereading would push — the levels, the
+/// units, the bounds, the domains — and the numbers the rule gives. Where the topology came
+/// from (read, or given) is not compared: a rereading does not push it.
+///
+/// # Errors
+///
+/// `task.topology_invalid` when what the system gives cannot describe a machine.
+pub(crate) fn reread_preview(scheduler: &Scheduler) -> Result<RereadPreview, TopologyError> {
+    let shared = &scheduler.shared;
+    let current = lock(&shared.topology).clone();
+    let read = read_topology(current.line_bytes(), current.page_bytes())?;
+    Ok(preview(&current, &read, shared.threads.occupying()))
+}
+
+/// What following `read` instead of `current` would change, `occupying` threads taking a core
+/// during the frame.
+fn preview(current: &CpuTopology, read: &CpuTopology, occupying: u32) -> RereadPreview {
+    let rules = WorkerRules::default();
+    let before = plan_workers(current, occupying, &rules);
+    let after = plan_workers(read, occupying, &rules);
+    let mut changes = Vec::new();
+    let mut differs = |what: &str, changed: bool| {
+        if changed {
+            changes.push(format!("{what} differ"));
+        }
+    };
+    differs("the levels", current.levels() != read.levels());
+    differs(
+        "the units permitted",
+        current.permitted_units() != read.permitted_units(),
+    );
+    differs(
+        "the units allocated elsewhere",
+        current.units_allocated_elsewhere() != read.units_allocated_elsewhere(),
+    );
+    differs(
+        "the bound of units",
+        current.units_bound() != read.units_bound(),
+    );
+    differs("the quota", current.quota() != read.quota());
+    differs("the cache domains", current.domains() != read.domains());
+    differs(
+        "the memory nodes",
+        current.memory_nodes() != read.memory_nodes(),
+    );
+    differs("the most units", current.units_max() != read.units_max());
+    differs(
+        "the facts absent",
+        current.absent_facts() != read.absent_facts(),
+    );
+    // What the lines above do not name: the units one by one, how the levels were told apart,
+    // the hardware threads, the line and the page.
+    let same = current.same_machine(read);
+    if !same && changes.is_empty() {
+        changes.push("other facts of the machine differ".to_owned());
+    }
+    let mut compare = |what: &str, old: u32, new: u32| {
+        if old != new {
+            changes.push(format!("{what}: {old} -> {new}"));
+        }
+    };
+    compare(
+        "levels in use",
+        current.levels_in_use(),
+        read.levels_in_use(),
+    );
+    compare("units counted by the rule", before.units, after.units);
+    compare(
+        "workers of the frame by the rule",
+        before.frame,
+        after.frame,
+    );
+    compare(
+        "workers of the service by the rule",
+        before.service,
+        after.service,
+    );
+    compare(
+        "blocking tasks allowed by the rule",
+        before.blocking,
+        after.blocking,
+    );
+    // Judged as `apply` judges it: by the one comparison of the topology.
+    RereadPreview {
+        changed: !same,
+        changes,
+    }
+}
+
+/// A share, as a command writes it.
+fn share_text(share: Share) -> String {
+    format!("{}/{}", share.numerator, share.denominator)
+}
+
+/// The speed probe and the ratio of the levels (§3.25 point 3).
+#[t3dd_command::command_result]
+#[reflect(name = "task.probe_reading", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProbeEntry {
+    /// The fact `cpu.throttled`: `true`, `false`, or `absent`.
+    #[reflect(trusted)]
+    pub throttled: String,
+    /// The ratio of the last probe to its reference.
+    pub last_ratio: Option<f64>,
+    /// The age of the last probe, in nanoseconds; none before the first.
+    pub age_ns: Option<u64>,
+    /// Why the probe does not run: `clock_too_coarse`, `level_ratio_unmeasured`,
+    /// `value_posed_empty`; empty when it runs.
+    #[reflect(trusted)]
+    pub blocked: String,
+    /// The factor the probe judges with.
+    pub slowdown_factor: Option<f64>,
+    /// The ratio of the levels in force.
+    pub level_ratio: Option<f64>,
+    /// Where it comes from: `one_level`, `capacity`, `measured`, `project`, `unmeasured`, or
+    /// `empty` when the project posed it empty.
+    #[reflect(trusted)]
+    pub level_ratio_source: String,
+    /// Whether the class of the main thread is reread at its service point: `available`, or
+    /// `unavailable` when no main thread is attached (a slight bridle posed after the launch
+    /// is then not seen).
+    #[reflect(trusted)]
+    pub main_thread_reread: String,
+    /// What the class of the main thread says: `true`, `false`, or `unknown`.
+    #[reflect(trusted)]
+    pub main_thread_says: String,
+    /// The rereads of the class of the main thread done.
+    pub main_thread_rereads: u64,
+    /// The probes run.
+    pub probes_run: u64,
+    /// The probes judged slower than the factor since the start: the false alerts of a
+    /// margin too low show here, on a machine that is not bridled (TM-3).
+    pub probes_slow: u64,
+    /// The limits of the probe on this system, by their names.
+    #[reflect(trusted)]
+    pub limits: Vec<String>,
+}
+
+/// The measure of the ratio of the levels (§3.25 point 3).
+#[t3dd_command::command_result]
+#[reflect(name = "task.level_measure", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LevelMeasureEntry {
+    /// The measures launched.
+    pub launched: u32,
+    /// The measures cut by a lot posted.
+    pub cut: u32,
+    /// Whether the ratio in force is to be measured again: a reread changed a fact, or a
+    /// measure was cut, and the measure waits for a moment when nothing is in flight.
+    pub remeasure_pending: bool,
+    /// When the last measure started, and when it ended, in nanoseconds of the clock of
+    /// the scheduler; none before the first.
+    pub started_ns: Option<u64>,
+    /// See `started_ns`.
+    pub ended_ns: Option<u64>,
+    /// The ratio the last one read.
+    pub ratio: Option<f64>,
+    /// Why the last one read no ratio, by their names.
+    #[reflect(trusted)]
+    pub absent: Vec<String>,
+    /// The groups the durations were cut in.
+    pub groups: u32,
+    /// The durations kept.
+    pub durations_kept: u64,
+    /// The loops left out as interrupted.
+    pub loops_interrupted: u64,
+    /// Whether the participants are counted by core: `level_ratio_hardware_threads_not_told`
+    /// when the topology does not tell hardware threads from cores; empty otherwise.
+    #[reflect(trusted)]
+    pub participants: String,
+    /// The bytes reserved for the durations of a measure: participants × place × a duration;
+    /// none before the loop of the probe is calibrated.
+    pub room_bytes: Option<u64>,
+}
+
+/// The state of energy (§3.23), as the facade gives it from the facts `power.*`.
+#[t3dd_command::command_result]
+#[reflect(name = "task.energy", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnergyEntry {
+    /// The low power mode of the system: `true`, `false`, or `absent` (not told, or never
+    /// given).
+    #[reflect(trusted)]
+    pub low_power: String,
+    /// The thermal level: `cool`, `warm`, `hot`, `overheat`, or `absent`.
+    #[reflect(trusted)]
+    pub thermal: String,
+}
+
+/// What `task.topology.get` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "task.topology_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TopologyReport {
+    /// `read` from the system, or `given` (`setting.facts_override`, a test).
+    #[reflect(trusted)]
+    pub source: String,
+    /// The levels, from the fastest.
+    pub levels: Vec<LevelEntry>,
+    /// The levels the process may use.
+    pub levels_in_use: u32,
+    /// The most units the process may ever see.
+    pub units_max: u32,
+    /// The numbers of the units the process may use, in increasing order: its mask. Each
+    /// level counts its own in `units_permitted`.
+    pub permitted_unit_numbers: Vec<u32>,
+    /// A count of units the system bounds the process to, without saying which.
+    pub units_bound: Option<u32>,
+    /// The share of processor time given to the process, in processors.
+    pub quota_processors: Option<f64>,
+    /// The cache line, in bytes.
+    pub line_bytes: u32,
+    /// The page, in bytes.
+    pub page_bytes: u32,
+    /// The groups of units that share a last level of cache.
+    pub domains: Vec<DomainEntry>,
+    /// The memory nodes.
+    pub memory_nodes: u32,
+    /// The link of the chain that told the levels apart.
+    #[reflect(trusted)]
+    pub capacity_source: String,
+    /// Whether the system tells the hardware threads of a core from cores.
+    pub hardware_threads_told: bool,
+    /// The facts that are not known, each with its reason.
+    pub absent_facts: Vec<AbsentEntry>,
+    /// The state of energy the facade last gave.
+    pub energy: EnergyEntry,
+    /// The rule of the numbers of workers and what it gives.
+    pub rule: WorkerRuleEntry,
+    /// The numbers applied.
+    pub frame_workers: u32,
+    /// See `frame_workers`.
+    pub service_workers: u32,
+    /// See `frame_workers`.
+    pub blocking_allowed: u32,
+    /// The speed probe.
+    pub probe: ProbeEntry,
+    /// The measure of the ratio of the levels.
+    pub level_measure: LevelMeasureEntry,
+}
+
+/// `true`, `false` or the word of an absent value.
+fn tri(value: Option<bool>, absent: &str) -> String {
+    match value {
+        Some(true) => "true".to_owned(),
+        Some(false) => "false".to_owned(),
+        None => absent.to_owned(),
+    }
+}
+
+/// The limits of the probe on this system (§3.25 point 3, table by platform): what it cannot
+/// see. The class of the main thread is a sign only on the Apple systems (amendment 3 point
+/// 16), and only where the main thread is attached, with a service point of ours.
+fn probe_limits(main_attached: bool) -> Vec<String> {
+    let apple = cfg!(target_vendor = "apple");
+    let mut limits = Vec::new();
+    if apple {
+        // A process confined to the slow cores looks like a healthy thread on a slow core.
+        limits.push("confined_to_slow_cores_not_told_apart".to_owned());
+        limits.push("bridled_from_launch_in_background_not_seen".to_owned());
+    }
+    if !(apple && main_attached) {
+        limits.push("slight_bridle_after_launch_not_seen".to_owned());
+    }
+    if cfg!(target_os = "linux") {
+        limits.push("quota_not_seen_by_the_probe".to_owned());
+    }
+    limits
+}
+
+/// `task.topology.get`, read off the frame.
+pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
+    let shared = &scheduler.shared;
+    // The topology and its plan of one same call of `apply`: under their two locks, in the
+    // order of every reader (the plan, then the topology).
+    let (plan, topology) = {
+        let plan = lock(&shared.plan);
+        let topology = lock(&shared.topology);
+        (plan.clone(), topology.clone())
+    };
+    let counts = scheduler.worker_counts();
+    let reading = shared.throttle.reading(shared);
+    let diagnosis = shared.throttle.diagnosis(&topology);
+    let probes_run: u64 = shared
+        .slots
+        .iter()
+        .map(|slot| slot.counters.get(Counter::ProbesRun))
+        .sum();
+    let level = shared.throttle.level_report();
+    let last = level.last.as_ref();
+    let main_attached = shared.main_participant.load(Ordering::Acquire) != 0;
+    let levels_in_use = topology.levels_in_use();
+    let (low_power, thermal) = crate::job::energy_reading(shared);
+    TopologyReport {
+        source: match topology.source() {
+            TopologySource::Read => "read",
+            TopologySource::Given => "given",
+        }
+        .to_owned(),
+        levels: topology
+            .levels()
+            .iter()
+            .map(|level| LevelEntry {
+                rank: u32::from(level.rank),
+                label: level.label.as_str().to_owned(),
+                capacity: level.capacity.map(f64::from),
+                cores_permitted: u32::from(level.cores_permitted),
+                cores_max: u32::from(level.cores_max),
+                threads_per_core: u32::from(level.threads_per_core),
+                units_permitted: u32::from(level.units_permitted),
+                l1d_bytes: u64::from(level.l1d_bytes),
+                l2_bytes: level.l2_bytes,
+                cores_per_l2: u32::from(level.cores_per_l2),
+            })
+            .collect(),
+        levels_in_use,
+        units_max: topology.units_max(),
+        permitted_unit_numbers: topology.permitted_units().iter().map(u32::from).collect(),
+        units_bound: topology.units_bound(),
+        quota_processors: topology.quota().map(|quota| quota.processors()),
+        line_bytes: topology.line_bytes(),
+        page_bytes: topology.page_bytes(),
+        domains: topology
+            .domains()
+            .iter()
+            .map(|domain| DomainEntry {
+                units: domain.units.len(),
+                last_level_bytes: domain.last_level_bytes,
+                memory_node: u32::from(domain.memory_node),
+            })
+            .collect(),
+        memory_nodes: u32::from(topology.memory_nodes()),
+        capacity_source: topology.capacity_source().name().to_owned(),
+        hardware_threads_told: topology.hardware_threads_told(),
+        absent_facts: topology
+            .absent_facts()
+            .iter()
+            .map(|absent| AbsentEntry {
+                fact: absent.fact.name().to_owned(),
+                reason: absent.reason.to_owned(),
+            })
+            .collect(),
+        energy: EnergyEntry {
+            low_power: tri(low_power, "absent"),
+            thermal: thermal.map_or("absent", ThermalLevel::name).to_owned(),
+        },
+        rule: rule_entry(&plan),
+        frame_workers: counts.frame,
+        service_workers: counts.service,
+        blocking_allowed: counts.blocking_allowed,
+        probe: ProbeEntry {
+            throttled: tri(reading.throttled, "absent"),
+            last_ratio: reading.last_ratio,
+            age_ns: reading.age.map(|age| age.0),
+            blocked: reading
+                .blocked
+                .map(|blocked| blocked.name())
+                .unwrap_or_default()
+                .to_owned(),
+            slowdown_factor: reading.slowdown_factor,
+            level_ratio: reading.level_ratio,
+            level_ratio_source: diagnosis.level_ratio_source.to_owned(),
+            main_thread_reread: if main_attached {
+                "available"
+            } else {
+                "unavailable"
+            }
+            .to_owned(),
+            main_thread_says: tri(reading.main_thread_says, "unknown"),
+            main_thread_rereads: reading.main_thread_rereads,
+            probes_run,
+            probes_slow: shared.throttle.probes_slow(),
+            limits: probe_limits(main_attached),
+        },
+        level_measure: LevelMeasureEntry {
+            launched: level.launched,
+            cut: level.cut,
+            remeasure_pending: shared.throttle.remeasure_pending(),
+            started_ns: level.started.map(|at| at.0),
+            ended_ns: level.ended.map(|at| at.0),
+            ratio: last.and_then(|last| last.ratio),
+            absent: last
+                .map(|last| {
+                    last.absent
+                        .iter()
+                        .map(|absence| absence.name().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            groups: last.map_or(0, |last| last.groups),
+            durations_kept: last.map_or(0, |last| last.durations_kept),
+            loops_interrupted: last.map_or(0, |last| last.loops_interrupted),
+            participants: if topology.hardware_threads_told() {
+                String::new()
+            } else {
+                HARDWARE_THREADS_NOT_TOLD.to_owned()
+            },
+            room_bytes: diagnosis.measure_room_bytes,
+        },
+    }
+}
+
+/// A class as the commands write it.
+fn class_name(class: ThreadClass) -> String {
+    class.name().to_owned()
+}
+
+/// A class read back as the commands write it: its name, `differs:<name>`, or `not_readable`.
+fn read_back_name(read_back: ReadBack) -> String {
+    match read_back {
+        ReadBack::Exact(class) => class.name().to_owned(),
+        ReadBack::Differs(class) => format!("differs:{}", class.name()),
+        ReadBack::NotReadable => "not_readable".to_owned(),
+    }
+}
+
+/// A placement as the commands write it.
+fn pin_name(pin: PinState) -> String {
+    match pin {
+        PinState::NotAsked => "not_asked".to_owned(),
+        PinState::Placed => "placed".to_owned(),
+        PinState::Refused(refusal) => format!("refused:{}", refusal.name()),
+        PinState::ReleaseRefused(refusal) => format!("release_refused:{}", refusal.name()),
+    }
+}
+
+/// The role of a thread as the commands write it.
+fn kind_name(kind: ThreadKind) -> String {
+    match kind {
+        ThreadKind::Worker(family) => format!("worker:{}", family.name()),
+        ThreadKind::Attached(AttachedRole::Conductor) => "attached:conductor".to_owned(),
+        ThreadKind::Attached(AttachedRole::Main) => "attached:main".to_owned(),
+        ThreadKind::Attached(AttachedRole::Participant(name)) => format!("attached:{name}"),
+        ThreadKind::Dedicated(DedicatedRole::Service) => "dedicated:service".to_owned(),
+        ThreadKind::Dedicated(DedicatedRole::Peripheral { clock: false }) => {
+            "dedicated:peripheral".to_owned()
+        }
+        ThreadKind::Dedicated(DedicatedRole::Peripheral { clock: true }) => {
+            "dedicated:peripheral_clock".to_owned()
+        }
+    }
+}
+
+/// A thread of the scheduler, as `task.thread.list` gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "task.thread", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThreadEntry {
+    /// Its place in the list of the threads: what `task.thread.class_refused` names it by.
+    pub place: u64,
+    /// Its name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its role: `worker:frame`, `attached:main`, `dedicated:peripheral_clock`…
+    #[reflect(trusted)]
+    pub role: String,
+    /// The class asked.
+    #[reflect(trusted)]
+    pub requested: String,
+    /// The class read back.
+    #[reflect(trusted)]
+    pub read_back: String,
+    /// `ok`, or `refused` when the system took another class.
+    #[reflect(trusted)]
+    pub state: String,
+    /// Its stack, when the scheduler made it.
+    pub stack_bytes: Option<u64>,
+    /// `during_frame` when it occupies a core during the frame, `sleeping` otherwise.
+    #[reflect(trusted)]
+    pub occupancy: String,
+    /// Its place among the participants, when it runs tasks.
+    pub participant: Option<u64>,
+    /// Whether it was fixed to its units, and why not.
+    #[reflect(trusted)]
+    pub pinned: String,
+    /// Whether the timer slack asked for it was refused.
+    pub slack_refused: bool,
+    /// Why the system refused the class asked (`unavailable_on_platform`, `not_permitted`,
+    /// `system_failed`, `taken_lower` when it took a lower class); empty when it took the
+    /// class asked: a refusal always says why.
+    #[reflect(trusted)]
+    pub refusal: String,
+    /// The class taken instead of a real-time class of sound refused; empty for none.
+    #[reflect(trusted)]
+    pub fallback: String,
+}
+
+impl ThreadEntry {
+    /// The entry of `record`, at `place` in the list of the threads.
+    fn of(place: usize, record: &ThreadRecord) -> Self {
+        Self {
+            place: u64::try_from(place).unwrap_or(u64::MAX),
+            name: record.name.clone(),
+            role: kind_name(record.kind),
+            requested: class_name(record.requested),
+            read_back: read_back_name(record.read_back),
+            state: match record.state {
+                ThreadState::Ok => "ok",
+                ThreadState::Refused => "refused",
+            }
+            .to_owned(),
+            stack_bytes: record.stack_bytes.map(wide),
+            occupancy: match record.occupancy {
+                CoreOccupancy::DuringFrame => "during_frame",
+                CoreOccupancy::Sleeping => "sleeping",
+            }
+            .to_owned(),
+            participant: record.participant.map(|place| wide(place.0)),
+            pinned: pin_name(record.pinned),
+            slack_refused: record.slack_refused,
+            refusal: record
+                .refusal
+                .map(|refusal| refusal.name())
+                .unwrap_or_default()
+                .to_owned(),
+            fallback: record.fallback.map(class_name).unwrap_or_default(),
+        }
+    }
+}
+
+/// What `task.thread.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "task.thread_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ThreadList {
+    /// The threads made or attached by the scheduler.
+    pub threads: Vec<ThreadEntry>,
+}
+
+/// `task.thread.list`, read off the frame.
+pub(crate) fn threads_of(scheduler: &Scheduler) -> ThreadList {
+    ThreadList {
+        threads: scheduler
+            .shared
+            .threads
+            .list_with_places()
+            .iter()
+            .map(|(place, record)| ThreadEntry::of(*place, record))
+            .collect(),
+    }
+}
+
+/// A participant, as `task.worker.list` gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "task.worker", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkerEntry {
+    /// Its place among the participants.
+    pub participant: u64,
+    /// `frame`, `service`, `attached` or `main`.
+    #[reflect(trusted)]
+    pub role: String,
+    /// `running` a task; `asleep`, its bit posed among the sleepers of a family; `searching`,
+    /// a worker awake without a task; `idle`, an attached thread awake without a task (in its
+    /// own code, or searching in a wait or a pump); or `leaving`.
+    #[reflect(trusted)]
+    pub state: String,
+    /// Its domain of cache, when it knows it.
+    pub domain: Option<u32>,
+    /// The class asked, when its thread is listed.
+    #[reflect(trusted)]
+    pub requested: String,
+    /// The class read back.
+    #[reflect(trusted)]
+    pub read_back: String,
+    /// Whether it was fixed to its units.
+    #[reflect(trusted)]
+    pub pinned: String,
+    /// The memory of its queues, in bytes.
+    pub queue_bytes: u64,
+    /// Its counters.
+    pub counters: Vec<CounterValue>,
+}
+
+/// What `task.worker.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "task.worker_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WorkerList {
+    /// The participants.
+    pub workers: Vec<WorkerEntry>,
+}
+
+/// The role of an occupant.
+fn occupant_name(occupant: Occupant) -> Option<&'static str> {
+    match occupant {
+        Occupant::Free => None,
+        Occupant::FrameWorker => Some(Family::Frame.name()),
+        Occupant::ServiceWorker => Some(Family::Service.name()),
+        Occupant::AttachedParticipant => Some("attached"),
+        Occupant::AttachedMain => Some("main"),
+    }
+}
+
+/// The entry of the participant at `place`, with its thread when it is listed; `asleep` when
+/// its bit is posed among the sleepers of a family.
+fn worker_entry(
+    place: usize,
+    slot: &ParticipantSlot,
+    role: &str,
+    thread: Option<&ThreadRecord>,
+    asleep: bool,
+) -> WorkerEntry {
+    let state = &slot.state;
+    let domain = state.domain.load(Ordering::Relaxed);
+    // A place of a queue holds a reference of a task, in the atomic word of the queue.
+    let entry_bytes = wide(size_of::<<Hardware as Atomics>::I64>());
+    let worker = matches!(
+        slot.occupant(),
+        Occupant::FrameWorker | Occupant::ServiceWorker
+    );
+    WorkerEntry {
+        participant: wide(place),
+        role: role.to_owned(),
+        state: if state.departure_asked() {
+            "leaving"
+        } else if state.running.load(Ordering::Acquire) != 0 {
+            "running"
+        } else if asleep {
+            "asleep"
+        } else if worker {
+            "searching"
+        } else {
+            "idle"
+        }
+        .to_owned(),
+        domain: (domain != crate::participant::NO_DOMAIN).then_some(domain),
+        requested: thread.map_or_else(String::new, |record| class_name(record.requested)),
+        read_back: thread.map_or_else(String::new, |record| read_back_name(record.read_back)),
+        pinned: thread.map_or_else(String::new, |record| pin_name(record.pinned)),
+        queue_bytes: slot
+            .queues
+            .iter()
+            .map(|queue| wide(queue.capacity()).saturating_mul(entry_bytes))
+            .sum(),
+        counters: counter_values(|counter| slot.counters.get(counter)),
+    }
+}
+
+/// `task.worker.list`, read off the frame: the participants of `family`, or all.
+pub(crate) fn workers_of(scheduler: &Scheduler, family: Option<Family>) -> WorkerList {
+    let threads = scheduler.thread_list();
+    let slots = &scheduler.shared.slots;
+    // The thread of each place, found in one pass rather than once per place.
+    let mut thread_of: Vec<Option<&ThreadRecord>> = vec![None; slots.len()];
+    // Backwards, so that the first record of a place is the one kept.
+    for record in threads.iter().rev() {
+        if let Some(found) = record
+            .participant
+            .and_then(|index| thread_of.get_mut(index.0))
+        {
+            *found = Some(record);
+        }
+    }
+    // The sleepers of each family, in one walk of each mask rather than once per place.
+    let mut asleep = vec![false; slots.len()];
+    for sleepers in &scheduler.shared.sleep.sleepers {
+        sleepers.each_from(0, usize::MAX, Within::All, |place| {
+            if let Some(found) = asleep.get_mut(place) {
+                *found = true;
+            }
+            true
+        });
+    }
+    WorkerList {
+        workers: slots
+            .iter()
+            .zip(thread_of)
+            .zip(asleep)
+            .enumerate()
+            .filter_map(|(place, ((slot, thread), asleep))| {
+                let occupant = slot.occupant();
+                let role = occupant_name(occupant)?;
+                (family.is_none() || occupant.family() == family)
+                    .then(|| worker_entry(place, slot, role, thread, asleep))
+            })
+            .collect(),
+    }
+}
+
+/// A slot of graph, as `task.graph.list` gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "task.graph_slot", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GraphEntry {
+    /// The slot, `<index>v<generation>`: what `task.graph.get` takes.
+    #[reflect(trusted)]
+    pub slot: String,
+    /// The name of the graph.
+    #[reflect(trusted)]
+    pub name: String,
+    /// The version of the body installed.
+    pub version: u64,
+    /// Its nodes.
+    pub nodes: u32,
+    /// Whether a run of it is in flight.
+    pub run_in_flight: bool,
+}
+
+/// What `task.graph.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "task.graph_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GraphList {
+    /// The slots that hold a graph.
+    pub graphs: Vec<GraphEntry>,
+}
+
+/// `task.graph.list`, read off the frame: a body held an instant by an installation reads as
+/// no graph.
+pub(crate) fn graphs_of(scheduler: &Scheduler) -> GraphList {
+    let mut graphs = Vec::new();
+    scheduler.shared.graphs.each_body(|slot, state, body| {
+        graphs.push(GraphEntry {
+            slot: slot_text(slot),
+            name: body.name.to_owned(),
+            version: state.version.load(Ordering::Acquire),
+            nodes: u32::try_from(body.nodes.len()).unwrap_or(u32::MAX),
+            run_in_flight: state.run.busy.load(Ordering::Acquire),
+        });
+    });
+    GraphList { graphs }
+}
+
+/// A node of a graph, as `task.graph.get` gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "task.graph_node", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NodeEntry {
+    /// Its rank.
+    pub rank: u32,
+    /// Its name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its module.
+    #[reflect(trusted)]
+    pub module: String,
+    /// `parallel`, `exclusive` or `milestone`.
+    #[reflect(trusted)]
+    pub kind: String,
+    /// Its band.
+    #[reflect(trusted)]
+    pub band: String,
+    /// `system` or `template`.
+    #[reflect(trusted)]
+    pub origin: String,
+    /// `required` or `free`.
+    #[reflect(trusted)]
+    pub determinism: String,
+    /// Its GPU version, declared and never chosen in this version.
+    pub gpu_variant: Option<u32>,
+    /// The keys it reads.
+    pub reads: Vec<u32>,
+    /// The keys it writes.
+    pub writes: Vec<u32>,
+    /// Its successors, by rank.
+    pub successors: Vec<u32>,
+    /// The blocks of the plan the node last kept: 0 with no plan, or for a node that is not
+    /// parallel. See `task.graph.get` for when a plan is kept.
+    pub plan_blocks: u32,
+    /// The rows of the plan the node last kept, when it gave them: absent with no plan.
+    pub plan_rows: Option<u32>,
+    /// The blocks of a batch in the plan the node last kept: 0 with no plan.
+    pub batch_blocks: u32,
+    /// The batches it ran in the last run ended.
+    pub last_batches: u32,
+    /// Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,
+    /// summed; 0 when it did not run in it (suspended, absent, its plan empty); none when
+    /// `task.node_timing` was off at the start of that run.
+    pub last_run_ns: Option<u64>,
+    /// The cost learnt per row, in nanoseconds; 0: not learnt.
+    pub cost_per_row_ns: f64,
+    /// The batches past their budget.
+    pub overruns: u32,
+    /// The longest of them, in nanoseconds.
+    pub longest_ns: u64,
+    /// Whether it is suspended after a panic.
+    pub suspended: bool,
+}
+
+/// What `task.graph.get` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "task.graph_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GraphReport {
+    /// The slot.
+    #[reflect(trusted)]
+    pub slot: String,
+    /// `task.node_timing` now: whether the next run times every batch and every exclusive
+    /// node. When off, the overruns and the learnt cost come from one batch in
+    /// `task.cost_sample_period`.
+    pub node_timing: bool,
+    /// Whether the last run ended of the graph installed was timed (`task.node_timing` as it
+    /// read it at its start), read from the times of its nodes: given only then. False for a
+    /// graph that has not ended a run since its installation, and for a graph without nodes,
+    /// whose run timed nothing. It may differ from `node_timing`, changed since. A reading
+    /// made while a run ends may mix its nodes with those of the run before; the next reading
+    /// is whole.
+    pub last_run_timed: bool,
+    /// The nodes, by rank.
+    pub nodes: Vec<NodeEntry>,
+}
+
+impl NodeEntry {
+    /// The entry of `node`.
+    fn of(node: &NodeReading) -> Self {
+        Self {
+            rank: node.rank.0,
+            name: node.name.to_owned(),
+            module: module_name(node.module),
+            kind: node.kind.to_owned(),
+            band: band_name(node.band),
+            origin: match node.origin {
+                NodeOrigin::System => "system",
+                NodeOrigin::Template => "template",
+            }
+            .to_owned(),
+            determinism: match node.determinism {
+                Determinism::Required => "required",
+                Determinism::Free => "free",
+            }
+            .to_owned(),
+            gpu_variant: node.gpu_variant.map(|variant| variant.0),
+            reads: node.access.reads().iter().map(|key| key.0).collect(),
+            writes: node.access.writes().iter().map(|key| key.0).collect(),
+            successors: node.successors.iter().map(|next| next.0).collect(),
+            plan_blocks: node.plan_blocks,
+            plan_rows: node.plan_rows,
+            batch_blocks: node.batch_blocks,
+            last_batches: node.last_batches,
+            last_run_ns: node.last_run_ns,
+            cost_per_row_ns: node.cost_per_row_ns,
+            overruns: node.overruns,
+            longest_ns: node.longest_ns,
+            suspended: node.suspended,
+        }
+    }
+}
+
+/// A module as the commands write it.
+fn module_name(module: ModuleName) -> String {
+    module.0.to_owned()
+}
+
+/// A band as the commands write it.
+fn band_name(band: Band) -> String {
+    band.name().to_owned()
+}
+
+/// `task.graph.get`, read off the frame.
+///
+/// # Errors
+///
+/// `task.unknown_graph`; `task.graph_busy` while an installation holds the body.
+pub(crate) fn graph_of(scheduler: &Scheduler, slot: GraphSlot) -> Result<GraphReport, GraphError> {
+    let nodes = scheduler.graph_nodes(slot)?;
+    Ok(GraphReport {
+        slot: slot_text(slot),
+        node_timing: node_timing_on(scheduler),
+        // Read from the times of the nodes this reading gives: a timed run gives every node
+        // a time (0 for one that did not run), one not timed none, a body just installed none
+        // either. The end of a run writes them one by one: a reading that falls in it may
+        // mix two runs, with no promise of a whole one (amendment 25 point 21).
+        last_run_timed: nodes.iter().any(|node| node.last_run_ns.is_some()),
+        nodes: nodes.iter().map(NodeEntry::of).collect(),
+    })
+}
+
+/// A lane, as `task.lane.list` gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "task.lane", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LaneEntry {
+    /// Its name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its band.
+    #[reflect(trusted)]
+    pub band: String,
+    /// The most of its elements that run together.
+    pub max_concurrent: u32,
+    /// The places taken now.
+    pub active: u32,
+    /// The elements that wait, the head stopped included.
+    pub waiting: u64,
+    /// Whether its head waits for a prerequisite.
+    pub stopped: bool,
+    /// The elements dropped at the closes of the lanes of its case, since start.
+    pub dropped: u64,
+}
+
+/// What `task.lane.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "task.lane_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LaneList {
+    /// The lanes open.
+    pub lanes: Vec<LaneEntry>,
+}
+
+/// `task.lane.list`.
+pub(crate) fn lanes_of(scheduler: &Scheduler) -> LaneList {
+    LaneList {
+        lanes: scheduler
+            .lane_list()
+            .iter()
+            .map(|lane: &LaneReading| LaneEntry {
+                name: lane.name.to_owned(),
+                band: band_name(lane.band),
+                max_concurrent: lane.max_concurrent,
+                active: lane.active,
+                waiting: wide(lane.waiting),
+                stopped: lane.stopped,
+                dropped: lane.dropped,
+            })
+            .collect(),
+    }
+}
+
+/// A timer, as `task.timer.list` gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "task.timer", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TimerEntry {
+    /// Its name.
+    #[reflect(trusted)]
+    pub name: String,
+    /// Its module.
+    #[reflect(trusted)]
+    pub module: String,
+    /// The task it runs.
+    #[reflect(trusted)]
+    pub task: String,
+    /// Its next due, in nanoseconds of the clock of the scheduler.
+    pub next_due_ns: u64,
+    /// Its period, in nanoseconds; none for one due.
+    pub period_ns: Option<u64>,
+    /// Its tolerance, in nanoseconds.
+    pub tolerance_ns: u64,
+}
+
+/// What `task.timer.list` answers.
+#[t3dd_command::command_result]
+#[reflect(name = "task.timer_list_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TimerList {
+    /// The timers armed.
+    pub timers: Vec<TimerEntry>,
+}
+
+/// `task.timer.list`.
+pub(crate) fn timers_of(scheduler: &Scheduler) -> TimerList {
+    TimerList {
+        timers: scheduler
+            .timer_list()
+            .iter()
+            .map(|timer: &TimerReading| TimerEntry {
+                name: timer.name.to_owned(),
+                module: module_name(timer.module),
+                task: timer.task.to_owned(),
+                next_due_ns: timer.next_due.0,
+                period_ns: timer.period.map(|period| period.0),
+                tolerance_ns: timer.tolerance.0,
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The state of the capture lives on the thread that panics: this test, on its own
+    /// thread with its own switch, never meets the switch of a scheduler another test starts.
+    #[test]
+    fn a_panic_leaves_its_stack_when_capture_is_on() {
+        install_panic_hook();
+        let switch = Arc::new(AtomicBool::new(true));
+        capture_for_this_thread(Some(&switch));
+        let caught = std::panic::catch_unwind(|| panic!("a panic of the test"));
+        assert!(caught.is_err());
+        assert!(
+            take_panic_stack().is_some(),
+            "the stack of the panic is kept"
+        );
+        assert!(take_panic_stack().is_none(), "taken once");
+        // A stack not taken does not outlive the next panic, captured or not.
+        let caught = std::panic::catch_unwind(|| panic!("a panic of the test"));
+        assert!(caught.is_err());
+        switch.store(false, Ordering::Relaxed);
+        let caught = std::panic::catch_unwind(|| panic!("a panic of the test"));
+        assert!(caught.is_err());
+        assert!(take_panic_stack().is_none(), "nothing captured when off");
+        // A thread of no scheduler: its panics are left alone.
+        switch.store(true, Ordering::Relaxed);
+        capture_for_this_thread(None);
+        let caught = std::panic::catch_unwind(|| panic!("a panic of the test"));
+        assert!(caught.is_err());
+        assert!(take_panic_stack().is_none(), "not a thread of a scheduler");
+    }
+
+    #[test]
+    fn a_word_names_a_node_of_one_body() {
+        let most_slot = crate::graph::MOST_GRAPHS - 1;
+        let most_node = crate::graph::MOST_NODES;
+        for (slot, version, node) in [(0, 0, 0), (7, 3, 9), (most_slot, u64::MAX, most_node)] {
+            assert_eq!(
+                word_node(node_word(slot, version, node)),
+                (slot, version_bits(version), node)
+            );
+        }
+        assert_ne!(node_word(7, 3, 9), node_word(7, 4, 9), "another body");
+    }
+
+    /// A machine of `levels` levels of four cores, given.
+    fn machine(levels: &[&'static str]) -> CpuTopology {
+        let described = levels
+            .iter()
+            .map(|label| t3dd_topology::LevelDescription::cores(label, 4))
+            .collect();
+        match CpuTopology::from_description(&t3dd_topology::TopologyDescription::of_levels(
+            described, 128, 16_384,
+        )) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// Whether the machine read differs from `current` is judged by `same_machine`, which
+    /// `t3dd_topology` tests on a read topology and a given one alike.
+    #[test]
+    fn a_rereading_is_changed_only_by_what_it_would_push() {
+        let same = preview(&machine(&["performance"]), &machine(&["performance"]), 0);
+        assert!(!same.changed && same.changes.is_empty());
+        let other = preview(
+            &machine(&["performance"]),
+            &machine(&["performance", "efficiency"]),
+            0,
+        );
+        assert!(other.changed);
+        assert!(
+            other
+                .changes
+                .iter()
+                .any(|change| change.starts_with("levels in use"))
+        );
+    }
+
+    #[test]
+    fn a_word_holds_two_numbers() {
+        assert_eq!(word_pair(pair_word(7, 9)), (7, 9));
+        assert_eq!(word_pair(pair_word(u32::MAX, 0)), (u32::MAX, 0));
+    }
+}

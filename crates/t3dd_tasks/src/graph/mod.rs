@@ -26,8 +26,8 @@ pub use compile::{BindRefused, BoundGraph, CompiledGraph, MOST_NODES};
 pub use config::{GraphConfig, MOST_GRAPHS, PanicPolicy};
 pub use error::{GraphError, codes};
 pub use run::{
-    CompletionPort, MOST_BLOCKS, MilestoneRef, NodeId, RunOutcome, RunRefused, RunReport,
-    RunTicket, SuspendedSystem, VersionBase,
+    CompletionPort, MOST_BLOCKS, MOST_ROWS, MilestoneRef, NodeId, RunOutcome, RunRefused,
+    RunReport, RunTicket, SuspendedSystem, VersionBase,
 };
 pub use spec::{
     AccessKey, AccessSet, BindError, Determinism, ExclusiveOutcome, ExclusiveTask, FrameTask,

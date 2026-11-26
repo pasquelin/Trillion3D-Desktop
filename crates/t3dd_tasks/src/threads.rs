@@ -8,7 +8,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use t3dd_topology::{PinRefusal, ReadBack, ThreadClass};
+use t3dd_topology::{ClassRefusal, PinRefusal, ReadBack, ThreadClass};
 
 use crate::participant::{AttachedRole, Family, ParticipantIndex, Shared, TaskError, lock};
 
@@ -205,6 +205,11 @@ pub struct ThreadRecord {
     /// The timer slack asked for it was refused (amendment 23 point 6): kept apart from the
     /// state of its class, which a later change of class never clears.
     pub slack_refused: bool,
+    /// Why the system refused the class asked, when it said (amendment 25 point 4).
+    pub refusal: Option<ClassRefusal>,
+    /// The class taken instead of a real-time class of sound refused
+    /// (`task.realtime_audio_fallback_class`).
+    pub fallback: Option<ThreadClass>,
 }
 
 /// A place of the list, and the generation it was taken at.
@@ -307,6 +312,16 @@ impl ThreadRegistry {
         lock(&self.records).iter().flatten().cloned().collect()
     }
 
+    /// The threads listed, each with its place in the list: the place a refusal of class
+    /// names (`task.thread.class_refused`).
+    pub(crate) fn list_with_places(&self) -> Vec<(usize, ThreadRecord)> {
+        lock(&self.records)
+            .iter()
+            .enumerate()
+            .filter_map(|(place, record)| record.clone().map(|record| (place, record)))
+            .collect()
+    }
+
     /// The threads listed whose record passes `test`.
     fn count_where(&self, test: impl Fn(&ThreadRecord) -> bool) -> u32 {
         let count = lock(&self.records)
@@ -397,6 +412,8 @@ pub(crate) fn spawn_dedicated(
         participant: None,
         pinned: PinState::NotAsked,
         slack_refused: false,
+        refusal: None,
+        fallback: None,
     })?;
     let place = enlisted.at;
     let context = DedicatedContext {

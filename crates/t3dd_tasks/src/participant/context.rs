@@ -136,8 +136,9 @@ impl<'t> TaskContext<'t> {
 
     /// Whether the task should give the hand back: the budget of its step spent (a task of
     /// a band of service; the budget is `task.background_step_budget_fraction` of the
-    /// period of the image), or a higher band has work. One read of the clock and one of
-    /// the masks.
+    /// period of the image), or a higher band has work. One read of the clock, and the reads
+    /// of `frame_queued`: the masks, then, unless a run is open with a bit posed, the global
+    /// shelves; the queues behind a bit only between two runs.
     #[inline]
     pub fn should_yield(&self) -> bool {
         if !self.band.is_frame() && self.shared.frame_queued() {
@@ -244,6 +245,36 @@ mod tests {
         run: post_inline,
     };
 
+    /// Fills, from inside a task, its own queue of each band of a frame — what an attached
+    /// thread posts outside a task goes on the global shelf (amendment 25 point 16) — then
+    /// posts one more task, which finds every queue full and runs on the spot.
+    fn fill_own(ctx: &TaskContext<'_>, _: TaskPayload) {
+        for band in [Band::Urgent, Band::Frame] {
+            for _ in 0..4 {
+                if ctx
+                    .spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), band)
+                    .is_err()
+                {
+                    UNMARKED.fetch_add(1, Ordering::AcqRel);
+                }
+            }
+        }
+        if ctx
+            .spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), Band::Frame)
+            .is_err()
+        {
+            UNMARKED.fetch_add(1, Ordering::AcqRel);
+        }
+        if !marked(ctx) {
+            UNMARKED.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    static FILL_OWN: TaskKind = TaskKind {
+        name: "test.fill_own",
+        run: fill_own,
+    };
+
     /// A task run on the spot because every queue is full is marked as running, as any
     /// other: the probe sees work in flight, and never runs during it.
     #[test]
@@ -260,15 +291,17 @@ mod tests {
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
         let place = me.id().map_or(usize::MAX, |id| id.0);
-        // Four in its own queue and four in the global one, for each band of a frame.
+        // Four in the global queue of each band of a frame: what the thread posts outside a
+        // task goes there (amendment 25 point 16).
         for band in [Band::Urgent, Band::Frame] {
-            for _ in 0..8 {
+            for _ in 0..4 {
                 me.spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), band)?;
             }
         }
         assert_eq!(RUNS.load(Ordering::Acquire), 0);
-        // Every queue full: run here, at once, marked.
-        me.spawn_fixed(&NOTE_RUNNING, TaskPayload::default(), Band::Frame)?;
+        // The global queue full: run here, at once, marked; from inside it, four in its own
+        // queue of each band, then every queue full: run on the spot, marked.
+        me.spawn_fixed(&FILL_OWN, TaskPayload::default(), Band::Frame)?;
         assert_eq!(RUNS.load(Ordering::Acquire), 1);
         // From inside a task run on the spot, the same, and the outer task marked again.
         me.spawn_fixed(&POST_INLINE, TaskPayload::default(), Band::Frame)?;

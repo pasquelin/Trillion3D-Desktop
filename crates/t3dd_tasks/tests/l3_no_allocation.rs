@@ -1,13 +1,15 @@
 //! No allocation in steady state for the graphs (docs/design/ordonnanceur.md §6, §3.22, C-2):
 //! lots of steps re-armed, ranges cut, children, values per participant and outputs ranged by
 //! block; then rafales of resimulation between steps and services, on the three graphs of a
-//! track that predicts (`burst_rearms_and_never_overlaps`). The counting allocator of
+//! track that predicts (`burst_rearms_and_never_overlaps`); and the faults that follow the
+//! first one of a new code (amendment 25 point 23). The counting allocator of
 //! t3dd_alloc sees every allocation of the process; the tests of this program take turns, so
 //! that a window never sees another test.
 
 mod l3_common;
 
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::ops::Range;
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -16,9 +18,11 @@ use l3_common::{
     one_level, par, small_queues, step_end, track, within,
 };
 use t3dd_alloc::counting::AllocationWindow;
+use t3dd_base::ErrorCode;
 use t3dd_tasks::{
-    Band, BlockOutput, ExclusiveOutcome, GraphSpec, NoThreads, NodeKind, NodeOrigin, NodeSpec,
-    RunOutcome, TaskContext, TaskKind, TaskPayload, VersionBase, WorkPlan, WorkerLocal,
+    Band, BlockOutput, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec, NoThreads, NodeKind,
+    NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, TaskContext, TaskFault, TaskKind,
+    TaskPayload, VersionBase, WorkPlan, WorkerLocal, graph_codes,
 };
 
 t3dd_alloc::install_counting_allocator!();
@@ -63,8 +67,9 @@ fn a_graph_in_steady_state_allocates_nothing() {
             Arc::clone(&output),
         );
         let (add, reduce) = (Arc::clone(&local), Arc::clone(&local));
-        let slot = harness.install(GraphSpec {
-            nodes: vec![
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
                 excl("begin", move |_, _| {
                     let _ = begin.begin(BLOCKS);
                     ExclusiveOutcome::Continue
@@ -103,7 +108,7 @@ fn a_graph_in_steady_state_allocates_nothing() {
                 }),
                 step_end("end"),
             ],
-        });
+        ));
         let mut input: Option<Box<dyn t3dd_tasks::RunInput>> = Some(Box::new(Track::default()));
         let mut base = VersionBase(0);
         let mut lots = |count: u32, input: &mut Option<Box<dyn t3dd_tasks::RunInput>>| {
@@ -192,7 +197,7 @@ fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
     );
     end.origin = origin;
     nodes.push(end);
-    GraphSpec { nodes }
+    GraphSpec::new("test", nodes)
 }
 
 /// A generator of the lengths of the rafales (xorshift: its shifts are its definition).
@@ -305,9 +310,10 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
         let mut config = config(FRAME);
         config.service_helps_frame = t3dd_tasks::Choice::Off;
         let mut harness = Harness::new(&config, &one_level(4));
-        let small = harness.install(GraphSpec {
-            nodes: vec![par("small", BLOCKS, |_, _| {}), step_end("end")],
-        });
+        let small = harness.install(GraphSpec::new(
+            "test",
+            vec![par("small", BLOCKS, |_, _| {}), step_end("end")],
+        ));
         let mut input: Option<Box<dyn t3dd_tasks::RunInput>> = Some(Box::new(Track::default()));
         let mut lot = |harness: &mut Harness, slot| {
             let Some(mut taken) = input.take() else {
@@ -342,7 +348,7 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
             })
             .collect();
         nodes.push(step_end("end"));
-        let wide = harness.install(GraphSpec { nodes });
+        let wide = harness.install(GraphSpec::new("test", nodes));
         // The participants rest between the lots of the other graph: their caches make a place
         // for the new slot there, at rest, never during the first run of the new graph.
         for _ in 0..20 {
@@ -366,12 +372,13 @@ fn every_queue_full_during_a_run_allocates_nothing() {
         // A narrow graph warms the participant — its arena, its cache, the port — with room in
         // its queues; then the first run of a wide one, whose forty nodes released at once
         // find every queue full: all but one wait in the list of the participant.
-        let narrow = harness.install(GraphSpec {
-            nodes: vec![par("narrow", 1, |_, _| {}), step_end("end")],
-        });
+        let narrow = harness.install(GraphSpec::new(
+            "test",
+            vec![par("narrow", 1, |_, _| {}), step_end("end")],
+        ));
         let mut nodes: Vec<NodeSpec> = (0..40).map(|_| par("wide", 4, |_, _| {})).collect();
         nodes.push(step_end("end"));
-        let wide = harness.install(GraphSpec { nodes });
+        let wide = harness.install(GraphSpec::new("test", nodes));
         let mut input: Option<Box<dyn t3dd_tasks::RunInput>> = Some(Box::new(Track::default()));
         let mut run = |harness: &mut Harness, slot, window: bool| {
             let Some(mut taken) = input.take() else {
@@ -397,4 +404,136 @@ fn every_queue_full_during_a_run_allocates_nothing() {
         allocated
     });
     assert_eq!(allocated, 0, "bytes allocated while every queue was full");
+}
+
+/// A code of fault out of the closed lists of the scheduler, given by a node of the test.
+const NEW_CODE: ErrorCode = ErrorCode::declare("test.fault_of_a_node");
+
+/// No node fails.
+const NO_FAULT: u8 = 0;
+/// The exclusive node fails with `NEW_CODE`.
+const WHOLE_NEW: u8 = 1;
+/// The batches of the parallel node fail with `NEW_CODE`.
+const BLOCKS_NEW: u8 = 2;
+/// The exclusive node fails with a code of the lists.
+const WHOLE_LISTED: u8 = 3;
+/// The batches of the parallel node fail with a code of the lists.
+const BLOCKS_LISTED: u8 = 4;
+
+/// Which node fails in the next lot, and with which code.
+static FAULT_AT: AtomicU8 = AtomicU8::new(NO_FAULT);
+
+/// The fault of a node when `FAULT_AT` names it: `new` with the new code, `listed` with one of
+/// the lists.
+fn fault_of(new: u8, listed: u8) -> Result<(), TaskFault> {
+    match FAULT_AT.load(Ordering::Acquire) {
+        at if at == new => Err(TaskFault { code: NEW_CODE }),
+        at if at == listed => Err(TaskFault {
+            code: graph_codes::INPUT_BUSY,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// An exclusive node that fails when `FAULT_AT` says so.
+struct FailingWhole;
+
+impl ExclusiveTask for FailingWhole {
+    fn run(
+        &self,
+        _: &TaskContext<'_>,
+        _: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        fault_of(WHOLE_NEW, WHOLE_LISTED).map(|()| ExclusiveOutcome::Continue)
+    }
+}
+
+/// A parallel node whose batches fail when `FAULT_AT` says so.
+struct FailingBlocks;
+
+impl FrameTask for FailingBlocks {
+    fn plan(&self, _: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: BLOCKS,
+            rows: None,
+        }
+    }
+
+    fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+        fault_of(BLOCKS_NEW, BLOCKS_LISTED)
+    }
+}
+
+/// The lots in a row that fail, after the first fault of the new code.
+const FAULTS_IN_A_ROW: usize = 50;
+
+#[test]
+fn faults_after_the_first_of_a_code_allocate_nothing() {
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let allocated = within(|| {
+        let mut harness = Harness::new(&config(3), &one_level(4));
+        let slot = harness.install(GraphSpec::new(
+            "test",
+            vec![
+                NodeSpec::new("whole", MODULE, NodeKind::Exclusive(Box::new(FailingWhole))),
+                NodeSpec::new(
+                    "blocks",
+                    MODULE,
+                    NodeKind::Parallel(Box::new(FailingBlocks)),
+                ),
+                step_end("end"),
+            ],
+        ));
+        let mut input: Option<Box<dyn RunInput>> = Some(Box::new(Track::default()));
+        let mut base = VersionBase(0);
+        // One lot of one step, failing as `at` says: how it ended.
+        let mut lot = |at: u8| {
+            let Some(mut taken) = input.take() else {
+                panic!("the input is lost");
+            };
+            rearm(track(taken.as_mut()), 1);
+            harness.scheduler.advance_stage();
+            FAULT_AT.store(at, Ordering::Release);
+            let back = harness.lot(slot, Band::Frame, base, taken);
+            base = back.report.version_base_end;
+            input = Some(back.input);
+            back.outcome
+        };
+        // Each kind of fault: what `FAULT_AT` says, the node and the code the lot ends with.
+        let faults = [
+            (WHOLE_NEW, "whole", NEW_CODE),
+            (BLOCKS_NEW, "blocks", NEW_CODE),
+            (WHOLE_LISTED, "whole", graph_codes::INPUT_BUSY),
+            (BLOCKS_LISTED, "blocks", graph_codes::INPUT_BUSY),
+        ];
+        // Warmed by lots that end well, then by one fault of each kind: the first one of the
+        // new code names it (amendment 18 point 8), once for the life of the process.
+        for _ in 0..20 {
+            assert_eq!(lot(NO_FAULT), RunOutcome::Done);
+        }
+        for (at, node, code) in faults {
+            assert_eq!(
+                lot(at),
+                RunOutcome::Failed { node, code },
+                "the warm-up fault {at}"
+            );
+        }
+        let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+        for round in 0..FAULTS_IN_A_ROW {
+            let (at, node, code) = faults[round % faults.len()];
+            assert_eq!(
+                lot(at),
+                RunOutcome::Failed { node, code },
+                "the lot of the fault {at}"
+            );
+        }
+        let allocated = window.allocated_bytes();
+        // The graph still ends well after its faults.
+        assert_eq!(lot(NO_FAULT), RunOutcome::Done);
+        allocated
+    });
+    assert_eq!(
+        allocated, 0,
+        "bytes allocated by the faults after the first of their code"
+    );
 }

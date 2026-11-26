@@ -231,6 +231,34 @@ const fn priority_of(code: u8) -> JobPriority {
     }
 }
 
+/// Every thermal level, from the coolest.
+const THERMAL_LEVELS: [ThermalLevel; 4] = [
+    ThermalLevel::Cool,
+    ThermalLevel::Warm,
+    ThermalLevel::Hot,
+    ThermalLevel::Overheat,
+];
+
+/// The thermal level of a stored value, by `thermal_code` itself, the one place of the
+/// mapping; `None` for an absent fact.
+fn thermal_of(code: u8) -> Option<ThermalLevel> {
+    THERMAL_LEVELS
+        .into_iter()
+        .find(|level| thermal_code(Some(*level)) == code)
+}
+
+/// The state of energy last given (`Scheduler::set_energy_state`), for `task.topology.get`:
+/// the low power mode and the thermal level, each `None` while absent or never given.
+pub(crate) fn energy_reading(shared: &Shared) -> (Option<bool>, Option<ThermalLevel>) {
+    let table = &shared.jobs;
+    let low_power = match table.low_power.load(Ordering::Relaxed) {
+        LOW_POWER_ON => Some(true),
+        LOW_POWER_OFF => Some(false),
+        _ => None,
+    };
+    (low_power, thermal_of(table.thermal.load(Ordering::Relaxed)))
+}
+
 /// The stored value of a thermal level: 0 for an absent fact, then one per level in their
 /// order, so that two stored values compare as their levels do.
 const fn thermal_code(level: Option<ThermalLevel>) -> u8 {
@@ -712,6 +740,20 @@ impl JobTable {
             // Never lost: a reader holds the stage for one copy (amendment 23 point 6).
             put_cell(&place.stage, Some(stage));
         }
+    }
+
+    /// The tokens a full shelf refused and the steps past their budget, so far: what the pump
+    /// of the topics compares at each service point, two reads (lot L5).
+    pub(crate) fn overflow_counts(&self) -> (u64, u64) {
+        (
+            self.overflowed.load(Ordering::Relaxed),
+            self.step_overruns.load(Ordering::Relaxed),
+        )
+    }
+
+    /// The last job whose step passed its budget, read only when `task.step_overran` is told.
+    pub(crate) fn last_overran(&self) -> Option<&'static str> {
+        copy_cell(&self.last_overran)
     }
 
     /// What the jobs did, for `task.status`.
@@ -1545,5 +1587,37 @@ mod bound_tests {
         assert!(stops.contains(&TaskError::Stopping.to_string()), "{stops}");
         assert!(full.contains("is full"), "{full}");
         assert_ne!(stops, full);
+    }
+}
+
+#[cfg(test)]
+mod energy_tests {
+    use t3dd_topology::ThermalLevel;
+
+    use super::{THERMAL_LEVELS, thermal_code, thermal_of};
+
+    /// Each thermal level comes back from its stored value, in their order, and the value of
+    /// an absent fact is none.
+    #[test]
+    fn every_thermal_level_comes_back_from_its_value() {
+        for level in THERMAL_LEVELS {
+            assert_eq!(thermal_of(thermal_code(Some(level))), Some(level));
+        }
+        assert_eq!(thermal_of(thermal_code(None)), None);
+        let codes = THERMAL_LEVELS.map(|level| thermal_code(Some(level)));
+        assert!(codes.is_sorted(), "{codes:?}");
+        // Each level at its rank, the ranks told by a match without a joker: a level added
+        // to the scale fails to build here, and one left out of the list, even in the
+        // middle, puts the others out of their rank.
+        let rank = |level: ThermalLevel| match level {
+            ThermalLevel::Cool => 0,
+            ThermalLevel::Warm => 1,
+            ThermalLevel::Hot => 2,
+            ThermalLevel::Overheat => 3,
+        };
+        assert_eq!(THERMAL_LEVELS.len(), rank(ThermalLevel::Overheat) + 1);
+        for (at, level) in THERMAL_LEVELS.into_iter().enumerate() {
+            assert_eq!(rank(level), at, "{level:?}");
+        }
     }
 }

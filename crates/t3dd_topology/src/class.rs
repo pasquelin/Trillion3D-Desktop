@@ -103,6 +103,8 @@ pub enum ClassRefusal {
     NotPermitted,
     /// The call to the system failed.
     SystemFailed,
+    /// The system took a lower class than the one asked.
+    TakenLower,
 }
 
 impl ClassRefusal {
@@ -112,6 +114,7 @@ impl ClassRefusal {
             Self::UnavailableOnPlatform => "not available on this platform",
             Self::NotPermitted => "the system does not permit it to this process",
             Self::SystemFailed => "the call to the system failed",
+            Self::TakenLower => "the system took a lower class than the one asked",
         }
     }
 
@@ -121,6 +124,7 @@ impl ClassRefusal {
             Self::UnavailableOnPlatform => "unavailable_on_platform",
             Self::NotPermitted => "not_permitted",
             Self::SystemFailed => "system_failed",
+            Self::TakenLower => "taken_lower",
         }
     }
 }

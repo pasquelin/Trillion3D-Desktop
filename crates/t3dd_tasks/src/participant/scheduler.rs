@@ -14,9 +14,8 @@ use t3dd_alloc::{CacheAligned, declare_account};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
-    CpuTopology, EnergyState, FAST_LEVEL_MIN_CAPACITY, LevelRatioReading, Placement, SystemKind,
-    ThreadClass, WorkerPlan, WorkerRules, level_ratio_participants, placement_rule, plan_workers,
-    worker_placement,
+    CpuTopology, EnergyState, LevelRatioReading, Placement, SystemKind, ThreadClass, WorkerPlan,
+    WorkerRules, level_ratio_participants, placement_rule, plan_workers, worker_placement,
 };
 
 use super::attached::{AttachedRole, AttachedThread, attach};
@@ -197,36 +196,6 @@ fn per_place(count: Count, places: usize, per: u32, least: u32) -> NonZeroUsize 
     NonZeroUsize::new(wanted as usize).unwrap_or(NonZeroUsize::MIN)
 }
 
-/// Whether the service family steals in the bands of a frame (`service_helps_rule`): its
-/// cores are fast — one level, or levels of known capacity all near the fastest.
-fn service_helps_rule(topology: &CpuTopology) -> bool {
-    if topology.levels_in_use() <= 1 {
-        return true;
-    }
-    topology.capacities_given()
-        && topology
-            .levels()
-            .iter()
-            .filter(|level| level.cores_permitted > 0)
-            .all(|level| {
-                level
-                    .capacity
-                    .is_some_and(|capacity| capacity >= FAST_LEVEL_MIN_CAPACITY)
-            })
-}
-
-/// The class of the service family (`service_class_rule`, TM-1): with slower levels, `idle`
-/// under macOS, where the measure read it, `economy` elsewhere; `standard` on one level.
-fn service_class_rule(topology: &CpuTopology) -> ThreadClass {
-    if topology.levels_in_use() <= 1 {
-        ThreadClass::Standard
-    } else if SystemKind::current() == SystemKind::MacOs {
-        ThreadClass::Idle
-    } else {
-        ThreadClass::Economy
-    }
-}
-
 /// A choice: `Auto` gives `rule`.
 fn choose(choice: Choice, rule: bool) -> bool {
     match choice {
@@ -274,7 +243,10 @@ fn resolve_all(
         )
     };
     let blocking = resolve(config.max_blocking, plan.blocking).max(1);
-    let service_helps = choose(config.service_helps_frame, service_helps_rule(topology));
+    let service_helps = choose(
+        config.service_helps_frame,
+        crate::commands::service_helps_on(topology),
+    );
     let rule = placement_rule(SystemKind::current(), topology);
     let placement = config.pin_workers.unwrap_or(rule);
     Resolved {
@@ -283,16 +255,13 @@ fn resolve_all(
             service,
             blocking_allowed: blocking,
         },
-        service_class: config
-            .service_class
-            .unwrap_or_else(|| service_class_rule(topology)),
+        service_class: config.service_class.unwrap_or_else(|| {
+            // One rule, written once with the settings (amendment 25 point 6).
+            crate::commands::service_class_rule(SystemKind::current(), topology.levels_in_use())
+        }),
         spin_ratio_service: config
             .spin_ratio_service
-            .unwrap_or(if topology.levels_in_use() >= 2 {
-                0.0
-            } else {
-                1.0
-            }),
+            .unwrap_or_else(|| crate::commands::service_spin_ratio(topology.levels_in_use())),
         service_helps,
         tail_fast_only: choose(
             config.tail_fast_only,
@@ -402,6 +371,7 @@ fn creation_rules(config: &SchedulerConfig) -> CreationRules {
         dedicated: config.dedicated_class,
         peripheral: config.peripheral_class,
         peripheral_clock: config.peripheral_clock_class,
+        audio_fallback: config.realtime_audio_fallback_class,
         stack_bytes_dedicated: config.stack_bytes_dedicated,
         stack_bytes: [config.stack_bytes_frame, config.stack_bytes_service],
         inbox_slots: config.attached_inbox_slots,
@@ -640,6 +610,7 @@ impl Scheduler {
             lanes,
             timers: crate::timer::TimerTable::new(&config.timers),
             jobs: crate::job::JobTable::new(&config.jobs, places, lane_cases),
+            signals: crate::diagnostics::TaskSignals::new(config),
         });
         tune(&shared.tunables, config, &resolved);
         refresh_budgets(&shared);
@@ -827,23 +798,31 @@ impl Scheduler {
     ) -> Result<ApplyReport, TaskError> {
         let shared = &self.shared;
         let before = self.worker_counts();
-        // Under the lock: a worker that reads the topology at the same moment never loses
-        // the new one.
-        let topology_changed = {
-            let mut current = lock(&shared.topology);
-            let changed = *current != *topology;
-            if changed {
-                *current = topology.clone();
-            }
-            changed
-        };
         let resolved = resolve_all(
             config,
             topology,
             shared.threads.occupying(),
             shared.provider.max_threads(),
         );
-        *lock(&shared.plan) = resolved.plan.clone();
+        // The topology and its plan written together, under their two locks taken in the
+        // order of every reader (the plan, then the topology): a worker that reads the
+        // topology at the same moment never loses the new one, and a reader of both never
+        // sees the topology of one call with the plan of another.
+        // The plan copied before the locks; the topology only when it changes, under them —
+        // no reader of these locks is on the path of an image.
+        let plan_now = resolved.plan.clone();
+        let topology_changed = {
+            let mut plan = lock(&shared.plan);
+            let mut current = lock(&shared.topology);
+            // Judged as the dry run of `task.topology.reread` judges it, by one comparison: the
+            // same machine, wherever it came from; a new source is kept all the same.
+            let changed = !current.same_machine(topology);
+            if changed || current.source() != topology.source() {
+                *current = topology.clone();
+            }
+            *plan = plan_now;
+            changed
+        };
         // Each setting at its moment (§9, amendment 6 point 6): what a thread is made with,
         // at its creation; the classes and the placement at the next rest of each thread;
         // `max_dedicated` and the rest at once.
@@ -854,6 +833,13 @@ impl Scheduler {
         // the fast family helping the background).
         let work_before = Family::ALL.map(|family| sleeper_work(shared, family));
         let perf_hint_before = shared.tunables.perf_hint.load(Ordering::Acquire);
+        let epochs = |tunables: &Tunables| {
+            (
+                tunables.class_epoch.load(Ordering::Acquire),
+                tunables.placement_epoch.load(Ordering::Acquire),
+            )
+        };
+        let epochs_before = epochs(&shared.tunables);
         tune(&shared.tunables, config, &resolved);
         if perf_hint_before != config.perf_hint {
             // `task.perf_hint` at once (amendment 7 point 3): off closes the session, on
@@ -867,7 +853,14 @@ impl Scheduler {
                 .placement_epoch
                 .fetch_add(1, Ordering::AcqRel);
         }
+        if epochs(&shared.tunables) != epochs_before {
+            // A class or a placement changed: every worker asleep is woken to take it at its
+            // rest, rather than keep the old one, shown by `task.thread.list` and
+            // `task.worker.list`, until work comes to it.
+            crate::sleep::wake_all(shared);
+        }
         refresh_budgets(shared);
+        shared.signals.configure(config);
         shared.throttle.configure(shared, config.throttle);
         shared.graphs.tunables.apply(&config.graph);
         shared.timers.apply(&config.timers);
@@ -903,7 +896,19 @@ impl Scheduler {
                 notify(shared, family, 0);
             }
         }
+        // The numbers that run, not those asked: a growth that failed part way tells what
+        // it reached.
+        let applied = self.worker_counts();
+        if applied != before {
+            shared.signals.raise(
+                crate::diagnostics::Signal::WorkersChanged,
+                crate::diagnostics::pair_word(applied.frame, applied.service),
+            );
+        }
         if topology_changed {
+            shared
+                .signals
+                .raise(crate::diagnostics::Signal::TopologyChanged, 0);
             shared.throttle.ask_measure(shared);
             for family in Family::ALL {
                 prewake(shared, family, 1);
@@ -1328,7 +1333,7 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     // The run closed, then the look at the shelf: a barrier between, as the post on the shelf
     // has between its write and its look (amendment 10 point 5).
     core::sync::atomic::fence(Ordering::SeqCst);
-    if before == Ok(1) && shared.globals.len(Shelf::DeferredForFrame) > 0 {
+    if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
     }
 }
