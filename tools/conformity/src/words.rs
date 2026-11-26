@@ -92,7 +92,7 @@ pub struct Joined {
 impl Joined {
     /// The words `words`, joined.
     pub fn of(words: &[Word]) -> Self {
-        let mut text = String::new();
+        let mut text = String::with_capacity(words.iter().map(|word| word.text.len()).sum());
         let mut bounds = Vec::with_capacity(words.len());
         for word in words {
             bounds.push((text.len(), 0));

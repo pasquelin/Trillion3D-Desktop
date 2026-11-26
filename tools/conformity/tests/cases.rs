@@ -109,7 +109,7 @@ fn every_case_gets_its_verdict_from_the_tool() -> Result<(), String> {
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let next = AtomicUsize::new(0);
     let mut faults: Vec<(usize, String)> = std::thread::scope(|scope| {
-        let running: Vec<_> = (0..cores.min(cases.len()).max(1))
+        let running: Vec<_> = (0..cores)
             .map(|_| {
                 let (scratch, cases, next) = (&scratch, &cases, &next);
                 scope.spawn(move || {

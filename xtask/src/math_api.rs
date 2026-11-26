@@ -137,18 +137,14 @@ pub struct MathApiReport {
 
 /// Checks the source of the maths crate under `source`.
 ///
-/// Each file is read twice, one at a time: once for the traits the crate keeps to itself,
-/// wherever they are defined, then once for its signatures. No more than one file is held at a
-/// time, with what `proc-macro2` keeps for its positions.
+/// Each file is read once, one at a time, with what `proc-macro2` keeps for its positions: for
+/// the traits the crate keeps to itself and for its signatures. A trait may be defined in a
+/// file read after one of its implementations: what an implementation of a trait shows is kept
+/// with the name of that trait, and let go once every file is read when the trait is private.
 pub fn check(source: &Path) -> Result<MathApiReport> {
     let files = rust_files(source)?;
     let mut private_traits = Vec::new();
-    for file in &files {
-        with_rust_file(file, |parsed| {
-            private_traits_of(&parsed.items, &mut private_traits);
-        })?;
-    }
-    let mut report = MathApiReport::default();
+    let mut found = Vec::new();
     for file in &files {
         let shown = file
             .strip_prefix(source)
@@ -157,20 +153,32 @@ pub fn check(source: &Path) -> Result<MathApiReport> {
             .map(|component| component.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
-        report.files += 1;
         with_rust_file(file, |parsed| {
+            private_traits_of(&parsed.items, &mut private_traits);
             let aliases = library_names(&parsed.items);
             let mut reader = Reader {
                 file: &shown,
                 aliases: &aliases,
-                private_traits: &private_traits,
-                exposed: &mut report.exposed,
+                implemented: None,
+                found: &mut found,
                 line: 0,
             };
             reader.items(&parsed.items);
         })?;
     }
-    Ok(report)
+    let exposed = found
+        .into_iter()
+        .filter(|(implemented, _)| {
+            implemented
+                .as_ref()
+                .is_none_or(|name| !private_traits.contains(name))
+        })
+        .map(|(_, exposed)| exposed)
+        .collect();
+    Ok(MathApiReport {
+        files: files.len(),
+        exposed,
+    })
 }
 
 /// What `read` draws from the file of Rust `file`, read as a tree of `syn`. The tree is let go
@@ -224,7 +232,7 @@ pub fn rust_files(folder: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// The file of Rust source `file`, parsed.
-pub fn parse_rust_file(file: &Path) -> Result<syn::File> {
+fn parse_rust_file(file: &Path) -> Result<syn::File> {
     let text = fs::read_to_string(file).map_err(Error::io("read", file))?;
     syn::parse_file(&text).map_err(|error| Error::Failed {
         message: format!("cannot read `{}` as Rust: {error}", file.display()),
@@ -400,9 +408,11 @@ pub fn public(visibility: &Visibility) -> bool {
 struct Reader<'r> {
     file: &'r str,
     aliases: &'r [(String, String)],
-    /// The traits of the crate that are not public.
-    private_traits: &'r [String],
-    exposed: &'r mut Vec<Exposed>,
+    /// The trait of the implementation being read, by its last name; `None` outside an
+    /// implementation of a trait.
+    implemented: Option<String>,
+    /// The signatures found, each with the trait of its implementation.
+    found: &'r mut Vec<(Option<String>, Exposed)>,
     /// The line of the item being read.
     line: u32,
 }
@@ -446,12 +456,15 @@ impl Reader<'_> {
     /// Records `item` as naming `found`, when it names a library.
     fn record(&mut self, found: Option<String>, item: &str) {
         if let Some(library) = found {
-            self.exposed.push(Exposed {
-                file: self.file.to_owned(),
-                item: item.to_owned(),
-                line: self.line,
-                library,
-            });
+            self.found.push((
+                self.implemented.clone(),
+                Exposed {
+                    file: self.file.to_owned(),
+                    item: item.to_owned(),
+                    line: self.line,
+                    library,
+                },
+            ));
         }
     }
 
@@ -556,8 +569,8 @@ impl Reader<'_> {
                     let mut inner = Reader {
                         file: self.file,
                         aliases: &aliases,
-                        private_traits: self.private_traits,
-                        exposed: self.exposed,
+                        implemented: None,
+                        found: self.found,
                         line: self.line,
                     };
                     inner.items(items);
@@ -604,16 +617,20 @@ impl Reader<'_> {
     /// An implementation: a header that names a library (the type or the trait of a trait
     /// implementation, the generic parameters and their `where` clause of any), its associated
     /// types and constants, and its methods. Every item of a trait implementation is public
-    /// when its header is; an inherent one shows its public items.
+    /// when its header is; an inherent one shows its public items. What it shows is found with
+    /// the name of its trait: [`check`] lets it go when the trait is private.
     fn implementation(&mut self, implementation: &syn::ItemImpl) {
-        let private_trait = implementation.trait_.as_ref().is_some_and(|(path, _)| {
-            path.segments
-                .last()
-                .is_some_and(|last| self.private_traits.contains(&last.ident.to_string()))
-        });
-        if private_trait {
-            return;
-        }
+        self.implemented = implementation
+            .trait_
+            .as_ref()
+            .and_then(|(path, _)| path.segments.last())
+            .map(|last| last.ident.to_string());
+        self.implementation_parts(implementation);
+        self.implemented = None;
+    }
+
+    /// The header and the items of `implementation`, as [`Reader::implementation`] reads them.
+    fn implementation_parts(&mut self, implementation: &syn::ItemImpl) {
         let mut header = None;
         if let Some((path, _)) = &implementation.trait_ {
             visit_type(&implementation.self_ty, self.aliases, &mut header);

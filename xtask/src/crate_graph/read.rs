@@ -5,17 +5,14 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use conformity_check::crate_map::table_rows;
+// The table of crates, the authority on the layer of a crate, is named once, with the
+// generator of the map, in the conformity package.
+use conformity_check::crate_map::{CRATE_TABLE, table_rows};
 
 use crate::error::{Error, Result};
 
 /// Directory, under the workspace root, that holds the layered crates of the engine.
 pub const ENGINE_DIRECTORY: &str = "crates";
-
-// The table of crates, under the workspace root: one line per crate, columns separated by
-// tabulations. It is the authority on the layer of a crate. Named once, with the generator of
-// the map, in the conformity package, and known by that one name.
-use conformity_check::crate_map::CRATE_TABLE;
 
 /// Column of the table that holds the layer of the crate, counted from zero.
 const TABLE_LAYER_COLUMN: usize = 2;

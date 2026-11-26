@@ -4,13 +4,13 @@
 use std::fmt;
 use std::path::PathBuf;
 
+use conformity_check::crate_map::CRATE_TABLE;
+
 use crate::document;
 use crate::workspace::{DependencyKind, MANIFEST, PROJECT_METADATA_TABLE};
 use serde_json::Value;
 
 use super::modules::{FACT_LEAST_SEGMENTS, FACT_LONGEST_NAME, FACT_SEPARATOR, MARKS};
-use conformity_check::crate_map::CRATE_TABLE;
-
 use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LOCK_FILE};
 
 /// The name the report gives the owner of a domain of the foundation or of the tools.
