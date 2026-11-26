@@ -17,7 +17,7 @@ use crate::{all_values, builder, registry_with, run, value};
 fn all_within_bounds(registry: &SettingsRegistry, machine: &str) {
     for (_, set) in crate::sets::ALL_SETS
         .iter()
-        .chain(&[("setting", &t3dd_settings::REGISTRY_SET)])
+        .chain(&[("setting", t3dd_settings::RegistrySettings::DECL)])
     {
         let Some(current) = registry.current(set, None) else {
             panic!("{} is present", set.type_name);

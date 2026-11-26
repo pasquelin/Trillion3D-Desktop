@@ -34,12 +34,6 @@ pub struct UserFilePlace {
 }
 
 impl UserFilePlace {
-    /// A shipped game: the file of the player at the root of the storage of the user, which
-    /// the host maps to `<studio>/<game>` in the folder of configuration of the user.
-    pub fn shipped() -> Option<Self> {
-        StoragePath::new(StorageRoot::User, PLAYER_FILE_NAME).map(|file| Self { file })
-    }
-
     /// A host of development (editor, tool, game launched by the tool): one file per
     /// project, under `dev_dir` (`setting.dev_user_dir`) in the storage of the user, never
     /// in the project. `project` is the identity of the project, one segment of a path.

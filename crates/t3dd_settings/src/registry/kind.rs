@@ -5,7 +5,7 @@ use t3dd_base::ColorSpace;
 use t3dd_math::{Vec3, Vec4};
 use t3dd_reflect::{FieldDesc, NumericRange, Reflected, TypeDesc, TypeKind, ValueKind};
 
-use crate::value::SettingValue;
+use crate::value::{SettingValue, lanes_of};
 
 /// The kind of one value of a setting.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -114,10 +114,14 @@ fn scalar_of(desc: &TypeDesc) -> Option<ScalarKind> {
         return Some(ScalarKind::ColorSpace);
     }
     if desc.same_type(<Vec3 as Reflected>::TYPE_DESC) {
-        return Some(ScalarKind::Vector { lanes: 3 });
+        return Some(ScalarKind::Vector {
+            lanes: u8::try_from(lanes_of::<Vec3>()).ok()?,
+        });
     }
     if desc.same_type(<Vec4 as Reflected>::TYPE_DESC) {
-        return Some(ScalarKind::Vector { lanes: 4 });
+        return Some(ScalarKind::Vector {
+            lanes: u8::try_from(lanes_of::<Vec4>()).ok()?,
+        });
     }
     Some(match desc.value_kind {
         ValueKind::Bool => ScalarKind::Bool,

@@ -513,7 +513,8 @@ fn today() -> String {
     String::from_utf8_lossy(&text[..DATE_BYTES]).into_owned()
 }
 
-/// The bytes of a date at the head of a UTC time written as text: `2026-11-24`.
+/// Fixed (standard): the bytes of a date at the head of a UTC time written as text, the
+/// calendar date of ISO 8601 (`2026-11-24`).
 const DATE_BYTES: usize = 10;
 
 /// The end applied of `setting.user.save`, at S2: the profile marked written when nothing
