@@ -207,9 +207,7 @@ fn refused_identifier(identifier: &str, reading: Reading, words: &mut Words) -> 
 /// a unit: the name followed by more letters in the word, the name or its plural followed by a
 /// word of the system, or the name followed by a word joined by its capital.
 fn system_of_unit(words: &Words, at: usize) -> bool {
-    if at >= words.count() {
-        return false;
-    }
+    // Past the last word, the word is empty: it names nothing.
     let text = words.word(at);
     let glued = text.starts_with(SHARED_UNIT) && text != SHARED_UNIT && text != SHARED_UNIT_PLURAL;
     let ends_with_name = text.ends_with(SHARED_UNIT) || text.ends_with(SHARED_UNIT_PLURAL);
@@ -261,12 +259,12 @@ fn admitted(word: &str, joined: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vocabulary_patterns::pattern;
 
     /// The first refused identifier of `text`, cut into buffers of its own.
     fn refused_alone(text: &str, reading: Reading) -> Option<String> {
         refused(text, reading, &mut Words::default())
     }
-    use crate::vocabulary_patterns::pattern;
 
     /// The root at `index`, from the patterns.
     fn root(index: usize) -> &'static str {

@@ -31,7 +31,7 @@ pub fn identifiers(text: &str) -> impl Iterator<Item = (usize, &str)> {
 }
 
 /// Where one word lies in the joined text of its identifier.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct Bounds {
     /// Where it starts and ends.
     start: usize,
@@ -88,12 +88,10 @@ impl Words {
                 };
                 if let Some(by_case) = cut {
                     let word_start = self.text.len();
-                    self.text.extend(
-                        part.get(start..at)
-                            .unwrap_or_default()
-                            .chars()
-                            .map(|character| character.to_ascii_lowercase()),
-                    );
+                    self.text.push_str(part.get(start..at).unwrap_or_default());
+                    if let Some(word) = self.text.get_mut(word_start..) {
+                        word.make_ascii_lowercase();
+                    }
                     self.words.push(Bounds {
                         start: word_start,
                         end: self.text.len(),
