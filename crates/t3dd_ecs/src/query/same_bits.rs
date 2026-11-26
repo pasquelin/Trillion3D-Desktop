@@ -240,51 +240,11 @@ same_bits_tuples!(
     H h_left h_right
 );
 
-impl SameBits for Vec3 {
-    #[inline]
-    fn same_bits(&self, other: &Self) -> bool {
-        self.x.same_bits(&other.x) & self.y.same_bits(&other.y) & self.z.same_bits(&other.z)
-    }
-}
-
-impl SameBits for Vec4 {
-    #[inline]
-    fn same_bits(&self, other: &Self) -> bool {
-        self.x.same_bits(&other.x)
-            & self.y.same_bits(&other.y)
-            & self.z.same_bits(&other.z)
-            & self.w.same_bits(&other.w)
-    }
-}
-
-impl SameBits for Quat {
-    #[inline]
-    fn same_bits(&self, other: &Self) -> bool {
-        self.x.same_bits(&other.x)
-            & self.y.same_bits(&other.y)
-            & self.z.same_bits(&other.z)
-            & self.w.same_bits(&other.w)
-    }
-}
-
-impl SameBits for Mat3 {
-    #[inline]
-    fn same_bits(&self, other: &Self) -> bool {
-        self.x_axis.same_bits(&other.x_axis)
-            & self.y_axis.same_bits(&other.y_axis)
-            & self.z_axis.same_bits(&other.z_axis)
-    }
-}
-
-impl SameBits for Mat4 {
-    #[inline]
-    fn same_bits(&self, other: &Self) -> bool {
-        self.x_axis.same_bits(&other.x_axis)
-            & self.y_axis.same_bits(&other.y_axis)
-            & self.z_axis.same_bits(&other.z_axis)
-            & self.w_axis.same_bits(&other.w_axis)
-    }
-}
+same_bits_by_parts!(fields Vec3 { x, y, z });
+same_bits_by_parts!(fields Vec4 { x, y, z, w });
+same_bits_by_parts!(fields Quat { x, y, z, w });
+same_bits_by_parts!(fields Mat3 { x_axis, y_axis, z_axis });
+same_bits_by_parts!(fields Mat4 { x_axis, y_axis, z_axis, w_axis });
 
 impl SameBits for WorldPosition {
     #[inline]
