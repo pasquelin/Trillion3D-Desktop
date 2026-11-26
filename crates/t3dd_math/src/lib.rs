@@ -14,6 +14,16 @@
 //! No public signature of this crate names the library underneath: changing it touches this
 //! crate only.
 //!
+//! # Dimensions
+//!
+//! The dimensions of the crate's types are constants of the crate. [`AXES`], [`VEC4_AXES`],
+//! [`QUAT_PARTS`], [`MAT3_TERMS`], [`MAT4_TERMS`], [`AFFINE_TERMS`] and [`FRUSTUM_PLANES`]
+//! are the lengths of the arrays its public signatures take or give; [`AFFINE_COLUMNS`],
+//! [`PLANE_TERMS`] and [`SPHERE_TERMS`] are the columns of an affine transform and the terms of
+//! a plane and of a sphere, for a crate that writes these forms as arrays; and, in [`draw`],
+//! [`draw::BLOCK_WORDS`] is the length of the block [`draw::block`] gives. Another crate that
+//! writes such an array reads them, never the number.
+//!
 //! # Positions of the world
 //!
 //! Positions stay absolute, in `f64` ([`WorldPosition`]); transforms on the processor side
@@ -52,6 +62,7 @@
 mod aligned;
 pub mod color;
 pub mod draw;
+mod fixed;
 pub mod lanes;
 mod packed;
 pub mod projection;
@@ -63,6 +74,10 @@ mod volume;
 mod world;
 
 pub use aligned::{Affine, Vec3A};
+pub use fixed::{
+    AFFINE_COLUMNS, AFFINE_TERMS, AXES, FRUSTUM_PLANES, MAT3_TERMS, MAT4_TERMS, PLANE_TERMS,
+    QUAT_PARTS, SPHERE_TERMS, VEC4_AXES,
+};
 pub use lanes::SeriesLengthError;
 pub use stored::{Mat3, Mat4, Quat, Vec3, Vec4};
 pub use volume::{Aabb, Frustum, Plane, Ray, Sphere};

@@ -68,6 +68,12 @@ impl NameKey {
             Err(_) => "",
         }
     }
+
+    /// The `NAME_KEY_MAX_BYTES` bytes of the key in place, zeros after its text: two keys are
+    /// equal exactly when their bytes are, a name never holding a zero byte.
+    pub const fn padded_bytes(&self) -> [u8; NAME_KEY_MAX_BYTES] {
+        self.bytes
+    }
 }
 
 /// Fixed (format): the longest name of the engine made of segments joined by dots (a
@@ -471,6 +477,20 @@ mod tests {
             key.as_str().len()
         }
         assert_eq!(text_len(&NameKey::new("studio_log")?), "studio_log".len());
+        Ok(())
+    }
+
+    #[test]
+    fn name_keys_are_equal_exactly_when_their_bytes_are() -> Outcome {
+        // The same text, a prefix of it, another text of the same length, the longest key.
+        let longest = "a".repeat(NAME_KEY_MAX_BYTES);
+        let texts = ["studio", "studio_log", "stud", "studia", longest.as_str()];
+        for left in texts {
+            for right in texts {
+                let (left, right) = (NameKey::new(left)?, NameKey::new(right)?);
+                assert_eq!(left == right, left.padded_bytes() == right.padded_bytes());
+            }
+        }
         Ok(())
     }
 

@@ -22,12 +22,19 @@ use crate::entity::world::World;
 use crate::event::{EventKey, EventValues};
 use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
+use crate::stage::GraphSlot;
 use crate::storage::StoreOp;
 
 /// A writer registered with a world (`World::add_writer`): its rank in the table of writers,
-/// stable while the world lives.
+/// and the generation of that place, which moves when its writer is retired: an identity kept
+/// by an old node, or through the low-level writes, is found stale (`ecs.stale`), never
+/// another's writer (docs/design/ecs.md amendment 24 point 13).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
-pub struct WriterId(pub(crate) u32);
+pub struct WriterId(pub(crate) u32, pub(crate) u32);
+
+/// Fixed (structure): the system of a writer retired (`World::retire_writers`): a rank no graph
+/// gives, its place free for the next writer.
+const RETIRED: SystemId = SystemId(t3dd_tasks::NodeRank(u32::MAX));
 
 /// The generation a pending entity is written with in a field of a value, past that of
 /// `EntityHandle::DANGLING` (index `u32::MAX`, generation 1): a pending entity of rank `r`
@@ -350,9 +357,15 @@ pub(crate) mod round {
     pub(crate) const APPLIED: u32 = 2;
 }
 
-/// A system that writes deferred changes: its lanes, its cases, its round.
+/// A system that writes deferred changes: its lanes, its cases, its round. A writer is the
+/// one of a node of one graph, found by (graph, rank): two graphs bound at once never share
+/// one (docs/design/ecs.md amendment 24 point 12).
 pub(crate) struct Writer {
     pub(crate) system: SystemId,
+    /// The graph of its node.
+    pub(crate) graph: GraphSlot,
+    /// The generation of its place: one more each time its writer is retired.
+    pub(crate) generation: u32,
     pub(crate) lanes: Vec<Lane>,
     pub(crate) cases: AtomicRefCell<BlockOutput<BlockSpan>>,
     /// The number of the round, one more at each `begin_writes`.
@@ -371,6 +384,29 @@ pub(crate) struct WriterTable {
     pub(crate) order: Vec<u32>,
     /// The lanes of each writer: the participants of the scheduler.
     pub(crate) lanes: u32,
+}
+
+impl WriterTable {
+    /// The writer `id` names, if it still lives: `UnknownType` past the table, `Stale` when
+    /// it was retired or its place given to another. One comparison: a retirement moves the
+    /// generation of the place.
+    pub(crate) fn live(&self, id: WriterId) -> Result<&Writer, EcsError> {
+        let writer = self.writers.get(id.index()).ok_or(EcsError::UnknownType)?;
+        if writer.generation != id.1 {
+            return Err(EcsError::Stale);
+        }
+        Ok(writer)
+    }
+
+    /// The place and the generation of the writer of the node of rank `system` of the graph
+    /// `graph`, if one is registered.
+    fn find(&self, graph: GraphSlot, system: SystemId) -> Option<(usize, u32)> {
+        self.writers
+            .iter()
+            .enumerate()
+            .find(|(_, writer)| writer.system == system && writer.graph == graph)
+            .map(|(at, writer)| (at, writer.generation))
+    }
 }
 
 /// What the world holds of the deferred changes, shared with the nodes.
@@ -482,11 +518,57 @@ impl DeferredCells {
     }
 }
 
+impl DeferredCells {
+    /// The writer of the node of rank `system` of the graph `graph`, if one is registered:
+    /// what a node of a system checks when it is bound (lot L6a). `Busy` while the table is
+    /// borrowed.
+    pub(crate) fn writer_of(
+        &self,
+        graph: GraphSlot,
+        system: SystemId,
+    ) -> Result<Option<WriterId>, EcsError> {
+        if system == RETIRED {
+            return Ok(None);
+        }
+        let table = self.writers.try_borrow().map_err(|_| EcsError::Busy)?;
+        Ok(table
+            .find(graph, system)
+            .and_then(|(at, generation)| Some(WriterId(u32::try_from(at).ok()?, generation))))
+    }
+
+    /// Drops the round of `writer` alone: what it recorded since its `begin_writes`, the other
+    /// writers untouched (a system run alone that failed, lot L6a). Out of an application.
+    pub(crate) fn drop_round(&self, writer: WriterId) -> Result<(), EcsError> {
+        let table = self.writers.try_borrow().map_err(|_| EcsError::Busy)?;
+        let writer = table.live(writer)?;
+        for lane in &writer.lanes {
+            lane.log
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?
+                .clear();
+            lane.clear_values();
+        }
+        writer.sent.store(false, Ordering::Release);
+        writer.state.store(round::IDLE, Ordering::Release);
+        Ok(())
+    }
+}
+
 impl World {
-    /// Registers a system that writes deferred changes, of rank `system` in the graph of its
-    /// step: its lanes, one per participant (`set_lanes`), and its output by block. Out of a
-    /// step, when a graph is bound; a system registered again keeps its writer.
+    /// Registers a system that writes deferred changes, of rank `system` in the graph 0: its
+    /// lanes, one per participant (`set_lanes`), and its output by block. Out of a step, when a
+    /// graph is bound; a system registered again keeps its writer. The API of low level of the
+    /// graph 0; `prepare_systems` (lot L6a) registers the writers of any graph.
     pub fn add_writer(&mut self, system: SystemId) -> Result<WriterId, EcsError> {
+        self.add_graph_writer(GraphSlot::default(), system)
+    }
+
+    /// Registers the writer of the node of rank `system` of the graph `graph`, as `add_writer`.
+    pub(crate) fn add_graph_writer(
+        &mut self,
+        graph: GraphSlot,
+        system: SystemId,
+    ) -> Result<WriterId, EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
@@ -498,31 +580,100 @@ impl World {
             .writers
             .try_borrow_mut()
             .map_err(|_| EcsError::Busy)?;
-        if let Some(found) = table
-            .writers
-            .iter()
-            .position(|writer| writer.system == system)
-        {
-            return Ok(WriterId(u32::try_from(found).map_err(|_| EcsError::Full)?));
+        // The rank of a writer retired is no rank of a graph.
+        if system == RETIRED {
+            return Err(EcsError::Full);
         }
-        let id = u32::try_from(table.writers.len()).map_err(|_| EcsError::Full)?;
+        if let Some((found, generation)) = table.find(graph, system) {
+            let index = u32::try_from(found).map_err(|_| EcsError::Full)?;
+            return Ok(WriterId(index, generation));
+        }
         let lanes = table.lanes.max(1);
-        table.writers.push(Writer {
+        let mut writer = Writer {
             system,
+            graph,
+            generation: 0,
             lanes: (0..lanes).map(|_| Lane::new(types, events)).collect(),
             cases: AtomicRefCell::new(BlockOutput::with_capacity(0, BlockSpan::default)),
             round: AtomicU32::new(0),
             state: AtomicU32::new(round::IDLE),
             sent: AtomicBool::new(false),
-        });
+        };
+        // The place of a writer retired is taken first: the table never grows past the writers
+        // the graphs name at once.
+        let (id, generation) = match table
+            .writers
+            .iter()
+            .position(|writer| writer.system == RETIRED)
+        {
+            Some(free) => {
+                let id = u32::try_from(free).map_err(|_| EcsError::Full)?;
+                let mut generation = 0;
+                if let Some(slot) = table.writers.get_mut(free) {
+                    // The place given back keeps the generation its retirement moved: an
+                    // identity kept of the writer before is stale.
+                    generation = slot.generation;
+                    writer.generation = generation;
+                    *slot = writer;
+                }
+                (id, generation)
+            }
+            None => {
+                let id = u32::try_from(table.writers.len()).map_err(|_| EcsError::Full)?;
+                table.writers.push(writer);
+                (id, 0)
+            }
+        };
         let WriterTable { writers, order, .. } = &mut *table;
         let at = order.partition_point(|&other| {
             writers
                 .get(usize::try_from(other).unwrap_or(usize::MAX))
-                .is_some_and(|other| other.system < system)
+                .is_some_and(|other| (other.system, other.graph) < (system, graph))
         });
         order.insert(at, id);
-        Ok(WriterId(id))
+        Ok(WriterId(id, generation))
+    }
+
+    /// Retires the writers of the graph `graph` whose system `keep` refuses, when they wait for
+    /// nothing (no record to apply, no command sent for the boundary): the graph prepared no
+    /// longer names them (`prepare_systems`, lot L6a). A retired writer gives its lanes back
+    /// and leaves the order of application; its place in the table stays, so that the identity
+    /// of every other writer, held by the nodes of the graphs still bound, never changes, and
+    /// the next writer registered takes it. A writer that still waits stays, and goes at a
+    /// later preparation. Out of a step.
+    pub(crate) fn retire_writers(
+        &mut self,
+        graph: GraphSlot,
+        keep: impl Fn(SystemId) -> bool,
+    ) -> Result<(), EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        let mut table = self
+            .cells
+            .deferred
+            .writers
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?;
+        let WriterTable { writers, order, .. } = &mut *table;
+        for (at, writer) in writers.iter_mut().enumerate() {
+            let state = writer.state.load(Ordering::Acquire);
+            let idle = state == round::IDLE
+                || (state == round::APPLIED && !writer.sent.load(Ordering::Acquire));
+            if writer.system == RETIRED || writer.graph != graph || keep(writer.system) || !idle {
+                continue;
+            }
+            writer.system = RETIRED;
+            // Every identity kept of it is stale from now: the low-level writes and the nodes
+            // compare the generation alone.
+            writer.generation = writer.generation.wrapping_add(1);
+            writer.lanes = Vec::new();
+            *writer.cases.get_mut() = BlockOutput::with_capacity(0, BlockSpan::default);
+            writer.state.store(round::IDLE, Ordering::Release);
+            let id = u32::try_from(at).map_err(|_| EcsError::Full)?;
+            order.retain(|&other| other != id);
+        }
+        Ok(())
     }
 
     /// Gives every writer `participants` lanes: the participants of the scheduler read at
@@ -542,7 +693,11 @@ impl World {
             .map_err(|_| EcsError::Busy)?;
         table.lanes = table.lanes.max(participants);
         let wanted = usize::try_from(table.lanes).map_err(|_| EcsError::Full)?;
-        for writer in &mut table.writers {
+        for writer in table
+            .writers
+            .iter_mut()
+            .filter(|writer| writer.system != RETIRED)
+        {
             while writer.lanes.len() < wanted {
                 writer.lanes.push(Lane::new(types, events));
             }

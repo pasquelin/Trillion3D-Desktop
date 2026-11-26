@@ -23,8 +23,12 @@
 //!   (groups by key), rows in order: it depends only on the changes applied, never on the
 //!   size of the chunks, the workers or the cutting.
 //!
-//! A query reads and writes the types of a column of the archetypes; a keyed type, a link or
-//! a marker is filtered by `With` and `Without`.
+//! A query reads and writes the types of a column of the archetypes; it reads a keyed type
+//! (lot L6a): `&T` by handle (`get`), `Option<&T>` by handle and row by row, its value found by
+//! the entity of the row; it never writes one (its store is one cell the tasks of a node would
+//! share). A link or a marker is filtered by `With` and `Without`. A row is written by its
+//! handle through `get_mut`. A tracked write compares the bits of the values (`SameBits`), not
+//! their equality: a NaN written back with its own bits marks nothing.
 //!
 //! ```
 //! # use t3dd_ecs::query::{QueryState, RowsChanged};
@@ -52,12 +56,15 @@
 mod access;
 mod fetch;
 mod filter;
+mod same_bits;
 mod state;
 mod walk;
 mod write;
 
 pub use access::{AccessMode, RowAccess};
 pub use filter::{AnyRowsChanged, Enabled, RowFilter, RowsChanged, With, Without};
+pub use same_bits::SameBits;
+pub(crate) use same_bits::same_bits_by_parts;
 pub use state::QueryState;
 pub use walk::{ChunkView, GroupInfo, GroupIter, GroupView, Query, QueryRun};
 pub use write::{ChunkWrite, RowRef, TrackedMut};

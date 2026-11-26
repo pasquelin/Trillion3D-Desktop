@@ -3,6 +3,7 @@
 use core::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
 use crate::aligned::Vec3A;
+use crate::fixed::{AXES, HALF, MAT3_TERMS, MAT4_TERMS, QUAT_PARTS, VEC4_AXES};
 use crate::packed::{self, Lane};
 use crate::transcendental;
 
@@ -23,15 +24,15 @@ pub struct Vec3 {
 }
 
 impl Vec3 {
-    /// All axes zero.
+    /// Fixed (math): all axes zero.
     pub const ZERO: Self = Self::splat(0.0);
-    /// All axes one.
+    /// Fixed (math): all axes one.
     pub const ONE: Self = Self::splat(1.0);
-    /// The unit vector of the first axis.
+    /// Fixed (math): the unit vector of the first axis.
     pub const X: Self = Self::new(1.0, 0.0, 0.0);
-    /// The unit vector of the second axis.
+    /// Fixed (math): the unit vector of the second axis.
     pub const Y: Self = Self::new(0.0, 1.0, 0.0);
-    /// The unit vector of the third axis.
+    /// Fixed (math): the unit vector of the third axis.
     pub const Z: Self = Self::new(0.0, 0.0, 1.0);
 
     /// A vector from its three axes.
@@ -51,14 +52,14 @@ impl Vec3 {
     /// A vector from `[x, y, z]`.
     #[inline]
     #[must_use]
-    pub const fn from_array(v: [f32; 3]) -> Self {
+    pub const fn from_array(v: [f32; AXES]) -> Self {
         Self::new(v[0], v[1], v[2])
     }
 
     /// `[x, y, z]`.
     #[inline]
     #[must_use]
-    pub const fn to_array(self) -> [f32; 3] {
+    pub const fn to_array(self) -> [f32; AXES] {
         [self.x, self.y, self.z]
     }
 
@@ -249,7 +250,7 @@ pub struct Vec4 {
 }
 
 impl Vec4 {
-    /// All axes zero.
+    /// Fixed (math): all axes zero.
     pub const ZERO: Self = Self::new(0.0, 0.0, 0.0, 0.0);
 
     /// A vector from its four axes.
@@ -262,14 +263,14 @@ impl Vec4 {
     /// A vector from `[x, y, z, w]`.
     #[inline]
     #[must_use]
-    pub const fn from_array(v: [f32; 4]) -> Self {
+    pub const fn from_array(v: [f32; VEC4_AXES]) -> Self {
         Self::new(v[0], v[1], v[2], v[3])
     }
 
     /// `[x, y, z, w]`.
     #[inline]
     #[must_use]
-    pub const fn to_array(self) -> [f32; 4] {
+    pub const fn to_array(self) -> [f32; VEC4_AXES] {
         [self.x, self.y, self.z, self.w]
     }
 }
@@ -297,7 +298,7 @@ impl Default for Quat {
 }
 
 impl Quat {
-    /// No rotation.
+    /// Fixed (math): no rotation.
     pub const IDENTITY: Self = Self::from_xyzw(0.0, 0.0, 0.0, 1.0);
 
     /// A quaternion from its four parts, not normalised.
@@ -310,14 +311,14 @@ impl Quat {
     /// A quaternion from `[x, y, z, w]`, not normalised.
     #[inline]
     #[must_use]
-    pub const fn from_array(v: [f32; 4]) -> Self {
+    pub const fn from_array(v: [f32; QUAT_PARTS]) -> Self {
         Self::from_xyzw(v[0], v[1], v[2], v[3])
     }
 
     /// `[x, y, z, w]`.
     #[inline]
     #[must_use]
-    pub const fn to_array(self) -> [f32; 4] {
+    pub const fn to_array(self) -> [f32; QUAT_PARTS] {
         [self.x, self.y, self.z, self.w]
     }
 
@@ -325,7 +326,7 @@ impl Quat {
     #[inline]
     #[must_use]
     pub fn from_axis_angle(axis: Vec3, angle: f32) -> Self {
-        let (sine, cosine) = transcendental::sin_cos_f32(angle * 0.5);
+        let (sine, cosine) = transcendental::sin_cos_f32(angle * HALF);
         Self::from_xyzw(axis.x * sine, axis.y * sine, axis.z * sine, cosine)
     }
 
@@ -455,7 +456,7 @@ impl Quat {
             )
         };
         let part = |i: usize| (a[i] * weight_a + b[i] * weight_b) as f32;
-        Self::from_xyzw(part(0), part(1), part(2), part(3))
+        Self::from_array(core::array::from_fn(part))
     }
 
     #[inline(always)]
@@ -498,7 +499,7 @@ impl Default for Mat3 {
 }
 
 impl Mat3 {
-    /// The identity.
+    /// Fixed (math): the identity.
     pub const IDENTITY: Self = Self::from_cols(Vec3::X, Vec3::Y, Vec3::Z);
 
     /// A matrix from its three columns.
@@ -515,7 +516,7 @@ impl Mat3 {
     /// A matrix from its nine values, column after column.
     #[inline]
     #[must_use]
-    pub const fn from_cols_array(m: [f32; 9]) -> Self {
+    pub const fn from_cols_array(m: [f32; MAT3_TERMS]) -> Self {
         Self::from_cols(
             Vec3::new(m[0], m[1], m[2]),
             Vec3::new(m[3], m[4], m[5]),
@@ -526,7 +527,7 @@ impl Mat3 {
     /// The nine values, column after column.
     #[inline]
     #[must_use]
-    pub const fn to_cols_array(self) -> [f32; 9] {
+    pub const fn to_cols_array(self) -> [f32; MAT3_TERMS] {
         [
             self.x_axis.x,
             self.x_axis.y,
@@ -603,7 +604,7 @@ impl Default for Mat4 {
 }
 
 impl Mat4 {
-    /// The identity.
+    /// Fixed (math): the identity.
     pub const IDENTITY: Self = Self::from_cols(
         Vec4::new(1.0, 0.0, 0.0, 0.0),
         Vec4::new(0.0, 1.0, 0.0, 0.0),
@@ -626,7 +627,7 @@ impl Mat4 {
     /// A matrix from its sixteen values, column after column.
     #[inline]
     #[must_use]
-    pub const fn from_cols_array(m: [f32; 16]) -> Self {
+    pub const fn from_cols_array(m: [f32; MAT4_TERMS]) -> Self {
         Self::from_cols(
             Vec4::new(m[0], m[1], m[2], m[3]),
             Vec4::new(m[4], m[5], m[6], m[7]),
@@ -638,7 +639,7 @@ impl Mat4 {
     /// The sixteen values, column after column.
     #[inline]
     #[must_use]
-    pub const fn to_cols_array(self) -> [f32; 16] {
+    pub const fn to_cols_array(self) -> [f32; MAT4_TERMS] {
         let (x, y, z, w) = (self.x_axis, self.y_axis, self.z_axis, self.w_axis);
         [
             x.x, x.y, x.z, x.w, y.x, y.y, y.z, y.w, z.x, z.y, z.z, z.w, w.x, w.y, w.z, w.w,

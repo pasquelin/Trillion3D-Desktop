@@ -32,35 +32,49 @@ pub trait TransferMath {
     fn decode(self, encoded: f32) -> f32;
 }
 
-/// sRGB: the linear value under which the curve is a straight segment, its slope, the offset
-/// and the exponent of the power part, and the encoded value under which decoding is
-/// straight.
+/// Fixed (standard): the linear value under which sRGB is a straight segment
+/// (IEC 61966-2-1).
 const SRGB_LINEAR_KNEE: f32 = 0.003_130_8;
+/// Fixed (standard): the slope of the straight segment of sRGB (IEC 61966-2-1).
 const SRGB_SLOPE: f32 = 12.92;
+/// Fixed (standard): the offset of the power part of sRGB (IEC 61966-2-1).
 const SRGB_OFFSET: f32 = 0.055;
+/// Fixed (standard): the exponent of the power part of sRGB (IEC 61966-2-1).
 const SRGB_EXPONENT: f32 = 2.4;
+/// Fixed (standard): the encoded value under which decoding sRGB is straight
+/// (IEC 61966-2-1).
 const SRGB_ENCODED_KNEE: f32 = 0.040_45;
 
-/// The perceptual quantiser: its five constants, as SMPTE ST 2084 gives them in fractions.
+/// Fixed (standard): m₁ of the perceptual quantiser, as SMPTE ST 2084 gives it in a fraction.
 const PQ_M1: f32 = 2_610.0 / 16_384.0;
+/// Fixed (standard): m₂ of the perceptual quantiser, as SMPTE ST 2084 gives it in a fraction.
 const PQ_M2: f32 = 2_523.0 / 4_096.0 * 128.0;
+/// Fixed (standard): c₁ of the perceptual quantiser, as SMPTE ST 2084 gives it in a fraction.
 const PQ_C1: f32 = 3_424.0 / 4_096.0;
+/// Fixed (standard): c₂ of the perceptual quantiser, as SMPTE ST 2084 gives it in a fraction.
 const PQ_C2: f32 = 2_413.0 / 4_096.0 * 32.0;
+/// Fixed (standard): c₃ of the perceptual quantiser, as SMPTE ST 2084 gives it in a fraction.
 const PQ_C3: f32 = 2_392.0 / 4_096.0 * 32.0;
 
-/// Hybrid log-gamma: the scene light under which the curve is a square root (1/12), and the
-/// three constants of its logarithmic part, as ITU-R BT.2100 gives them (c is 0.55991073
-/// there; the `f32` nearest to it is written with one digit less).
+/// Fixed (standard): the scene light under which hybrid log-gamma is a square root, 1/12
+/// (ITU-R BT.2100).
 const HLG_KNEE: f32 = 1.0 / HLG_LOG_SCALE;
-/// The factor of the scene light under the square root of the lower part, √(3·E).
+/// Fixed (standard): the factor of the scene light under the square root of the lower part of
+/// hybrid log-gamma, √(3·E) (ITU-R BT.2100).
 const HLG_ROOT_SCALE: f32 = 3.0;
-/// The factor of the scene light inside the logarithm of the upper part, ln(12·E − b); its
-/// inverse is the knee.
+/// Fixed (standard): the factor of the scene light inside the logarithm of the upper part of
+/// hybrid log-gamma, ln(12·E − b); its inverse is the knee (ITU-R BT.2100).
 const HLG_LOG_SCALE: f32 = 12.0;
+/// Fixed (standard): a, the factor of the logarithm of hybrid log-gamma (ITU-R BT.2100).
 const HLG_A: f32 = 0.178_832_77;
+/// Fixed (standard): b, the offset inside the logarithm of hybrid log-gamma, 1 − 4·a
+/// (ITU-R BT.2100).
 const HLG_B: f32 = 0.284_668_92;
+/// Fixed (standard): c, the offset after the logarithm of hybrid log-gamma, 0.5 − a·ln(4·a)
+/// (ITU-R BT.2100 gives 0.55991073; the `f32` nearest to it is written with one digit less).
 const HLG_C: f32 = 0.559_910_7;
-/// The encoded value at the knee: √(3 · 1/12).
+/// Fixed (standard): the encoded value at the knee of hybrid log-gamma, √(3 · 1/12)
+/// (ITU-R BT.2100).
 const HLG_ENCODED_KNEE: f32 = 0.5;
 
 impl TransferMath for TransferCurve {
