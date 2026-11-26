@@ -20,7 +20,7 @@ use crate::registry::error::{BorrowNow, EcsError};
 /// `written_in`.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct NodeSet {
-    ranks: BitSet,
+    pub(crate) ranks: BitSet,
 }
 
 impl NodeSet {
@@ -227,8 +227,10 @@ impl World {
 
     /// The step's write summary: whether the step of versions `step` wrote. For each node of
     /// `executed`, the version of each type it writes (one read each), the first in `step`
-    /// ending the search; then the structure log, from its newest record to the first older
-    /// than the step. A record the log could not take during the step counts as written:
+    /// ending the search; then the resources those nodes write or that were written outside
+    /// the nodes, the clock apart; then the events ranged in the step (one read); then the
+    /// structure log, from its newest record to the first older than the step. A record the
+    /// log could not take during the step counts as written:
     /// never "nothing written" on a real change. O(types written by the nodes that ran), at a
     /// barrier; no write shared by the tasks. A system that writes the same values back by a
     /// tracked slice raises no version: the step stays without writing, and the track may
@@ -240,7 +242,8 @@ impl World {
         written
     }
 
-    /// Whether a type written by a node of `executed`, or a record of the log, is in `step`.
+    /// Whether a type or a resource written by a node of `executed`, an event ranged, or a
+    /// record of the log, is in `step`.
     fn wrote(&self, step: VersionRange, executed: &NodeSet) -> bool {
         let stores = &self.cells.stores;
         for rank in executed.ranks.iter() {
@@ -251,7 +254,15 @@ impl World {
                 }
             }
         }
+        // The resources the nodes that ran write, other than the clock (lot L5).
+        if self.resources_written_in(step, executed) {
+            return true;
+        }
         if self.cells.log_unwritten_until.load(Ordering::Acquire) > step.start.0 {
+            return true;
+        }
+        // An event ranged in the step: its readers have something to read (lot L5).
+        if step.contains(WorldVersion(self.cells.events.ranged())) {
             return true;
         }
         // A log being read elsewhere cannot be: an exclusive node; said written, so that a
@@ -260,9 +271,13 @@ impl World {
     }
 
     /// Leaves the step open without its write summary, after a fault of its run (the port of
-    /// end of the run, on the worker): the world is out of a step, a binding can be taken. Out
-    /// of a step, nothing changes.
+    /// end of the run, on the worker): the world is out of a step, a binding can be taken; the
+    /// deferred changes and the commands the systems of the step recorded are dropped, their
+    /// lanes keep their capacity (lot L5). Out of a step, nothing changes.
     pub fn abandon_step(&mut self) {
+        if self.step.is_some() {
+            self.drop_deferred();
+        }
         self.close_step();
     }
 
@@ -276,6 +291,8 @@ impl World {
             if let Ok(log) = self.cells.log.shared() {
                 log.end_step(self.cells.rules.log_max_bytes);
             }
+            // The queues of the events turn: the next step ranges in its own (lot L5).
+            self.cells.events.next_step();
         }
     }
 

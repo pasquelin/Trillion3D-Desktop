@@ -1,9 +1,10 @@
-//! The machine the tests of the lots L3 and L4 run their worlds on, written once.
+//! The machine the tests of the lots L3, L4 and L5 run their worlds on, written once.
 
 use t3dd_ecs::{EcsFacts, EcsRules};
 
 /// The facts of a machine: a first-level cache of `l1d_bytes`, pages of 4 KiB, 16 GiB
-/// allowed (pages of 4 KiB), memory that returns to the system, a budget of 8 GiB.
+/// allowed (pages of 4 KiB), memory that returns to the system, a budget of 8 GiB, a step of
+/// 120 per second.
 pub fn facts(l1d_bytes: Option<u32>) -> EcsFacts {
     EcsFacts {
         l1d_bytes,
@@ -12,6 +13,7 @@ pub fn facts(l1d_bytes: Option<u32>) -> EcsFacts {
         returns_to_system: true,
         memory_budget_bytes: 8 << 30,
         max_backlog_ticks: 16,
+        step_nanos: 8_333_333,
     }
 }
 

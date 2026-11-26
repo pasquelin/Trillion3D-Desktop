@@ -47,6 +47,10 @@ pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> 
 
 // ----- the files ---------------------------------------------------------------------------
 
+/// The entries of a page at most: the bound of `setting.list_page_size` and of the `limit` of
+/// the calls that page.
+pub(crate) const PAGE_SIZE_MAX: u32 = 10_000;
+
 /// The settings the reading and the writing of the files of settings take.
 #[derive(Clone, PartialEq, Debug)]
 pub struct FileSettings {
@@ -176,7 +180,7 @@ const FILE_FIELDS: &[FieldDesc] = &[
     bounded_u32(
         "list_page_size",
         1,
-        10_000,
+        PAGE_SIZE_MAX as u64,
         Unit::Count("count(entries)"),
         &FieldTexts::documented(
             "How many entries a page of `setting.list` and `setting.search` holds when a call \

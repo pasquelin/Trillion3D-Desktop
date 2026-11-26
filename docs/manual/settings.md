@@ -94,6 +94,75 @@ in their profile. A session value (a test, the CI) changes nothing in the profil
 - **build**: fixed when the program is built; it is read, never written while the program runs,
   and no file can set it.
 
+## Commands
+
+Every setting is read and written by the same commands, from the terminal (`t3dd call`), MCP
+or UTCP; there is never one command per setting. `command.describe` gives the arguments of
+each command; `setting.describe` gives everything about one setting.
+
+**A value is written as on the command line**: JSON when it is JSON (`4`, `true`, `"fast"`,
+`[1, 2]`), a plain text otherwise (`fast`, `24000/1001`), and `auto` for the rule of a default
+that follows the machine. Answers give values back in the same form, as the player's file
+writes them, so an answer can be given back to a command or written in a file as it is.
+
+```
+t3dd call setting.set --args '{"name": "setting.list_page_size", "value": "50"}'
+t3dd call setting.get --args '{"names": ["setting.list_page_size"]}'
+```
+
+| To | Commands |
+|----|----------|
+| find a setting | `setting.search` (by its words), `setting.list` (a page at a time), `setting.describe` (its declaration, its default and why) |
+| read its state | `setting.get` (effective and running value, source, limits; `name@world` for one world; a `prefix` a page at a time, `next` giving the `cursor` of the next page), `setting.source.list` (every source that gives a value), `setting.pending.list` (values waiting for a reload) |
+| try a value | `setting.set` and `setting.clear`: the session, lost when the program closes |
+| keep a player's choice | `setting.user.set`, `setting.user.clear`; user profiles: `setting.user.create`, `setting.user.list`, `setting.user.remove`; `setting.user.save` writes the file now |
+| change the project | `setting.project.set`, `setting.project.clear`; `setting.save` moves values of the session to a file |
+| describe a device | `setting.platform.list`, `setting.platform.create`, `setting.platform.set` (a value, or a limit of the device), `setting.platform.clear`, `setting.platform.remove`, `setting.platform.match.set` and `setting.platform.match.clear` (its conditions), `setting.platform.order.set` |
+| edit the levels | `setting.selector.list`, `setting.profile.list`, `setting.profile.describe`, `setting.profile.diff`, `setting.profile.check`, `setting.profile.create`, `setting.profile.set`, `setting.profile.clear`, `setting.profile.remove` |
+| check another machine | `setting.fact.list`, `setting.machine.check` (what each synthetic machine would run), `setting.get` with `facts` (what another device would run: the facts you give in place of this machine's, nothing changed), `setting.fact.simulate` and `setting.fact.clear` (development only) |
+| look after the files | `setting.file.list`, `setting.file.check`, `setting.file.reload`, `setting.file.migrate`, `setting.file.merge`, `setting.schema.generate`, `setting.get_schema` |
+| compare and move values | `setting.export`, `setting.import`, `setting.diff` |
+| check the declarations | `setting.coverage.check`; `setting.get_fingerprint` for the values that change what a world simulates |
+
+**When a command applies.** A read or a write of the session is applied at the next service
+batch of the main track, in the order the calls arrived, among the other commands that act on
+the whole program: a command that turns a module on, followed by a write of one of its
+settings, keeps that order. The search, the schema and the coverage report answer at once.
+
+**The player's file is written shortly after.** `setting.user.set` changes the value at once
+(the volume changes while you drag the slider); the file is written
+`setting.user_save_delay_ms` after the last change of the profile, once, its former version
+kept; a file that already holds what would be written is left as it is. A script replayed
+never writes the player's file, and a `setting.user.remove` it replays removes nothing. A
+player's file that cannot be read (too big, not text) is set aside under the suffix
+`setting.unreadable_user_file_suffix` and the date, then written anew. `setting.user.remove`
+removes the file of the profile first, its last version kept, then the profile: if the file
+cannot be removed, the profile stays and the answer says why. `setting.file.reload` gives the
+player's values back as the file says them: a change not written yet is dropped, as it is by
+`setting.file.migrate` of a player's file. A user profile that never had a file is not read
+again: its values stay, and its first write makes the file. A change made while the file is
+being read again or migrated wins: that file is not taken in, its write stays due, and the
+answer warns `setting.changed_during_read`.
+
+**Checks that take time run in the background.** `setting.machine.check`, `setting.profile.check`
+and a preview by `setting.get` with `facts` work on a copy, away from the frame; the answer
+comes when the work is done.
+
+**The files of the author keep their form.** A command that writes `settings/project.toml`, a
+platform file or a file of profiles edits only the lines it changes, keeps the comments and the
+order of the file, and keeps the former version (`backup.restore` gives it back). Its value is
+checked by the registry before anything is written. If the file was changed by hand and not read
+again, both changes are taken in, and the answer warns `setting.file_changed_on_disk`. If the
+registry refuses the value once the file is written (its state changed meanwhile), the answer
+is `setting.written_not_applied`: the line stays in the file, read as refused. Two commands on
+the files of the author never run at the same time: the second waits for the first.
+
+**A dry run** of any of them answers what the call would do and writes nothing, files
+included.
+
+A system of a game never sends these commands: something the game changes while it plays is a
+data of the world, not a setting.
+
 ## Reference
 
 The table below is generated from the schema of the engine's settings; it lists the settings

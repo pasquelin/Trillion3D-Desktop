@@ -181,6 +181,9 @@ pub(crate) struct PreparedCall {
     /// The files a run of a step of its job in a dry run would have written: added to the
     /// plan once the step is over, never twice for a step run again.
     pub(crate) staged: Vec<crate::persist::WrittenFile>,
+    /// The files a run of a step of its job in a dry run would have removed: added to the
+    /// plan with the files written, under the same rule.
+    pub(crate) staged_removals: Vec<crate::persist::StoragePath>,
     /// A caller waits for its final answer (`wait_ms`) on the invocation: what node S2 tells
     /// it, the job once started (its `pending` then not sent), or the end of a call that
     /// started none.
@@ -195,14 +198,16 @@ impl PreparedCall {
             outcome: crate::jobs::JobState::Finished,
             plan: None,
             staged: Vec::new(),
+            staged_removals: Vec::new(),
             wait: None,
         }
     }
 
-    /// Adds the files a step that ended well staged to the plan of the dry run.
+    /// Adds the files a step that ended well staged to the plan of the dry run: those it
+    /// writes, then those it removes.
     pub(crate) fn commit_staged(&mut self) {
         let Some(plan) = self.plan.as_deref_mut() else {
-            self.staged.clear();
+            self.clear_staged();
             return;
         };
         for file in self.staged.drain(..) {
@@ -210,6 +215,16 @@ impl PreparedCall {
                 .push(format!("writes {} ({} bytes)", file.path, file.bytes));
             plan.bytes_written = plan.bytes_written.saturating_add(file.bytes);
         }
+        for path in self.staged_removals.drain(..) {
+            plan.changes.push(format!("removes {path}"));
+        }
+    }
+
+    /// Forgets what a step staged: a step run again stages again, a step that failed adds
+    /// nothing.
+    pub(crate) fn clear_staged(&mut self) {
+        self.staged.clear();
+        self.staged_removals.clear();
     }
 }
 

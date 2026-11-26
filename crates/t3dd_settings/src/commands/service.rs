@@ -13,7 +13,8 @@ use t3dd_base::{Nanos, TickIndex};
 use t3dd_reflect::value_as;
 
 use t3dd_command::{
-    CallRequest, CallSource, CallTicket, InvocationId, MAIN_TRACK, Registry, Status, TopicId,
+    CallRequest, CallSource, CallTicket, InvocationId, MAIN_TRACK, Registry, SourceId, Status,
+    TopicId,
 };
 
 use crate::address::{Address, UserProfileId, split_address};
@@ -23,12 +24,16 @@ use crate::commands::topics::{
     SETTING_CHANGED, Words, fact_words, file_words, pending_words, setting_changed_words,
 };
 use crate::decl::Source;
+use crate::fact::{FactSet, FactValue};
+use crate::index::SettingKey;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::types::{
     ClearWhat, ReplyOutcome, SettingTarget, SettingsBatch, SettingsEntry, SettingsReply,
     VersionOut, WriteStatus,
 };
-use crate::registry::{NS_PER_MS, ProfileCompiler, SettingsRegistry};
+use crate::registry::{NS_PER_MS, ProfileCompiler, SettingsError, SettingsRegistry};
+use crate::source::{FileLayer, FileOrigin, PreparedSource, SourceSnapshot};
+use crate::value::SettingValue;
 
 /// The command that writes the file of the player or of one of its profiles.
 const USER_SAVE: &str = "setting.user.save";
@@ -78,8 +83,11 @@ pub struct SettingsService {
     batch: SettingsBatch,
     out: VersionOut,
     compiler: Option<ProfileCompiler>,
-    /// The local source by which the service calls `setting.user.save`.
-    saves: CallSource,
+    /// The identity of the local source by which the service calls `setting.user.save`: the
+    /// facade keeps the source itself and lends it to `start_due_saves`, so that the service,
+    /// lent to S2 to every thread, holds nothing that cannot be shared
+    /// (`docs/design/reglages.md`, amendment 17, point 1).
+    saves: SourceId,
     users: Vec<UserSave>,
     /// The profiles the registry posed itself, taken from it at the end of each entry.
     posed: Vec<UserProfileId>,
@@ -100,12 +108,15 @@ pub struct SettingsService {
     open: bool,
     /// The defaults of the settings of the files, read when their set is not declared.
     defaults: FileSettings,
+    /// The facts a call simulates (`setting.fact.simulate`), each with the value of the
+    /// machine it replaces, given back by `setting.fact.clear`.
+    simulated: Vec<(Box<str>, FactValue)>,
 }
 
 impl SettingsService {
-    /// The service of `registry`, frozen, with the compiler of its profiles and the source of
-    /// calls the facade gives it.
-    pub fn new(registry: SettingsRegistry, compiler: ProfileCompiler, saves: CallSource) -> Self {
+    /// The service of `registry`, frozen, with the compiler of its profiles and the identity of
+    /// the local source of calls the facade keeps for it (`start_due_saves`).
+    pub fn new(registry: SettingsRegistry, compiler: ProfileCompiler, saves: SourceId) -> Self {
         Self {
             registry,
             batch: SettingsBatch::new(),
@@ -123,6 +134,7 @@ impl SettingsService {
             now: Nanos(0),
             open: false,
             defaults: FileSettings::default(),
+            simulated: Vec::new(),
         }
     }
 
@@ -139,27 +151,18 @@ impl SettingsService {
 
     /// The start of a service batch, at `now`: which topics of the domain have a subscriber.
     /// Their identities are found once, at the first batch, by name; then only their counts of
-    /// subscribers are read, by rank, without a name compared. `t3dd_command` gives no read of
-    /// one topic's subscribers by its identity yet: the one walk of the topics, reading the
-    /// counts, is the cheapest read there is. It counts on the rank of a topic in
-    /// `topic_decls()` being its identity (`TopicId`), true in `t3dd_command` today; L4b reads
-    /// the count by identity instead (`commandes-L11`), and this walk goes.
+    /// subscribers are read, by identity (`Registry::subscribers`), four reads and no name
+    /// compared.
     pub fn begin_lot(&mut self, now: Nanos, commands: &Registry) {
         self.now = now;
         let topics = *self.topics.get_or_insert_with(|| Listened::of(commands));
-        let mut listened = Listened::default();
-        for (rank, (_, subscribers)) in commands.topic_decls().enumerate() {
-            if subscribers == 0 {
-                continue;
-            }
-            let at = u16::try_from(rank).ok();
-            let is = |topic: Option<TopicId>| topic.filter(|topic| Some(topic.0) == at);
-            listened.changed = listened.changed.or(is(topics.changed));
-            listened.pending = listened.pending.or(is(topics.pending));
-            listened.file = listened.file.or(is(topics.file));
-            listened.fact = listened.fact.or(is(topics.fact));
-        }
-        self.listened = listened;
+        let heard = |topic: Option<TopicId>| topic.filter(|topic| commands.subscribers(*topic) > 0);
+        self.listened = Listened {
+            changed: heard(topics.changed),
+            pending: heard(topics.pending),
+            file: heard(topics.file),
+            fact: heard(topics.fact),
+        };
     }
 
     /// Adds an entry that comes from no command (facts, a target reloaded), applied at the next
@@ -211,7 +214,44 @@ impl SettingsService {
     /// Node S2: applies the entry of a command in the pass and answers it at once. A write of
     /// the user source marks the file of its profile to write when it poses something new,
     /// even when the effective value stays (the entry is new: the person chose it).
-    pub fn apply(&mut self, invocation: u64, entry: SettingsEntry) -> ReplyOutcome {
+    pub fn apply(&mut self, invocation: u64, mut entry: SettingsEntry) -> ReplyOutcome {
+        // A fact a call simulates stays simulated until `setting.fact.clear`: a value its
+        // provider pushes meanwhile is the value of the machine, kept to give back.
+        // Taken out of the entry in place; what goes is freed off the frame.
+        if let SettingsEntry::Facts(facts) = &mut entry
+            && !self.simulated.is_empty()
+        {
+            let (simulated, out) = (&mut self.simulated, &mut self.out);
+            facts.retain(|name, value| {
+                let Some((_, real)) = simulated.iter_mut().find(|(held, _)| **held == **name)
+                else {
+                    return true;
+                };
+                out.released_fact_values
+                    .push(core::mem::replace(real, core::mem::take(value)));
+                out.released_values
+                    .push(SettingValue::Text(core::mem::take(name)));
+                false
+            });
+        }
+        self.apply_entry(invocation, entry, true)
+    }
+
+    /// Node S2: applies the entry of the call `call` in the pass, as `apply` does with its word
+    /// (`invocation_word`). A call replayed (its source derived for a replay) marks no file of
+    /// the player to write, neither for its own write nor for what the registry posed because
+    /// of it: a replay writes no file (`docs/design/frame.md`, amendment 7, point 7).
+    pub fn apply_call(&mut self, call: InvocationId, entry: SettingsEntry) -> ReplyOutcome {
+        self.apply_entry(invocation_word(call), entry, !replayed(call))
+    }
+
+    /// Applies `entry`, marking the files of the player it changes when `marks_files`.
+    fn apply_entry(
+        &mut self,
+        invocation: u64,
+        entry: SettingsEntry,
+        marks_files: bool,
+    ) -> ReplyOutcome {
         self.open_pass();
         let user = user_target(&entry);
         let file = match &entry {
@@ -233,12 +273,12 @@ impl SettingsService {
                         || (written.status == WriteStatus::Unchanged
                             && self.registry.wrote_new_entry())) =>
             {
-                if let Some(profiles) = user {
+                if let Some(profiles) = user.filter(|_| marks_files) {
                     self.mark_users(profiles);
                 }
             }
             ReplyOutcome::Cleared(Ok(cleared)) if cleared.removed > 0 => {
-                if let Some(profiles) = user {
+                if let Some(profiles) = user.filter(|_| marks_files) {
                     self.mark_users(profiles);
                 }
             }
@@ -260,7 +300,11 @@ impl SettingsService {
             }
             _ => {}
         }
-        self.take_posed();
+        if marks_files {
+            self.take_posed();
+        } else {
+            self.drop_posed();
+        }
         self.take_waits();
         outcome
     }
@@ -327,10 +371,11 @@ impl SettingsService {
         if !self.batch.entries.is_empty() || self.registry.has_imposed_work() {
             return Some(self.now);
         }
+        // A write stopped until the next change (`stall_user_save`) is due never.
         let save = self
             .users
             .iter()
-            .filter(|save| !save.writing)
+            .filter(|save| !save.writing && save.due < Nanos(u64::MAX))
             .map(|save| save.due)
             .min();
         match (self.registry.next_fact_due(), save) {
@@ -340,9 +385,15 @@ impl SettingsService {
     }
 
     /// Node S1: calls `setting.user.save` for each file of the player that is due and not being
-    /// written, through the service's own source of calls. A call refused at once is tried
-    /// again `setting.user_save_delay_ms` later.
-    pub fn start_due_saves(&mut self, commands: &Registry, now: Nanos) {
+    /// written, through `source`, the local source the facade keeps for the service (the one
+    /// whose identity it gave `new`). A call refused at once is tried again
+    /// `setting.user_save_delay_ms` later.
+    pub fn start_due_saves(&mut self, commands: &Registry, source: &mut CallSource, now: Nanos) {
+        debug_assert_eq!(
+            source.id(),
+            self.saves,
+            "the source the facade lends is the one whose identity it gave `new`"
+        );
         // The wait of a profile removed goes with it.
         let registry = &self.registry;
         self.users.retain(|save| {
@@ -359,7 +410,7 @@ impl SettingsService {
                 Some(profile) => format!("{{\"profile\":\"{}\"}}", profile.0.as_str()),
                 None => String::from("{}"),
             };
-            let ticket = commands.call(&mut self.saves, CallRequest::json(USER_SAVE, &args));
+            let ticket = commands.call(source, CallRequest::json(USER_SAVE, &args));
             let refused = match ticket {
                 CallTicket::Ready(envelope) => envelope.status == Status::Failed,
                 CallTicket::Queued(_) => false,
@@ -413,7 +464,10 @@ impl SettingsService {
         let Some(at) = self.users.iter().position(|save| save.profile == profile) else {
             return;
         };
-        if written && self.users[at].generation == generation {
+        // A file held with no change to write (by a caller other than the service) has
+        // nothing due, written or not.
+        let generation_now = self.users[at].generation;
+        if (written && generation_now == generation) || generation_now == 0 {
             self.users.swap_remove(at);
         } else if let Some(save) = self.users.get_mut(at) {
             save.writing = false;
@@ -421,6 +475,194 @@ impl SettingsService {
                 save.due = Nanos(self.now.0.saturating_add(delay));
             }
         }
+    }
+
+    /// Node S2: holds the file of `profile` (`None`: the file of the user) while a prepared
+    /// call works on it (`setting.user.save` of any caller, `user.remove`, `file.migrate`,
+    /// `file.reload`), until its end applied: one work on a file of the player at a time, so
+    /// that no write starts on it meanwhile (`docs/design/reglages.md`, amendment 18,
+    /// point 3). `false` while another work holds it: the call then waits for its end.
+    pub fn hold_user_file(&mut self, profile: Option<UserProfileId>) -> bool {
+        match self.users.iter_mut().find(|save| save.profile == profile) {
+            Some(save) if save.writing => false,
+            Some(save) => {
+                save.writing = true;
+                true
+            }
+            None => {
+                // Held without a change to write: nothing is due once it is let go.
+                self.users.push(UserSave {
+                    profile,
+                    due: Nanos(u64::MAX),
+                    generation: 0,
+                    writing: true,
+                });
+                true
+            }
+        }
+    }
+
+    /// Node S2, a source prepared and not swapped in: it goes off the frame.
+    pub(crate) fn release_prepared(&mut self, prepared: Box<PreparedSource>) {
+        self.out.released_prepared.push(prepared);
+    }
+
+    /// Node S2, a reading of the file of `profile` took what the file says in place of a
+    /// change not written yet: nothing is due for it any more; let go, it is forgotten.
+    pub(crate) fn forget_user_change(&mut self, profile: Option<UserProfileId>) {
+        if let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) {
+            save.generation = 0;
+        }
+    }
+
+    /// Node S2, a call that held the file of `profile` stops before its work starts: the file
+    /// is let go as it was, its change due when it was.
+    pub(crate) fn unhold_user_file(&mut self, profile: Option<UserProfileId>) {
+        self.let_go_user_file(profile, None);
+    }
+
+    /// Lets the file of `profile` go: forgotten when it was held with no change to write,
+    /// otherwise its change stays due, never later than `due_by` when given.
+    fn let_go_user_file(&mut self, profile: Option<UserProfileId>, due_by: Option<Nanos>) {
+        let Some(at) = self.users.iter().position(|save| save.profile == profile) else {
+            return;
+        };
+        if self.users[at].generation == 0 {
+            self.users.swap_remove(at);
+        } else if let Some(save) = self.users.get_mut(at) {
+            save.writing = false;
+            if let Some(by) = due_by {
+                save.due = save.due.min(by);
+            }
+        }
+    }
+
+    /// Node S2, a write of a file of the player ended well: the registry holds `origin`, the
+    /// file as it is now, in place of the one it read (`setting.file.list` names it; a reading
+    /// of it unchanged swaps nothing). What it held goes off the frame; nothing is allocated
+    /// but the first time a list of what leaves grows.
+    pub(crate) fn user_file_written(&mut self, origin: FileOrigin) {
+        let held = match origin.layer {
+            FileLayer::UserProfile(id) => self
+                .registry
+                .context_of(Address::User(id))
+                .and_then(|ctx| self.registry.context_mut(ctx))
+                .map(|context| &mut context.own.origin),
+            _ => Some(&mut self.registry.user_origin),
+        };
+        let gone = match held {
+            Some(held) => held.replace(origin),
+            // A profile removed meanwhile: the origin goes, as its file did.
+            None => Some(origin),
+        };
+        if let Some(gone) = gone {
+            self.out.released_sources.push(SourceSnapshot {
+                origin: Some(gone),
+                ..SourceSnapshot::default()
+            });
+        }
+    }
+
+    /// Node S2, the work that held the file of `profile` ended without removing it: the file
+    /// is let go. A change made before or during the work stays due, never later than
+    /// `setting.user_save_delay_ms` from now.
+    pub fn release_user_file(&mut self, profile: Option<UserProfileId>) {
+        let by = Nanos(self.now.0.saturating_add(self.save_delay()));
+        self.let_go_user_file(profile, Some(by));
+    }
+
+    /// Node S2, the service's own write of `profile` cannot start for a cause that does not
+    /// change by itself (no place of the files published): its retries stop until the next
+    /// change of the profile; the failed answer of that call, in the record of the calls, says
+    /// why.
+    pub fn stall_user_save(&mut self, profile: Option<UserProfileId>) {
+        if let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) {
+            save.writing = false;
+            save.due = Nanos(u64::MAX);
+        }
+    }
+
+    /// The source by which the service calls `setting.user.save`: its own calls are those
+    /// whose write it marked as running.
+    pub fn save_source(&self) -> SourceId {
+        self.saves
+    }
+
+    /// Node S2, `setting.user.create`: the user profile `id` comes in, in the pass, its file to
+    /// write; gives the starting values written from the facts of the platform. A replayed
+    /// call marks no file to write.
+    pub fn create_user(
+        &mut self,
+        call: InvocationId,
+        id: UserProfileId,
+    ) -> Result<Vec<(SettingKey, SettingValue)>, SettingsError> {
+        self.open_pass();
+        // No owner holds copies of a user profile yet (`docs/design/frame.md`, amendment 7,
+        // point 5): they go at once.
+        let (_copies, posed) = self.registry.user_create(id)?;
+        if !replayed(call) {
+            self.mark_user_changed(Some(id));
+            self.take_posed();
+        } else {
+            self.drop_posed();
+        }
+        self.take_waits();
+        Ok(posed)
+    }
+
+    /// Node S2, `setting.user.remove`: the user profile `id` goes, in the pass; a write of its
+    /// file that waits goes with it.
+    pub fn remove_user(&mut self, id: UserProfileId) {
+        self.open_pass();
+        self.registry.user_removed(id);
+        self.users.retain(|save| save.profile != Some(id));
+        self.take_waits();
+    }
+
+    /// The facts a call simulates, each with the value of the machine it replaces.
+    pub fn simulated_facts(&self) -> &[(Box<str>, FactValue)] {
+        &self.simulated
+    }
+
+    /// Node S2, `setting.fact.simulate`: `facts` replace those of the machine, in the pass; the
+    /// values of the machine are kept, to give back: a value that waits
+    /// `setting.fact_settle_ms` is the machine's (the simulation replaces it). A name the
+    /// registry does not know is not kept as simulated.
+    pub fn simulate_facts(&mut self, call: InvocationId, facts: FactSet) -> ReplyOutcome {
+        for (name, _) in facts.iter() {
+            if !self.simulated.iter().any(|(held, _)| &**held == name) {
+                let registry = &self.registry;
+                let real = registry
+                    .waiting_facts
+                    .iter()
+                    .find(|waiting| &*waiting.name == name)
+                    .map_or_else(|| registry.facts().get(name), |waiting| &waiting.value)
+                    .clone();
+                self.simulated.push((Box::from(name), real));
+            }
+        }
+        let outcome = self.apply_call(call, SettingsEntry::Facts(facts));
+        if let ReplyOutcome::Facts(facts) = &outcome
+            && !facts.unknown.is_empty()
+        {
+            self.simulated
+                .retain(|(held, _)| !facts.unknown.contains(held));
+        }
+        outcome
+    }
+
+    /// Node S2, `setting.fact.clear`: the facts `names` (every simulated fact when empty) take
+    /// back the values of the machine.
+    pub fn clear_simulated(&mut self, call: InvocationId, names: &[String]) -> ReplyOutcome {
+        let mut facts = FactSet::new();
+        self.simulated.retain(|(name, real)| {
+            let given = names.is_empty() || names.iter().any(|wanted| **wanted == **name);
+            if given {
+                facts.set(name, real.clone());
+            }
+            !given
+        });
+        self.apply_call(call, SettingsEntry::Facts(facts))
     }
 
     /// The compiler of the profiles, taken by a work on the files of the author: one at a
@@ -460,6 +702,12 @@ impl SettingsService {
         while let Some(profile) = self.posed.pop() {
             self.mark_user_changed(Some(profile));
         }
+    }
+
+    /// The profiles the registry posed itself because of a replayed call: not written.
+    fn drop_posed(&mut self) {
+        self.registry.take_users_posed(&mut self.posed);
+        self.posed.clear();
     }
 
     /// The values that began or ended to wait: `setting.pending.changed`, once each, with the
@@ -508,7 +756,7 @@ impl SettingsService {
 
     /// The settings of the files as the registry runs them; their defaults when the facade
     /// did not declare their set.
-    fn file_settings(&self) -> &FileSettings {
+    pub(crate) fn file_settings(&self) -> &FileSettings {
         self.registry
             .current(&FILE_SET, None)
             .and_then(|set| value_as::<FileSettings>(set))
@@ -535,6 +783,12 @@ fn place_word(last: &mut Option<(PublishTarget, u64)>, place: Option<PublishTarg
 /// Where, in the number an entry of the settings carries (`invocation`), the source of its
 /// call lies: above its rank. A layout of the word, not a choice.
 const CALL_SOURCE_SHIFT: u32 = 32;
+
+/// Whether `call` is replayed (its source derived for a replay): a replay writes no file of
+/// the player (`docs/design/frame.md`, amendment 7, point 7).
+pub(crate) fn replayed(call: InvocationId) -> bool {
+    call.source.run != 0
+}
 
 /// The number an entry of the settings carries for the call `call`: the number of its live
 /// source above, its rank below; 0 for no call. The word 0 is also the call of rank 0 of the
@@ -593,3 +847,11 @@ fn user_target(entry: &SettingsEntry) -> Option<UserTargets> {
         _ => None,
     }
 }
+
+/// The service is lent to node S2 as a resource of what the service batch lends
+/// (`GlobalInput::lent`), which threads share: checked when compiling
+/// (`docs/design/reglages.md`, amendment 17, point 1).
+const _: fn() = || {
+    fn assert_sync<T: Send + Sync>() {}
+    assert_sync::<SettingsService>();
+};

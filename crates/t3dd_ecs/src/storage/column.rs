@@ -20,7 +20,7 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::change::marks::{ChunkMarks, WORD_ROWS, bit_rank};
 use crate::registry::ArchetypeId;
 use crate::registry::decl::BundleValue;
-use crate::registry::detached::value_from_source;
+use crate::registry::detached::{DetachedColumn, DetachedVec, taken_value, value_from_source};
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::storage::{Row, as_index};
 
@@ -192,6 +192,51 @@ impl<T: Reflected> DenseStore<T> {
         }
     }
 
+    /// Pushes `value` at `row`, the next row of its chunk, changed at `version`; its switch
+    /// on.
+    fn push_at(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+        value: T,
+    ) -> Result<(), EcsError> {
+        let switched = self.switched;
+        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
+        if as_index(offset) != chunk.rows.len() {
+            return Err(EcsError::NoSuchRow);
+        }
+        if chunk.rows.is_empty() {
+            chunk.meta.marks.restart(version);
+        }
+        chunk.rows.push(value);
+        chunk.meta.marks.push(version);
+        if switched {
+            chunk.meta.set_switch(offset, true);
+        }
+        raise(column_version, version);
+        Ok(())
+    }
+
+    /// Replaces the value at `row` by `value`, changed at `version`.
+    fn assign_at(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+        value: T,
+    ) -> Result<(), EcsError> {
+        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
+        let slot = chunk
+            .rows
+            .get_mut(as_index(offset))
+            .ok_or(EcsError::NoSuchRow)?;
+        *slot = value;
+        chunk.meta.marks.mark(as_index(offset), version);
+        raise(column_version, version);
+        Ok(())
+    }
+
     /// The rank of the column of `archetype`.
     fn column_index(&self, archetype: ArchetypeId) -> Result<usize, EcsError> {
         match self.column_of_archetype.get(archetype.index()) {
@@ -325,9 +370,57 @@ pub(super) trait ErasedColumns: Any + Send + Sync {
         since: u64,
         f: &mut dyn FnMut(u32, &dyn Reflect),
     ) -> Result<u32, EcsError>;
+    /// Pushes the value `value` holds (an `Option<T>`, taken) at `row`, the next row of its
+    /// chunk, changed at `version`: a value recorded by a deferred writer.
+    fn push_value(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+        value: &mut dyn Any,
+    ) -> Result<(), EcsError>;
+    /// Replaces the value at `row` by the value `value` holds (an `Option<T>`, taken).
+    fn assign_value(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+        value: &mut dyn Any,
+    ) -> Result<(), EcsError>;
+    /// Pushes the row `source` of the detached column `from` (of `T`) at `row`, the last row
+    /// of `from` taking its place there: a row moved out of a creation batch.
+    fn push_detached(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+        from: &mut dyn DetachedColumn,
+        source: u32,
+    ) -> Result<(), EcsError>;
+    /// Takes the value at `hole` out of the column of `from`, the value at `last` taking its
+    /// place, and pushes it at the end of the detached column `out` (of `T`): a row given to a
+    /// sink of removed rows, or moved out of the world.
+    fn take_detached(
+        &mut self,
+        from: ArchetypeId,
+        hole: Row,
+        last: Row,
+        out: &mut dyn DetachedColumn,
+    ) -> Result<(), EcsError>;
+    /// Marks the row `row` changed at `version`: a field of its value written in place.
+    fn mark_row(&mut self, archetype: ArchetypeId, row: Row, version: u64) -> Result<(), EcsError>;
+    /// Empties the column of `archetype` at once, without a move, its chunks kept with their
+    /// room: the whole archetype destroyed.
+    fn clear_column(&mut self, archetype: ArchetypeId);
+    /// Swaps the columns of `a` and `b`: the rows of one archetype become those of the other,
+    /// without a copy (a marker added to or removed from a whole archetype).
+    fn swap_columns(&mut self, a: ArchetypeId, b: ArchetypeId) -> Result<(), EcsError>;
     /// Gives back the memory of the chunk `slot` of the column of `archetype` (a free slot);
     /// returns the bytes given back.
     fn release_chunk(&mut self, archetype: ArchetypeId, slot: u32) -> u64;
+    /// Whether the chunk `slot` of the column of `archetype` holds memory (a chunk borrowed
+    /// elsewhere is taken to hold some).
+    fn holds_chunk(&self, archetype: ArchetypeId, slot: u32) -> bool;
     /// Makes sure the chunks of the free `slots` hold room for a whole chunk.
     fn reserve_free(&mut self, archetype: ArchetypeId, slots: &[u32]);
     /// The bytes the store holds.
@@ -446,22 +539,8 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         row: Row,
         version: u64,
     ) -> Result<(), EcsError> {
-        let switched = self.switched;
         let value = self.staged.take().ok_or(EcsError::NoComponent)?;
-        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
-        if as_index(offset) != chunk.rows.len() {
-            return Err(EcsError::NoSuchRow);
-        }
-        if chunk.rows.is_empty() {
-            chunk.meta.marks.restart(version);
-        }
-        chunk.rows.push(value);
-        chunk.meta.marks.push(version);
-        if switched {
-            chunk.meta.set_switch(offset, true);
-        }
-        raise(column_version, version);
-        Ok(())
+        self.push_at(archetype, row, version, value)
     }
 
     fn take_into(
@@ -514,15 +593,7 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         version: u64,
     ) -> Result<(), EcsError> {
         let value = self.staged.take().ok_or(EcsError::NoComponent)?;
-        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
-        let slot = chunk
-            .rows
-            .get_mut(as_index(offset))
-            .ok_or(EcsError::NoSuchRow)?;
-        *slot = value;
-        chunk.meta.marks.mark(as_index(offset), version);
-        raise(column_version, version);
-        Ok(())
+        self.assign_at(archetype, row, version, value)
     }
 
     fn value_mut(&mut self, archetype: ArchetypeId, row: Row) -> Option<&mut dyn Reflect> {
@@ -633,6 +704,91 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         Ok(given)
     }
 
+    fn push_value(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+        value: &mut dyn Any,
+    ) -> Result<(), EcsError> {
+        self.push_at(archetype, row, version, taken_value(value)?)
+    }
+
+    fn assign_value(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+        value: &mut dyn Any,
+    ) -> Result<(), EcsError> {
+        self.assign_at(archetype, row, version, taken_value(value)?)
+    }
+
+    fn push_detached(
+        &mut self,
+        archetype: ArchetypeId,
+        row: Row,
+        version: u64,
+        from: &mut dyn DetachedColumn,
+        source: u32,
+    ) -> Result<(), EcsError> {
+        let value = DetachedVec::<T>::of(from)?.take_row(source)?;
+        self.push_at(archetype, row, version, value)
+    }
+
+    fn take_detached(
+        &mut self,
+        from: ArchetypeId,
+        hole: Row,
+        last: Row,
+        out: &mut dyn DetachedColumn,
+    ) -> Result<(), EcsError> {
+        let out = DetachedVec::<T>::of(out)?;
+        let at = self.column_index(from)?;
+        let switched = self.switched;
+        let column = self.columns.get_mut(at).ok_or(EcsError::NoComponent)?;
+        let taken = take_row(column, hole, last, switched)?;
+        out.push_row(taken.value)
+    }
+
+    fn mark_row(&mut self, archetype: ArchetypeId, row: Row, version: u64) -> Result<(), EcsError> {
+        let (chunk, offset, column_version) = self.chunk_mut(archetype, row)?;
+        if as_index(offset) >= chunk.rows.len() {
+            return Err(EcsError::NoSuchRow);
+        }
+        chunk.meta.marks.mark(as_index(offset), version);
+        raise(column_version, version);
+        Ok(())
+    }
+
+    fn clear_column(&mut self, archetype: ArchetypeId) {
+        let Ok(at) = self.column_index(archetype) else {
+            return;
+        };
+        let Some(column) = self.columns.get_mut(at) else {
+            return;
+        };
+        for chunk in &mut column.chunks {
+            let chunk = chunk.0.get_mut();
+            // The marks of the rows start again with the first row pushed (`restart`).
+            chunk.rows.clear();
+            chunk.meta.switches.fill(0);
+            chunk.meta.switched_on = 0;
+        }
+    }
+
+    fn swap_columns(&mut self, a: ArchetypeId, b: ArchetypeId) -> Result<(), EcsError> {
+        let at_a = u32::try_from(self.column_index(a)?).map_err(|_| EcsError::NoComponent)?;
+        let at_b = u32::try_from(self.column_index(b)?).map_err(|_| EcsError::NoComponent)?;
+        if let Some(slot) = self.column_of_archetype.get_mut(a.index()) {
+            *slot = at_b;
+        }
+        if let Some(slot) = self.column_of_archetype.get_mut(b.index()) {
+            *slot = at_a;
+        }
+        Ok(())
+    }
+
     fn release_chunk(&mut self, archetype: ArchetypeId, slot: u32) -> u64 {
         let account = self.account;
         let Ok(at) = self.column_index(archetype) else {
@@ -656,6 +812,11 @@ impl<T: Reflected> ErasedColumns for DenseStore<T> {
         chunk.meta.switched_on = 0;
         chunk.meta.marks.release();
         given_back
+    }
+
+    fn holds_chunk(&self, archetype: ArchetypeId, slot: u32) -> bool {
+        self.chunk_cell(archetype, slot)
+            .is_ok_and(|cell| cell.try_borrow().map_or(true, |chunk| chunk.held() > 0))
     }
 
     fn reserve_free(&mut self, archetype: ArchetypeId, slots: &[u32]) {

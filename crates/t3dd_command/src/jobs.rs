@@ -1200,7 +1200,7 @@ impl Registry {
         task.control.storage.rewind();
         if let Some(prepared) = task.envelope.prepared.as_mut() {
             // A step run again stages again what it would write.
-            prepared.staged.clear();
+            prepared.clear_staged();
         }
         let mut warnings = Warnings::default();
         let outcome = self.run_step(&mut task, args.as_ref(), result.as_mut(), &mut warnings);
@@ -1216,7 +1216,7 @@ impl Registry {
             if outcome.is_ok() {
                 prepared.commit_staged();
             } else {
-                prepared.staged.clear();
+                prepared.clear_staged();
             }
         }
         task.control.storage.clear();
@@ -2571,6 +2571,15 @@ impl Registry {
         files: &[FileWrite<'_>],
     ) -> Result<persist::WrittenFiles, CommandError> {
         persist::replace_files(calls, files, &self.persist_options())
+    }
+
+    /// Removes files the one way a command does, their last versions kept.
+    pub(crate) fn remove_files(
+        &self,
+        calls: &mut StorageCalls<'_>,
+        paths: &[&persist::StoragePath],
+    ) -> Result<persist::RemovedFiles, CommandError> {
+        persist::remove_files(calls, paths, &self.persist_options())
     }
 
     /// Collects the operations of storage that ended and takes their jobs again: what the

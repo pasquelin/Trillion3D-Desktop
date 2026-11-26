@@ -1,0 +1,512 @@
+//! The files of the author as the first review of L4b settled them (`docs/design/reglages.md`,
+//! amendment 18): each file checked or compared read as the source it feeds, a save to the
+//! project that leaves a newer value of the session, the profiles and platforms checked before
+//! anything is written, a file read again unchanged that swaps nothing.
+
+use t3dd_command::{Status, StoragePath, StorageRoot};
+use t3dd_settings::codes;
+use t3dd_settings::commands::forms::{
+    CheckResult, DiffResult, FileWritten, MigrateResult, ProfileRow,
+};
+
+use crate::host::{Host, Outcome, PROJECT_FILE, Start, project_path, queued, value};
+
+/// A project that orders its platforms and holds a profile of the tier.
+const SHAPED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n\n[platforms]\norder = [\"small\"]\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n";
+
+/// A platform file: its conditions, a limit, a value.
+const SMALL: &str = "format = \"t3dd.settings.v1\"\n\n[match]\nos = \"macos\"\n\n[limits]\n\"calls.quality\" = { max = 4 }\n\n[values]\n\"calls.count\" = 3\n";
+
+/// A file of profiles of the project.
+const PROFILES: &str =
+    "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.low]\n\"calls.quality\" = 1\n";
+
+/// The profiles the engine ships.
+const ENGINE: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.ultra]\n\"calls.quality\" = 6\n\"calls.detail\" = 5\n";
+
+/// The files of the project besides its own.
+const FILES: &[(&str, &str)] = &[
+    ("settings/platforms/small.toml", SMALL),
+    ("settings/profiles/tier.toml", PROFILES),
+];
+
+/// A host with every kind of file the project ships.
+fn shaped() -> Host {
+    Host::new(Start {
+        project: Some(SHAPED),
+        files: FILES,
+        engine: Some(ENGINE),
+        ..Start::default()
+    })
+}
+
+#[test]
+fn each_file_is_checked_and_compared_as_its_source() -> Outcome {
+    let mut host = shaped();
+    for path in [
+        "project:settings/project.toml",
+        "project:settings/platforms/small.toml",
+        "project:settings/profiles/tier.toml",
+    ] {
+        // Read as the source it feeds: its sections are those of its kind, its values those
+        // its source admits.
+        let check = host.run("setting.file.check", &format!(r#"{{"path":"{path}"}}"#));
+        assert_eq!(check.status, Status::Done, "{check:?}");
+        let findings = &check
+            .result_as::<CheckResult>()
+            .ok_or("the findings")?
+            .findings;
+        assert!(findings.is_empty(), "{path}: {findings:?}");
+        let diff = host.run(
+            "setting.diff",
+            &format!(r#"{{"a":{{"file":"{path}"}},"b":{{"file":"{path}"}}}}"#),
+        );
+        let diff = diff.result_as::<DiffResult>().ok_or("the differences")?;
+        assert!(diff.refused.is_empty(), "{path}: {:?}", diff.refused);
+        assert!(
+            diff.differences.is_empty(),
+            "{path}: {:?}",
+            diff.differences
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn diff_says_the_entries_a_file_refuses() -> Outcome {
+    let mut host = shaped();
+    // A value of the author in a file of the player: the user source does not admit it.
+    let path = StoragePath::new(StorageRoot::User, "player/other.json").ok_or("a path")?;
+    host.put(
+        &path,
+        "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":5,\"calls.workers\":3}}",
+    );
+    let diff = host.run(
+        "setting.diff",
+        r#"{"a":{"file":"user:player/other.json"},"b":{"source":"session"}}"#,
+    );
+    let diff = diff.result_as::<DiffResult>().ok_or("the differences")?;
+    assert!(
+        diff.refused
+            .iter()
+            .any(|entry| entry.name == "calls.workers"),
+        "{diff:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn save_to_the_project_keeps_a_newer_value_of_the_session() -> Outcome {
+    let mut host = shaped();
+    let set = host.run("setting.set", r#"{"name":"calls.count","value":"12"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = queued(host.call(
+        "setting.save",
+        r#"{"names":["calls.count"],"to":"project"}"#,
+    ));
+    // Prepared: the job is to write 12. Meanwhile the session moves on to 13.
+    host.lot();
+    let newer = queued(host.call("setting.set", r#"{"name":"calls.count","value":"13"}"#));
+    host.settle();
+    assert_eq!(host.answer(save).status, Status::Done);
+    assert_eq!(host.answer(newer).status, Status::Done);
+    let text = host.file(&project_path(PROJECT_FILE)).ok_or("the file")?;
+    assert!(text.contains("\"calls.count\" = 12"), "{text}");
+    // The newer entry of the session stays: it was not the one written.
+    assert_eq!(value(&mut host, "calls.count")?, "13");
+    Ok(())
+}
+
+#[test]
+fn a_profile_of_the_engine_is_replaced_whole() -> Outcome {
+    let mut host = shaped();
+    let set = host.run(
+        "setting.profile.set",
+        r#"{"selector":"calls.tier","profile":"ultra","values":[{"name":"calls.quality","value":"7"}]}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let path = project_path("settings/profiles/calls.tier.toml");
+    let text = host.file(&path).ok_or("the profile of the project")?;
+    // Every value of the engine's profile, then the call's.
+    assert!(text.contains("\"calls.detail\" = 5"), "{text}");
+    assert!(text.contains("\"calls.quality\" = 7"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn platforms_and_conditions_are_checked_before_writing() -> Outcome {
+    let mut host = shaped();
+    let before = host.storage.snapshot();
+    // A limit whose least value passes its greatest; a limit of a setting no platform sets.
+    let crossed = host.run(
+        "setting.platform.set",
+        r#"{"platform":"small","name":"calls.quality","limit":{"min":"6","max":"2"}}"#,
+    );
+    assert_eq!(
+        crossed.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{crossed:?}"
+    );
+    let not_platform = host.run(
+        "setting.platform.set",
+        r#"{"platform":"small","name":"calls.title","limit":{"max":"4"}}"#,
+    );
+    assert_eq!(
+        not_platform.error_code(),
+        Some(codes::SOURCE_NOT_ALLOWED),
+        "{not_platform:?}"
+    );
+    // A condition that holds on no machine; an order that names a platform twice.
+    let condition = host.run(
+        "setting.platform.match.set",
+        r#"{"platform":"small","conditions":[{"fact":"memory.total_bytes","min":16,"max":8}]}"#,
+    );
+    assert_eq!(
+        condition.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{condition:?}"
+    );
+    let order = host.run(
+        "setting.platform.order.set",
+        r#"{"order":["small","small"]}"#,
+    );
+    assert_eq!(
+        order.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{order:?}"
+    );
+    // A file of profiles outside the profiles of the project.
+    let outside = host.run(
+        "setting.profile.create",
+        r#"{"selector":"calls.tier","profile":"top","file":"project:settings/platforms/small.toml"}"#,
+    );
+    assert_eq!(
+        outside.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{outside:?}"
+    );
+    assert_eq!(host.storage.snapshot(), before, "nothing written");
+    Ok(())
+}
+
+#[test]
+fn a_condition_reads_its_value_as_the_command_line() -> Outcome {
+    let mut host = shaped();
+    // `"14"` is a text, as `--fact os="14"` reads it.
+    let set = host.run(
+        "setting.platform.match.set",
+        r#"{"platform":"small","conditions":[{"fact":"os","equals":"\"14\""}]}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let text = host
+        .file(&project_path("settings/platforms/small.toml"))
+        .ok_or("the platform file")?;
+    assert!(text.contains("os = \"14\""), "{text}");
+    Ok(())
+}
+
+#[test]
+fn profiles_are_named_and_traced_to_their_file() -> Outcome {
+    let mut host = shaped();
+    // A profile no file declares is refused, never compared as empty.
+    let diff = host.run(
+        "setting.profile.diff",
+        r#"{"selector":"calls.tier","a":"high","b":"hgh"}"#,
+    );
+    assert_eq!(diff.error_code(), Some(codes::PROFILE_UNKNOWN), "{diff:?}");
+    // A value inherited from a profile of another file names the file it is written in.
+    let create = host.run(
+        "setting.profile.create",
+        r#"{"selector":"calls.tier","profile":"top","extends":"low","values":[{"name":"calls.detail","value":"8"}]}"#,
+    );
+    assert_eq!(create.status, Status::Done, "{create:?}");
+    let describe = host.run(
+        "setting.profile.describe",
+        r#"{"selector":"calls.tier","profile":"top"}"#,
+    );
+    let row = describe.result_as::<ProfileRow>().ok_or("the profile")?;
+    let inherited = row
+        .values
+        .iter()
+        .find(|value| value.name == "calls.quality")
+        .ok_or("the value inherited")?;
+    assert!(
+        inherited
+            .origin
+            .starts_with("project:settings/profiles/tier.toml"),
+        "{inherited:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_file_unchanged_is_neither_swapped_nor_written() -> Outcome {
+    let mut host = shaped();
+    // Read again as it is: nothing is taken as changed.
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    let reload = reload.result_as::<FileWritten>().ok_or("the files")?;
+    assert_eq!(reload.changed, 0, "{reload:?}");
+    // Migrated while already current: not written again, no copy kept.
+    let before = host.kept_copies();
+    let migrate = host.run(
+        "setting.file.migrate",
+        r#"{"path":"project:settings/project.toml"}"#,
+    );
+    assert_eq!(migrate.status, Status::Done, "{migrate:?}");
+    let migrate = migrate.result_as::<MigrateResult>().ok_or("the report")?;
+    assert!(migrate.file.files.is_empty(), "{migrate:?}");
+    assert_eq!(host.kept_copies(), before);
+    Ok(())
+}
+
+#[test]
+fn a_line_refused_then_admitted_is_taken_back() -> Outcome {
+    let long = "a title of the project longer than sixteen bytes";
+    // The project caps the texts.
+    let mut host = Host::new(Start {
+        project: Some(
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n",
+        ),
+        ..Start::default()
+    });
+    // The project file changed outside the commands: it gives a title above the cap. Read
+    // again, the title is refused.
+    host.put(
+        &project_path(PROJECT_FILE),
+        &format!(
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"setting.max_text_bytes\" = 16\n\"calls.title\" = \"{long}\"\n"
+        ),
+    );
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert_eq!(value(&mut host, "calls.title")?, "\"calls\"");
+    // The cap raised in the project; the same title set in the session, then saved to the
+    // project, whose text does not change.
+    let raised = host.run(
+        "setting.project.set",
+        r#"{"name":"setting.max_text_bytes","value":"4096"}"#,
+    );
+    assert_eq!(raised.status, Status::Done, "{raised:?}");
+    let set = host.run(
+        "setting.set",
+        &format!(r#"{{"name":"calls.title","value":"{long}"}}"#),
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run(
+        "setting.save",
+        r#"{"names":["calls.title"],"to":"project"}"#,
+    );
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    // The line of the file is taken back: the title stays, from the project.
+    assert_eq!(value(&mut host, "calls.title")?, format!("\"{long}\""));
+    Ok(())
+}
+
+#[test]
+fn a_profile_after_one_of_another_selector_does_not_use_it() -> Outcome {
+    // A free profile comes after a profile of its own name in another selector.
+    let mut host = Host::new(Start {
+        project: Some(
+            "format = \"t3dd.settings.v1\"\n\n[profiles.night.night]\nafter = [\"low\"]\n\"calls.detail\" = 3\n",
+        ),
+        files: FILES,
+        ..Start::default()
+    });
+    // The free profile is read, after `low`.
+    let list = host.run("setting.profile.list", r#"{"selector":"calls.night"}"#);
+    let list = list
+        .result_as::<t3dd_settings::commands::forms::ProfileList>()
+        .ok_or("the profiles")?;
+    assert!(
+        list.profiles
+            .iter()
+            .any(|row| row.profile == "night" && row.after == ["low"]),
+        "{list:?}"
+    );
+    // The profile `low` of the tier is used by nothing: it goes.
+    let removed = host.run(
+        "setting.profile.remove",
+        r#"{"selector":"calls.tier","profile":"low"}"#,
+    );
+    assert_eq!(removed.status, Status::Done, "{removed:?}");
+    Ok(())
+}
+
+#[test]
+fn a_refusal_of_a_freeze_names_its_own_file() -> Outcome {
+    // The project and its platform write the title at the same place; the platform may not.
+    let mut host = Host::new(Start {
+        project: Some(
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.title\" = \"ours\"\n\n[platforms]\norder = [\"small\"]\n",
+        ),
+        files: &[(
+            "settings/platforms/small.toml",
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.title\" = \"theirs\"\n",
+        )],
+        ..Start::default()
+    });
+    let check = host.run("setting.machine.check", r#"{"prefix":"calls."}"#);
+    assert_eq!(check.status, Status::Done, "{check:?}");
+    let check = check
+        .result_as::<t3dd_settings::commands::forms::MachineCheck>()
+        .ok_or("the machines")?;
+    let refused: Vec<&str> = check
+        .machines
+        .iter()
+        .flat_map(|machine| &machine.errors)
+        .filter(|error| error.code == codes::SOURCE_NOT_ALLOWED.to_string())
+        .map(|error| error.file.as_str())
+        .collect();
+    assert!(!refused.is_empty(), "{check:?}");
+    assert!(
+        refused
+            .iter()
+            .all(|file| *file == "project:settings/platforms/small.toml"),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_fault_of_the_reading_is_no_refusal_of_a_value_written() -> Outcome {
+    // A platform file edited by hand: the bound of its limit is no number.
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n\n[platforms]\norder = [\"small\"]\n"),
+        files: &[(
+            "settings/platforms/small.toml",
+            "format = \"t3dd.settings.v1\"\n\n[limits]\n\"calls.quality\" = { max = \"x\" }\n",
+        )],
+        ..Start::default()
+    });
+    // A value of the same setting written in that file: posed, the fault of the line beside
+    // it said among the refusals of the file, never as the value refused.
+    let set = host.run(
+        "setting.platform.set",
+        r#"{"platform":"small","name":"calls.quality","value":"3"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let set = set.result_as::<FileWritten>().ok_or("the files")?;
+    assert!(
+        set.refused
+            .iter()
+            .any(|entry| entry.name == "calls.quality" && entry.message.starts_with("line 4")),
+        "{set:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_write_of_the_same_text_says_the_faults_of_the_file() -> Outcome {
+    // A platform file with a value and a faulty line beside it.
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n\n[platforms]\norder = [\"small\"]\n"),
+        files: &[(
+            "settings/platforms/small.toml",
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 3\n\n[limits]\n\"calls.quality\" = { max = \"x\" }\n",
+        )],
+        ..Start::default()
+    });
+    // A dry run answers its plan alone, with no faults.
+    let dry = host.run_dry(
+        "setting.platform.set",
+        r#"{"platform":"small","name":"calls.count","value":"3"}"#,
+    );
+    assert!(dry.result_as::<FileWritten>().is_none(), "{dry:?}");
+    assert!(dry.result_as::<t3dd_command::Plan>().is_some(), "{dry:?}");
+    // The value it holds written again: the text does not change, nothing is written nor
+    // swapped, the fault is said as when it does.
+    let set = host.run(
+        "setting.platform.set",
+        r#"{"platform":"small","name":"calls.count","value":"3"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let set = set.result_as::<FileWritten>().ok_or("the files")?;
+    assert!(set.files.is_empty(), "{set:?}");
+    assert_eq!(set.changed, 0, "{set:?}");
+    assert!(
+        set.refused
+            .iter()
+            .any(|entry| entry.name == "calls.quality"),
+        "{set:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn each_fault_of_a_limit_names_its_setting() -> Outcome {
+    // Three limits read wrong: a number, `auto`, a bound of no name.
+    let mut host = Host::new(Start {
+        project: Some("format = \"t3dd.settings.v1\"\n\n[platforms]\norder = [\"small\"]\n"),
+        files: &[(
+            "settings/platforms/small.toml",
+            "format = \"t3dd.settings.v1\"\n\n[limits]\n\"calls.quality\" = 5\n\"calls.detail\" = { max = \"auto\" }\n\"calls.count\" = { least = 1 }\n",
+        )],
+        ..Start::default()
+    });
+    let set = host.run(
+        "setting.platform.set",
+        r#"{"platform":"small","name":"calls.count","value":"3"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let set = set.result_as::<FileWritten>().ok_or("the files")?;
+    let mut names: Vec<&str> = set
+        .refused
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["calls.count", "calls.detail", "calls.quality"],
+        "{set:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_empty_parent_takes_the_parent_away() -> Outcome {
+    let mut host = shaped();
+    let create = host.run(
+        "setting.profile.create",
+        r#"{"selector":"calls.tier","profile":"top","extends":"ultra","values":[{"name":"calls.detail","value":"7"}]}"#,
+    );
+    assert_eq!(create.status, Status::Done, "{create:?}");
+    let set = host.run(
+        "setting.profile.set",
+        r#"{"selector":"calls.tier","profile":"top","extends":""}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let describe = host.run(
+        "setting.profile.describe",
+        r#"{"selector":"calls.tier","profile":"top"}"#,
+    );
+    let row = describe.result_as::<ProfileRow>().ok_or("the profile")?;
+    assert_eq!(row.extends, None, "{row:?}");
+    Ok(())
+}
+
+#[test]
+fn an_inherited_value_names_the_file_of_its_parent() -> Outcome {
+    let mut host = shaped();
+    let create = host.run(
+        "setting.profile.create",
+        r#"{"selector":"calls.tier","profile":"top","extends":"ultra","values":[{"name":"calls.detail","value":"7"}]}"#,
+    );
+    assert_eq!(create.status, Status::Done, "{create:?}");
+    let describe = host.run(
+        "setting.profile.describe",
+        r#"{"selector":"calls.tier","profile":"top"}"#,
+    );
+    let row = describe.result_as::<ProfileRow>().ok_or("the profile")?;
+    let inherited = row
+        .values
+        .iter()
+        .find(|value| value.name == "calls.quality")
+        .ok_or("the value inherited")?;
+    assert!(
+        inherited.origin.starts_with("project:engine/calls.toml"),
+        "{inherited:?}"
+    );
+    Ok(())
+}

@@ -58,6 +58,9 @@ pub struct SchemaBytes {
 pub struct SettingsCatalog {
     index: DeclIndex,
     schema: SchemaBytes,
+    /// Where the schema of each setting lies in the full schema, by key: `setting.describe`
+    /// reads it there, never from a second copy.
+    ranges: Vec<core::ops::Range<usize>>,
     builds: u32,
 }
 
@@ -65,12 +68,24 @@ impl SettingsCatalog {
     /// The catalogue of `registry`, frozen: once, on the thread of the facade.
     pub fn freeze(registry: &SettingsRegistry) -> Self {
         let mut builds = 0;
-        let schema = build_schema(registry, &mut builds);
+        let (schema, ranges) = build_schema(registry, &mut builds);
         Self {
             index: registry.decl_index().clone(),
             schema,
+            ranges,
             builds,
         }
+    }
+
+    /// The schema of `key` (JSON Schema 2020-12), as it lies in the full schema; `{}` for a
+    /// key the catalogue does not know.
+    pub(crate) fn schema_of(&self, key: SettingKey) -> &str {
+        self.ranges
+            .get(key.index())
+            .filter(|range| !range.is_empty())
+            .and_then(|range| self.schema.full.get(range.clone()))
+            .and_then(|bytes| core::str::from_utf8(bytes).ok())
+            .unwrap_or("{}")
     }
 
     /// The names of the settings present, as the registry froze them.
@@ -89,17 +104,75 @@ impl SettingsCatalog {
     }
 }
 
-/// The schema of `registry` in its two forms, counted in `builds`: the one place it is made.
-fn build_schema(registry: &SettingsRegistry, builds: &mut u32) -> SchemaBytes {
+/// The schema of `registry` in its two forms, counted in `builds`: the one place it is made;
+/// and where the schema of each setting lies in the full form, by key.
+fn build_schema(
+    registry: &SettingsRegistry,
+    builds: &mut u32,
+) -> (SchemaBytes, Vec<core::ops::Range<usize>>) {
     *builds += 1;
     let defaults = default_values(registry);
-    let full = to_bytes(&schema_document(registry, &defaults, true));
+    let document = schema_document(registry, &defaults, true);
+    let full = to_bytes(&document);
+    let ranges = def_ranges(registry, &document, &full);
     let index = to_bytes(&schema_document(registry, &defaults, false));
-    SchemaBytes {
-        fingerprint: ContentHash::of(&full),
-        index,
-        full,
+    (
+        SchemaBytes {
+            fingerprint: ContentHash::of(&full),
+            index,
+            full,
+        },
+        ranges,
+    )
+}
+
+/// The key of the definitions in the bytes of the schema, as `serde_json` writes it.
+const DEFS_KEY: &[u8] = b"\"$defs\":";
+
+/// Where the schema of each setting (`$defs`, by its name) lies in `full`, the bytes of
+/// `document`, by key: each found after its name, in the order the document wrote them; an
+/// empty range for a setting the document does not define.
+fn def_ranges(
+    registry: &SettingsRegistry,
+    document: &Value,
+    full: &[u8],
+) -> Vec<core::ops::Range<usize>> {
+    let index = registry.decl_index();
+    let mut ranges = vec![0..0; index.len()];
+    let Some(defs) = document.get("$defs").and_then(Value::as_object) else {
+        return ranges;
+    };
+    // The definitions are written last, under `$defs`: each name is looked for from there,
+    // never at its mention in `properties`.
+    let Some(mut from) = full
+        .windows(DEFS_KEY.len())
+        .position(|window| window == DEFS_KEY)
+        .map(|at| at + DEFS_KEY.len())
+    else {
+        return ranges;
+    };
+    for (name, def) in defs {
+        let (Ok(head), Ok(bytes)) = (serde_json::to_vec(name), serde_json::to_vec(def)) else {
+            continue;
+        };
+        let crate::index::Lookup::Found { key, .. } = index.lookup(name) else {
+            continue;
+        };
+        // `"name":` then the definition, written as the whole document writes it.
+        let Some(at) = full.get(from..).and_then(|rest| {
+            rest.windows(head.len() + 1)
+                .position(|window| window[..head.len()] == head[..] && window[head.len()] == b':')
+        }) else {
+            continue;
+        };
+        let start = from + at + head.len() + 1;
+        let end = start + bytes.len();
+        if full.get(start..end) == Some(&bytes[..]) {
+            ranges[key.index()] = start..end;
+            from = end;
+        }
     }
+    ranges
 }
 
 /// The bytes of a document: compact, its keys in the order they were written.
@@ -635,7 +708,7 @@ fn pointer_escaped(name: &str) -> String {
 /// The first sentence of a documentation: up to its first full stop followed by the end, or
 /// by spaces and a capital (an abbreviation, `e.g.`, goes on), or the whole text without one,
 /// its spaces folded.
-fn first_sentence(doc: &str) -> String {
+pub(crate) fn first_sentence(doc: &str) -> String {
     let doc = doc.trim();
     let mut end = doc.len();
     for (at, _) in doc.match_indices('.') {
@@ -906,5 +979,45 @@ fn effect_text(value: Option<&Value>) -> String {
             _ => String::from("—"),
         },
         _ => String::from("—"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{effect_text, takes_effect};
+    use crate::decl::{ReloadTarget, TakesEffect};
+
+    /// The manual, built from the schema, and the answers, built from the declaration, say the
+    /// same words for each moment a value takes effect.
+    #[test]
+    fn the_manual_says_each_effect_as_the_answers_do() {
+        let reason = "a test";
+        let effects = [
+            TakesEffect::NextBoundary,
+            TakesEffect::Reload {
+                target: ReloadTarget::Resource("worker_pool"),
+                reason,
+            },
+            TakesEffect::Reload {
+                target: ReloadTarget::Scene,
+                reason,
+            },
+            TakesEffect::Reload {
+                target: ReloadTarget::Module,
+                reason,
+            },
+            TakesEffect::Reload {
+                target: ReloadTarget::Host,
+                reason,
+            },
+            TakesEffect::Build { reason },
+        ];
+        for effect in effects {
+            assert_eq!(
+                effect_text(Some(&takes_effect(effect))),
+                crate::commands::answer::effect_text(effect),
+                "{effect:?}"
+            );
+        }
     }
 }

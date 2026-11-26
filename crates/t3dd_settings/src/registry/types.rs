@@ -356,8 +356,13 @@ pub struct ClearOutcome {
 pub struct SwapOutcome {
     /// The settings whose entry changed.
     pub changed: u32,
-    /// The entries refused, with their place.
+    /// For a source of the session (an import): the entries whose value it changes there.
+    pub posed: u32,
+    /// The entries refused, with their place: those of the reading first, then those the
+    /// registry refused.
     pub errors: Vec<FileError>,
+    /// How many of `errors`, at their head, come from the reading of the file.
+    pub read_errors: usize,
 }
 
 /// What new facts did.

@@ -1,0 +1,734 @@
+//! The commands that move values between the registry and files, and compare them: an export
+//! written, imported back, compared; each synthetic machine frozen in a job.
+
+use serde_json::json;
+use t3dd_command::{Status, StoragePath, StorageRoot};
+use t3dd_settings::commands::forms::{
+    CheckResult, DiffResult, ExportResult, GetResult, ImportResult, MachineCheck, SettingState,
+};
+use t3dd_settings::commands::forms::{FactList, FactsResult, FileList, FileWritten};
+use t3dd_settings::{FactSet, FactValue, SettingsEntry, synthetic_machines};
+
+use crate::host::{Host, NS_PER_MS, Outcome, Start, queued, value};
+
+#[test]
+fn export_import_and_diff_go_round() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let set = host.run("setting.set", r#"{"name":"calls.count","value":"21"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    // Answered at S2 without a path.
+    let values = host.run("setting.export", r#"{"include":"explicit"}"#);
+    let exported = values.result_as::<ExportResult>().ok_or("the values")?;
+    assert!(
+        exported
+            .values
+            .iter()
+            .any(|value| value.name == "calls.count" && value.value == "21"),
+        "{exported:?}"
+    );
+    // Written by a job with one, in the form of the player's file.
+    let written = host.run(
+        "setting.export",
+        r#"{"path":"project:exports/settings.json","include":"explicit"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    let path = StoragePath::new(StorageRoot::Project, "exports/settings.json").ok_or("a path")?;
+    let text = host.file(&path).ok_or("the export")?;
+    assert!(text.contains("\"calls.count\": 21"), "{text}");
+    // The session cleared, then the export imported back.
+    let cleared = host.run("setting.clear", r#"{"all":true}"#);
+    assert_eq!(cleared.status, Status::Done);
+    let imported = host.run(
+        "setting.import",
+        r#"{"path":"project:exports/settings.json"}"#,
+    );
+    assert_eq!(imported.status, Status::Done, "{imported:?}");
+    let result = imported
+        .result_as::<ImportResult>()
+        .ok_or("what was posed")?;
+    assert!(result.refused.is_empty(), "{result:?}");
+    assert_eq!(value(&mut host, "calls.count")?, "21");
+    // The file and the effective values agree on every value the file holds.
+    let diff = host.run(
+        "setting.diff",
+        r#"{"a":{"file":"project:exports/settings.json"},"b":{"source":"session"}}"#,
+    );
+    let differences = diff.result_as::<DiffResult>().ok_or("the differences")?;
+    assert!(
+        !differences
+            .differences
+            .iter()
+            .any(|difference| difference.name == "calls.count"),
+        "{differences:?}"
+    );
+    // Two sources compared at S2: the session differs from the defaults on the count.
+    let diff = host.run(
+        "setting.diff",
+        r#"{"a":{"source":"default"},"b":{"source":"effective"}}"#,
+    );
+    let differences = diff.result_as::<DiffResult>().ok_or("the differences")?;
+    assert!(
+        differences.differences.iter().any(|difference| {
+            difference.name == "calls.count"
+                && difference.a.as_deref() == Some("4")
+                && difference.b.as_deref() == Some("21")
+        }),
+        "{differences:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn machine_check_freezes_each_machine() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let envelope = host.run("setting.machine.check", r#"{"prefix":"calls."}"#);
+    assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+    let check = envelope.result_as::<MachineCheck>().ok_or("the machines")?;
+    assert_eq!(
+        check.machines.len(),
+        t3dd_settings::synthetic_machines().len()
+    );
+    for machine in &check.machines {
+        assert!(
+            machine
+                .values
+                .iter()
+                .any(|value| value.name == "calls.count"),
+            "{machine:?}"
+        );
+        // Frozen without an error: the host has no file to refuse anything.
+        assert!(machine.errors.is_empty(), "{machine:?}");
+    }
+    Ok(())
+}
+
+/// The common state of `name` among `states`.
+fn common<'s>(states: &'s [SettingState], name: &str) -> Option<&'s SettingState> {
+    states
+        .iter()
+        .find(|state| state.name == name && state.target.is_empty())
+}
+
+#[test]
+fn get_with_facts_previews_what_machine_check_gives() -> Outcome {
+    let mut host = Host::new(Start::default());
+    // Without facts, answered at S2 from the registry, without a job.
+    let get = host.run("setting.get", r#"{"names":["calls.workers"]}"#);
+    let before = get.result_as::<GetResult>().ok_or("a state")?.clone();
+    assert_eq!(host.spawned("setting.get"), 0);
+    // The facts of the largest synthetic machine, given as on the command line; its levels of
+    // cores are not a fact the command line writes, and no setting here reads them.
+    let machine = synthetic_machines()
+        .into_iter()
+        .max_by_key(|machine| match machine.facts.get("cpu.allowed_units") {
+            FactValue::Unsigned(units) => *units,
+            _ => 0,
+        })
+        .ok_or("a machine")?;
+    let facts: Vec<_> = machine
+        .facts
+        .iter()
+        .filter(|(_, value)| !matches!(value, FactValue::Levels(_)))
+        .map(|(name, value)| json!({"name": name, "value": value.to_string()}))
+        .collect();
+    let preview = host.run(
+        "setting.get",
+        &json!({"prefix": "calls.", "facts": facts}).to_string(),
+    );
+    assert_eq!(preview.status, Status::Done, "{preview:?}");
+    assert_eq!(host.spawned("setting.get"), 1, "a preview runs in a job");
+    let previewed = preview.result_as::<GetResult>().ok_or("the preview")?;
+    // What `setting.machine.check` gives for the same machine, value by value.
+    let check = host.run(
+        "setting.machine.check",
+        &json!({"machines": [machine.name], "prefix": "calls."}).to_string(),
+    );
+    let check = check.result_as::<MachineCheck>().ok_or("the machine")?;
+    let [row] = check.machines.as_slice() else {
+        return Err("one machine".into());
+    };
+    assert!(!row.values.is_empty());
+    for value in &row.values {
+        let state = common(&previewed.states, &value.name).ok_or("a state per value")?;
+        assert_eq!(state.value, value.value, "{}", value.name);
+        assert_eq!(
+            Some(&state.position),
+            value.position.as_ref(),
+            "{}",
+            value.name
+        );
+    }
+    // The rule read the facts given, not the machine's.
+    let workers = common(&previewed.states, "calls.workers").ok_or("the workers")?;
+    assert_ne!(workers.value, before.states[0].value);
+    // Nothing changed: the registry, its facts and its values are as they were.
+    let get = host.run("setting.get", r#"{"names":["calls.workers"]}"#);
+    assert_eq!(get.result_as::<GetResult>().ok_or("a state")?, &before);
+    assert!(matches!(
+        host.lent
+            .service()
+            .registry()
+            .facts()
+            .get("cpu.allowed_units"),
+        FactValue::Absent
+    ));
+    Ok(())
+}
+
+#[test]
+fn profile_check_compiles_in_a_job() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let call = queued(host.call("setting.profile.check", "{}"));
+    // At S2 the call is prepared: a job is started, nothing is compiled nor answered.
+    host.lot();
+    assert_eq!(host.spawned("setting.profile.check"), 1);
+    assert!(
+        host.answers
+            .iter()
+            .all(|envelope| envelope.invocation != call || envelope.status == Status::Pending),
+        "{:?}",
+        host.answers
+    );
+    // The job compiles and answers.
+    host.settle();
+    let envelope = host.answer(call);
+    assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+    let check = envelope.result_as::<CheckResult>().ok_or("the findings")?;
+    assert!(check.findings.is_empty(), "{check:?}");
+    Ok(())
+}
+
+/// The value of the fact `name` the registry runs.
+fn fact(host: &mut Host, name: &str) -> FactValue {
+    host.lent.service().registry().facts().get(name).clone()
+}
+
+#[test]
+fn a_simulated_fact_stays_until_cleared() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let simulate = host.run(
+        "setting.fact.simulate",
+        r#"{"facts":[{"name":"cpu.allowed_units","value":"2"}]}"#,
+    );
+    assert_eq!(simulate.status, Status::Done, "{simulate:?}");
+    // Meanwhile the provider pushes the value of the machine: the simulation stays.
+    let pushed = FactSet::new().with("cpu.allowed_units", FactValue::Unsigned(12));
+    if host
+        .lent
+        .service()
+        .push(SettingsEntry::Facts(pushed))
+        .is_err()
+    {
+        return Err("the facts are taken".into());
+    }
+    host.settle();
+    assert_eq!(fact(&mut host, "cpu.allowed_units"), FactValue::Unsigned(2));
+    let list = host.run("setting.fact.list", "{}");
+    let list = list.result_as::<FactList>().ok_or("the facts")?;
+    assert!(
+        list.facts
+            .iter()
+            .any(|row| row.name == "cpu.allowed_units" && row.simulated),
+        "{list:?}"
+    );
+    // Given back: the value the provider pushed, not the one before the simulation.
+    let clear = host.run("setting.fact.clear", "{}");
+    assert_eq!(clear.status, Status::Done, "{clear:?}");
+    // Units given back wait `setting.fact_settle_ms` before they apply.
+    let settle_ms = host
+        .lent
+        .service()
+        .registry()
+        .registry_settings()
+        .fact_settle_ms;
+    host.now = t3dd_base::Nanos(host.now.0 + u64::from(settle_ms) * NS_PER_MS + 1);
+    host.settle();
+    assert_eq!(
+        fact(&mut host, "cpu.allowed_units"),
+        FactValue::Unsigned(12)
+    );
+    // Nothing simulated: giving back changes nothing.
+    let again = host.run("setting.fact.clear", "{}");
+    assert_eq!(again.status, Status::Unchanged, "{again:?}");
+    Ok(())
+}
+
+#[test]
+fn an_unknown_fact_is_not_kept_simulated() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let simulate = host.run(
+        "setting.fact.simulate",
+        r#"{"facts":[{"name":"nope","value":"1"}]}"#,
+    );
+    let result = simulate.result_as::<FactsResult>().ok_or("the facts")?;
+    assert_eq!(result.unknown, ["nope"], "{result:?}");
+    assert_eq!(simulate.status, Status::Unchanged, "{simulate:?}");
+    assert!(host.lent.service().simulated_facts().is_empty());
+    Ok(())
+}
+
+#[test]
+fn get_pages_a_prefix() -> Outcome {
+    let mut host = Host::new(Start::default());
+    // A name given is not repeated by the prefix; the prefix goes a page at a time.
+    let first = host.run(
+        "setting.get",
+        r#"{"names":["calls.count"],"prefix":"calls.","limit":2}"#,
+    );
+    let first = first.result_as::<GetResult>().ok_or("a page")?;
+    let names = |page: &GetResult| {
+        let mut names: Vec<String> = page.states.iter().map(|state| state.name.clone()).collect();
+        names.dedup();
+        names
+    };
+    let named = names(first);
+    assert_eq!(named.len(), 3, "{named:?}");
+    assert_eq!(
+        named.iter().filter(|name| *name == "calls.count").count(),
+        1
+    );
+    let next = first.next.clone().ok_or("a next page")?;
+    let second = host.run(
+        "setting.get",
+        &json!({"prefix": "calls.", "limit": 2, "cursor": next}).to_string(),
+    );
+    let second = second.result_as::<GetResult>().ok_or("a page")?;
+    let more = names(second);
+    // The settings under the prefix, in the order of their names, in one page.
+    let whole = host.run("setting.get", r#"{"prefix":"calls."}"#);
+    let whole = whole.result_as::<GetResult>().ok_or("a page")?;
+    assert!(whole.next.is_none(), "{whole:?}");
+    let all = names(whole);
+    // The second page goes on from the last name of the first, the name given left out.
+    let last = named.last().ok_or("a name")?;
+    let after = all
+        .iter()
+        .position(|name| name == last)
+        .ok_or("the last name")?;
+    let expected: Vec<&String> = all[after + 1..]
+        .iter()
+        .filter(|name| *name != "calls.count")
+        .take(more.len())
+        .collect();
+    assert!(!more.is_empty());
+    assert_eq!(more.iter().collect::<Vec<_>>(), expected, "{all:?}");
+    assert!(!more.iter().any(|name| name == "calls.count"), "{more:?}");
+    Ok(())
+}
+
+#[test]
+fn file_list_names_the_file_of_the_player() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    // Written, never read again: its write names it, with the hash of what it wrote.
+    let list = host.run("setting.file.list", "{}");
+    let list = list.result_as::<FileList>().ok_or("the files")?;
+    assert!(
+        list.files
+            .iter()
+            .any(|row| row.source == "user" && row.path == "user:player/settings.json"),
+        "{list:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_import_counts_each_refusal_once() -> Outcome {
+    let mut host = Host::new(Start::default());
+    // One value posed, one its reading refuses (no number), one out of its bounds.
+    let path = StoragePath::new(StorageRoot::User, "player/import.json").ok_or("a path")?;
+    let text = "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.title\":\"ok\",\"calls.steps\":\"x\",\"calls.count\":900}}";
+    host.storage
+        .write(&path, text.as_bytes())
+        .map_err(|_| "the file is written")?;
+    let refused = |import: &ImportResult| {
+        let mut names: Vec<String> = import
+            .refused
+            .iter()
+            .map(|entry| entry.name.clone())
+            .collect();
+        names.sort();
+        names
+    };
+    let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
+    assert_eq!(import.posed, 1, "{import:?}");
+    assert_eq!(
+        refused(import),
+        ["calls.count", "calls.steps"],
+        "{import:?}"
+    );
+    // The same file again: nothing changes, nothing is posed, each refusal said once again.
+    let again = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let again = again.result_as::<ImportResult>().ok_or("what was posed")?;
+    assert_eq!(again.posed, 0, "{again:?}");
+    assert_eq!(refused(again), ["calls.count", "calls.steps"], "{again:?}");
+    Ok(())
+}
+
+#[test]
+fn a_setting_written_twice_is_named_by_its_refusal() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let path = StoragePath::new(StorageRoot::User, "player/import.json").ok_or("a path")?;
+    let text = "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":5,\"calls.count\":6}}";
+    host.storage
+        .write(&path, text.as_bytes())
+        .map_err(|_| "the file is written")?;
+    let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let import = import.result_as::<ImportResult>().ok_or("what was posed")?;
+    let names: Vec<&str> = import
+        .refused
+        .iter()
+        .map(|entry| entry.name.as_str())
+        .collect();
+    assert_eq!(names, ["calls.count"], "{import:?}");
+    Ok(())
+}
+
+#[test]
+fn an_import_counts_what_its_swap_poses() -> Outcome {
+    let mut host = Host::new(Start::default());
+    // A value the swap of a file checks by its own rules, which a write by a command checks
+    // otherwise: a name of a profile for the selector.
+    let path = StoragePath::new(StorageRoot::User, "player/import.json").ok_or("a path")?;
+    let text =
+        "{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.tier\":\"nope\",\"calls.count\":7}}";
+    host.storage
+        .write(&path, text.as_bytes())
+        .map_err(|_| "the file is written")?;
+    let import = host.run("setting.import", r#"{"path":"user:player/import.json"}"#);
+    let import = import
+        .result_as::<ImportResult>()
+        .ok_or("what was posed")?
+        .clone();
+    // What it says posed is what the session now gives, and what it refused is not there.
+    let get = host.run("setting.get", r#"{"names":["calls.tier","calls.count"]}"#);
+    let get = get.result_as::<GetResult>().ok_or("the states")?;
+    let from_session = get
+        .states
+        .iter()
+        .filter(|state| state.position == "session")
+        .count();
+    assert_eq!(
+        usize::try_from(import.posed)?,
+        from_session,
+        "{import:?} {get:?}"
+    );
+    assert_eq!(import.refused.len() + from_session, 2, "{import:?}");
+    Ok(())
+}
+
+#[test]
+fn a_file_of_the_player_read_again_unchanged_swaps_nothing() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    let reload = reload.result_as::<FileWritten>().ok_or("the files")?;
+    assert_eq!(reload.changed, 0, "{reload:?}");
+    Ok(())
+}
+
+#[test]
+fn a_reading_of_the_player_file_drops_what_was_not_written() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    // A change not written yet: the file still says 6.
+    let later = host.run("setting.user.set", r#"{"name":"calls.count","value":"7"}"#);
+    assert_eq!(later.status, Status::Done, "{later:?}");
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    // Read again, the registry holds what the file says.
+    assert_eq!(value(&mut host, "calls.count")?, "6");
+    Ok(())
+}
+
+#[test]
+fn a_reading_drops_a_change_of_a_player_file_not_yet_made() -> Outcome {
+    // A first start: no file of the player yet.
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"7"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    // Read again before the write: the file says nothing, the change goes, and with it the
+    // write that was due.
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert_eq!(value(&mut host, "calls.count")?, "4");
+    assert!(
+        host.lent.service().user_saves().is_empty(),
+        "{:?}",
+        host.lent.service().user_saves()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_player_file_of_any_name_is_read_as_json() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        user_file: Some("player/prefs.cfg"),
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    // Changed by hand on the disk: read again, as JSON, whatever its name.
+    let path = StoragePath::new(StorageRoot::User, "player/prefs.cfg").ok_or("a path")?;
+    host.storage
+        .write(
+            &path,
+            b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":9}}",
+        )
+        .map_err(|_| "the file is written")?;
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert_eq!(value(&mut host, "calls.count")?, "9");
+    let migrate = host.run(
+        "setting.file.migrate",
+        r#"{"path":"user:player/prefs.cfg"}"#,
+    );
+    assert_eq!(migrate.status, Status::Done, "{migrate:?}");
+    assert_eq!(value(&mut host, "calls.count")?, "9");
+    // Listed as what it is.
+    let list = host.run("setting.file.list", "{}");
+    let list = list.result_as::<FileList>().ok_or("the files")?;
+    assert!(
+        list.files
+            .iter()
+            .any(|row| row.path == "user:player/prefs.cfg" && row.format == "json"),
+        "{list:?}"
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "author-files"))]
+#[test]
+fn a_player_file_named_as_an_author_file_is_read_in_a_build_without_them() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        user_file: Some("player/settings.toml"),
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    // Changed by hand on the disk: read again, as JSON.
+    let path = StoragePath::new(StorageRoot::User, "player/settings.toml").ok_or("a path")?;
+    host.storage
+        .write(
+            &path,
+            b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":9}}",
+        )
+        .map_err(|_| "the file is written")?;
+    let reload = host.run("setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert_eq!(value(&mut host, "calls.count")?, "9");
+    Ok(())
+}
+
+#[test]
+fn a_change_made_while_the_player_file_is_read_stays() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let first = host.run("setting.user.set", r#"{"name":"calls.count","value":"7"}"#);
+    assert_eq!(first.status, Status::Done, "{first:?}");
+    // The reading prepared with that change due, then a change of another setting before its
+    // end is applied.
+    let reload = with_a_change_during(&mut host, "setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert!(
+        reload
+            .warnings
+            .codes()
+            .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        "{reload:?}"
+    );
+    // The most recent change wins: nothing is dropped, the write stays due.
+    assert_eq!(value(&mut host, "calls.detail")?, "6");
+    assert_eq!(value(&mut host, "calls.count")?, "7");
+    assert!(!host.lent.service().user_saves().is_empty());
+    Ok(())
+}
+
+/// A host whose player's file is written, then changed by hand to `calls.count: 5`: nothing
+/// is due, the registry holds what it wrote.
+fn player_file_changed_by_hand() -> Result<Host, Box<dyn std::error::Error>> {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let save = host.run("setting.user.save", "{}");
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    let path = StoragePath::new(StorageRoot::User, "player/settings.json").ok_or("a path")?;
+    host.storage
+        .write(
+            &path,
+            b"{\"format\":\"t3dd.settings.v1\",\"values\":{\"calls.count\":5}}",
+        )
+        .map_err(|_| "the file is written")?;
+    assert!(host.lent.service().user_saves().is_empty());
+    Ok(host)
+}
+
+/// `name` called with `args`, prepared; then `setting.user.set` of `calls.detail` to 6 before
+/// its end is applied; every call answered. Gives the answer of the first.
+fn with_a_change_during(host: &mut Host, name: &str, args: &str) -> t3dd_command::Envelope {
+    let first = queued(host.call(name, args));
+    host.lot();
+    let change = queued(host.call("setting.user.set", r#"{"name":"calls.detail","value":"6"}"#));
+    host.lot();
+    host.settle();
+    assert_eq!(host.answer(change).status, Status::Done);
+    host.answer(first)
+}
+
+#[test]
+fn a_change_made_while_a_player_file_with_nothing_due_is_read_stays() -> Outcome {
+    let mut host = player_file_changed_by_hand()?;
+    let reload = with_a_change_during(&mut host, "setting.file.reload", "{}");
+    assert_eq!(reload.status, Status::Done, "{reload:?}");
+    assert!(
+        reload
+            .warnings
+            .codes()
+            .contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        "{reload:?}"
+    );
+    // The most recent change wins: the file is not taken in.
+    assert_eq!(value(&mut host, "calls.detail")?, "6");
+    assert_eq!(value(&mut host, "calls.count")?, "6");
+    assert!(!host.lent.service().user_saves().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_change_made_while_a_player_file_with_nothing_due_is_migrated_stays() -> Outcome {
+    let mut host = player_file_changed_by_hand()?;
+    let migrate = with_a_change_during(
+        &mut host,
+        "setting.file.migrate",
+        r#"{"path":"user:player/settings.json"}"#,
+    );
+    assert_eq!(migrate.status, Status::Done, "{migrate:?}");
+    let codes = migrate.warnings.codes();
+    assert!(
+        codes.contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        "{migrate:?}"
+    );
+    // Not taken in: neither is its change on the disk, the value of the file (5) is not run.
+    assert!(
+        !codes.contains(&t3dd_settings::codes::warnings::FILE_CHANGED_ON_DISK),
+        "{migrate:?}"
+    );
+    assert_eq!(value(&mut host, "calls.detail")?, "6");
+    assert_eq!(value(&mut host, "calls.count")?, "6");
+    assert!(!host.lent.service().user_saves().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_migration_dropped_for_a_change_during_it_says_it_once() -> Outcome {
+    let mut host = player_file_changed_by_hand()?;
+    // A write due as well: the file is migrated whole, against nothing.
+    let due = host.run(
+        "setting.user.set",
+        r#"{"name":"calls.quality","value":"3"}"#,
+    );
+    assert_eq!(due.status, Status::Done, "{due:?}");
+    let migrate = with_a_change_during(
+        &mut host,
+        "setting.file.migrate",
+        r#"{"path":"user:player/settings.json"}"#,
+    );
+    assert_eq!(migrate.status, Status::Done, "{migrate:?}");
+    let codes = migrate.warnings.codes();
+    // Not taken in: neither is its change on the disk.
+    assert!(
+        codes.contains(&t3dd_settings::codes::warnings::CHANGED_DURING_READ),
+        "{migrate:?}"
+    );
+    assert!(
+        !codes.contains(&t3dd_settings::codes::warnings::FILE_CHANGED_ON_DISK),
+        "{migrate:?}"
+    );
+    let report = migrate
+        .result_as::<t3dd_settings::commands::forms::MigrateResult>()
+        .ok_or("the report")?;
+    assert_eq!(report.file.changed, 0, "{report:?}");
+    assert_eq!(value(&mut host, "calls.quality")?, "3");
+    assert_eq!(value(&mut host, "calls.detail")?, "6");
+    assert!(!host.lent.service().user_saves().is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_name_given_is_not_repeated_by_its_prefix() -> Outcome {
+    let mut host = Host::new(Start::default());
+    host.main_world_born();
+    let get = host.run(
+        "setting.get",
+        r#"{"names":["calls.steps@0"],"prefix":"calls.steps"}"#,
+    );
+    let get = get.result_as::<GetResult>().ok_or("the states")?;
+    // Every row of the setting, its common value included, each once: those the setting named
+    // alone gives.
+    let whole = host.run("setting.get", r#"{"names":["calls.steps"]}"#);
+    let whole = whole.result_as::<GetResult>().ok_or("the states")?;
+    let targets = |page: &GetResult| {
+        let mut targets: Vec<String> = page
+            .states
+            .iter()
+            .filter(|state| state.name == "calls.steps")
+            .map(|state| state.target.clone())
+            .collect();
+        targets.sort();
+        targets
+    };
+    assert!(targets(whole).len() > 1, "{whole:?}");
+    assert_eq!(targets(get), targets(whole), "{get:?}");
+    Ok(())
+}
+
+#[cfg(not(feature = "author-files"))]
+#[test]
+fn a_build_without_author_files_refuses_one_before_any_job() {
+    let mut host = Host::new(Start::default());
+    let migrate = host.run(
+        "setting.file.migrate",
+        r#"{"path":"project:settings/project.toml"}"#,
+    );
+    assert_eq!(
+        migrate.error_code(),
+        Some(t3dd_settings::codes::AUTHOR_FILES_ABSENT),
+        "{migrate:?}"
+    );
+    // Refused at its preparation: no job ran for it.
+    assert_eq!(host.spawned("setting.file.migrate"), 0);
+}

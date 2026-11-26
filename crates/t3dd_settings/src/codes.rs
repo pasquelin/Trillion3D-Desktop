@@ -261,6 +261,11 @@ pub mod warnings {
         /// against the text read, every name of both texts taken as changed.
         pub FILE_CHANGED_ON_DISK = "setting.file_changed_on_disk"
     );
+    t3dd_base::error_code!(
+        /// A file of the player changed in the registry while it was read again or migrated:
+        /// it was not taken in, the most recent change wins and its write stays due.
+        pub CHANGED_DURING_READ = "setting.changed_during_read"
+    );
 
     /// Every warning of the domain.
     pub static ALL: &[&ErrorCode] = &[
@@ -274,6 +279,7 @@ pub mod warnings {
         &DERIVED_OUT_OF_BOUNDS,
         &PLATFORM_MATCHES_BY_NAME_ONLY,
         &FILE_CHANGED_ON_DISK,
+        &CHANGED_DURING_READ,
     ];
 }
 
