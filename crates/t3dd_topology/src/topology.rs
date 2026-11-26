@@ -327,6 +327,43 @@ impl CpuTopology {
         self.source
     }
 
+    /// Whether `other` describes the same machine: every fact equal, wherever each came from
+    /// (read, or given). The one comparison a rereading is judged by — its dry run and its
+    /// application alike.
+    pub fn same_machine(&self, other: &Self) -> bool {
+        let Self {
+            source: _,
+            levels,
+            units,
+            permitted,
+            units_bound,
+            quota,
+            units_allocated_elsewhere,
+            domains,
+            memory_nodes,
+            units_max,
+            hardware_threads_told,
+            capacity_source,
+            line_bytes,
+            page_bytes,
+            absent,
+        } = self;
+        *levels == other.levels
+            && *units == other.units
+            && *permitted == other.permitted
+            && *units_bound == other.units_bound
+            && *quota == other.quota
+            && *units_allocated_elsewhere == other.units_allocated_elsewhere
+            && *domains == other.domains
+            && *memory_nodes == other.memory_nodes
+            && *units_max == other.units_max
+            && *hardware_threads_told == other.hardware_threads_told
+            && *capacity_source == other.capacity_source
+            && *line_bytes == other.line_bytes
+            && *page_bytes == other.page_bytes
+            && *absent == other.absent
+    }
+
     /// The levels, from the fastest to the slowest.
     pub fn levels(&self) -> &[CoreLevel] {
         &self.levels
@@ -567,6 +604,23 @@ mod tests {
             LINE,
             PAGE,
         )
+    }
+
+    #[test]
+    fn the_same_machine_whatever_its_source() {
+        let given = CpuTopology::build(&eight_and_four(), TopologySource::Given);
+        let read = CpuTopology::build(&eight_and_four(), TopologySource::Read);
+        let (Ok(given), Ok(read)) = (given, read) else {
+            panic!("two topologies");
+        };
+        assert_ne!(given, read, "their sources differ");
+        assert!(given.same_machine(&read), "the same machine");
+        let mut smaller = eight_and_four();
+        smaller.levels[1].cores = 2;
+        let Ok(smaller) = CpuTopology::build(&smaller, TopologySource::Read) else {
+            panic!("a topology");
+        };
+        assert!(!given.same_machine(&smaller), "another machine");
     }
 
     #[test]

@@ -133,9 +133,11 @@ impl ModulePresence {
 /// The work of a parallel node in a run (§3.7, §3.20).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct WorkPlan {
-    /// The blocks of this run; 0: nothing to do, the node ends on the spot.
+    /// The blocks of this run; 0: nothing to do, the node ends on the spot. Past
+    /// `MOST_BLOCKS`, the run fails (`task.graph_too_large`).
     pub blocks: u32,
-    /// The rows occupied, when known: what the cost learnt per row is multiplied by.
+    /// The rows occupied, when known: what the cost learnt per row is multiplied by. Past
+    /// `MOST_ROWS`, the run fails (`task.graph_too_large`).
     pub rows: Option<u32>,
 }
 
@@ -322,9 +324,19 @@ impl NodeSpec {
     }
 }
 
-/// The nodes of a graph, in their order of declaration.
+/// The nodes of a graph, in their order of declaration, and its name.
 #[derive(Default)]
 pub struct GraphSpec {
+    /// The name of the graph, as `task.graph.list` shows it (amendment 25 point 7): the step
+    /// of a track, its service lot, an image.
+    pub name: &'static str,
     /// The nodes.
     pub nodes: Vec<NodeSpec>,
+}
+
+impl GraphSpec {
+    /// The graph `name` of `nodes`, in their order of declaration.
+    pub fn new(name: &'static str, nodes: Vec<NodeSpec>) -> Self {
+        Self { name, nodes }
+    }
 }

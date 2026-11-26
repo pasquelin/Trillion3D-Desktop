@@ -50,9 +50,10 @@ pub use pin::{
     PinRefusal, WorkerPlacement, pin_current_thread, place_current_thread, worker_placement,
 };
 pub use probe::{
-    CALIBRATION_RUNS, PROBE_PIECES, ProbeBlocked, ProbeClock, ProbeLength, ProbeLengthRule,
-    ProbeReference, ProbeRun, ProbeVerdict, calibrate_probe_length, level_ratio_rule,
-    probe_threshold, release_factor_rule, run_probe_loop, throttle_factor_rule,
+    CALIBRATION_RUNS, LevelRatioOrigin, PROBE_PIECES, ProbeBlocked, ProbeClock, ProbeLength,
+    ProbeLengthRule, ProbeReference, ProbeRun, ProbeVerdict, calibrate_probe_length,
+    level_ratio_by_rule, level_ratio_rule, probe_threshold, release_factor_rule, run_probe_loop,
+    throttle_factor_rule,
 };
 pub use rule::{
     BLOCKING_SHARE, COUNT_HARDWARE_THREADS, FAST_LEVEL_MIN_CAPACITY, FRAME_MIN_SHARE, Placement,

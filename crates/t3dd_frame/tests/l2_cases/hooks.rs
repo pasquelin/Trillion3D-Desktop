@@ -380,7 +380,7 @@ fn track_with_more_graphs_plays_the_one_its_hook_chooses() {
         };
         // Its check of a graph compiled (frame-L3 calls it) accepts by default.
         assert!(
-            hook.validate_graph(track, &GraphSpec { nodes: Vec::new() })
+            hook.validate_graph(track, &GraphSpec::new("test", Vec::new()))
                 .is_ok()
         );
         if let Err(error) = rig.conductor.set_track_hook(track, Some(Box::new(hook))) {

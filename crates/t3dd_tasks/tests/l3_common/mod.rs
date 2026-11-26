@@ -314,17 +314,24 @@ pub fn step_end(name: &'static str) -> NodeSpec {
     })
 }
 
+/// The places of the counters of the fillers: one per test that fills the queues.
+const FILL_PLACES: usize = 5;
+
 /// The tasks that filled the queues of a test, by the first word of the payload: one place per
 /// test that fills them.
-pub static FILLED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+pub static FILLED: [AtomicU64; FILL_PLACES] = [const { AtomicU64::new(0) }; FILL_PLACES];
+
+/// The counter of `counters` at `at`, the first word of a payload of a filler: a place out of
+/// the counters is a fault of the test, and panics.
+pub fn counter_at(counters: &'static [AtomicU64; FILL_PLACES], at: u64) -> &'static AtomicU64 {
+    let Some(count) = usize::try_from(at).ok().and_then(|at| counters.get(at)) else {
+        panic!("a place of the fillers");
+    };
+    count
+}
 
 fn fill(_: &TaskContext<'_>, payload: TaskPayload) {
-    if let Some(count) = usize::try_from(payload.0[0])
-        .ok()
-        .and_then(|at| FILLED.get(at))
-    {
-        count.fetch_add(1, Ordering::AcqRel);
-    }
+    counter_at(&FILLED, payload.0[0]).fetch_add(1, Ordering::AcqRel);
 }
 
 pub static FILL: TaskKind = TaskKind {
@@ -340,12 +347,36 @@ pub fn small_queues(frame: u32) -> SchedulerConfig {
     config
 }
 
+/// The posts `fill_own` saw refused, by the first word of the payload as `FILLED`: a panic
+/// inside a task would be caught there, and seen only much later as a filler that never ran.
+static FILL_REFUSED: [AtomicU64; FILL_PLACES] = [const { AtomicU64::new(0) }; FILL_PLACES];
+
+/// Fills, from inside a task, the queue of its own thread with as many tasks counted at the
+/// first word of the payload as the second word says.
+fn fill_own(ctx: &TaskContext<'_>, payload: TaskPayload) {
+    for _ in 0..payload.0[1] {
+        if ctx
+            .spawn_fixed(&FILL, TaskPayload([payload.0[0], 0, 0, 0]), Band::Frame)
+            .is_err()
+        {
+            counter_at(&FILL_REFUSED, payload.0[0]).fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+static FILL_OWN: TaskKind = TaskKind {
+    name: "test.fill_own",
+    run: fill_own,
+};
+
 /// Fills the queue of the test thread and the global shelf of the bands of a frame with tasks
-/// counted at `at`; how many.
+/// counted at `at`; how many. What the thread posts outside a task goes on the global shelf
+/// (amendment 25 point 16): the shelf is filled first, then a task that finds it full runs
+/// here and fills the thread's own queue from inside.
 pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
-    let room =
-        harness.scheduler.local_queue_slots() + harness.scheduler.status().global_queue_slots;
-    for _ in 0..room {
+    let local = harness.scheduler.local_queue_slots();
+    let global = harness.scheduler.status().global_queue_slots;
+    for _ in 0..global {
         assert!(
             harness
                 .me
@@ -353,13 +384,30 @@ pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
                 .is_ok()
         );
     }
-    room as u64
+    let refused = counter_at(&FILL_REFUSED, at).load(Ordering::Acquire);
+    assert!(
+        harness
+            .me
+            .spawn_fixed(
+                &FILL_OWN,
+                TaskPayload([at, local as u64, 0, 0]),
+                Band::Frame
+            )
+            .is_ok()
+    );
+    assert_eq!(
+        counter_at(&FILL_REFUSED, at).load(Ordering::Acquire),
+        refused,
+        "no filler is refused"
+    );
+    (local + global) as u64
 }
 
 /// Runs every task that filled the queues, at `at`: they all ran within `LIMIT`.
-pub fn drain_fillers(harness: &mut Harness, at: usize, count: u64) {
+pub fn drain_fillers(harness: &mut Harness, at: u64, count: u64) {
     let started = Instant::now();
-    while FILLED[at].load(Ordering::Acquire) < count {
+    let filled = counter_at(&FILLED, at);
+    while filled.load(Ordering::Acquire) < count {
         harness.me.pump(NanoDuration(1_000_000));
         assert!(
             started.elapsed() < LIMIT,

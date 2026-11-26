@@ -51,6 +51,31 @@ pub enum WakePolicy {
     Burst,
 }
 
+/// A value of the speed probe the author may pose (`task.throttle.slowdown_factor`,
+/// `release_factor`, `level_ratio`): left to its rule, posed, or posed empty — the probe then
+/// blocked, without a rule to give it back a number.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum ProbeValue {
+    /// The rule gives it.
+    #[default]
+    Rule,
+    /// The author's number.
+    Set(f64),
+    /// Posed empty: none, and no rule.
+    Empty,
+}
+
+impl ProbeValue {
+    /// The value: `rule` gives it when it is left to the rule; none when it was posed empty.
+    pub fn or_rule(self, rule: impl FnOnce() -> Option<f64>) -> Option<f64> {
+        match self {
+            Self::Rule => rule(),
+            Self::Set(value) => Some(value),
+            Self::Empty => None,
+        }
+    }
+}
+
 /// The speed probe and the measure of the ratio of the levels (§3.25 point 3, `task.throttle.*`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ThrottleConfig {
@@ -65,15 +90,15 @@ pub struct ThrottleConfig {
     pub least_iterations: u32,
     /// `task.throttle.min_resolution_multiple`.
     pub min_resolution_multiple: u32,
-    /// `task.throttle.slowdown_factor` when the author sets it; `None`: the rule.
-    pub slowdown_factor: Option<f64>,
-    /// `task.throttle.release_factor` when the author sets it; `None`: the rule.
-    pub release_factor: Option<f64>,
+    /// `task.throttle.slowdown_factor`: the rule, the author's number, or empty.
+    pub slowdown_factor: ProbeValue,
+    /// `task.throttle.release_factor`: the rule, the author's number, or empty.
+    pub release_factor: ProbeValue,
     /// `task.throttle.factor_margin`.
     pub factor_margin: f64,
-    /// `task.throttle.level_ratio` when the project poses it; `None`: the rule (the
-    /// capacities, or the ratio measured at start).
-    pub level_ratio: Option<f64>,
+    /// `task.throttle.level_ratio`: the rule (the capacities, or the ratio measured at
+    /// start), the project's number, or empty.
+    pub level_ratio: ProbeValue,
     /// `task.throttle.level_calibration_ms`.
     pub level_calibration: NanoDuration,
     /// `task.throttle.level_interrupt_factor`.
@@ -91,8 +116,28 @@ pub struct ThrottleConfig {
 /// Milliseconds in nanoseconds.
 const MS: u64 = 1_000_000;
 
-/// `task.topology.reread_interval_ms`, default: 2 000 ms (§3.25 point 8).
-pub const DEFAULT_REREAD_INTERVAL: NanoDuration = NanoDuration(2_000 * MS);
+/// `task.topology.reread_interval_ms`, default, in milliseconds: 2 000 (§3.25 point 8); the
+/// setting declares it from here.
+pub const DEFAULT_REREAD_INTERVAL_MS: u32 = 2_000;
+/// The same, as a duration.
+pub const DEFAULT_REREAD_INTERVAL: NanoDuration =
+    NanoDuration(DEFAULT_REREAD_INTERVAL_MS as u64 * MS);
+/// `task.throttle.factor_margin`, default: 0.25 (TM-3); the setting declares it from here.
+pub const DEFAULT_FACTOR_MARGIN: f64 = 0.25;
+/// The bounds of `task.throttle.max_probe_age_ms`, in milliseconds: what the rule of ten
+/// intervals gives is kept within them, as the setting declares them.
+pub const PROBE_AGE_LEAST_MS: u64 = 1_000;
+/// See `PROBE_AGE_LEAST_MS`.
+pub const PROBE_AGE_MOST_MS: u64 = 3_600_000;
+
+/// The age past which the probe is too old, in milliseconds, for an interval of rereading of
+/// `interval_ms` (`probe_age_rule`): ten intervals, within the bounds of the setting. One rule
+/// for the setting and for the scheduler.
+pub fn probe_age_rule_ms(interval_ms: u64) -> u64 {
+    interval_ms
+        .saturating_mul(PROBE_AGE_INTERVALS)
+        .clamp(PROBE_AGE_LEAST_MS, PROBE_AGE_MOST_MS)
+}
 /// `task.throttle.level_calibration_ms`, default: 20 ms (TM-2).
 pub const DEFAULT_LEVEL_CALIBRATION: NanoDuration = NanoDuration(20 * MS);
 /// The intervals of rereading past which the probe is too old (`probe_age_rule`): ten.
@@ -106,10 +151,10 @@ impl Default for ThrottleConfig {
             most_iterations: 1_048_576,
             least_iterations: 256,
             min_resolution_multiple: 100,
-            slowdown_factor: None,
-            release_factor: None,
-            factor_margin: 0.25,
-            level_ratio: None,
+            slowdown_factor: ProbeValue::Rule,
+            release_factor: ProbeValue::Rule,
+            factor_margin: DEFAULT_FACTOR_MARGIN,
+            level_ratio: ProbeValue::Rule,
             level_calibration: DEFAULT_LEVEL_CALIBRATION,
             level_interrupt_factor: 2.0,
             level_least_durations: 64,
@@ -121,11 +166,12 @@ impl Default for ThrottleConfig {
 }
 
 impl ThrottleConfig {
-    /// The age past which the fact `cpu.throttled` is absent.
+    /// The age past which the fact `cpu.throttled` is absent: the author's, or ten intervals
+    /// within the bounds of the setting, as `setting.get` shows it.
     pub fn probe_age_limit(&self) -> NanoDuration {
-        self.max_probe_age.unwrap_or(NanoDuration(
-            self.interval.0.saturating_mul(PROBE_AGE_INTERVALS),
-        ))
+        self.max_probe_age.unwrap_or_else(|| {
+            NanoDuration(probe_age_rule_ms(self.interval.0 / MS).saturating_mul(MS))
+        })
     }
 }
 
@@ -173,6 +219,9 @@ pub struct SchedulerConfig {
     pub peripheral_class: ThreadClass,
     /// `task.dedicated_class.peripheral_clock`.
     pub peripheral_clock_class: ThreadClass,
+    /// `task.realtime_audio_fallback_class` (amendment 25 point 4): the class a thread asked
+    /// in `RealtimeAudio` takes when the system refuses it; taken when the thread is made.
+    pub realtime_audio_fallback_class: ThreadClass,
     /// `task.service_helps_frame`.
     pub service_helps_frame: Choice,
     /// `task.tail_fast_only`.
@@ -207,6 +256,9 @@ pub struct SchedulerConfig {
     pub frame_helps_background: FrameHelpsBackground,
     /// `task.counters`.
     pub counters: bool,
+    /// `task.overflow_report_interval_ms` (amendment 25 point 6): at most one event of an
+    /// overflow or an overrun per topic in this interval.
+    pub overflow_report_interval: NanoDuration,
     /// `task.stack_bytes.frame`.
     pub stack_bytes_frame: usize,
     /// `task.stack_bytes.service`.
@@ -265,6 +317,7 @@ impl Default for SchedulerConfig {
             dedicated_class: ThreadClass::Economy,
             peripheral_class: ThreadClass::Prompt,
             peripheral_clock_class: ThreadClass::Critical,
+            realtime_audio_fallback_class: ThreadClass::Critical,
             service_helps_frame: Choice::Auto,
             tail_fast_only: Choice::Auto,
             steal_domain_first: Choice::Auto,
@@ -282,6 +335,7 @@ impl Default for SchedulerConfig {
             background_step_budget_fraction: 1.0 / 16.0,
             frame_helps_background: FrameHelpsBackground::BetweenRuns,
             counters: true,
+            overflow_report_interval: NanoDuration(1_000 * MS),
             stack_bytes_frame: 2 * MIB,
             stack_bytes_service: MIB,
             stack_bytes_dedicated: 256 * KIB,

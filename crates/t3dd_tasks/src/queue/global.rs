@@ -87,6 +87,13 @@ impl GlobalQueues {
         self.shelves[shelf.index()].len()
     }
 
+    /// Whether `shelf` holds no task now: fewer reads than its length (lot L5, amendment 25
+    /// point 18).
+    #[inline]
+    pub(crate) fn is_empty(&self, shelf: Shelf) -> bool {
+        self.shelves[shelf.index()].is_empty()
+    }
+
     /// The slots of each shelf.
     pub(crate) fn capacity(&self) -> usize {
         self.shelves[0].capacity()

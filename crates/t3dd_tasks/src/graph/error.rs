@@ -6,6 +6,7 @@ use core::fmt;
 
 use t3dd_base::{ErrorCode, HasErrorCode};
 
+use super::{MOST_GRAPHS, MOST_NODES};
 use crate::participant::TaskError;
 
 /// The codes of the graphs.
@@ -31,7 +32,9 @@ pub mod codes {
         pub GRAPH_UNKNOWN_NODE = "task.graph_unknown_node"
     );
     t3dd_base::error_code!(
-        /// Past what a reference of a task holds: 65 534 nodes, 65 535 blocks per run.
+        /// Past what a reference of a task or the word of a plan holds: 65 534 nodes
+        /// (`MOST_NODES`), 65 535 blocks in a plan (`MOST_BLOCKS`), or 4 294 967 294 rows in a
+        /// plan (`MOST_ROWS`).
         pub GRAPH_TOO_LARGE = "task.graph_too_large"
     );
     t3dd_base::error_code!(
@@ -207,6 +210,37 @@ impl HasErrorCode for GraphError {
     }
 }
 
+/// Fixed (standard): the digits of a group, as the docs write a number (ISO 80000-1: groups of
+/// three digits, a space between two groups).
+const GROUP_DIGITS: u32 = 3;
+
+/// Fixed (standard): the space between two groups of digits (ISO 80000-1).
+const GROUP_SEPARATOR: char = ' ';
+
+/// Fixed (math): the base of the writing of a number in decimal.
+const DECIMAL_BASE: u32 = 10;
+
+/// The value of one group: the base to the power of its digits.
+const GROUP_SIZE: u32 = DECIMAL_BASE.pow(GROUP_DIGITS);
+
+/// The width of a group after the first, its zeros of head kept.
+const GROUP_WIDTH: usize = GROUP_DIGITS as usize;
+
+/// A bound written as the docs write it: its digits in groups (`GROUP_DIGITS`), a separator
+/// between them (`GROUP_SEPARATOR`).
+struct Spaced(u32);
+
+impl fmt::Display for Spaced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (high, low) = (self.0 / GROUP_SIZE, self.0 % GROUP_SIZE);
+        if high == 0 {
+            write!(f, "{low}")
+        } else {
+            write!(f, "{}{GROUP_SEPARATOR}{low:0GROUP_WIDTH$}", Spaced(high))
+        }
+    }
+}
+
 impl fmt::Display for GraphError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -222,12 +256,16 @@ impl fmt::Display for GraphError {
                 f,
                 "a constraint of order of `{node}` names a node the graph does not have"
             ),
-            Self::TooLarge => f.write_str(
-                "past what a reference of a task holds: 65 534 nodes per graph, 65 535 blocks per node and per run",
+            Self::TooLarge => write!(
+                f,
+                "more nodes than a reference of a task holds: at most {} per graph",
+                Spaced(MOST_NODES)
             ),
             Self::UnknownGraph => f.write_str("the slot holds no graph, or no longer this one"),
-            Self::TooManyGraphs => f.write_str(
-                "every slot of graph is taken (`task.graphs.limit`, at most 16 384 living graphs)",
+            Self::TooManyGraphs => write!(
+                f,
+                "every slot of graph is taken (`task.graphs.limit`, which goes up to {} living graphs)",
+                Spaced(MOST_GRAPHS)
             ),
             Self::UnknownPort => f.write_str("this port of end is not registered"),
             Self::InboxTooSmall => f.write_str(
@@ -262,7 +300,7 @@ impl From<TaskError> for GraphError {
 
 #[cfg(test)]
 mod tests {
-    use super::codes;
+    use super::{GraphError, Spaced, codes};
 
     #[test]
     fn codes_are_distinct_and_in_the_domain_task() {
@@ -270,5 +308,31 @@ mod tests {
             assert_eq!(code.domain(), "task");
             assert!(codes::ALL[at + 1..].iter().all(|other| other != code));
         }
+    }
+
+    /// A bound in a message is written as the docs write it.
+    #[test]
+    fn a_bound_is_written_in_groups_of_three() {
+        for (value, written) in [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1 000"),
+            (16_384, "16 384"),
+            (65_534, "65 534"),
+            (1_000_007, "1 000 007"),
+            (u32::MAX, "4 294 967 295"),
+        ] {
+            assert_eq!(Spaced(value).to_string(), written);
+        }
+        assert!(
+            GraphError::TooLarge
+                .to_string()
+                .contains("at most 65 534 per graph")
+        );
+        assert!(
+            GraphError::TooManyGraphs
+                .to_string()
+                .contains("`task.graphs.limit`, which goes up to 16 384 living graphs")
+        );
     }
 }

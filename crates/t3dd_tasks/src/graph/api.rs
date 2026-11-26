@@ -51,6 +51,19 @@ pub struct NodeReading {
     pub access: AccessSet,
     /// Its successors, by rank.
     pub successors: Vec<NodeId>,
+    /// The blocks of the plan the node last kept: 0 with no plan, or for a node that is not
+    /// parallel. See `task.graph.get` for when a plan is kept.
+    pub plan_blocks: u32,
+    /// The rows of the plan the node last kept, when it gave them: absent with no plan.
+    pub plan_rows: Option<u32>,
+    /// The blocks of a batch in the plan the node last kept: 0 with no plan.
+    pub batch_blocks: u32,
+    /// The batches it ran in the last run ended.
+    pub last_batches: u32,
+    /// Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,
+    /// summed; 0 when it did not run in it (suspended, absent, its plan empty); `None` when
+    /// `task.node_timing` was off at the start of that run.
+    pub last_run_ns: Option<u64>,
     /// The cost learnt per row, in nanoseconds; 0: not learnt.
     pub cost_per_row_ns: f64,
     /// The batches past their budget, and the longest, in nanoseconds.
@@ -116,7 +129,12 @@ impl Scheduler {
             .map_err(|(error, body)| InstallRefused {
                 error,
                 graph: BoundGraph { body },
-            })
+            })?;
+        self.shared.signals.raise(
+            crate::diagnostics::Signal::GraphInstalled,
+            u64::from(slot.index),
+        );
+        Ok(())
     }
 
     /// Registers a port of end (§3.8): once, off the frame; each run carries only its id.
@@ -207,6 +225,17 @@ impl Scheduler {
             .enumerate()
             .map(|(rank, (node, state))| {
                 let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+                // The plan of a parallel node and its batch, read at once, as its last
+                // planning posed them; none otherwise, nor when it planned nothing.
+                let (plan, batch) = match node.task {
+                    NodeTask::Parallel(_) => state.plan(),
+                    NodeTask::Exclusive(_) | NodeTask::Milestone => (super::body::NO_PLAN, 0),
+                };
+                let (plan_blocks, plan_rows, batch_blocks) = if plan.blocks > 0 {
+                    (plan.blocks, plan.rows, batch)
+                } else {
+                    (0, None, 0)
+                };
                 NodeReading {
                     rank: NodeRank(rank),
                     name: node.name,
@@ -226,6 +255,12 @@ impl Scheduler {
                         .iter()
                         .map(|next| NodeRank(*next))
                         .collect(),
+                    plan_blocks,
+                    plan_rows,
+                    batch_blocks,
+                    last_batches: state.last_batches.load(Ordering::Relaxed),
+                    last_run_ns: Some(state.last_ns.load(Ordering::Relaxed))
+                        .filter(|took| *took != super::body::NOT_TIMED),
                     cost_per_row_ns: f64::from_bits(state.cost_per_row.load(Ordering::Relaxed)),
                     overruns: state.overruns.load(Ordering::Relaxed),
                     longest_ns: state.longest_ns.load(Ordering::Relaxed),
@@ -239,17 +274,7 @@ impl Scheduler {
     /// the frame: it allocates.
     pub fn suspended_systems(&self) -> Vec<SuspendedSystem> {
         let mut found = Vec::new();
-        self.shared.graphs.each_slot(|index, state| {
-            let Ok(body) = state.body.try_borrow() else {
-                return;
-            };
-            let Some(body) = body.as_ref() else {
-                return;
-            };
-            let slot = GraphSlot {
-                index,
-                generation: state.reservation.load(Ordering::Acquire),
-            };
+        self.shared.graphs.each_body(|slot, _, body| {
             for (rank, (node, node_state)) in body.nodes.iter().zip(body.state.iter()).enumerate() {
                 if node_state.suspended.load(Ordering::Acquire) {
                     found.push(SuspendedSystem {
@@ -358,7 +383,7 @@ mod tests {
     use std::sync::Arc;
 
     use core::ops::Range;
-    use core::sync::atomic::{AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::graph::{
         ExclusiveOutcome, ExclusiveTask, FrameTask, GraphError, GraphSlot, GraphSpec, NodeKind,
@@ -366,7 +391,7 @@ mod tests {
     };
     use crate::participant::{
         AttachedRole, AttachedThread, Count, RunWait, Scheduler, SchedulerConfig, TaskContext,
-        given_machine,
+        TaskHandle, WaitReport, given_machine,
     };
     use crate::queue::Band;
     use crate::threads::{CoreOccupancy, NoThreads};
@@ -404,13 +429,14 @@ mod tests {
         else {
             panic!("not attached");
         };
-        let spec = GraphSpec {
-            nodes: vec![NodeSpec::new(
+        let spec = GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
                 "finishes",
                 t3dd_base::ModuleName("test"),
                 NodeKind::Exclusive(Box::new(Finishes)),
             )],
-        };
+        );
         let Ok(slot) = scheduler.reserve_graph_slot() else {
             panic!("no slot");
         };
@@ -506,8 +532,9 @@ mod tests {
 
     /// A graph of parallel blocks, then a node that finishes.
     fn blocks_then_finish() -> GraphSpec {
-        GraphSpec {
-            nodes: vec![
+        GraphSpec::new(
+            "test",
+            vec![
                 NodeSpec::new(
                     "blocks",
                     t3dd_base::ModuleName("test"),
@@ -519,18 +546,19 @@ mod tests {
                     NodeKind::Exclusive(Box::new(Finishes)),
                 ),
             ],
-        }
+        )
     }
 
     /// A graph of one node that finishes.
     fn finishes() -> GraphSpec {
-        GraphSpec {
-            nodes: vec![NodeSpec::new(
+        GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
                 "finishes",
                 t3dd_base::ModuleName("test"),
                 NodeKind::Exclusive(Box::new(Finishes)),
             )],
-        }
+        )
     }
 
     /// Compiles, binds and installs `spec` in `slot`.
@@ -545,8 +573,8 @@ mod tests {
     }
 
     /// One run of `slot`, waited for.
-    fn run_once(me: &mut AttachedThread, slot: GraphSlot) {
-        let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+    fn run_once(me: &mut AttachedThread, slot: GraphSlot, band: Band) {
+        let Ok(ticket) = me.run_graph(slot, band, VersionBase(0)) else {
             panic!("refused");
         };
         assert_eq!(me.wait(ticket), Ok(RunWait::Finished(RunOutcome::Done)));
@@ -562,18 +590,18 @@ mod tests {
         };
         install_in(&scheduler, slot, blocks_then_finish());
         for _ in 0..50 {
-            run_once(&mut me, slot);
+            run_once(&mut me, slot, Band::Frame);
         }
         install_in(&scheduler, slot, blocks_then_finish());
         let started = std::time::Instant::now();
         while RETIRED.load(Ordering::Acquire) == 0 {
-            run_once(&mut me, slot);
+            run_once(&mut me, slot, Band::Frame);
             assert!(started.elapsed() < core::time::Duration::from_secs(10));
         }
         let wakes = &scheduler.shared.graphs.retire_wakes;
         let before = wakes.load(Ordering::Relaxed);
         for _ in 0..1_000 {
-            run_once(&mut me, slot);
+            run_once(&mut me, slot, Band::Frame);
         }
         assert_eq!(wakes.load(Ordering::Relaxed) - before, 0);
     }
@@ -595,14 +623,14 @@ mod tests {
             .collect();
         for _ in 0..2 {
             for &slot in &slots {
-                run_once(&mut me, slot);
+                run_once(&mut me, slot, Band::Frame);
             }
         }
         let misses = &scheduler.shared.graphs.cache_misses;
         let before = misses.load(Ordering::Relaxed);
         for _ in 0..50 {
             for &slot in &slots {
-                run_once(&mut me, slot);
+                run_once(&mut me, slot, Band::Frame);
             }
         }
         assert_eq!(misses.load(Ordering::Relaxed) - before, 0);
@@ -625,5 +653,597 @@ mod tests {
         assert_eq!(scheduler.release_graph_slot(slot), Err(GraphError::Busy));
         drop(held);
         assert_eq!(scheduler.release_graph_slot(slot), Ok(()));
+    }
+
+    /// A parallel node of eight blocks that does nothing.
+    struct Halves;
+
+    impl FrameTask for Halves {
+        fn plan(&self, _: &PlanInput) -> WorkPlan {
+            WorkPlan {
+                blocks: 8,
+                rows: None,
+            }
+        }
+
+        fn run(&self, _: &TaskContext<'_>, _: Range<u32>) -> Result<(), TaskFault> {
+            Ok(())
+        }
+    }
+
+    /// A graph of one parallel node of eight blocks that does nothing, in `band`.
+    fn halves(band: Band) -> GraphSpec {
+        let mut node = NodeSpec::new(
+            "halves",
+            t3dd_base::ModuleName("test"),
+            NodeKind::Parallel(Box::new(Halves)),
+        );
+        node.band = band;
+        GraphSpec::new("test", vec![node])
+    }
+
+    /// A run played to its end by the attached thread alone, in each band of a frame: it cuts
+    /// its node in halves, puts them in its own queue and takes the last one back itself, then
+    /// leaves its wait on the run ended, without a take that finds its queue empty. The bit of
+    /// its queue leaves the mask all the same, and nothing of a frame is in flight after: the
+    /// speed probe and the measure of the levels may run at the next sleep of a frame worker.
+    #[test]
+    fn nothing_of_a_frame_in_flight_after_a_run_on_the_attached_thread() {
+        for band in [Band::Frame, Band::Urgent] {
+            let (scheduler, mut me) = started(0);
+            let Ok(slot) = scheduler.reserve_graph_slot() else {
+                panic!("no slot");
+            };
+            install_in(&scheduler, slot, halves(band));
+            run_once(&mut me, slot, band);
+            assert!(
+                scheduler.shared.band_masks[band.index()].is_empty(Ordering::Acquire),
+                "the bit of its queue left the mask: {band:?}"
+            );
+            assert!(!scheduler.shared.frame_queued(), "{band:?}");
+            assert!(!scheduler.shared.frame_in_flight(), "{band:?}");
+        }
+    }
+
+    /// An attached thread that plays a run by pumps of no budget, one task each: the pump that
+    /// takes back the last task of its own queue stops on its budget, and the bit of that
+    /// queue leaves the mask there.
+    #[test]
+    fn a_pump_stopped_on_its_budget_leaves_no_bit() {
+        let (scheduler, mut me) = started(0);
+        let Ok(slot) = scheduler.reserve_graph_slot() else {
+            panic!("no slot");
+        };
+        install_in(&scheduler, slot, halves(Band::Frame));
+        let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        let mut pumps = 0_u32;
+        while me.is_done(ticket).is_none() {
+            pumps += 1;
+            assert!(pumps < 1_000, "the run ends");
+            let report = me.pump(t3dd_base::NanoDuration(0));
+            assert!(report.ran > 0, "a task at each pump");
+        }
+        assert!(
+            scheduler.shared.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire),
+            "the bit of its queue left the mask"
+        );
+    }
+
+    /// What a background task of the test read of `should_yield`, and whether it ran.
+    static YIELDED: AtomicU64 = AtomicU64::new(0);
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+
+    /// A task of the band of service that asks whether it should give the hand back.
+    fn asks_to_yield(ctx: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
+        if ctx.should_yield() {
+            YIELDED.fetch_add(1, Ordering::AcqRel);
+        }
+        ASKED.fetch_add(1, Ordering::AcqRel);
+    }
+
+    static ASKS_TO_YIELD: crate::fixed::TaskKind = crate::fixed::TaskKind {
+        name: "test.asks_to_yield",
+        run: asks_to_yield,
+    };
+
+    /// An attached thread that launches image after image and only reads `is_done` — neither
+    /// pump nor wait (amendment 14 points 1 and 4): what it launches goes on the global shelf,
+    /// a worker takes it, and no bit of its own queue is ever posed (amendment 25 point 16).
+    /// Between two images, while a run of its own is open beside them, nothing of a frame
+    /// waits, and a task of the background does not give the hand back.
+    #[test]
+    fn a_thread_that_launches_and_never_comes_back_leaves_no_bit() {
+        let (scheduler, mut me) = started(1);
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        let Ok(slot) = scheduler.reserve_graph_slot() else {
+            panic!("no slot");
+        };
+        install_in(&scheduler, slot, halves(Band::Frame));
+        // A run open beside the images: a bit posed would be taken for work.
+        scheduler.open_frame_run();
+        for _ in 0..5 {
+            let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+                panic!("refused");
+            };
+            // Until the run ended, every place is idle and no bit stays: a worker that took
+            // back its last half writes `running` before the empty take that removes its bit.
+            wait_until(
+                &|| {
+                    me.is_done(ticket).is_some()
+                        && idle(&scheduler)
+                        && !scheduler.shared.frame_queued()
+                },
+                "the run ends and no bit stays",
+            );
+            assert!(
+                !posed(&scheduler, Band::Frame, place),
+                "no bit of the queue of the thread"
+            );
+        }
+        // A task of the background between two images: it is not told to give the hand back.
+        let asked = ASKED.load(Ordering::Acquire);
+        let Ok(()) = scheduler.spawn_fixed(
+            &ASKS_TO_YIELD,
+            crate::fixed::TaskPayload::default(),
+            Band::Service,
+        ) else {
+            panic!("posted");
+        };
+        wait_until(&|| ASKED.load(Ordering::Acquire) != asked, "the task runs");
+        assert_eq!(YIELDED.load(Ordering::Acquire), 0, "not told to yield");
+        scheduler.close_frame_run();
+    }
+
+    /// Waits until `done`, a sleep of a millisecond between two reads. It counts its tries, not
+    /// the time: the test fails on `what` after 60 000 tries, a minute at the least.
+    fn wait_until(done: &dyn Fn() -> bool, what: &str) {
+        let mut tries = 0_u32;
+        while !done() {
+            tries += 1;
+            assert!(tries < 60_000, "{what}");
+            std::thread::sleep(core::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Whether no place runs a task now.
+    fn idle(scheduler: &Scheduler) -> bool {
+        scheduler
+            .shared
+            .slots
+            .iter()
+            .all(|slot| slot.state.running.load(Ordering::Acquire) == 0)
+    }
+
+    /// Whether the bit of `place` is posed in `mask`.
+    fn holds(mask: &crate::queue::ParticipantMask, place: usize) -> bool {
+        let mut posed = false;
+        mask.each_from(0, usize::MAX, crate::queue::Within::All, |at| {
+            posed |= at == place;
+            !posed
+        });
+        posed
+    }
+
+    /// Whether the bit of `place` is posed in the mask of `band`.
+    fn posed(scheduler: &Scheduler, band: Band, place: usize) -> bool {
+        holds(&scheduler.shared.band_masks[band.index()], place)
+    }
+
+    /// Whether `place` sleeps among the frame family: an attached thread whose wait is
+    /// registered and whose sleeper bit is posed, about to park.
+    fn asleep(scheduler: &Scheduler, place: usize) -> bool {
+        holds(
+            &scheduler.shared.sleep.sleepers[crate::participant::Family::Frame.index()],
+            place,
+        )
+    }
+
+    /// Between two runs, a bit posed on an empty queue says nothing: the queue behind it is
+    /// read; while a run is open, it is taken for work, without reading the queue.
+    #[test]
+    fn a_bit_on_an_empty_queue_counts_only_while_a_run_is_open() {
+        let (scheduler, me) = started(0);
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        scheduler.shared.band_masks[Band::Frame.index()].insert_owned(place);
+        assert!(posed(&scheduler, Band::Frame, place));
+        assert!(
+            !scheduler.shared.frame_queued(),
+            "between runs: nothing waits"
+        );
+        scheduler.open_frame_run();
+        assert!(
+            scheduler.shared.frame_queued(),
+            "a run open: the bit counts"
+        );
+        scheduler.close_frame_run();
+    }
+
+    /// Whether the frame worker of the test of a full shelf is held, and released.
+    static HELD: AtomicU64 = AtomicU64::new(0);
+    static RELEASED: AtomicU64 = AtomicU64::new(0);
+
+    /// Holds the thread that runs it until the test releases it.
+    fn hold(_: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
+        hold_until(&HELD, &RELEASED);
+    }
+
+    /// Raises `held`, then holds the calling thread until `released` rises, a minute at the
+    /// least: 60 000 tries, a millisecond apart.
+    fn hold_until(held: &AtomicU64, released: &AtomicU64) {
+        held.store(1, Ordering::Release);
+        let mut tries = 0_u32;
+        while released.load(Ordering::Acquire) == 0 && tries < 60_000 {
+            tries += 1;
+            std::thread::sleep(core::time::Duration::from_millis(1));
+        }
+    }
+
+    static HOLD: crate::fixed::TaskKind = crate::fixed::TaskKind {
+        name: "test.hold",
+        run: hold,
+    };
+
+    /// Releases a held task when it falls, by raising its switch: at its place in the test, or
+    /// when the test fails before, so that neither the scheduler nor a scope that joins a
+    /// thread ever waits for a task still held.
+    struct Release<'a>(&'a AtomicU64);
+
+    impl Drop for Release<'_> {
+        fn drop(&mut self) {
+            self.0.store(1, Ordering::Release);
+        }
+    }
+
+    fn nothing(_: &TaskContext<'_>, _: crate::fixed::TaskPayload) {}
+
+    static NOTHING: crate::fixed::TaskKind = crate::fixed::TaskKind {
+        name: "test.nothing",
+        run: nothing,
+    };
+
+    /// The global shelf small and full: the attached thread runs the start of its run here,
+    /// and the start posts its halves in its own queue, which a worker then empties. The
+    /// thread only reads `is_done`: at its next launch, the bit of its queue leaves the mask
+    /// (amendment 25 point 18). Its flag of a bit left rises with the halves posted, and falls
+    /// at that launch; a post then leaves it down (amendment 25 point 19).
+    #[test]
+    fn a_start_run_here_leaves_no_bit_after_the_next_launch() {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        config.global_queue_slots = Count::Set(4);
+        let Ok(topology) = given_machine(&[("Performance", 2)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) = Scheduler::start(&config, &topology) else {
+            panic!("no scheduler");
+        };
+        let Ok(mut me) = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        else {
+            panic!("not attached");
+        };
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        let Ok(slot) = scheduler.reserve_graph_slot() else {
+            panic!("no slot");
+        };
+        install_in(&scheduler, slot, halves(Band::Frame));
+        // The frame worker held, then the global shelf filled. The guard falls before the
+        // scheduler.
+        let release = Release(&RELEASED);
+        let Ok(()) =
+            scheduler.spawn_fixed(&HOLD, crate::fixed::TaskPayload::default(), Band::Frame)
+        else {
+            panic!("posted");
+        };
+        wait_until(&|| HELD.load(Ordering::Acquire) == 1, "the worker is held");
+        for _ in 0..scheduler.status().global_queue_slots {
+            let Ok(()) =
+                scheduler.spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
+            else {
+                panic!("posted");
+            };
+        }
+        // The shelf full: the start runs here, its halves go in the thread's own queue.
+        let Ok(first) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        assert!(posed(&scheduler, Band::Frame, place), "its halves posted");
+        assert!(me.bits_left(), "the flag rises with the halves posted");
+        // The worker released empties the shelf, then steals the halves.
+        drop(release);
+        wait_until(
+            &|| me.is_done(first).is_some() && idle(&scheduler),
+            "the first run ends",
+        );
+        // The next launch: the bit of its queue, emptied by the worker, leaves the mask.
+        let Ok(second) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        wait_until(
+            &|| me.is_done(second).is_some() && idle(&scheduler),
+            "the second run ends",
+        );
+        assert!(
+            !posed(&scheduler, Band::Frame, place),
+            "no bit of the thread stays"
+        );
+        assert!(!me.bits_left(), "the flag falls at the launch");
+        // A post on the shelf, room on it again: the flag stays down.
+        let Ok(()) = me.spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
+        else {
+            panic!("posted");
+        };
+        assert!(!me.bits_left(), "a post leaves the flag down");
+    }
+
+    /// The posts of `leaves` refused: a panic inside a task would be caught there, and
+    /// seen only later as a task that never left.
+    static LEFT_REFUSED: AtomicU64 = AtomicU64::new(0);
+
+    /// A task of the background, run by the attached thread, that posts a task of a frame in
+    /// the thread's own queue: what a wait or a pump leaves behind when it stops.
+    fn leaves_a_task(scheduler: &Scheduler) -> TaskHandle {
+        let Ok(handle) = scheduler.spawn_boxed(
+            Band::Service,
+            crate::fixed::TaskTraits::default(),
+            Box::new(|ctx: &TaskContext<'_>| leaves(ctx, crate::fixed::TaskPayload::default())),
+        ) else {
+            panic!("posted");
+        };
+        handle
+    }
+
+    /// Fails at once, with its cause, when a task of `leaves_a_task` that ran saw its post
+    /// refused.
+    fn left_posted() {
+        assert_eq!(
+            LEFT_REFUSED.load(Ordering::Acquire),
+            0,
+            "the task of a frame is posted in the thread's own queue"
+        );
+    }
+
+    /// The flag of a bit left rises at the end of a wait and of a pump stopped on its budget
+    /// when a task stays in the thread's own queue (amendment 25 point 19), and falls at a
+    /// pump that ends at rest (amendment 25 point 20). The thread is alone: no worker takes
+    /// what it posted.
+    #[test]
+    fn a_wait_and_a_pump_on_its_budget_raise_the_flag_and_a_pump_at_rest_lowers_it() {
+        let (scheduler, mut me) = started(0);
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        let _ = leaves_a_task(&scheduler);
+        let report = me.pump(t3dd_base::NanoDuration(0));
+        assert_eq!(report.ran, 1, "one task at a pump of no budget");
+        left_posted();
+        assert!(posed(&scheduler, Band::Frame, place), "its task left");
+        assert!(me.bits_left(), "a pump on its budget raises the flag");
+        let report = me.pump(t3dd_base::NanoDuration(u64::MAX));
+        assert!(report.idle, "the pump ends at rest");
+        assert!(!posed(&scheduler, Band::Frame, place), "no bit stays");
+        assert!(!me.bits_left(), "a pump at rest lowers the flag");
+        let handle = leaves_a_task(&scheduler);
+        assert_eq!(me.wait_task(handle), Ok(WaitReport::Done));
+        left_posted();
+        assert!(posed(&scheduler, Band::Frame, place), "its task left");
+        assert!(me.bits_left(), "a wait raises the flag");
+        let report = me.pump(t3dd_base::NanoDuration(u64::MAX));
+        assert!(report.idle, "the pump ends at rest");
+        assert!(!me.bits_left(), "a pump at rest lowers the flag");
+    }
+
+    /// The reads of its own queues and of the masks the calling thread made so far.
+    fn frame_bits_reads() -> u32 {
+        crate::participant::FRAME_BITS_READS.with(core::cell::Cell::get)
+    }
+
+    /// A wait that answers "not yet" — the caller may not block — leaves on a search that
+    /// found nothing: it lowers the flag of a bit left without reading its queues again
+    /// (amendment 25 point 20), and leaves no bit posed. Another attached thread holds the
+    /// task waited for; the waiting thread first runs the task left in its own queue, its
+    /// flag up.
+    #[test]
+    fn a_wait_not_yet_lowers_the_flag_without_reading_its_queues() {
+        let (scheduler, mut me) = started(0);
+        let held = Arc::new(AtomicU64::new(0));
+        let released = Arc::new(AtomicU64::new(0));
+        let handle = held_task(&scheduler, &held, &released);
+        std::thread::scope(|scope| {
+            // It falls before the scope joins the other thread, the test failing or not.
+            let release = Release(&released);
+            scope.spawn(|| {
+                let Ok(mut other) = scheduler.attach_current_thread(
+                    AttachedRole::Participant("other"),
+                    CoreOccupancy::Sleeping,
+                ) else {
+                    panic!("not attached");
+                };
+                let _ = other.pump(t3dd_base::NanoDuration(u64::MAX));
+            });
+            wait_until(
+                &|| held.load(Ordering::Acquire) != 0,
+                "the other thread holds the task",
+            );
+            let _ = leaves_a_task(&scheduler);
+            let _ = me.pump(t3dd_base::NanoDuration(0));
+            left_posted();
+            assert!(me.bits_left(), "a task left in its own queue, the flag up");
+            let reads = frame_bits_reads();
+            assert_eq!(me.wait_task(handle), Ok(WaitReport::NotYet));
+            left_without_reading(&scheduler, &me, reads);
+            drop(release);
+        });
+    }
+
+    /// A task of service that holds the thread that runs it until `released` rises.
+    fn held_task(
+        scheduler: &Scheduler,
+        held: &Arc<AtomicU64>,
+        released: &Arc<AtomicU64>,
+    ) -> TaskHandle {
+        let (held, released) = (Arc::clone(held), Arc::clone(released));
+        let Ok(handle) = scheduler.spawn_boxed(
+            Band::Service,
+            crate::fixed::TaskTraits::default(),
+            Box::new(move |_: &TaskContext<'_>| hold_until(&held, &released)),
+        ) else {
+            panic!("posted");
+        };
+        handle
+    }
+
+    /// Whether the calling thread left its wait without reading its queues, without a flag up
+    /// and without a bit posed, from `reads` reads before it.
+    fn left_without_reading(scheduler: &Scheduler, me: &AttachedThread, reads: u32) {
+        assert_eq!(
+            frame_bits_reads(),
+            reads,
+            "no read of its queues at the end of the wait"
+        );
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        assert!(!me.bits_left(), "the flag down");
+        assert!(!posed(scheduler, Band::Frame, place), "no bit of a frame");
+        assert!(!posed(scheduler, Band::Urgent, place), "no urgent bit");
+    }
+
+    /// A scheduler with one worker of service, which does not help the frame, and none of
+    /// frame, on a machine of two cores, the probe off, and the calling thread attached as a
+    /// participant: the thread alone takes the tasks of a frame, and never a task of service.
+    fn alone_on_the_frame() -> (Scheduler, AttachedThread) {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(1);
+        config.service_helps_frame = crate::participant::Choice::Off;
+        config.stack_bytes_service = 256 << 10;
+        let Ok(topology) = given_machine(&[("Performance", 2)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) = Scheduler::start(&config, &topology) else {
+            panic!("no scheduler");
+        };
+        let Ok(me) = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        else {
+            panic!("not attached");
+        };
+        (scheduler, me)
+    }
+
+    /// A task that posts a task of a frame in the own queue of the thread that runs it: the
+    /// body of `leaves_a_task` and of `LEAVES`.
+    fn leaves(ctx: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
+        if ctx
+            .spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
+            .is_err()
+        {
+            LEFT_REFUSED.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    static LEAVES: crate::fixed::TaskKind = crate::fixed::TaskKind {
+        name: "test.leaves",
+        run: leaves,
+    };
+
+    /// Raises the flag of a bit left of `me`, the only taker of the tasks of a frame: a pump of
+    /// no budget runs a task that leaves another in its own queue.
+    fn raise_the_flag(scheduler: &Scheduler, me: &mut AttachedThread) {
+        let Ok(()) =
+            scheduler.spawn_fixed(&LEAVES, crate::fixed::TaskPayload::default(), Band::Frame)
+        else {
+            panic!("posted");
+        };
+        let _ = me.pump(t3dd_base::NanoDuration(0));
+        left_posted();
+        assert!(me.bits_left(), "a task left in its own queue, the flag up");
+    }
+
+    /// A wait where the caller may block leaves after its last search found nothing and no
+    /// task ran since, whatever the exit (amendment 25 point 20): refused because another
+    /// thread already waits for the task, or the task seen finished at the top of its loop
+    /// once a worker ended it while this thread slept. Neither reads its queues again, and
+    /// both lower the flag of a bit left, raised before each. The tasks waited for are of the
+    /// band of service, which the attached thread does not take while a worker of service
+    /// exists.
+    #[test]
+    fn a_wait_that_ran_nothing_since_its_empty_search_reads_no_queue() {
+        let (scheduler, mut me) = alone_on_the_frame();
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        // Refused: another attached thread waits for the task first, asleep in its wait. The
+        // flag rises before that thread comes: it may take the task left, which changes
+        // nothing, the search of this thread finding its queue empty all the same.
+        let held = Arc::new(AtomicU64::new(0));
+        let released = Arc::new(AtomicU64::new(0));
+        let first = held_task(&scheduler, &held, &released);
+        raise_the_flag(&scheduler, &mut me);
+        // No place until the other thread is attached: `asleep` finds none at `usize::MAX`.
+        let other_place = AtomicUsize::new(usize::MAX);
+        std::thread::scope(|scope| {
+            // It falls before the scope joins the other thread, the test failing or not.
+            let release = Release(&released);
+            scope.spawn(|| {
+                let Ok(mut other) = scheduler.attach_current_thread(
+                    AttachedRole::Participant("other"),
+                    CoreOccupancy::Sleeping,
+                ) else {
+                    panic!("not attached");
+                };
+                let Some(at) = other.id().map(|id| id.0) else {
+                    panic!("a participant");
+                };
+                other_place.store(at, Ordering::Release);
+                assert_eq!(other.wait_task(first), Ok(WaitReport::Done));
+            });
+            wait_until(
+                &|| held.load(Ordering::Acquire) != 0,
+                "a worker holds the task",
+            );
+            wait_until(
+                &|| asleep(&scheduler, other_place.load(Ordering::Acquire)),
+                "the other thread waits for the task",
+            );
+            let reads = frame_bits_reads();
+            assert_eq!(
+                me.wait_task(first),
+                Err(crate::participant::TaskError::WaitTaken)
+            );
+            left_without_reading(&scheduler, &me, reads);
+            drop(release);
+        });
+        // Seen finished at the top of its loop: the task ends while this thread sleeps.
+        let released = Arc::new(AtomicU64::new(0));
+        let second = held_task(&scheduler, &held, &released);
+        raise_the_flag(&scheduler, &mut me);
+        std::thread::scope(|scope| {
+            let release = Release(&released);
+            // It stops as soon as the guard let the task go, the test failing or not.
+            scope.spawn(|| {
+                wait_until(
+                    &|| asleep(&scheduler, place) || released.load(Ordering::Acquire) != 0,
+                    "the test thread sleeps",
+                );
+                released.store(1, Ordering::Release);
+            });
+            let reads = frame_bits_reads();
+            assert_eq!(me.wait_task(second), Ok(WaitReport::Done));
+            left_without_reading(&scheduler, &me, reads);
+            drop(release);
+        });
     }
 }

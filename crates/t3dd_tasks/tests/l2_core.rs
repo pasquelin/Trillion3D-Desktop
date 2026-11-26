@@ -127,8 +127,9 @@ fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
         );
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
-        // A participant's frame tasks: its own queue (4), the global queue (4), then here.
-        for _ in 0..9 {
+        // A participant's frame tasks, posted outside a task: the global queue (4), then here
+        // — never its own queue, which it may never come back to (amendment 25 point 16).
+        for _ in 0..5 {
             me.spawn_fixed(&COUNT, TaskPayload([6, 0, 0, 0]), Band::Frame)?;
         }
         assert_eq!(COUNTS[6].load(Ordering::Acquire), 1);
@@ -140,7 +141,7 @@ fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
         // The caller is the only participant: it runs everything left.
         let report = me.pump(NanoDuration(u64::MAX));
         assert!(report.idle);
-        assert_eq!(COUNTS[6].load(Ordering::Acquire), 9);
+        assert_eq!(COUNTS[6].load(Ordering::Acquire), 5);
         assert_eq!(COUNTS[5].load(Ordering::Acquire), 4);
         Ok::<(), TaskError>(())
     })

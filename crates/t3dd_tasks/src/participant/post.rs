@@ -1,6 +1,7 @@
 //! Posting a task (§3.6, when the global queue is full): a participant that serves
 //! the bands of a frame puts a task of a frame in its own queue, then in the global one,
-//! and runs it on the spot when both are full; everyone else, and every task of a band of
+//! and runs it on the spot when both are full — an attached thread outside a task skips its
+//! own queue (amendment 25 point 16); everyone else, and every task of a band of
 //! service, goes to the global shelf of its band, refused when it is full — never run on
 //! the spot by a thread that does not serve it, never waited for, never lost.
 
@@ -18,8 +19,13 @@ use crate::sleep::{notify, wake_worker};
 pub(crate) enum Poster {
     /// A thread that does not participate: the conductor, a dedicated thread, any other.
     Outside,
-    /// The participant of this place, from its own thread.
+    /// The participant of this place, from its own thread, inside a task it runs.
     Participant(usize),
+    /// The attached participant of this place, from its own thread outside a task it runs —
+    /// the start of a run, a post of `AttachedThread` (amendment 25 point 16): a task of a
+    /// frame band goes on the global shelf of its band, counted exactly, never in its own
+    /// queue, which it may never come back to and whose bit would stay posed.
+    Launcher(usize),
 }
 
 /// Where a task landed.
@@ -27,7 +33,8 @@ pub(crate) enum Poster {
 pub(crate) enum Placed {
     /// In a queue.
     Queued(Posted),
-    /// Every queue was full: the poster, which serves the band, runs it now.
+    /// The queues the poster may use were full: the poster, which serves the band, runs it
+    /// now.
     RunNow(Posted),
 }
 
@@ -105,7 +112,8 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
 pub(crate) enum Route {
     /// In a queue.
     Queued,
-    /// Every queue full: the poster, which serves the band, runs it now.
+    /// The queues the poster may use full — for a launcher, the global shelf alone: the
+    /// poster, which serves the band, runs it now.
     RunNow,
     /// The global shelf full, for a poster that does not run it: refused.
     Refused,
@@ -126,9 +134,15 @@ pub(crate) fn route(
     wake: bool,
 ) -> Route {
     match poster {
-        Poster::Participant(place) if band.is_frame() && serves_frame(shared, place) => {
+        Poster::Participant(place) | Poster::Launcher(place)
+            if band.is_frame() && serves_frame(shared, place) =>
+        {
             let slot = &shared.slots[place];
-            if slot.queues[band.index()].push(task).is_ok() {
+            // Its own queue from inside a task only: a launcher may never come back to it
+            // (amendment 25 point 16).
+            if matches!(poster, Poster::Participant(_))
+                && slot.queues[band.index()].push(task).is_ok()
+            {
                 shared.band_masks[band.index()].insert_owned(place);
                 if wake
                     || !matches!(
@@ -151,7 +165,7 @@ pub(crate) fn route(
         }
         _ => {
             if shared.globals.push(shelf, task).is_err() {
-                if let Poster::Participant(place) = poster
+                if let Poster::Participant(place) | Poster::Launcher(place) = poster
                     && shared.counting()
                     && let Some(slot) = shared.slots.get(place)
                 {
@@ -160,7 +174,7 @@ pub(crate) fn route(
                 return Route::Refused;
             }
             let start = match poster {
-                Poster::Participant(place) => place,
+                Poster::Participant(place) | Poster::Launcher(place) => place,
                 // Spread over the sleepers: by the slot of the reserve, or of the graph.
                 Poster::Outside => task
                     .pool_slot()

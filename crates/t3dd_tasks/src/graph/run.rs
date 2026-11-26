@@ -11,6 +11,7 @@
 use core::any::Any;
 use core::panic::AssertUnwindSafe;
 use core::sync::atomic::Ordering;
+use std::backtrace::Backtrace;
 use std::sync::Arc;
 
 use t3dd_alloc::TaskScratch;
@@ -18,12 +19,13 @@ use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NanoDuration};
 
 use super::GraphWork;
 use super::body::{
-    GraphBody, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH, OUTCOME_REPEAT, arm_past,
-    end_then_release, mark_of_range, open_step, play_signal, rearm_count, release_one,
+    GraphBody, NO_PLAN, NOT_TIMED, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH,
+    OUTCOME_REPEAT, arm_past, end_then_release, mark_of_range, open_step, play_signal, rearm_count,
+    release_one,
 };
 use super::config::GraphTunables;
 use super::error::{GraphError, codes};
-use super::spec::{ExclusiveOutcome, NoInput, NodeOrigin, PlanInput, RunInput};
+use super::spec::{ExclusiveOutcome, NoInput, NodeOrigin, PlanInput, RunInput, WorkPlan};
 use super::table::{
     CellHeld, GraphCache, GraphSlot, KeptOutcome, NO_PORT, NO_TEXT, OutcomeWords, PortId, RunState,
     SlotState,
@@ -32,12 +34,16 @@ use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
 use crate::fixed::WaitFor;
 use crate::participant::{
     Family, Inboxed, NodeRank, Occupant, Poster, Route, Shared, TaskContext, close_frame_run,
-    post_ref, push_to_inbox, run_pooled, unpark_participant,
+    post_ref, push_to_inbox, put_cell, run_pooled, unpark_participant,
 };
 use crate::queue::{Band, HALF_WORD, Shelf, TaskRef};
 
-/// The most blocks of a node in one run: the 16 bits of a range of a reference of a task.
+/// The most blocks of a node in a plan: the 16 bits of a range of a reference of a task.
 pub const MOST_BLOCKS: u32 = (1 << 16) - 1;
+
+/// The most rows a plan gives: one value of 32 bits is kept to say rows not given. A plan
+/// past it, as one past `MOST_BLOCKS`, fails the run (`task.graph_too_large`).
+pub const MOST_ROWS: u32 = u32::MAX - 1;
 
 /// The base of versions of a track (§3.7): the version of a node is the base plus its rank;
 /// each step adds the number of nodes of the graph.
@@ -237,6 +243,10 @@ pub(crate) fn start(
     run.ended_by.store(0, Ordering::Relaxed);
     run.nodes_run.store(0, Ordering::Relaxed);
     run.nodes_skipped.store(0, Ordering::Relaxed);
+    run.timed.store(
+        shared.graphs.tunables.node_timing.load(Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
     while state.input.pop().is_some() {}
     if let Some(input) = input
         && let Err(input) = state.input.push(input)
@@ -517,10 +527,8 @@ pub(crate) fn run_task(
         // A child runs with its parent's node, at any depth: its own children count there;
         // a panic in it is one of the node's (amendment 14 points 2 and 3).
         let of_node = exec.node_of(node);
-        if let Some(payload) = run_pooled(shared, place, band, scratch, pooled, of_node)
-            && exec.panicked(node)
-        {
-            exec.report_panic(node, panic_message(payload.as_ref()));
+        if let Some(payload) = run_pooled(shared, place, band, scratch, pooled, of_node) {
+            exec.caught_panic(node, payload.as_ref());
         }
     }
     exec.run_chain(task);
@@ -755,7 +763,7 @@ impl<'a> Exec<'a> {
             Band::Urgent => false,
             Band::Frame => {
                 !shared.band_masks[Band::Urgent.index()].is_empty(Ordering::Relaxed)
-                    || shared.globals.len(Shelf::Band(Band::Urgent)) > 0
+                    || !shared.globals.is_empty(Shelf::Band(Band::Urgent))
             }
             Band::Service | Band::Deferred => shared.frame_queued(),
         }
@@ -881,7 +889,15 @@ impl<'a> Exec<'a> {
             .is_ok()
         {
             self.shared.graphs.set_failure_code(self.index, code);
+            self.shared
+                .signals
+                .raise(crate::diagnostics::Signal::RunFailed, self.node_word(node));
         }
+    }
+
+    /// Node `node` of the body this run plays, as a signal names it.
+    fn node_word(&self, node: u32) -> u64 {
+        crate::diagnostics::node_word(self.index, self.state.version.load(Ordering::Acquire), node)
     }
 
     /// Whether the run failed.
@@ -908,17 +924,16 @@ impl<'a> Exec<'a> {
         (shared.family_size(Family::Frame) + service).max(1)
     }
 
-    /// The estimated cost of `blocks` blocks of node `node`, when its rows and its cost per
-    /// row are known.
-    fn estimate(&self, node: u32, blocks: u32) -> Option<f64> {
+    /// The estimated cost of `blocks` blocks of node `node` under `plan`, the plan of this
+    /// run given by the caller, when its rows and the cost per row are known.
+    fn estimate(&self, node: u32, blocks: u32, plan: WorkPlan) -> Option<f64> {
         let state = &self.body.state.get(node as usize)?.0;
-        let rows = state.rows.load(Ordering::Relaxed);
-        let total = state.blocks.load(Ordering::Relaxed);
         let cost = GraphTunables::real(&state.cost_per_row);
-        if rows == u32::MAX || total == 0 || cost <= 0.0 {
+        let rows = plan.rows?;
+        if plan.blocks == 0 || cost <= 0.0 {
             return None;
         }
-        Some(cost * f64::from(rows) * f64::from(blocks) / f64::from(total))
+        Some(cost * f64::from(rows) * f64::from(blocks) / f64::from(plan.blocks))
     }
 
     /// A node ended: its parallel `finish` if it ran, its counters set back, the run counted
@@ -929,9 +944,8 @@ impl<'a> Exec<'a> {
             && let Some(NodeTask::Parallel(task)) =
                 body.nodes.get(node as usize).map(|body| &body.task)
             && let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| task.finish()))
-            && self.panicked(node)
         {
-            self.report_panic(node, panic_message(payload.as_ref()));
+            self.caught_panic(node, payload.as_ref());
         }
         body.reset(node);
         let run = &self.state.run;
@@ -1113,10 +1127,12 @@ impl<'a> Exec<'a> {
             .as_ref()
             .is_some_and(|presence| !presence.is_present());
         if self.failed() || absent || state.suspended.load(Ordering::Relaxed) {
+            // No plan in this run (the rule: `NO_PLAN`).
+            state.set_plan(NO_PLAN, 0);
             self.end_node(node, false);
             return;
         }
-        let task = match &spec.task {
+        let (task, posed) = match &spec.task {
             NodeTask::Milestone => {
                 let mark = self.state.run.step_mark.load(Ordering::Acquire);
                 if state.milestone.take_unit(mark) {
@@ -1124,12 +1140,15 @@ impl<'a> Exec<'a> {
                 }
                 return;
             }
-            NodeTask::Exclusive(_) => GraphWork::Node {
-                slot: self.index,
-                node,
-                start: 0,
-                end: 0,
-            },
+            NodeTask::Exclusive(_) => (
+                GraphWork::Node {
+                    slot: self.index,
+                    node,
+                    start: 0,
+                    end: 0,
+                },
+                NO_PLAN,
+            ),
             NodeTask::Parallel(task) => {
                 let participants = self.participants();
                 let input = PlanInput {
@@ -1138,41 +1157,42 @@ impl<'a> Exec<'a> {
                 };
                 // A panic in a plan is one of the node's (amendment 14 point 2): it ends on
                 // the spot, the run goes on or fails by the origin of the node.
-                let plan = match std::panic::catch_unwind(AssertUnwindSafe(|| task.plan(&input))) {
-                    Ok(plan) => plan,
+                let planned = match std::panic::catch_unwind(AssertUnwindSafe(|| task.plan(&input)))
+                {
+                    // Past the bounds of the word of a plan: refused, the run fails.
+                    Ok(plan)
+                        if plan.blocks > MOST_BLOCKS
+                            || plan.rows.is_some_and(|rows| rows > MOST_ROWS) =>
+                    {
+                        self.fail(node, codes::GRAPH_TOO_LARGE);
+                        None
+                    }
+                    Ok(plan) => Some(plan).filter(|plan| plan.blocks > 0),
                     Err(payload) => {
-                        if self.panicked(node) {
-                            self.report_panic(node, panic_message(payload.as_ref()));
-                        }
-                        self.end_node(node, false);
-                        return;
+                        self.caught_panic(node, payload.as_ref());
+                        None
                     }
                 };
-                if plan.blocks == 0 {
+                let Some(plan) = planned else {
+                    // No plan in this run (the rule: `NO_PLAN`).
+                    state.set_plan(NO_PLAN, 0);
                     self.end_node(node, false);
                     return;
-                }
-                if plan.blocks > MOST_BLOCKS {
-                    self.fail(node, codes::GRAPH_TOO_LARGE);
-                    self.end_node(node, false);
-                    return;
-                }
-                state.blocks.store(plan.blocks, Ordering::Relaxed);
-                state
-                    .rows
-                    .store(plan.rows.unwrap_or(u32::MAX), Ordering::Relaxed);
-                state.batch.store(
-                    self.batch_size(node, plan.blocks, participants),
-                    Ordering::Relaxed,
-                );
+                };
+                // The plan and its batch in one word, written once: a reading never mixes a
+                // plan with another, nor with the batch of another.
+                state.set_plan(plan, self.batch_size(node, plan, participants));
                 state.unclaimed.store(plan.blocks, Ordering::Relaxed);
                 state.units_left.store(plan.blocks, Ordering::Release);
-                GraphWork::Node {
-                    slot: self.index,
-                    node,
-                    start: 0,
-                    end: plan.blocks,
-                }
+                (
+                    GraphWork::Node {
+                        slot: self.index,
+                        node,
+                        start: 0,
+                        end: plan.blocks,
+                    },
+                    plan,
+                )
             }
         };
         if let Some(place) = spec.affinity {
@@ -1187,15 +1207,16 @@ impl<'a> Exec<'a> {
             GraphWork::Node { start, end, .. } => end - start,
             _ => 1,
         };
-        let wake = gather.wake_for(self.estimate(node, blocks));
+        let wake = gather.wake_for(self.estimate(node, blocks, posed));
         self.post_or_spill(task, wake);
     }
 
-    /// The blocks of a batch of node `node`, of `blocks` blocks in this run (§3.7, §3.20):
+    /// The blocks of a batch of node `node` under `plan`, its plan in this run (§3.7, §3.20):
     /// `max(1, min(k, participants × task.batches_per_participant))` batches of at least
     /// `task.min_blocks_per_batch` blocks, fewer blocks when the learnt cost would pass the
     /// budget of a batch.
-    fn batch_size(&self, node: u32, blocks: u32, participants: u32) -> u32 {
+    fn batch_size(&self, node: u32, plan: WorkPlan, participants: u32) -> u32 {
+        let blocks = plan.blocks;
         let per = self
             .tunables
             .batches_per_participant
@@ -1204,7 +1225,7 @@ impl<'a> Exec<'a> {
         let batches = blocks.min(participants.saturating_mul(per)).max(1);
         let mut size = blocks.div_ceil(batches).max(least);
         let budget = self.shared.tunables.batch_budget_ns.load(Ordering::Relaxed);
-        if let Some(cost) = self.estimate(node, 1)
+        if let Some(cost) = self.estimate(node, 1, plan)
             && budget > 0
             && cost > 0.0
         {
@@ -1251,7 +1272,10 @@ impl<'a> Exec<'a> {
             return None;
         };
         if spec.affinity.is_none() {
-            let batch = state.batch.load(Ordering::Relaxed).max(1);
+            // The plan of this run and its batch, one read of their word.
+            let (plan, batch) = state.plan();
+            // Keeps the halving loop finite even on a word with no batch.
+            let batch = batch.max(1);
             let seed = self.tunables.shuffle();
             // Each half given away decides its wake alone: a fresh gather per half, its
             // threshold read once, and only when the range is cut.
@@ -1266,7 +1290,7 @@ impl<'a> Exec<'a> {
                 };
                 let mut gather =
                     *fresh.get_or_insert_with(|| Gather::new(self.shared, self.tunables));
-                let wake = gather.wake_for(self.estimate(node, given.1 - given.0));
+                let wake = gather.wake_for(self.estimate(node, given.1 - given.0, plan));
                 self.post_or_spill(
                     GraphWork::Node {
                         slot: self.index,
@@ -1338,8 +1362,10 @@ impl<'a> Exec<'a> {
                 || !shared.sleep.sleepers[Family::Frame.index()].is_empty(Ordering::Relaxed))
     }
 
-    /// Runs one batch of a parallel node, under the catch of a panic (§3.24), timed when
-    /// `task.node_timing` is on or one batch in `task.cost_sample_period`.
+    /// Runs one batch of a parallel node, under the catch of a panic (§3.24), timed when the
+    /// run is (`task.node_timing` as the run read it at its start), or one batch in
+    /// `task.cost_sample_period`; the time covers the batch alone, not its zone of the
+    /// profiler nor the windows of the probe.
     fn run_batch(&mut self, node: u32, task: &dyn super::spec::FrameTask, start: u32, end: u32) {
         let (Some(place), Some(scratch)) = (self.place, self.scratch) else {
             return;
@@ -1349,7 +1375,9 @@ impl<'a> Exec<'a> {
         };
         let shared = self.shared;
         let ctx = self.node_context(node, spec.band, place, scratch);
-        let timed = self.tunables.node_timing.load(Ordering::Relaxed) || {
+        // `task.node_timing` as the run read it at its start.
+        let every = self.state.run.timed.load(Ordering::Relaxed);
+        let timed = every || {
             *self.sampler = self.sampler.wrapping_add(1);
             self.sampler.is_multiple_of(
                 self.tunables
@@ -1358,26 +1386,34 @@ impl<'a> Exec<'a> {
                     .max(1),
             )
         };
+        // A zone per batch, named after its node (§3.17): nothing without instrumentation.
+        // What it allocates is the scheduler's, outside every window of the probe.
+        let zone = crate::probe::outside(|| {
+            let zone = t3dd_profiling::cpu_zone!("task.batch");
+            zone.attach_text(spec.name);
+            zone
+        });
+        #[cfg(feature = "allocation-probe")]
+        let probed = crate::probe::open();
         let began = timed.then(|| shared.clock.now());
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, start..end)));
+        let took = began.map(|began| shared.clock.now().saturating_since(began));
+        #[cfg(feature = "allocation-probe")]
+        crate::probe::close(probed, spec.name);
+        crate::probe::outside(|| drop(zone));
         if let Some(state) = self.body.state.get(node as usize) {
             state.batches.fetch_add(1, Ordering::Relaxed);
-            if let Some(began) = began {
-                self.learn(
-                    node,
-                    shared.clock.now().saturating_since(began),
-                    end - start,
-                );
+            if let Some(took) = took {
+                if every {
+                    state.run_ns.fetch_add(took.0, Ordering::Relaxed);
+                }
+                self.learn(node, took, end - start);
             }
         }
         match result {
             Ok(Ok(())) => {}
             Ok(Err(fault)) => self.fail(node, fault.code),
-            Err(payload) => {
-                if self.panicked(node) {
-                    self.report_panic(node, panic_message(payload.as_ref()));
-                }
-            }
+            Err(payload) => self.caught_panic(node, payload.as_ref()),
         }
     }
 
@@ -1390,12 +1426,27 @@ impl<'a> Exec<'a> {
         let budget = self.shared.tunables.batch_budget_ns.load(Ordering::Relaxed);
         if budget > 0 && took.0 > budget {
             state.overruns.fetch_add(1, Ordering::Relaxed);
-            state.overruns_run.fetch_add(1, Ordering::Relaxed);
             state.longest_ns.fetch_max(took.0, Ordering::Relaxed);
+            // Told once per node and per run, at its first overrun: the batches after it
+            // touch no line of the signals.
+            if state.overruns_run.fetch_add(1, Ordering::Relaxed) == 0 {
+                self.shared.signals.raise(
+                    crate::diagnostics::Signal::BatchOverran,
+                    self.node_word(node),
+                );
+            }
         }
-        let rows = state.rows.load(Ordering::Relaxed);
-        let total = state.blocks.load(Ordering::Relaxed);
-        if rows == u32::MAX || rows == 0 || total == 0 {
+        let (
+            WorkPlan {
+                blocks: total,
+                rows: Some(rows),
+            },
+            _,
+        ) = state.plan()
+        else {
+            return;
+        };
+        if rows == 0 || total == 0 {
             return;
         }
         let rows_here = f64::from(rows) * f64::from(blocks) / f64::from(total);
@@ -1413,6 +1464,15 @@ impl<'a> Exec<'a> {
         state
             .cost_per_row
             .store(learnt.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Node `node` panicked with `payload`: its stack taken first — nothing that runs after
+    /// can put another in its place — then the panic handled and, the first time, written.
+    fn caught_panic(&mut self, node: u32, payload: &(dyn Any + Send)) {
+        let stack = crate::diagnostics::take_panic_stack();
+        if self.panicked(node) {
+            self.report_panic(node, panic_message(payload), stack);
+        }
     }
 
     /// A node panicked (§3.24 point 1): a node of the template, or any system under
@@ -1444,14 +1504,24 @@ impl<'a> Exec<'a> {
             });
             state.suspended_step.store(step, Ordering::Relaxed);
             state.suspended.store(true, Ordering::Release);
+            self.shared.signals.raise(
+                crate::diagnostics::Signal::SystemSuspended,
+                self.node_word(node),
+            );
         }
         first
     }
 
     /// Writes the panic of node `node` to the journal, at the level `error`: once per node and
-    /// per step for a system suspended (its flag was set by the batch that reports).
-    fn report_panic(&self, node: u32, message: &str) {
-        let Some(spec) = self.body.nodes.get(node as usize) else {
+    /// per step for a system suspended (its flag was set by the batch that reports). Its
+    /// stack, captured by the hook of panics without its symbols (`task.panic.capture_backtrace`,
+    /// §3.24 point 1, question 5), is kept in the node: the pump of the topics resolves and
+    /// writes it at a service point, off the frame (amendment 25 point 13).
+    fn report_panic(&self, node: u32, message: &str, stack: Option<Backtrace>) {
+        let (Some(spec), Some(state)) = (
+            self.body.nodes.get(node as usize),
+            self.body.state.get(node as usize),
+        ) else {
             return;
         };
         t3dd_journal::journal!(
@@ -1462,6 +1532,10 @@ impl<'a> Exec<'a> {
             spec.module,
             message
         );
+        if let Some(stack) = stack {
+            drop(put_cell(&state.stack, Some(Box::new(stack))));
+            self.shared.signals.stack_kept();
+        }
     }
 
     /// Exclusive node `node`: the input borrowed in `&mut`, under the catch of a panic; then
@@ -1476,7 +1550,24 @@ impl<'a> Exec<'a> {
             return None;
         };
         let ctx = self.node_context(node, spec.band, place, scratch);
+        // A zone per exclusive node, named after it (§3.17): nothing without instrumentation.
+        // What it allocates is the scheduler's, outside every window of the probe.
+        let zone = crate::probe::outside(|| {
+            let zone = t3dd_profiling::cpu_zone!("task.exclusive");
+            zone.attach_text(spec.name);
+            zone
+        });
         let has_input = self.state.run.port.load(Ordering::Relaxed) != NO_PORT;
+        #[cfg(feature = "allocation-probe")]
+        let probed = crate::probe::open();
+        // Timed only while `task.node_timing` is on, as the run read it at its start: two
+        // reads of the clock, none otherwise, inside the zone and the window of the probe.
+        let began = self
+            .state
+            .run
+            .timed
+            .load(Ordering::Relaxed)
+            .then(|| self.shared.clock.now());
         let result = if has_input {
             // One take and one return: the input comes back whatever the node did.
             self.state.input.pop().map(|mut input| {
@@ -1493,6 +1584,15 @@ impl<'a> Exec<'a> {
                 task.run(&ctx, &mut none)
             })))
         };
+        // The time, then the window and the zone, cover the task alone, not what its outcome
+        // asks: the time counts neither the zone nor the window.
+        if let (Some(began), Some(state)) = (began, body.state.get(node as usize)) {
+            let took = self.shared.clock.now().saturating_since(began);
+            state.run_ns.fetch_add(took.0, Ordering::Relaxed);
+        }
+        #[cfg(feature = "allocation-probe")]
+        crate::probe::close(probed, spec.name);
+        crate::probe::outside(|| drop(zone));
         let is_final = body.final_node == Some(node);
         let outcome = match result {
             None => {
@@ -1500,9 +1600,7 @@ impl<'a> Exec<'a> {
                 OUTCOME_CONTINUE
             }
             Some(Err(payload)) => {
-                if self.panicked(node) {
-                    self.report_panic(node, panic_message(payload.as_ref()));
-                }
+                self.caught_panic(node, payload.as_ref());
                 OUTCOME_CONTINUE
             }
             Some(Ok(Err(fault))) => {
@@ -1587,9 +1685,29 @@ impl<'a> Exec<'a> {
         }
         let mut batches = 0_u32;
         let mut overruns = 0_u32;
+        // The plan and the time of each node in this run, kept for `task.graph.get`: written
+        // here, once per node and per run, read off the frame.
+        // Timed or not as the run read `task.node_timing` at its start, for all of it.
+        let timed = run.timed.load(Ordering::Relaxed);
         for state in body.state.iter() {
-            batches = batches.saturating_add(state.batches.swap(0, Ordering::Relaxed));
+            let ran = state.batches.swap(0, Ordering::Relaxed);
+            batches = batches.saturating_add(ran);
             overruns = overruns.saturating_add(state.overruns_run.swap(0, Ordering::Relaxed));
+            state.last_batches.store(ran, Ordering::Relaxed);
+            if ran == 0 {
+                // No batch in this run: no plan of it (the rule: `NO_PLAN`).
+                state.set_plan(NO_PLAN, 0);
+            }
+            // Only a timed run adds to the sum, and its end takes it back to zero: a run not
+            // timed finds it at zero and leaves it there.
+            state.last_ns.store(
+                if timed {
+                    state.run_ns.swap(0, Ordering::Relaxed).min(NOT_TIMED - 1)
+                } else {
+                    NOT_TIMED
+                },
+                Ordering::Relaxed,
+            );
         }
         let report = RunReport {
             steps,
@@ -1642,7 +1760,9 @@ impl<'a> Exec<'a> {
                 port.finish(input, &report, outcome);
             }))
         {
-            // The port panicked: the worker lives on; the input went with the port's call.
+            // The port panicked: the worker lives on; the input went with the port's call. Its
+            // stack is not reported: dropped here rather than kept until the next panic.
+            drop(crate::diagnostics::take_panic_stack());
             t3dd_journal::journal!(
                 error,
                 "task",
@@ -1827,9 +1947,9 @@ mod tests {
                 NodeKind::Parallel(Box::new(Nothing)),
             )
         };
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec {
-            nodes: vec![node("first"), node("second")],
-        }) else {
+        let Ok(compiled) =
+            scheduler.compile_graph(GraphSpec::new("test", vec![node("first"), node("second")]))
+        else {
             panic!("not compiled");
         };
         let Ok(bound) = compiled.bind(&mut ()) else {
@@ -1950,7 +2070,7 @@ mod tests {
             t3dd_base::ModuleName("test"),
             NodeKind::Milestone,
         ));
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec { nodes }) else {
+        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new("test", nodes)) else {
             panic!("not compiled");
         };
         let Ok(bound) = compiled.bind(&mut ()) else {
@@ -2243,13 +2363,14 @@ mod tests {
     #[test]
     fn an_armed_start_refused_names_its_cause() {
         let (scheduler, mut me, first) = with_milestone(16);
-        let Ok(compiled) = scheduler.compile_graph(GraphSpec {
-            nodes: vec![NodeSpec::new(
+        let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
+            "test",
+            vec![NodeSpec::new(
                 "after",
                 t3dd_base::ModuleName("test"),
                 NodeKind::Parallel(Box::new(Nothing)),
             )],
-        }) else {
+        )) else {
             panic!("not compiled");
         };
         let Ok(bound) = compiled.bind(&mut ()) else {
@@ -2334,13 +2455,14 @@ mod tests {
         config.graph.graphs_limit = 2;
         let (scheduler, _me, slot) = with_config(config, Vec::new());
         let graph = || {
-            let Ok(compiled) = scheduler.compile_graph(GraphSpec {
-                nodes: vec![NodeSpec::new(
+            let Ok(compiled) = scheduler.compile_graph(GraphSpec::new(
+                "test",
+                vec![NodeSpec::new(
                     "again",
                     t3dd_base::ModuleName("test"),
                     NodeKind::Parallel(Box::new(Nothing)),
                 )],
-            }) else {
+            )) else {
                 panic!("not compiled");
             };
             let Ok(bound) = compiled.bind(&mut ()) else {

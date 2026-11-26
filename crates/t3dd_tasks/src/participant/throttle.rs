@@ -25,15 +25,16 @@ use std::sync::Mutex;
 use atomic_refcell::AtomicRefCell;
 use t3dd_base::{NanoDuration, Nanos};
 use t3dd_topology::{
-    LevelRatioAbsence, LevelRatioReading, LevelRatioRule, ProbeBlocked, ProbeLength,
-    ProbeLengthRule, ProbeReference, ReadBack, calibrate_probe_length, current_thread_class,
-    level_ratio_room, level_ratio_rule, main_thread_says_throttled, read_level_ratio,
-    release_factor_rule, run_probe_loop, throttle_factor_rule,
+    CpuTopology, LevelRatioAbsence, LevelRatioOrigin, LevelRatioReading, LevelRatioRule,
+    ProbeBlocked, ProbeLength, ProbeLengthRule, ProbeReference, ReadBack, calibrate_probe_length,
+    current_thread_class, level_ratio_by_rule, level_ratio_room, level_ratio_rule,
+    main_thread_says_throttled, read_level_ratio, release_factor_rule, run_probe_loop,
+    throttle_factor_rule,
 };
 
 use super::post::post_to_inbox;
 use super::scheduler::LevelMeasureReport;
-use super::{Shared, TaskContext, ThrottleConfig, lock};
+use super::{ProbeValue, Shared, TaskContext, ThrottleConfig, lock};
 use crate::atomics::{AtomicWord, Atomics, Hardware};
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload};
@@ -89,8 +90,8 @@ impl Hysteresis {
     }
 }
 
-/// What the probe says now (`cpu.throttled`, for the facade; the rest for
-/// `task.topology.get`, lot L5).
+/// What the probe says now (`cpu.throttled`, for the facade at each of its service points;
+/// the rest for `task.topology.get`, lot L5).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct ThrottleReading {
     /// The fact `cpu.throttled`: absent when the probe is off, blocked or too old.
@@ -109,6 +110,18 @@ pub struct ThrottleReading {
     pub level_ratio: Option<f64>,
     /// The rereads of the class of the main thread done.
     pub main_thread_rereads: u64,
+}
+
+/// What `task.topology.get` reads of the probe besides its reading (amendment 25 point 7):
+/// off the frame, never at a service point.
+pub(crate) struct ThrottleDiagnosis {
+    /// Where the ratio of the levels in force comes from: `project`, or the branch of the
+    /// rule that gave it.
+    pub(crate) level_ratio_source: &'static str,
+    /// The bytes reserved for the durations of a measure of the ratio of the levels: the
+    /// participants times the place of each times a duration; `None` before the loop of the
+    /// probe is calibrated.
+    pub(crate) measure_room_bytes: Option<u64>,
 }
 
 /// What the probe keeps between two runs.
@@ -239,6 +252,9 @@ pub(crate) struct Throttle {
     by_speed: AtomicBool,
     main_sign: AtomicU8,
     main_rereads: AtomicU64,
+    /// The probes judged slower than the factor, since the start: what an author reads to
+    /// see the false alerts of a margin too low (§3.25 point 3, TM-3).
+    probes_slow: AtomicU64,
     pub(crate) level: LevelMeasure,
 }
 
@@ -264,6 +280,7 @@ impl Throttle {
             by_speed: AtomicBool::new(false),
             main_sign: AtomicU8::new(SIGN_UNKNOWN),
             main_rereads: AtomicU64::new(0),
+            probes_slow: AtomicU64::new(0),
             level: LevelMeasure {
                 places: (0..participants.max(1))
                     .map(|_| AtomicRefCell::new(Vec::new()))
@@ -334,27 +351,42 @@ impl Throttle {
     fn level_ratio(&self, shared: &Shared, config: &ThrottleConfig) -> Option<f64> {
         config
             .level_ratio
-            .or_else(|| level_ratio_rule(&lock(&shared.topology), self.measured()))
+            .or_rule(|| level_ratio_rule(&lock(&shared.topology), self.measured()))
     }
 
     /// Recomputes the factor from the ratio of the levels; the factor and the threshold of
-    /// return set by the author win.
+    /// return set by the author win. Without a factor or without a threshold of return, the
+    /// probe is blocked, and why: a value posed empty, or no ratio of the levels (amendment 25
+    /// point 15).
     pub(crate) fn refresh_factor(&self, shared: &Shared) {
         let config = self.settings();
         let ratio = self.level_ratio(shared, &config);
         let factor = config
             .slowdown_factor
-            .or_else(|| throttle_factor_rule(ratio, config.factor_margin));
+            .or_rule(|| throttle_factor_rule(ratio, config.factor_margin));
         let release = config
             .release_factor
-            .or_else(|| release_factor_rule(factor));
+            .or_rule(|| release_factor_rule(factor));
+        let blocked = match (factor, release) {
+            (Some(_), Some(_)) => None,
+            (None, _)
+                if config.slowdown_factor == ProbeValue::Empty
+                    || (config.slowdown_factor == ProbeValue::Rule
+                        && config.level_ratio == ProbeValue::Empty) =>
+            {
+                Some(ProbeBlocked::ValuePosedEmpty)
+            }
+            (None, _) => Some(ProbeBlocked::LevelRatioUnmeasured),
+            // A factor without a threshold of return: only a threshold posed empty.
+            (Some(_), None) => Some(ProbeBlocked::ValuePosedEmpty),
+        };
         let mut state = lock(&self.state);
         state.factor = factor;
         state.release = release;
-        if factor.is_none() {
-            state.blocked = Some(ProbeBlocked::LevelRatioUnmeasured);
-        } else if state.blocked == Some(ProbeBlocked::LevelRatioUnmeasured) {
-            state.blocked = None;
+        // A clock too coarse, found by the calibration, stays: no value of the author lifts
+        // it, and no other reason takes its place. Any other reason is the one judged now.
+        if state.blocked != Some(ProbeBlocked::ClockTooCoarse) {
+            state.blocked = blocked;
         }
     }
 
@@ -439,6 +471,9 @@ impl Throttle {
                 return;
             };
             let verdict = reference.judge(&run, factor);
+            if verdict.slower_than_factor {
+                self.probes_slow.fetch_add(1, Ordering::Relaxed);
+            }
             state.reference = Some(reference);
             state.last_ratio = Some(verdict.ratio);
             state.by_speed = state.hysteresis.observe(
@@ -499,7 +534,8 @@ impl Throttle {
             let state = lock(&self.state);
             (state.blocked, state.last_ratio, state.factor)
         };
-        let level_ratio = self.level_ratio(shared, &self.settings());
+        let config = self.settings();
+        let level_ratio = self.level_ratio(shared, &config);
         let last = self.last_probe.load(Ordering::Acquire);
         let age = last
             .checked_sub(1)
@@ -518,6 +554,45 @@ impl Throttle {
             level_ratio,
             main_thread_rereads: self.main_rereads.load(Ordering::Relaxed),
         }
+    }
+
+    /// What `task.topology.get` reads besides the reading, on `topology`, the one it reports.
+    pub(crate) fn diagnosis(&self, topology: &CpuTopology) -> ThrottleDiagnosis {
+        let config = self.settings();
+        let level_ratio_source = if config.level_ratio == ProbeValue::Empty {
+            "empty"
+        } else if config.level_ratio != ProbeValue::Rule {
+            "project"
+        } else {
+            let origin: LevelRatioOrigin = level_ratio_by_rule(topology, self.measured()).1;
+            origin.name()
+        };
+        let measure_room_bytes = self.reference().map(|length| {
+            let room = level_ratio_room(
+                config.level_least_durations,
+                config.level_calibration,
+                length.reference,
+            );
+            let participants = u64::try_from(self.level.places.len()).unwrap_or(u64::MAX);
+            let duration_bytes = u64::try_from(size_of::<NanoDuration>()).unwrap_or(u64::MAX);
+            room.saturating_mul(participants)
+                .saturating_mul(duration_bytes)
+        });
+        ThrottleDiagnosis {
+            level_ratio_source,
+            measure_room_bytes,
+        }
+    }
+
+    /// The probes judged slower than the factor since the start.
+    pub(crate) fn probes_slow(&self) -> u64 {
+        self.probes_slow.load(Ordering::Relaxed)
+    }
+
+    /// Whether a measure of the ratio of the levels is asked and not yet done: the fact in
+    /// force is to be measured again (§3.25 point 3).
+    pub(crate) fn remeasure_pending(&self) -> bool {
+        self.level.pending.load(Ordering::Acquire)
     }
 
     /// Whether the topology asks for a measure of the ratio: levels in use without their
@@ -760,7 +835,7 @@ impl Throttle {
             && let Ok(mut durations) = cell.try_borrow_mut()
         {
             while shared.clock.now() < deadline {
-                if shared.frame_queued() || shared.runs_open.load(Ordering::Acquire) > 0 {
+                if shared.runs_open.load(Ordering::Acquire) > 0 || shared.frame_waiting() {
                     level.cut.store(true, Ordering::Release);
                     break;
                 }
@@ -1129,6 +1204,77 @@ mod measure_tests {
         });
         throttle.start_reads(false);
         assert_eq!(throttle.measure_epoch(), None);
+        Ok(())
+    }
+
+    /// A probe judged slower than the factor is counted, and `task.topology.get` gives the
+    /// count (TM-3): a reference of one nanosecond makes the next run slower than any factor.
+    #[test]
+    fn a_probe_slower_than_the_factor_is_counted() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 1)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = true;
+        config.throttle.interval = NanoDuration(1);
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        assert_eq!(
+            crate::diagnostics::topology_of(&scheduler)
+                .probe
+                .probes_slow,
+            0
+        );
+        {
+            let mut state = lock(&throttle.state);
+            let Some(reference) = state.reference else {
+                panic!("the probe is calibrated");
+            };
+            state.reference = Some(super::ProbeReference::new(super::ProbeLength {
+                iterations: reference.iterations(),
+                reference: NanoDuration(1),
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        throttle.maybe_probe(shared, 0);
+        assert_eq!(
+            throttle.probes_slow(),
+            1,
+            "one probe, slower than the factor"
+        );
+        assert_eq!(
+            crate::diagnostics::topology_of(&scheduler)
+                .probe
+                .probes_slow,
+            1
+        );
+        Ok(())
+    }
+
+    /// A measure of the ratio of the levels asked, a reread having changed a fact, is said
+    /// to be pending by `task.topology.get` until it runs; the times of the last measure are
+    /// given.
+    #[test]
+    fn a_measure_asked_again_is_said_pending() -> Result<(), TaskError> {
+        let scheduler = two_levels(NanoDuration(0))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        assert!(
+            !crate::diagnostics::topology_of(&scheduler)
+                .level_measure
+                .remeasure_pending
+        );
+        throttle.ask_measure(shared);
+        let report = crate::diagnostics::topology_of(&scheduler).level_measure;
+        assert!(report.remeasure_pending, "{report:?}");
+        // It runs, closed at once for a window of no length: no longer pending, its times
+        // said.
+        throttle.maybe_launch(shared);
+        let report = crate::diagnostics::topology_of(&scheduler).level_measure;
+        assert!(!report.remeasure_pending, "{report:?}");
+        assert!(
+            report.started_ns.is_some() && report.ended_ns.is_some(),
+            "{report:?}"
+        );
         Ok(())
     }
 }
