@@ -41,10 +41,10 @@ mod value;
 pub use address::{Address, AddressInvalid, TrackName, UserProfileId};
 pub use containers::{KeyedSetting, SettingList};
 pub use decl::{
-    CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation, FieldBits,
-    FieldIndex, GroupName, MachineRule, OnlyIn, ReloadTarget, Scope, Selects, SetCheck,
-    SettingDecl, SettingRef, SettingSetDecl, SettingSetValue, Source, SourceSet, TakesEffect,
-    Writer,
+    BoundTexts, CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation,
+    FieldBits, FieldIndex, GroupName, MachineRule, OnlyIn, ReloadTarget, Scope, Selects, SetCheck,
+    SettingDecl, SettingRef, SettingSetDecl, SettingSetValue, SettingTexts, Source, SourceSet,
+    TakesEffect, Writer,
 };
 pub use fact::{
     CpuLevel, DEVICE_CLASSES, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact, Means,

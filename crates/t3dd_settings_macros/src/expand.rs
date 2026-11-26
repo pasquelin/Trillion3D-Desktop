@@ -14,15 +14,16 @@
 //! of the fields are seen outside. Their names are long, so that an expression of `default =
 //! …` written by the author, which sees the names of its own module, never meets one.
 
-use proc_macro2::{Span, TokenStream};
-use quote::{format_ident, quote, quote_spanned};
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Fields, GenericArgument, Ident, LitStr, PathArguments, Type};
+use syn::{Data, DeriveInput, Expr, Fields, GenericArgument, Ident, LitStr, PathArguments, Type};
 
 use crate::attrs::{
-    DefaultAttr, GroupAttr, OnlyInWord, OriginKind, ReflectFieldAttrs, ReloadTargetAttr, ScopeWord,
-    SelectsAttr, SetAttrs, SettingAttrs, SourceWord, TakesEffectAttr, WriterWord, has_description,
+    BoundExprs, DefaultAttr, GroupAttr, OnlyInWord, OriginKind, ReflectFieldAttrs,
+    ReloadTargetAttr, ScopeWord, SelectsAttr, SetAttrs, SettingAttrs, SourceWord, TakesEffectAttr,
+    WriterWord, has_description,
 };
 
 /// The family whose settings never change the simulation (DEC-144): a setting of debugging
@@ -37,6 +38,21 @@ const EDITOR_REFUSED_SOURCES: [SourceWord; 3] =
 const KEY_SEGMENT: &str = "*";
 /// The name of the constant that holds the declaration of the set.
 const DECL_CONSTANT: &str = "DECL";
+/// The name of the constant that holds the texts of the declaration of the set.
+const TEXTS_CONSTANT: &str = "DECL_TEXTS";
+/// What the name of the constant of the default of a field ends with.
+const DEFAULT_SUFFIX: &str = "_DEFAULT";
+/// What the name of the constant of the bounds of a field ends with.
+const RANGE_SUFFIX: &str = "_RANGE";
+/// Fixed (standard): the number types of the Rust language, the only types whose bounds the
+/// constant `<FIELD>_RANGE` holds as a range of the type itself.
+const NUMBER_TYPES: &[&str] = &[
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32",
+    "f64",
+];
+/// Fixed (standard): the floating-point types of the Rust language, whose bounds are written
+/// as floats.
+const FLOAT_TYPES: &[&str] = &["f32", "f64"];
 /// The types whose value changes behind a shared reference: a read of a setting is a plain
 /// load of a field, which they would make something else (§3.9). Matched on each segment of
 /// a path, by its exact name, so that a type of the author named `AtomicityMode` passes. The
@@ -221,6 +237,10 @@ struct SettingField<'a> {
     name: String,
     /// Its attributes.
     attrs: SettingAttrs,
+    /// The bounds of its `range(…)` in the reflection, as written.
+    range: Option<BoundExprs>,
+    /// The bounds of its `length(…)` in the reflection, as written.
+    length: Option<BoundExprs>,
 }
 
 /// Writes the derivation of a set of settings.
@@ -273,7 +293,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         };
         // An attribute that does not read is one refusal among the others: the next fields
         // are still checked, so that one compilation names every refusal.
-        let (attrs, reflect) = match (
+        let (attrs, mut reflect) = match (
             SettingAttrs::read(&field.attrs),
             ReflectFieldAttrs::read(&field.attrs),
         ) {
@@ -305,10 +325,13 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             field_name_span,
             name,
             attrs,
+            range: reflect.range.take(),
+            length: reflect.length.take(),
         };
         check_field(&setting, &reflect, &field.attrs, &owner, &mut refusals);
         fields.push(setting);
     }
+    check_associated_names(ident, &fields, &mut refusals);
     if set.group.is_none() {
         for field in fields.iter().filter(|field| field.attrs.group.is_none()) {
             refusals.at(
@@ -685,6 +708,258 @@ fn constant_name(ident: &Ident) -> Ident {
     )
 }
 
+/// The name of a constant of the field `ident`: its name in capitals, then `suffix`.
+fn suffixed_name(ident: &Ident, suffix: &str) -> Ident {
+    format_ident!("{}{suffix}", constant_name(ident), span = ident.span())
+}
+
+/// Whether a constant can hold `expr` whatever its type: literals, paths (a constant, a
+/// variant), operators, casts, indexing, a field, a tuple, an array, and the constructor of a
+/// variant or of a tuple structure (`Some(4)`), whose name starts with a capital. A call of a
+/// function, a method or a macro may not be constant: a default written so has no constant
+/// `<FIELD>_DEFAULT`, and the code reads the `Default` of the set.
+fn holds_in_a_constant(expr: &Expr) -> bool {
+    match expr {
+        Expr::Lit(_) | Expr::Path(_) => true,
+        Expr::Unary(unary) => {
+            !matches!(unary.op, syn::UnOp::Deref(_)) && holds_in_a_constant(&unary.expr)
+        }
+        Expr::Binary(binary) => {
+            holds_in_a_constant(&binary.left) && holds_in_a_constant(&binary.right)
+        }
+        Expr::Paren(paren) => holds_in_a_constant(&paren.expr),
+        Expr::Group(group) => holds_in_a_constant(&group.expr),
+        Expr::Cast(cast) => holds_in_a_constant(&cast.expr),
+        Expr::Index(index) => holds_in_a_constant(&index.expr) && holds_in_a_constant(&index.index),
+        Expr::Field(field) => holds_in_a_constant(&field.base),
+        Expr::Tuple(tuple) => tuple.elems.iter().all(holds_in_a_constant),
+        Expr::Array(array) => array.elems.iter().all(holds_in_a_constant),
+        Expr::Call(call) => {
+            let constructor = match call.func.as_ref() {
+                Expr::Path(path) => path.path.segments.last().is_some_and(|segment| {
+                    segment
+                        .ident
+                        .to_string()
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_uppercase)
+                }),
+                _ => false,
+            };
+            constructor && call.args.iter().all(holds_in_a_constant)
+        }
+        _ => false,
+    }
+}
+
+/// The type of the value a default of `field` writes: the item for a setting per key (each key
+/// starts from it), the type of the field otherwise.
+fn default_type<'a>(field: &SettingField<'a>) -> &'a Type {
+    match (field.holder, field.item) {
+        (Holder::Keyed, Some(item)) => item,
+        _ => field.ty,
+    }
+}
+
+/// The constant of the default of `field`, `<FIELD>_DEFAULT`, when its default is one value a
+/// constant holds (`holds_in_a_constant`): its name, its type and its value. None for a
+/// default by host (two values) or derived (a rule on the machine).
+fn default_constant<'a>(field: &'a SettingField) -> Option<(Ident, &'a Type, &'a Expr)> {
+    match field.attrs.default_rule() {
+        Some(DefaultAttr::Value(expr)) if holds_in_a_constant(expr) => Some((
+            suffixed_name(field.ident, DEFAULT_SUFFIX),
+            default_type(field),
+            expr,
+        )),
+        _ => None,
+    }
+}
+
+/// The name of the number type `ty`, when it is one of the language's.
+fn number_type(ty: &Type) -> Option<&'static str> {
+    let Type::Path(path) = bare(ty) else {
+        return None;
+    };
+    let segment = path.path.segments.last()?;
+    if !segment.arguments.is_empty() {
+        return None;
+    }
+    let name = segment.ident.to_string();
+    NUMBER_TYPES.iter().copied().find(|number| *number == name)
+}
+
+/// One bound of a range of the number type `number`, as the constant writes it: an integer
+/// written for a float becomes a float; a named bound takes the type by a cast, which the
+/// reflection has checked it fits; any other form, `None`.
+fn range_bound(expr: &Expr, ty: &Type, number: &str) -> Option<TokenStream> {
+    let float = FLOAT_TYPES.contains(&number);
+    match expr {
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(int),
+            ..
+        }) => Some(if float {
+            let text = format!("{}.0", int.base10_digits());
+            let float = syn::LitFloat::new(&text, int.span());
+            quote!(#float)
+        } else {
+            quote!(#int)
+        }),
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Float(_),
+            ..
+        }) => float.then(|| quote!(#expr)),
+        Expr::Unary(syn::ExprUnary {
+            op: syn::UnOp::Neg(_),
+            expr: inner,
+            ..
+        }) => range_bound(inner, ty, number).map(|bound| quote!(-#bound)),
+        Expr::Path(_) => Some(quote!((#expr) as #ty)),
+        Expr::Paren(paren) => range_bound(&paren.expr, ty, number),
+        Expr::Group(group) => range_bound(&group.expr, ty, number),
+        _ => None,
+    }
+}
+
+/// The constant of the bounds of `field`, `<FIELD>_RANGE`, when it holds numbers of a type of
+/// the language and its range reads: its name, the type of a bound, and both bounds.
+fn range_constant<'a>(
+    field: &'a SettingField,
+) -> Option<(Ident, &'a Type, TokenStream, TokenStream)> {
+    let range = field.range.as_ref()?;
+    let ty = match (field.holder, field.item) {
+        (Holder::Plain, _) => field.ty,
+        (_, Some(item)) => item,
+        (_, None) => return None,
+    };
+    let number = number_type(ty)?;
+    let least = range_bound(&range.least, ty, number)?;
+    let greatest = range_bound(&range.greatest, ty, number)?;
+    Some((
+        suffixed_name(field.ident, RANGE_SUFFIX),
+        ty,
+        least,
+        greatest,
+    ))
+}
+
+/// Refuses two constants of the set of one name: the texts of the declaration, the constant
+/// of a field, its default and its bounds (the declaration itself is checked by
+/// `check_field`).
+fn check_associated_names(owner: &Ident, fields: &[SettingField], refusals: &mut Refusals) {
+    let mut names: Vec<(String, Span, String)> = vec![(
+        TEXTS_CONSTANT.to_owned(),
+        owner.span(),
+        "the texts of its declaration".to_owned(),
+    )];
+    for field in fields {
+        let setting = &field.name;
+        names.push((
+            constant_name(field.ident).to_string(),
+            field.ident.span(),
+            format!("the setting `{setting}`"),
+        ));
+        if let Some((name, _, _)) = default_constant(field) {
+            names.push((
+                name.to_string(),
+                field.ident.span(),
+                format!("the default of `{setting}`"),
+            ));
+        }
+        if let Some((name, _, _, _)) = range_constant(field) {
+            names.push((
+                name.to_string(),
+                field.ident.span(),
+                format!("the bounds of `{setting}`"),
+            ));
+        }
+    }
+    for (at, (name, span, what)) in names.iter().enumerate() {
+        if let Some((_, _, first)) = names.iter().take(at).find(|(other, _, _)| other == name) {
+            refusals.at(
+                *span,
+                format!("`{owner}::{name}` would hold both {first} and {what}: rename the field"),
+            );
+        }
+    }
+}
+
+/// The text of the tokens `tokens`, as a check reads it, the same whatever prints tokens: one
+/// space between two words (a name or a literal), none elsewhere, so that a path reads as
+/// written (`t3dd_journal::RING_RECORDS`, `Some(2)`, `1.0/2.0`, `MOST as u32`).
+fn text_of(tokens: &TokenStream) -> String {
+    let mut text = String::new();
+    write_text(tokens, &mut text);
+    text
+}
+
+/// Writes `tokens` at the end of `text`, by the rule of `text_of`.
+fn write_text(tokens: &TokenStream, text: &mut String) {
+    let mut after_word = false;
+    for token in tokens.clone() {
+        match token {
+            TokenTree::Ident(_) | TokenTree::Literal(_) => {
+                if after_word {
+                    text.push(' ');
+                }
+                text.push_str(&token.to_string());
+                after_word = true;
+            }
+            TokenTree::Punct(punct) => {
+                text.push(punct.as_char());
+                after_word = false;
+            }
+            TokenTree::Group(group) => {
+                let (open, close) = match group.delimiter() {
+                    Delimiter::Parenthesis => (Some('('), Some(')')),
+                    Delimiter::Brace => (Some('{'), Some('}')),
+                    Delimiter::Bracket => (Some('['), Some(']')),
+                    Delimiter::None => (None, None),
+                };
+                text.extend(open);
+                write_text(&group.stream(), text);
+                text.extend(close);
+                after_word = false;
+            }
+        }
+    }
+}
+
+/// The `BoundTexts` of `bounds`, or `None`.
+fn bound_texts(bounds: Option<&BoundExprs>) -> TokenStream {
+    let s = settings_crate();
+    optional(bounds.map(|bounds| {
+        let least = text_of(&bounds.least.to_token_stream());
+        let greatest = text_of(&bounds.greatest.to_token_stream());
+        quote!(#s::BoundTexts { least: #least, greatest: #greatest })
+    }))
+}
+
+/// Writes the `SettingTexts` of one setting: the expressions of its default, of its range and
+/// of its length, as written.
+fn setting_texts(field: &SettingField) -> TokenStream {
+    let s = settings_crate();
+    let defaults: Vec<String> = match field.attrs.default_rule() {
+        Some(DefaultAttr::Value(expr)) => vec![text_of(&expr.to_token_stream())],
+        Some(DefaultAttr::ByHost {
+            development,
+            shipped,
+        }) => vec![
+            text_of(&development.to_token_stream()),
+            text_of(&shipped.to_token_stream()),
+        ],
+        Some(DefaultAttr::Derived { .. }) | None => Vec::new(),
+    };
+    let range = bound_texts(field.range.as_ref());
+    let length = bound_texts(field.length.as_ref());
+    quote! {
+        #s::SettingTexts {
+            default: &[#(#defaults),*],
+            range: #range,
+            length: #length,
+        }
+    }
+}
+
 /// The reason of a reload or a build, as written; empty when absent (refused before the
 /// expansion is written).
 fn reason_text(reason: Option<&LitStr>) -> LitStr {
@@ -809,14 +1084,25 @@ fn setting_decl(field: &SettingField) -> TokenStream {
     }
 }
 
-/// The value a field starts with: its default, written here and nowhere else. `shipped` is
-/// the local that says whether the host is a shipped game; `derived` the function that runs
-/// a rule on an unknown machine.
-fn starting_value(field: &SettingField, shipped: &Ident, derived: &Ident) -> TokenStream {
+/// The value a field of the set `owner` starts with: its default, written here and nowhere
+/// else, or read from its constant `<FIELD>_DEFAULT`, which holds it. `shipped` is the local
+/// that says whether the host is a shipped game; `derived` the function that runs a rule on an
+/// unknown machine.
+fn starting_value(
+    owner: &Ident,
+    field: &SettingField,
+    shipped: &Ident,
+    derived: &Ident,
+) -> TokenStream {
     let s = settings_crate();
     let value = match field.attrs.default.as_ref() {
         Some(default) => match &default.value {
-            DefaultAttr::Value(expr) => quote!(#expr),
+            // The constant of the default, when there is one, holds the expression: it is
+            // written there once.
+            DefaultAttr::Value(expr) => match default_constant(field) {
+                Some((constant, _, _)) => quote!(#owner::#constant),
+                None => quote!(#expr),
+            },
             DefaultAttr::ByHost {
                 development,
                 shipped: shipped_value,
@@ -896,7 +1182,7 @@ fn write_set(
     let members = fields.iter().map(|field| field.ident);
     let starts = fields
         .iter()
-        .map(|field| starting_value(field, &shipped, &derived));
+        .map(|field| starting_value(ident, field, &shipped, &derived));
     let derived_function = if any_derived {
         quote! {
             /// The value of a derived default on a machine that tells nothing: the rule of
@@ -924,14 +1210,43 @@ fn write_set(
         let constant = constant_name(field.ident);
         let rank = field.rank;
         let doc = format!("The setting `{}`.", field.name);
+        let default = default_constant(field).map(|(name, ty, expr)| {
+            let doc = format!(
+                "The default of the setting `{}`, as its declaration writes it.",
+                field.name
+            );
+            quote! {
+                #[doc = #doc]
+                #vis const #name: #ty = #expr;
+            }
+        });
+        let range = range_constant(field).map(|(name, ty, least, greatest)| {
+            let doc = format!(
+                "The bounds of the setting `{}`, both included, as its declaration writes them.",
+                field.name
+            );
+            quote! {
+                #[doc = #doc]
+                #vis const #name: ::core::ops::RangeInclusive<#ty> =
+                    ::core::ops::RangeInclusive::new(#least, #greatest);
+            }
+        });
         quote! {
             #[doc = #doc]
             #vis const #constant: #s::SettingRef = #s::SettingRef {
                 set: &#decl,
                 field: #s::FieldIndex(#rank),
             };
+            #default
+            #range
         }
     });
+    let texts = fields.iter().map(setting_texts);
+    let texts_constant = format_ident!("{TEXTS_CONSTANT}");
+    let texts_doc = format!(
+        "The texts of the declaration of `{owner}`: the expressions of each default and bound, \
+         as written, in the order of the settings."
+    );
     let decl_constant = format_ident!("{DECL_CONSTANT}");
     let decl_doc = format!(
         "The declaration of the settings of `{owner}`: what its module gives the registry."
@@ -1044,12 +1359,17 @@ fn write_set(
             impl #ident {
                 #[doc = #decl_doc]
                 #vis const #decl_constant: &'static #s::SettingSetDecl = &#decl;
+                #[doc = #texts_doc]
+                #vis const #texts_constant: &'static [#s::SettingTexts] = &[#(#texts),*];
                 #(#constants)*
             }
 
             impl #s::SettingSetValue for #ident {
                 fn decl(&self) -> &'static #s::SettingSetDecl {
                     &#decl
+                }
+                fn texts(&self) -> &'static [#s::SettingTexts] {
+                    Self::#texts_constant
                 }
                 fn read(&self, #field: #s::FieldIndex) -> #s::SettingValue {
                     #read

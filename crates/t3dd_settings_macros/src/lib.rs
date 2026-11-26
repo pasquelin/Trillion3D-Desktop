@@ -34,6 +34,9 @@
 //! |------|------------|
 //! | `ShadowSettings::DECL` | the `&'static SettingSetDecl` a module gives the registry, one static: its address is the identity of the set |
 //! | `ShadowSettings::CASCADES` | a `SettingRef` per field, its name in capitals: a setting named without its text |
+//! | `ShadowSettings::CASCADES_DEFAULT` | the default of a field, of its type (of its item for a setting per key), when it is one value a constant holds: literals, paths, operators, casts, indexing, a field, a tuple, an array, a constructor whose name starts with a capital (`Some(4)`); none for a call of a function or a macro, a default by host or a derived one; the `Default` of the set reads it, so the default is written once |
+//! | `ShadowSettings::CASCADES_RANGE` | the bounds of `range(…)`, both included, a `RangeInclusive` of the field's type (of its item for an optional value, a list or a setting per key), when that type is a number of the language; an integer bound of a float is written as a float, a named bound is cast to the type, which the reflection has checked it fits |
+//! | `ShadowSettings::DECL_TEXTS` | one `SettingTexts` per field, in their order: the expressions of its default, of its `range(…)` and of its `length(…)`, as written, for a check that reads which constant a declaration names (`docs/design/reglages.md`, amendment 19, points 15 and 16); `SettingSetValue::texts` gives them |
 //! | `impl Default` | the defaults, each written once, there: the reflection takes it by `#[reflect(default)]`; a host of development's values for `by_host` |
 //! | `impl SettingSetValue` | read, write and swap by rank; `read_keyed` and `write_keyed` for the settings per key |
 //!
@@ -92,8 +95,9 @@
 //! `Option<SettingList<T>>`, a container in a list or per key, a text per key; a setting per
 //! key without its `keys`, or `keys` on another field; a former name of a setting per key
 //! without `.*`, or with `.*` on another setting; `#[reflect(skip)]` or a second default
-//! in `#[reflect(default …)]`; a set without domain, without group, generic or not a
-//! structure with named fields.
+//! in `#[reflect(default …)]`; two constants of the set of one name (a field `decl`, or a
+//! field `flag_default` beside a field `flag` whose default has its constant); a set without
+//! domain, without group, generic or not a structure with named fields.
 //!
 //! At compile time, by constants: a type outside the closed list (`SettingType`); a number
 //! without `range` or without `unit` in its reflection; a name outside the grammar of the

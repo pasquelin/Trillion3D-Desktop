@@ -339,6 +339,32 @@ pub struct SettingDecl {
     pub only_in: OnlyIn,
 }
 
+/// The least and the greatest bound of a `range(a..=b)` or a `length(a..=b)`, as its
+/// declaration writes them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct BoundTexts {
+    /// The least bound.
+    pub least: &'static str,
+    /// The greatest bound.
+    pub greatest: &'static str,
+}
+
+/// What the declaration of one setting writes, as text: the expressions of its default and of
+/// its bounds, so that a check reads which constant a declaration names
+/// (`docs/design/reglages.md`, amendment 19, points 15 and 16). The derivation writes them,
+/// in the order of `SettingSetDecl::settings`; a path is written without spaces
+/// (`t3dd_journal::RING_RECORDS`), the other tokens with one between them.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SettingTexts {
+    /// The expressions of the default: one for a value, the value of a host of development
+    /// then that of a shipped game for a default by host, none for a derived default.
+    pub default: &'static [&'static str],
+    /// The bounds of its `range(…)`, when it has one.
+    pub range: Option<BoundTexts>,
+    /// The bounds of its `length(…)`, when it has one.
+    pub length: Option<BoundTexts>,
+}
+
 /// What the default of a set is made for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DefaultContext {
@@ -398,6 +424,11 @@ impl SettingSetDecl {
 pub trait SettingSetValue: Reflect {
     /// The declaration of the set.
     fn decl(&self) -> &'static SettingSetDecl;
+    /// What the declaration writes for each setting, as text, in the order of its settings;
+    /// none for a set declared by hand, which writes no expression.
+    fn texts(&self) -> &'static [SettingTexts] {
+        &[]
+    }
     /// The value of the setting at `field`.
     fn read(&self, field: FieldIndex) -> SettingValue;
     /// Writes `value` into the setting at `field`; never converts. Refused, the field is left

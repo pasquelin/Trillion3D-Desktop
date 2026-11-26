@@ -200,12 +200,24 @@ pub(crate) struct SettingAttrs {
     pub(crate) written_at: Option<Span>,
 }
 
+/// The two bounds of a `range(a..=b)` or a `length(a..=b)`, as written: the expressions the
+/// derivation keeps as text, and whose numbers it gives to the constant `<FIELD>_RANGE`.
+pub(crate) struct BoundExprs {
+    pub(crate) least: Expr,
+    pub(crate) greatest: Expr,
+}
+
 /// What the derivation reads of the `#[reflect(…)]` of a field.
 #[derive(Default)]
 pub(crate) struct ReflectFieldAttrs {
     pub(crate) rename: Option<LitStr>,
     pub(crate) skip: Option<Span>,
     pub(crate) default: Option<Span>,
+    /// The bounds of `range(…)`, when they read as two expressions; the reflection checks
+    /// them, and refuses what does not read.
+    pub(crate) range: Option<BoundExprs>,
+    /// The bounds of `length(…)`, likewise.
+    pub(crate) length: Option<BoundExprs>,
 }
 
 /// Sets `slot` once; a second time is refused.
@@ -640,12 +652,41 @@ impl ReflectFieldAttrs {
                     read.skip = Some(meta.path.span());
                 } else if meta.path.is_ident("default") {
                     read.default = Some(meta.path.span());
+                } else if meta.path.is_ident("range") {
+                    read.range = bound_exprs(&meta)?;
+                    return Ok(());
+                } else if meta.path.is_ident("length") {
+                    read.length = bound_exprs(&meta)?;
+                    return Ok(());
                 }
                 pass_over(&meta)
             })?;
         }
         Ok(read)
     }
+}
+
+/// Reads `(a..=b)` as its two expressions; `None` when it reads otherwise, which the
+/// reflection refuses with its own words. The tokens are taken whole either way.
+fn bound_exprs(meta: &ParseNestedMeta) -> syn::Result<Option<BoundExprs>> {
+    if !meta.input.peek(token::Paren) {
+        pass_over(meta)?;
+        return Ok(None);
+    }
+    let group: TokenTree = meta.input.parse()?;
+    let TokenTree::Group(group) = group else {
+        return Ok(None);
+    };
+    let Ok(range) = syn::parse2::<syn::ExprRange>(group.stream()) else {
+        return Ok(None);
+    };
+    Ok(match (range.start, range.limits, range.end) {
+        (Some(least), syn::RangeLimits::Closed(_), Some(greatest)) => Some(BoundExprs {
+            least: *least,
+            greatest: *greatest,
+        }),
+        _ => None,
+    })
 }
 
 /// Passes over the value of a key of the reflection: `= expression`, or `(…)`.
