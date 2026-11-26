@@ -61,15 +61,14 @@ t3dd_command = { path = "../t3dd_command", optional = true }
 # derivation of t3dd_settings (docs/design/scene.md amendment 19 point 1).
 t3dd_settings = { path = "../t3dd_settings", optional = true }
 # Lot levee-scene (DEC-234): the dimensions of the maths, which the arrays of the values read
-# (docs/design/scene.md amendment 19 point 8 (f)).
+# (docs/design/scene.md amendment 19 point 8 (f)); the tests of the engine side read its
+# positions of the world, a kind of field they write and read.
 t3dd_math = { path = "../t3dd_math", optional = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
-# for the tests that prove a warm reader allocates nothing; the positions of the world, a
-# kind of field the tests write and read.
+# for the tests that prove a warm reader allocates nothing.
 [dev-dependencies]
 allocation-counter = { workspace = true }
-t3dd_math = { path = "../t3dd_math" }
 
 [lints]
 workspace = true
