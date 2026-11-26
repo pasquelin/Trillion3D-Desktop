@@ -94,13 +94,13 @@ fn sleeper(mut wake: WakeAt<'_>) {
 /// Whether `doze` fails at its next run.
 static DOZE_FAILS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// Asks to be called back at the next step; fails once when asked.
+/// Asks to be called back at the next step; fails once when asked, before it asks.
 #[crate::system(module = "unit")]
 fn doze(mut wake: WakeAt<'_>) -> Result<(), EcsError> {
-    wake.after(1);
     if DOZE_FAILS.swap(false, Ordering::AcqRel) {
         return Err(EcsError::Full);
     }
+    wake.after(1);
     Ok(())
 }
 
