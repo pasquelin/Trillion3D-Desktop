@@ -12,11 +12,12 @@ use quote::{format_ident, quote, quote_spanned};
 use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
-use syn::{FnArg, ItemFn, LitStr, ReturnType, Signature, Type};
+use syn::{FnArg, ItemFn, LitStr, Path, ReturnType, Signature, Type};
 
 use crate::names::{
     canonical, check_module, engine_check, flag, is_segment, is_stable_name, refuse_twice,
 };
+use crate::platform_math;
 
 /// What `#[system(…)]` says.
 #[derive(Default)]
@@ -28,6 +29,24 @@ struct Attrs {
     before: Vec<LitStr>,
     exclusive: bool,
     always: bool,
+    predicted: bool,
+    cosmetic: bool,
+    derived: bool,
+    family: Option<LitStr>,
+    touches: Option<Vec<Path>>,
+    destroys_with: Option<Vec<Path>>,
+}
+
+/// Reads `(A, B, …)`, the paths of types, refused twice.
+fn types(slot: &mut Option<Vec<Path>>, meta: &ParseNestedMeta) -> syn::Result<()> {
+    refuse_twice(slot, meta)?;
+    let mut paths = Vec::new();
+    meta.parse_nested_meta(|inner| {
+        paths.push(inner.path.clone());
+        Ok(())
+    })?;
+    *slot = Some(paths);
+    Ok(())
 }
 
 /// Reads `= "…"`.
@@ -63,15 +82,63 @@ impl Attrs {
                 flag(&mut attrs.exclusive, &meta)
             } else if meta.path.is_ident("always") {
                 flag(&mut attrs.always, &meta)
+            } else if meta.path.is_ident("predicted") {
+                flag(&mut attrs.predicted, &meta)
+            } else if meta.path.is_ident("cosmetic") {
+                flag(&mut attrs.cosmetic, &meta)
+            } else if meta.path.is_ident("derived") {
+                flag(&mut attrs.derived, &meta)
+            } else if meta.path.is_ident("family") {
+                once(&mut attrs.family, &meta)
+            } else if meta.path.is_ident("touches") {
+                types(&mut attrs.touches, &meta)
+            } else if meta.path.is_ident("destroys_with") {
+                types(&mut attrs.destroys_with, &meta)
             } else {
                 Err(meta.error(
-                    "a system takes `module`, `name`, `phase`, `after`, `before`, `exclusive` \
-                     and `always`",
+                    "a system takes `module`, `name`, `phase`, `after`, `before`, `exclusive`, \
+                     `always`, `predicted`, `cosmetic`, `derived`, `family`, `touches` and \
+                     `destroys_with`",
                 ))
             }
         });
         syn::parse::Parser::parse2(parser, attr)?;
+        attrs.check()?;
         Ok(attrs)
+    }
+
+    /// The classes that cannot hold together, and the name of the family.
+    fn check(&self) -> syn::Result<()> {
+        let both = |first: &str, second: &str, why: &str| {
+            Err(syn::Error::new(
+                Span::call_site(),
+                format!("a system is never both `{first}` and `{second}`: {why}"),
+            ))
+        };
+        if self.cosmetic && self.predicted {
+            return both(
+                "cosmetic",
+                "predicted",
+                "what is local to each machine is never replayed",
+            );
+        }
+        if self.cosmetic && self.derived {
+            return both(
+                "cosmetic",
+                "derived",
+                "a type `cosmetic` is of the role `runtime`, so it would write no type",
+            );
+        }
+        if let Some(family) = &self.family
+            && !is_segment(&family.value())
+        {
+            return Err(syn::Error::new(
+                family.span(),
+                "the name of a family is a name key (`base.name_key_invalid`): one segment \
+                 `[a-z][a-z0-9_]*`, without a dot (`npc_decide`, never `npc.decide`)",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -185,10 +252,13 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     );
     let exclusive = attrs.exclusive;
     let always = attrs.always;
+    if attrs.predicted {
+        platform_math::refuse_in(&function.block)?;
+    }
     let (build, body) = if exclusive {
-        exclusive_parts(&function, &name, module, fallible)?
+        exclusive_parts(&function, &decl, &name, fallible)?
     } else {
-        parallel_parts(&function, &name, module, always, fallible)?
+        parallel_parts(&function, &decl, &name, module, always, fallible)?
     };
     // The names checked again in constants, with the engine's grammar.
     let support = quote!(::t3dd_ecs::__support);
@@ -217,6 +287,23 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             "a phase is one segment of the engine's grammar",
         ));
     }
+    if let Some(family) = &attrs.family {
+        checks.extend(engine_check(
+            family.span(),
+            &quote!(#support::is_name_key(#family)),
+            "the name of a family is a name key (`base.name_key_invalid`): one segment of the \
+             engine's grammar, of `NAME_KEY_MAX_BYTES` bytes at most",
+        ));
+    }
+    let predicted = attrs.predicted;
+    let cosmetic = attrs.cosmetic;
+    let derived = attrs.derived;
+    let family = attrs.family.as_ref().map_or_else(
+        || quote!(::core::option::Option::None),
+        |family| quote!(::core::option::Option::Some(#family)),
+    );
+    let touches = declared_types(attrs.touches.as_deref());
+    let destroys_with = declared_types(attrs.destroys_with.as_deref());
     let decl_doc = format!("The declaration of the system `{name}`.");
     Ok(quote! {
         #function
@@ -237,9 +324,31 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
                     #(::t3dd_ecs::SystemOrder::Before(#before),)*
                 ],
                 phase: #phase,
+                classes: ::t3dd_ecs::stage::SystemClasses {
+                    predicted: #predicted,
+                    cosmetic: #cosmetic,
+                    derived: #derived,
+                },
+                family: #family,
+                touches: #touches,
+                destroys_with: #destroys_with,
             }
         };
     })
+}
+
+/// The declarations of the types of `paths`, each checked a component where it is written;
+/// `None` when the attribute is not given.
+fn declared_types(paths: Option<&[Path]>) -> TokenStream {
+    match paths {
+        None => quote!(::core::option::Option::None),
+        Some(paths) => {
+            let decls = paths.iter().map(|path| {
+                quote_spanned! {path.span()=> <#path as ::t3dd_ecs::Component>::DECL }
+            });
+            quote!(::core::option::Option::Some(&[#(#decls,)*]))
+        }
+    }
 }
 
 /// The call of the function on `arguments`: its result when it returns one, `Ok(())` after it
@@ -261,6 +370,7 @@ fn call_function(function: &ItemFn, arguments: &TokenStream, fallible: bool) -> 
 /// states are those of its parameters.
 fn parallel_parts(
     function: &ItemFn,
+    decl: &syn::Ident,
     name: &str,
     module: &LitStr,
     always: bool,
@@ -299,6 +409,10 @@ fn parallel_parts(
             const ALWAYS: bool = #always;
             type States = (#(<#types as #need>::State,)*);
 
+            fn decl() -> &'static ::t3dd_ecs::SystemDecl {
+                &#decl
+            }
+
             fn build(
                 need: &mut #support::NeedBuild<'_>,
             ) -> ::core::result::Result<Self::States, ::t3dd_ecs::EcsError> {
@@ -313,6 +427,11 @@ fn parallel_parts(
                 #(<#types as #need>::plan(&mut states.#ranks, plan)?;)*
                 let _ = (states, plan);
                 ::core::result::Result::Ok(())
+            }
+
+            fn gate(states: &Self::States, plan: &#support::NeedPlan<'_>) -> bool {
+                let _ = (states, plan);
+                true #(&& <#types as #need>::gate(&states.#ranks, plan))*
             }
 
             fn run(
@@ -332,8 +451,8 @@ fn parallel_parts(
 /// The build of an exclusive system: it takes `&mut World` alone.
 fn exclusive_parts(
     function: &ItemFn,
+    decl: &syn::Ident,
     name: &str,
-    module: &LitStr,
     fallible: bool,
 ) -> syn::Result<(TokenStream, TokenStream)> {
     let world_ty = match function.sig.inputs.first() {
@@ -355,7 +474,7 @@ fn exclusive_parts(
         fn __build_exclusive(
             setup: &::t3dd_ecs::SystemSetup<'_>,
         ) -> ::core::result::Result<::t3dd_ecs::BuiltSystem, ::t3dd_ecs::EcsError> {
-            #support::build_exclusive(setup, #name, #module, __run_exclusive)
+            #support::build_exclusive(setup, &#decl, __run_exclusive)
         }
 
         fn __run_exclusive(world: &mut ::t3dd_ecs::World) -> ::core::result::Result<(), ::t3dd_ecs::EcsError> {

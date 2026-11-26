@@ -11,11 +11,12 @@ use t3dd_tasks::NodeRank;
 
 use crate::deferred::SystemId;
 use crate::entity::world::{World, WorldId};
+use crate::query::AccessMode;
 use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::resource::ResourceKey;
-use crate::stage::decl::{BuiltSystem, SystemDecl};
+use crate::stage::decl::{BuiltSystem, EventUse, SystemClasses, SystemDecl};
 use crate::stage::need::deadline_of;
 use crate::stage::node::{ReaderRequest, StageNode, WriterCell};
 
@@ -37,9 +38,14 @@ impl GraphSlot {
 }
 
 /// What one node of a graph brings: the types and resources it writes, its writer of deferred
-/// changes, the readers of its inboxes and its deadline. Replaced whole when its rank is.
+/// changes, the readers of its inboxes and its deadline, and, for a system, its name, its
+/// classes and the events it reads and emits. Replaced whole when its rank is.
 struct GraphEntry {
     rank: NodeRank,
+    /// The stable name of the system; empty for a node that is not one.
+    name: &'static str,
+    classes: SystemClasses,
+    events: Vec<EventUse>,
     writer: Option<WriterCell>,
     components: Vec<ComponentKey>,
     resources: Vec<ResourceKey>,
@@ -54,6 +60,8 @@ pub struct GraphSystems {
     world: WorldId,
     stamp: u64,
     entries: Vec<GraphEntry>,
+    /// The systems of the authority left out of the graph (`BuiltSystem::left_out`), by rank.
+    left_out: Vec<(NodeRank, &'static str)>,
 }
 
 impl GraphSystems {
@@ -63,21 +71,33 @@ impl GraphSystems {
             world,
             stamp: types.stamp(),
             entries: Vec::new(),
+            left_out: Vec::new(),
         }
     }
 
-    /// Puts `entry` at its rank: a second entry for a rank replaces the first, whole.
+    /// Puts `entry` at its rank: a second entry for a rank replaces the first, whole, and a
+    /// system left out at that rank is no longer listed.
     fn put(&mut self, entry: GraphEntry) {
+        self.left_out.retain(|&(rank, _)| rank != entry.rank);
         match self.entries.iter_mut().find(|old| old.rank == entry.rank) {
             Some(old) => *old = entry,
             None => self.entries.push(entry),
         }
     }
 
+    /// Takes back what the rank `rank` holds, or the system left out there.
+    pub(crate) fn remove(&mut self, rank: NodeRank) {
+        self.entries.retain(|entry| entry.rank != rank);
+        self.left_out.retain(|&(left, _)| left != rank);
+    }
+
     /// Adds the system of `decl`, built as `built`, at the rank of its node: what it writes,
-    /// whether it records deferred changes, the readers of events and the deadline it needs;
-    /// what the rank had before is replaced. `ecs.bind_wrong_value` for a system built for
-    /// another world, other types, another rank or from another declaration.
+    /// whether it records deferred changes, the readers of events and the deadline it needs,
+    /// its classes and its events; what the rank had before is replaced. A system left out of
+    /// the graph (`BuiltSystem::left_out`) takes no place: it is listed (`left_out`), and the
+    /// compiler of the graph places no node for it. `ecs.bind_wrong_value` for a system built
+    /// for another world, other types, another rank or from another declaration;
+    /// `ecs.family_on_exclusive` for an exclusive system declared in a family.
     pub fn add(
         &mut self,
         rank: NodeRank,
@@ -86,10 +106,19 @@ impl GraphSystems {
     ) -> Result<(), EcsError> {
         if built.rank != rank
             || built.name != decl.name
+            || built.classes != decl.classes
             || built.world != self.world
             || built.stamp != self.stamp
         {
             return Err(EcsError::BindWrongValue);
+        }
+        if decl.family.is_some() && (decl.exclusive || built.is_exclusive()) {
+            return Err(EcsError::FamilyOnExclusive { system: decl.name });
+        }
+        if built.left_out {
+            self.remove(rank);
+            self.left_out.push((rank, decl.name));
+            return Ok(());
         }
         let mut components = Vec::new();
         built.accesses.components_written(&mut components);
@@ -103,6 +132,9 @@ impl GraphSystems {
         };
         self.put(GraphEntry {
             rank,
+            name: decl.name,
+            classes: built.classes,
+            events: built.events.clone(),
             writer: built.writer.clone(),
             components,
             resources,
@@ -124,6 +156,9 @@ impl GraphSystems {
     ) -> Result<(), EcsError> {
         self.put(GraphEntry {
             rank,
+            name: "",
+            classes: SystemClasses::default(),
+            events: Vec::new(),
             writer: None,
             components: components.to_vec(),
             resources: resources.to_vec(),
@@ -136,6 +171,43 @@ impl GraphSystems {
     /// The world the graph is compiled for.
     pub fn world(&self) -> WorldId {
         self.world
+    }
+
+    /// Checks the rules of the classes over the whole graph (docs/design/ecs.md §3.20), once,
+    /// when it is compiled: no system `predicted` reads a type of event a system `cosmetic` of
+    /// the graph emits (`ecs.cosmetic_read_by_predicted`, naming the system and the event).
+    /// What a system reads and writes itself was checked when it was built; nothing of this
+    /// is read at a step.
+    pub fn check(&self) -> Result<(), EcsError> {
+        let emitted_by_cosmetic = |event| {
+            self.entries.iter().any(|entry| {
+                entry.classes.cosmetic
+                    && entry
+                        .events
+                        .iter()
+                        .any(|used| used.event == event && used.mode == AccessMode::Write)
+            })
+        };
+        for entry in self.entries.iter().filter(|entry| entry.classes.predicted) {
+            if let Some(read) = entry
+                .events
+                .iter()
+                .find(|used| used.mode == AccessMode::Read && emitted_by_cosmetic(used.event))
+            {
+                return Err(EcsError::CosmeticReadByPredicted {
+                    system: entry.name,
+                    ty: read.name,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The systems of the authority left out of the graph, by their stable names, in the order
+    /// they were added: what `system.list` says `authority_only` for a world whose authority is
+    /// elsewhere.
+    pub fn left_out(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.left_out.iter().map(|&(_, name)| name)
     }
 
     /// The least step a system of the graph asked to be called back at (`WakeAt`), if one

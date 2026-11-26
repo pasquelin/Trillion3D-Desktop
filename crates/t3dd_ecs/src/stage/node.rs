@@ -25,14 +25,19 @@ use t3dd_tasks::{
 
 use crate::change::WorldVersion;
 use crate::change::step::{NodeRewind, one_version};
+use crate::deferred::AuthorityCheck;
 use crate::deferred::{SystemId, WriterId};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::event::EventKey;
 use crate::query::AccessMode;
 use crate::registry::ComponentKey;
+use crate::registry::decl::{ComponentDecl, Role};
 use crate::registry::error::{EcsError, codes};
+use crate::registry::frozen::FrozenTypes;
 use crate::stage::access::{AccessKey, AccessList};
-use crate::stage::decl::{Activation, BuiltSystem, SystemSetup};
+use crate::stage::decl::{
+    Activation, BuiltSystem, EventUse, SystemClasses, SystemDecl, SystemSetup,
+};
 use crate::stage::graph::GraphSlot;
 use crate::stage::need::{KeptReader, NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, deadline_of};
 
@@ -48,6 +53,9 @@ pub trait SystemBody: Send + Sync + 'static {
     /// The states of its parameters.
     type States: Send + Sync + 'static;
 
+    /// Its declaration: its classes, its family, what it touches.
+    fn decl() -> &'static SystemDecl;
+
     /// Builds the states, the accesses written in `need`.
     ///
     /// # Errors
@@ -61,6 +69,9 @@ pub trait SystemBody: Send + Sync + 'static {
     ///
     /// A parameter cannot be planned.
     fn plan(states: &mut Self::States, plan: &mut NeedPlan<'_>) -> Result<(), EcsError>;
+
+    /// Whether every parameter lets the system run at this plan (`SystemNeed::gate`).
+    fn gate(states: &Self::States, plan: &NeedPlan<'_>) -> bool;
 
     /// Takes the parameters and calls the function, for one task.
     ///
@@ -319,14 +330,19 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         // What is kept is that of this plan, or nothing: a plan refused or not due never takes
         // back a run before it, which succeeded.
         state.before = None;
-        if !self.due(share, state.seen.last) {
-            return WorkPlan::default();
-        }
         let mut plan = NeedPlan {
             share,
             version,
             work: None,
         };
+        // The gate first, before any version is read: a family off its cadence, or of a quota
+        // of zero, costs this one read.
+        if !B::gate(&state.states, &plan) {
+            return WorkPlan::default();
+        }
+        if !self.due(share, state.seen.last) {
+            return WorkPlan::default();
+        }
         if let Err(error) = B::plan(&mut state.states, &mut plan) {
             state.failure = Some(error);
             return unbound;
@@ -475,18 +491,28 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
 ///
 /// # Errors
 ///
-/// A parameter cannot be built, or two contradict each other (`ecs.access_contradiction`).
+/// A parameter cannot be built, two contradict each other (`ecs.access_contradiction`), or
+/// its accesses break the rules of its classes (`ecs.cosmetic_read_by_predicted`,
+/// `ecs.cosmetic_write_refused`, `ecs.derived_write_refused`).
 pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSystem, EcsError> {
-    let mut need = NeedBuild::new(*setup, B::NAME);
+    let decl = B::decl();
+    let mut need = NeedBuild::new(*setup, B::NAME, decl.classes);
     let states = B::build(&mut need)?;
     let NeedBuild {
-        accesses,
+        mut accesses,
         readers,
         deadline,
         single_task,
         ..
     } = need;
     accesses.check(B::NAME, setup.types)?;
+    check_classes(B::NAME, decl.classes, &accesses, setup.types)?;
+    accesses.set_reach(
+        keys_of(decl.touches, setup.types)?,
+        keys_of(decl.destroys_with, setup.types)?,
+    );
+    let authority_only = writes_for_authority(decl.classes, &accesses, setup.types)?;
+    let events = events_of(&accesses, setup.types);
     let activation = if B::ALWAYS {
         Activation::Always
     } else if accesses.reads_every_step() {
@@ -558,12 +584,105 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         rank: setup.rank,
         accesses,
         activation,
+        classes: decl.classes,
+        authority_only,
+        left_out: authority_only && setup.authority == AuthorityCheck::Remote,
+        events,
         node: StageNode::Parallel(Box::new(node)),
         readers,
         world: setup.world,
         stamp: setup.types.stamp(),
         writer,
     })
+}
+
+/// Refuses the accesses of the system `system` that its classes forbid (docs/design/ecs.md
+/// §3.17.1, §3.20): a system `predicted` reads no type `cosmetic` (a query that writes reads
+/// too, and so does a read of the rows added); a system `cosmetic` writes only types
+/// `cosmetic`; a system `derived` only types of the role `derived`. Once, when it is built:
+/// nothing is checked at a step. The events a system `cosmetic` emits are a rule of the
+/// graph (`GraphSystems::check`).
+fn check_classes(
+    system: &'static str,
+    classes: SystemClasses,
+    accesses: &AccessList,
+    types: &FrozenTypes,
+) -> Result<(), EcsError> {
+    if classes == SystemClasses::default() {
+        return Ok(());
+    }
+    for access in accesses.iter() {
+        let (AccessKey::Component(key) | AccessKey::Added(key)) = access.key else {
+            continue;
+        };
+        let decl = types.decl(key)?;
+        let ty = decl.desc.stable_name;
+        if classes.predicted && decl.cosmetic {
+            return Err(EcsError::CosmeticReadByPredicted { system, ty });
+        }
+        let written = access.mode == AccessMode::Write && access.key == AccessKey::Component(key);
+        if written && classes.cosmetic && !decl.cosmetic {
+            return Err(EcsError::CosmeticWrite { system, ty });
+        }
+        if written && classes.derived && decl.role != Role::Derived {
+            return Err(EcsError::DerivedWrite { system, ty });
+        }
+    }
+    Ok(())
+}
+
+/// Whether a system of the classes `classes` is one of the authority: not `predicted`, it
+/// writes a type `replicated`.
+fn writes_for_authority(
+    classes: SystemClasses,
+    accesses: &AccessList,
+    types: &FrozenTypes,
+) -> Result<bool, EcsError> {
+    if classes.predicted {
+        return Ok(false);
+    }
+    for access in accesses.iter() {
+        if let AccessKey::Component(key) = access.key
+            && access.mode == AccessMode::Write
+            && types.decl(key)?.replicated
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The keys of the types of `decls` in the build of `types`; `None` stays `None`.
+fn keys_of(
+    decls: Option<&'static [&'static ComponentDecl]>,
+    types: &FrozenTypes,
+) -> Result<Option<Vec<ComponentKey>>, EcsError> {
+    decls
+        .map(|decls| {
+            decls
+                .iter()
+                .map(|decl| types.key_of_decl(decl).ok_or(EcsError::UnknownType))
+                .collect()
+        })
+        .transpose()
+}
+
+/// The types of events of `accesses`, read or emitted, by their stable names.
+fn events_of(accesses: &AccessList, types: &FrozenTypes) -> Vec<EventUse> {
+    accesses
+        .iter()
+        .filter_map(|access| match access.key {
+            AccessKey::Event(event) => Some(EventUse {
+                event,
+                mode: access.mode,
+                name: types
+                    .events()
+                    .decl(event)
+                    .map_or("", |decl| decl.desc.stable_name),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What an exclusive system runs: the world in `&mut`.
@@ -607,24 +726,38 @@ impl ExclusiveTask for ExclusiveSystem {
     }
 }
 
-/// Builds an exclusive system: what `#[system(exclusive)]` writes as its `build`. It declares
-/// no access: it is a barrier, alone in the graph while it runs.
+/// Builds the exclusive system of `decl`: what `#[system(exclusive)]` writes as its `build`.
+/// It declares no access: it is a barrier, alone in the graph while it runs; what it touches
+/// is said by its declaration.
 ///
 /// # Errors
 ///
-/// None in this build; the signature is the one of every `build`.
+/// It is declared in a family (`ecs.family_on_exclusive`: a barrier is never cut by a
+/// quota), or a type it touches is not of this build.
 pub fn build_exclusive(
     setup: &SystemSetup<'_>,
-    name: &'static str,
-    module: &'static str,
+    decl: &'static SystemDecl,
     run: ExclusiveRun,
 ) -> Result<BuiltSystem, EcsError> {
+    if decl.family.is_some() {
+        return Err(EcsError::FamilyOnExclusive { system: decl.name });
+    }
+    let mut accesses = AccessList::new();
+    accesses.set_reach(
+        keys_of(decl.touches, setup.types)?,
+        keys_of(decl.destroys_with, setup.types)?,
+    );
     Ok(BuiltSystem {
-        name,
-        module,
+        name: decl.name,
+        module: decl.module,
         rank: setup.rank,
-        accesses: AccessList::new(),
+        accesses,
         activation: Activation::Always,
+        classes: decl.classes,
+        // What it writes is not declared: never left out.
+        authority_only: false,
+        left_out: false,
+        events: Vec::new(),
         node: StageNode::Exclusive(ExclusiveSystem {
             world: setup.world,
             run,

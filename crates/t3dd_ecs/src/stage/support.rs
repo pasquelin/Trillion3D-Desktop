@@ -9,6 +9,8 @@ pub use t3dd_base::is_name_segment;
 pub use t3dd_profiling::cpu_zone;
 
 use crate::registry::decl::ComponentDecl;
+use crate::registry::frozen::UI_MODULE;
+use crate::resource::RollbackCopy;
 pub use crate::stage::need::{NeedBuild, NeedPlan, RunCtx};
 pub use crate::stage::node::{SystemBody, build_exclusive, build_system};
 
@@ -55,4 +57,66 @@ pub struct AuthoredProbe<T>(PhantomData<T>);
 impl<T: AuthoredClone> AuthoredProbe<T> {
     /// The declaration of a type `authored`.
     pub const DECL: ComponentDecl = ComponentDecl::of_cloneable::<T>();
+}
+
+/// A type `predicted` is photographed by copies of its rows: it must be `Copy`, said in the
+/// words of the world (docs/design/ecs.md §3.17.1).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is a component `predicted` and must be `Copy`",
+    note = "the photo of a step copies the rows of a type `predicted`: derive `Copy` on it, or do not predict it"
+)]
+pub trait PredictedCopy: Copy {}
+
+impl<T: Copy> PredictedCopy for T {}
+
+/// Asks `T` to be `PredictedCopy`: the bound the expansion writes for a component `predicted`.
+pub const fn require_predicted<T: PredictedCopy>() {}
+
+/// A resource `predicted` that is not `Copy` is copied into a reserve of the same capacity,
+/// without allocation (`RollbackCopy`).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is a resource `predicted` and must be `Copy`, or `RollbackCopy`",
+    note = "the photo of a step copies a resource `predicted`: derive `Copy` on it, or implement `RollbackCopy`, a copy of a fixed capacity that never allocates"
+)]
+pub trait PredictedResourceCopy {}
+
+impl<T: RollbackCopy> PredictedResourceCopy for T {}
+
+/// What checks that a resource `predicted` copies: the inherent constant for a type `Copy`,
+/// found first; `RollbackCopied` otherwise (which the expansion brings into scope). Never
+/// built.
+pub struct PredictedProbe<T>(PhantomData<T>);
+
+impl<T: Copy> PredictedProbe<T> {
+    /// A resource `Copy`.
+    pub const COPIES: () = ();
+}
+
+/// The answer of `PredictedProbe` for a resource that is not `Copy`: it must be
+/// `RollbackCopy`.
+pub trait RollbackCopied {
+    /// A resource `RollbackCopy`.
+    const COPIES: () = ();
+}
+
+impl<T: PredictedResourceCopy> RollbackCopied for PredictedProbe<T> {}
+
+/// Whether the stable name `name` belongs to the module of the interface (`UI_MODULE`): its
+/// first segment, then a dot.
+pub const fn in_ui_module(name: &str) -> bool {
+    match name.as_bytes().split_at_checked(UI_MODULE.len()) {
+        Some((module, [b'.', ..])) => t3dd_base::same_text(module, UI_MODULE.as_bytes()),
+        _ => false,
+    }
+}
+
+/// Whether the reflected type `T` is a type of the interface: its stable name in its module.
+pub const fn declared_by_ui<T: Reflected>() -> bool {
+    in_ui_module(T::TYPE_DESC.stable_name)
+}
+
+/// Whether `text` is a name key (`NameKey`, `base.name_key_invalid` otherwise): the name of a
+/// family of systems, checked by the engine's own rule.
+pub const fn is_name_key(text: &str) -> bool {
+    t3dd_base::NameKey::new(text).is_ok()
 }

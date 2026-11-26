@@ -189,7 +189,7 @@ fn every_event_attribute_is_read() {
         Err(error) => panic!("{error}"),
     };
     let message = refused(crate::decls::derive_event(&input));
-    assert!(message.contains("no key"), "{message}");
+    assert!(message.contains("takes `presentation`"), "{message}");
 }
 
 #[test]

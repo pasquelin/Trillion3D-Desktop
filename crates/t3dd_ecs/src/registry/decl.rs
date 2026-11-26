@@ -80,6 +80,10 @@ pub struct RelationDecl {
 /// The value of a key that groups the rows of an archetype (`group_key`): an unsigned
 /// integer of 32 bits at most, or the key of a cell. The order of the groups is that of this
 /// value.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is declared `group_key` and does not say its value",
+    note = "implement `GroupKey` on it: the value of the key, an unsigned integer of 32 bits at most or the key of a cell, widened"
+)]
 pub trait GroupKey: Copy + 'static {
     /// The value, widened.
     fn group_value(&self) -> u128;
@@ -104,6 +108,10 @@ impl GroupKey for u32 {
 }
 
 /// The payload of an ordered link: the key that orders the sources of a target.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is declared an `ordered` link and does not say its key of order",
+    note = "implement `RelationOrder` on it: the key that orders the sources of a target"
+)]
 pub trait RelationOrder: 'static {
     /// The key of order.
     fn order_key(&self) -> u32;
@@ -169,6 +177,10 @@ pub struct ComponentDecl {
     pub replicated: bool,
     /// Whether a client keeps a copy it advances alone, then corrects.
     pub predicted: bool,
+    /// Whether the type is local to each machine (the class B of the animation: the feet, the
+    /// face, the cloth): of role `runtime`, never predicted, replicated nor authored, out of
+    /// the photo, written by systems `cosmetic` only and read by no system `predicted`.
+    pub cosmetic: bool,
     /// Whether the type groups the rows of the archetypes that carry it, by its value.
     pub group_key: bool,
     /// The declaration of a type of link, stored as pairs; `None` for any other type.
@@ -208,6 +220,7 @@ impl ComponentDecl {
             role: Role::Runtime,
             replicated: false,
             predicted: false,
+            cosmetic: false,
             group_key: false,
             relation: None,
             ops,
@@ -249,6 +262,14 @@ impl ComponentDecl {
     pub const fn predicted(self) -> Self {
         Self {
             predicted: true,
+            ..self
+        }
+    }
+
+    /// Local to each machine (`cosmetic`).
+    pub const fn cosmetic(self) -> Self {
+        Self {
+            cosmetic: true,
             ..self
         }
     }
@@ -339,6 +360,7 @@ impl core::fmt::Debug for ComponentDecl {
             .field("role", &self.role)
             .field("replicated", &self.replicated)
             .field("predicted", &self.predicted)
+            .field("cosmetic", &self.cosmetic)
             .field("group_key", &self.group_key)
             .field("relation", &self.relation)
             .finish()

@@ -3,16 +3,19 @@
 //! ecs.md §3.10).
 
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{quote, quote_spanned};
 use syn::DeriveInput;
 
 use crate::names::{flag, refuse_generics};
 
 /// `#[derive(Resource)]`: `#[resource(changes_every_step)]` declares a resource that changes
-/// at each step (the clock of the step).
+/// at each step (the clock of the step); `#[resource(predicted)]`, one a client advances alone
+/// and corrects (docs/design/ecs.md §3.17.1), which is `Copy` or `RollbackCopy` and never of the
+/// interface.
 pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
     refuse_generics(input, "a resource")?;
     let mut every_step = false;
+    let mut predicted = None;
     for attr in &input.attrs {
         if !attr.path().is_ident("resource") {
             continue;
@@ -20,36 +23,76 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("changes_every_step") {
                 flag(&mut every_step, &meta)
+            } else if meta.path.is_ident("predicted") {
+                if predicted.is_some() {
+                    return Err(meta.error("this key is given twice"));
+                }
+                predicted = Some(meta.path.require_ident()?.span());
+                Ok(())
             } else {
-                Err(meta.error("a resource takes `changes_every_step`"))
+                Err(meta.error("a resource takes `changes_every_step` and `predicted`"))
             }
         })?;
     }
     let ty = &input.ident;
     let every = every_step.then(|| quote!(.every_step()));
+    let predicted_decl = predicted.map(|_| quote!(.predicted()));
+    // A resource `predicted` copies into its reserve: `Copy` (the probe's own constant), or
+    // `RollbackCopy` (the trait's), said in the words of the world.
+    let checks = predicted.map(|span| {
+        let probe = quote_spanned! {span=> ::t3dd_ecs::__support::PredictedProbe::<#ty>::COPIES };
+        let ui = quote_spanned! {span=>
+            const _: () = ::core::assert!(
+                !::t3dd_ecs::__support::in_ui_module(
+                    <#ty as ::t3dd_ecs::Resource>::DECL.desc.stable_name
+                ),
+                "a resource of the interface (its stable name in the module `ui`) is never \
+                 `predicted` (`ecs.ui_type_predicted`): the interface lives out of the photo of \
+                 the world"
+            );
+        };
+        quote! {
+            const _: () = {
+                use ::t3dd_ecs::__support::RollbackCopied as _;
+                #probe
+            };
+            #ui
+        }
+    });
     Ok(quote! {
         impl ::t3dd_ecs::Resource for #ty {
             const DECL: &'static ::t3dd_ecs::ResourceDecl =
-                &::t3dd_ecs::ResourceDecl::of::<#ty>() #every;
+                &::t3dd_ecs::ResourceDecl::of::<#ty>() #every #predicted_decl;
         }
+        #checks
     })
 }
 
-/// `#[derive(Event)]`.
+/// `#[derive(Event)]`: `#[event(presentation)]` declares an event of presentation (docs/design/
+/// ecs.md §3.22.5).
 pub(crate) fn derive_event(input: &DeriveInput) -> syn::Result<TokenStream> {
     refuse_generics(input, "an event")?;
+    let mut presentation = false;
     // Every `#[event]` read: a key of a second one is refused too, never passed over.
     for attr in input
         .attrs
         .iter()
         .filter(|attr| attr.path().is_ident("event"))
     {
-        attr.parse_nested_meta(|meta| Err(meta.error("an event takes no key in this build")))?;
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("presentation") {
+                flag(&mut presentation, &meta)
+            } else {
+                Err(meta.error("an event takes `presentation`"))
+            }
+        })?;
     }
     let ty = &input.ident;
+    let presentation = presentation.then(|| quote!(.presentation()));
     Ok(quote! {
         impl ::t3dd_ecs::Event for #ty {
-            const DECL: &'static ::t3dd_ecs::EventDecl = &::t3dd_ecs::EventDecl::of::<#ty>();
+            const DECL: &'static ::t3dd_ecs::EventDecl =
+                &::t3dd_ecs::EventDecl::of::<#ty>() #presentation;
         }
     })
 }

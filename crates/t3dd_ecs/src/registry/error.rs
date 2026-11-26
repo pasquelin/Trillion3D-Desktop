@@ -167,6 +167,11 @@ pub mod codes {
         &NODE_NOT_BOUND,
         &ACCESS_CONFLICT,
         &ACCESS_CONTRADICTION,
+        &FAMILY_ON_EXCLUSIVE,
+        &COSMETIC_READ_BY_PREDICTED,
+        &COSMETIC_WRITE_REFUSED,
+        &DERIVED_WRITE_REFUSED,
+        &UI_TYPE_PREDICTED,
     ];
 
     t3dd_base::error_code!(
@@ -198,6 +203,33 @@ pub mod codes {
         /// Two accesses of one system that contradict each other (a type written by one
         /// parameter and read or written by another): refused when the system is built.
         pub ACCESS_CONTRADICTION = "ecs.access_contradiction"
+    );
+    t3dd_base::error_code!(
+        /// An exclusive system declared in a family of systems with a cadence and a budget:
+        /// an exclusive node is a barrier, never cut by a quota. Refused when it is built.
+        pub FAMILY_ON_EXCLUSIVE = "ecs.family_on_exclusive"
+    );
+    t3dd_base::error_code!(
+        /// A system `predicted` that reads a type `cosmetic`, or an event a system `cosmetic`
+        /// emits: what is replayed never reads what is local to each machine. Refused when the
+        /// graph is compiled.
+        pub COSMETIC_READ_BY_PREDICTED = "ecs.cosmetic_read_by_predicted"
+    );
+    t3dd_base::error_code!(
+        /// A system `cosmetic` that writes a type that is not `cosmetic`. Refused when it is
+        /// built.
+        pub COSMETIC_WRITE_REFUSED = "ecs.cosmetic_write_refused"
+    );
+    t3dd_base::error_code!(
+        /// A system `derived` that writes a type that is not of the role `derived`. Refused when
+        /// it is built.
+        pub DERIVED_WRITE_REFUSED = "ecs.derived_write_refused"
+    );
+    t3dd_base::error_code!(
+        /// A type of the module of the interface declared `predicted`: the interface lives out
+        /// of the photo of the world. Refused by the derivation, and at the freeze for a
+        /// declaration written by hand.
+        pub UI_TYPE_PREDICTED = "ecs.ui_type_predicted"
     );
 }
 
@@ -341,6 +373,37 @@ pub enum EcsError {
         /// The stable name of the type, or what the two parameters both take.
         ty: &'static str,
     },
+    /// `ecs.family_on_exclusive`: the exclusive system declared in a family.
+    FamilyOnExclusive {
+        /// The stable name of the system.
+        system: &'static str,
+    },
+    /// `ecs.cosmetic_read_by_predicted`: the system `predicted` and what it reads.
+    CosmeticReadByPredicted {
+        /// The stable name of the system `predicted`.
+        system: &'static str,
+        /// The stable name of the type `cosmetic`, or of the event a system `cosmetic` emits.
+        ty: &'static str,
+    },
+    /// `ecs.cosmetic_write_refused`: the system `cosmetic` and the type it writes.
+    CosmeticWrite {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the type, which is not `cosmetic`.
+        ty: &'static str,
+    },
+    /// `ecs.derived_write_refused`: the system `derived` and the type it writes.
+    DerivedWrite {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the type, which is not of the role `derived`.
+        ty: &'static str,
+    },
+    /// `ecs.ui_type_predicted`: the type of the interface declared `predicted`.
+    UiTypePredicted {
+        /// The stable name of the type.
+        ty: &'static str,
+    },
 }
 
 impl From<ReflectError> for EcsError {
@@ -404,6 +467,11 @@ impl HasErrorCode for EcsError {
             Self::NodeNotBound => codes::NODE_NOT_BOUND,
             Self::AccessConflict { .. } => codes::ACCESS_CONFLICT,
             Self::AccessContradiction { .. } => codes::ACCESS_CONTRADICTION,
+            Self::FamilyOnExclusive { .. } => codes::FAMILY_ON_EXCLUSIVE,
+            Self::CosmeticReadByPredicted { .. } => codes::COSMETIC_READ_BY_PREDICTED,
+            Self::CosmeticWrite { .. } => codes::COSMETIC_WRITE_REFUSED,
+            Self::DerivedWrite { .. } => codes::DERIVED_WRITE_REFUSED,
+            Self::UiTypePredicted { .. } => codes::UI_TYPE_PREDICTED,
         }
     }
 }
@@ -508,6 +576,26 @@ impl fmt::Display for EcsError {
                 f,
                 "two parameters of the system `{system}` touch `{ty}`, one writing it: a type written is touched by one parameter"
             ),
+            Self::FamilyOnExclusive { system } => write!(
+                f,
+                "the system `{system}` is exclusive and declared in a family: an exclusive node is a barrier, never cut by a quota; take it out of the family, or make it a parallel system"
+            ),
+            Self::CosmeticReadByPredicted { system, ty } => write!(
+                f,
+                "the system `{system}` is `predicted` and reads `{ty}`, which is `cosmetic` or emitted by a system `cosmetic`: what is replayed never reads what is local to each machine"
+            ),
+            Self::CosmeticWrite { system, ty } => write!(
+                f,
+                "the system `{system}` is `cosmetic` and writes `{ty}`, which is not: a system `cosmetic` writes only types `cosmetic`"
+            ),
+            Self::DerivedWrite { system, ty } => write!(
+                f,
+                "the system `{system}` is `derived` and writes `{ty}`, which is not of the role `derived`: a system `derived` writes only types deduced from others"
+            ),
+            Self::UiTypePredicted { ty } => write!(
+                f,
+                "the type `{ty}` belongs to the interface and is declared `predicted`: the interface lives out of the photo of the world, never predicted"
+            ),
         }
     }
 }
@@ -587,6 +675,20 @@ mod tests {
                 system: "a.b",
                 ty: "a.c",
             },
+            EcsError::FamilyOnExclusive { system: "a.b" },
+            EcsError::CosmeticReadByPredicted {
+                system: "a.b",
+                ty: "a.c",
+            },
+            EcsError::CosmeticWrite {
+                system: "a.b",
+                ty: "a.c",
+            },
+            EcsError::DerivedWrite {
+                system: "a.b",
+                ty: "a.c",
+            },
+            EcsError::UiTypePredicted { ty: "ui.b" },
         ];
         assert_eq!(all.len(), codes::ALL.len());
         for (error, code) in all.iter().zip(codes::ALL) {

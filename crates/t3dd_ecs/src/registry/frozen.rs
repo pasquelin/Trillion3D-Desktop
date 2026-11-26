@@ -17,6 +17,12 @@ use crate::registry::error::EcsError;
 use crate::registry::{ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
 use crate::resource::{FOUNDATION_RESOURCES, FrozenResources, ResourceSet};
 
+/// The name of the module of the interface (docs/design/ecs.md §3.22.3): none of its types is
+/// `predicted` (`ecs.ui_type_predicted`), since the interface lives in the world of its track
+/// of presentation, out of the photo. The derivation refuses it at compile time; the freeze
+/// refuses a declaration written by hand.
+pub const UI_MODULE: &str = "ui";
+
 /// The types declared so far, set after set, in the order the modules start: the socle's
 /// first.
 #[derive(Clone, Debug)]
@@ -79,6 +85,14 @@ impl TypeRegistry {
                         reason: "its stable name does not start with the name of its module and a dot",
                     });
                 }
+            }
+            // A resource of the interface is a type of the interface too.
+            if set.module == UI_MODULE
+                && let Some(decl) = set.resources.iter().find(|decl| decl.predicted)
+            {
+                return Err(EcsError::UiTypePredicted {
+                    ty: decl.desc.stable_name,
+                });
             }
             resources.extend(set.resources.iter().map(|decl| (*decl, set.module)));
             events.extend(set.events.iter().map(|decl| (*decl, set.module)));
@@ -218,6 +232,17 @@ fn check_declaration(module: &'static str, decl: &'static ComponentDecl) -> Resu
     }
     if decl.predicted && !dense {
         return refused("a predicted type is photographed by columns: it must be dense");
+    }
+    if decl.predicted && module == UI_MODULE {
+        return Err(EcsError::UiTypePredicted { ty });
+    }
+    // The class B of the animation: local to each machine, out of the photo and of the
+    // network, rebuilt at start (docs/design/ecs.md §3.20).
+    let local = !decl.predicted && !decl.replicated && matches!(decl.role, Role::Runtime);
+    if decl.cosmetic && !local {
+        return refused(
+            "a type `cosmetic` is local to each machine, of role `runtime`: never `predicted`, `replicated`, `authored` nor `derived`",
+        );
     }
     // An ordered link keeps its sources by a key of order its payload gives: a link said
     // ordered without that key would lose its order in silence (amendment 23 point 13).

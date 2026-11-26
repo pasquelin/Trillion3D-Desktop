@@ -290,6 +290,10 @@ row ([When a system runs](systems.md#when-a-system-runs)).
 A step that only emits events still counts as a step that wrote something (`written_in`):
 its readers have something to read.
 
+An event declared `#[event(presentation)]` is a fact of presentation (an effect starts, a sound
+plays): a predicted system may emit it, and `EventDecl::presentation` says so to the module
+that plays it, which plays it once. It travels and is read as any other event.
+
 ## Commands sent by systems
 
 A system may send a command of its track (`send::<C>(args)`): its arguments wait in the lane,

@@ -26,6 +26,19 @@
 //!   rows twice.
 //! - **Alone**: `World::run_system_alone` plays the same plan and run on the calling thread;
 //!   `TestWorld` makes a world of the types of a test, and keeps its systems in its own graph.
+//! - **Its attributes** (lot L6b): `predicted` (in the graph of resimulation of a track that
+//!   predicts; its queries keep the entities `Predicted` in a resimulation and in a world whose
+//!   authority is elsewhere, `SystemSetup::resim`, `SystemSetup::authority`; its body calls only
+//!   the maths of `t3dd_math`), `cosmetic` (local to each machine: it writes only types
+//!   `cosmetic`, and no system `predicted` reads them or its events), `derived` (it writes only
+//!   types of the role `derived`, and is never filtered by entity), `family` (a member of a
+//!   family of a cadence and a budget: the gate of a parameter, `SystemNeed::gate`, read by
+//!   the plan before any version; one node per pass for a family of several passes per step,
+//!   `SystemSetup::pass`), `touches` and `destroys_with` (what its deferred changes reach). A
+//!   system that is not `predicted` and writes a type `replicated` is of the authority
+//!   (`BuiltSystem::authority_only`): a world whose authority is elsewhere leaves it out. The
+//!   rules of the classes are checked when a system is built and over its graph
+//!   (`GraphSystems::check`), never at a step.
 //!
 //! ```
 //! use t3dd_ecs::{
@@ -136,9 +149,85 @@
 //! #[reflect(name = "demo.outer")]
 //! struct Outer(Inner);
 //! ```
+//!
+//! A component `predicted` that is not `Copy` (the photo of a step copies its rows):
+//!
+//! ```compile_fail,E0277
+//! #[derive(Clone, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+//! #[reflect(name = "demo.trail")]
+//! #[component(predicted)]
+//! struct Trail(Vec<u32>);
+//! ```
+//!
+//! A resource `predicted` that is neither `Copy` nor `RollbackCopy`:
+//!
+//! ```compile_fail
+//! #[derive(Default, t3dd_reflect::Reflect, t3dd_ecs::Resource)]
+//! #[reflect(name = "demo.table")]
+//! #[resource(predicted)]
+//! struct Table(Vec<u32>);
+//! ```
+//!
+//! A type of the interface declared `predicted` (`ecs.ui_type_predicted`):
+//!
+//! ```compile_fail,E0080
+//! #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+//! #[reflect(name = "ui.focus")]
+//! #[component(predicted)]
+//! struct Focus(u32);
+//! ```
+//!
+//! A group key whose type does not say its value, and an ordered link whose payload does not say
+//! its key of order:
+//!
+//! ```compile_fail,E0277
+//! #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+//! #[reflect(name = "demo.zone")]
+//! #[component(group_key)]
+//! struct Zone(u32);
+//! ```
+//!
+//! ```compile_fail,E0277
+//! #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+//! #[reflect(name = "demo.child_of")]
+//! #[component(relation(targets = "one", on_target_destroyed = "remove", ordered))]
+//! struct ChildOf(u32);
+//! ```
+//!
+//! A system that says it touches a type that is not a component:
+//!
+//! ```compile_fail,E0277
+//! #[t3dd_ecs::system(module = "demo", touches(String))]
+//! fn spawn() {}
+//! ```
+//!
+//! The name of a family outside the grammar of a name key (`base.name_key_invalid`): a dot,
+//! checked by the macro with its message; too long, checked by the engine's own rule.
+//!
+//! ```compile_fail
+//! #[t3dd_ecs::system(module = "npc", family = "npc.decide")]
+//! fn decide() {}
+//! ```
+//!
+//! ```compile_fail,E0080
+//! #[t3dd_ecs::system(module = "npc", family = "a_family_whose_name_is_longer_than_a_key")]
+//! fn decide() {}
+//! ```
+//!
+//! A system `predicted` that calls the maths of the platform (its message names the function of
+//! `t3dd_math` to call):
+//!
+//! ```compile_fail
+//! #[t3dd_ecs::system(module = "physics", predicted)]
+//! fn turn() {
+//!     let _ = 1.0_f64.sin();
+//! }
+//! ```
 
 mod access;
 mod alone;
+#[cfg(test)]
+mod attribute_tests;
 mod decl;
 mod graph;
 mod need;
@@ -150,7 +239,9 @@ mod tests;
 
 pub use access::{Access, AccessKey, AccessList, conflicts};
 pub use alone::{AloneReport, TestWorld};
-pub use decl::{Activation, BuiltSystem, PhaseName, SystemDecl, SystemOrder, SystemSetup};
+pub use decl::{
+    Activation, BuiltSystem, PhaseName, SystemClasses, SystemDecl, SystemOrder, SystemSetup,
+};
 pub use graph::{GraphSlot, GraphSystems};
 pub(crate) use need::KeptReader;
 pub use need::{

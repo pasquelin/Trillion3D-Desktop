@@ -17,32 +17,22 @@ use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
 
-/// The most reads or writes of a query, written once: for `DATA_TYPES_MAX` and for the
-/// message of its refusal.
-macro_rules! data_types_max {
-    () => {
-        64
-    };
-}
+/// Fixed (structure): the most types a query reads or writes: one bit each in the mask of the
+/// types changed by a walk, a word of 64 bits (a format, as the tuples of eight of
+/// `RowAccess`, §9). The message of its refusal says the same number, which a test compares.
+pub(crate) const DATA_TYPES_MAX: usize = u64::BITS as usize;
 
-/// The most types a filter tests that the query does not read, written once: for
-/// `FILTER_STORES_MAX` and for the message of its refusal.
-macro_rules! filter_stores_max {
-    () => {
-        8
-    };
-}
+/// Fixed (structure): the most types a filter tests that the query does not read: the stores
+/// borrowed beside those of the data, held in a fixed array, one per filter of a tuple of
+/// eight (`RowFilter`, §9). The message of its refusal says the same number, which a test
+/// compares.
+pub(crate) const FILTER_STORES_MAX: usize = 8;
 
-/// The most types a query reads or writes: one bit each in the mask of the types changed by a
-/// walk (a format, as the tuples of eight of `RowAccess`, §9).
-pub(crate) const DATA_TYPES_MAX: usize = data_types_max!();
+/// The refusal of a query of more than `DATA_TYPES_MAX` reads or writes.
+const TOO_MANY_DATA: &str = "a query holds 64 reads or writes at most, a type counted at each place: split it into two queries";
 
-// One bit each in a `u64`.
-const _: () = assert!(DATA_TYPES_MAX == u64::BITS as usize);
-
-/// The most types a filter tests that the query does not read: the stores borrowed beside
-/// those of the data, held in a fixed array (the tuples of eight of `RowAccess`, §9).
-pub(crate) const FILTER_STORES_MAX: usize = filter_stores_max!();
+/// The refusal of a filter of more than `FILTER_STORES_MAX` types the query does not read.
+const TOO_MANY_FILTERED: &str = "a filter tests 8 types at most that the query does not read: read some of them, or split the filter over two queries";
 
 /// Where a test of a filter reads the marks and switches of a chunk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -115,10 +105,26 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     /// it writes a type it also reads or writes elsewhere, when it holds more than 64 reads or
     /// writes or filters more than eight types it does not read.
     pub fn new(types: &FrozenTypes) -> Result<Self, EcsError> {
+        Self::made(types, false)
+    }
+
+    /// `new`, its rows kept to those of the entities a client predicts (`Enabled<Predicted>`
+    /// added to its filter): a query of a system `predicted` built for a resimulation, or for
+    /// the step of a world whose authority is elsewhere (docs/design/ecs.md §3.17.1).
+    pub(crate) fn predicted_only(types: &FrozenTypes) -> Result<Self, EcsError> {
+        Self::made(types, true)
+    }
+
+    /// The query of the types `types`; `predicted_only`, its rows those of the entities
+    /// predicted.
+    fn made(types: &FrozenTypes, predicted_only: bool) -> Result<Self, EcsError> {
         let mut data = Vec::with_capacity(D::TYPES);
         D::declare(types, &mut data)?;
         let mut filter = FilterTerms::default();
         F::declare(types, &mut filter)?;
+        if predicted_only {
+            crate::query::filter::predicted_rows(types, &mut filter)?;
+        }
         let refused = |key: ComponentKey, reason| EcsError::QueryRefused {
             ty: types.name_of(key),
             reason,
@@ -126,11 +132,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         if data.len() > DATA_TYPES_MAX {
             return Err(EcsError::QueryRefused {
                 ty: "",
-                reason: concat!(
-                    "a query holds ",
-                    data_types_max!(),
-                    " reads or writes at most, a type counted at each place: split it into two queries"
-                ),
+                reason: TOO_MANY_DATA,
             });
         }
         for (at, wanted) in data.iter().enumerate() {
@@ -180,12 +182,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
             }
         }
         // Each filter opens its group, then adds its tests: the tests of a group follow.
-        debug_assert!(
-            filter
-                .terms
-                .windows(2)
-                .all(|pair| matches!(pair, [before, after] if before.group <= after.group))
-        );
+        debug_assert!(filter.terms.is_sorted_by_key(|term| term.group));
         let mut tests = Vec::with_capacity(filter.terms.len());
         let mut own: Vec<ComponentKey> = Vec::new();
         for term in &filter.terms {
@@ -214,11 +211,7 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         if own.len() > FILTER_STORES_MAX {
             return Err(EcsError::QueryRefused {
                 ty: "",
-                reason: concat!(
-                    "a filter tests ",
-                    filter_stores_max!(),
-                    " types at most that the query does not read: read some of them, or split the filter over two queries"
-                ),
+                reason: TOO_MANY_FILTERED,
             });
         }
         let mut groups = Vec::new();
@@ -405,5 +398,17 @@ impl<D: RowAccess, F: RowFilter> core::fmt::Debug for QueryState<D, F> {
             .field("tests", &self.tests.len())
             .field("matched", &self.matched.len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_refusals_say_the_bounds() {
+        // The numbers the messages write are those of the constants.
+        assert!(TOO_MANY_DATA.contains(&format!(" {DATA_TYPES_MAX} ")));
+        assert!(TOO_MANY_FILTERED.contains(&format!(" {FILTER_STORES_MAX} ")));
     }
 }

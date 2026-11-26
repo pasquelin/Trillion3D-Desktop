@@ -49,6 +49,10 @@ pub struct AccessList {
     entries: Vec<Access>,
     every_step: bool,
     deadline: bool,
+    /// The types its deferred changes create, add or remove, when the system says so.
+    touches: Option<Vec<ComponentKey>>,
+    /// The types an entity it destroys carries, when the system says so.
+    destroys_with: Option<Vec<ComponentKey>>,
 }
 
 /// Fixed (structure): the first key of the access sets of the scheduler a resource takes: the
@@ -92,6 +96,26 @@ impl AccessList {
     /// Whether a parameter asks to be called back at a step.
     pub fn wants_deadline(&self) -> bool {
         self.deadline
+    }
+
+    /// The types its deferred changes create, add or remove (`touches`); `None`: every type.
+    pub fn touches(&self) -> Option<&[ComponentKey]> {
+        self.touches.as_deref()
+    }
+
+    /// The types an entity it destroys carries (`destroys_with`); `None`: any entity.
+    pub fn destroys_with(&self) -> Option<&[ComponentKey]> {
+        self.destroys_with.as_deref()
+    }
+
+    /// Sets what the system says it touches and destroys, resolved to the keys of a build.
+    pub(crate) fn set_reach(
+        &mut self,
+        touches: Option<Vec<ComponentKey>>,
+        destroys_with: Option<Vec<ComponentKey>>,
+    ) {
+        self.touches = touches;
+        self.destroys_with = destroys_with;
     }
 
     /// The accesses, in order.

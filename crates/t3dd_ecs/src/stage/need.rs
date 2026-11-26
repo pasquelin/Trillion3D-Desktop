@@ -18,6 +18,7 @@ use atomic_refcell::AtomicRefCell;
 use t3dd_tasks::{NodeRank, WorkPlan};
 
 use crate::change::{VersionRange, WorldVersion};
+use crate::deferred::AuthorityCheck;
 use crate::deferred::DeferredWriter;
 use crate::entity::EntityHandle;
 use crate::entity::observer::StructureKind;
@@ -30,7 +31,7 @@ use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
 use crate::resource::{Random, Resource, ResourceKey, ResourceRead, ResourceWrite};
 use crate::stage::access::{AccessKey, AccessList};
-use crate::stage::decl::SystemSetup;
+use crate::stage::decl::{SystemClasses, SystemSetup};
 use crate::stage::graph::GraphSlot;
 use crate::stage::node::{EventReaders, ReaderRequest};
 
@@ -65,6 +66,15 @@ pub trait SystemNeed {
         Ok(())
     }
 
+    /// Whether the system may run at this plan: read once, before the versions are compared,
+    /// so that a node whose gate is shut plans no block for the cost of this read (a family
+    /// of systems off its cadence, or whose quota of the step is zero: `StepQuota` of
+    /// `frame.md`). Open by default.
+    fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
+        let _ = (state, plan);
+        true
+    }
+
     /// What a task receives.
     ///
     /// # Errors
@@ -81,6 +91,7 @@ pub trait SystemNeed {
 pub struct NeedBuild<'s> {
     setup: SystemSetup<'s>,
     system: &'static str,
+    classes: SystemClasses,
     pub(crate) accesses: AccessList,
     /// Whether the first query, which gives the blocks of the node, is taken.
     pub(crate) driven: bool,
@@ -91,11 +102,16 @@ pub struct NeedBuild<'s> {
 }
 
 impl<'s> NeedBuild<'s> {
-    /// The building of the system `system` for `setup`.
-    pub(crate) fn new(setup: SystemSetup<'s>, system: &'static str) -> Self {
+    /// The building of the system `system`, of the classes `classes`, for `setup`.
+    pub(crate) fn new(
+        setup: SystemSetup<'s>,
+        system: &'static str,
+        classes: SystemClasses,
+    ) -> Self {
         Self {
             setup,
             system,
+            classes,
             accesses: AccessList::new(),
             driven: false,
             readers: EventReaders::default(),
@@ -122,6 +138,31 @@ impl<'s> NeedBuild<'s> {
     /// The stable name of the system being built.
     pub fn system(&self) -> &'static str {
         self.system
+    }
+
+    /// The rank of the pass of the step the node is built for (`SystemSetup::pass`): what the
+    /// gate of a family of several passes per step compares with their count.
+    pub fn pass(&self) -> u32 {
+        self.setup.pass
+    }
+
+    /// Whether the graph is a resimulation (`SystemSetup::resim`).
+    pub fn resim(&self) -> bool {
+        self.setup.resim
+    }
+
+    /// The mode of authority of the world of the graph (`SystemSetup::authority`).
+    pub fn authority(&self) -> AuthorityCheck {
+        self.setup.authority
+    }
+
+    /// Whether the queries of the system keep the rows of the entities predicted only: a
+    /// system `predicted`, not `derived`, in a resimulation or in the step of a world whose
+    /// authority is elsewhere (docs/design/ecs.md §3.17.1).
+    pub fn keeps_predicted_rows(&self) -> bool {
+        self.classes.predicted
+            && !self.classes.derived
+            && (self.setup.resim || self.setup.authority == AuthorityCheck::Remote)
     }
 
     /// Where the parameter writes its accesses.
@@ -227,7 +268,12 @@ where
         'b: 'a;
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
-        let state = QueryState::<D, F>::new(need.types())?;
+        // The filter of the entities predicted joins the query's own at its construction.
+        let state = if need.keeps_predicted_rows() {
+            QueryState::<D, F>::predicted_only(need.types())?
+        } else {
+            QueryState::<D, F>::new(need.types())?
+        };
         let accesses = need.accesses();
         let mut writes = false;
         state.accesses(&mut |key, mode| {
