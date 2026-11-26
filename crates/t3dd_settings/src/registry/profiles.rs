@@ -276,7 +276,11 @@ impl SettingsRegistry {
             let mut order = core::mem::take(&mut self.judging.order);
             order.clear();
             order.extend(0..values.len());
-            order.sort_by_key(|&rank| values.get(rank).map(|(_, entry)| written_at(entry.origin)));
+            // Unstable, with the rank as the tie-break: the same order, and no buffer allocated.
+            order.sort_unstable_by_key(|&rank| {
+                let written = values.get(rank).map(|(_, entry)| written_at(entry.origin));
+                (written, rank)
+            });
             let mut refused = core::mem::take(&mut self.judging.refused);
             refused.clear();
             self.judge_sets(

@@ -519,19 +519,22 @@ impl SettingsRegistry {
         let mut scratch = core::mem::take(&mut self.judging);
         scratch.dropped.clear();
         scratch.dropped.resize(lines.count(), false);
-        for set in 0..self.sets.len() {
+        // The sets with a check that a line falls in, each once, in their order: one walk of
+        // the lines, whatever the count of sets.
+        scratch.sets.clear();
+        scratch.sets.extend((0..lines.count()).filter_map(|at| {
+            let set = self.info(lines.line(at)?.key)?.set;
+            self.sets.get(set)?.decl.check.is_some().then_some(set)
+        }));
+        scratch.sets.sort_unstable();
+        scratch.sets.dedup();
+        for rank in 0..scratch.sets.len() {
+            let Some(set) = scratch.sets.get(rank).copied() else {
+                continue;
+            };
             let Some(check) = self.sets.get(set).and_then(|state| state.decl.check) else {
                 continue;
             };
-            let in_set = (0..lines.count()).any(|at| {
-                lines
-                    .line(at)
-                    .and_then(|line| self.info(line.key))
-                    .is_some_and(|info| info.set == set)
-            });
-            if !in_set {
-                continue;
-            }
             self.judge_keyed_lines(set, lines, &mut scratch.dropped, refused);
             self.judge_one_set((set, check), place, lines, &mut scratch, refused);
         }
@@ -1583,16 +1586,11 @@ impl SettingsRegistry {
         if !self.judges() {
             return None;
         }
-        let common = |source, addressed, replaces| JudgedPlace {
-            position: Position::direct(source, addressed),
-            ctx: Ctx::Common,
-            replaces,
-        };
         match layer {
-            FileLayer::Project => Some(common(Source::Project, false, true)),
-            FileLayer::User => Some(common(Source::User, false, true)),
+            FileLayer::Project => Some(JudgedPlace::common(Source::Project, true)),
+            FileLayer::User => Some(JudgedPlace::common(Source::User, true)),
             // An import adds to the session: what it does not pose stays.
-            FileLayer::Session => Some(common(Source::Session, false, false)),
+            FileLayer::Session => Some(JudgedPlace::common(Source::Session, false)),
             FileLayer::Platform(name) => {
                 let at = self
                     .platforms
@@ -1602,19 +1600,10 @@ impl SettingsRegistry {
                 let holds = snapshot.conditions.iter().all(|condition| {
                     condition_holds(&self.facts, &condition.fact, &condition.test)
                 });
-                let rank = state
+                state
                     .rank
-                    .filter(|_| holds && self.applying.contains(&at))?;
-                Some(JudgedPlace {
-                    position: Position::Direct {
-                        source: Source::Platform,
-                        addressed: false,
-                        platform: rank,
-                        auto: false,
-                    },
-                    ctx: Ctx::Common,
-                    replaces: true,
-                })
+                    .filter(|_| holds && self.applying.contains(&at))
+                    .map(JudgedPlace::platform)
             }
             FileLayer::Scene(track) => Some(JudgedPlace {
                 position: Position::direct(Source::Scene, false),
@@ -1684,11 +1673,13 @@ impl SettingsRegistry {
         let mut order = core::mem::take(&mut self.judging.order);
         order.clear();
         order.extend((0..store.len()).filter(|&at| store.get(at).is_some_and(Option::is_some)));
-        order.sort_by_key(|&at| {
-            store
+        // Unstable, with the index as the tie-break: the same order, and no buffer allocated.
+        order.sort_unstable_by_key(|&at| {
+            let written = store
                 .get(at)
                 .and_then(Option::as_ref)
-                .map(|entry| written_at(entry.origin))
+                .map(|entry| written_at(entry.origin));
+            (written, at)
         });
         let mut refused = core::mem::take(&mut self.judging.refused);
         refused.clear();
@@ -3536,6 +3527,31 @@ pub(crate) struct JudgedPlace {
     pub(crate) replaces: bool,
 }
 
+impl JudgedPlace {
+    /// A direct source in the common context.
+    pub(crate) const fn common(source: Source, replaces: bool) -> Self {
+        Self {
+            position: Position::direct(source, false),
+            ctx: Ctx::Common,
+            replaces,
+        }
+    }
+
+    /// The file of the platform of rank `rank` in the order of the project.
+    pub(crate) const fn platform(rank: u16) -> Self {
+        Self {
+            position: Position::Direct {
+                source: Source::Platform,
+                addressed: false,
+                platform: rank,
+                auto: false,
+            },
+            ctx: Ctx::Common,
+            replaces: true,
+        }
+    }
+}
+
 /// One line of a source judged: its setting, its value, where it was written, and whether
 /// the judgment may take it out (a value a profile inherits is judged with its own profile; a
 /// value of the command line is checked as an argument).
@@ -3600,6 +3616,8 @@ pub(crate) struct JudgeScratch {
     pub(crate) order: Vec<usize>,
     /// The ranks of the lines refused.
     pub(crate) refused: Vec<usize>,
+    /// The sets with a check the lines fall in.
+    sets: Vec<usize>,
     /// Each line taken out, by rank.
     dropped: Vec<bool>,
     /// The fields held in a reference for the judgment: the setting, the value the field

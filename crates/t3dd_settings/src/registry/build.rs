@@ -372,7 +372,7 @@ impl SettingsBuilder {
             profile: self.profile,
         };
         // The time of each step, said when the whole passes `setting.freeze_warn_ms`.
-        let mut steps: Vec<(&'static str, u64)> = Vec::with_capacity(FREEZE_STEPS);
+        let mut steps: Vec<(&'static str, u64)> = Vec::new();
         let mut since = clock.now().0;
         let mut step_done = |name: &'static str| {
             let now = clock.now().0;
@@ -448,10 +448,6 @@ impl SettingsBuilder {
 
 /// Nanoseconds in a millisecond.
 pub(crate) const NS_PER_MS: u64 = 1_000_000;
-
-/// Fixed (structure): the steps of the freeze whose time the journal says: the declarations,
-/// the files, the first resolution, the command line, the reshape, the resolution.
-const FREEZE_STEPS: usize = 6;
 
 /// What the journal says of a freeze of `settings` settings that took `spent` ms: each of its
 /// `steps` and its time, the slowest first.
@@ -1038,22 +1034,18 @@ impl SettingsRegistry {
         if !self.judges() {
             return;
         }
-        let common = |source, addressed| JudgedPlace {
-            position: Position::direct(source, addressed),
-            ctx: Ctx::Common,
-            replaces: true,
-        };
+        let common = |source| JudgedPlace::common(source, true);
         let path_of = |origin: Option<&crate::source::FileOrigin>| -> Box<str> {
             origin.map_or_else(Box::default, |origin| origin.path.clone())
         };
         let mut errors = Vec::new();
         // The session, then the player's file: stores by setting.
         let mut session = core::mem::take(&mut self.session);
-        let refused = self.judge_store(common(Source::Session, false), &mut session, &mut errors);
+        let refused = self.judge_store(common(Source::Session), &mut session, &mut errors);
         self.session = session;
         self.settle_after(refused, order, Box::default(), &mut errors, report);
         let mut user = core::mem::take(&mut self.user);
-        let refused = self.judge_store(common(Source::User, false), &mut user, &mut errors);
+        let refused = self.judge_store(common(Source::User), &mut user, &mut errors);
         self.user = user;
         let path = path_of(self.user_origin.as_ref());
         self.settle_after(refused, order, path, &mut errors, report);
@@ -1067,25 +1059,15 @@ impl SettingsRegistry {
             else {
                 continue;
             };
-            let place = JudgedPlace {
-                position: Position::Direct {
-                    source: Source::Platform,
-                    addressed: false,
-                    platform: rank,
-                    auto: false,
-                },
-                ctx: Ctx::Common,
-                replaces: true,
-            };
             let mut snapshot = core::mem::take(&mut self.platforms[at].snapshot);
-            let refused = self.judge_snapshot(place, &mut snapshot, &mut errors);
+            let refused =
+                self.judge_snapshot(JudgedPlace::platform(rank), &mut snapshot, &mut errors);
             let path = path_of(snapshot.origin.as_ref());
             self.platforms[at].snapshot = snapshot;
             self.settle_after(refused, order, path, &mut errors, report);
         }
         let mut project = core::mem::take(&mut self.project);
-        let refused =
-            self.judge_snapshot(common(Source::Project, false), &mut project, &mut errors);
+        let refused = self.judge_snapshot(common(Source::Project), &mut project, &mut errors);
         let path = path_of(project.origin.as_ref());
         self.project = project;
         self.settle_after(refused, order, path, &mut errors, report);
@@ -1329,7 +1311,6 @@ mod tests {
             ("reshape", NS_PER_MS),
             ("resolution", 15 * NS_PER_MS),
         ];
-        assert_eq!(steps.len(), FREEZE_STEPS);
         assert_eq!(
             freeze_warning(10_000, 101, &mut steps),
             "the freeze of 10000 settings took 101 ms: files 80 ms, resolution 15 ms, first \
