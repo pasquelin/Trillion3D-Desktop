@@ -23,7 +23,8 @@ disparaître). **`commandes-L10` est fusionné** (`a20ce17b`) : 366 paires, la t
 
 | Lot | Où il en est | Suite |
 |-----|--------------|-------|
-| `ecs-L6a`, `ecs-L6b`, `ecs-L6c` | `ecs-L6` coupé en trois (`ecs.md` amendement 24, points 1 à 17) ; `ecs-L6a` relu en zones A, B, C, D1 et D2 (tests et manuel), puis cinq tours sur ses corrections (reprise d'un système après un échec, files d'événements) ; corrections des tests et du tour 5 en cours | tour propre, conformité, fusion ; puis `ecs-L6b` (débloque `frame-L3`) |
+| `ecs-L6a`, `ecs-L6b`, `ecs-L6c` | `ecs-L6` coupé en trois (`ecs.md` amendement 24, points 1 à 17) ; `ecs-L6a` relu en zones A, B, C, D1 et D2 (tests et manuel), puis huit tours sur ses corrections (reprise d'un système après un échec, files d'événements, réserve du journal, amendement 24 points 18 à 20) ; tour 8 corrigé (`c10b0523`), relecture du tour 9 en cours | tour propre, conformité, fusion ; puis `ecs-L6b` (débloque `frame-L3`) |
+| levée des valeurs en dur (DEC-236) | amendements committés (`c6ae9ae5` : `reglages.md` 19 points 8 à 30, `core.md` 24, `commandes.md` 32, `ordonnanceur.md` 26, `ecs.md` 25, `frame.md` 11, `scene.md` 19, `workspace.md` 16) ; la façade est coupée, `core-L7a` d'abord (DEC-237, choix du mainteneur) ; l'architecte écrit la coupe et les lots `levee-*` dans `P1-lots.md` ; `core-LT5` reprend sa branche pour la règle précisée | lots `levee-*` en cinq vagues, puis fusion de `core-LT5`, puis `core-L7a` |
 
 Le test `the_opening_call_cancelled_gets_no_answer_at_the_end` de `t3dd_mcp` est rendu sûr (`92e7a1d3`, reprise de `commandes-L4`) : il attend la lecture de l'annulation (réponse à un `ping`) avant de libérer l'appel ; défaut du test, pas du serveur ; 600 sur 600 sous charge.
 
