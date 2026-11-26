@@ -3,7 +3,7 @@
 use core::fmt;
 
 use crate::extension::{ExtensionApiRange, ExtensionApiVersion};
-use crate::label::is_name_segment_bytes;
+use crate::label::is_dotted_name;
 use crate::rate::Rate;
 
 /// A stable error code: lower `snake_case` segments joined by dots, at least two, the
@@ -52,26 +52,9 @@ impl fmt::Debug for ErrorCode {
 }
 
 /// Whether `text` follows the grammar of an error code: segments of `[a-z][a-z0-9_]*`,
-/// joined by single dots, at least two of them.
+/// joined by single dots, at least two of them: a name of the engine joined by dots.
 pub const fn is_valid_error_code(text: &str) -> bool {
-    let mut rest = text.as_bytes();
-    let mut segments = 0;
-    loop {
-        // The next segment: up to the next dot, or to the end.
-        let mut end = 0;
-        while end < rest.len() && rest[end] != b'.' {
-            end += 1;
-        }
-        let (segment, after) = rest.split_at(end);
-        if !is_name_segment_bytes(segment) {
-            return false;
-        }
-        segments += 1;
-        match after {
-            [] => return segments >= 2,
-            [_dot, next @ ..] => rest = next,
-        }
-    }
+    is_dotted_name(text)
 }
 
 /// Declares an error code as a static, checked against the grammar at compile time:
@@ -155,7 +138,7 @@ pub mod codes {
         pub SESSION_SEED_NOT_DRAWN = "base.session_seed_not_drawn"
     );
 
-    /// Every code of the domain `base`.
+    /// Fixed (format): every code of the domain `base`.
     pub static ALL: &[&ErrorCode] = &[
         &TEXT_INVALID,
         &RATE_ZERO,
@@ -251,8 +234,10 @@ impl fmt::Display for BaseError {
             Self::RateDecimal { hint: None } => {
                 f.write_str("a rate is written as a whole number or a fraction (`24000/1001`), never a decimal")
             }
-            Self::RatePeriodUnderNs => f.write_str(
-                "a rate above 1000000000 images per second has a period under one nanosecond: two images would share an instant",
+            Self::RatePeriodUnderNs => write!(
+                f,
+                "a rate above {} images per second has a period under one nanosecond: two images would share an instant",
+                Rate::WHOLE_MAX
             ),
             Self::TimecodeRateInvalid { rate } => write!(
                 f,
@@ -293,7 +278,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_period_message_names_the_most_images_of_a_whole_rate() {
+        assert!(
+            BaseError::RatePeriodUnderNs
+                .to_string()
+                .starts_with("a rate above 1000000000 images per second has a period under")
+        );
+    }
+
+    #[test]
     fn error_code_grammar() {
+        assert!(!is_valid_error_code("memory"));
         for good in [
             "memory.pool_full",
             "command.not_found",

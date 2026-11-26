@@ -2,6 +2,7 @@
 
 use core::ops::{Add, Mul, Neg, Sub};
 
+use crate::fixed::AFFINE_TERMS;
 use crate::packed::{Columns, Lane};
 use crate::stored::{Mat3, Mat4, Quat, Vec3};
 
@@ -13,7 +14,7 @@ use crate::stored::{Mat3, Mat4, Quat, Vec3};
 pub struct Vec3A(glam::Vec3A);
 
 impl Vec3A {
-    /// All axes zero.
+    /// Fixed (math): all axes zero.
     pub const ZERO: Self = Self(glam::Vec3A::ZERO);
 
     /// A vector from its three axes.
@@ -158,7 +159,7 @@ impl Default for Affine {
 }
 
 impl Affine {
-    /// The identity.
+    /// Fixed (math): the identity.
     pub const IDENTITY: Self = Self(glam::Affine3A::IDENTITY);
 
     /// The scale on each axis, then the rotation, then the translation.
@@ -186,14 +187,14 @@ impl Affine {
     /// translation.
     #[inline]
     #[must_use]
-    pub fn from_cols_array(m: [f32; 12]) -> Self {
+    pub fn from_cols_array(m: [f32; AFFINE_TERMS]) -> Self {
         Self(glam::Affine3A::from_cols_array(&m))
     }
 
     /// The twelve values: the three columns of the linear part, then the translation.
     #[inline]
     #[must_use]
-    pub fn to_cols_array(self) -> [f32; 12] {
+    pub fn to_cols_array(self) -> [f32; AFFINE_TERMS] {
         self.0.to_cols_array()
     }
 

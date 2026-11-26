@@ -3,6 +3,7 @@
 use wide::f32x4;
 
 use crate::aligned::Affine;
+use crate::fixed::{AXES, FRUSTUM_PLANES, HALF, SPHERE_TERMS};
 use crate::packed::{self, PlaneRow};
 use crate::stored::Vec3;
 
@@ -35,14 +36,14 @@ impl Aabb {
     #[inline]
     #[must_use]
     pub fn center(&self) -> Vec3 {
-        (self.min + self.max) * 0.5
+        (self.min + self.max) * HALF
     }
 
     /// The half extent on each axis.
     #[inline]
     #[must_use]
     pub fn half_extent(&self) -> Vec3 {
-        (self.max - self.min) * 0.5
+        (self.max - self.min) * HALF
     }
 
     /// Whether `point` is inside the box or on its boundary.
@@ -95,7 +96,7 @@ impl Aabb {
             return *self;
         }
         let m = transform.columns(|v| v);
-        let rows = |c: [f32; 3]| f32x4::new([c[0], c[1], c[2], 0.0]);
+        let rows = |c: [f32; AXES]| f32x4::new([c[0], c[1], c[2], 0.0]);
         let (low, high) = packed::box_axis(
             [rows(m[0]), rows(m[1]), rows(m[2])],
             rows(m[3]),
@@ -136,7 +137,7 @@ impl Sphere {
     }
 
     #[inline(always)]
-    pub(crate) fn row(&self) -> [f32; 4] {
+    pub(crate) fn row(&self) -> [f32; SPHERE_TERMS] {
         [self.center.x, self.center.y, self.center.z, self.radius]
     }
 }
@@ -179,14 +180,14 @@ impl Plane {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Frustum {
     /// The six planes, normals inwards. Their order does not change a test's result.
-    pub planes: [Plane; 6],
+    pub planes: [Plane; FRUSTUM_PLANES],
 }
 
 impl Frustum {
     /// A frustum from its six planes, normals inwards.
     #[inline]
     #[must_use]
-    pub const fn from_planes(planes: [Plane; 6]) -> Self {
+    pub const fn from_planes(planes: [Plane; FRUSTUM_PLANES]) -> Self {
         Self { planes }
     }
 
@@ -212,7 +213,7 @@ impl Frustum {
     }
 
     #[inline(always)]
-    pub(crate) fn rows(&self) -> [PlaneRow<f32>; 6] {
+    pub(crate) fn rows(&self) -> [PlaneRow<f32>; FRUSTUM_PLANES] {
         self.planes.map(|plane| plane.row())
     }
 }
