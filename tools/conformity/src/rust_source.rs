@@ -413,6 +413,19 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// What each finding of a text says, in order; none when it does not read.
+    fn whats(text: &str) -> Vec<String> {
+        read(text)
+            .map(|reading| {
+                reading
+                    .hatches
+                    .into_iter()
+                    .map(|hatch| hatch.what)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// A word of Rust put together at run time, so that this file holds none of them.
     fn word(parts: &[&str]) -> String {
         parts.concat()
@@ -515,17 +528,6 @@ mod tests {
     /// of LT4, F3).
     #[test]
     fn a_raw_identifier_is_written_as_it_is_read() {
-        let whats = |text: &str| -> Vec<String> {
-            read(text)
-                .map(|reading| {
-                    reading
-                        .hatches
-                        .into_iter()
-                        .map(|hatch| hatch.what)
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
         assert_eq!(
             whats(&format!("fn r#get{UNCHECKED_SUFFIX}() {{}}")),
             [format!("a function of ours named `get{UNCHECKED_SUFFIX}`")]
