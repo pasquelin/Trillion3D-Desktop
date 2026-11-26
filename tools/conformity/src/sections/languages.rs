@@ -6,13 +6,16 @@ use crate::maintainer_rules::{
     ADMITTED_SCRIPTS, OTHER_LANGUAGE_EXTENSIONS, SHADER_STAGE_EXTENSIONS,
 };
 use crate::repository::Repository;
-use crate::text::{is_blank_or_comment, numbered_lines};
+use crate::text::numbered_lines;
 
 /// What starts the version directive of a shading language.
 const VERSION_DIRECTIVE: &str = "#version";
 
-/// What starts a comment line in a shader.
-const SHADER_COMMENT: &str = "//";
+/// What starts a comment to the end of its line in a shader.
+const LINE_COMMENT: &str = "//";
+/// What opens and closes a block comment in a shader.
+const BLOCK_OPENS: &str = "/*";
+const BLOCK_CLOSES: &str = "*/";
 
 pub fn check(repository: &Repository, found: &mut Found) {
     for file in &repository.files {
@@ -44,9 +47,8 @@ pub fn check(repository: &Repository, found: &mut Found) {
         }
         if extension_in(extension, &SHADER_STAGE_EXTENSIONS)
             && let Some(text) = repository.text(file)
-            && let Some((number, line)) =
-                numbered_lines(&text).find(|(_, line)| !is_blank_or_comment(line, SHADER_COMMENT))
-            && line.trim_start().starts_with(VERSION_DIRECTIVE)
+            && let Some((number, line)) = first_useful_line(&text)
+            && line.starts_with(VERSION_DIRECTIVE)
         {
             found.error(
                 "shader-stage",
@@ -57,5 +59,58 @@ pub fn check(repository: &Repository, found: &mut Found) {
                     .to_owned(),
             );
         }
+    }
+}
+
+/// The first useful line of a shader, with its number from 1: what is left of the first line
+/// once its blanks and its comments are left out, a comment to the end of its line (`//`) or a
+/// block comment (`/* … */`), which may span lines (a licence before the version directive).
+fn first_useful_line(text: &str) -> Option<(u32, &str)> {
+    let mut in_block = false;
+    for (number, line) in numbered_lines(text) {
+        let mut rest = line;
+        loop {
+            if in_block {
+                match rest.find(BLOCK_CLOSES) {
+                    Some(at) => {
+                        rest = rest.get(at + BLOCK_CLOSES.len()..).unwrap_or_default();
+                        in_block = false;
+                    }
+                    None => break,
+                }
+            }
+            rest = rest.trim_start();
+            if let Some(after) = rest.strip_prefix(BLOCK_OPENS) {
+                rest = after;
+                in_block = true;
+            } else if rest.is_empty() || rest.starts_with(LINE_COMMENT) {
+                break;
+            } else {
+                return Some((number, rest));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_useful_line_leaves_out_blanks_and_comments() {
+        assert_eq!(
+            first_useful_line("\n// a\n  #version 460\n"),
+            Some((3, "#version 460"))
+        );
+        assert_eq!(
+            first_useful_line("/* a\n b */\n/* c */ #version 460\n"),
+            Some((3, "#version 460"))
+        );
+        assert_eq!(
+            first_useful_line("vertices 3\n#version 460\n"),
+            Some((1, "vertices 3"))
+        );
+        assert_eq!(first_useful_line("/* never closed\n#version 460\n"), None);
     }
 }

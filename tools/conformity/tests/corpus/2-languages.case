@@ -146,3 +146,15 @@ void main() {}
 === models/a.mesh
 vertices 3
 #version is not its first line
+
+### case a-mesh-stage-after-a-block-comment | tool: 2 | change: a block comment before the version directive is no useful line (review of LT4, M2) | report: shader-stages
+=== shaders/a.mesh
+/* The licence of the shader,
+   over two lines. */
+#version 460
+void main() {}
+
+### case a-task-stage-after-a-block-comment-on-its-line | tool: 2 | change: a block comment before the version directive is no useful line (review of LT4, M2) | report: shader-stages
+=== shaders/a.task
+/* The licence. */ #version 460
+void main() {}

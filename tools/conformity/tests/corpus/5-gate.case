@@ -124,3 +124,17 @@ workspace = true
 === crates/t3dd_a/cargo.toml
 [package]
 name = "t3dd_a"
+
+### case a-row-of-the-table-without-its-work-package | tool: 5 | change: a row without its work package is no row of the crate, as the former script read it (review of LT4, F1)
+=== tools/crates.tsv
+# name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
+t3dd_a{tab}{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
+=== crates/t3dd_a/Cargo.toml
+[package]
+name = "t3dd_a"
+
+[package.metadata.t3dd]
+design = "plans/a.md"
+
+[lints]
+workspace = true

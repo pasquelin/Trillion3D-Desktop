@@ -26,13 +26,20 @@ const RUST_EXTENSION: &str = "rs";
 /// The folder of the configuration of Cargo, and the names of its file.
 const CARGO_FOLDER: &str = ".cargo";
 const CARGO_CONFIGURATIONS: [&str; 2] = ["config", "config.toml"];
-/// The options of the compiler that lower a lint level.
-const LOWERING_OPTIONS: [&str; 3] = ["-A", "--allow", "--cap-lints"];
+/// The options of the compiler that lower a lint level; `--cap-lints` and `--force-warn` lower
+/// even a `forbid`. `-W` and `--warn` stay allowed: they also raise a lint.
+const LOWERING_OPTIONS: [&str; 4] = ["-A", "--allow", "--cap-lints", "--force-warn"];
 /// The levels of `unsafe_code` a project outside the workspace may keep.
 const KEPT_LEVELS: [&str; 2] = ["forbid", "deny"];
 
-/// How many files of Rust one thread reads: enough that a thread pays for itself.
-const FILES_PER_THREAD: usize = 64;
+/// The fewest files of Rust one thread reads: below, a thread costs more than it saves.
+const FEWEST_FILES_PER_THREAD: usize = 16;
+
+/// How many files each thread reads, for `files` files on a machine of `cores` cores: as many
+/// threads as cores, each with at least [`FEWEST_FILES_PER_THREAD`] files.
+fn files_per_thread(files: usize, cores: usize) -> usize {
+    files.div_ceil(cores.max(1)).max(FEWEST_FILES_PER_THREAD)
+}
 
 pub fn check(repository: &Repository, found: &mut Found) {
     let boundaries = boundary_crates(repository, found);
@@ -87,10 +94,13 @@ fn boundary_crates(repository: &Repository, found: &mut Found) -> BTreeSet<Strin
 /// Reads the files of Rust, on several threads, then the files an `include!` brings in that the
 /// repository does not list.
 fn rust_files(repository: &Repository, files: &[&File], found: &mut Found) {
+    // The cores of the machine, read where it runs; one when the system does not say.
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let per_thread = files_per_thread(files.len(), cores);
     let readings: Vec<(String, Result<rust_source::Reading, Unreadable>)> =
         std::thread::scope(|scope| {
             let running: Vec<_> = files
-                .chunks(FILES_PER_THREAD)
+                .chunks(per_thread)
                 .map(|chunk| {
                     scope.spawn(move || {
                         chunk
@@ -137,7 +147,7 @@ fn rust_files(repository: &Repository, files: &[&File], found: &mut Found) {
     }
 }
 
-/// Reports what the reading of `path` found: one error per kind, with how many times.
+/// Reports what the reading of `path` found: one error per finding, with its line.
 fn report(path: &str, reading: &Result<rust_source::Reading, Unreadable>, found: &mut Found) {
     let reading = match reading {
         Ok(reading) => reading,
@@ -320,9 +330,13 @@ fn lints_fault(document: &Document) -> Option<(&'static str, &'static str)> {
     // The workspace's lints apply to the project's own code only through the inheritance; a
     // virtual manifest has no code of its own.
     let kept = kept_in(&["lints", "rust"]) || (kept_by_workspace && (inherits || !package));
+    // The lints a workspace gives its members keep `unsafe_code` too, when they name it: its
+    // members would take a lower level without a word.
+    let members_weakened =
+        document.holds(&["workspace", "lints", "rust", "unsafe_code"]) && !kept_by_workspace;
     if own_workspace {
         let declared = lints_table || document.holds(&["workspace", "lints"]);
-        return (!(declared && kept)).then_some((
+        return (!(declared && kept) || members_weakened).then_some((
             "own-workspace-lints",
             "a project outside the workspace declares its lints, with unsafe_code at \"forbid\" \
              or \"deny\"",
@@ -397,6 +411,15 @@ mod tests {
             )),
             Some("own-workspace-lints")
         );
+    }
+
+    #[test]
+    fn the_files_of_rust_are_shared_among_the_cores() {
+        assert_eq!(files_per_thread(900, 12), 75);
+        assert_eq!(files_per_thread(900, 1), 900);
+        // Never fewer files a thread than the floor, nor a division by no core.
+        assert_eq!(files_per_thread(40, 12), FEWEST_FILES_PER_THREAD);
+        assert_eq!(files_per_thread(40, 0), 40);
     }
 
     #[test]

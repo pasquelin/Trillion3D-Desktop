@@ -133,30 +133,99 @@ fn every_report_is_covered_by_a_case() -> Result<(), String> {
     Ok(())
 }
 
+/// The errors `section` finds in a repository made of `files` (path and content), each as its
+/// identifier, its file and its line.
+fn errors_of(
+    label: &str,
+    files: &[(&str, &str)],
+    section: conformity_check::Section,
+) -> Result<Vec<(&'static str, String, u32)>, String> {
+    let scratch = Scratch::new(label)?;
+    let case = Case {
+        file: "cases.rs".to_owned(),
+        name: label.to_owned(),
+        tool: [section.number()].into(),
+        change: None,
+        report: None,
+        actions: files
+            .iter()
+            .map(|(path, content)| Action::File {
+                path: (*path).to_owned(),
+                content: (*content).to_owned(),
+            })
+            .collect(),
+    };
+    let root = scratch.0.join("case");
+    make(&case, &root)?;
+    let report = conformity_check::check(&root, &[section]).map_err(|error| error.to_string())?;
+    Ok(report
+        .errors()
+        .map(|finding| (finding.kind, finding.file.clone(), finding.line))
+        .collect())
+}
+
 /// A refusal of the Rust says the line it is on, as the other findings do
 /// (docs/design/workspace.md, amendment 15).
 #[test]
 fn a_refusal_of_rust_says_its_line() -> Result<(), String> {
-    let scratch = Scratch::new("lines")?;
-    let case = Case {
-        file: "cases.rs".to_owned(),
-        name: "a-line".to_owned(),
-        tool: [7].into(),
-        change: None,
-        report: None,
-        actions: vec![Action::File {
-            path: "tools/a.rs".to_owned(),
-            content: "//! A file.\n\nfn f() {}\n\nstatic mut COUNT: u32 = 0;\n".to_owned(),
-        }],
-    };
-    let root = scratch.0.join("case");
-    make(&case, &root)?;
-    let report = conformity_check::check(&root, &[conformity_check::Section::CleanCode])
-        .map_err(|error| error.to_string())?;
-    let found: Vec<(&str, &str, u32)> = report
-        .errors()
-        .map(|finding| (finding.kind, finding.file.as_str(), finding.line))
-        .collect();
-    assert_eq!(found, [("static-mut", "tools/a.rs", 5)]);
+    let found = errors_of(
+        "lines",
+        &[(
+            "tools/a.rs",
+            "//! A file.\n\nfn f() {}\n\nstatic mut COUNT: u32 = 0;\n",
+        )],
+        conformity_check::Section::CleanCode,
+    )?;
+    assert_eq!(found, [("static-mut", "tools/a.rs".to_owned(), 5)]);
+    Ok(())
+}
+
+/// The refusals of the gate say their lines: a crate of P0 outside the list and a crate listed
+/// twice, the line of their row (for a crate listed twice, the second); a manifest that says
+/// another work package, the line of its key (review of LT4, F2).
+#[test]
+fn the_refusals_of_the_gate_say_their_lines() -> Result<(), String> {
+    let table = "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
+                 t3dd_a\tP0\t1\t-\tlib\tA.\n\
+                 t3dd_b\tP1\t1\tplans/b.md\tlib\tB.\n\
+                 t3dd_b\tP1\t1\tplans/b.md\tlib\tB.\n";
+    let manifest = "[package]\nname = \"t3dd_b\"\n\n[package.metadata.t3dd]\n\
+                    chantier = \"P2\"\ndesign = \"plans/b.md\"\n\n[lints]\nworkspace = true\n";
+    let mut found = errors_of(
+        "gate-lines",
+        &[
+            ("tools/crates.tsv", table),
+            ("crates/t3dd_b/Cargo.toml", manifest),
+        ],
+        conformity_check::Section::Gate,
+    )?;
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("crate-listed-twice", "tools/crates.tsv".to_owned(), 4),
+            (
+                "manifest-disagrees",
+                "crates/t3dd_b/Cargo.toml".to_owned(),
+                5
+            ),
+            ("p0-not-exempt", "tools/crates.tsv".to_owned(), 2),
+        ]
+    );
+    Ok(())
+}
+
+/// A code block of a spec is refused once, at its opening fence (review of LT4, F7).
+#[test]
+fn a_code_block_of_a_spec_is_refused_once() -> Result<(), String> {
+    let found = errors_of(
+        "spec-block",
+        &[("docs/specs/more/a.md", "# Notes\n\n```\nx\n```\n")],
+        conformity_check::Section::Documentation,
+    )?;
+    assert_eq!(
+        found,
+        [("spec-code-block", "docs/specs/more/a.md".to_owned(), 3)]
+    );
     Ok(())
 }

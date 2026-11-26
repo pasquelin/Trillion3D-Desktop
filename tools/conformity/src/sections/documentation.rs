@@ -28,8 +28,13 @@ const HEADER_STEM: usize = 3;
 
 /// The folders under which a system keeps the home of each user, on macOS and Linux.
 const HOME_FOLDERS: [&str; 2] = ["/Users/", "/home/"];
-/// The home of a user on Windows, after the letter of a drive.
-const WINDOWS_HOME: &str = ":\\Users";
+/// The home of a user on Windows, after the letter of a drive; and the same with its separator
+/// doubled, as a text of Rust, JSON or TOML writes it.
+const WINDOWS_HOMES: [&str; 2] = [":\\Users", ":\\\\Users"];
+/// What may follow the name of a user to end a path of macOS or Linux, besides a separator: a
+/// quote, a backquote, or the end of the line, when the path is absolute (its first `/` after no
+/// character of a path), so that a folder `home` inside a relative path is no home.
+const NAME_ENDS: &[u8] = b"\"'`";
 
 pub fn check(repository: &Repository, found: &mut Found) {
     for file in &repository.files {
@@ -43,9 +48,15 @@ pub fn check(repository: &Repository, found: &mut Found) {
         if !in_docs {
             continue;
         }
+        // Whether the line read lies in a code block: a block is refused at its opening fence
+        // only.
+        let mut in_block = false;
         for (number, line) in numbered_lines(&text) {
             documentation_line(file, number, line, found);
-            if in_specs && is_fence(line) {
+            let fence = is_fence(line);
+            let opens = fence && !in_block;
+            in_block ^= fence;
+            if in_specs && opens {
                 found.error(
                     "spec-code-block",
                     &file.path,
@@ -183,7 +194,7 @@ fn local_paths(file: &File, text: &str, found: &mut Found) {
     // A text that holds no folder of the homes is read no further: most files.
     if !HOME_FOLDERS
         .iter()
-        .chain(std::iter::once(&WINDOWS_HOME))
+        .chain(WINDOWS_HOMES.iter())
         .any(|folder| text.contains(folder))
     {
         return;
@@ -206,20 +217,30 @@ fn local_paths(file: &File, text: &str, found: &mut Found) {
 fn holds_local_path(line: &str) -> bool {
     let unix = HOME_FOLDERS.iter().any(|folder| {
         line.match_indices(folder).any(|(at, _)| {
+            let in_name = |byte: &u8| byte.is_ascii_alphanumeric() || b"._-".contains(byte);
             let rest = line.get(at + folder.len()..).unwrap_or_default();
-            let name = rest
-                .bytes()
-                .take_while(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(byte))
-                .count();
-            name > 0 && rest.as_bytes().get(name) == Some(&b'/')
+            let name = rest.bytes().take_while(in_name).count();
+            let absolute = at == 0
+                || line
+                    .as_bytes()
+                    .get(at - 1)
+                    .is_some_and(|before| !in_name(before) && *before != b'~');
+            name > 0
+                && match rest.as_bytes().get(name) {
+                    Some(b'/') => true,
+                    Some(after) => absolute && NAME_ENDS.contains(after),
+                    None => absolute,
+                }
         })
     });
-    unix || line.match_indices(WINDOWS_HOME).any(|(at, _)| {
-        at > 0
-            && line
-                .as_bytes()
-                .get(at - 1)
-                .is_some_and(u8::is_ascii_alphabetic)
+    unix || WINDOWS_HOMES.iter().any(|home| {
+        line.match_indices(home).any(|(at, _)| {
+            at > 0
+                && line
+                    .as_bytes()
+                    .get(at - 1)
+                    .is_some_and(u8::is_ascii_alphabetic)
+        })
     })
 }
 
@@ -232,18 +253,39 @@ mod tests {
         let home = |folder: &str, name: &str| format!("see {folder}{name}/x");
         assert!(holds_local_path(&home(HOME_FOLDERS[0], "ann")));
         assert!(holds_local_path(&home(HOME_FOLDERS[1], "a.b-c")));
-        assert!(holds_local_path(&format!("C{WINDOWS_HOME}\\ann")));
+        assert!(holds_local_path(&format!("C{}\\ann", WINDOWS_HOMES[0])));
+        assert!(holds_local_path(&format!(
+            "\"C{}\\\\ann\"",
+            WINDOWS_HOMES[1]
+        )));
+        // The name of the user ends the line, or a text.
+        assert!(holds_local_path(&format!("{}ann", HOME_FOLDERS[0])));
+        assert!(holds_local_path(&format!("\"{}ann\";", HOME_FOLDERS[1])));
+        assert!(!holds_local_path(&format!(
+            "{}ann and more",
+            HOME_FOLDERS[0]
+        )));
+        // A folder `home` inside a relative path is no home, but with a separator after the
+        // name it is refused anywhere, as the former check refused it.
+        assert!(!holds_local_path(&format!(
+            "\"elsewhere{}config\"",
+            HOME_FOLDERS[1]
+        )));
+        assert!(holds_local_path(&format!(
+            "elsewhere{}ann/x",
+            HOME_FOLDERS[1]
+        )));
         assert!(!holds_local_path(&format!("{}[A-Z]+/", HOME_FOLDERS[0])));
         assert!(!holds_local_path(&format!("{}/", HOME_FOLDERS[0])));
-        assert!(!holds_local_path(&format!("]{WINDOWS_HOME}")));
+        assert!(!holds_local_path(&format!("]{}", WINDOWS_HOMES[0])));
     }
 
     #[test]
     fn identifiers_of_the_studied_form_are_found() {
         let allowed = ENGINE_IDENTIFIERS_ALLOWED[0];
         assert_eq!(
-            engine_like_identifiers(&format!("a FVector, {allowed} and xTArray, `SWidget`.")),
-            ["FVector", "SWidget"]
+            engine_like_identifiers(&format!("a FAbcd, {allowed} and xTAbcd, `SAbcd`.")),
+            ["FAbcd", "SAbcd"]
         );
     }
 

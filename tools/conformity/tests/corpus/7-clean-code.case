@@ -420,3 +420,21 @@ members = []
 === bench/x/resultats/Cargo.toml
 [package]
 name = "x"
+
+### case lints-forced-to-warn | tool: 7 | change: `--force-warn` lowers a lint level, even a `forbid` (review of LT4, F3)
+=== .cargo/config.toml
+[build]
+rustflags = ["--force-warn", "unsafe_code"]
+
+### case a-bench-whose-workspace-allows-unsafe-to-its-members | tool: 7 | change: the workspace of a bench keeps `unsafe_code` at `forbid` or `deny` for its members too (review of LT4, F5)
+=== bench/x/Cargo.toml
+[package]
+name = "x"
+
+[workspace]
+
+[workspace.lints.rust]
+unsafe_code = "allow"
+
+[lints.rust]
+unsafe_code = "forbid"

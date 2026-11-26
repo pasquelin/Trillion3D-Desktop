@@ -15,7 +15,7 @@ use crate::crate_map::CRATE_TABLE;
 use crate::maintainer_rules::GATE_EXEMPT;
 use crate::repository::Repository;
 use crate::text::{is_blank_or_comment, numbered_lines};
-use crate::toml_document::{Document, Value};
+use crate::toml_document::Document;
 
 /// What starts a comment line of the table.
 const TABLE_COMMENT: &str = "#";
@@ -77,7 +77,8 @@ pub fn check(repository: &Repository, found: &mut Found) {
         let Some(name) = manifest_crate(&file.path) else {
             continue;
         };
-        let Some(row) = rows.get(name) else {
+        // A row without its work package is no row of the crate.
+        let Some(row) = rows.get(name).filter(|row| !row.work_package.is_empty()) else {
             found.error(
                 "crate-not-listed",
                 &file.path,
@@ -86,29 +87,35 @@ pub fn check(repository: &Repository, found: &mut Found) {
             );
             continue;
         };
-        let (work_package, design) = match repository.text(file).map(|text| Document::read(&text)) {
-            Some(Ok(document)) => (
-                text_of(&document, &WORK_PACKAGE_KEY),
-                text_of(&document, &DESIGN_KEY),
-            ),
-            Some(Err(error)) => {
-                found.error(
-                    "manifest-unreadable",
-                    &file.path,
-                    error.line,
-                    format!("{name}: the manifest is not TOML: {}", error.message),
-                );
-                continue;
-            }
-            None => (String::new(), String::new()),
-        };
+        let ((work_package, work_package_line), (design, design_line)) =
+            match repository.text(file).map(|text| Document::read(&text)) {
+                Some(Ok(document)) => (
+                    text_of(&document, &WORK_PACKAGE_KEY),
+                    text_of(&document, &DESIGN_KEY),
+                ),
+                Some(Err(error)) => {
+                    found.error(
+                        "manifest-unreadable",
+                        &file.path,
+                        error.line,
+                        format!("{name}: the manifest is not TOML: {}", error.message),
+                    );
+                    continue;
+                }
+                None => ((String::new(), 0), (String::new(), 0)),
+            };
         // The table is authoritative: changing the work package or the design in a manifest
         // does not move the gate (a crate declared `P0` would escape it).
         if work_package != row.work_package || design != row.design {
+            let line = if work_package == row.work_package {
+                design_line
+            } else {
+                work_package_line
+            };
             found.error(
                 "manifest-disagrees",
                 &file.path,
-                0,
+                line,
                 format!(
                     "{name}: the manifest says ({work_package}, {design}), {CRATE_TABLE} says \
                      ({}, {})",
@@ -157,12 +164,12 @@ pub fn check(repository: &Repository, found: &mut Found) {
     }
 }
 
-/// The rows of the table, by crate: the first row of each; a crate listed twice, or declared
-/// in P0 outside the fixed list, is an error.
+/// The rows of the table, by crate: the first row of each; a crate listed twice (said at its
+/// second row), or declared in P0 outside the fixed list, is an error.
 fn read_table<'t>(text: &'t str, found: &mut Found) -> BTreeMap<&'t str, Row> {
     let mut rows = BTreeMap::new();
     let mut counted: BTreeMap<&str, u32> = BTreeMap::new();
-    for (_, line) in numbered_lines(text) {
+    for (number, line) in numbered_lines(text) {
         let fields: Vec<&str> = line.split('\t').collect();
         let name = fields.first().copied().unwrap_or_default();
         rows.entry(name).or_insert_with(|| Row {
@@ -172,26 +179,25 @@ fn read_table<'t>(text: &'t str, found: &mut Found) -> BTreeMap<&'t str, Row> {
         if line.starts_with(TABLE_COMMENT) || fields.len() < 2 {
             continue;
         }
-        *counted.entry(name).or_insert(0) += 1;
+        let count = counted.entry(name).or_insert(0);
+        *count += 1;
+        if *count == 2 {
+            found.error(
+                "crate-listed-twice",
+                CRATE_TABLE,
+                number,
+                format!("crate \"{name}\" is listed more than once"),
+            );
+        }
         if fields.get(1) == Some(&DESIGNLESS_WORK_PACKAGE) && !GATE_EXEMPT.contains(&name) {
             found.error(
                 "p0-not-exempt",
                 CRATE_TABLE,
-                0,
+                number,
                 format!(
                     "crate \"{name}\" is declared in P0 but is not in the list of crates exempt \
                      from the gate"
                 ),
-            );
-        }
-    }
-    for (name, count) in counted {
-        if count > 1 {
-            found.error(
-                "crate-listed-twice",
-                CRATE_TABLE,
-                0,
-                format!("crate \"{name}\" is listed more than once"),
             );
         }
     }
@@ -205,13 +211,17 @@ fn manifest_crate(path: &str) -> Option<&str> {
     is_manifest(file).then_some(name)
 }
 
-/// The text at `path` in `document`; empty when it holds none.
-fn text_of(document: &Document, path: &[&str]) -> String {
+/// The text at `path` in `document`, with its line; empty, and line 0, when it holds none.
+fn text_of(document: &Document, path: &[&str]) -> (String, u32) {
     document
-        .value(path)
-        .and_then(Value::as_text)
+        .entry(path)
+        .and_then(|entry| {
+            entry
+                .value
+                .as_text()
+                .map(|text| (text.to_owned(), entry.line))
+        })
         .unwrap_or_default()
-        .to_owned()
 }
 
 /// Whether `line` is the head line of a design marked `AMENDÉ`.

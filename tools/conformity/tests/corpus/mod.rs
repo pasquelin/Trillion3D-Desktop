@@ -258,11 +258,31 @@ fn filled(marker: &str) -> Option<String> {
         "home" => return Some(format!("/{}", "Users")),
         "home-linux" => return Some(format!("/{}", "home")),
         "home-windows" => return Some(format!("C:\\{}", "Users")),
+        // The same, its separator doubled, as a text of Rust, JSON or TOML writes it.
+        "home-windows-doubled" => return Some(format!("C:\\\\{}", "Users")),
         "bom" => return Some('\u{feff}'.to_string()),
         "tab" => return Some('\t'.to_string()),
         _ => {}
     }
     let (kind, index) = marker.split_once(':')?;
+    // `{cut:N:K}`: the root N with its first letter and its letter K in capitals, so that a
+    // change of case falls inside it (`XYZabc`).
+    if kind == "cut" {
+        let (index, capital) = index.split_once(':')?;
+        let (index, capital): (usize, usize) = (index.parse().ok()?, capital.parse().ok()?);
+        let root = pattern("root", index)?;
+        return Some(
+            root.char_indices()
+                .map(|(at, letter)| {
+                    if at == 0 || at == capital {
+                        letter.to_ascii_uppercase()
+                    } else {
+                        letter
+                    }
+                })
+                .collect(),
+        );
+    }
     let index: usize = index.parse().ok()?;
     if kind == "split" {
         let root = pattern("root", index)?;

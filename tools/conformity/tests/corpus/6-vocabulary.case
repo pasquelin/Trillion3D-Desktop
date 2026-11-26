@@ -1,6 +1,7 @@
 # Section 6, vocabulary: no name of the studied engine in the engine. The names are never
 # written here: `{root:N}` stands for the root N of the patterns (`{Root:N}` with a capital,
 # `{ROOT:N}` in capitals), `{split:N}` for the same root cut by `_` after its second letter,
+# `{cut:N:K}` for the root with its first letter and its letter K in capitals,
 # `{unit:0}` and `{unit:1}` for the name shared with a unit and its plural, `{unit-word:N}` for
 # a word of the system that bears it.
 
@@ -210,3 +211,11 @@ const S: &str = "{root:6}";
 ### case the-file-of-the-patterns | tool: - | change: the file of the patterns is the one file the section does not read
 === tools/conformity/src/vocabulary_patterns.rs
 pub const ROOT: &str = "{root:0}";
+
+### case a-root-that-starts-inside-a-word-and-crosses-a-capital | tool: 6 | change: a root is refused where it starts inside a word, whatever the case after it (review of LT4, G1)
+=== src/a.rs
+struct G{cut:1:1}Array;
+
+### case a-file-whose-name-holds-a-root-across-a-capital | tool: 6 | change: a root is refused where it starts inside a word, whatever the case after it (review of LT4, G1)
+=== src/F{cut:1:1}Item.rs
+// x

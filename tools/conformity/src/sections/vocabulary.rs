@@ -4,8 +4,9 @@
 //! not in the user documentation (`docs/manual/`), not in a file or folder name, not in the
 //! name of a package nor in the table of the crates.
 //!
-//! The check compares words (`crate::words`): a word that holds a refused root is refused, and
-//! so is an identifier whose words, joined from one of them, start with a root; the roots, and
+//! The check compares words (`crate::words`): a root is refused where it starts inside a word,
+//! the words that follow joined to it (a plural, a word glued in front, words cut by `_`, a
+//! change of case inside the root), and a leading root where a word starts; the roots, and
 //! the rule of the one name that is also a unit, are in `vocabulary_patterns.rs`, the one file
 //! this section does not read. What is refused wrongly is let through by the list of admitted
 //! words, which only the maintainer extends.
@@ -172,9 +173,13 @@ fn refused_identifier(identifier: &str, reading: Reading) -> bool {
     (0..found.len()).any(|at| {
         let joined = joined_from(&found, at);
         let word = found.get(at).map_or("", |word| word.text.as_str());
+        // A contained root is refused where it starts inside the word, whatever follows it: the
+        // words joined from this one hold it from a place within the word (`gu` + `object`
+        // holds one that starts in `gu`). Its first place suffices: if it starts past the word,
+        // none starts within it.
         let contained = CONTAINED_ROOTS
             .iter()
-            .any(|root| word.contains(root) || joined.starts_with(root));
+            .any(|root| joined.find(root).is_some_and(|start| start < word.len()));
         let leading = LEADING_ROOTS.iter().any(|root| joined.starts_with(root));
         let refused =
             contained || leading || (reading == Reading::Text && system_of_unit(&found, at));

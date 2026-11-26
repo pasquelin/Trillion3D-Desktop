@@ -748,8 +748,8 @@ fn recorded_environment(home: Option<&Path>) -> Vec<(String, String)> {
 }
 
 /// `text` with every mention of the home directory `home` written as [`HOME_LABEL`]: the
-/// home itself, ended by the end of a path (`/Users/ann` is not mentioned in
-/// `/Users/anne`). The home is first written plainly: no final separator, no separator
+/// home itself, ended by the end of a path (the home of `ann` is not mentioned in the home of
+/// `anne`). The home is first written plainly: no final separator, no separator
 /// doubled after the first character, its separators kept as written. A home that is the
 /// root of the file system, empty, or none, leaves the text as it is.
 pub fn without_home(text: &str, home: Option<&Path>) -> String {
