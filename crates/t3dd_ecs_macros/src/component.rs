@@ -157,6 +157,12 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     } else {
         quote!(::t3dd_ecs::__support::DeclProbe::<#ty>::DECL)
     };
+    // The bound said once, at the type: what it misses is said in the words of the world.
+    let authored_bound = authored.then(|| {
+        quote_spanned! {ty.span()=>
+            const _: () = ::t3dd_ecs::__support::require_authored::<#ty>();
+        }
+    });
     let storage = match attrs.storage {
         Some(StorageKind::Keyed) => quote!(.with_storage(::t3dd_ecs::Storage::Keyed)),
         Some(StorageKind::Dense) | None => quote!(),
@@ -179,6 +185,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     };
     Ok(quote! {
         const _: () = {
+            #authored_bound
             use ::t3dd_ecs::__support::MovedDecl as _;
             impl ::t3dd_ecs::Component for #ty {
                 const DECL: &'static ::t3dd_ecs::ComponentDecl = &#start

@@ -74,18 +74,33 @@
 //!
 //! # Refused at compile time
 //!
+//! The refusals of the compiler are checked by their error code; those of the macros by their
+//! message too, in the tests of `t3dd_ecs_macros`.
+//!
 //! A parameter that is not one:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! #[t3dd_ecs::system(module = "demo")]
 //! fn count(_count: u32) {}
 //! ```
 //!
 //! A query of a type that is not a component:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! #[t3dd_ecs::system(module = "demo")]
 //! fn read(_query: t3dd_ecs::Query<'_, &String>) {}
+//! ```
+//!
+//! A function that is more than a plain one:
+//!
+//! ```compile_fail
+//! #[t3dd_ecs::system(module = "demo")]
+//! async fn think() {}
+//! ```
+//!
+//! ```compile_fail
+//! #[t3dd_ecs::system(module = "demo")]
+//! unsafe fn think() {}
 //! ```
 //!
 //! A type `authored` or `replicated` marked by chunk only:
@@ -104,9 +119,18 @@
 //! struct Health(u32);
 //! ```
 //!
+//! A type `authored` that is not `Clone`, named in the words of the world:
+//!
+//! ```compile_fail,E0277
+//! #[derive(Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+//! #[reflect(name = "demo.health")]
+//! #[component(role = "authored")]
+//! struct Health(u32);
+//! ```
+//!
 //! A field that cannot be compared bit by bit, in a component that compares its rows:
 //!
-//! ```compile_fail
+//! ```compile_fail,E0277
 //! #[derive(Clone, Copy, Default, PartialEq, t3dd_reflect::Reflect)]
 //! #[reflect(name = "demo.inner")]
 //! struct Inner(u32);

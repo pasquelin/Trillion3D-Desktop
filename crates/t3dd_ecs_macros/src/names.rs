@@ -7,11 +7,25 @@ use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{DeriveInput, GenericArgument, Lifetime, PathArguments, Type, TypeParamBound};
 
-/// Whether `text` is one segment of a name: `[a-z][a-z0-9_]*`.
+/// Whether `text` is one segment of a name: `[a-z][a-z0-9_]*`. Read here to place the message
+/// at the text that breaks it; the expansion asserts the same names with the engine's own rule
+/// (`engine_check`), so that the two never part.
 pub(crate) fn is_segment(text: &str) -> bool {
     let mut bytes = text.bytes();
     bytes.next().is_some_and(|first| first.is_ascii_lowercase())
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// A constant that asserts `test` (an expression of `::t3dd_ecs::__support`) with the engine's
+/// grammar, refused with `message`, placed at `span`.
+pub(crate) fn engine_check(
+    span: Span,
+    test: &proc_macro2::TokenStream,
+    message: &str,
+) -> proc_macro2::TokenStream {
+    quote::quote_spanned! {span=>
+        const _: () = ::core::assert!(#test, #message);
+    }
 }
 
 /// Refuses a name of module that is not one segment, at `span`.

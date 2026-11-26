@@ -38,10 +38,11 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
 /// `#[derive(Event)]`.
 pub(crate) fn derive_event(input: &DeriveInput) -> syn::Result<TokenStream> {
     refuse_generics(input, "an event")?;
-    if let Some(attr) = input
+    // Every `#[event]` read: a key of a second one is refused too, never passed over.
+    for attr in input
         .attrs
         .iter()
-        .find(|attr| attr.path().is_ident("event"))
+        .filter(|attr| attr.path().is_ident("event"))
     {
         attr.parse_nested_meta(|meta| Err(meta.error("an event takes no key in this build")))?;
     }

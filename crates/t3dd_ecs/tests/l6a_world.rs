@@ -29,3 +29,6 @@ mod graph;
 
 #[path = "l6a_world/alone.rs"]
 mod alone;
+
+#[path = "l6a_world/macros.rs"]
+mod macros;

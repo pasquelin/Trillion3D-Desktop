@@ -1,17 +1,22 @@
 //! `#[system(…)]`: the declaration of a system (docs/design/ecs.md §3.9, §4). The function
-//! stays as it is; beside it, a `static` of its name in capitals holds its `SystemDecl`, and a
-//! hidden type is its body: it builds each parameter through its trait `SystemNeed` (named by
-//! the type of the parameter, every lifetime made `'static`), plans them, and takes them for a
-//! task to call the function. The macro reads no meaning in the signature: what a parameter
-//! reads and writes is said by its trait.
+//! stays as it is; beside it, a `static` of its name in capitals holds its `SystemDecl`. The
+//! body of the system lives in the block that makes the `static`, out of sight of the module
+//! (its names start with `__`, which an author does not write, so that they shadow none of
+//! the author's names the parameters use): a type that builds each parameter through its trait `SystemNeed` (named by the type of the
+//! parameter, every lifetime made `'static`), plans them, and takes them for a task to call
+//! the function. The macro reads no meaning in the signature: what a parameter reads and
+//! writes is said by its trait.
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
+use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
-use syn::{FnArg, ItemFn, LitStr, ReturnType, Type};
+use syn::{FnArg, ItemFn, LitStr, ReturnType, Signature, Type};
 
-use crate::names::{canonical, check_module, flag, is_segment, is_stable_name, refuse_twice};
+use crate::names::{
+    canonical, check_module, engine_check, flag, is_segment, is_stable_name, refuse_twice,
+};
 
 /// What `#[system(…)]` says.
 #[derive(Default)]
@@ -70,18 +75,30 @@ impl Attrs {
     }
 }
 
-/// `snake_case` as `CamelCase`: the name of the hidden body of a system.
-fn camel(snake: &str) -> String {
-    snake
-        .split('_')
-        .filter(|part| !part.is_empty())
-        .map(|part| {
-            let mut chars = part.chars();
-            chars.next().map_or_else(String::new, |first| {
-                first.to_ascii_uppercase().to_string() + chars.as_str()
-            })
-        })
-        .collect()
+/// Refuses what makes a function more than a plain one: a system is called, and its call is
+/// its work (an `async` function would make a task that nothing runs).
+fn check_plain(sig: &Signature) -> syn::Result<()> {
+    let refused = |span, what: &str| {
+        Err(syn::Error::new(
+            span,
+            format!("a system is a plain function: no `{what}`"),
+        ))
+    };
+    if let Some(token) = &sig.asyncness {
+        return refused(token.span(), "async");
+    }
+    // The qualifier is named by its own text: `safe` or the other.
+    if let syn::Safety::Safe(_) | syn::Safety::Unsafe(_) = &sig.safety {
+        let qualifier = &sig.safety;
+        return refused(qualifier.span(), &quote!(#qualifier).to_string());
+    }
+    if let Some(abi) = &sig.abi {
+        return refused(abi.span(), "extern");
+    }
+    if let Some(variadic) = &sig.variadic {
+        return refused(variadic.span(), "...");
+    }
+    Ok(())
 }
 
 /// The name of a constraint of order or of a phase: a stable name, or a segment for a set.
@@ -103,7 +120,10 @@ fn check_order(names: &[LitStr]) -> syn::Result<()> {
 pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     let attrs = Attrs::read(attr)?;
     let function: ItemFn = syn::parse2(item)?;
+    check_plain(&function.sig)?;
     let ident = &function.sig.ident;
+    // A raw name (`r#move`) is named without its prefix.
+    let plain = ident.unraw().to_string();
     let module = attrs.module.as_ref().ok_or_else(|| {
         syn::Error::new(
             Span::call_site(),
@@ -127,7 +147,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             value
         }
         None => {
-            let value = format!("{module_text}.{ident}");
+            let value = format!("{module_text}.{plain}");
             if !is_stable_name(&value) {
                 return Err(syn::Error::new(
                     ident.span(),
@@ -156,8 +176,12 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     }
     let fallible = !matches!(function.sig.output, ReturnType::Default);
     let vis = &function.vis;
-    let decl = format_ident!("{}", ident.to_string().to_uppercase());
-    let body = format_ident!("{}System", camel(&ident.to_string()));
+    let decl = format_ident!("{}", plain.to_uppercase(), span = ident.span());
+    // A `cfg` that takes the function away takes its declaration with it.
+    let conditions = function
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"));
     let after = attrs.after.iter();
     let before = attrs.before.iter();
     let phase = attrs.phase.as_ref().map_or_else(
@@ -166,57 +190,88 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     );
     let exclusive = attrs.exclusive;
     let always = attrs.always;
-    let (build, extra) = if exclusive {
+    let (build, body) = if exclusive {
         exclusive_parts(&function, &name, module, fallible)?
     } else {
-        parallel_parts(&function, &name, module, always, &body, fallible)?
+        parallel_parts(&function, &name, module, always, fallible)?
     };
+    // The names checked again in constants, with the engine's grammar.
+    let support = quote!(::t3dd_ecs::__support);
+    let mut checks = engine_check(
+        module.span(),
+        &quote!(#support::is_name_segment(#module)),
+        "the name of a module is one segment of the engine's grammar",
+    );
+    let name_span = attrs.name.as_ref().map_or(ident.span(), LitStr::span);
+    checks.extend(engine_check(
+        name_span,
+        &quote!(#support::is_stable_name(#name)),
+        "the stable name of a system follows the engine's grammar",
+    ));
+    for order in attrs.after.iter().chain(&attrs.before) {
+        checks.extend(engine_check(
+            order.span(),
+            &quote!(#support::is_stable_name(#order) || #support::is_name_segment(#order)),
+            "a constraint of order follows the engine's grammar",
+        ));
+    }
+    if let Some(phase) = &attrs.phase {
+        checks.extend(engine_check(
+            phase.span(),
+            &quote!(#support::is_name_segment(#phase)),
+            "a phase is one segment of the engine's grammar",
+        ));
+    }
     let decl_doc = format!("The declaration of the system `{name}`.");
     Ok(quote! {
         #function
 
+        #(#conditions)*
         #[doc = #decl_doc]
-        #vis static #decl: ::t3dd_ecs::SystemDecl = ::t3dd_ecs::SystemDecl {
-            name: #name,
-            module: #module,
-            build: #build,
-            exclusive: #exclusive,
-            always: #always,
-            order: &[
-                #(::t3dd_ecs::SystemOrder::After(#after),)*
-                #(::t3dd_ecs::SystemOrder::Before(#before),)*
-            ],
-            phase: #phase,
-        };
+        #vis static #decl: ::t3dd_ecs::SystemDecl = {
+            #checks
+            #body
 
-        #extra
+            ::t3dd_ecs::SystemDecl {
+                name: #name,
+                module: #module,
+                build: #build,
+                exclusive: #exclusive,
+                always: #always,
+                order: &[
+                    #(::t3dd_ecs::SystemOrder::After(#after),)*
+                    #(::t3dd_ecs::SystemOrder::Before(#before),)*
+                ],
+                phase: #phase,
+            }
+        };
     })
 }
 
 /// The call of the function on `arguments`: its result when it returns one, `Ok(())` after it
-/// otherwise.
-fn call_function(ident: &syn::Ident, arguments: &TokenStream, fallible: bool) -> TokenStream {
-    if fallible {
-        quote!(#ident(#arguments))
-    } else {
-        quote!({
+/// otherwise. A result of another type is named at the type the function returns.
+fn call_function(function: &ItemFn, arguments: &TokenStream, fallible: bool) -> TokenStream {
+    let ident = &function.sig.ident;
+    match &function.sig.output {
+        ReturnType::Type(_, ty) if fallible => quote_spanned! {ty.span()=>
+            #ident(#arguments)
+        },
+        _ => quote!({
             #ident(#arguments);
             ::core::result::Result::Ok(())
-        })
+        }),
     }
 }
 
-/// The build and the body of a parallel system: a hidden type whose states are those of its
-/// parameters.
+/// The build and the body of a parallel system: a type, in the block of the `static`, whose
+/// states are those of its parameters.
 fn parallel_parts(
     function: &ItemFn,
     name: &str,
     module: &LitStr,
     always: bool,
-    body: &syn::Ident,
     fallible: bool,
 ) -> syn::Result<(TokenStream, TokenStream)> {
-    let ident = &function.sig.ident;
     let mut types: Vec<Type> = Vec::new();
     for input in &function.sig.inputs {
         match input {
@@ -239,13 +294,12 @@ fn parallel_parts(
     let builds = types.iter().map(|ty| {
         quote_spanned! {ty.span()=> <#ty as #need>::build(need)? }
     });
-    let call = call_function(ident, &quote!(#(#takes),*), fallible);
-    let build = quote!(#support::build_system::<#body>);
-    let extra = quote! {
-        #[doc(hidden)]
-        struct #body;
+    let call = call_function(function, &quote!(#(#takes),*), fallible);
+    let build = quote!(#support::build_system::<__SystemBody>);
+    let body = quote! {
+        struct __SystemBody;
 
-        impl #support::SystemBody for #body {
+        impl #support::SystemBody for __SystemBody {
             const NAME: &'static str = #name;
             const MODULE: &'static str = #module;
             const ALWAYS: bool = #always;
@@ -278,7 +332,7 @@ fn parallel_parts(
             }
         }
     };
-    Ok((build, extra))
+    Ok((build, body))
 }
 
 /// The build of an exclusive system: it takes `&mut World` alone.
@@ -288,31 +342,32 @@ fn exclusive_parts(
     module: &LitStr,
     fallible: bool,
 ) -> syn::Result<(TokenStream, TokenStream)> {
-    let ident = &function.sig.ident;
-    if function.sig.inputs.len() != 1 {
-        return Err(syn::Error::new(
-            function.sig.inputs.span(),
-            "an exclusive system takes the world alone: `world: &mut World`",
-        ));
-    }
+    let world_ty = match function.sig.inputs.first() {
+        Some(FnArg::Typed(typed)) if function.sig.inputs.len() == 1 => &typed.ty,
+        _ => {
+            return Err(syn::Error::new(
+                function.sig.inputs.span(),
+                "an exclusive system takes the world alone: `world: &mut World`",
+            ));
+        }
+    };
     let support = quote!(::t3dd_ecs::__support);
-    let run = format_ident!("{}_exclusive_run", ident);
-    let build_fn = format_ident!("{}_exclusive_build", ident);
-    let call = call_function(ident, &quote!(world), fallible);
-    let build = quote!(#build_fn);
-    let extra = quote! {
-        #[doc(hidden)]
-        fn #build_fn(
+    // The world given where the parameter is written: a parameter of another type is named
+    // there.
+    let world = quote_spanned! {world_ty.span()=> world};
+    let call = call_function(function, &world, fallible);
+    let build = quote!(__build_exclusive);
+    let body = quote! {
+        fn __build_exclusive(
             setup: &::t3dd_ecs::SystemSetup<'_>,
         ) -> ::core::result::Result<::t3dd_ecs::BuiltSystem, ::t3dd_ecs::EcsError> {
-            #support::build_exclusive(setup, #name, #module, #run)
+            #support::build_exclusive(setup, #name, #module, __run_exclusive)
         }
 
-        #[doc(hidden)]
-        fn #run(world: &mut ::t3dd_ecs::World) -> ::core::result::Result<(), ::t3dd_ecs::EcsError> {
+        fn __run_exclusive(world: &mut ::t3dd_ecs::World) -> ::core::result::Result<(), ::t3dd_ecs::EcsError> {
             let _zone = #support::cpu_zone!(#name);
             #call
         }
     };
-    Ok((build, extra))
+    Ok((build, body))
 }

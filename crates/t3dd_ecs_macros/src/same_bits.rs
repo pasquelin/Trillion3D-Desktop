@@ -1,24 +1,31 @@
 //! `#[derive(SameBits)]`, and the same expansion for `#[derive(Component)]`: every field
 //! compared by its own `SameBits`, joined by `&`, never `&&`, so that the comparison of a row
 //! has no branch and the tracked slice vectorises (docs/design/ecs.md §3.6, amendment 24
-//! point 6). A variant of an enumeration is compared first, then its fields.
+//! point 6). A variant of an enumeration is compared first, then its fields. A type with
+//! parameters is compared when each of its fields is: one bound per field.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields};
 
-use crate::names::refuse_generics;
-
 /// `#[derive(SameBits)]`.
 pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
-    refuse_generics(input, "a type compared bit by bit")?;
     implementation(input)
 }
 
 /// The implementation of `SameBits` for the type of `input`.
 pub(crate) fn implementation(input: &DeriveInput) -> syn::Result<TokenStream> {
     let ty = &input.ident;
+    let field_types: Vec<&syn::Type> = match &input.data {
+        Data::Struct(data) => data.fields.iter().map(|field| &field.ty).collect(),
+        Data::Enum(data) => data
+            .variants
+            .iter()
+            .flat_map(|variant| variant.fields.iter().map(|field| &field.ty))
+            .collect(),
+        Data::Union(_) => Vec::new(),
+    };
     let body = match &input.data {
         Data::Struct(data) => {
             let fields = compared(&data.fields, |at, field| {
@@ -60,8 +67,23 @@ pub(crate) fn implementation(input: &DeriveInput) -> syn::Result<TokenStream> {
             ));
         }
     };
+    let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
+    // A type without parameter needs no bound: its fields are checked where they are written.
+    let bounds = (!input.generics.params.is_empty()).then(|| {
+        let predicates = where_clause
+            .into_iter()
+            .flat_map(|clause| clause.predicates.iter());
+        quote! {
+            where #(#predicates,)* #(#field_types: ::t3dd_ecs::SameBits,)*
+        }
+    });
+    let where_clause = if bounds.is_some() {
+        bounds
+    } else {
+        where_clause.map(|clause| quote!(#clause))
+    };
     Ok(quote! {
-        impl ::t3dd_ecs::SameBits for #ty {
+        impl #impl_generics ::t3dd_ecs::SameBits for #ty #ty_generics #where_clause {
             #[inline]
             fn same_bits(&self, other: &Self) -> bool {
                 #body

@@ -1,8 +1,10 @@
 //! `#[derive(SystemNeeds)]`: a grouping of parameters used as one parameter (docs/design/
 //! ecs.md §3.9). Each field is a parameter; the grouping builds, plans and takes them in the
-//! order of its fields. The implementation is named by the type with its lifetime made
+//! order of its fields. The implementation is named by the type with its lifetimes made
 //! `'static`, as the system names each parameter; what a task receives is the type at the
-//! lifetime of the task, each field made from its parameter at that lifetime.
+//! lifetimes of the task, each field made from its parameter at those lifetimes. A grouping
+//! has no lifetime, one (the task's), or two: the task's first, the world's second, as
+//! `&'w mut DeferredWriter<'x>` and `EventOutbox<'w, 'x, E>` need.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -16,8 +18,8 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     let refused = |span| {
         syn::Error::new(
             span,
-            "a grouping of parameters is a structure of named fields with one lifetime at most, \
-             and no other parameter",
+            "a grouping of parameters is a structure of named fields with two lifetimes at most \
+             (the task's, then the world's), and no other parameter",
         )
     };
     let mut lifetimes = 0_usize;
@@ -27,7 +29,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             other => return Err(refused(other.span())),
         }
     }
-    if lifetimes > 1 {
+    if lifetimes > 2 {
         return Err(refused(input.generics.span()));
     }
     let Data::Struct(data) = &input.data else {
@@ -37,10 +39,10 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         return Err(refused(data.fields.span()));
     };
     let ty = &input.ident;
-    let (named, item) = if lifetimes == 0 {
-        (quote!(#ty), quote!(#ty))
-    } else {
-        (quote!(#ty<'static>), quote!(#ty<'a>))
+    let (named, item) = match lifetimes {
+        0 => (quote!(#ty), quote!(#ty)),
+        1 => (quote!(#ty<'static>), quote!(#ty<'a>)),
+        _ => (quote!(#ty<'static, 'static>), quote!(#ty<'a, 'b>)),
     };
     let types: Vec<_> = fields
         .named

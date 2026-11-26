@@ -68,8 +68,9 @@ When a system writes a run of values with a tracked slice, only the rows whose v
 changed are marked, so the systems that read them run only when needed. "Changed" compares
 the bits of the values: a NaN written back with its own bits marks nothing, and `-0.0` written
 over `0.0` marks the row. `#[derive(Component)]` writes this comparison for you, field by
-field. A field of a type of your own needs it too: derive it with `#[derive(SameBits)]`. A
-field that has none is refused when your code compiles, with a message that names it.
+field. A field of a type of your own needs it too: derive it with `#[derive(SameBits)]`, on a
+structure or an enumeration, with type parameters or not (`MinMax<T>` compares when `T`
+does). A field that has none is refused when your code compiles, with a message that names it.
 
 ## Writing a system
 
@@ -124,8 +125,21 @@ struct Steering<'w> {
 }
 ```
 
+A grouping that holds a deferred writer or an outbox takes two lifetimes, the task's first and
+the world's second:
+
+```rust
+#[derive(t3dd_ecs::SystemNeeds)]
+struct Spawning<'w, 'x> {
+    places: Query<'w, &'w Position>,
+    writer: &'w mut DeferredWriter<'x>,
+}
+```
+
 A parameter that is none of these is refused when your code compiles; so is a query of a type
-that is not a component.
+that is not a component. A system is a plain function: `async`, `extern` and a qualifier of
+safety are refused. It returns nothing or `Result<(), EcsError>`. A `#[cfg(…)]` on the
+function takes its declaration away with it.
 
 ### The attributes of `#[system]`
 

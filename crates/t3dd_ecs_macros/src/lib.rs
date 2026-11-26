@@ -28,7 +28,9 @@
 //! before = "…", phase = "simulate", exclusive, always)]` on a function: `module` is required;
 //! the stable name is `module.function` when `name` is not given, and must start with the
 //! module and a dot. The function stays as it is; beside it, a `static` of the function's
-//! name in capitals holds its `SystemDecl`. An exclusive system takes `&mut World` alone.
+//! name in capitals holds its `SystemDecl`. An exclusive system takes `&mut World` alone. A
+//! system is a plain function (no `async`, no `extern`, no qualifier of safety), and returns
+//! `()` or `Result<(), EcsError>`. A `cfg` on the function is put on its `static` too.
 
 mod component;
 mod decls;
@@ -37,6 +39,8 @@ mod needs;
 mod same_bits;
 mod set;
 mod system;
+#[cfg(test)]
+mod tests;
 
 use proc_macro::TokenStream;
 
@@ -81,7 +85,8 @@ pub fn derive_same_bits(input: TokenStream) -> TokenStream {
 }
 
 /// Derives `t3dd_ecs::SystemNeed` for a grouping of parameters: a structure of named fields,
-/// each a parameter, with one lifetime at most.
+/// each a parameter, with two lifetimes at most: the task's, then the world's
+/// (`&'w mut DeferredWriter<'x>`, `EventOutbox<'w, 'x, E>`).
 #[proc_macro_derive(SystemNeeds)]
 pub fn derive_system_needs(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
