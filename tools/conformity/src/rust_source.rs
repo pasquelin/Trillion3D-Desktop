@@ -79,7 +79,7 @@ pub fn read(text: &str) -> Result<Reading, Unreadable> {
     });
     let reading = tokens.map(|tokens| {
         let mut reading = Reading::default();
-        walk(tokens, &mut reading);
+        walk(tokens, false, &mut reading);
         reading
     });
     // Every token of the file is gone: the positions this thread kept for it are let go, so
@@ -93,9 +93,16 @@ fn line_of(span: Span) -> u32 {
     u32::try_from(span.start().line).unwrap_or(u32::MAX)
 }
 
-/// Reads the tokens of `stream`, and of every group in it.
-fn walk(stream: TokenStream, reading: &mut Reading) {
+/// Reads the tokens of `stream`, and of every group in it; `in_brackets` when they stand
+/// between brackets other than an attribute's, where an `allow` is refused
+/// ([`bracketed_allow`]).
+fn walk(stream: TokenStream, in_brackets: bool, reading: &mut Reading) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    if in_brackets {
+        bracketed_allow(&tokens, reading);
+    }
+    // The place of the brackets of the last attribute met, which [`attribute`] reads.
+    let mut attribute_at = None;
     for (at, token) in tokens.iter().enumerate() {
         reading.line = line_of(token.span());
         let next = tokens.get(at + 1);
@@ -112,51 +119,36 @@ fn walk(stream: TokenStream, reading: &mut Reading) {
                 }
             }
             TokenTree::Punct(punct) if punct.as_char() == '#' => {
-                let group = match (next, after_next) {
-                    (Some(TokenTree::Group(group)), _) => Some(group),
+                let brackets = match (next, after_next) {
+                    (Some(TokenTree::Group(group)), _) => Some((at + 1, group)),
                     (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group)))
                         if bang.as_char() == '!' =>
                     {
-                        Some(group)
+                        Some((at + 2, group))
                     }
                     _ => None,
                 };
-                if let Some(group) = group
+                if let Some((place, group)) = brackets
                     && group.delimiter() == Delimiter::Bracket
                 {
+                    attribute_at = Some(place);
                     attribute(group.stream(), reading);
                 }
             }
             TokenTree::Group(group) => {
-                if group.delimiter() == Delimiter::Bracket && !is_attribute(&tokens, at) {
-                    bracketed_allow(group.stream(), reading);
-                }
-                walk(group.stream(), reading);
+                let in_brackets =
+                    group.delimiter() == Delimiter::Bracket && attribute_at != Some(at);
+                walk(group.stream(), in_brackets, reading);
             }
             TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
     }
 }
 
-/// Whether the group at `at` of `tokens` is the brackets of an attribute: after `#` or `#!`.
-fn is_attribute(tokens: &[TokenTree], at: usize) -> bool {
-    let punct_at = |back: usize| {
-        at.checked_sub(back)
-            .and_then(|place| tokens.get(place))
-            .and_then(|token| match token {
-                TokenTree::Punct(punct) => Some(punct.as_char()),
-                _ => None,
-            })
-    };
-    punct_at(1) == Some('#') || (punct_at(1) == Some('!') && punct_at(2) == Some('#'))
-}
-
-/// Refuses an `allow` that opens brackets other than an attribute's, followed by its
+/// Refuses an `allow` that opens brackets other than an attribute's, `tokens`, followed by its
 /// parentheses (`m![allow(dead_code)]`): a macro may make it an attribute, reason or not.
-fn bracketed_allow(stream: TokenStream, reading: &mut Reading) {
-    let mut tokens = stream.into_iter();
-    if let (Some(TokenTree::Ident(ident)), Some(TokenTree::Group(group))) =
-        (tokens.next(), tokens.next())
+fn bracketed_allow(tokens: &[TokenTree], reading: &mut Reading) {
+    if let [TokenTree::Ident(ident), TokenTree::Group(group), ..] = tokens
         && ident.unraw() == ALLOW
         && group.delimiter() == Delimiter::Parenthesis
     {
@@ -253,7 +245,7 @@ fn attribute(stream: TokenStream, reading: &mut Reading) {
             // is, and a lint level without a reason it can see is refused.
             if let Some(TokenTree::Ident(ident)) = stream.into_iter().next() {
                 let name = ident.unraw().to_string();
-                if name == "allow" {
+                if name == ALLOW {
                     reading.hatch("allow-attribute", "`#[allow]`".to_owned());
                 } else if name == "expect" {
                     reading.hatch(
@@ -276,7 +268,7 @@ fn meta_item(meta: &Meta, reading: &mut Reading) {
         return;
     };
     match name.as_str() {
-        "allow" => reading.hatch("allow-attribute", "`#[allow]`".to_owned()),
+        ALLOW => reading.hatch("allow-attribute", "`#[allow]`".to_owned()),
         "expect" => {
             let has_reason = match meta {
                 Meta::List(list) => list

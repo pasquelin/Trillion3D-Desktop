@@ -62,8 +62,6 @@ struct Gathered {
     gate: gate::Gathered,
     clean_code: clean_code::Gathered,
     fingerprints: Vec<FileFingerprint>,
-    /// How many threads the pass ran on.
-    threads: usize,
 }
 
 /// Runs the sections `chosen`, given in their order and each once, over `repository`, and
@@ -82,7 +80,7 @@ pub fn run(
 /// The pass and the conclusions of the sections set up as `setup`, after the findings of their
 /// setup, `found`.
 fn finish(repository: &Repository, setup: &Setup, mut found: Found) -> Outcome {
-    let mut gathered = pass(repository, setup, &mut found);
+    let (mut gathered, threads) = pass(repository, setup, &mut found);
     found.list.append(&mut gathered.found);
     for section in &setup.chosen {
         found.section = *section;
@@ -111,7 +109,7 @@ fn finish(repository: &Repository, setup: &Setup, mut found: Found) -> Outcome {
     Outcome {
         findings: found.list,
         fingerprints: gathered.fingerprints,
-        threads: gathered.threads,
+        threads,
     }
 }
 
@@ -171,17 +169,15 @@ fn set_up(
 }
 
 /// The pass: each thread takes the next batch of files until none is left; the batches are put
-/// back in the order of the files.
-fn pass(repository: &Repository, setup: &Setup, found: &mut Found) -> Gathered {
+/// back in the order of the files. Gives what the files gave, and how many threads read them.
+fn pass(repository: &Repository, setup: &Setup, found: &mut Found) -> (Gathered, usize) {
     let batches = repository.files.len().div_ceil(FILES_PER_BATCH);
-    // The cores of the machine, read where it runs; one when the system does not say. The pass
-    // runs on threads of its own even with one core: what it reads keeps nothing on the thread
-    // of its caller.
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let asked = if setup.threads == 0 {
-        cores
-    } else {
-        setup.threads
+    // The setting, or at 0 the cores of the machine, read where it runs; one when the system
+    // does not say. The pass runs on threads of its own even with one core: what it reads keeps
+    // nothing on the thread of its caller.
+    let asked = match setup.threads {
+        0 => std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
+        asked => asked,
     };
     let threads = asked.min(batches).max(1);
     let next = AtomicUsize::new(0);
@@ -246,17 +242,14 @@ fn pass(repository: &Repository, setup: &Setup, found: &mut Found) -> Gathered {
         }
     }
     batches.sort_by_key(|(batch, _)| *batch);
-    let mut all = Gathered {
-        threads,
-        ..Gathered::default()
-    };
+    let mut all = Gathered::default();
     for (_, mut gathered) in batches {
         all.found.append(&mut gathered.found);
         all.gate.merge(gathered.gate);
         all.clean_code.merge(gathered.clean_code);
         all.fingerprints.append(&mut gathered.fingerprints);
     }
-    all
+    (all, threads)
 }
 
 /// Reads the file at `place` once, if a section reads it or its fingerprint is asked for, and
