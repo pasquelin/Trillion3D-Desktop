@@ -137,7 +137,7 @@ pub enum AppliedFrom {
 /// An observer of the changes of structure of a world: called at the end of each application,
 /// with its records and its origin, in the order of registration. It may change the world:
 /// what it changes is not observed again.
-pub trait StructureObserver: Send {
+pub trait StructureObserver: Send + Sync {
     /// The changes of one application.
     fn applied(&mut self, world: &mut World, records: &[StructureRecord], from: &AppliedFrom);
 }

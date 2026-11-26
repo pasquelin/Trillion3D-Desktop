@@ -53,9 +53,11 @@ pub(crate) const CHUNK_SPARE_PER_COLUMN_MAX: u32 = 64;
 pub(crate) const DEFAULT_ENTITY_MAX: u32 = 1 << 24;
 /// Lower bound of `ecs.entity.max`.
 pub(crate) const ENTITY_MAX_MIN: u32 = 1 << 10;
-/// Upper bound of `ecs.entity.max`: 2³² − 1, so that the index `u32::MAX` is never handed
-/// out (`EntityHandle::DANGLING`).
-pub(crate) const ENTITY_MAX_MAX: u32 = u32::MAX;
+/// Upper bound of `ecs.entity.max`: under the indexes the table never hands out, `u32::MAX`
+/// (`EntityHandle::DANGLING` and the pending entities of the lanes) and the 2¹⁶ indexes just
+/// under it (the local references of a creation batch, one per section): the highest index
+/// handed out, `ENTITY_MAX_MAX - 1`, is the one below them.
+pub(crate) const ENTITY_MAX_MAX: u32 = u32::MAX - crate::deferred::lanes::MOST_SECTIONS;
 
 /// Default of `ecs.entity.block_entries`: 16 384 entries of 12 bytes (192 KiB per block); at
 /// 2²⁴ entities, the table of blocks has 1 024 entries.
@@ -150,6 +152,9 @@ pub struct EcsFacts {
     pub memory_budget_bytes: u64,
     /// The backlog of a batch of steps (`frame.sim.max_backlog_ticks`).
     pub max_backlog_ticks: u32,
+    /// The nominal duration of a step, in nanoseconds (`frame.sim.rate_hz`): what the budget
+    /// of a creation batch of a service is a fraction of (`ecs.apply.batch_budget_fraction`).
+    pub step_nanos: u64,
 }
 
 /// The values a world is made with: the settings `ecs.*` of §9 that are plain values, and the
@@ -447,17 +452,32 @@ mod tests {
         assert_eq!(log_retained_ticks_rule(0), LOG_RETAINED_TICKS_MIN);
     }
 
+    /// The bound of `ecs.entity.max` the design writes (amendment 23 point 13): 2³² − 1 − 2¹⁶,
+    /// under the local references of a creation batch.
     #[test]
-    fn bounded_keeps_every_value_in_its_bounds() {
-        let facts = EcsFacts {
+    fn the_entity_bound_leaves_the_local_references_free() {
+        assert_eq!(ENTITY_MAX_MAX, 4_294_901_759);
+        let mut rules = EcsRules::with_rules(unread_cache_facts());
+        rules.entity_max = u32::MAX;
+        assert_eq!(rules.bounded().entity_max, 4_294_901_759);
+    }
+
+    /// A machine whose cache is not read, of pages of 16 KiB.
+    fn unread_cache_facts() -> EcsFacts {
+        EcsFacts {
             l1d_bytes: None,
             page_bytes: 16 * KIB,
             allowed_bytes: 1 << 34,
             returns_to_system: true,
             memory_budget_bytes: 1 << 33,
             max_backlog_ticks: 16,
-        };
-        let mut rules = EcsRules::with_rules(facts);
+            step_nanos: 8_333_333,
+        }
+    }
+
+    #[test]
+    fn bounded_keeps_every_value_in_its_bounds() {
+        let mut rules = EcsRules::with_rules(unread_cache_facts());
         assert!(!rules.chunk_rule_read_the_cache());
         rules.chunk_target_bytes = Some(1);
         rules.entity_max = 3;
@@ -508,10 +528,7 @@ mod tests {
         let facts = EcsFacts {
             l1d_bytes: Some(128 * KIB),
             page_bytes: 4 * KIB,
-            allowed_bytes: 1 << 34,
-            returns_to_system: true,
-            memory_budget_bytes: 1 << 33,
-            max_backlog_ticks: 16,
+            ..unread_cache_facts()
         };
         let mut rules = EcsRules::with_rules(facts);
         // The default is not set: derived at one half of the cache.

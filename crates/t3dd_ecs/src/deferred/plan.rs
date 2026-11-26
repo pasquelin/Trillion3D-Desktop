@@ -1,0 +1,2433 @@
+//! The node of plan of a point of application (docs/design/ecs.md §3.8), exclusive: in the
+//! order of the key, for each record, the archetype of destination (by the edge kept), the
+//! row of destination, the moves by swap it causes, and the handles of the pending entities.
+//! It leaves, for each store of columns concerned, its list of steps, which its node replays
+//! in parallel with the others; the table of the entities, the identities, the keyed stores
+//! and the links are kept by the plan itself, which reads them for the records that follow
+//! (the stores of identity, and of authority in a world in `remote`, are replayed at once for
+//! the same reason). The node "entities and log" then writes the structure log and calls the
+//! observers.
+//!
+//! Without a hook plugged the plan reads one boolean (the mode of authority) and two options
+//! (the check of the records, the sinks) per application; a lane writes nothing shared.
+
+use core::any::Any;
+use core::sync::atomic::Ordering;
+
+use atomic_refcell::{AtomicRef, AtomicRefMut};
+use t3dd_base::FieldPath;
+use t3dd_collections::BitSet;
+use t3dd_reflect::value_as;
+
+use crate::deferred::hooks::{
+    AuthorityCheck, DeferredRecord, Hooks, IndexFate, RecordKind, RecordVerdict, SystemId,
+};
+use crate::deferred::lanes::{
+    Item, Lane, LaneLog, Op, Record, WriterTable, pending_handle_of, pending_rank, round,
+};
+use crate::deferred::values::{ValueQueue, leads_to_entity, replace_references};
+use crate::deferred::writer::QueryFilter;
+use crate::entity::EntityHandle;
+use crate::entity::observer::{AppliedFrom, StructureKind, StructureRecord};
+use crate::entity::pairs::Linked;
+use crate::entity::table::{EntityTable, Location};
+use crate::entity::world::{World, WorldCells, link_records, step_archetype};
+use crate::identity::stable_index::StableIndex;
+use crate::identity::{Authority, Predicted, StableIdentity};
+use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
+use crate::registry::decl::{BundleValue, OnTargetDestroyed, Storage};
+use crate::registry::error::EcsError;
+use crate::registry::{ArchetypeId, ComponentKey};
+use crate::storage::{Change, ReplaySource, SinkParts, StoreOp, ValueAt};
+
+/// One insertion, as the plan reads it.
+#[derive(Clone, Copy)]
+struct Insertion {
+    target: EntityHandle,
+    location: Location,
+    key: ComponentKey,
+    index: u32,
+    copy: bool,
+    kind: RecordKind,
+}
+
+/// What an application did: what `World::write_queued_now` returns, and what the node
+/// "entities and log" counts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ApplyReport {
+    /// The records of structure written to the log.
+    pub records: u32,
+    /// The entities created.
+    pub created: u32,
+    /// The entities destroyed, cascades included.
+    pub destroyed: u32,
+    /// The rows taken out of their place, one by one, by swap (a destruction, a move to
+    /// another archetype or group).
+    pub row_moves: u64,
+    /// The archetypes emptied at once, their chunks to the reserve (a destruction in bulk of
+    /// a whole archetype).
+    pub cleared_archetypes: u32,
+    /// The archetypes whose columns changed archetype without a copy (a marker added to or
+    /// removed from a whole archetype).
+    pub relabeled_archetypes: u32,
+    /// The changes refused: a stale entity, a value refused, a check of the records, the
+    /// authority of another machine, an identity already held.
+    pub refused: u32,
+}
+
+impl ApplyReport {
+    /// The two reports of two applications, added.
+    pub(crate) fn merged(self, other: Self) -> Self {
+        Self {
+            records: self.records.saturating_add(other.records),
+            created: self.created.saturating_add(other.created),
+            destroyed: self.destroyed.saturating_add(other.destroyed),
+            row_moves: self.row_moves.saturating_add(other.row_moves),
+            cleared_archetypes: self
+                .cleared_archetypes
+                .saturating_add(other.cleared_archetypes),
+            relabeled_archetypes: self
+                .relabeled_archetypes
+                .saturating_add(other.relabeled_archetypes),
+            refused: self.refused.saturating_add(other.refused),
+        }
+    }
+}
+
+/// The counters of the deferred changes a world keeps for `world.status`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct ApplyCounters {
+    pub(crate) refused: u64,
+    pub(crate) authority_refused: u64,
+    pub(crate) identities_refused: u64,
+}
+
+/// What the world keeps of its applications between two, with its room.
+#[derive(Default)]
+pub(crate) struct ApplyState {
+    /// The steps of each store of columns, by key, swapped with the cells at the end of a
+    /// plan: their room goes back and forth.
+    ops: Vec<Vec<StoreOp>>,
+    /// The stores the last plan gave steps to.
+    pub(crate) touched: Vec<ComponentKey>,
+    touched_set: BitSet,
+    /// The records of the application, for the log and the observers.
+    pub(crate) records: Vec<StructureRecord>,
+    /// The entities an operation in bulk aims at, taken before any of them changes.
+    list: Vec<EntityHandle>,
+    /// The archetypes of the list, with the end of their entities in it.
+    spans: Vec<(ArchetypeId, usize, bool)>,
+    cascade: Vec<EntityHandle>,
+    /// The entities of a cascade of another machine, left as they are in `remote`.
+    spared: Vec<EntityHandle>,
+    sources: Vec<EntityHandle>,
+    doomed: BitSet,
+    /// The columns of the archetypes of a move, copied out of the graph.
+    from_columns: Vec<ComponentKey>,
+    to_columns: Vec<ComponentKey>,
+    /// The writers the plan applied: their queues are emptied by the node "entities and log".
+    pub(crate) applied: Vec<u32>,
+    /// Whether a plan waits for its node "entities and log".
+    pub(crate) planned: bool,
+    pub(crate) counters: ApplyCounters,
+    pub(crate) report: ApplyReport,
+    /// What the last call of `write_queued_now` applied, an error or not.
+    pub(crate) last: ApplyReport,
+}
+
+impl ApplyState {
+    /// Drops what waits: a step left after a fault.
+    pub(crate) fn clear(&mut self) {
+        for ops in &mut self.ops {
+            ops.clear();
+        }
+        self.touched.clear();
+        self.touched_set.clear();
+        self.doomed.clear();
+        self.records.clear();
+        self.applied.clear();
+        self.planned = false;
+        self.report = ApplyReport::default();
+    }
+
+    /// Counts `n` changes refused, in the report of the application and in the counters.
+    fn count_refused(&mut self, n: u64) {
+        self.report.refused = self
+            .report
+            .refused
+            .saturating_add(u32::try_from(n).unwrap_or(u32::MAX));
+        self.counters.refused = self.counters.refused.saturating_add(n);
+    }
+
+    /// The bytes it holds: every list it keeps between two applications.
+    pub(crate) fn held(&self) -> u64 {
+        fn bytes<T>(list: &Vec<T>) -> usize {
+            list.capacity().saturating_mul(size_of::<T>())
+        }
+        let ops: usize = self.ops.iter().map(bytes).sum::<usize>() + bytes(&self.ops);
+        let lists = [
+            bytes(&self.touched),
+            bytes(&self.records),
+            bytes(&self.list),
+            bytes(&self.spans),
+            bytes(&self.cascade),
+            bytes(&self.spared),
+            bytes(&self.sources),
+            bytes(&self.from_columns),
+            bytes(&self.to_columns),
+            bytes(&self.applied),
+            // One bit per entry of each set of bits.
+            self.doomed.capacity() / 8,
+            self.touched_set.capacity() / 8,
+        ];
+        let total = lists
+            .iter()
+            .fold(ops, |sum, &bytes| sum.saturating_add(bytes));
+        u64::try_from(total).unwrap_or(u64::MAX)
+    }
+
+    /// Gives back the room it keeps between two applications; returns the bytes given back.
+    /// Nothing while a plan waits for its end: its steps and its records are still to come
+    /// (amendment 23 point 9).
+    pub(crate) fn trim(&mut self) -> u64 {
+        if self.planned {
+            return 0;
+        }
+        let held = self.held();
+        self.ops = Vec::new();
+        self.touched = Vec::new();
+        self.touched_set = BitSet::default();
+        self.records = Vec::new();
+        self.list = Vec::new();
+        self.spans = Vec::new();
+        self.cascade = Vec::new();
+        self.spared = Vec::new();
+        self.sources = Vec::new();
+        self.doomed = BitSet::default();
+        self.from_columns = Vec::new();
+        self.to_columns = Vec::new();
+        self.applied = Vec::new();
+        held
+    }
+}
+
+/// The keys the plan reads and so replays at once: the stable identities, and, in a world in
+/// `remote`, the authority and the switch of the predicted entities.
+#[derive(Clone, Copy)]
+struct Inline {
+    stable: Option<ComponentKey>,
+    authority: Option<ComponentKey>,
+    predicted: Option<ComponentKey>,
+}
+
+impl Inline {
+    /// Whether the steps of `key` are replayed at once.
+    fn has(self, key: ComponentKey) -> bool {
+        Some(key) == self.stable || Some(key) == self.authority || Some(key) == self.predicted
+    }
+}
+
+/// The lane being applied.
+struct LaneCx<'l> {
+    system: SystemId,
+    writer: u32,
+    lane_rank: u32,
+    lane: &'l Lane,
+    items: &'l [Item],
+    paths: &'l [FieldPath],
+    pending: &'l [EntityHandle],
+}
+
+/// The entity `handle` stands for: a pending entity of the lane takes its handle.
+fn resolved(pending: &[EntityHandle], handle: EntityHandle) -> EntityHandle {
+    match pending_rank(handle) {
+        Some(rank) => pending
+            .get(usize::try_from(rank).unwrap_or(usize::MAX))
+            .copied()
+            .unwrap_or(EntityHandle::DANGLING),
+        None => handle,
+    }
+}
+
+/// The pending entities a record creates: the rank of the first, their count, and whether the
+/// creation is valid; `None` for a record that creates nothing.
+fn created(op: Op) -> Option<(u32, u32, bool)> {
+    match op {
+        Op::Create { pending, valid, .. } => Some((pending, 1, valid)),
+        Op::CreateMany {
+            pending, n, valid, ..
+        } => Some((pending, n, valid)),
+        _ => None,
+    }
+}
+
+/// The queue of one type of a lane, held in exclusive mode while a replay reads it.
+type HeldQueue<'a> = AtomicRefMut<'a, Option<Box<dyn ValueQueue>>>;
+
+/// What an inline replay reads: the lane being applied.
+struct LaneSource<'l> {
+    lane: &'l Lane,
+    paths: &'l [FieldPath],
+    held: Option<(ComponentKey, HeldQueue<'l>)>,
+}
+
+impl<'l> LaneSource<'l> {
+    /// The queue of `key`, held; its pending entities were replaced when its block was planned.
+    fn queue(&mut self, key: ComponentKey) -> Result<&mut dyn ValueQueue, EcsError> {
+        let current = self.held.as_ref().map(|(held, _)| *held);
+        if current != Some(key) {
+            self.held = None;
+            let cell = self
+                .lane
+                .values
+                .get(key.index())
+                .ok_or(EcsError::UnknownType)?;
+            self.held = Some((key, cell.try_borrow_mut().map_err(|_| EcsError::Busy)?));
+        }
+        self.held
+            .as_mut()
+            .and_then(|(_, queue)| queue.as_deref_mut())
+            .ok_or(EcsError::NoComponent)
+    }
+}
+
+impl ReplaySource for LaneSource<'_> {
+    fn value(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn Any, EcsError> {
+        self.queue(key)?
+            .slot_mut(at.index)
+            .ok_or(EcsError::NoComponent)
+    }
+
+    fn copy(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn Any, EcsError> {
+        self.queue(key)?.copy_to_spare(at.index)
+    }
+
+    fn path(&self, at: ValueAt) -> Result<FieldPath, EcsError> {
+        self.paths
+            .get(usize::try_from(at.index).unwrap_or(usize::MAX))
+            .copied()
+            .ok_or(EcsError::NoSuchRow)
+    }
+
+    fn sink(&mut self) -> Option<SinkParts<'_>> {
+        None
+    }
+}
+
+/// The plan of one application, with everything it holds.
+struct Planner<'a> {
+    cells: &'a WorldCells,
+    change: Change<'a>,
+    graph: AtomicRefMut<'a, ArchetypeGraph>,
+    entities: AtomicRefMut<'a, EntityTable>,
+    index: AtomicRefMut<'a, StableIndex>,
+    st: &'a mut ApplyState,
+    hooks: &'a mut Hooks,
+    node: u32,
+    inline: Inline,
+    /// Whether a check of the records is plugged: read once.
+    check: bool,
+    /// The archetype a destruction in bulk empties at once: its rows are not taken one by one.
+    clearing: Option<ArchetypeId>,
+}
+
+impl World {
+    /// The node of plan: plans every record waiting in the lanes of the writers whose round
+    /// is written, in the order of the key, and leaves the steps of each store. `Busy` when a
+    /// cell is borrowed elsewhere (a defect of ordering, never a race).
+    pub(crate) fn plan_application(&mut self) -> Result<(), EcsError> {
+        let node = self.step.map_or(0, |step| {
+            u32::try_from(self.version.saturating_sub(step.start.0)).unwrap_or(u32::MAX)
+        });
+        let version = self.version;
+        let World {
+            cells,
+            apply,
+            hooks,
+            ..
+        } = self;
+        let cells: &WorldCells = cells;
+        if apply.planned {
+            return Err(EcsError::Busy);
+        }
+        apply.touched.clear();
+        let types = cells.types.len();
+        if apply.ops.len() < types {
+            apply.ops.resize_with(types, Vec::new);
+        }
+        if apply.touched_set.capacity() < types {
+            apply.touched_set = BitSet::with_capacity(types);
+        }
+        apply.report = ApplyReport::default();
+        let table = cells
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let remote = matches!(hooks.authority, AuthorityCheck::Remote);
+        let inline = Inline {
+            stable: cells.stable_key,
+            authority: remote.then(|| cells.types.key_of::<Authority>()).flatten(),
+            predicted: remote.then(|| cells.types.key_of::<Predicted>()).flatten(),
+        };
+        let check = hooks.record_check.is_some();
+        let mut planner = Planner {
+            cells,
+            change: cells.stores.begin_change(version)?,
+            graph: cells.archetypes_mut()?,
+            entities: cells.entities_mut()?,
+            index: cells.index_mut()?,
+            st: apply,
+            hooks,
+            node,
+            inline,
+            check,
+            clearing: None,
+        };
+        let planned = planner.plan_writers(&table);
+        drop(table);
+        // Even a plan stopped on its way gives its steps to the stores: the rows it moved in
+        // the layouts are moved in the columns too, by the nodes of the stores or by the end
+        // of the application (amendment 23 point 1).
+        let finished = planner.finish();
+        planned.and(finished)
+    }
+
+    /// Ends the application planned and not finished, if any: each store replays the steps
+    /// it has left, then the records go to the log and the observers. A store that fails keeps
+    /// its steps for the next call and the application waits (`Busy` when a store is read
+    /// elsewhere); with `force` (a step abandoned), the other stores are replayed all the same
+    /// and the application ends.
+    pub(crate) fn end_application(&mut self, force: bool) -> Result<ApplyReport, EcsError> {
+        if !self.apply.planned {
+            return Ok(ApplyReport::default());
+        }
+        let touched = core::mem::take(&mut self.apply.touched);
+        let mut replayed = Ok(());
+        for &key in &touched {
+            let outcome = self.cells.replay_store(key);
+            if replayed.is_ok() {
+                replayed = outcome;
+            }
+        }
+        self.apply.touched = touched;
+        if replayed.is_err() && !force {
+            return replayed.map(|()| ApplyReport::default());
+        }
+        let finished = self.finish_application();
+        replayed.and(finished)
+    }
+
+    /// The node "entities and log": the records of the application written to the structure
+    /// log and given to the observers, the queues of the writers applied emptied; returns what
+    /// the application did.
+    pub(crate) fn finish_application(&mut self) -> Result<ApplyReport, EcsError> {
+        if !self.apply.planned {
+            return Ok(ApplyReport::default());
+        }
+        {
+            let table = self
+                .cells
+                .deferred
+                .writers
+                .try_borrow()
+                .map_err(|_| EcsError::Busy)?;
+            for &id in &self.apply.applied {
+                let Some(writer) = table.writers.get(usize::try_from(id).unwrap_or(usize::MAX))
+                else {
+                    continue;
+                };
+                let sent = writer.sent.load(Ordering::Acquire);
+                for lane in &writer.lanes {
+                    lane.clear_values();
+                    if !sent && let Ok(mut log) = lane.log.try_borrow_mut() {
+                        log.clear();
+                    }
+                }
+                if !sent {
+                    writer.state.store(round::IDLE, Ordering::Release);
+                }
+            }
+        }
+        self.apply.applied.clear();
+        self.apply.planned = false;
+        // The references the nodes of store left (a field the value had not): refused.
+        let skipped = self.cells.deferred.refs_skipped.swap(0, Ordering::AcqRel);
+        self.apply.count_refused(skipped);
+        let mut records = core::mem::take(&mut self.apply.records);
+        self.apply.report.records = u32::try_from(records.len()).unwrap_or(u32::MAX);
+        if !records.is_empty() {
+            self.notify(&records, AppliedFrom::StepPoint);
+        }
+        records.clear();
+        self.apply.records = records;
+        Ok(self.apply.report)
+    }
+}
+
+impl WorldCells {
+    /// The node of the store of `key`: replays the steps the last plan left it, then empties
+    /// them, their room kept. Nothing to do costs one borrow.
+    pub(crate) fn replay_store(&self, key: ComponentKey) -> Result<(), EcsError> {
+        let cell = self
+            .deferred
+            .store_ops
+            .get(key.index())
+            .ok_or(EcsError::UnknownType)?;
+        let mut ops = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let table = self
+            .deferred
+            .writers
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?;
+        let sink = match self.deferred.sinks.get(key.index()) {
+            Some(cell) => {
+                let slot = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+                slot.is_some().then_some(slot)
+            }
+            None => None,
+        };
+        let mut source = NodeSource {
+            table: &table,
+            held: None,
+            sink,
+        };
+        let version = self.deferred.version.load(Ordering::Acquire);
+        let mut done = 0;
+        let mut skipped = 0_u32;
+        let replayed = self
+            .stores
+            .replay(key, version, &ops, &mut source, &mut done, &mut skipped);
+        // The steps done leave, the others wait for the next replay: a replay that failed
+        // resumes where it stopped, never from the start (amendment 23 point 1).
+        ops.drain(..done);
+        if skipped > 0 {
+            self.deferred
+                .refs_skipped
+                .fetch_add(u64::from(skipped), Ordering::AcqRel);
+        }
+        replayed
+    }
+
+    /// The count of steps the last plan left the store of `key`: the cost a node of store
+    /// gives its plan.
+    pub(crate) fn store_steps(&self, key: ComponentKey) -> u32 {
+        self.deferred
+            .store_ops
+            .get(key.index())
+            .and_then(|cell| cell.try_borrow().ok())
+            .map_or(0, |ops| u32::try_from(ops.len()).unwrap_or(u32::MAX))
+    }
+}
+
+/// What a node of store reads: the queues of its type in the lanes of every writer.
+struct NodeSource<'s> {
+    table: &'s WriterTable,
+    held: Option<((u32, u32), HeldQueue<'s>)>,
+    sink: Option<AtomicRefMut<'s, Option<crate::storage::SinkSlot>>>,
+}
+
+impl<'s> NodeSource<'s> {
+    /// The lane of `at`.
+    fn lane(&self, at: ValueAt) -> Result<&'s Lane, EcsError> {
+        self.table
+            .writers
+            .get(usize::try_from(at.writer).unwrap_or(usize::MAX))
+            .and_then(|writer| {
+                writer
+                    .lanes
+                    .get(usize::try_from(at.lane).unwrap_or(usize::MAX))
+            })
+            .ok_or(EcsError::NoSuchRow)
+    }
+
+    /// The queue of `key` in the lane of `at`; its pending entities were replaced when its
+    /// block was planned.
+    fn queue(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn ValueQueue, EcsError> {
+        let lane = self.lane(at)?;
+        let current = self.held.as_ref().map(|(held, _)| *held);
+        if current != Some((at.writer, at.lane)) {
+            self.held = None;
+            let cell = lane.values.get(key.index()).ok_or(EcsError::UnknownType)?;
+            self.held = Some((
+                (at.writer, at.lane),
+                cell.try_borrow_mut().map_err(|_| EcsError::Busy)?,
+            ));
+        }
+        self.held
+            .as_mut()
+            .and_then(|(_, queue)| queue.as_deref_mut())
+            .ok_or(EcsError::NoComponent)
+    }
+}
+
+impl ReplaySource for NodeSource<'_> {
+    fn value(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn Any, EcsError> {
+        self.queue(key, at)?
+            .slot_mut(at.index)
+            .ok_or(EcsError::NoComponent)
+    }
+
+    fn copy(&mut self, key: ComponentKey, at: ValueAt) -> Result<&mut dyn Any, EcsError> {
+        self.queue(key, at)?.copy_to_spare(at.index)
+    }
+
+    fn path(&self, at: ValueAt) -> Result<FieldPath, EcsError> {
+        let lane = self.lane(at)?;
+        let log: AtomicRef<'_, LaneLog> = lane.log.try_borrow().map_err(|_| EcsError::Busy)?;
+        log.paths
+            .get(usize::try_from(at.index).unwrap_or(usize::MAX))
+            .copied()
+            .ok_or(EcsError::NoSuchRow)
+    }
+
+    fn sink(&mut self) -> Option<SinkParts<'_>> {
+        self.sink
+            .as_mut()
+            .and_then(|slot| slot.as_mut())
+            .map(crate::storage::SinkSlot::parts)
+    }
+}
+
+impl Planner<'_> {
+    /// Plans every writer whose round is written, in the order of the systems, its blocks in
+    /// order.
+    fn plan_writers(&mut self, table: &WriterTable) -> Result<(), EcsError> {
+        for &id in &table.order {
+            let Some(writer) = table.writers.get(usize::try_from(id).unwrap_or(usize::MAX)) else {
+                continue;
+            };
+            if writer.state.load(Ordering::Acquire) != round::WRITTEN {
+                continue;
+            }
+            let current = writer.round.load(Ordering::Acquire);
+            let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
+            let mut outcome = Ok(());
+            for case in cases.read_in_order() {
+                if !case.written {
+                    continue;
+                }
+                let Some(span) = case.value().copied() else {
+                    outcome = outcome.and(Err(EcsError::Busy));
+                    continue;
+                };
+                if span.round != current || span.start >= span.end {
+                    continue;
+                }
+                // Past a failure, the blocks left are not planned: refused and counted.
+                if outcome.is_err() {
+                    self.refused_n(span.end - span.start);
+                    continue;
+                }
+                outcome = match writer
+                    .lanes
+                    .get(usize::try_from(span.participant).unwrap_or(usize::MAX))
+                {
+                    Some(lane) => self.plan_block(
+                        writer.system,
+                        id,
+                        span.participant,
+                        lane,
+                        (span.start, span.end),
+                    ),
+                    None => {
+                        self.refused_n(span.end - span.start);
+                        Err(EcsError::NoSuchRow)
+                    }
+                };
+            }
+            // Every record of the round counted, with those refused when they were written.
+            for lane in &writer.lanes {
+                if let Ok(log) = lane.log.try_borrow() {
+                    self.refused_n(log.refused);
+                }
+            }
+            // Applied even when the plan stopped in it: what was planned is never planned
+            // again, what was not is dropped with its lanes, counted (amendment 23 point 1).
+            writer.state.store(round::APPLIED, Ordering::Release);
+            self.st.applied.push(id);
+            outcome?;
+        }
+        Ok(())
+    }
+
+    /// Plans the records `range` of `lane`, in the order of their key (sorted when the task
+    /// closed the block); the handles of the entities it creates taken first, in order, so
+    /// that a reference to one made in the block finds it.
+    /// A block stopped on its way counts the records it did not plan (the failing one
+    /// included) as refused.
+    fn plan_block(
+        &mut self,
+        system: SystemId,
+        writer: u32,
+        lane_rank: u32,
+        lane: &Lane,
+        range: (u32, u32),
+    ) -> Result<(), EcsError> {
+        let mut planned = 0_u32;
+        let outcome = self.plan_block_records(system, writer, lane_rank, lane, range, &mut planned);
+        if outcome.is_err() {
+            self.refused_n(range.1.saturating_sub(range.0).saturating_sub(planned));
+            self.release_unplanned(lane, range, planned);
+        }
+        outcome
+    }
+
+    /// Gives back the handles the block reserved for its creations that were not planned
+    /// (from the record that failed on): nothing will place them, and the index of an entity
+    /// is never lost to a plan that stopped.
+    fn release_unplanned(&mut self, lane: &Lane, (start, end): (u32, u32), planned: u32) {
+        let (Ok(log), Ok(pending)) = (lane.log.try_borrow(), lane.pending.try_borrow()) else {
+            return;
+        };
+        let from = usize::try_from(start.saturating_add(planned)).unwrap_or(usize::MAX);
+        let to = usize::try_from(end).unwrap_or(usize::MAX);
+        let Some(records) = log.records.get(from..to) else {
+            return;
+        };
+        for record in records {
+            let Some((first, count, _)) = created(record.op) else {
+                continue;
+            };
+            for at in 0..count {
+                let rank = usize::try_from(first.saturating_add(at)).unwrap_or(usize::MAX);
+                let Some(&handle) = pending.get(rank) else {
+                    continue;
+                };
+                // Only a handle still reserved: one placed belongs to its entity. Checked as
+                // reserved just before, a refusal of its release would be a defect: said.
+                if self.entities.locate(handle) == Err(EcsError::Reserved)
+                    && self.entities.release(handle).is_err()
+                {
+                    t3dd_journal::journal!(
+                        warn,
+                        "ecs",
+                        "ecs.reserved_kept: a handle reserved by a stopped plan could not be given back"
+                    );
+                }
+            }
+        }
+    }
+
+    /// `plan_block`, counting in `planned` the records planned.
+    fn plan_block_records(
+        &mut self,
+        system: SystemId,
+        writer: u32,
+        lane_rank: u32,
+        lane: &Lane,
+        (start, end): (u32, u32),
+        planned: &mut u32,
+    ) -> Result<(), EcsError> {
+        let mut log = lane.log.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        let LaneLog {
+            records,
+            items,
+            paths,
+            next_pending,
+            ..
+        } = &mut *log;
+        let start = usize::try_from(start).map_err(|_| EcsError::Full)?;
+        let end = usize::try_from(end).map_err(|_| EcsError::Full)?;
+        let records = records.get(start..end).ok_or(EcsError::NoSuchRow)?;
+        let mut pending = lane.pending.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        let wanted = usize::try_from(*next_pending).map_err(|_| EcsError::Full)?;
+        if pending.len() < wanted {
+            pending.resize(wanted, EntityHandle::DANGLING);
+        }
+        for record in records.iter() {
+            let Some((first, count, valid)) = created(record.op) else {
+                continue;
+            };
+            for at in 0..count {
+                let rank = usize::try_from(first.saturating_add(at)).map_err(|_| EcsError::Full)?;
+                // The bound of the entities reached: this creation is refused and counted, the
+                // plan goes on (amendment 23 point 1).
+                let handle = if valid {
+                    self.entities.reserve().unwrap_or(EntityHandle::DANGLING)
+                } else {
+                    EntityHandle::DANGLING
+                };
+                if let Some(slot) = pending.get_mut(rank) {
+                    *slot = handle;
+                }
+            }
+        }
+        let cx = LaneCx {
+            system,
+            writer,
+            lane_rank,
+            lane,
+            items: items.as_slice(),
+            paths: paths.as_slice(),
+            pending: pending.as_slice(),
+        };
+        if self.cells.deferred.any_references {
+            self.resolve_values(&cx, records)?;
+        }
+        for record in records.iter() {
+            self.plan_record(&cx, record.op)?;
+            *planned += 1;
+        }
+        Ok(())
+    }
+
+    /// Replaces, once for the block, the pending entities held by the values its records name,
+    /// before anything reads them: no reader replaces anything, and a value copied many times
+    /// or read by a replay is walked once.
+    fn resolve_values(&self, cx: &LaneCx<'_>, records: &[Record]) -> Result<(), EcsError> {
+        for record in records {
+            match record.op {
+                Op::Create { items, count, .. } | Op::CreateMany { items, count, .. } => {
+                    // A range out of the lane is refused by the plan of the record.
+                    let named = item_range(cx.items, items, count).unwrap_or(&[]);
+                    for item in named {
+                        self.resolve_value(cx, item.key, item.index)?;
+                    }
+                }
+                Op::Insert { key, index, .. }
+                | Op::Relate { key, index, .. }
+                | Op::InsertMatching { key, index, .. }
+                | Op::Regroup { key, index, .. } => self.resolve_value(cx, key, index)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces the pending entities held by the value `index` of the type `key` of the lane
+    /// of `cx`, when the type may hold references.
+    fn resolve_value(
+        &self,
+        cx: &LaneCx<'_>,
+        key: ComponentKey,
+        index: u32,
+    ) -> Result<(), EcsError> {
+        if !self.cells.deferred.may_hold_references(key) {
+            return Ok(());
+        }
+        let Some(cell) = cx.lane.values.get(key.index()) else {
+            return Ok(());
+        };
+        let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        if let Some(value) = queue
+            .as_deref_mut()
+            .and_then(|queue| queue.value_mut(index))
+        {
+            replace_references(value, &|handle| resolved(cx.pending, handle));
+        }
+        Ok(())
+    }
+
+    /// Counts `n` changes refused.
+    fn refused_n(&mut self, n: u32) {
+        self.st.count_refused(u64::from(n));
+    }
+
+    /// Counts one row taken out of its place.
+    fn moved_one(&mut self) {
+        self.st.report.row_moves = self.st.report.row_moves.saturating_add(1);
+    }
+
+    /// Counts one change refused.
+    fn refused(&mut self) {
+        self.refused_n(1);
+    }
+
+    /// Whether the check of the records keeps `record` of `system`.
+    fn keeps(&mut self, system: SystemId, record: DeferredRecord) -> bool {
+        if !self.check {
+            return true;
+        }
+        let kept = self
+            .hooks
+            .record_check
+            .as_mut()
+            .is_none_or(|check| check.check(system, &record) == RecordVerdict::Keep);
+        if !kept {
+            self.refused();
+        }
+        kept
+    }
+
+    /// Where the live entity `entity` is; `None` for an entity that is not live.
+    fn live(&self, entity: EntityHandle) -> Option<Location> {
+        self.entities.locate(entity).ok()
+    }
+
+    /// Whether the live entity at `location` belongs to another machine and is not predicted
+    /// here: what a world in `remote` refuses to change. One boolean read otherwise.
+    fn foreign(&mut self, location: Location) -> Result<bool, EcsError> {
+        let (Some(authority), true) = (
+            self.inline.authority,
+            matches!(self.hooks.authority, AuthorityCheck::Remote),
+        ) else {
+            return Ok(false);
+        };
+        let archetype = self.graph.get(location.archetype)?;
+        if !archetype.has(authority) {
+            return Ok(false);
+        }
+        let predicted_here = match self.inline.predicted {
+            Some(predicted) if archetype.has(predicted) => {
+                self.change
+                    .switch(predicted, location.archetype, location.row)?
+            }
+            _ => false,
+        };
+        let mut owner = None;
+        self.change
+            .read(authority, location.archetype, location.row, &mut |value| {
+                owner = value_as::<Authority>(value).map(|authority| authority.owner);
+            })?;
+        let foreign = owner.is_some_and(|owner| owner != self.hooks.machine) && !predicted_here;
+        if foreign {
+            self.st.counters.authority_refused =
+                self.st.counters.authority_refused.saturating_add(1);
+            self.refused();
+            t3dd_journal::journal!(
+                warn,
+                "ecs",
+                "world.authority_refused: a change of an entity of another machine was refused"
+            );
+        }
+        Ok(foreign)
+    }
+
+    /// Whether the live entity `entity` belongs to another machine (`foreign`); `false` for an
+    /// entity that is not live.
+    fn foreign_entity(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
+        match self.live(entity) {
+            Some(location) => self.foreign(location),
+            None => Ok(false),
+        }
+    }
+
+    /// Adds `op` to the steps of the store of `key`: replayed at once for a store the plan
+    /// reads.
+    fn op(&mut self, cx: &LaneCx<'_>, key: ComponentKey, op: StoreOp) -> Result<(), EcsError> {
+        if self.inline.has(key) {
+            let mut source = LaneSource {
+                lane: cx.lane,
+                paths: cx.paths,
+                held: None,
+            };
+            return self.change.replay_now(key, op, &mut source);
+        }
+        let ops = self
+            .st
+            .ops
+            .get_mut(key.index())
+            .ok_or(EcsError::UnknownType)?;
+        ops.push(op);
+        if self.st.touched_set.insert(key.index()) {
+            self.st.touched.push(key);
+        }
+        Ok(())
+    }
+
+    /// The value at `index` of the queue of `key` in the lane, read through `f`.
+    fn read_value<R>(
+        cx: &LaneCx<'_>,
+        key: ComponentKey,
+        index: u32,
+        f: impl FnOnce(&dyn ValueQueue, u32) -> Option<R>,
+    ) -> Result<Option<R>, EcsError> {
+        let cell = cx
+            .lane
+            .values
+            .get(key.index())
+            .ok_or(EcsError::UnknownType)?;
+        let queue = cell.try_borrow().map_err(|_| EcsError::Busy)?;
+        Ok(queue.as_deref().and_then(|queue| f(queue, index)))
+    }
+
+    /// The group of the value at `index` of the group key `key`.
+    fn group_value(
+        &self,
+        cx: &LaneCx<'_>,
+        key: ComponentKey,
+        index: u32,
+    ) -> Result<u128, EcsError> {
+        let group_of = self
+            .cells
+            .types
+            .decl(key)?
+            .ops()
+            .group_of
+            .ok_or(EcsError::WrongType)?;
+        Self::read_value(cx, key, index, |queue, index| {
+            queue.get(index).and_then(group_of)
+        })?
+        .ok_or(EcsError::WrongType)
+    }
+
+    /// The stable identity the value at `index` of `StableIdentity` holds.
+    fn identity_value(
+        cx: &LaneCx<'_>,
+        key: ComponentKey,
+        index: u32,
+    ) -> Result<Option<t3dd_base::StableId>, EcsError> {
+        Self::read_value(cx, key, index, |queue, index| {
+            queue
+                .value(index)
+                .and_then(value_as::<StableIdentity>)
+                .map(|identity| identity.0)
+        })
+    }
+
+    /// The stable identity of the entity at `location`, read in its store (replayed at once).
+    fn identity_at(&mut self, location: Location) -> Result<Option<t3dd_base::StableId>, EcsError> {
+        let Some(key) = self.inline.stable else {
+            return Ok(None);
+        };
+        if !self.graph.get(location.archetype)?.has(key) {
+            return Ok(None);
+        }
+        let mut found = None;
+        self.change
+            .read(key, location.archetype, location.row, &mut |value| {
+                found = value_as::<StableIdentity>(value).map(|identity| identity.0);
+            })?;
+        Ok(found)
+    }
+
+    /// Plans one record.
+    fn plan_record(&mut self, cx: &LaneCx<'_>, op: Op) -> Result<(), EcsError> {
+        match op {
+            Op::Create {
+                pending,
+                items,
+                count,
+                ..
+            } => {
+                let handle = resolved(cx.pending, pending_handle_of(pending));
+                if handle == EntityHandle::DANGLING {
+                    self.refused();
+                    return Ok(());
+                }
+                let record = DeferredRecord {
+                    kind: RecordKind::Create,
+                    entity: None,
+                    key: None,
+                };
+                if !self.keeps(cx.system, record) {
+                    self.entities.release(handle)?;
+                    return Ok(());
+                }
+                let items = item_range(cx.items, items, count)?;
+                if !self.create(cx, handle, items, false)? {
+                    self.entities.release(handle)?;
+                    self.refused();
+                }
+            }
+            Op::CreateMany {
+                pending,
+                n,
+                items,
+                count,
+                ..
+            } => {
+                let record = DeferredRecord {
+                    kind: RecordKind::CreateMany,
+                    entity: None,
+                    key: None,
+                };
+                let kept = self.keeps(cx.system, record);
+                let items = item_range(cx.items, items, count)?;
+                for at in 0..n {
+                    let handle =
+                        resolved(cx.pending, pending_handle_of(pending.saturating_add(at)));
+                    if handle == EntityHandle::DANGLING {
+                        self.refused();
+                        continue;
+                    }
+                    if !kept || !self.create(cx, handle, items, true)? {
+                        self.entities.release(handle)?;
+                        if kept {
+                            self.refused();
+                        }
+                    }
+                }
+            }
+            Op::Destroy { entity } => {
+                let entity = resolved(cx.pending, entity);
+                let Some(location) = self.live(entity) else {
+                    return Ok(());
+                };
+                if self.foreign(location)? {
+                    return Ok(());
+                }
+                let record = DeferredRecord {
+                    kind: RecordKind::Destroy,
+                    entity: Some(entity),
+                    key: None,
+                };
+                if self.keeps(cx.system, record) {
+                    self.destroy(cx, entity)?;
+                }
+            }
+            Op::Insert {
+                target,
+                key,
+                index,
+                copy,
+            } => {
+                let target = resolved(cx.pending, target);
+                self.insert(cx, target, key, index, copy, RecordKind::Add)?;
+            }
+            Op::Regroup { entity, key, index } => {
+                let entity = resolved(cx.pending, entity);
+                self.insert(cx, entity, key, index, false, RecordKind::Regroup)?;
+            }
+            Op::Remove { entity, key } => {
+                let entity = resolved(cx.pending, entity);
+                let Some(location) = self.live(entity) else {
+                    return Ok(());
+                };
+                if self.foreign(location)? {
+                    return Ok(());
+                }
+                let record = DeferredRecord {
+                    kind: RecordKind::Remove,
+                    entity: Some(entity),
+                    key: Some(key),
+                };
+                if self.keeps(cx.system, record) {
+                    self.remove(cx, entity, location, key)?;
+                }
+            }
+            Op::SetRef {
+                entity,
+                key,
+                path,
+                pending,
+            } => {
+                let entity = resolved(cx.pending, entity);
+                let handle = resolved(cx.pending, pending_handle_of(pending));
+                self.set_ref(cx, entity, key, path, handle)?;
+            }
+            Op::Relate {
+                source,
+                target,
+                key,
+                index,
+            } => {
+                let source = resolved(cx.pending, source);
+                let target = resolved(cx.pending, target);
+                self.relate(cx, source, target, key, index)?;
+            }
+            Op::Unrelate {
+                source,
+                target,
+                key,
+            } => {
+                self.unrelate(cx, source, target, key)?;
+            }
+            Op::DestroyMatching { filter } => {
+                let record = DeferredRecord {
+                    kind: RecordKind::DestroyMatching,
+                    entity: None,
+                    key: None,
+                };
+                if self.keeps(cx.system, record) {
+                    self.destroy_matching(cx, filter)?;
+                }
+            }
+            Op::InsertMatching { filter, key, index } => {
+                let record = DeferredRecord {
+                    kind: RecordKind::AddMatching,
+                    entity: None,
+                    key: Some(key),
+                };
+                if self.keeps(cx.system, record) {
+                    self.change_matching(cx, filter, key, Some(index))?;
+                }
+            }
+            Op::RemoveMatching { filter, key } => {
+                let record = DeferredRecord {
+                    kind: RecordKind::RemoveMatching,
+                    entity: None,
+                    key: Some(key),
+                };
+                if self.keeps(cx.system, record) {
+                    self.change_matching(cx, filter, key, None)?;
+                }
+            }
+            Op::Emit { event, index } => {
+                let cell = cx
+                    .lane
+                    .events
+                    .get(event.index())
+                    .ok_or(EcsError::UnknownType)?;
+                let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+                if let Some(queue) = queue.as_deref_mut() {
+                    let version = self.change.version();
+                    self.cells.events.take_from(event, queue, index, version)?;
+                }
+            }
+            // A command waits for the boundary of the next step, in its lane.
+            Op::Send { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// The record of `entity` for `key` and `kind`, at this node.
+    fn record(&mut self, entity: EntityHandle, key: Option<ComponentKey>, kind: StructureKind) {
+        self.st
+            .records
+            .push(StructureRecord::new(entity, key, kind, self.node));
+    }
+
+    /// Creates the entity of the reserved `handle` of the values `items` (copies of them
+    /// when `copy`); whether it was created.
+    fn create(
+        &mut self,
+        cx: &LaneCx<'_>,
+        handle: EntityHandle,
+        items: &[Item],
+        copy: bool,
+    ) -> Result<bool, EcsError> {
+        let cells = self.cells;
+        let mut archetype = EMPTY_ARCHETYPE;
+        let mut group = 0;
+        let mut identity = None;
+        for item in items {
+            let decl = cells.types.decl(item.key)?;
+            if decl.relation.is_some() {
+                return Ok(false);
+            }
+            if Some(item.key) == self.inline.stable {
+                if copy {
+                    // One identity cannot be given to many entities.
+                    return Ok(false);
+                }
+                let id = Self::identity_value(cx, item.key, item.index)?;
+                match id {
+                    Some(id) if self.index.find(id).is_some() => {
+                        // The entity is born without it: the change refused is the identity.
+                        self.refused();
+                        self.st.counters.identities_refused =
+                            self.st.counters.identities_refused.saturating_add(1);
+                        t3dd_journal::journal!(
+                            warn,
+                            "ecs",
+                            "world.identity_refused: a stable identity already held was not given to a new entity"
+                        );
+                        continue;
+                    }
+                    Some(id) => identity = Some(id),
+                    None => return Ok(false),
+                }
+            }
+            if decl.in_archetype() {
+                let to = step_archetype(
+                    cells,
+                    &mut self.change,
+                    &mut self.graph,
+                    archetype,
+                    item.key,
+                    true,
+                )?;
+                if to == archetype {
+                    // The same type twice in one creation.
+                    return Ok(false);
+                }
+                archetype = to;
+                if decl.group_key {
+                    group = self.group_value(cx, item.key, item.index)?;
+                }
+            }
+        }
+        let (row, slot) = self.change.place_row(archetype, group, handle)?;
+        self.copy_columns(archetype, true)?;
+        if let Some(slot) = slot {
+            for at in 0..self.st.to_columns.len() {
+                let key = self.st.to_columns[at];
+                self.op(cx, key, StoreOp::Ensure { archetype, slot })?;
+            }
+        }
+        for item in items {
+            if Some(item.key) == self.inline.stable && identity.is_none() {
+                continue;
+            }
+            let decl = cells.types.decl(item.key)?;
+            let value = ValueAt {
+                writer: cx.writer,
+                lane: cx.lane_rank,
+                index: item.index,
+            };
+            match decl.storage {
+                Storage::Dense if cells.stores.has_store(item.key) => {
+                    let op = if copy {
+                        StoreOp::PushCopy {
+                            archetype,
+                            row,
+                            value,
+                        }
+                    } else {
+                        StoreOp::Push {
+                            archetype,
+                            row,
+                            value,
+                        }
+                    };
+                    self.op(cx, item.key, op)?;
+                }
+                Storage::Dense => {}
+                Storage::Keyed => {
+                    self.keyed_insert(cx, handle, item.key, item.index, copy)?;
+                }
+            }
+        }
+        self.entities
+            .place_reserved(handle, Location { archetype, row })?;
+        if let Some(id) = identity {
+            self.index.insert(id, handle)?;
+        }
+        self.change.touch(self.graph.get(archetype)?.by_name());
+        self.record(handle, None, StructureKind::Create);
+        self.st.report.created = self.st.report.created.saturating_add(1);
+        Ok(true)
+    }
+
+    /// Copies the columns of `archetype` into the scratch of the destination (`to`) or of the
+    /// origin.
+    fn copy_columns(&mut self, archetype: ArchetypeId, to: bool) -> Result<(), EcsError> {
+        let columns = self.graph.get(archetype)?.columns();
+        let scratch = if to {
+            &mut self.st.to_columns
+        } else {
+            &mut self.st.from_columns
+        };
+        scratch.clear();
+        scratch.extend_from_slice(columns);
+        Ok(())
+    }
+
+    /// Gives `entity` the value `index` of the keyed type `key` (a copy of it when `copy`);
+    /// whether it was added.
+    fn keyed_insert(
+        &mut self,
+        cx: &LaneCx<'_>,
+        entity: EntityHandle,
+        key: ComponentKey,
+        index: u32,
+        copy: bool,
+    ) -> Result<bool, EcsError> {
+        let cells = self.cells;
+        let replaced = lane_slot(cx, key, index, copy, |slot| {
+            cells
+                .keyed(key)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?
+                .insert(entity, BundleValue::Moved(slot))
+        })?;
+        self.change.touch(&[key]);
+        Ok(!replaced)
+    }
+
+    /// Gives `target` the value `index` of `key` (a copy when `copy`): replaced in place, or a
+    /// move to the archetype with it; a new value of a group key moves the row to its group.
+    fn insert(
+        &mut self,
+        cx: &LaneCx<'_>,
+        target: EntityHandle,
+        key: ComponentKey,
+        index: u32,
+        copy: bool,
+        kind: RecordKind,
+    ) -> Result<(), EcsError> {
+        let Some(location) = self.live(target) else {
+            self.refused();
+            return Ok(());
+        };
+        if self.foreign(location)? {
+            return Ok(());
+        }
+        let record = DeferredRecord {
+            kind,
+            entity: Some(target),
+            key: Some(key),
+        };
+        if !self.keeps(cx.system, record) {
+            return Ok(());
+        }
+        self.insert_kept(
+            cx,
+            Insertion {
+                target,
+                location,
+                key,
+                index,
+                copy,
+                kind,
+            },
+        )
+    }
+
+    /// `insert`, the record kept.
+    fn insert_kept(&mut self, cx: &LaneCx<'_>, insertion: Insertion) -> Result<(), EcsError> {
+        let Insertion {
+            target,
+            location,
+            key,
+            index,
+            copy,
+            kind,
+        } = insertion;
+        let cells = self.cells;
+        let decl = cells.types.decl(key)?;
+        if decl.relation.is_some() {
+            self.refused();
+            return Ok(());
+        }
+        let regroup = matches!(kind, RecordKind::Regroup);
+        if matches!(decl.storage, Storage::Keyed) {
+            if regroup {
+                self.refused();
+                return Ok(());
+            }
+            if self.keyed_insert(cx, target, key, index, copy)? {
+                self.record(target, Some(key), StructureKind::Add);
+            }
+            return Ok(());
+        }
+        let identity = if Some(key) == self.inline.stable {
+            let Some(id) = Self::identity_value(cx, key, index)? else {
+                self.refused();
+                return Ok(());
+            };
+            if self.index.check_free(id, target).is_err() {
+                self.st.counters.identities_refused =
+                    self.st.counters.identities_refused.saturating_add(1);
+                self.refused();
+                t3dd_journal::journal!(
+                    warn,
+                    "ecs",
+                    "world.identity_refused: a stable identity already held was not added"
+                );
+                return Ok(());
+            }
+            Some(id)
+        } else {
+            None
+        };
+        let had = self.graph.get(location.archetype)?.has(key);
+        if regroup && (!had || !decl.group_key) {
+            self.refused();
+            return Ok(());
+        }
+        let has_store = cells.stores.has_store(key);
+        let value = ValueAt {
+            writer: cx.writer,
+            lane: cx.lane_rank,
+            index,
+        };
+        if had {
+            if !has_store {
+                return Ok(());
+            }
+            if let Some(id) = identity {
+                if let Some(previous) = self.identity_at(location)? {
+                    self.index.remove(previous, target);
+                }
+                self.index.insert(id, target)?;
+            }
+            if decl.group_key {
+                let group = self.group_value(cx, key, index)?;
+                let current = self.change.group_at(location.archetype, location.row)?;
+                if group != current {
+                    self.move_row(
+                        cx,
+                        target,
+                        location,
+                        location.archetype,
+                        group,
+                        Some((key, value, copy)),
+                    )?;
+                    return Ok(());
+                }
+            }
+            let op = if copy {
+                StoreOp::AssignCopy {
+                    archetype: location.archetype,
+                    row: location.row,
+                    value,
+                }
+            } else {
+                StoreOp::Assign {
+                    archetype: location.archetype,
+                    row: location.row,
+                    value,
+                }
+            };
+            self.op(cx, key, op)?;
+            self.change.touch(&[key]);
+            return Ok(());
+        }
+        let to = step_archetype(
+            cells,
+            &mut self.change,
+            &mut self.graph,
+            location.archetype,
+            key,
+            true,
+        )?;
+        let group = if self.graph.get(to)?.group_key() == Some(key) {
+            self.group_value(cx, key, index)?
+        } else if self.graph.get(to)?.group_key().is_some() {
+            self.change.group_at(location.archetype, location.row)?
+        } else {
+            0
+        };
+        let staged = has_store.then_some((key, value, copy));
+        self.move_row(cx, target, location, to, group, staged)?;
+        if let Some(id) = identity {
+            self.index.insert(id, target)?;
+        }
+        self.record(target, Some(key), StructureKind::Add);
+        Ok(())
+    }
+
+    /// Removes the type `key` from `entity` at `location`.
+    fn remove(
+        &mut self,
+        cx: &LaneCx<'_>,
+        entity: EntityHandle,
+        location: Location,
+        key: ComponentKey,
+    ) -> Result<(), EcsError> {
+        let cells = self.cells;
+        let decl = cells.types.decl(key)?;
+        if decl.relation.is_some() {
+            self.refused();
+            return Ok(());
+        }
+        if matches!(decl.storage, Storage::Keyed) {
+            let removed = cells
+                .keyed(key)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?
+                .remove(entity);
+            if removed {
+                self.change.touch(&[key]);
+                self.record(entity, Some(key), StructureKind::Remove);
+            }
+            return Ok(());
+        }
+        if !self.graph.get(location.archetype)?.has(key) {
+            return Ok(());
+        }
+        if Some(key) == self.inline.stable
+            && let Some(previous) = self.identity_at(location)?
+        {
+            self.index.remove(previous, entity);
+        }
+        let to = step_archetype(
+            cells,
+            &mut self.change,
+            &mut self.graph,
+            location.archetype,
+            key,
+            false,
+        )?;
+        let group = if self.graph.get(to)?.group_key().is_some() {
+            self.change.group_at(location.archetype, location.row)?
+        } else {
+            0
+        };
+        self.move_row(cx, entity, location, to, group, None)?;
+        self.record(entity, Some(key), StructureKind::Remove);
+        Ok(())
+    }
+
+    /// Moves `entity` from `location` to a row of the group `group` of `to` (the same
+    /// archetype when only its group changes); `staged` is the type whose value recorded is
+    /// pushed there in place of the one the row had. The entity that takes its old row is
+    /// placed again.
+    fn move_row(
+        &mut self,
+        cx: &LaneCx<'_>,
+        entity: EntityHandle,
+        location: Location,
+        to: ArchetypeId,
+        group: u128,
+        staged: Option<(ComponentKey, ValueAt, bool)>,
+    ) -> Result<(), EcsError> {
+        let from = location.archetype;
+        self.copy_columns(from, false)?;
+        self.copy_columns(to, true)?;
+        let (row, slot) = self.change.place_row(to, group, entity)?;
+        if let Some(slot) = slot {
+            for at in 0..self.st.to_columns.len() {
+                let key = self.st.to_columns[at];
+                self.op(
+                    cx,
+                    key,
+                    StoreOp::Ensure {
+                        archetype: to,
+                        slot,
+                    },
+                )?;
+            }
+        }
+        let last = self.change.last_of(from, location.row)?;
+        let staged_key = staged.map(|(key, _, _)| key);
+        for at in 0..self.st.from_columns.len() {
+            let key = self.st.from_columns[at];
+            let kept = staged_key != Some(key) && self.graph.get(to)?.has(key);
+            self.op(
+                cx,
+                key,
+                StoreOp::Take {
+                    from,
+                    hole: location.row,
+                    last,
+                    to: kept.then_some((to, row)),
+                    entity,
+                },
+            )?;
+        }
+        if let Some((key, value, copy)) = staged {
+            let op = if copy {
+                StoreOp::PushCopy {
+                    archetype: to,
+                    row,
+                    value,
+                }
+            } else {
+                StoreOp::Push {
+                    archetype: to,
+                    row,
+                    value,
+                }
+            };
+            self.op(cx, key, op)?;
+        }
+        let moved = self.change.free_row(from, location.row, last)?;
+        self.moved_one();
+        self.change.touch(self.graph.get(from)?.by_name());
+        self.change.touch(self.graph.get(to)?.by_name());
+        self.entities
+            .relocate(entity, Location { archetype: to, row })?;
+        if let Some(moved) = moved {
+            self.entities.relocate(
+                moved.entity,
+                Location {
+                    archetype: from,
+                    row: moved.to,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Writes `handle` in the field at the path `path` of the component `key` of `entity`.
+    fn set_ref(
+        &mut self,
+        cx: &LaneCx<'_>,
+        entity: EntityHandle,
+        key: ComponentKey,
+        path: u32,
+        handle: EntityHandle,
+    ) -> Result<(), EcsError> {
+        let Some(location) = self.live(entity) else {
+            self.refused();
+            return Ok(());
+        };
+        if self.foreign(location)? {
+            return Ok(());
+        }
+        let record = DeferredRecord {
+            kind: RecordKind::SetRef,
+            entity: Some(entity),
+            key: Some(key),
+        };
+        if !self.keeps(cx.system, record) {
+            return Ok(());
+        }
+        let decl = self.cells.types.decl(key)?;
+        // A path that cannot lead to a reference to an entity of this type is refused here,
+        // counted: the replay of the store never meets it (amendment 23 point 1).
+        let field = cx
+            .paths
+            .get(usize::try_from(path).unwrap_or(usize::MAX))
+            .copied();
+        let Some(field) = field.filter(|field| leads_to_entity(decl.desc, field)) else {
+            self.refused();
+            return Ok(());
+        };
+        match decl.storage {
+            Storage::Keyed => {
+                let mut store = self
+                    .cells
+                    .keyed(key)?
+                    .try_borrow_mut()
+                    .map_err(|_| EcsError::Busy)?;
+                let written = store
+                    .value_mut(entity)
+                    .is_some_and(|value| crate::storage::set_entity(value, &field, handle));
+                drop(store);
+                if written {
+                    self.change.touch(&[key]);
+                } else {
+                    self.refused();
+                }
+            }
+            Storage::Dense => {
+                if !self.graph.get(location.archetype)?.has(key)
+                    || !self.cells.stores.has_store(key)
+                {
+                    self.refused();
+                    return Ok(());
+                }
+                let at = ValueAt {
+                    writer: cx.writer,
+                    lane: cx.lane_rank,
+                    index: path,
+                };
+                // The version of the type rises when the replay writes it, never for a field
+                // the value has not.
+                self.op(
+                    cx,
+                    key,
+                    StoreOp::SetRef {
+                        archetype: location.archetype,
+                        row: location.row,
+                        path: at,
+                        handle,
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Links `source` to `target` by `key`, the payload `index`.
+    fn relate(
+        &mut self,
+        cx: &LaneCx<'_>,
+        source: EntityHandle,
+        target: EntityHandle,
+        key: ComponentKey,
+        index: u32,
+    ) -> Result<(), EcsError> {
+        let (Some(location), Some(_)) = (self.live(source), self.live(target)) else {
+            self.refused();
+            return Ok(());
+        };
+        if self.foreign(location)? {
+            return Ok(());
+        }
+        let record = DeferredRecord {
+            kind: RecordKind::Relate,
+            entity: Some(source),
+            key: Some(key),
+        };
+        if !self.keeps(cx.system, record) {
+            return Ok(());
+        }
+        let decl = self.cells.types.decl(key)?;
+        let Some(link) = decl.relation else {
+            self.refused();
+            return Ok(());
+        };
+        let cells = self.cells;
+        let linked = lane_slot(cx, key, index, false, |slot| {
+            cells
+                .pairs(key)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?
+                .link(
+                    source,
+                    target,
+                    BundleValue::Moved(slot),
+                    link.targets,
+                    decl.ops().order_of,
+                )
+        })?;
+        self.change.touch(&[key]);
+        if let Linked::ReplacedTarget(old) = linked {
+            self.st.records.extend(
+                link_records(source, old, key, StructureKind::Unrelate)
+                    .map(|record| record.at_node(self.node)),
+            );
+        }
+        if linked != Linked::Replaced {
+            self.st.records.extend(
+                link_records(source, target, key, StructureKind::Relate)
+                    .map(|record| record.at_node(self.node)),
+            );
+        }
+        Ok(())
+    }
+
+    /// Undoes the link of `source` to `target` by `key`.
+    fn unrelate(
+        &mut self,
+        cx: &LaneCx<'_>,
+        source: EntityHandle,
+        target: EntityHandle,
+        key: ComponentKey,
+    ) -> Result<(), EcsError> {
+        if let Some(location) = self.live(source)
+            && self.foreign(location)?
+        {
+            return Ok(());
+        }
+        let record = DeferredRecord {
+            kind: RecordKind::Unrelate,
+            entity: Some(source),
+            key: Some(key),
+        };
+        if !self.keeps(cx.system, record) {
+            return Ok(());
+        }
+        let unlinked = self
+            .cells
+            .pairs(key)?
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?
+            .unlink(source, target);
+        if unlinked {
+            self.change.touch(&[key]);
+            self.st.records.extend(
+                link_records(source, target, key, StructureKind::Unrelate)
+                    .map(|record| record.at_node(self.node)),
+            );
+        }
+        Ok(())
+    }
+
+    /// Destroys `entity` and the cascade it causes: first the cascade found (the sources of
+    /// the links that destroy their source, each entity once), then each destroyed in that
+    /// order.
+    fn destroy(&mut self, cx: &LaneCx<'_>, entity: EntityHandle) -> Result<(), EcsError> {
+        // Gone already (an earlier cascade, a bulk list taken before): nothing to find.
+        if self.live(entity).is_none() {
+            return Ok(());
+        }
+        let end = usize::try_from(self.entities.end()).unwrap_or(usize::MAX);
+        if self.st.doomed.capacity() < end {
+            self.st.doomed = BitSet::with_capacity(end.next_power_of_two());
+        }
+        self.st.cascade.clear();
+        self.st.spared.clear();
+        self.st.doomed.insert(index_of(entity));
+        self.st.cascade.push(entity);
+        let collected = self.collect_cascade();
+        let mut cascade = core::mem::take(&mut self.st.cascade);
+        // A spared entity left the cascade (`DANGLING` in its place): `destroy_one` skips it.
+        let outcome = collected.and_then(|()| {
+            cascade
+                .iter()
+                .try_for_each(|&doomed| self.destroy_one(cx, doomed))
+        });
+        // The marks go whatever happened: an entity left marked would be skipped by every
+        // later cascade.
+        let ApplyState { doomed, spared, .. } = &mut *self.st;
+        for entity in cascade.iter().chain(spared.iter()) {
+            doomed.remove(index_of(*entity));
+        }
+        cascade.clear();
+        self.st.cascade = cascade;
+        outcome
+    }
+
+    /// Finds the cascade of the first entity of `cascade`: the sources of the links that
+    /// destroy their source, each entity once. In `remote`, an entity of another machine is
+    /// spared (refused and counted), and its own sources with it (amendment 23 point 2).
+    fn collect_cascade(&mut self) -> Result<(), EcsError> {
+        let cells = self.cells;
+        let mut next = 0;
+        while let Some(&source_of_cascade) = self.st.cascade.get(next) {
+            next += 1;
+            if next > 1 && self.foreign_entity(source_of_cascade)? {
+                // Out of the cascade, its mark kept until the end with the others.
+                self.st.spared.push(source_of_cascade);
+                if let Some(slot) = self.st.cascade.get_mut(next - 1) {
+                    *slot = EntityHandle::DANGLING;
+                }
+                continue;
+            }
+            for &relation in cells.relations_by_name.iter() {
+                let rule = cells.types.decl(relation)?.relation;
+                if rule.map(|rule| rule.on_target_destroyed)
+                    != Some(OnTargetDestroyed::DestroySource)
+                {
+                    continue;
+                }
+                let ApplyState {
+                    cascade, doomed, ..
+                } = &mut *self.st;
+                cells
+                    .pairs(relation)?
+                    .try_borrow()
+                    .map_err(|_| EcsError::Busy)?
+                    .sources_of(source_of_cascade, &mut |source, _| {
+                        if doomed.insert(index_of(source)) {
+                            cascade.push(source);
+                        }
+                    });
+            }
+        }
+        Ok(())
+    }
+
+    /// Destroys one entity of a cascade: its links cleaned, its keyed values and its identity
+    /// removed, its row taken out (unless its archetype is being emptied at once), its index
+    /// freed or held by a sink.
+    fn destroy_one(&mut self, cx: &LaneCx<'_>, entity: EntityHandle) -> Result<(), EcsError> {
+        let cells = self.cells;
+        let Some(location) = self.live(entity) else {
+            return Ok(());
+        };
+        self.record(entity, None, StructureKind::Destroy);
+        for &relation in cells.relations_by_name.iter() {
+            let cell = cells.pairs(relation)?;
+            if !cell
+                .try_borrow()
+                .map_err(|_| EcsError::Busy)?
+                .has_targets(entity)
+            {
+                continue;
+            }
+            let ApplyState { records, .. } = &mut *self.st;
+            let node = self.node;
+            cell.try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?
+                .unlink_source(entity, &mut |target| {
+                    records.extend(
+                        link_records(entity, target, relation, StructureKind::Unrelate)
+                            .map(|record| record.at_node(node)),
+                    );
+                });
+            self.change.touch(&[relation]);
+        }
+        for &relation in cells.relations_by_name.iter() {
+            let cell = cells.pairs(relation)?;
+            if !cell
+                .try_borrow()
+                .map_err(|_| EcsError::Busy)?
+                .has_sources(entity)
+            {
+                continue;
+            }
+            let rule = cells
+                .types
+                .decl(relation)?
+                .relation
+                .map_or(OnTargetDestroyed::Remove, |relation| {
+                    relation.on_target_destroyed
+                });
+            let ApplyState {
+                records, sources, ..
+            } = &mut *self.st;
+            let node = self.node;
+            let mut pairs = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            sources.clear();
+            pairs.sources_of(entity, &mut |source, _| sources.push(source));
+            for &source in sources.iter() {
+                match rule {
+                    OnTargetDestroyed::Remove | OnTargetDestroyed::DestroySource => {
+                        pairs.unlink(source, entity);
+                    }
+                    OnTargetDestroyed::KeepDangling => {
+                        pairs.dangle(source, entity);
+                    }
+                }
+                records.extend(
+                    link_records(source, entity, relation, StructureKind::Unrelate)
+                        .map(|record| record.at_node(node)),
+                );
+            }
+            self.change.touch(&[relation]);
+        }
+        for &key in cells.keyed_keys.iter() {
+            let removed = cells
+                .keyed(key)?
+                .try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?
+                .remove(entity);
+            if removed {
+                self.change.touch(&[key]);
+            }
+        }
+        if let Some(id) = self.identity_at(location)? {
+            self.index.remove(id, entity);
+        }
+        let archetype = location.archetype;
+        if self.clearing != Some(archetype) {
+            self.copy_columns(archetype, false)?;
+            let last = self.change.last_of(archetype, location.row)?;
+            for at in 0..self.st.from_columns.len() {
+                let key = self.st.from_columns[at];
+                self.op(
+                    cx,
+                    key,
+                    StoreOp::Take {
+                        from: archetype,
+                        hole: location.row,
+                        last,
+                        to: None,
+                        entity,
+                    },
+                )?;
+            }
+            let moved = self.change.free_row(archetype, location.row, last)?;
+            self.moved_one();
+            if let Some(moved) = moved {
+                self.entities.relocate(
+                    moved.entity,
+                    Location {
+                        archetype,
+                        row: moved.to,
+                    },
+                )?;
+            }
+        }
+        self.change.touch(self.graph.get(archetype)?.by_name());
+        let fate = self.fate(entity, archetype)?;
+        match fate {
+            IndexFate::Free => self.entities.release(entity)?,
+            IndexFate::Hold => self.entities.hold(entity)?,
+        }
+        self.st.report.destroyed = self.st.report.destroyed.saturating_add(1);
+        Ok(())
+    }
+
+    /// What the sinks of the stores of `archetype` say of the index of `entity`: held when one
+    /// holds it. No read without a sink.
+    fn fate(
+        &mut self,
+        entity: EntityHandle,
+        archetype: ArchetypeId,
+    ) -> Result<IndexFate, EcsError> {
+        if !self.hooks.any_sink {
+            return Ok(IndexFate::Free);
+        }
+        let mut fate = IndexFate::Free;
+        for &key in self.graph.get(archetype)?.columns() {
+            let Some(cell) = self.cells.deferred.sinks.get(key.index()) else {
+                continue;
+            };
+            let mut slot = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            if let Some(slot) = slot.as_mut()
+                && slot.sink.on_destroy(entity) == IndexFate::Hold
+            {
+                fate = IndexFate::Hold;
+            }
+        }
+        Ok(fate)
+    }
+
+    /// Takes, before anything changes, the entities `filter` matches, in the order a query
+    /// walks them: archetypes in their order of creation, rows in order. Each archetype whose
+    /// every row matches by its types alone is marked whole.
+    fn matching(&mut self, filter: &'static QueryFilter) -> Result<(), EcsError> {
+        let cells = self.cells;
+        self.st.list.clear();
+        self.st.spans.clear();
+        let mut archetype_only = true;
+        for decl in filter.with {
+            match cells.types.key_of_decl(decl) {
+                Some(key) if cells.types.decl(key)?.in_archetype() => {}
+                Some(_) => archetype_only = false,
+                // A type of another build: no entity has it.
+                None => return Ok(()),
+            }
+        }
+        for decl in filter.without {
+            if let Some(key) = cells.types.key_of_decl(decl)
+                && !cells.types.decl(key)?.in_archetype()
+            {
+                archetype_only = false;
+            }
+        }
+        let ApplyState { list, spans, .. } = &mut *self.st;
+        for (id, archetype) in self.graph.iter() {
+            let matches_types = filter.with.iter().all(|decl| {
+                cells.types.key_of_decl(decl).is_some_and(|key| {
+                    !cells.types.decl(key).is_ok_and(|decl| decl.in_archetype())
+                        || archetype.has(key)
+                })
+            }) && filter.without.iter().all(|decl| {
+                cells.types.key_of_decl(decl).is_none_or(|key| {
+                    !cells.types.decl(key).is_ok_and(|decl| decl.in_archetype())
+                        || !archetype.has(key)
+                })
+            });
+            if !matches_types || self.change.rows_of(id)? == 0 {
+                continue;
+            }
+            let mut result = Ok(());
+            self.change.rows_in_order(id, &mut |entity, _| {
+                if archetype_only {
+                    list.push(entity);
+                    return;
+                }
+                match entity_matches(cells, filter, entity) {
+                    Ok(true) => list.push(entity),
+                    Ok(false) => {}
+                    Err(error) => result = Err(error),
+                }
+            })?;
+            result?;
+            spans.push((id, list.len(), archetype_only));
+        }
+        Ok(())
+    }
+
+    /// Destroys every entity of `filter`, in the order a query walks them; a whole archetype
+    /// is emptied at once (its chunks to the reserve, no row taken one by one) when nothing
+    /// can keep one of its rows (a sink, the authority of another machine).
+    fn destroy_matching(
+        &mut self,
+        cx: &LaneCx<'_>,
+        filter: &'static QueryFilter,
+    ) -> Result<(), EcsError> {
+        self.matching(filter)?;
+        let fast = !self.hooks.any_sink && matches!(self.hooks.authority, AuthorityCheck::Off);
+        let list = core::mem::take(&mut self.st.list);
+        let spans = core::mem::take(&mut self.st.spans);
+        let mut start = 0;
+        let mut outcome = Ok(());
+        for &(archetype, end, whole) in &spans {
+            let clear = fast && whole;
+            if clear {
+                self.clearing = Some(archetype);
+            }
+            for &entity in list.get(start..end).unwrap_or(&[]) {
+                let step = self.foreign_entity(entity).and_then(|foreign| {
+                    if foreign {
+                        Ok(())
+                    } else {
+                        self.destroy(cx, entity)
+                    }
+                });
+                if let Err(error) = step {
+                    outcome = Err(error);
+                    break;
+                }
+            }
+            self.clearing = None;
+            if outcome.is_err() {
+                break;
+            }
+            if clear {
+                outcome = self.clear_archetype(cx, archetype);
+                if outcome.is_err() {
+                    break;
+                }
+            }
+            start = end;
+        }
+        self.st.list = list;
+        self.st.spans = spans;
+        outcome
+    }
+
+    /// Empties `archetype` at once: its layout and every column, without a move.
+    fn clear_archetype(&mut self, cx: &LaneCx<'_>, archetype: ArchetypeId) -> Result<(), EcsError> {
+        self.copy_columns(archetype, false)?;
+        for at in 0..self.st.from_columns.len() {
+            let key = self.st.from_columns[at];
+            self.op(cx, key, StoreOp::Clear { archetype })?;
+        }
+        self.change.clear_layout(archetype)?;
+        self.st.report.cleared_archetypes = self.st.report.cleared_archetypes.saturating_add(1);
+        Ok(())
+    }
+
+    /// Gives (`value`) or removes (`None`) the type `key` to or from every entity of `filter`,
+    /// in the order a query walks them. A marker added to or removed from a whole archetype
+    /// whose archetype of arrival is empty changes the archetype of its columns, without
+    /// copying a row.
+    fn change_matching(
+        &mut self,
+        cx: &LaneCx<'_>,
+        filter: &'static QueryFilter,
+        key: ComponentKey,
+        value: Option<u32>,
+    ) -> Result<(), EcsError> {
+        self.matching(filter)?;
+        let cells = self.cells;
+        let decl = cells.types.decl(key)?;
+        let marker = decl.in_archetype() && !cells.stores.has_store(key);
+        let fast = marker && matches!(self.hooks.authority, AuthorityCheck::Off);
+        let list = core::mem::take(&mut self.st.list);
+        let spans = core::mem::take(&mut self.st.spans);
+        let mut start = 0;
+        let mut outcome = Ok(());
+        for &(archetype, end, whole) in &spans {
+            let entities = list.get(start..end).unwrap_or(&[]);
+            start = end;
+            if fast && whole && self.relabel(cx, archetype, key, value.is_some(), entities)? {
+                continue;
+            }
+            for &entity in entities {
+                let Some(location) = self.live(entity) else {
+                    continue;
+                };
+                // In `remote`, an entity of another machine is left, refused and counted.
+                match self.foreign(location) {
+                    Ok(false) => {}
+                    Ok(true) => continue,
+                    Err(error) => {
+                        outcome = Err(error);
+                        break;
+                    }
+                }
+                let step = match value {
+                    Some(index) => self.insert_kept(
+                        cx,
+                        Insertion {
+                            target: entity,
+                            location,
+                            key,
+                            index,
+                            copy: true,
+                            kind: RecordKind::AddMatching,
+                        },
+                    ),
+                    None => self.remove(cx, entity, location, key),
+                };
+                if let Err(error) = step {
+                    outcome = Err(error);
+                    break;
+                }
+            }
+            if outcome.is_err() {
+                break;
+            }
+        }
+        self.st.list = list;
+        self.st.spans = spans;
+        outcome
+    }
+
+    /// The marker `key` added to (`add`) or removed from every entity of `archetype` by a swap
+    /// of its layout and its columns with the archetype of arrival, when that one is empty;
+    /// whether it was done so.
+    fn relabel(
+        &mut self,
+        cx: &LaneCx<'_>,
+        archetype: ArchetypeId,
+        key: ComponentKey,
+        add: bool,
+        entities: &[EntityHandle],
+    ) -> Result<bool, EcsError> {
+        if self.graph.get(archetype)?.has(key) == add {
+            return Ok(false);
+        }
+        let to = step_archetype(
+            self.cells,
+            &mut self.change,
+            &mut self.graph,
+            archetype,
+            key,
+            add,
+        )?;
+        if to == archetype || self.change.rows_of(to)? != 0 {
+            return Ok(false);
+        }
+        if self.graph.get(to)?.rows_per_chunk() != self.graph.get(archetype)?.rows_per_chunk() {
+            return Ok(false);
+        }
+        self.change.swap_layouts(archetype, to)?;
+        self.copy_columns(archetype, false)?;
+        for at in 0..self.st.from_columns.len() {
+            let column = self.st.from_columns[at];
+            self.op(
+                cx,
+                column,
+                StoreOp::Swap {
+                    a: archetype,
+                    b: to,
+                },
+            )?;
+        }
+        let entities_table = &mut self.entities;
+        let mut result = Ok(());
+        self.change.rows_in_order(to, &mut |entity, row| {
+            if result.is_ok() {
+                result = entities_table.relocate(entity, Location { archetype: to, row });
+            }
+        })?;
+        result?;
+        let kind = if add {
+            StructureKind::Add
+        } else {
+            StructureKind::Remove
+        };
+        for &entity in entities {
+            self.record(entity, Some(key), kind);
+        }
+        self.change.touch(self.graph.get(archetype)?.by_name());
+        self.change.touch(self.graph.get(to)?.by_name());
+        self.change.touch(&[key]);
+        self.st.report.relabeled_archetypes = self.st.report.relabeled_archetypes.saturating_add(1);
+        Ok(true)
+    }
+
+    /// Ends the plan: the steps of each store go to the cells, for its node.
+    fn finish(self) -> Result<(), EcsError> {
+        let cells = self.cells;
+        cells
+            .deferred
+            .version
+            .store(self.change.version(), Ordering::Release);
+        for &key in &self.st.touched {
+            let cell = cells
+                .deferred
+                .store_ops
+                .get(key.index())
+                .ok_or(EcsError::UnknownType)?;
+            let mut ops = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            if let Some(mine) = self.st.ops.get_mut(key.index()) {
+                core::mem::swap(&mut *ops, mine);
+                mine.clear();
+            }
+        }
+        self.st.touched_set.clear();
+        self.st.planned = true;
+        Ok(())
+    }
+}
+
+/// Whether `entity` matches the parts of `filter` that are not of its archetype: keyed types,
+/// and links it is the source of.
+fn entity_matches(
+    cells: &WorldCells,
+    filter: &QueryFilter,
+    entity: EntityHandle,
+) -> Result<bool, EcsError> {
+    for decl in filter.with {
+        let Some(key) = cells.types.key_of_decl(decl) else {
+            return Ok(false);
+        };
+        if !cells.types.decl(key)?.in_archetype() && !outside_has(cells, key, entity)? {
+            return Ok(false);
+        }
+    }
+    for decl in filter.without {
+        if let Some(key) = cells.types.key_of_decl(decl)
+            && !cells.types.decl(key)?.in_archetype()
+            && outside_has(cells, key, entity)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `entity` has the keyed type `key`, or is the source of a link of the type `key`.
+fn outside_has(
+    cells: &WorldCells,
+    key: ComponentKey,
+    entity: EntityHandle,
+) -> Result<bool, EcsError> {
+    if cells.types.decl(key)?.relation.is_some() {
+        return Ok(cells
+            .pairs(key)?
+            .try_borrow()
+            .map_err(|_| EcsError::Busy)?
+            .has_targets(entity));
+    }
+    Ok(cells
+        .keyed(key)?
+        .try_borrow()
+        .map_err(|_| EcsError::Busy)?
+        .value(entity)
+        .is_some())
+}
+
+/// The value at `index` of the queue of `key` in the lane of `cx` (a copy of it when `copy`),
+/// handed to `f`; its pending entities were replaced when its block was planned.
+fn lane_slot<R>(
+    cx: &LaneCx<'_>,
+    key: ComponentKey,
+    index: u32,
+    copy: bool,
+    f: impl FnOnce(&mut dyn Any) -> Result<R, EcsError>,
+) -> Result<R, EcsError> {
+    let cell = cx
+        .lane
+        .values
+        .get(key.index())
+        .ok_or(EcsError::UnknownType)?;
+    let mut queue = cell.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+    let queue = queue.as_deref_mut().ok_or(EcsError::NoComponent)?;
+    let slot = if copy {
+        queue.copy_to_spare(index)?
+    } else {
+        queue.slot_mut(index).ok_or(EcsError::NoComponent)?
+    };
+    f(slot)
+}
+
+/// The items `start..start + count` of a lane.
+fn item_range(items: &[Item], start: u32, count: u32) -> Result<&[Item], EcsError> {
+    let start = usize::try_from(start).map_err(|_| EcsError::Full)?;
+    let end = start.saturating_add(usize::try_from(count).map_err(|_| EcsError::Full)?);
+    items.get(start..end).ok_or(EcsError::NoSuchRow)
+}
+
+/// The index of `entity`, as a rank of a set of bits.
+fn index_of(entity: EntityHandle) -> usize {
+    usize::try_from(entity.raw().index()).unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn held_counts_every_list_and_trim_waits_for_the_plan() {
+        const N: usize = 100;
+        let mut state = ApplyState::default();
+        state.ops.push(Vec::with_capacity(N));
+        state.touched.reserve(N);
+        state.records.reserve(N);
+        state.list.reserve(N);
+        state.spans.reserve(N);
+        state.cascade.reserve(N);
+        state.spared.reserve(N);
+        state.sources.reserve(N);
+        state.from_columns.reserve(N);
+        state.to_columns.reserve(N);
+        state.applied.reserve(N);
+        state.doomed = BitSet::with_capacity(8 * N);
+        state.touched_set = BitSet::with_capacity(8 * N);
+        // Every list it keeps is counted, each at least `N` entries of its own size.
+        let handle = size_of::<EntityHandle>();
+        let key = size_of::<ComponentKey>();
+        let least = N
+            * (size_of::<StoreOp>()
+                + key
+                + size_of::<StructureRecord>()
+                + handle
+                + size_of::<(ArchetypeId, usize, bool)>()
+                + 3 * handle
+                + 2 * key
+                + size_of::<u32>()
+                + 2);
+        let held = state.held();
+        assert!(
+            held >= u64::try_from(least).unwrap_or(u64::MAX),
+            "{held} < {least}"
+        );
+        // A plan waiting for its end keeps its room.
+        state.planned = true;
+        assert_eq!(state.trim(), 0);
+        assert!(state.list.capacity() >= N);
+        state.planned = false;
+        // All of it goes back, and is counted.
+        assert_eq!(state.trim(), held);
+        assert_eq!(state.held(), 0);
+    }
+}

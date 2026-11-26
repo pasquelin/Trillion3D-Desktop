@@ -1024,6 +1024,7 @@ tags = []
             returns_to_system: true,
             memory_budget_bytes: 1 << 29,
             max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
         })
     }
 

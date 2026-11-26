@@ -123,6 +123,26 @@ impl ArchetypeLayout {
         &self.free_slots
     }
 
+    /// The free slots that hold memory a trim keeps, of a reserve of `keep` per column: at
+    /// least the chunks a reservation promised (`reserve_rows`), so that the batch it announced
+    /// makes none in the frame (amendment 23 point 9). The one rule of both trims.
+    pub(super) fn kept_in_reserve(&self, keep: u32) -> usize {
+        usize::try_from(keep.max(self.promised)).unwrap_or(usize::MAX)
+    }
+
+    /// The free slots that hold memory past the reserve of `keep` (and at least the chunks a
+    /// reservation promised, `reserve_rows`), from the end of the list: the slots the next
+    /// rows take are kept. What the trim of one store may give back.
+    pub(super) fn spare_past(&self, keep: u32) -> impl Iterator<Item = u32> + '_ {
+        let keep = self.kept_in_reserve(keep);
+        self.free_slots
+            .iter()
+            .rev()
+            .copied()
+            .filter(|&slot| self.holds_memory(slot))
+            .skip(keep)
+    }
+
     /// The group of `key`, by its rank among the groups.
     fn group_rank(&self, key: u128) -> Result<usize, usize> {
         self.groups.binary_search_by_key(&key, |group| group.key)
@@ -360,8 +380,32 @@ impl ArchetypeLayout {
         );
     }
 
+    /// Empties the layout at once, every row freed without a move (a destruction of the whole
+    /// archetype, docs/design/ecs.md §3.19): its chunks go to the reserve, the last chunk of the
+    /// last group first, so that the next rows take the first chunk again; the lists of the
+    /// groups are kept with their room.
+    pub(super) fn clear(&mut self) {
+        for group in self.groups.drain(..).rev() {
+            for &slot in group.chunks.iter().rev() {
+                if let Some(state) = self.slots.get_mut(as_index(slot)) {
+                    *state = SlotState::Free;
+                }
+                if let Some(entities) = self.entities.get_mut(as_index(slot)) {
+                    entities.clear();
+                }
+                self.free_slots.push(slot);
+            }
+            let mut chunks = group.chunks;
+            chunks.clear();
+            self.spare_lists.push(chunks);
+        }
+        self.used_chunks = 0;
+        self.len = 0;
+        self.rebuild_sums();
+    }
+
     /// The key of the group of `row`.
-    fn group_key_of(&self, row: Row) -> Result<u128, EcsError> {
+    pub(super) fn group_key_of(&self, row: Row) -> Result<u128, EcsError> {
         match self.slots.get(as_index(row.place(self.shift).slot)) {
             Some(SlotState::Used { group, .. }) => Ok(*group),
             _ => Err(EcsError::NoSuchRow),

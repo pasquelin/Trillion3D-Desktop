@@ -42,10 +42,50 @@ pub trait DetachedColumn: Any + Send + Sync {
 }
 
 /// The detached column of `T`.
-struct DetachedVec<T> {
+pub(crate) struct DetachedVec<T> {
     rows: Vec<T>,
     /// The copy of a row, when `T` is `Clone`.
     clone_row: Option<fn(&T) -> T>,
+}
+
+impl<T> DetachedVec<T> {
+    /// Takes the row `row` out, the last row taking its place: what the world moves into its
+    /// storage (a creation batch applied).
+    pub(crate) fn take_row(&mut self, row: u32) -> Result<T, EcsError> {
+        let at = usize::try_from(row).map_err(|_| EcsError::NoSuchRow)?;
+        if at >= self.rows.len() {
+            return Err(EcsError::NoSuchRow);
+        }
+        Ok(self.rows.swap_remove(at))
+    }
+
+    /// Pushes `value`, last: what the world moves out of its storage.
+    pub(crate) fn push_row(&mut self, value: T) -> Result<(), EcsError> {
+        if u32::try_from(self.rows.len()).is_err() {
+            return Err(EcsError::Full);
+        }
+        self.rows.push(value);
+        Ok(())
+    }
+}
+
+impl<T: Reflected> DetachedVec<T> {
+    /// The detached column `column` as a column of `T`: `WrongType` for a column of another
+    /// type.
+    pub(crate) fn of(column: &mut dyn DetachedColumn) -> Result<&mut Self, EcsError> {
+        (column as &mut dyn Any)
+            .downcast_mut::<Self>()
+            .ok_or(EcsError::WrongType)
+    }
+}
+
+/// The value the `Option<T>` behind `value` holds, taken: `WrongType` for another type, or
+/// when it holds none.
+pub(crate) fn taken_value<T: 'static>(value: &mut dyn Any) -> Result<T, EcsError> {
+    value
+        .downcast_mut::<Option<T>>()
+        .and_then(Option::take)
+        .ok_or(EcsError::WrongType)
 }
 
 /// A detached column of `T`, which moves its values but does not copy them.
@@ -143,10 +183,7 @@ pub(crate) fn made_from_reflected<T: Reflected>(value: &dyn Reflect) -> Result<T
 /// reflection, its bounds checked.
 pub(crate) fn value_from_source<T: Reflected>(source: BundleValue<'_>) -> Result<T, EcsError> {
     match source {
-        BundleValue::Moved(any) => any
-            .downcast_mut::<Option<T>>()
-            .and_then(Option::take)
-            .ok_or(EcsError::WrongType),
+        BundleValue::Moved(any) => taken_value(any),
         BundleValue::Reflected(value) => made_from_reflected::<T>(value),
     }
 }

@@ -1,0 +1,584 @@
+//! Where the deferred changes wait (docs/design/ecs.md §3.8): in the world, not in the state
+//! of the systems, so that the nodes of application and the boundary of the next step reach
+//! them. Per system that writes (`Writer`), one lane per participant of the scheduler — a
+//! storage, not a reduction: the order is never read in the lanes — and an output ranged by
+//! block, where the batch that treats a block writes where its records are. The node of plan
+//! reads the cases in the order of the blocks, and in each case the records in the order the
+//! task wrote them: nothing to sort nor to merge (a block written out of the order of its rows
+//! is sorted alone, on its rows).
+
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+use atomic_refcell::AtomicRefCell;
+use t3dd_base::{FieldPath, RawHandle};
+use t3dd_tasks::BlockOutput;
+
+use crate::deferred::hooks::SystemId;
+use crate::deferred::sent::SentQueue;
+use crate::deferred::values::ValueQueue;
+use crate::deferred::writer::QueryFilter;
+use crate::entity::EntityHandle;
+use crate::entity::world::World;
+use crate::event::{EventKey, EventValues};
+use crate::registry::ComponentKey;
+use crate::registry::error::EcsError;
+use crate::storage::StoreOp;
+
+/// A writer registered with a world (`World::add_writer`): its rank in the table of writers,
+/// stable while the world lives.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct WriterId(pub(crate) u32);
+
+/// The generation a pending entity is written with in a field of a value, past that of
+/// `EntityHandle::DANGLING` (index `u32::MAX`, generation 1): a pending entity of rank `r`
+/// reads `(u32::MAX, r + PENDING_GENERATION_BASE)`, which the table never hands out.
+const PENDING_GENERATION_BASE: u32 = 2;
+
+/// The handle that stands for the pending entity of rank `rank` of a lane, in a record or in
+/// a field of a value, until it is replaced at the application.
+pub(crate) fn pending_handle(rank: u32) -> Result<EntityHandle, EcsError> {
+    let generation = rank
+        .checked_add(PENDING_GENERATION_BASE)
+        .and_then(core::num::NonZeroU32::new)
+        .ok_or(EcsError::Full)?;
+    Ok(EntityHandle::from_raw(RawHandle::new(u32::MAX, generation)))
+}
+
+/// The handle of the pending entity of rank `rank`, `EntityHandle::DANGLING` past the
+/// ranks a handle holds.
+pub(crate) fn pending_handle_of(rank: u32) -> EntityHandle {
+    pending_handle(rank).unwrap_or(EntityHandle::DANGLING)
+}
+
+/// The rank of the pending entity `handle` stands for, if it stands for one.
+pub(crate) fn pending_rank(handle: EntityHandle) -> Option<u32> {
+    let raw = handle.raw();
+    if raw.index() != u32::MAX {
+        return None;
+    }
+    raw.generation().get().checked_sub(PENDING_GENERATION_BASE)
+}
+
+/// The most sections of a creation batch: the local references of a batch take the indexes
+/// just under `u32::MAX` (which the pending entities of the lanes take), one per section, so
+/// that neither kind is ever taken for the other (amendment 23 point 4).
+pub(crate) const MOST_SECTIONS: u32 = 1 << 16;
+
+/// The index of the local references of the section 0 of a creation batch.
+const LOCAL_TOP: u32 = u32::MAX - 1;
+
+/// The handle that stands for the row `row` of the section `section` of a creation batch, in
+/// a field of a value, until the row takes its handle: its section and its row, never a rank
+/// that depends on how the batch is filled.
+pub(crate) fn local_handle(section: u32, row: u32) -> Result<EntityHandle, EcsError> {
+    if section >= MOST_SECTIONS {
+        return Err(EcsError::Full);
+    }
+    let generation = row
+        .checked_add(1)
+        .and_then(core::num::NonZeroU32::new)
+        .ok_or(EcsError::Full)?;
+    Ok(EntityHandle::from_raw(RawHandle::new(
+        LOCAL_TOP - section,
+        generation,
+    )))
+}
+
+/// The section and the row a local reference of a creation batch stands for, if it is one.
+pub(crate) fn local_place(handle: EntityHandle) -> Option<(u32, u32)> {
+    let raw = handle.raw();
+    let section = LOCAL_TOP.checked_sub(raw.index())?;
+    (section < MOST_SECTIONS).then(|| (section, raw.generation().get() - 1))
+}
+
+/// A value of a creation: its type and its rank in the queue of its type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Item {
+    pub(crate) key: ComponentKey,
+    pub(crate) index: u32,
+}
+
+/// One deferred record, of a fixed size: the row of the block the task was at, its rank among
+/// the records of the block, and what it does.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Record {
+    pub(crate) row: u32,
+    pub(crate) seq: u32,
+    pub(crate) op: Op,
+}
+
+/// What a record does. An entity aimed at may stand for a pending entity of the lane
+/// (`pending_handle`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Op {
+    /// An entity created, of the values `items..items + count` of the lane; `valid` false
+    /// when a value was refused at the record (the creation is refused at the plan).
+    Create {
+        pending: u32,
+        items: u32,
+        count: u32,
+        valid: bool,
+    },
+    /// `n` entities created from the model `items..items + count`, the pending entities
+    /// `pending..pending + n`.
+    CreateMany {
+        pending: u32,
+        n: u32,
+        items: u32,
+        count: u32,
+        valid: bool,
+    },
+    /// An entity destroyed.
+    Destroy { entity: EntityHandle },
+    /// The value `index` of the type `key` given to `target`; a copy of it when `copy`.
+    Insert {
+        target: EntityHandle,
+        key: ComponentKey,
+        index: u32,
+        copy: bool,
+    },
+    /// The type `key` removed from `entity`.
+    Remove {
+        entity: EntityHandle,
+        key: ComponentKey,
+    },
+    /// The pending entity `pending` written in the field at the path `path` of the lane, in
+    /// the component `key` of `entity`.
+    SetRef {
+        entity: EntityHandle,
+        key: ComponentKey,
+        path: u32,
+        pending: u32,
+    },
+    /// `source` linked to `target` by `key`, the payload `index`.
+    Relate {
+        source: EntityHandle,
+        target: EntityHandle,
+        key: ComponentKey,
+        index: u32,
+    },
+    /// The link of `source` to `target` by `key` undone.
+    Unrelate {
+        source: EntityHandle,
+        target: EntityHandle,
+        key: ComponentKey,
+    },
+    /// Every entity of `filter` destroyed.
+    DestroyMatching { filter: &'static QueryFilter },
+    /// A copy of the value `index` of the type `key` given to every entity of `filter`.
+    InsertMatching {
+        filter: &'static QueryFilter,
+        key: ComponentKey,
+        index: u32,
+    },
+    /// The type `key` removed from every entity of `filter`.
+    RemoveMatching {
+        filter: &'static QueryFilter,
+        key: ComponentKey,
+    },
+    /// `entity` moved to the group of the value `index` of its group key `key`.
+    Regroup {
+        entity: EntityHandle,
+        key: ComponentKey,
+        index: u32,
+    },
+    /// The arguments `index` of the command of the queue `slot` sent.
+    Send { slot: u32, index: u32 },
+    /// The event `index` of the type `event` emitted.
+    Emit { event: EventKey, index: u32 },
+}
+
+/// What one lane holds besides the values: the records, the values of the creations, the
+/// paths of the fields, the queues of the commands sent, and the count of its pending
+/// entities.
+#[derive(Default)]
+pub(crate) struct LaneLog {
+    pub(crate) records: Vec<Record>,
+    pub(crate) items: Vec<Item>,
+    pub(crate) paths: Vec<FieldPath>,
+    pub(crate) commands: Vec<SentQueue>,
+    pub(crate) next_pending: u32,
+    /// The changes refused when they were recorded (a type of another build, a value refused,
+    /// a pending entity of another block): counted at the plan.
+    pub(crate) refused: u32,
+    /// The queue of the last command sent: tried first by the next.
+    pub(crate) last_command: usize,
+}
+
+impl LaneLog {
+    /// Empties the lane, its capacities kept.
+    pub(crate) fn clear(&mut self) {
+        self.records.clear();
+        self.items.clear();
+        self.paths.clear();
+        for queue in &mut self.commands {
+            queue.clear();
+        }
+        self.next_pending = 0;
+        self.refused = 0;
+    }
+
+    /// The bytes the lane holds.
+    fn held(&self) -> u64 {
+        let bytes = self
+            .records
+            .capacity()
+            .saturating_mul(size_of::<Record>())
+            .saturating_add(self.items.capacity().saturating_mul(size_of::<Item>()))
+            .saturating_add(self.paths.capacity().saturating_mul(size_of::<FieldPath>()))
+            .saturating_add(
+                self.commands
+                    .capacity()
+                    .saturating_mul(size_of::<SentQueue>()),
+            );
+        self.commands.iter().map(SentQueue::held).fold(
+            u64::try_from(bytes).unwrap_or(u64::MAX),
+            u64::saturating_add,
+        )
+    }
+
+    /// Gives back the room of the records, the items, the paths and the arguments of the
+    /// commands; the list of the queues of commands stays. Returns the bytes given back: what
+    /// it held before less what it holds after, never what it keeps.
+    fn trim(&mut self) -> u64 {
+        let before = self.held();
+        self.records = Vec::new();
+        self.items = Vec::new();
+        self.paths = Vec::new();
+        for queue in &mut self.commands {
+            queue.trim();
+        }
+        before.saturating_sub(self.held())
+    }
+}
+
+/// The queue of the values of one type in a lane, made at its first use.
+pub(crate) type ValueCell = AtomicRefCell<Option<Box<dyn ValueQueue>>>;
+
+/// The queue of the events of one type in a lane, made at its first use.
+pub(crate) type EventCell = AtomicRefCell<Option<Box<dyn EventValues>>>;
+
+/// One lane: the records of one participant for one system, and a cell per type of value and
+/// per type of event, made at their first use.
+pub(crate) struct Lane {
+    pub(crate) log: AtomicRefCell<LaneLog>,
+    pub(crate) values: Box<[ValueCell]>,
+    pub(crate) events: Box<[EventCell]>,
+    /// The handles of the pending entities of the lane, by rank, given at the plan.
+    pub(crate) pending: AtomicRefCell<Vec<EntityHandle>>,
+}
+
+impl Lane {
+    /// An empty lane for `types` types of components and `events` types of events.
+    fn new(types: usize, events: usize) -> Self {
+        Self {
+            log: AtomicRefCell::new(LaneLog::default()),
+            values: (0..types).map(|_| AtomicRefCell::new(None)).collect(),
+            events: (0..events).map(|_| AtomicRefCell::new(None)).collect(),
+            pending: AtomicRefCell::new(Vec::new()),
+        }
+    }
+
+    /// Empties the queues of values and of events, their capacities kept: what the
+    /// application took is gone.
+    pub(crate) fn clear_values(&self) {
+        for cell in self.values.iter() {
+            if let Ok(mut queue) = cell.try_borrow_mut()
+                && let Some(queue) = queue.as_mut()
+            {
+                queue.clear();
+            }
+        }
+        for cell in self.events.iter() {
+            if let Ok(mut queue) = cell.try_borrow_mut()
+                && let Some(queue) = queue.as_mut()
+            {
+                queue.clear();
+            }
+        }
+    }
+
+    /// The bytes the lane holds.
+    fn held(&self) -> u64 {
+        let mut bytes = self.log.try_borrow().map_or(0, |log| log.held());
+        for cell in self.values.iter() {
+            if let Ok(queue) = cell.try_borrow()
+                && let Some(queue) = queue.as_ref()
+            {
+                bytes = bytes.saturating_add(queue.held());
+            }
+        }
+        for cell in self.events.iter() {
+            if let Ok(queue) = cell.try_borrow()
+                && let Some(queue) = queue.as_ref()
+            {
+                bytes = bytes.saturating_add(queue.held());
+            }
+        }
+        let pending = self.pending.try_borrow().map_or(0, |pending| {
+            pending.capacity().saturating_mul(size_of::<EntityHandle>())
+        });
+        bytes.saturating_add(u64::try_from(pending).unwrap_or(u64::MAX))
+    }
+}
+
+/// Where the records of one block are: the lane of the participant that treated it, and the
+/// range of its records there.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct BlockSpan {
+    /// The round of the writer that wrote the case: a case of an older round is stale.
+    pub(crate) round: u32,
+    pub(crate) participant: u32,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
+    /// The row the task was at, and the rank of its next record, when it closed the block:
+    /// a second writer of the block goes on from there, the key staying unique.
+    pub(crate) row: u32,
+    pub(crate) seq: u32,
+    /// The first pending entity of the block: a second writer of the block may aim at those
+    /// the first created.
+    pub(crate) pending: u32,
+}
+
+/// The state of the round of a writer.
+pub(crate) mod round {
+    /// No record waits.
+    pub(crate) const IDLE: u32 = 0;
+    /// Its records wait for the next point of application.
+    pub(crate) const WRITTEN: u32 = 1;
+    /// Its records are applied; the commands it sent wait for the boundary.
+    pub(crate) const APPLIED: u32 = 2;
+}
+
+/// A system that writes deferred changes: its lanes, its cases, its round.
+pub(crate) struct Writer {
+    pub(crate) system: SystemId,
+    pub(crate) lanes: Vec<Lane>,
+    pub(crate) cases: AtomicRefCell<BlockOutput<BlockSpan>>,
+    /// The number of the round, one more at each `begin_writes`.
+    pub(crate) round: AtomicU32,
+    /// `round::IDLE`, `WRITTEN` or `APPLIED`.
+    pub(crate) state: AtomicU32,
+    /// Whether a command was sent this round: its lanes wait for the boundary.
+    pub(crate) sent: AtomicBool,
+}
+
+/// The table of the writers of a world, and their order by system.
+#[derive(Default)]
+pub(crate) struct WriterTable {
+    pub(crate) writers: Vec<Writer>,
+    /// The writers in the order of their systems: the order of application.
+    pub(crate) order: Vec<u32>,
+    /// The lanes of each writer: the participants of the scheduler.
+    pub(crate) lanes: u32,
+}
+
+/// What the world holds of the deferred changes, shared with the nodes.
+pub(crate) struct DeferredCells {
+    pub(crate) writers: AtomicRefCell<WriterTable>,
+    /// The steps of each store of columns left by the last plan, by key: replayed by its node.
+    pub(crate) store_ops: Box<[AtomicRefCell<Vec<StoreOp>>]>,
+    /// The sink of the removed rows of each store, by key.
+    pub(crate) sinks: Box<[AtomicRefCell<Option<crate::storage::SinkSlot>>]>,
+    /// Whether the values of each type may hold a reference to an entity, by key.
+    pub(crate) references: Box<[bool]>,
+    /// Whether the values of any type may hold one: a block of a world without any is not
+    /// walked for its pending entities.
+    pub(crate) any_references: bool,
+    /// The version the last plan was made at: the rows its nodes of store push are marked at
+    /// it.
+    pub(crate) version: core::sync::atomic::AtomicU64,
+    /// The references to set the nodes of store left since the last end of an application:
+    /// the value had no such field (an enumeration in another variant, a list too short).
+    pub(crate) refs_skipped: core::sync::atomic::AtomicU64,
+}
+
+impl DeferredCells {
+    /// The cells of a world of `types` types of components, whose values hold references when
+    /// `references` says so.
+    pub(crate) fn new(references: Box<[bool]>) -> Self {
+        let types = references.len();
+        let any_references = references.iter().any(|&holds| holds);
+        Self {
+            writers: AtomicRefCell::new(WriterTable::default()),
+            store_ops: (0..types).map(|_| AtomicRefCell::new(Vec::new())).collect(),
+            sinks: (0..types).map(|_| AtomicRefCell::new(None)).collect(),
+            references,
+            any_references,
+            version: core::sync::atomic::AtomicU64::new(0),
+            refs_skipped: core::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Whether the values of the type `key` may hold a reference to an entity.
+    pub(crate) fn may_hold_references(&self, key: ComponentKey) -> bool {
+        self.references.get(key.index()).copied().unwrap_or(false)
+    }
+
+    /// The bytes the lanes and the steps of the stores hold.
+    pub(crate) fn held(&self) -> u64 {
+        let lanes = self.writers.try_borrow().map_or(0, |table| {
+            table
+                .writers
+                .iter()
+                .flat_map(|writer| writer.lanes.iter())
+                .map(Lane::held)
+                .fold(0, u64::saturating_add)
+        });
+        self.store_ops
+            .iter()
+            .filter_map(|ops| ops.try_borrow().ok())
+            .map(|ops| u64::try_from(ops.capacity().saturating_mul(size_of::<StoreOp>())))
+            .map(|bytes| bytes.unwrap_or(u64::MAX))
+            .fold(lanes, u64::saturating_add)
+    }
+
+    /// Gives back the room of the lanes of the writers that wait for nothing (`World::trim`,
+    /// in the service batch); returns the bytes given back.
+    pub(crate) fn trim(&self) -> u64 {
+        let Ok(table) = self.writers.try_borrow() else {
+            return 0;
+        };
+        let mut given_back = 0_u64;
+        for writer in &table.writers {
+            if writer.state.load(Ordering::Acquire) != round::IDLE {
+                continue;
+            }
+            for lane in &writer.lanes {
+                if let Ok(mut log) = lane.log.try_borrow_mut() {
+                    given_back = given_back.saturating_add(log.trim());
+                }
+                for cell in lane.values.iter() {
+                    if let Ok(mut queue) = cell.try_borrow_mut()
+                        && let Some(queue) = queue.as_mut()
+                    {
+                        given_back = given_back.saturating_add(queue.trim());
+                    }
+                }
+                for cell in lane.events.iter() {
+                    if let Ok(mut queue) = cell.try_borrow_mut()
+                        && let Some(queue) = queue.as_mut()
+                    {
+                        given_back = given_back.saturating_add(queue.trim());
+                    }
+                }
+                if let Ok(mut pending) = lane.pending.try_borrow_mut() {
+                    let bytes = pending.capacity().saturating_mul(size_of::<EntityHandle>());
+                    given_back = given_back.saturating_add(u64::try_from(bytes).unwrap_or(0));
+                    *pending = Vec::new();
+                }
+            }
+        }
+        for ops in self.store_ops.iter() {
+            if let Ok(mut ops) = ops.try_borrow_mut()
+                && ops.is_empty()
+            {
+                let bytes = ops.capacity().saturating_mul(size_of::<StoreOp>());
+                given_back = given_back.saturating_add(u64::try_from(bytes).unwrap_or(0));
+                *ops = Vec::new();
+            }
+        }
+        given_back
+    }
+}
+
+impl World {
+    /// Registers a system that writes deferred changes, of rank `system` in the graph of its
+    /// step: its lanes, one per participant (`set_lanes`), and its output by block. Out of a
+    /// step, when a graph is bound; a system registered again keeps its writer.
+    pub fn add_writer(&mut self, system: SystemId) -> Result<WriterId, EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        let types = self.cells.types.len();
+        let events = self.cells.types.events().len();
+        let mut table = self
+            .cells
+            .deferred
+            .writers
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?;
+        if let Some(found) = table
+            .writers
+            .iter()
+            .position(|writer| writer.system == system)
+        {
+            return Ok(WriterId(u32::try_from(found).map_err(|_| EcsError::Full)?));
+        }
+        let id = u32::try_from(table.writers.len()).map_err(|_| EcsError::Full)?;
+        let lanes = table.lanes.max(1);
+        table.writers.push(Writer {
+            system,
+            lanes: (0..lanes).map(|_| Lane::new(types, events)).collect(),
+            cases: AtomicRefCell::new(BlockOutput::with_capacity(0, BlockSpan::default)),
+            round: AtomicU32::new(0),
+            state: AtomicU32::new(round::IDLE),
+            sent: AtomicBool::new(false),
+        });
+        let WriterTable { writers, order, .. } = &mut *table;
+        let at = order.partition_point(|&other| {
+            writers
+                .get(usize::try_from(other).unwrap_or(usize::MAX))
+                .is_some_and(|other| other.system < system)
+        });
+        order.insert(at, id);
+        Ok(WriterId(id))
+    }
+
+    /// Gives every writer `participants` lanes: the participants of the scheduler read at
+    /// start, one more when the rule of the workers adds one; a lane is never taken back.
+    /// Out of a step.
+    pub fn set_lanes(&mut self, participants: u32) -> Result<(), EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        let types = self.cells.types.len();
+        let events = self.cells.types.events().len();
+        let mut table = self
+            .cells
+            .deferred
+            .writers
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?;
+        table.lanes = table.lanes.max(participants);
+        let wanted = usize::try_from(table.lanes).map_err(|_| EcsError::Full)?;
+        for writer in &mut table.writers {
+            while writer.lanes.len() < wanted {
+                writer.lanes.push(Lane::new(types, events));
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops every deferred change that waits, and every command sent: a step left after a
+    /// fault (`abandon_step`). The lanes keep their capacity. A plan already made has moved
+    /// the rows of the layouts and of the table of the entities: its stores are replayed and
+    /// its records written first, so that the world stays whole.
+    pub(crate) fn drop_deferred(&mut self) {
+        if self.end_application(true).is_err() {
+            t3dd_journal::journal!(
+                error,
+                "ecs",
+                "world.apply_unfinished: the application a failed step had planned could not end"
+            );
+        }
+        if let Ok(table) = self.cells.deferred.writers.try_borrow() {
+            for writer in &table.writers {
+                for lane in &writer.lanes {
+                    if let Ok(mut log) = lane.log.try_borrow_mut() {
+                        log.clear();
+                    }
+                    lane.clear_values();
+                }
+                writer.state.store(round::IDLE, Ordering::Release);
+                writer.sent.store(false, Ordering::Release);
+            }
+        }
+        for ops in self.cells.deferred.store_ops.iter() {
+            if let Ok(mut ops) = ops.try_borrow_mut() {
+                ops.clear();
+            }
+        }
+        self.apply.clear();
+    }
+}

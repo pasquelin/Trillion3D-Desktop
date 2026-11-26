@@ -21,7 +21,11 @@ web-target = true
 # through the reflection every component carries and every reflected read and write takes.
 # t3dd_alloc through the trim of the world (`TrimScope`, `TrimReport`). t3dd_tasks through the
 # ranks of the nodes of a step (`NodeRank`) and the plan of a query (`WorkPlan`).
-public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_alloc", "t3dd_tasks"]
+# t3dd_command through the commands systems send and their drain (`SystemSendable`,
+# `SentCommandSink`), the players and the reads of the boundary the world holds, and the
+# world as the commands see it (`WorldRead`, `WorldAccess`). t3dd_settings through the copies of
+# the settings a world reads and their application (`SettingsPublisher`, lot L5).
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_alloc", "t3dd_tasks", "t3dd_command", "t3dd_settings"]
 
 [features]
 # The mechanism of the photo of a step and of going back (docs/design/ecs.md §3.17.2, lot
@@ -44,21 +48,33 @@ full-photo = []
 # generator, for the identity of generated objects) and the reflection. One third-party
 # dependency, `atomic_refcell`: the borrows checked at run time, without waiting, of form B
 # (§3.9). Lot L4 (DEC-234): the scheduler, whose nodes the queries and the step serve (the
-# rank of a node, the plan of its blocks).
+# rank of a node, the plan of its blocks). Lot L5 (DEC-234): the commands (what systems send,
+# the players, the reads of the boundary) and the settings (the copies a world reads).
 [dependencies]
 t3dd_base = { path = "../t3dd_base" }
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command = { path = "../t3dd_command" }
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_math = { path = "../t3dd_math" }
 t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 atomic_refcell = { workspace = true }
 
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
-# for the tests that prove the paths of a frame allocate nothing.
+# for the tests that prove the paths of a frame allocate nothing; and the topology of a
+# machine given rather than read, for the tests that run the nodes of the world on a
+# scheduler of 0, 1, 2, 3, 8 and 64 workers (lot L5).
 [dev-dependencies]
 allocation-counter = { workspace = true }
+t3dd_topology = { path = "../t3dd_topology" }
+
+# The same fingerprints on every architecture: only the portable maths of `t3dd_math` give
+# the same bits from one architecture to the next (docs/design/ecs.md §3.16, point 2).
+[[test]]
+name = "l5_architectures"
+required-features = ["t3dd_math/deterministic"]
 
 [lints]
 workspace = true
