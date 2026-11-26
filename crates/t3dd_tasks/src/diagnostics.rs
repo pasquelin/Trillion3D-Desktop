@@ -914,8 +914,9 @@ pub struct TopologyReport {
     pub levels_in_use: u32,
     /// The most units the process may ever see.
     pub units_max: u32,
-    /// The mask of the units the process may use, by their numbers, in increasing order.
-    pub units_permitted: Vec<u32>,
+    /// The numbers of the units the process may use, in increasing order: its mask. Each
+    /// level counts its own in `units_permitted`.
+    pub permitted_unit_numbers: Vec<u32>,
     /// A count of units the system bounds the process to, without saying which.
     pub units_bound: Option<u32>,
     /// The share of processor time given to the process, in processors.
@@ -1027,7 +1028,7 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
             .collect(),
         levels_in_use,
         units_max: topology.units_max(),
-        units_permitted: topology.permitted_units().iter().map(u32::from).collect(),
+        permitted_unit_numbers: topology.permitted_units().iter().map(u32::from).collect(),
         units_bound: topology.units_bound(),
         quota_processors: topology.quota().map(|quota| quota.processors()),
         line_bytes: topology.line_bytes(),

@@ -57,7 +57,8 @@ mod set {
     /// Topology of the processor: levels, domains, absent facts, rule of workers, speed probe.
     ///
     /// Answers what the process may use, read at the last rereading: the levels and their
-    /// cores, the quota, the domains of cache, the facts that are not known with their reason,
+    /// cores, the numbers of the units it may use (`permitted_unit_numbers`), the quota, the
+    /// domains of cache, the facts that are not known with their reason,
     /// the rule of the numbers of workers with its constants and what it gives, the numbers
     /// applied, the speed probe (`cpu.throttled`, its last ratio, its age, why it is blocked,
     /// where the ratio of the levels comes from, whether the class of the main thread is
@@ -313,7 +314,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    fn task_graph_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GraphList, CommandError> {
+    fn graph_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GraphList, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(graphs_of(&scheduler))
     }
@@ -338,8 +339,9 @@ mod set {
     /// batches, or of its exclusive run, summed over the last run ended (0 for a node that did
     /// not run in it): given only when `task.node_timing` was on at the start of that run
     /// (`last_run_timed`), absent otherwise. The overruns and the learnt cost come from every
-    /// batch when `task.node_timing` is on, from one batch in `task.cost_sample_period`
-    /// otherwise; the answer says which (`node_timing`, the setting now).
+    /// batch when `task.node_timing` was on at the start of their run, from one batch in
+    /// `task.cost_sample_period` otherwise. `node_timing` is the setting now: only
+    /// `last_run_timed` says whether the last run was timed.
     #[command(
         name = "task.graph.get",
         effect = observe,
@@ -349,7 +351,7 @@ mod set {
         errors(STOPPING, UNKNOWN_GRAPH, GRAPH_BUSY),
         example(args = "{\"slot\":\"0v0\"}"),
     )]
-    fn task_graph_get(args: &GraphArgs, ctx: &ObserveCtx<'_>) -> Result<GraphReport, CommandError> {
+    fn graph_get(args: &GraphArgs, ctx: &ObserveCtx<'_>) -> Result<GraphReport, CommandError> {
         let slot = parse_slot(&args.slot)?;
         let scheduler = scheduler_of(ctx.registry())?;
         graph_of(&scheduler, slot).map_err(|error| graph_error(&error))

@@ -6,6 +6,7 @@ use core::fmt;
 
 use t3dd_base::{ErrorCode, HasErrorCode};
 
+use super::MOST_NODES;
 use crate::participant::TaskError;
 
 /// The codes of the graphs.
@@ -31,8 +32,9 @@ pub mod codes {
         pub GRAPH_UNKNOWN_NODE = "task.graph_unknown_node"
     );
     t3dd_base::error_code!(
-        /// Past what a reference of a task or the word of a plan holds: 65 534 nodes, 65 535
-        /// blocks in a plan (`MOST_BLOCKS`), or 4 294 967 294 rows in a plan (`MOST_ROWS`).
+        /// Past what a reference of a task or the word of a plan holds: 65 534 nodes
+        /// (`MOST_NODES`), 65 535 blocks in a plan (`MOST_BLOCKS`), or 4 294 967 294 rows in a
+        /// plan (`MOST_ROWS`).
         pub GRAPH_TOO_LARGE = "task.graph_too_large"
     );
     t3dd_base::error_code!(
@@ -223,8 +225,9 @@ impl fmt::Display for GraphError {
                 f,
                 "a constraint of order of `{node}` names a node the graph does not have"
             ),
-            Self::TooLarge => f.write_str(
-                "more nodes than a reference of a task holds: at most 65 534 per graph",
+            Self::TooLarge => write!(
+                f,
+                "more nodes than a reference of a task holds: at most {MOST_NODES} per graph"
             ),
             Self::UnknownGraph => f.write_str("the slot holds no graph, or no longer this one"),
             Self::TooManyGraphs => f.write_str(

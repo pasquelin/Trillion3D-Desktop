@@ -242,8 +242,8 @@ fn topology_get_gives_the_energy_and_the_mask() {
         let registry = registry(Some(&scheduler));
         let topology: TopologyReport = result(&registry, "task.topology.get", "{}");
         // The mask of the units the process may use.
-        assert_eq!(topology.units_permitted, permitted);
-        assert_eq!(topology.units_permitted.len(), 4);
+        assert_eq!(topology.permitted_unit_numbers, permitted);
+        assert_eq!(topology.permitted_unit_numbers.len(), 4);
         // No state of energy given yet: both absent.
         assert_eq!(
             (
