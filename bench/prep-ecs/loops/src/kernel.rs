@@ -119,12 +119,6 @@ pub fn simple<S: 'static>(
     })
 }
 
-/// The type of a component written by a query (`&mut T`), named so for the stored queries,
-/// which hold it at the `'static` lifetime: written out, that type reads like a `static mut`
-/// item to the text search of the conformity check (`tools/check-conformite.sh`, section 7),
-/// which it is not.
-pub type Written<'a, T> = &'a mut T;
-
 /// One case: a load of one candidate in one form.
 pub struct Case {
     pub part: &'static str,

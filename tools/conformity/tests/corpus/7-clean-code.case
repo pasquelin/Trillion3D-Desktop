@@ -1,0 +1,571 @@
+# Section 7, clean code: no unsafe, nothing that gets around the compiler, no lint level lowered
+# by a configuration of Cargo, the lints of the workspace in every member. The cases hold Rust
+# as text: a file of this corpus is no code.
+
+### case an-unsafe-block | tool: 7
+=== tools/a.rs
+fn f() { unsafe { g() } }
+
+### case an-unsafe-function | tool: 7
+=== tools/a.rs
+unsafe fn f() {}
+
+### case an-unsafe-attribute | tool: 7
+=== tools/a.rs
+#[unsafe(no_mangle)]
+pub extern "C" fn f() {}
+
+### case a-transmute | tool: 7
+=== tools/a.rs
+fn f(y: u8) -> i8 { std::mem::transmute::<u8, i8>(y) }
+
+### case an-item-static-mut | tool: 7
+=== tools/a.rs
+static mut COUNT: u32 = 0;
+
+### case a-type-static-mut | tool: - | change: a reference `&'static mut` is safe Rust (DEC-224, A6) | report: static-lifetime
+=== tools/a.rs
+fn f(x: &'static mut u8) -> &'static mut u8 { x }
+
+### case a-function-of-ours-named-unchecked | tool: 7 | report: unchecked
+=== tools/a.rs
+fn get_unchecked(x: u8) -> u8 { x }
+
+### case a-generic-function-of-ours-named-unchecked | tool: 7 | change: the definition is read whatever follows its name | report: unchecked
+=== tools/a.rs
+fn get_unchecked<T>(x: T) -> T { x }
+
+### case a-call-of-a-function-of-a-library-named-unchecked | tool: - | change: calling a safe function of a library is allowed (DEC-224, A6) | report: unchecked
+=== tools/a.rs
+fn f(raw: Raw) { let _ = Raw::new_unchecked(raw, None, span); }
+
+### case an-unsafe-cell | tool: 7
+=== tools/a.rs
+use std::cell::UnsafeCell;
+
+### case a-forget | tool: 7
+=== tools/a.rs
+fn f(x: Vec<u8>) { std::mem::forget(x); }
+
+### case a-manually-drop | tool: 7
+=== tools/a.rs
+use std::mem::ManuallyDrop;
+
+### case a-raw-pointer-to-read | tool: 7
+=== tools/a.rs
+fn f(p: *const u8) {}
+
+### case a-raw-pointer-to-write | tool: 7
+=== tools/a.rs
+fn f(p: *mut u8) {}
+
+### case an-allow | tool: 7
+=== tools/a.rs
+#[allow(dead_code)]
+fn f() {}
+
+### case an-inner-allow | tool: 7
+=== tools/a.rs
+#![allow(unused)]
+
+### case an-allow-after-a-blank | tool: 7
+=== tools/a.rs
+#[ allow(dead_code)]
+fn f() {}
+
+### case an-allow-before-a-blank | tool: 7
+=== tools/a.rs
+#[allow (dead_code)]
+fn f() {}
+
+### case a-raw-allow | tool: 7
+=== tools/a.rs
+#[r#allow(dead_code)]
+fn f() {}
+
+### case an-allow-in-a-condition | tool: 7
+=== tools/a.rs
+#[cfg_attr(test, allow(dead_code))]
+fn f() {}
+
+### case an-allow-in-a-condition-over-several-lines | tool: 7
+=== tools/a.rs
+#[cfg_attr(
+    all(),
+    allow(dead_code, reason = "probe")
+)]
+fn f() {}
+
+### case an-expect-with-its-reason | tool: -
+=== tools/a.rs
+#[expect(dead_code, reason = "probe")]
+fn f() {}
+
+### case an-expect-whose-reason-is-on-another-line | tool: - | report: expect-reason
+=== tools/a.rs
+#[expect(
+    dead_code,
+    reason = "probe"
+)]
+fn f() {}
+
+### case an-expect-without-its-reason | tool: 7 | change: an expect without its reason is refused | report: expect-reason
+=== tools/a.rs
+#[expect(dead_code)]
+fn f() {}
+
+### case an-expect-without-its-reason-in-a-condition | tool: 7 | change: an expect without its reason is refused | report: expect-reason
+=== tools/a.rs
+#[cfg_attr(test, expect(unused))]
+fn f() {}
+
+### case calls-named-like-the-attribute | tool: -
+=== tools/a.rs
+fn f() {
+    policy.allow(x);
+    rules::allow(x);
+    registry.disallow(x);
+}
+fn allow(x: u8) {}
+
+### case a-call-named-like-the-attribute-after-a-comma | tool: - | change: the tokens are read: a call is no attribute
+=== tools/a.rs
+fn f() { g(a, allow(b)); }
+
+### case words-of-the-hatches-in-comments | tool: -
+=== tools/a.rs
+// unsafe, transmute, static mut x
+/// A doc comment that says unsafe.
+fn f() {}
+
+### case a-hatch-in-a-block-comment | tool: - | change: the tokens are read: a comment is no code
+=== tools/a.rs
+/* unsafe */
+fn f() {}
+
+### case a-hatch-in-a-text | tool: - | change: the tokens are read: the text of a literal is no code
+=== tools/a.rs
+const S: &str = "unsafe { }";
+
+### case a-hatch-inside-a-macro | tool: 7
+=== tools/a.rs
+macro_rules! m { () => { unsafe { g() } }; }
+
+### case an-allow-inside-a-macro | tool: 7
+=== tools/a.rs
+quote! { #[allow(dead_code)] fn f() {} }
+
+### case a-path-to-a-file-that-is-not-rust | tool: 7 | change: a path attribute aimed at a file that is not Rust | report: include-path
+=== tools/a.rs
+#[path = "data.txt"]
+mod m;
+
+### case a-path-in-a-condition-to-a-file-that-is-not-rust | tool: 7 | change: a path attribute aimed at a file that is not Rust | report: include-path
+=== tools/a.rs
+#[cfg_attr(unix, path = "data.txt")]
+mod m;
+
+### case a-path-to-rust | tool: -
+=== tools/a.rs
+#[path = "other.rs"]
+mod m;
+
+### case an-include-of-a-file-that-is-not-rust | tool: 7 | change: an include of a file that is not Rust | report: include-path
+=== tools/a.rs
+include!("table.txt");
+
+### case an-include-of-rust | tool: -
+=== tools/a.rs
+include!("part.rs");
+=== tools/part.rs
+fn g() {}
+
+### case an-ignored-file-is-not-read | tool: - | change: the check reads the files git lists, the ignored ones left out
+=== .gitignore
+/generated/
+=== generated/part.rs
+fn g() { unsafe { h() } }
+
+### case an-include-of-ignored-rust-is-read | tool: 7 | report: include-path
+=== .gitignore
+/generated/
+=== tools/a.rs
+include!("../generated/part.rs");
+=== generated/part.rs
+fn g() { unsafe { h() } }
+
+### case an-include-of-text-and-bytes | tool: -
+=== tools/a.rs
+const T: &str = include_str!("table.txt");
+const B: &[u8] = include_bytes!("table.bin");
+
+### case a-file-that-is-not-rust | tool: 7 | change: a file that does not read as Rust cannot be cleared
+=== tools/a.rs
+fn f( {
+
+### case unsafe-in-a-crate | tool: 7
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== crates/t3dd_a/src/lib.rs
+pub fn f() { unsafe { g() } }
+
+### case unsafe-in-a-boundary-crate | tool: -
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== tools/frontieres-autorisees.txt
+# The boundary crates.
+t3dd_a    a-library    plans/a.md
+=== crates/t3dd_a/src/lib.rs
+pub fn f() { unsafe { g() } }
+
+### case a-boundary-crate-that-does-not-exist | tool: 7
+=== tools/frontieres-autorisees.txt
+t3dd_absent    a-library    plans/a.md
+
+### case a-lowered-lint-in-the-configuration-of-cargo | tool: 7
+=== .cargo/config.toml
+[build]
+rustflags = ["-A", "warnings"]
+
+### case a-lowered-lint-glued-to-its-option | tool: 7
+=== .cargo/config.toml
+[target.x]
+rustflags = ["-Awarnings"]
+
+### case lints-capped | tool: 7
+=== tools/x/.cargo/config
+[build]
+rustflags = ["--cap-lints", "warn"]
+
+### case a-lowered-lint-in-a-comment | tool: -
+=== .cargo/config.toml
+# rustflags = ["-A", "warnings"]
+[build]
+rustflags = ["-Ctarget-cpu=native"]
+
+### case a-lowered-lint-in-a-configuration-named-in-capitals | tool: 7 | change: a configuration of Cargo is found whatever the case of its name | report: manifest-case
+=== .CARGO/CONFIG.TOML
+[build]
+rustflags = ["-A", "warnings"]
+
+### case a-member-that-takes-the-lints | tool: -
+=== tools/x/Cargo.toml
+[package]
+name = "x"
+
+[lints]
+workspace = true
+
+### case a-member-without-lints | tool: 7
+=== tools/x/Cargo.toml
+[package]
+name = "x"
+
+### case a-member-with-lints-of-its-own | tool: 7
+=== tools/x/Cargo.toml
+[package]
+name = "x"
+
+[lints]
+workspace = true
+
+[lints.rust]
+unsafe_code = "allow"
+
+### case a-member-with-an-empty-table-of-lints | tool: 7
+=== tools/x/Cargo.toml
+[package]
+name = "x"
+
+[lints]
+
+### case the-lints-taken-by-a-dotted-key | tool: - | change: every form of a key is the same key | report: lints-forms
+=== tools/x/Cargo.toml
+lints.workspace = true
+
+[package]
+name = "x"
+
+### case the-lints-taken-by-an-inline-table | tool: - | change: every form of a key is the same key | report: lints-forms
+=== tools/x/Cargo.toml
+lints = { workspace = true }
+
+[package]
+name = "x"
+
+### case a-package-whose-lints-are-not-inherited | tool: 7
+=== tools/x/Cargo.toml
+package.name = "probe"
+[workspace]
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+### case a-quoted-workspace-table-makes-a-workspace-without-its-lints | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+["workspace"]
+[lints]
+workspace = true
+
+### case a-quoted-key-after-a-prefix-lets-unsafe-through | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+[lints]
+workspace = true
+[workspace.'lints'.rust]
+unsafe_code = "allow"
+
+### case a-quoted-package-key-makes-a-package-that-does-not-inherit | tool: 7 | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+=== tools/x/Cargo.toml
+"package".name = "probe"
+[workspace]
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+### case a-virtual-manifest | tool: -
+=== tools/x/Cargo.toml
+[workspace]
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+### case a-member-with-tables-of-targets | tool: -
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+[lints]
+workspace = true
+[target.'cfg(feature = "]")'.dependencies]
+[target.'cfg(any(unix, windows))'.dependencies]
+
+### case a-workspace-declared-by-its-lints-alone | tool: - | change: a table workspace in any form makes a workspace | report: workspace-by-lints
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+
+[lints]
+workspace = true
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+### case a-header-inside-a-text | tool: 7 | change: what lies in a text is no header | report: header-in-text
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+description = """
+[lints]
+workspace = true
+[package.metadata.notes]
+"""
+
+### case a-byte-order-mark-before-the-manifest | tool: 7 | change: a byte order mark in front of a manifest is refused | report: byte-order-mark
+=== tools/x/Cargo.toml
+{bom}[package]
+name = "probe"
+
+[lints]
+workspace = true
+
+### case a-bench-with-its-own-lints | tool: -
+=== bench/x/Cargo.toml
+[package]
+name = "x"
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+### case a-bench-that-keeps-unsafe-by-a-table | tool: -
+=== bench/x/Cargo.toml
+[package]
+name = "x"
+
+[workspace]
+
+[lints.rust]
+unsafe_code = { level = "deny", priority = 1 }
+
+### case a-bench-that-allows-unsafe | tool: 7
+=== bench/x/Cargo.toml
+[package]
+name = "x"
+
+[workspace]
+
+[lints.rust]
+unsafe_code = "allow"
+
+### case a-bench-whose-workspace-gives-the-lints | tool: -
+=== bench/x/Cargo.toml
+[package]
+name = "x"
+
+[workspace]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[lints]
+workspace = true
+
+### case the-manifest-of-the-root-is-not-read | tool: -
+=== Cargo.toml
+[workspace]
+members = []
+
+### case a-manifest-among-the-results-of-a-bench-is-not-read | tool: -
+=== bench/x/resultats/Cargo.toml
+[package]
+name = "x"
+
+### case lints-forced-to-warn | tool: 7 | change: `--force-warn` lowers a lint level, even a `forbid` (review of LT4, F3)
+=== .cargo/config.toml
+[build]
+rustflags = ["--force-warn", "unsafe_code"]
+
+### case a-bench-whose-workspace-allows-unsafe-to-its-members | tool: 7 | change: the workspace of a bench keeps `unsafe_code` at `forbid` or `deny` for its members too (review of LT4, F5)
+=== bench/x/Cargo.toml
+[package]
+name = "x"
+
+[workspace]
+
+[workspace.lints.rust]
+unsafe_code = "allow"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+### case a-quoted-table-name-is-the-table | tool: - | change: a name in quotes is read and decoded, no longer refused for its quotes (docs/design/workspace.md, amendment 15, point 6)
+=== tools/x/Cargo.toml
+[package]
+name = "probe"
+["lints"]
+workspace = true
+
+### case a-boundary-crate-with-lints-of-its-own | tool: - | change: the manifest of a boundary crate is left to its review, as the former check left it
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== tools/frontieres-autorisees.txt
+t3dd_a    a-library    plans/a.md
+=== crates/t3dd_a/Cargo.toml
+[package]
+name = "t3dd_a"
+
+[package.metadata.t3dd]
+chantier = "P1"
+design = "plans/a.md"
+
+[lints.rust]
+unsafe_code = "allow"
+
+### case a-crate-with-lints-of-its-own | tool: 7
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== crates/t3dd_a/Cargo.toml
+[package]
+name = "t3dd_a"
+
+[package.metadata.t3dd]
+chantier = "P1"
+design = "plans/a.md"
+
+[lints.rust]
+unsafe_code = "allow"
+
+### case a-lowered-lint-in-its-long-form | tool: 7
+=== .cargo/config.toml
+[build]
+rustflags = ["--allow", "warnings"]
+
+### case an-allow-given-to-a-macro-in-brackets | tool: 7 | change: an allow given to a macro as the first thing between brackets is refused, as the former check refused it: the macro may make it an attribute (conformity review of LT4, major 1)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m![allow(dead_code)];
+
+### case an-allow-with-its-reason-given-to-a-macro-in-brackets | tool: 7 | change: an allow given to a macro between brackets is refused even with its reason (conformity review of LT4, major 1)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m![allow(dead_code, reason = "a probe")];
+
+### case an-allow-given-to-a-macro-in-parentheses | tool: 7 | change: the first element of the content of a call of a macro is read as an attribute, whatever its delimiters (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m!(allow(dead_code));
+
+### case an-allow-given-to-a-macro-in-braces | tool: 7 | change: the first element of the content of a call of a macro is read as an attribute, whatever its delimiters (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m! {
+    allow(dead_code)
+}
+
+### case an-allow-in-a-condition-given-to-a-macro | tool: 7 | change: a condition given to a macro is unfolded as in an attribute (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m![cfg_attr(all(), allow(dead_code))];
+
+### case an-expect-without-its-reason-given-to-a-macro | tool: 7 | change: an expect without its reason given to a macro is refused as the attribute it becomes (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m![expect(dead_code)];
+
+### case an-expect-with-its-reason-given-to-a-macro | tool: -
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m![expect(dead_code, reason = "a probe")];
+
+### case an-allow-after-a-comma-given-to-a-macro | tool: - | change: only the first element of the content of a macro is read as an attribute; one after a comma is read as a call, as a call named like the attribute is (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:literal, $b:meta) => { #[$b] fn g() {} } }
+m!("probe", allow(dead_code));
+
+### case a-call-named-like-the-attribute-at-the-head-of-a-macro | tool: - | change: an element whose arguments are an expression is read as a call (amendment 15, point 12)
+=== src/a.rs
+fn f(x: u8) {
+    assert!(expect(&x));
+    assert_eq!(allow(x + 1), 2);
+}
+
+### case calls-of-a-function-named-allow-between-brackets | tool: - | change: brackets that follow no call of a macro (an array, an index) are no content of a macro (amendment 15, point 12)
+=== src/a.rs
+fn f(table: &[u8], i: usize, x: u8) -> [u8; 1] {
+    let _ = table[allow(i)];
+    [allow(x)]
+}
+
+### case an-allow-followed-by-a-semicolon-given-to-a-macro | tool: 7 | change: the first element of a macro is its name and its arguments, which a token after them never hides (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta; $i:item) => { #[$a] $i } }
+m![allow(dead_code); fn g() {}];
+
+### case an-allow-followed-by-an-item-given-to-a-macro | tool: 7 | change: the first element of a macro is its name and its arguments, which a token after them never hides (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta $i:item) => { #[$a] $i } }
+m![allow(dead_code) fn g() {}];
+
+### case a-keyword-before-a-negation-is-no-macro | tool: - | change: a keyword before `!` names no macro (amendment 15, point 12)
+=== src/a.rs
+fn f(ok: bool) -> bool {
+    if !(expect(ok)) {
+        return !(allow(ok));
+    }
+    while !(expect(ok)) {}
+    match !(expect(ok)) {
+        _ => {}
+    }
+    for v in !(allow(ok)) {}
+    loop {
+        break !(allow(ok));
+    }
+    let _ = || yield !(expect(ok));
+    ok
+}
+
+### case a-path-in-a-condition-given-to-a-macro | tool: 7 | change: a condition given to a macro is read as the attribute it becomes, its path included (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] mod data; } }
+m!(cfg_attr(all(), path = "data.txt"));

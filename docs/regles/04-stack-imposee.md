@@ -18,9 +18,9 @@ moteur (DEC-010).
   est le seul langage admis en dehors de Rust, et celui des shaders du moteur (DEC-031).
 - Les bibliothèques tierces imposées par le brief restent ce qu'elles sont (meshoptimizer,
   Slang, mimalloc, Tracy sont écrits en C ou C++) : on les utilise par bindings, on n'écrit pas de C++ nous-mêmes.
-- Les scripts de lancement du dépôt sont en bash : `tools/check.sh` et
-  `tools/check-conformite.sh` (DEC-100). `tools/check.sh` reste un lanceur, sans logique
-  nouvelle, et la conformité passe en Rust (DEC-224). La logique du banc de temps de build est portée dans
+- Le seul script de lancement du dépôt est en bash : `tools/check.sh` (DEC-100, DEC-224),
+  un lanceur sans logique ; le contrôle de conformité est en Rust (`tools/conformity`,
+  commande `dev.conformity.check`, lot `core-LT4`). La logique du banc de temps de build est portée dans
   `cargo xtask` en P1 (lot `core-LT2`), et `bench/temps-de-build/measure.sh` est retiré ;
   depuis le lot `core-LT3`, chaque outil de `cargo xtask` est une commande du domaine `dev`
   (`cargo xtask call dev.build_time.run_series`, par exemple), et l'étape `bench` de
@@ -151,10 +151,10 @@ résolution change avec le temps.
 
 | Interdit | Vérification |
 |----------|--------------|
-| Toute dépendance GPL, LGPL, MPL ou CDLA, directe ou transitive : toute licence absente de la liste blanche (DEC-061) | `cargo deny check bans licenses sources` (étape `deny` de `tools/check.sh`) et la section « Licences » de `tools/check-conformite.sh`, configuration `deny.toml`, avant chaque fusion de lot et en CI |
-| Tout code repris d'Unreal | règle n°1, relecture de conformité, `tools/check-conformite.sh` |
-| C++ ou script visuel dans les projets | `tools/check-conformite.sh` refuse les fichiers C et C++ dans le dépôt |
-| Tout nom venu d'Unreal dans le moteur | `tools/check-conformite.sh`, contrôle du vocabulaire |
+| Toute dépendance GPL, LGPL, MPL ou CDLA, directe ou transitive : toute licence absente de la liste blanche (DEC-061) | `cargo deny check bans licenses sources` (étape `deny` de `tools/check.sh`), configuration `deny.toml`, avant chaque fusion de lot et en CI |
+| Tout code repris d'Unreal | règle n°1, relecture de conformité, contrôle de conformité (`tools/check.sh conformity`) |
+| C++ ou script visuel dans les projets | le contrôle de conformité (`tools/check.sh conformity`) refuse les fichiers C et C++ dans le dépôt |
+| Tout nom venu d'Unreal dans le moteur | contrôle de conformité (`tools/check.sh conformity`), section du vocabulaire |
 
 ## Ajouter ou changer une dépendance
 

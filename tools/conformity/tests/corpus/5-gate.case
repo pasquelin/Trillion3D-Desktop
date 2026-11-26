@@ -1,0 +1,140 @@
+# Section 5, the validation gate: no code in a crate while its design is not validated. The
+# designs of these cases lie outside docs/design/, which the section of the structure reads.
+# `=== crate <name> <work package> <design>` writes a crate whose manifest takes the lints of
+# the workspace and adds its row to tools/crates.tsv; `=== design <path> <status>` writes a
+# design whose validation block says `VALIDÉ` or `SOUMIS`, and whose head says `AMENDÉ` for
+# the status `amended`.
+
+### case a-crate-with-code-and-a-validated-design | tool: -
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md validated
+=== crates/t3dd_a/src/lib.rs
+pub fn f() {}
+
+### case a-crate-with-code-and-a-submitted-design | tool: 5
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md submitted
+=== crates/t3dd_a/src/lib.rs
+pub fn f() {}
+
+### case a-crate-with-code-and-an-amended-design | tool: 5
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md amended
+=== crates/t3dd_a/src/lib.rs
+pub fn f() {}
+
+### case a-crate-with-code-and-no-design | tool: 5
+=== crate t3dd_a P1 -
+=== crates/t3dd_a/src/lib.rs
+pub fn f() {}
+
+### case a-crate-with-code-and-a-design-that-is-missing | tool: 5
+=== crate t3dd_a P1 plans/absent.md
+=== crates/t3dd_a/src/lib.rs
+pub fn f() {}
+
+### case a-crate-with-shader-code-and-a-submitted-design | tool: 5
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md submitted
+=== crates/t3dd_a/shaders/a.slang
+float4 main() {}
+
+### case a-crate-with-comments-only | tool: -
+=== crate t3dd_a P1 plans/a.md
+=== design plans/a.md submitted
+=== crates/t3dd_a/src/lib.rs
+//! Empty until its design is validated.
+
+// Nothing yet.
+
+### case the-crate-of-p0-is-exempt | tool: -
+=== crate t3dd_profiling P0 plans/a.md
+=== design plans/a.md submitted
+=== crates/t3dd_profiling/src/lib.rs
+pub fn f() {}
+
+### case another-crate-moved-to-p0 | tool: 5
+=== crate t3dd_a P0 plans/a.md
+=== design plans/a.md validated
+
+### case a-crate-missing-from-the-table | tool: 5
+=== crates/t3dd_a/Cargo.toml
+[package]
+name = "t3dd_a"
+
+[package.metadata.t3dd]
+chantier = "P1"
+design = "plans/a.md"
+
+[lints]
+workspace = true
+
+### case a-manifest-that-says-another-work-package | tool: 5
+=== tools/crates.tsv
+# name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
+t3dd_a{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
+=== crates/t3dd_a/Cargo.toml
+[package]
+name = "t3dd_a"
+
+[package.metadata.t3dd]
+chantier = "P2"
+design = "plans/a.md"
+
+[lints]
+workspace = true
+
+### case a-crate-listed-twice | tool: 5
+=== tools/crates.tsv
+# name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
+t3dd_a{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
+t3dd_a{tab}P2{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
+
+### case the-table-is-missing | tool: 5
+=== delete tools/crates.tsv
+
+### case a-work-package-followed-by-a-comment | tool: - | change: the manifest is read as TOML: a comment after a value is no part of it
+=== tools/crates.tsv
+# name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
+t3dd_a{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
+=== crates/t3dd_a/Cargo.toml
+[package]
+name = "t3dd_a"
+
+[package.metadata.t3dd]
+chantier = "P1" # the work package
+design = "plans/a.md"
+
+[lints]
+workspace = true
+
+### case the-keys-of-the-gate-in-an-inline-table | tool: - | change: the manifest is read as TOML: every form of a key is the same key | report: lints-forms
+=== tools/crates.tsv
+# name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
+t3dd_a{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
+=== crates/t3dd_a/Cargo.toml
+[package]
+name = "t3dd_a"
+metadata.t3dd = { chantier = "P1", design = "plans/a.md" }
+
+[lints]
+workspace = true
+
+### case a-manifest-whose-name-differs-by-its-case | tool: 5,7 | change: a manifest is found whatever the case of its name, and its lints are read | report: manifest-case
+=== crates/t3dd_a/cargo.toml
+[package]
+name = "t3dd_a"
+
+### case a-row-of-the-table-without-its-work-package | tool: 5 | change: a row without its work package is no row of the crate, as the former script read it (review of LT4, F1)
+=== tools/crates.tsv
+# name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
+t3dd_a{tab}{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
+=== crates/t3dd_a/Cargo.toml
+[package]
+name = "t3dd_a"
+
+[package.metadata.t3dd]
+design = "plans/a.md"
+
+[lints]
+workspace = true

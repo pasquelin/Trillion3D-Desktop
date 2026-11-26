@@ -156,7 +156,7 @@ Tu ne combles pas le trou par une supposition :
 - [ ] les techniques MUST du chantier sont appliquées ou déclarées en écart ;
 - [ ] les alternatives rejetées sont argumentées ;
 - [ ] les lots ne partagent aucun fichier ;
-- [ ] `tools/check-conformite.sh` passe ;
+- [ ] le contrôle de conformité passe (`tools/check.sh conformity`) ;
 - [ ] le bloc « Validation » est vide.
 
 ## Ce que tu rends

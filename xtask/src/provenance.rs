@@ -748,8 +748,8 @@ fn recorded_environment(home: Option<&Path>) -> Vec<(String, String)> {
 }
 
 /// `text` with every mention of the home directory `home` written as [`HOME_LABEL`]: the
-/// home itself, ended by the end of a path (`/Users/ann` is not mentioned in
-/// `/Users/anne`). The home is first written plainly: no final separator, no separator
+/// home itself, ended by the end of a path (the home of `ann` is not mentioned in the home of
+/// `anne`). The home is first written plainly: no final separator, no separator
 /// doubled after the first character, its separators kept as written. A home that is the
 /// root of the file system, empty, or none, leaves the text as it is.
 pub fn without_home(text: &str, home: Option<&Path>) -> String {
@@ -917,16 +917,22 @@ mod tests {
 
     #[test]
     fn writes_no_home_directory() {
-        let home = Some(Path::new("/Users/ann"));
+        let users = crate::test_support::users_folder();
+        let ann = format!("{users}/ann");
+        let home = Some(Path::new(&ann));
         assert_eq!(
-            without_home("-L /Users/ann/lib:/Users/anne/lib /Users/ann", home),
-            "-L <home>/lib:/Users/anne/lib <home>"
+            without_home(&format!("-L {ann}/lib:{users}/anne/lib {ann}"), home),
+            format!("-L <home>/lib:{users}/anne/lib <home>")
         );
         assert_eq!(without_home("/opt/x", home), "/opt/x");
         // A home written with a final separator, or a doubled one, is the same home.
-        for written in ["/Users/ann/", "/Users//ann", "/Users/ann//"] {
+        for written in [
+            format!("{ann}/"),
+            format!("{users}//ann"),
+            format!("{ann}//"),
+        ] {
             assert_eq!(
-                without_home("/Users/ann/lib", Some(Path::new(written))),
+                without_home(&format!("{ann}/lib"), Some(Path::new(&written))),
                 "<home>/lib",
                 "{written}"
             );

@@ -1,0 +1,162 @@
+# Section 3, documentation: no C, C++ or shader block, no marker of the studied engine's code,
+# no path of its source in docs/; no code block in a spec; no local path in any file.
+
+### case a-cpp-block | tool: 3
+=== docs/notes/a.md
+```cpp
+int x;
+```
+
+### case a-c-block | tool: 3
+=== docs/notes/a.md
+```c
+int x;
+```
+
+### case a-shader-block-with-blanks | tool: 3
+=== docs/notes/a.md
+  ```hlsl
+x
+```
+
+### case a-block-of-the-studied-shaders | tool: 3
+=== docs/notes/a.md
+```{source-extension:3}
+x
+```
+
+### case a-rust-block | tool: -
+=== docs/notes/a.md
+```rust
+fn f() {}
+```
+
+### case a-block-in-capitals | tool: -
+=== docs/notes/a.md
+```C
+x
+```
+
+### case a-block-with-words-after-its-language | tool: -
+=== docs/notes/a.md
+```cpp like this
+x
+```
+
+### case an-include-directive | tool: 3
+=== docs/notes/a.md
+#include <vector>
+
+### case an-include-directive-with-blanks | tool: 3
+=== docs/notes/a.md
+# include "file.hpp"
+
+### case the-word-include-alone | tool: -
+=== docs/notes/a.md
+# include the list below
+
+### case a-reflection-marker | tool: 3
+=== docs/notes/a.md
+{marker:0}Abcd)
+
+### case a-property-marker | tool: 3
+=== docs/notes/a.md
+{marker:2}Visible)
+
+### case a-body-marker | tool: 3
+=== docs/notes/a.md
+{marker:4}
+
+### case a-text-marker | tool: 3
+=== docs/notes/a.md
+{marker:5}x")
+
+### case a-source-folder | tool: 3
+=== docs/notes/a.md
+see {folder:0}/x
+
+### case a-runtime-folder | tool: 3
+=== docs/notes/a.md
+see {folder:1}Core
+
+### case a-source-file | tool: 3
+=== docs/notes/a.md
+see Thing.{source-extension:0} here
+
+### case a-shader-file-name | tool: 3
+=== docs/notes/a.md
+see Thing.{source-extension:3}
+
+### case a-header-file | tool: 3
+=== docs/notes/a.md
+see Thing.h, then
+
+### case a-short-header-name | tool: -
+=== docs/notes/a.md
+see x.h here
+
+### case an-extension-alone | tool: -
+=== docs/notes/a.md
+files ending in .cpp
+
+### case a-local-path-in-the-documentation | tool: 3
+=== docs/notes/a.md
+see {home}/ann/notes
+
+### case a-local-path-of-linux | tool: 3
+=== docs/notes/a.md
+see {home-linux}/ann/notes
+
+### case a-local-path-of-windows | tool: 3
+=== docs/notes/a.md
+see {home-windows}\ann
+
+### case a-local-path-in-the-rules-for-the-agents | tool: 3
+=== docs/notes/a.md
+x
+=== AGENTS.md
+see {home}/ann/x
+
+### case a-local-path-in-the-code | tool: 3 | change: a local path is refused in every file | report: local-paths
+=== src/a.rs
+const P: &str = "{home}/ann/x";
+
+### case a-local-path-in-a-study | tool: 3,4 | change: a study of Trillion3D carries its note | report: studies
+=== docs/references/trillion3d-x.md
+# Study
+
+see {home}/ann/x
+
+### case a-home-folder-without-a-user | tool: -
+=== docs/notes/a.md
+the folder {home}/ holds the homes
+
+### case a-code-block-in-a-spec | tool: 3
+=== docs/specs/more/a.md
+```
+x
+```
+
+### case an-identifier-of-the-studied-form-is-a-warning | tool: -
+=== docs/specs/more/a.md
+the type FAbcd, and {identifier-allowed:0}
+
+### case a-local-path-that-ends-a-text | tool: 3 | change: a home followed by a quote or by the end of the line is a local path (review of LT4, F8) | report: local-paths
+=== src/a.rs
+const ROOT: &str = "{home}/ann";
+
+### case a-local-path-that-ends-the-line | tool: 3 | change: a home followed by a quote or by the end of the line is a local path (review of LT4, F8) | report: local-paths
+=== docs/notes/a.md
+the folder is {home-linux}/ann
+
+### case a-local-path-of-windows-in-a-text | tool: 3 | change: the home of Windows written with doubled separators is a local path (review of LT4, F8) | report: local-paths
+=== src/a.rs
+const ROOT: &str = "{home-windows-doubled}\\ann";
+
+### case code-blocks-markers-and-source-paths-outside-the-documentation | tool: - | change: the code blocks, the markers and the paths of the studied engine's source are refused in `docs/` only
+=== bench/x/README.md
+```cpp
+int x;
+```
+{marker:0}Abcd)
+see {folder:0}

@@ -12,7 +12,7 @@ Avant toute chose, lis `AGENTS.md`, `docs/regles/` en entier, puis ton brief com
 
 Rappels non négociables :
 
-- Commence par `tools/check-conformite.sh`, puis relis : l'outil ne voit ni une traduction
+- Commence par `tools/check.sh conformity`, puis relis : l'outil ne voit ni une traduction
   déguisée ni un design creux.
 - Tu rends les écarts du plus grave au moins grave, avec le fichier, la ligne, la règle
   enfreinte et ce qui est attendu.

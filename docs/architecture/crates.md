@@ -4,15 +4,15 @@
 > squelette existe. Chaque design peut l'amender : ajouter, fusionner, scinder ou
 > renommer une crate, dans sa section « Architecture ».
 >
-> Fichier produit par `tools/gen-carte-crates.sh` à partir de `tools/crates.tsv` :
-> ne pas le modifier à la main.
+> Fichier produit par la commande `dev.crate_map.generate` à partir de `tools/crates.tsv` :
+> ne pas le modifier à la main ; son texte vit dans `tools/conformity/templates/crate-map.md`.
 
 ## Principes
 
 Ils répondent à D14 (temps de compilation) et à la spec `modules-et-build`.
 
 - **Petites crates**, une responsabilité chacune, préfixe `t3dd_`.
-- **Six couches.** Une crate ne dépend que de crates de sa couche ou d'une couche
+- **En couches.** Une crate ne dépend que de crates de sa couche ou d'une couche
   inférieure. Aucun cycle, aucune exception tolérée.
 - **Pas de générique dans une API publique entre crates**, sauf justification dans un
   design : c'est ce qui garde les recompilations locales.
@@ -174,7 +174,7 @@ P0 crée en plus une crate d'outillage `xtask` (mesure du temps de build), hors 
 1. Le besoin est écrit dans un design, section « Architecture », avec la couche visée.
 2. Après validation du design : ajouter la ligne dans `tools/crates.tsv`, puis lancer
    `cargo xtask call dev.crate_skeleton.create`, qui crée la crate sans toucher aux existantes, et
-   `tools/gen-carte-crates.sh`, qui régénère ce fichier.
+   `cargo xtask call dev.crate_map.generate`, qui régénère ce fichier.
 
 Renommer ou supprimer une crate se fait à la main, dans le même commit que la mise à jour
 de `tools/crates.tsv`.
