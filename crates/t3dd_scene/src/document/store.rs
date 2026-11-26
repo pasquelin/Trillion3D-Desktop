@@ -369,8 +369,8 @@ pub struct Document {
     pub(crate) waste: Waste,
     /// The buffers of the changes and the lookups.
     pub(crate) work: Work,
-    /// A buffer is built again after a change when its dead room times this factor passes its
-    /// whole length (`scene.documents.compact_dead_factor`).
+    /// A buffer is built again after a change when it has dead room and its length passes
+    /// this factor times its live room (`scene.documents.compact_dead_factor`).
     pub(crate) compact_dead_factor: u32,
     /// The steps of the walks that the tests count: siblings walked, entries of a buffer
     /// compacted, values walked for the references of a removal.

@@ -17,8 +17,9 @@ use crate::settings::build::{build_count, refusal_bytes};
 /// The key of the build setting of the window of ancestors, as its error names it.
 const ANCESTOR_WINDOW_KEY: &str = "scene.query.ancestor_window";
 
-/// Setting bound (scene.query.ancestor_window): the fewest ancestors a window holds.
-pub const QUERY_ANCESTOR_WINDOW_LEAST: u32 = 1;
+/// Setting bound (scene.query.ancestor_window): the fewest ancestors a window holds; below,
+/// it would spare a few tens of bytes of stack, and a deep path would cost its depth squared.
+pub const QUERY_ANCESTOR_WINDOW_LEAST: u32 = 16;
 
 /// Setting bound (scene.query.ancestor_window): the most ancestors a window holds, the length
 /// of an array on the stack of a lookup.
@@ -157,12 +158,14 @@ pub struct SceneDiffSettings {
 #[reflect(name = "scene.query_settings", version = 1, default)]
 #[settings(domain = "scene.query", group = none)]
 pub struct SceneQuerySettings {
-    /// The ancestors a readable path is written from at a time, held on the stack: a deeper
-    /// object takes one walk up per window. The path is the same whatever the window; only
-    /// the count of walks changes.
+    /// The ancestors a readable path is written from at a time, held on the stack. A path that
+    /// fits the window takes one walk up from its object; past it, each further window takes
+    /// one more, so the cost grows as the depth squared over twice the window. The path is the
+    /// same whatever the window. The window takes four bytes of stack per ancestor, the index
+    /// of a record: four times the window this build was compiled with.
     #[reflect(range(QUERY_ANCESTOR_WINDOW_LEAST..=QUERY_ANCESTOR_WINDOW_MOST), unit = "count(ancestors)")]
     #[setting(default = QUERY_ANCESTOR_WINDOW_DEFAULT, machine = none,
-              origin = "reasoning: a path deeper than 64 objects is rare; the window costs 256 bytes of stack",
+              origin = "reasoning: the hierarchy of a scene nearly always holds in 64 levels, so one walk up per path written, for four bytes of stack per ancestor",
               writer = author,
               takes_effect = build(reason = "the window is the length of an array on the stack of a lookup"))]
     pub ancestor_window: u32,
@@ -206,6 +209,8 @@ mod tests {
         Address, EntryValue, FileLayer, FileOrigin, FilePosition, Lookup, ParsedSettingsFile,
         SettingValue, SettingsBuilder, SettingsError, SettingsRegistry,
     };
+
+    use t3dd_reflect::{NumericRange, Reflected, TypeDesc};
 
     use super::*;
     use crate::compose::{CatalogLimits, ComposeError, DocumentCatalog, ResolveLimits};
@@ -330,19 +335,40 @@ mod tests {
         Ok(())
     }
 
+    /// The least value the declaration of the field `field` of `desc` admits.
+    fn least(desc: &TypeDesc, field: &str) -> Result<u64, &'static str> {
+        match desc
+            .fields
+            .iter()
+            .find(|declared| declared.name == field)
+            .and_then(|declared| declared.range)
+        {
+            Some(NumericRange::Unsigned { min, .. }) => Ok(min),
+            _ => Err("a field of unsigned bounds"),
+        }
+    }
+
     #[test]
     fn the_catalog_follows_its_settings() -> Outcome {
+        // The least values the declarations admit, and one more for the room.
+        let desc = SceneDocumentsSettings::TYPE_DESC;
+        let capacity = u32::try_from(least(desc, "capacity")? + 1)?;
+        let limit = u32::try_from(least(desc, "limit")?)?;
         let mut settings = SceneDocumentSettings::default();
-        settings.documents.capacity = 16;
-        settings.documents.limit = 2;
+        settings.documents.capacity = capacity;
+        settings.documents.limit = limit;
         let mut catalog = DocumentCatalog::new(CatalogLimits::from_settings(&settings));
-        assert_eq!(catalog.capacity(), 16);
-        let key = |rank: u64| DocumentKey(StableId::from_parts(1, rank));
-        catalog.open(key(1))?;
-        catalog.open(key(2))?;
+        assert_eq!(catalog.capacity(), capacity);
+        let key = |rank: u32| DocumentKey(StableId::from_parts(1, u64::from(rank)));
+        for rank in 0..limit {
+            catalog.open(key(rank))?;
+        }
         assert_eq!(
-            catalog.open(key(3)),
-            Err(ComposeError::TooManyDocuments { count: 2, limit: 2 })
+            catalog.open(key(limit)),
+            Err(ComposeError::TooManyDocuments {
+                count: limit,
+                limit
+            })
         );
         let defaults = DocumentCatalog::new(CatalogLimits::default());
         assert_eq!(defaults.capacity(), 1_024);
@@ -375,20 +401,30 @@ mod tests {
         let mut reader = SyntaxReader::new();
         let mut before = SourceTree::new();
         reader.read("format = \"t3dd.scene.v1\"\n", &mut before)?;
+        // The least page the declaration admits, and one object more than it.
+        let max_entries = least(SceneDiffSettings::TYPE_DESC, "max_entries")?;
+        let added = max_entries + 1;
+        let mut text = String::from("format = \"t3dd.scene.v1\"\n");
+        for rank in 0..added {
+            text.push_str(&format!(
+                "\n[[object]]\nid = \"0000000000000001-{:016x}\"\norder = \"a0\"\n",
+                rank + 1
+            ));
+        }
         let mut after = SourceTree::new();
-        reader.read(
-            "format = \"t3dd.scene.v1\"\n\n[[object]]\nid = \"0000000000000001-0000000000000001\"\norder = \"a0\"\n\n[[object]]\nid = \"0000000000000001-0000000000000002\"\norder = \"a1\"\n",
-            &mut after,
-        )?;
+        reader.read(&text, &mut after)?;
         let mut settings = SceneDocumentSettings::default();
-        settings.diff.max_entries = 1;
+        settings.diff.max_entries = max_entries;
         let window = DiffWindow::from_settings(&settings);
         let mut given = 0;
         let report = SceneDiff::new().diff(&before, &after, window, &mut |_| given += 1);
-        assert_eq!((report.total, report.given, given), (2, 1, 1));
-        assert_eq!(report.next(window), Some(1));
+        assert_eq!(
+            (report.total, report.given, given),
+            (added, max_entries, max_entries)
+        );
+        assert_eq!(report.next(window), Some(max_entries));
         let all = SceneDiff::new().diff(&before, &after, DiffWindow::default(), &mut |_| {});
-        assert_eq!((all.total, all.given), (2, 2));
+        assert_eq!((all.total, all.given), (added, added));
         Ok(())
     }
 

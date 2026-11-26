@@ -34,7 +34,8 @@ use crate::format::syntax::value::{NONE, to_u32};
 pub const MAX_SIDES: usize = 3;
 
 /// Fixed (structure): the trees a comparison aligns, the first and the second.
-pub const COMPARED_SIDES: usize = 2;
+#[cfg(feature = "engine")]
+pub(crate) const COMPARED_SIDES: usize = 2;
 
 /// Fixed (structure): the most texts that name a table: the path, kind, object, component and
 /// field of a conflict of a merge.

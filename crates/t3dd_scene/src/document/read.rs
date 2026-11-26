@@ -26,7 +26,7 @@ use crate::format::{
 };
 use crate::identity::is_order_key;
 use crate::migrate::MigrationRegistry;
-use crate::settings::SceneDocumentSettings;
+use crate::settings::{SceneDocumentSettings, SceneSourceKeySettings};
 
 /// The keys an object record holds whole: an object with these keys only, uncommented, keeps
 /// nothing by syntax.
@@ -50,8 +50,13 @@ pub struct DocumentLimits {
 impl DocumentLimits {
     /// The bounds `settings` give.
     pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
+        Self::of(&settings.source_key)
+    }
+
+    /// The bounds `source_key` gives.
+    fn of(source_key: &SceneSourceKeySettings) -> Self {
         Self {
-            source_key_max_bytes: settings.source_key.max_bytes,
+            source_key_max_bytes: source_key.max_bytes,
         }
     }
 }
@@ -59,7 +64,7 @@ impl DocumentLimits {
 impl Default for DocumentLimits {
     /// The bounds of the declared defaults.
     fn default() -> Self {
-        Self::from_settings(&SceneDocumentSettings::default())
+        Self::of(&SceneSourceKeySettings::default())
     }
 }
 

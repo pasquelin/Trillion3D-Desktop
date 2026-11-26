@@ -1,8 +1,8 @@
 //! The reading of a numeric build setting of the scene (docs/design/reglages.md §3.13,
 //! amendment 19 point 10): a whole number read at compile time from the configuration of
 //! Cargo of the project, by `option_env!`, its default when the variable is absent. A value
-//! that is not a whole number, or that lies outside its bounds, stops the build, and the
-//! error names the setting, the value and its bounds.
+//! outside its bounds stops the build, and the error names the setting, the value and its
+//! bounds; a text that is not a whole number stops it too, and the error names the setting.
 
 /// Fixed (math): the base of the decimal numbers a build setting is written in.
 const DECIMAL_BASE: u32 = 10;

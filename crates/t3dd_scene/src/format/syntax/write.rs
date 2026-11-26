@@ -57,7 +57,7 @@ pub fn shard_of(id: StableId, shard_count: u32) -> u32 {
     x ^= x >> 27;
     x = x.wrapping_mul(SHARD_MIX_B);
     x ^= x >> 31;
-    // Zero gives one, so no shard but the first: the mask of a count that is not one.
+    // A count of zero gives a mask of zero: every object goes to the first shard.
     let mask = u64::from(shard_count.next_power_of_two() - 1);
     u32::try_from(x & mask).unwrap_or_default()
 }

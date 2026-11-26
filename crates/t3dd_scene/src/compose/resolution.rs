@@ -21,7 +21,7 @@ use crate::compose::overrides::{
 use crate::document::values::{Level, ValueReader};
 use crate::document::walk::{each_handle_at, holds_entities, map_handles};
 use crate::document::{Document, DocumentKey, ObjectSlot};
-use crate::format::syntax::scalars::write_key;
+use crate::format::syntax::scalars::{push_ascii, write_key};
 use crate::format::syntax::{SourceTree, TableKind};
 use crate::format::{ComponentWriter, EntityIds, Remarks};
 use crate::identity::derived_id;
@@ -1410,9 +1410,7 @@ impl DecodedTexts {
 pub(crate) fn push_decimal(length: usize, out: &mut String) {
     let mut digits = [0_u8; DECIMAL_64_BYTES];
     let written = write_unsigned_decimal(u64::try_from(length).unwrap_or(u64::MAX), &mut digits);
-    for &digit in digits.get(..written).unwrap_or_default() {
-        out.push(char::from(digit));
-    }
+    push_ascii(digits.get(..written).unwrap_or_default(), out);
 }
 
 /// An object of a resolution, the document its origin lies in, and the open sources.

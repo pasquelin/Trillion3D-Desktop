@@ -14,7 +14,7 @@ use t3dd_command::DocumentId;
 use crate::compose::ComposeError;
 use crate::document::DocumentKey;
 use crate::format::syntax::value::to_u32;
-use crate::settings::SceneDocumentSettings;
+use crate::settings::{SceneDocumentSettings, SceneDocumentsSettings};
 
 /// Fixed (structure): what the room of the catalog is multiplied by when it is full, the
 /// doubling of §3.10: the growth costs a constant per opening, amortized.
@@ -33,9 +33,14 @@ pub struct CatalogLimits {
 impl CatalogLimits {
     /// The bounds `settings` give.
     pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
+        Self::of(&settings.documents)
+    }
+
+    /// The bounds `documents` give.
+    fn of(documents: &SceneDocumentsSettings) -> Self {
         Self {
-            capacity: settings.documents.capacity,
-            limit: settings.documents.limit,
+            capacity: documents.capacity,
+            limit: documents.limit,
         }
     }
 }
@@ -43,7 +48,7 @@ impl CatalogLimits {
 impl Default for CatalogLimits {
     /// The bounds of the declared defaults.
     fn default() -> Self {
-        Self::from_settings(&SceneDocumentSettings::default())
+        Self::of(&SceneDocumentsSettings::default())
     }
 }
 
@@ -82,7 +87,8 @@ pub struct DocumentCatalog {
 impl DocumentCatalog {
     /// A catalog with room for `limits.capacity` documents, reserved now.
     pub fn new(limits: CatalogLimits) -> Self {
-        // Not a bound of the setting (its least is 16): a room of none would never double.
+        // Not a bound of the setting, which admits no room of none: such a room would never
+        // double.
         let capacity = limits.capacity.max(1);
         let room = capacity as usize;
         let mut by_key = FastMap::default();

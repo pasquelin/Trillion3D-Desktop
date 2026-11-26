@@ -22,8 +22,8 @@ use crate::format::syntax::tree::{SourceTree, Span32, TableKind, ValueShape};
 use crate::format::syntax::value::to_u32;
 use crate::format::translate::EntityIds;
 
-/// Fixed (math): the axes of a position in the world, as the walk of the reflection gives one.
-pub(crate) const WORLD_AXES: usize = 3;
+/// The axes of a position in the world, as the walk of the reflection gives one.
+pub(crate) const WORLD_AXES: usize = t3dd_math::AXES;
 
 /// The width in bits of a float of 32 bits, as the walk of the reflection says it.
 const F32_BITS: u32 = u8::BITS * size_of::<f32>() as u32;

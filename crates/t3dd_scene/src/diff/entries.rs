@@ -30,7 +30,7 @@ use crate::format::syntax::SyntaxReader;
 use crate::format::syntax::tree::{
     ADDRESS_KEYS, COMPONENT, Entry, FIELD, ObjectNode, SourceTree, TARGET, Table, TableKind,
 };
-use crate::settings::SceneDocumentSettings;
+use crate::settings::{SceneDiffSettings, SceneDocumentSettings};
 
 /// What a difference is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -207,10 +207,15 @@ impl DiffWindow {
 
     /// The first page that `settings` bound (`scene.diff.max_entries`).
     pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
+        Self::of(&settings.diff)
+    }
+
+    /// The first page `diff` bounds.
+    fn of(diff: &SceneDiffSettings) -> Self {
         Self {
             skip: 0,
             // The registry admits no zero; a set made by hand with one gets the least page.
-            limit: NonZeroU64::new(settings.diff.max_entries).unwrap_or(NonZeroU64::MIN),
+            limit: NonZeroU64::new(diff.max_entries).unwrap_or(NonZeroU64::MIN),
         }
     }
 
@@ -222,7 +227,7 @@ impl DiffWindow {
 impl Default for DiffWindow {
     /// The first page of the declared default of `scene.diff.max_entries`.
     fn default() -> Self {
-        Self::from_settings(&SceneDocumentSettings::default())
+        Self::of(&SceneDiffSettings::default())
     }
 }
 

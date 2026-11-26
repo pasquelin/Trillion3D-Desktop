@@ -188,7 +188,7 @@ fn read_exponent(text: &[u8]) -> i32 {
 }
 
 /// Pushes ASCII digits.
-fn push_ascii(bytes: &[u8], out: &mut String) {
+pub(crate) fn push_ascii(bytes: &[u8], out: &mut String) {
     for &byte in bytes {
         out.push(char::from(byte));
     }

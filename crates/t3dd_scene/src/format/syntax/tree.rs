@@ -915,22 +915,39 @@ fn table_rank(kind: TableKind) -> u8 {
     }) as u8
 }
 
-/// The key of an override, a track, a removed object that names the object aimed at.
+/// Fixed (format): the key of an override, a track, a removed object that names the object
+/// aimed at.
 pub(crate) const TARGET: &str = "target";
 
-/// The key of an override or a track that names the component it changes.
+/// Fixed (format): the key of an override or a track that names the component it changes.
 pub(crate) const COMPONENT: &str = "component";
 
-/// The key of an override or a track that names the field it changes.
+/// Fixed (format): the key of an override or a track that names the field it changes.
 pub(crate) const FIELD: &str = "field";
 
-/// Fixed (format): the texts by which an override, a track or a removed object is ordered and
-/// merged: its target, its component and its field.
-const ADDRESS_TEXTS: usize = 3;
+/// Fixed (format): the key of an override that gives the new value of its field.
+#[cfg(feature = "engine")]
+pub(crate) const VALUE: &str = "value";
 
-/// The keys of those texts, in their order: the one list of them, which the comparison reads
-/// too.
-pub(crate) const ADDRESS_KEYS: [&str; ADDRESS_TEXTS] = [TARGET, COMPONENT, FIELD];
+/// Fixed (format): the key of an override that adds its component, with its value.
+#[cfg(feature = "engine")]
+pub(crate) const ADD: &str = "add";
+
+/// Fixed (format): the key of an override that removes its component, or its object.
+#[cfg(feature = "engine")]
+pub(crate) const REMOVE: &str = "remove";
+
+/// Fixed (format): the key of an override that gives its object a new parent.
+#[cfg(feature = "engine")]
+pub(crate) const PARENT: &str = "parent";
+
+/// The keys by which an override, a track or a removed object is ordered and merged, in
+/// their order: its target, its component and its field; the one list of them, which the
+/// comparison reads too.
+pub(crate) const ADDRESS_KEYS: &[&str] = &[TARGET, COMPONENT, FIELD];
+
+/// The texts of those keys a table holds.
+const ADDRESS_TEXTS: usize = ADDRESS_KEYS.len();
 
 /// What the order of the tables compares.
 #[derive(Clone, Copy, Debug)]
@@ -988,7 +1005,7 @@ impl TableKeys<'_> {
             if let Some(slot) = found
                 .iter_mut()
                 .zip(ADDRESS_KEYS)
-                .find_map(|(slot, known)| (known == key).then_some(slot))
+                .find_map(|(slot, &known)| (known == key).then_some(slot))
             {
                 *slot = entry.value;
             }
