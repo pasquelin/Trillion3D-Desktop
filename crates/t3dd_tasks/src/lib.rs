@@ -39,15 +39,32 @@ mod wait;
 #[cfg(test)]
 mod wake_model;
 
+pub use commands::{
+    AudioFallback, AutoOff, AutoOnOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
+    FrameHelps, GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, SYSTEM_RESUMED,
+    ServiceClass, ServiceHelps, SimulateArgs, SimulatedLevel, TASK_MODULE, TASK_SET, THROTTLED,
+    TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
+    TaskEditorSettings, TaskEventWords, TaskEvents, TaskPanicSettings, TaskPerfHintSettings,
+    TaskPortsSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
+    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskStackSettings, TaskStealSettings,
+    TaskTestSettings, TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings,
+    ThrottleEvents, UNTHROTTLED, WakeChoice, declare_sets, service_class_rule, task_codes,
+};
 pub use counters::Counter;
+pub use diagnostics::{
+    AbsentEntry, CounterValue, DomainEntry, EnergyEntry, GraphEntry, GraphList, GraphReport,
+    LaneEntry, LaneList, LevelEntry, LevelMeasureEntry, NodeEntry, ProbeEntry, SchedulerHandle,
+    StatusReport, SuspendedEntry, ThreadEntry, ThreadList, TimerEntry, TimerList, TopologyReport,
+    WorkerEntry, WorkerList, WorkerRuleEntry,
+};
 pub use fixed::{TaskKind, TaskPayload, TaskTraits};
 pub use graph::{
     AccessKey, AccessSet, BindError, BindRefused, BoundGraph, CompiledGraph, CompletionPort,
     Determinism, ExclusiveOutcome, ExclusiveTask, FrameTask, GpuVariantId, GraphConfig, GraphError,
-    GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS, MOST_NODES, MilestoneRef,
-    ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec, OrderConstraint,
-    PanicPolicy, PlanInput, PortId, RunInput, RunOutcome, RunRefused, RunReport, RunTicket,
-    SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
+    GraphSlot, GraphSpec, InstallRefused, MOST_BLOCKS, MOST_GRAPHS, MOST_NODES, MOST_ROWS,
+    MilestoneRef, ModulePresence, NodeId, NodeKind, NodeOrigin, NodeReading, NodeSpec,
+    OrderConstraint, PanicPolicy, PlanInput, PortId, RunInput, RunOutcome, RunRefused, RunReport,
+    RunTicket, SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
 };
 pub use job::{
     JOB_SLOTS_LEAST, JOB_SLOTS_MAX, JOB_SLOTS_MIN, JOB_SLOTS_PER_PARTICIPANT, JobConfig, JobHandle,
@@ -59,14 +76,19 @@ pub use local::WorkerLocal;
 pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{
     ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, Choice, Count,
-    DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL, FIXED_TASKS_MIN,
+    DEFAULT_FACTOR_MARGIN, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION,
+    DEFAULT_REREAD_INTERVAL, DEFAULT_REREAD_INTERVAL_MS, FIXED_TASKS_MIN,
     FIXED_TASKS_PER_PARTICIPANT, Family, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
     GLOBAL_SLOTS_PER_PARTICIPANT, Hysteresis, LevelMeasureReport, NoPerfHint, NodeRank, OsThreadId,
-    PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN, PROBE_AGE_INTERVALS, ParticipantIndex,
-    PerfHintSink, PerfHintState, PumpReport, RunWait, Scheduler, SchedulerConfig, SchedulerStatus,
-    SpinCalibration, StopReport, TaskContext, TaskError, TaskHandle, ThrottleConfig,
-    ThrottleReading, WaitReport, WakePolicy, WorkerCounts, codes,
+    PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN, PROBE_AGE_INTERVALS, PROBE_AGE_LEAST_MS,
+    PROBE_AGE_MOST_MS, ParticipantIndex, PerfHintSink, PerfHintState, ProbeValue, PumpReport,
+    RunWait, Scheduler, SchedulerConfig, SchedulerStatus, SpinCalibration, StopReport, TaskContext,
+    TaskError, TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy, WorkerCounts,
+    codes, probe_age_rule_ms,
 };
+#[cfg(feature = "allocation-probe")]
+pub use probe::install_allocation_probe;
+pub use probe::{ProbeStatus, ProbedTask};
 pub use queue::Band;
 pub use sleep::SPIN_CALIBRATION_MAX;
 pub use threads::{

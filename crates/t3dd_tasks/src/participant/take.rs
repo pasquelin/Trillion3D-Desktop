@@ -177,7 +177,7 @@ impl Seeker {
     #[inline]
     fn blocking(&self, shared: &Shared, band: Band) -> Option<Found> {
         let shelf = Shelf::Blocking(band);
-        if shared.globals.len(shelf) == 0 {
+        if shared.globals.is_empty(shelf) {
             return None;
         }
         let most = shared.tunables.max_blocking.load(Ordering::Relaxed);
@@ -286,20 +286,32 @@ pub(crate) fn between_runs(shared: &Shared) -> bool {
         && shared.runs_open.load(Ordering::Acquire) == 0
 }
 
-/// Whether a task of `band` waits: in a participant's queue or on the global shelf.
-fn band_has(shared: &Shared, band: Band) -> bool {
-    let mask = &shared.band_masks[band.index()];
+/// Whether a task of `band` waits: in a participant's queue or on the global shelf. A bit of
+/// the mask says only that a queue may hold one: the queue behind it is read.
+pub(crate) fn band_has(shared: &Shared, band: Band) -> bool {
+    band_queues_hold(shared, band, 1) || !shared.globals.is_empty(Shelf::Band(band))
+}
+
+/// Whether a participant's queue of `band` holds `at_least` tasks, the global shelf left
+/// out: the mask asked first whether it is empty, in the order of the sleep, then walked.
+fn band_queues_hold(shared: &Shared, band: Band, at_least: usize) -> bool {
+    !shared.band_masks[band.index()].is_empty(Ordering::SeqCst)
+        && queues_hold(shared, band, at_least)
+}
+
+/// Whether a participant's queue of `band` holds `at_least` tasks: the queue behind each bit
+/// of its mask read, the mask not asked first whether it is empty — for a caller that already
+/// did — and the global shelf left out.
+pub(crate) fn queues_hold(shared: &Shared, band: Band, at_least: usize) -> bool {
     let mut found = false;
-    if !mask.is_empty(Ordering::SeqCst) {
-        mask.each_from(0, usize::MAX, Within::All, |victim| {
-            found = shared
-                .slots
-                .get(victim)
-                .is_some_and(|slot| slot.queues[band.index()].len() > 0);
-            !found
-        });
-    }
-    found || shared.globals.len(Shelf::Band(band)) > 0
+    shared.band_masks[band.index()].each_from(0, usize::MAX, Within::All, |victim| {
+        found = shared
+            .slots
+            .get(victim)
+            .is_some_and(|slot| slot.queues[band.index()].len() >= at_least);
+        !found
+    });
+    found
 }
 
 /// Whether a task of `band` waits that a helper takes: with `tail`, a slow helper leaves the
@@ -309,18 +321,7 @@ fn band_has_for(shared: &Shared, band: Band, tail: bool) -> bool {
     if !tail {
         return band_has(shared, band);
     }
-    let mask = &shared.band_masks[band.index()];
-    let mut found = false;
-    if !mask.is_empty(Ordering::SeqCst) {
-        mask.each_from(0, usize::MAX, Within::All, |victim| {
-            found = shared
-                .slots
-                .get(victim)
-                .is_some_and(|slot| slot.queues[band.index()].len() >= 2);
-            !found
-        });
-    }
-    found || shared.globals.len(Shelf::Band(band)) > 1
+    band_queues_hold(shared, band, 2) || shared.globals.len(Shelf::Band(band)) > 1
 }
 
 /// After a post of a frame band, whether a slow helper under the tail rule takes a task now
@@ -366,14 +367,14 @@ pub(crate) enum SleeperWork {
 pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
     match family {
         Family::Frame => {
-            if band_has(shared, Band::Urgent) || band_has(shared, Band::Frame) {
+            if shared.frame_waiting() {
                 return SleeperWork::Anyone;
             }
             // The shelf of steps is the frame workers' between two runs; without them, the
             // service's (amendment 21 point 7).
             if between_runs(shared)
                 && shared.family_size(Family::Frame) > 0
-                && shared.globals.len(Shelf::DeferredForFrame) > 0
+                && !shared.globals.is_empty(Shelf::DeferredForFrame)
             {
                 return SleeperWork::WorkersOnly;
             }
@@ -390,7 +391,7 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             }
             // The shelf of steps, at any time (amendment 21 point 7): the workers of service
             // take it; without them, an attached participant.
-            if shared.globals.len(Shelf::DeferredForFrame) > 0 {
+            if !shared.globals.is_empty(Shelf::DeferredForFrame) {
                 return if shared.family_size(Family::Service) > 0 {
                     SleeperWork::WorkersOnly
                 } else {
@@ -403,8 +404,8 @@ pub(crate) fn sleeper_work(shared: &Shared, family: Family) -> SleeperWork {
             let blocking_room = shared.running_blocking.load(Ordering::Acquire)
                 < shared.tunables.max_blocking.load(Ordering::Relaxed);
             if blocking_room
-                && (shared.globals.len(Shelf::Blocking(Band::Service)) > 0
-                    || shared.globals.len(Shelf::Blocking(Band::Deferred)) > 0)
+                && (!shared.globals.is_empty(Shelf::Blocking(Band::Service))
+                    || !shared.globals.is_empty(Shelf::Blocking(Band::Deferred)))
             {
                 if shared.family_size(Family::Service) > 0 {
                     SleeperWork::WorkersOnly

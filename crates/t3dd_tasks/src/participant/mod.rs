@@ -22,16 +22,18 @@ use t3dd_alloc::{CacheAligned, MemoryAccount};
 use t3dd_base::{MonotonicClock, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_topology::{
-    ClassReport, CpuTopology, Placement, ReadBack, ThreadClass, WorkerPlan,
-    apply_class_to_current_thread, current_thread_class,
+    ClassRefusal, ClassReport, CpuTopology, Placement, ReadBack, ThreadClass, TopologyError,
+    WorkerPlan, apply_class_to_current_thread, current_thread_class,
 };
 
 pub use attached::{AttachedId, AttachedRole, AttachedThread, PumpReport, RunWait, WaitReport};
 pub use config::{
-    Choice, Count, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION, DEFAULT_REREAD_INTERVAL,
-    FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
+    Choice, Count, DEFAULT_FACTOR_MARGIN, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION,
+    DEFAULT_REREAD_INTERVAL, DEFAULT_REREAD_INTERVAL_MS, FIXED_TASKS_MIN,
+    FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
     GLOBAL_SLOTS_PER_PARTICIPANT, PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN,
-    PROBE_AGE_INTERVALS, SchedulerConfig, ThrottleConfig, WakePolicy,
+    PROBE_AGE_INTERVALS, PROBE_AGE_LEAST_MS, PROBE_AGE_MOST_MS, ProbeValue, SchedulerConfig,
+    ThrottleConfig, WakePolicy, probe_age_rule_ms,
 };
 pub use context::{NodeRank, TaskContext};
 pub use error::{TaskError, codes};
@@ -250,6 +252,8 @@ pub(crate) struct CreationRules {
     pub(crate) peripheral: ThreadClass,
     /// `task.dedicated_class.peripheral_clock`.
     pub(crate) peripheral_clock: ThreadClass,
+    /// `task.realtime_audio_fallback_class` (amendment 25 point 4).
+    pub(crate) audio_fallback: ThreadClass,
     /// `task.stack_bytes.dedicated.<role>`.
     pub(crate) stack_bytes_dedicated: usize,
     /// `task.stack_bytes.frame` and `.service`.
@@ -446,6 +450,14 @@ pub(crate) fn fraction_of(period: NanoDuration, fraction: f64) -> u64 {
 /// Nanoseconds in a second.
 pub(crate) const NS_PER_SECOND: f64 = 1_000_000_000.0;
 
+#[cfg(test)]
+thread_local! {
+    /// The calls of `clear_frame_bits` on this thread, each a read of its own queues and of
+    /// the masks: what the tests of the flag of a bit left count.
+    pub(crate) static FRAME_BITS_READS: core::cell::Cell<u32> =
+        const { core::cell::Cell::new(0) };
+}
+
 /// What the participants share: owned by the scheduler and by each worker, through one
 /// shared ownership of infrastructure, made at start (§3.8, D1).
 pub(crate) struct Shared {
@@ -535,6 +547,9 @@ pub(crate) struct Shared {
     pub(crate) timers: crate::timer::TimerTable,
     /// The background jobs (lot L4).
     pub(crate) jobs: crate::job::JobTable,
+    /// The changes the topics tell, and the request of a rereading (lot L5, amendment 25
+    /// points 2 and 5).
+    pub(crate) signals: crate::diagnostics::TaskSignals,
 }
 
 impl Shared {
@@ -553,7 +568,7 @@ impl Shared {
     /// Whether work of a frame is in flight (§3.25 point 3): a run of a frame band open, a
     /// task of a frame queued, or a participant that holds one.
     pub(crate) fn frame_in_flight(&self) -> bool {
-        if self.runs_open.load(Ordering::Acquire) > 0 || self.frame_queued() {
+        if self.runs_open.load(Ordering::Acquire) > 0 || self.frame_waiting() {
             return true;
         }
         self.slots.iter().any(|slot| {
@@ -565,14 +580,60 @@ impl Shared {
         })
     }
 
-    /// Whether a task of a frame waits in a queue: the masks and the global queues of the
-    /// two bands of a frame.
+    /// Whether a task of a frame waits in a queue of the two bands of a frame, for the readers
+    /// of the background that ask at every element (amendment 25 point 18). The masks first:
+    /// while a run is open, a bit posed is taken for work at once — the two masks and
+    /// `runs_open`, never the queue of a frame worker, whose lines it writes during the image,
+    /// nor a global shelf. Otherwise the global shelves, by whether they are empty. Between
+    /// runs, no run writes the participants' queues: the queue behind each bit posed is read,
+    /// so that a bit left on an empty queue (a frame worker that took back its last task and
+    /// found no work since, a worker of service that no longer helps the frame) says nothing.
+    /// Only the bands whose mask was seen marked, or not read (`Frame` when `Urgent` is
+    /// marked), are walked, and no mask is asked again whether it is empty (amendment 25 point
+    /// 19).
     #[inline]
     pub(crate) fn frame_queued(&self) -> bool {
-        [Band::Urgent, Band::Frame].iter().any(|band| {
-            !self.band_masks[band.index()].is_empty(Ordering::Acquire)
-                || self.globals.len(crate::queue::Shelf::Band(*band)) > 0
-        })
+        let urgent = !self.band_masks[Band::Urgent.index()].is_empty(Ordering::Acquire);
+        // The mask of `Frame` is read only when that of `Urgent` is empty; unread, it counts
+        // as marked, and is walked between runs.
+        let marked = urgent || !self.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire);
+        if marked && self.runs_open.load(Ordering::Acquire) > 0 {
+            return true;
+        }
+        let shelves = [Band::Urgent, Band::Frame]
+            .iter()
+            .any(|band| !self.globals.is_empty(crate::queue::Shelf::Band(*band)));
+        shelves
+            || (urgent && take::queues_hold(self, Band::Urgent, 1))
+            || (marked && take::queues_hold(self, Band::Frame, 1))
+    }
+
+    /// Whether a task of a frame waits, the queue behind each bit of the masks read: what a
+    /// participant about to sleep and the service point ask, off the image (lot L5).
+    pub(crate) fn frame_waiting(&self) -> bool {
+        take::band_has(self, Band::Urgent) || take::band_has(self, Band::Frame)
+    }
+
+    /// The bits of the bands of a frame of participant `place` removed where its own queue is
+    /// empty: by the owner alone, which alone adds to its queue, so that a bit is never missing
+    /// for a queue that has work. What an attached thread does when its wait ends on a task
+    /// it took back itself from its own queue, without the empty take that removes the bit.
+    /// Gives whether a queue still holds a task, its bit left posed.
+    pub(crate) fn clear_frame_bits(&self, place: usize) -> bool {
+        #[cfg(test)]
+        FRAME_BITS_READS.with(|reads| reads.set(reads.get() + 1));
+        let Some(slot) = self.slots.get(place) else {
+            return false;
+        };
+        let mut left = false;
+        for band in [Band::Urgent, Band::Frame] {
+            if slot.queues[band.index()].len() == 0 {
+                self.band_masks[band.index()].remove_owned(place);
+            } else {
+                left = true;
+            }
+        }
+        left
     }
 
     /// The workers wanted in `family`: one relaxed read.
@@ -597,9 +658,19 @@ impl Shared {
 /// the system took in place `place` of the list of threads; a class refused or taken lower
 /// marks the thread `refused` and is written to the journal, never silently. The read back.
 pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> ReadBack {
-    let (read_back, refused) = match apply_class_to_current_thread(class) {
-        Ok(ClassReport { read_back, .. }) => (read_back, matches!(read_back, ReadBack::Differs(_))),
-        Err(_) => (current_thread_class(), true),
+    let (read_back, refused, refusal) =
+        class_outcome(apply_class_to_current_thread(class), current_thread_class);
+    // A real-time class of sound refused takes its fallback (amendment 25 point 4): the
+    // highest class that stays among the classes of the system, unless the author chose
+    // otherwise; posed and read back, and both kept in the record of the thread.
+    let fallback = (class == ThreadClass::RealtimeAudio && refused)
+        .then(|| lock(&shared.creation).audio_fallback);
+    let read_back = match fallback {
+        Some(fallback) => match apply_class_to_current_thread(fallback) {
+            Ok(ClassReport { read_back, .. }) => read_back,
+            Err(_) => current_thread_class(),
+        },
+        None => read_back,
     };
     shared.threads.update(place, |record| {
         record.requested = class;
@@ -609,8 +680,17 @@ pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> R
         } else {
             ThreadState::Ok
         };
+        record.refusal = refusal;
+        record.fallback = fallback;
     });
     if refused {
+        shared.signals.raise(
+            crate::diagnostics::Signal::ClassRefused,
+            crate::diagnostics::pair_word(
+                u32::try_from(place).unwrap_or(u32::MAX),
+                u32::from(class_index(class)),
+            ),
+        );
         t3dd_journal::journal!(
             warn,
             "task",
@@ -619,6 +699,24 @@ pub(crate) fn take_class(shared: &Shared, place: usize, class: ThreadClass) -> R
         );
     }
     read_back
+}
+
+/// What posing a class gave, as the record of the thread keeps it: the class read back,
+/// whether it was refused, and why. A class taken lower than asked is a refusal, said
+/// (amendment 25 point 15); `now` reads the class of the thread when the call failed.
+fn class_outcome(
+    posed: Result<ClassReport, TopologyError>,
+    now: impl FnOnce() -> ReadBack,
+) -> (ReadBack, bool, Option<ClassRefusal>) {
+    match posed {
+        Ok(ClassReport {
+            read_back: read_back @ ReadBack::Differs(_),
+            ..
+        }) => (read_back, true, Some(ClassRefusal::TakenLower)),
+        Ok(ClassReport { read_back, .. }) => (read_back, false, None),
+        Err(TopologyError::ClassRefused { refusal, .. }) => (now(), true, Some(refusal)),
+        Err(_) => (now(), true, Some(ClassRefusal::SystemFailed)),
+    }
 }
 
 /// A machine given rather than read, for the tests of the crate: one level per
@@ -634,4 +732,45 @@ pub(crate) fn given_machine(levels: &[(&str, u16)]) -> Result<CpuTopology, TaskE
         16_384,
     );
     Ok(CpuTopology::from_description(&description)?)
+}
+
+#[cfg(test)]
+mod class_tests {
+    use t3dd_topology::ClassMechanism;
+
+    use super::*;
+
+    #[test]
+    fn a_class_taken_lower_is_a_refusal_said() {
+        let report = |read_back| ClassReport {
+            requested: ThreadClass::Critical,
+            read_back,
+            mechanism: ClassMechanism::Other,
+        };
+        let now = || ReadBack::NotReadable;
+        assert_eq!(
+            class_outcome(Ok(report(ReadBack::Exact(ThreadClass::Critical))), now),
+            (ReadBack::Exact(ThreadClass::Critical), false, None)
+        );
+        assert_eq!(
+            class_outcome(Ok(report(ReadBack::Differs(ThreadClass::Standard))), now),
+            (
+                ReadBack::Differs(ThreadClass::Standard),
+                true,
+                Some(ClassRefusal::TakenLower)
+            )
+        );
+        let refused = TopologyError::ClassRefused {
+            class: ThreadClass::Critical,
+            refusal: ClassRefusal::NotPermitted,
+        };
+        assert_eq!(
+            class_outcome(Err(refused), now),
+            (
+                ReadBack::NotReadable,
+                true,
+                Some(ClassRefusal::NotPermitted)
+            )
+        );
+    }
 }

@@ -103,6 +103,12 @@ pub struct AttachedThread {
     seeker: Option<Seeker>,
     /// The class it posed on itself: compared with `task.conductor_class`, one read.
     class: Option<ThreadClass>,
+    /// Whether a bit of its own queues may be left posed on a queue a thief empties since:
+    /// posed when one stays at the end of `run_here`, `wait_for` or `pump`, lowered when none
+    /// does, and without reading the queues at a pump that ends at rest or a wait whose last
+    /// search found nothing, no task run since; only then does a post or a launch read its
+    /// queues and the masks (amendment 25 points 19 and 20).
+    bits_left: bool,
     /// Not `Send`: an attached thread stays on its thread. A marker only, no data.
     _thread_bound: PhantomData<Rc<()>>,
 }
@@ -130,6 +136,8 @@ pub(crate) fn attach(
         participant: None,
         pinned: PinState::NotAsked,
         slack_refused: false,
+        refusal: None,
+        fallback: None,
     })?;
     let read_back = match class {
         Some(class) => take_class(shared, enlisted.at, class),
@@ -155,6 +163,7 @@ pub(crate) fn attach(
         stage: Stage::now(shared),
         seeker: None,
         class,
+        bits_left: false,
         _thread_bound: PhantomData,
     };
     let Some(occupant) = occupant else {
@@ -210,6 +219,8 @@ pub(crate) fn attach(
             .store(u64::try_from(place).unwrap_or(0) + 1, Ordering::Release);
     }
     let _ = t3dd_journal::register_current_thread();
+    // Its panics are captured by the switch of this scheduler (amendment 25 point 13).
+    crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     attached.place = Some(place);
     attached.arena = Some(WorkerArena::new(shared.account, shared.arena_initial_bytes));
     attached.seeker = Some(Seeker::new(place, occupant));
@@ -278,19 +289,24 @@ impl AttachedThread {
                     .graphs
                     .at_rest(shared, place, &mut self.stage.graphs, false);
                 arena.end_stage(None);
+                // `find` found its own queues empty and took their bits out (amendment 25
+                // point 20).
+                self.bits_left = false;
                 return PumpReport { ran, idle: true };
             };
             run_found(shared, place, arena, &mut self.stage, found);
             ran += 1;
             if shared.clock.now().saturating_since(started) >= budget {
+                // It may stop on a task it took back from its own queue: the bit of that
+                // queue, empty now, leaves its mask here.
+                self.drop_empty_bits();
                 return PumpReport { ran, idle: false };
             }
         }
     }
 
-    /// Posts a task of fixed payload: as a participant for a `Participant` (its own queue
-    /// first, and run here at once when every queue of a frame band is full), from outside
-    /// otherwise.
+    /// Posts a task of fixed payload: as a launcher for a `Participant` (a task of a frame band
+    /// on the global shelf, run here at once when it is full), from outside otherwise.
     ///
     /// # Errors
     ///
@@ -302,6 +318,7 @@ impl AttachedThread {
         band: Band,
     ) -> Result<(), TaskError> {
         self.refresh_class();
+        self.drop_left_bits();
         let poster = self.poster();
         let placed = post(
             &self.shared,
@@ -354,8 +371,8 @@ impl AttachedThread {
 
     /// Starts a run of the graph of `slot` (§3.8): `input` is moved in, without allocation, and
     /// comes back through the port `port` with the report, whatever happens. One task of start
-    /// posted; no plan evaluated, nothing run — unless every queue is full and this thread
-    /// takes the bands of a frame, then it runs the start here.
+    /// posted; no plan evaluated, nothing run — unless the queues it may use are full and this
+    /// thread takes the bands of a frame, then it runs the start here.
     ///
     /// After the move, the input is no longer the caller's: the compiler says so.
     ///
@@ -402,7 +419,8 @@ impl AttachedThread {
             .map_err(|(error, _)| error)
     }
 
-    /// Starts a run (§3.8), running its task of start here when every queue refused it.
+    /// Starts a run (§3.8), running its task of start here when the queues it may use refused
+    /// it.
     fn launch(
         &mut self,
         slot: GraphSlot,
@@ -462,17 +480,45 @@ impl AttachedThread {
                 .graphs
                 .at_rest(&self.shared, place, &mut self.stage.graphs, false);
         }
+        self.drop_left_bits();
     }
 
-    /// Who posts from this thread: a `Participant` as itself, any other from outside.
+    /// At a post or a launch: the bits of its own queues emptied leave their masks only when
+    /// one may be left posed; otherwise nothing is read (amendment 25 point 19).
+    fn drop_left_bits(&mut self) {
+        if self.bits_left {
+            self.drop_empty_bits();
+        }
+    }
+
+    /// The bits of its own queues emptied leave their masks (amendment 25 points 18 and 19):
+    /// a task it ran here, the queues it may use full, posted its follow-ups in its own queue,
+    /// and a thief may empty it later. Whether a bit stays is noted in `bits_left`, so that a
+    /// bit left posed lasts at most until its next post or launch, and that a post or a
+    /// launch reads nothing when none is.
+    fn drop_empty_bits(&mut self) {
+        if let Some(place) = self.place {
+            self.bits_left = self.shared.clear_frame_bits(place);
+        }
+    }
+
+    /// Whether a bit of its own queues may be left posed (the tests of the flag).
+    #[cfg(test)]
+    pub(crate) fn bits_left(&self) -> bool {
+        self.bits_left
+    }
+
+    /// Who posts from this thread, outside a task it runs: a `Participant` as a launcher —
+    /// a task of a frame band on the global shelf, never in its own queue (amendment 25 point
+    /// 16) — any other from outside.
     fn poster(&self) -> Poster {
         match (self.role, self.place) {
-            (AttachedRole::Participant(_), Some(place)) => Poster::Participant(place),
+            (AttachedRole::Participant(_), Some(place)) => Poster::Launcher(place),
             _ => Poster::Outside,
         }
     }
 
-    /// Runs here a task that every queue refused, this thread serving its band.
+    /// Runs here a task that the queues it may use refused, this thread serving its band.
     fn run_here(&mut self, task: TaskRef, band: Band) {
         if let (Some(place), Some(arena)) = (self.place, self.arena.as_mut()) {
             let found = Found {
@@ -481,6 +527,9 @@ impl AttachedThread {
                 blocking: false,
             };
             run_found(&self.shared, place, arena, &mut self.stage, found);
+            // Its follow-ups may already be taken: the bits of its queues emptied leave their
+            // masks.
+            self.drop_empty_bits();
         }
     }
 
@@ -491,6 +540,10 @@ impl AttachedThread {
         // The families it was woken in, counted as searching by who woke it: the count is
         // given back once it found work (and the next is woken), or before it sleeps again.
         let mut searching = Searching::default();
+        // Whether its last search found nothing and no task ran since, whatever the exit: that
+        // search found its own queues empty and took their bits out (amendment 25 point 20).
+        // True after each empty search, false again as soon as a task runs.
+        let mut emptied = false;
         let answer = loop {
             let shared = &self.shared;
             if awaited.finished(shared) {
@@ -505,13 +558,16 @@ impl AttachedThread {
             // (amendment 7 point 2): a task that waits for a timer is never stuck.
             let keeper = keeps_time(shared, seeker.occupant);
             if keeper && keep_time(shared, place, arena) {
+                emptied = false;
                 continue;
             }
             if let Some(found) = seeker.find(shared) {
                 searching.stop(shared, place, StopSearch::Found);
                 run_found(shared, place, arena, &mut self.stage, found);
+                emptied = false;
                 continue;
             }
+            emptied = true;
             if !may_block {
                 break Ok(WaitReport::NotYet);
             }
@@ -575,6 +631,7 @@ impl AttachedThread {
                 if let Some((kind, payload)) = shared.sleep.take_due(shared.clock.now()) {
                     run_due(shared, place, arena, kind, payload);
                     arena.end_stage(None);
+                    emptied = false;
                 }
                 // The role is handed over (amendment 8 point 6): a worker of service came
                 // meanwhile and a deadline is still set, the service keeps it.
@@ -585,6 +642,14 @@ impl AttachedThread {
         };
         if let Some(place) = self.place {
             searching.stop(&self.shared, place, StopSearch::Leaving);
+            if emptied {
+                // `find` found its own queues empty and took their bits out.
+                self.bits_left = false;
+            } else {
+                // It may leave on a task it took back from its own queue: the bit of that
+                // queue, empty now, leaves its mask here, not at a take that does not come.
+                self.drop_empty_bits();
+            }
         }
         answer
     }
@@ -609,6 +674,8 @@ impl Drop for AttachedThread {
     fn drop(&mut self) {
         let shared = &self.shared;
         if let Some(place) = self.place {
+            // The thread lives on, no longer for this scheduler: its panics are left alone.
+            crate::diagnostics::capture_for_this_thread(None);
             let slot = &shared.slots[place];
             // No poster finds this thread as the main thread any more; a main thread attached
             // since keeps its mark.

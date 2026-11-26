@@ -60,6 +60,23 @@ pub(crate) fn run_pooled(
         node,
         job: None,
     };
+    // The name of its kind: the text of its zone, and the name the probe of allocation
+    // gives it (amendment 25 point 11).
+    let name = match &task {
+        PooledTask::Fixed { kind, .. } => Some(kind.name),
+        PooledTask::Boxed(_) => None,
+    };
+    // A zone per task, named after its kind (§3.17): nothing without instrumentation. What
+    // it allocates is the scheduler's, outside every window of the probe.
+    let zone = crate::probe::outside(|| {
+        let zone = t3dd_profiling::cpu_zone!("task.run");
+        if let Some(name) = name {
+            zone.attach_text(name);
+        }
+        zone
+    });
+    #[cfg(feature = "allocation-probe")]
+    let probed = crate::probe::open();
     let run = move || match task {
         PooledTask::Fixed { kind, payload } => (kind.run)(&ctx, payload),
         PooledTask::Boxed(body) => body(&ctx),
@@ -70,10 +87,21 @@ pub(crate) fn run_pooled(
         run();
         None
     };
+    #[cfg(feature = "allocation-probe")]
+    crate::probe::close(probed, name.unwrap_or("boxed"));
+    crate::probe::outside(|| drop(zone));
     if let Some(waiter) = shared.pool.finish(slot) {
         unpark_participant(shared, waiter);
     }
     panicked
+}
+
+/// Shows the calling worker in the profiler by its family and its place (§3.17), at its
+/// start and when it changes family; nothing made without instrumentation.
+fn name_for_profiler(family: Family, place: usize) {
+    if t3dd_profiling::INSTRUMENTED {
+        t3dd_profiling::name_current_thread(&format!("t3dd {} worker {place}", family.name()));
+    }
 }
 
 /// Runs on the spot a task that found every queue full (`Placed::RunNow`), on participant
@@ -224,6 +252,8 @@ pub(crate) fn spawn_worker(
         participant: Some(super::ParticipantIndex(place)),
         pinned: PinState::NotAsked,
         slack_refused: false,
+        refusal: None,
+        fallback: None,
     })?;
     let slot = &shared.slots[place];
     let occupant = match family {
@@ -271,7 +301,10 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // The journal gives the thread its ring now, off the frame; without it, the first
     // record would make it.
     let _ = t3dd_journal::register_current_thread();
+    // Its panics are captured by the switch of its scheduler (amendment 25 point 13).
+    crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     let mut family = start.family;
+    name_for_profiler(family, place);
     take_class(shared, start.thread_place, shared.tunables.class_of(family));
     if family == Family::Service {
         take_timer_slack(shared, start.thread_place);
@@ -334,6 +367,9 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         if now_class != class_epoch {
             class_epoch = now_class;
             if let Some(now_family) = slot.occupant().family() {
+                if now_family != family {
+                    name_for_profiler(now_family, place);
+                }
                 family = now_family;
                 seeker = super::Seeker::new(place, slot.occupant());
             }

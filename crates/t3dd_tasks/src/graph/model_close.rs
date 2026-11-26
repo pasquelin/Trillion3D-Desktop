@@ -31,6 +31,7 @@ use super::run::{RunWords, close_run, fail_refused};
 use super::table::{KeptOutcome, OutcomeWords};
 use crate::atomics::Explored;
 use crate::participant::{NO_MEASURE, epoch_to_close};
+use crate::queue::HALF_WORD;
 
 /// The mark of the run armed after run 0.
 const ARMED_AFTER: u64 = 5;
@@ -285,7 +286,7 @@ impl Refused {
         // Reconstruction of before: the slot closed, then the fault written.
         let generation = run.generation.load(Ordering::Acquire);
         let _ = close_run(&run.words());
-        run.failure.store(1 << 32, Ordering::Release);
+        run.failure.store(1 << HALF_WORD, Ordering::Release);
         self.outcome.write(generation, words);
     }
 }
