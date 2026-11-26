@@ -782,7 +782,7 @@ pub(crate) fn diff_run(
             ([path(&work.a), path(&work.b)], work.read.limits)
         })
         .ok_or_else(internal)?;
-    let mut texts: [ReadText; 2] = [None, None];
+    let mut texts: [ReadText; DIFF_SIDES] = [None, None];
     for (text, path) in texts.iter_mut().zip(&paths) {
         if let Some(path) = path {
             *text = Some(read_existing(ctx, path, &limits)?);
@@ -972,9 +972,12 @@ fn conflicts_of(_text: &str, _file: &str) -> Vec<Finding> {
 
 // ----- setting.file.merge ------------------------------------------------------------------
 
+/// Fixed (structure): the sides a diff compares, `a` and `b`.
+const DIFF_SIDES: usize = 2;
+
 /// What `setting.file.merge` carries to its job.
 pub(crate) struct MergeWork {
-    paths: [StoragePath; 3],
+    paths: [StoragePath; crate::commands::work::MERGE_VERSIONS],
     out: Option<StoragePath>,
     limits: FileLimits,
 }

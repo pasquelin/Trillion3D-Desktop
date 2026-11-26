@@ -573,12 +573,28 @@ impl SettingsService {
 
     /// Node S2, the service's own write of `profile` cannot start for a cause that does not
     /// change by itself (no place of the files published): its retries stop until the next
-    /// change of the profile; the failed answer of that call, in the record of the calls, says
-    /// why.
+    /// change of the profile; the journal says it, and the failed answer of that call, in the
+    /// record of the calls, says why (`docs/design/reglages.md`, amendment 18, point 4;
+    /// amendment 19, point 21).
     pub fn stall_user_save(&mut self, profile: Option<UserProfileId>) {
         if let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) {
             save.writing = false;
             save.due = Nanos(u64::MAX);
+        }
+        match profile {
+            Some(profile) => t3dd_journal::journal!(
+                warn,
+                "setting",
+                "the file of the user profile {} is not written, and not tried again until it \
+                 changes: the place of the files of the player is not published",
+                profile.0.as_str()
+            ),
+            None => t3dd_journal::journal!(
+                warn,
+                "setting",
+                "the file of the player is not written, and not tried again until it changes: \
+                 the place of the files of the player is not published"
+            ),
         }
     }
 
@@ -780,9 +796,10 @@ fn place_word(last: &mut Option<(PublishTarget, u64)>, place: Option<PublishTarg
     word
 }
 
-/// Where, in the number an entry of the settings carries (`invocation`), the source of its
-/// call lies: above its rank. A layout of the word, not a choice.
-const CALL_SOURCE_SHIFT: u32 = 32;
+/// Fixed (format): where, in the number an entry of the settings carries (`invocation`), the
+/// source of its call lies: above its rank, a word of 32 bits. A layout of the word, not a
+/// choice.
+const CALL_SOURCE_SHIFT: u32 = u32::BITS;
 
 /// Whether `call` is replayed (its source derived for a replay): a replay writes no file of
 /// the player (`docs/design/frame.md`, amendment 7, point 7).

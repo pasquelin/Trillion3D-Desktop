@@ -125,7 +125,7 @@ pub(crate) struct SetState {
     /// The fields of the reference changed by the last batch.
     pub(crate) changed: FieldBits,
     /// Whether it has fields of each scope: track, output, user.
-    pub(crate) scoped: [bool; 3],
+    pub(crate) scoped: [bool; COPIED_SCOPES],
 }
 
 impl Clone for SetState {
@@ -246,9 +246,9 @@ pub struct SettingsRegistry {
     pub(crate) own_rank: Option<usize>,
     pub(crate) modules: Vec<ModuleState>,
     /// The settings of each scope, by slot: track, output, user.
-    pub(crate) scoped: [Vec<SettingKey>; 3],
+    pub(crate) scoped: [Vec<SettingKey>; COPIED_SCOPES],
     /// The settings of each scope in the order of the dependencies: how a context is born.
-    pub(crate) scoped_order: [Vec<SettingKey>; 3],
+    pub(crate) scoped_order: [Vec<SettingKey>; COPIED_SCOPES],
     // The sources.
     pub(crate) session: Vec<Option<SourceEntry>>,
     pub(crate) user: Vec<Option<SourceEntry>>,
@@ -1082,14 +1082,27 @@ pub(crate) fn delta_capacity(own: &RegistrySettings) -> usize {
     usize::try_from(own.delta_capacity).unwrap_or(usize::MAX)
 }
 
+/// The scopes whose values each context of theirs holds, by the slot of their stores: the
+/// rank of each is its slot.
+#[derive(Clone, Copy)]
+enum ScopeSlot {
+    Track,
+    Output,
+    User,
+}
+
+/// The scopes with stores of their own: track, output, user.
+pub(crate) const COPIED_SCOPES: usize = ScopeSlot::User as usize + 1;
+
 /// The rank of the stores of a scope: track, output, user; none for a global setting.
-pub(crate) fn scope_rank(scope: Scope) -> Option<usize> {
-    match scope {
-        Scope::Global => None,
-        Scope::Track => Some(0),
-        Scope::Output => Some(1),
-        Scope::User => Some(2),
-    }
+pub(crate) const fn scope_rank(scope: Scope) -> Option<usize> {
+    let slot = match scope {
+        Scope::Global => return None,
+        Scope::Track => ScopeSlot::Track,
+        Scope::Output => ScopeSlot::Output,
+        Scope::User => ScopeSlot::User,
+    };
+    Some(slot as usize)
 }
 
 /// The key at a rank of the dense stores.
@@ -1103,8 +1116,8 @@ pub(crate) fn key_at(at: usize) -> Option<SettingKey> {
 pub(crate) fn copies_for(registry: &SettingsRegistry, ctx: Ctx) -> PublishedCopies {
     let mut copies = PublishedCopies::default();
     let only = match ctx {
-        Ctx::Output(_) => Some(1),
-        Ctx::User(_) => Some(2),
+        Ctx::Output(_) => scope_rank(Scope::Output),
+        Ctx::User(_) => scope_rank(Scope::User),
         Ctx::Common | Ctx::Track(_) => None,
     };
     for (rank, state) in registry.sets.iter().enumerate() {

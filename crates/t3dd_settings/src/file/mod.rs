@@ -78,6 +78,17 @@ pub(crate) use text::json_value;
 /// The identifier of the format of every file of settings, in its first key `format`.
 pub const FORMAT: &str = "t3dd.settings.v1";
 
+/// The section of a file of settings that gives values, the author's and the player's: a word
+/// of the format.
+pub(crate) const VALUES: &str = "values";
+
+/// The section of a file of settings that chooses profiles: a word of the format.
+pub(crate) const SELECT: &str = "select";
+
+/// The text an entry gives for the rule of a derived default (§3.3, `machine`): a word of the
+/// format.
+pub(crate) const AUTO: &str = "auto";
+
 /// The greatest integer a float of 64 bits holds exactly, 2⁵³: an integer past it is refused
 /// where a float would hold it.
 const EXACT_FLOAT_INTEGER: u64 = 1 << f64::MANTISSA_DIGITS;

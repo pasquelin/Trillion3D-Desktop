@@ -381,6 +381,13 @@ impl DeclIndex {
     }
 }
 
+/// Fixed (format): the tables a variant with fields nests in a file: the one that names it,
+/// then the one of its fields.
+const VARIANT_TABLES: usize = 2;
+
+/// Fixed (math): how far back a swap of two neighbours reaches, in letters.
+const SWAP_REACH: usize = 2;
+
 /// How deep a value of `desc` nests tables and lists. `guard` stops a type that would hold
 /// itself (none of the admitted types does).
 fn type_depth(desc: &'static TypeDesc, guard: usize) -> usize {
@@ -413,7 +420,7 @@ fn type_depth(desc: &'static TypeDesc, guard: usize) -> usize {
                 } else if variant.is_wrapper() {
                     1 + fields_depth(variant.fields)
                 } else {
-                    2 + fields_depth(variant.fields)
+                    VARIANT_TABLES + fields_depth(variant.fields)
                 }
             })
             .max()
@@ -461,8 +468,12 @@ fn edit_distance(a: &[u8], b: &[u8], limit: usize) -> Option<usize> {
             let mut cell = (previous[j] + 1)
                 .min(current[j - 1] + 1)
                 .min(previous[j - 1] + cost);
-            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
-                cell = cell.min(before[j - 2] + 1);
+            if i >= SWAP_REACH
+                && j >= SWAP_REACH
+                && a[i - 1] == b[j - SWAP_REACH]
+                && a[i - SWAP_REACH] == b[j - 1]
+            {
+                cell = cell.min(before[j - SWAP_REACH] + 1);
             }
             current[j] = cell;
             row_best = row_best.min(cell);

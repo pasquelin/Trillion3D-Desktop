@@ -370,6 +370,14 @@ impl SettingsBuilder {
             host: self.host,
             profile: self.profile,
         };
+        // The time of each step, said when the whole passes `setting.freeze_warn_ms`.
+        let mut steps: Vec<(&'static str, u64)> = Vec::with_capacity(FREEZE_STEPS);
+        let mut since = clock.now().0;
+        let mut step_done = |name: &'static str| {
+            let now = clock.now().0;
+            steps.push((name, now.saturating_sub(since)));
+            since = now;
+        };
         let mut registry = SettingsRegistry::empty(self.profile, self.index);
         registry.derived_facts = self.derived_facts;
         registry.facts = self.facts;
@@ -378,17 +386,23 @@ impl SettingsBuilder {
         }
         let order = registry.link()?;
         registry.order_scopes(&order);
+        step_done("declarations");
         let mut report = FreezeReport::default();
         registry.install_files(self.files, &mut report);
+        step_done("files");
         // The settings of the registry alone first: the command line, the profiles and the
         // limits read them. Then the command line, then everything, then what depends on the
         // shape of the files, then everything again.
         registry.settle_own(&order);
+        step_done("first resolution");
         registry.take_command_line(&self.command_line)?;
+        step_done("command line");
         registry.settle(&order);
         report.notes.extend(registry.reshape());
+        step_done("reshape");
         registry.settle(&order);
         registry.check_command_line()?;
+        step_done("resolution");
         // Said once at the start: a derived default brought within its bounds, a value
         // brought within a limit of the device.
         for (at, held) in registry.common.iter().enumerate() {
@@ -413,9 +427,8 @@ impl SettingsBuilder {
             t3dd_journal::journal!(
                 warn,
                 "setting",
-                "the freeze of {} settings took {} ms",
-                registry.settings.len(),
-                spent
+                "{}",
+                freeze_warning(registry.settings.len(), spent, &mut steps)
             );
         }
         Ok((registry, report))
@@ -424,6 +437,24 @@ impl SettingsBuilder {
 
 /// Nanoseconds in a millisecond.
 pub(crate) const NS_PER_MS: u64 = 1_000_000;
+
+/// Fixed (structure): the steps of the freeze whose time the journal says: the declarations,
+/// the files, the first resolution, the command line, the reshape, the resolution.
+const FREEZE_STEPS: usize = 6;
+
+/// What the journal says of a freeze of `settings` settings that took `spent` ms: each of its
+/// `steps` and its time, the slowest first.
+fn freeze_warning(settings: usize, spent: u64, steps: &mut [(&'static str, u64)]) -> String {
+    steps.sort_by_key(|step| core::cmp::Reverse(step.1));
+    let steps: Vec<String> = steps
+        .iter()
+        .map(|(name, ns)| format!("{name} {} ms", ns / NS_PER_MS))
+        .collect();
+    format!(
+        "the freeze of {settings} settings took {spent} ms: {}",
+        steps.join(", ")
+    )
+}
 
 /// Checks one declaration against the rules the derivation enforces; a declaration written by
 /// hand goes through them too.
@@ -542,7 +573,7 @@ impl SettingsRegistry {
             }
         };
         let set = self.sets.len();
-        let mut scoped = [false; 3];
+        let mut scoped = [false; crate::registry::COPIED_SCOPES];
         let mut by_field = vec![None; decl.settings.len()];
         for &key in keys {
             let Some((_, field)) = self.index.location(key) else {
@@ -1119,16 +1150,28 @@ fn fill_reference(state: &mut SetState, settings: &[SettingInfo], common: &[Reso
 
 /// The rank of a layer in the order files are installed.
 fn layer_rank(layer: FileLayer) -> u8 {
-    match layer {
-        FileLayer::Project => 0,
-        FileLayer::Platform(_) => 1,
-        FileLayer::EngineProfiles => 2,
-        FileLayer::ProjectProfiles => 3,
-        FileLayer::User => 4,
-        FileLayer::UserProfile(_) => 5,
-        FileLayer::Scene(_) => 6,
-        FileLayer::Session => 7,
+    /// The layers, in the order files are installed: the rank of each is its place.
+    #[derive(Clone, Copy)]
+    enum Rank {
+        Project,
+        Platform,
+        EngineProfiles,
+        ProjectProfiles,
+        User,
+        UserProfile,
+        Scene,
+        Session,
     }
+    (match layer {
+        FileLayer::Project => Rank::Project,
+        FileLayer::Platform(_) => Rank::Platform,
+        FileLayer::EngineProfiles => Rank::EngineProfiles,
+        FileLayer::ProjectProfiles => Rank::ProjectProfiles,
+        FileLayer::User => Rank::User,
+        FileLayer::UserProfile(_) => Rank::UserProfile,
+        FileLayer::Scene(_) => Rank::Scene,
+        FileLayer::Session => Rank::Session,
+    }) as u8
 }
 
 /// Fills a dense store from a snapshot.
@@ -1176,5 +1219,28 @@ fn kind_of(setting: &SettingDecl, leaf: &'static FieldDesc) -> Option<SettingKin
             })
         }
         Some(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_freeze_names_each_step_and_its_time() {
+        let mut steps = [
+            ("declarations", 2 * NS_PER_MS),
+            ("files", 80 * NS_PER_MS),
+            ("first resolution", 3 * NS_PER_MS),
+            ("command line", 0),
+            ("reshape", NS_PER_MS),
+            ("resolution", 15 * NS_PER_MS),
+        ];
+        assert_eq!(steps.len(), FREEZE_STEPS);
+        assert_eq!(
+            freeze_warning(10_000, 101, &mut steps),
+            "the freeze of 10000 settings took 101 ms: files 80 ms, resolution 15 ms, first \
+             resolution 3 ms, declarations 2 ms, reshape 1 ms, command line 0 ms"
+        );
     }
 }

@@ -1850,7 +1850,7 @@ impl SettingsRegistry {
         };
         let free = matches!(selects, Selects::Free(_));
         // The free profile once, or the former and the new profile of the group.
-        let chosen: [Option<Option<t3dd_collections::NameId>>; 2] = if free {
+        let chosen: [Option<Option<t3dd_collections::NameId>>; CHOSEN_PROFILES] = if free {
             [Some(None), None]
         } else {
             let new = self.resolved_at(key, ctx).map(|held| &held.value);
@@ -2218,21 +2218,24 @@ impl SettingsRegistry {
                     state.changed.mark(field);
                 }
                 // Each target reached, and whether its contexts hold a copy of the set.
+                let holds = |scope: Scope| {
+                    crate::registry::scope_rank(scope).is_some_and(|slot| scoped[slot])
+                };
                 let reach = [
                     (
                         scope != Scope::Track,
-                        scoped[0],
+                        holds(Scope::Track),
                         self.tracks.len(),
                         Ctx::Track as fn(usize) -> Ctx,
                     ),
                     (
-                        scope != Scope::Output && scoped[1],
+                        scope != Scope::Output && holds(Scope::Output),
                         true,
                         self.outputs.len(),
                         Ctx::Output,
                     ),
                     (
-                        scope != Scope::User && scoped[2],
+                        scope != Scope::User && holds(Scope::User),
                         true,
                         self.users.len(),
                         Ctx::User,
@@ -2867,41 +2870,57 @@ fn check_on_reference(
     (combined, Some(former))
 }
 
+/// Fixed (structure): the profiles a change of a selector touches at most: the former and the
+/// new profile of a group (a free profile, once).
+const CHOSEN_PROFILES: usize = 2;
+
 /// The rank of a position in the order the resolution walks them, from the strongest: where
 /// a tried entry of the session or of the user takes its place.
 fn position_rank(position: Position) -> u8 {
-    match position {
-        Position::Imposed { .. } => 0,
-        Position::Direct {
-            source: Source::Session,
-            addressed: true,
-            ..
-        } => 1,
-        Position::Direct {
-            source: Source::Session,
-            addressed: false,
-            ..
-        } => 2,
-        Position::Profile {
-            source: Source::Session,
-            ..
-        } => 3,
-        Position::Direct {
-            source: Source::User,
-            addressed: true,
-            ..
-        } => 4,
-        Position::Direct {
-            source: Source::User,
-            addressed: false,
-            ..
-        } => 5,
-        Position::Profile {
-            source: Source::User,
-            ..
-        } => 6,
-        _ => 7,
+    /// The positions, from the strongest: the rank of each is its place in the walk.
+    #[derive(Clone, Copy)]
+    enum Rank {
+        Imposed,
+        SessionAddressed,
+        Session,
+        SessionProfile,
+        UserAddressed,
+        User,
+        UserProfile,
+        Weaker,
     }
+    (match position {
+        Position::Imposed { .. } => Rank::Imposed,
+        Position::Direct {
+            source: Source::Session,
+            addressed: true,
+            ..
+        } => Rank::SessionAddressed,
+        Position::Direct {
+            source: Source::Session,
+            addressed: false,
+            ..
+        } => Rank::Session,
+        Position::Profile {
+            source: Source::Session,
+            ..
+        } => Rank::SessionProfile,
+        Position::Direct {
+            source: Source::User,
+            addressed: true,
+            ..
+        } => Rank::UserAddressed,
+        Position::Direct {
+            source: Source::User,
+            addressed: false,
+            ..
+        } => Rank::User,
+        Position::Profile {
+            source: Source::User,
+            ..
+        } => Rank::UserProfile,
+        _ => Rank::Weaker,
+    }) as u8
 }
 
 /// A clear removes entries of the session or of the user only.

@@ -62,12 +62,15 @@ pub struct FileMerge {
     pub ours_content: ContentHash,
 }
 
+/// Fixed (structure): the versions of a merge of three: the base, ours and theirs.
+pub(crate) const MERGE_VERSIONS: usize = 3;
+
 /// Merges the three versions `base`, `ours` and `theirs` of a file of the author, key by key
 /// (`file::merge3`); each read within `limits`. A build without the files of the author
 /// answers `setting.author_files_absent`.
 pub fn merge_files(
     storage: &mut StorageCalls<'_>,
-    [base, ours, theirs]: [&StoragePath; 3],
+    [base, ours, theirs]: [&StoragePath; MERGE_VERSIONS],
     limits: &FileLimits,
 ) -> Result<FileMerge, SettingsFileError> {
     #[cfg(feature = "author-files")]

@@ -36,7 +36,7 @@ pub struct RegistrySettings {
 
     /// The longest text a setting holds; a longer text is data, not a setting.
     #[reflect(range(16..=1_048_576), unit = "bytes")]
-    #[setting(default = 4_096, machine = none,
+    #[setting(default = crate::commands::forms::PATH_BYTES as u32, machine = none,
               origin = "standard: PATH_MAX of Linux, 4096 bytes: the longest path of the systems \
                         aimed at",
               sources = "project", writer = author)]

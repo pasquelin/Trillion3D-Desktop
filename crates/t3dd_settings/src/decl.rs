@@ -42,7 +42,7 @@ pub enum Source {
 
 impl Source {
     /// The six sources, from the weakest to the strongest.
-    pub const ALL: [Source; 6] = [
+    pub const ALL: &[Source] = &[
         Self::Declared,
         Self::Project,
         Self::Platform,
@@ -108,7 +108,7 @@ impl SourceSet {
 impl fmt::Display for SourceSet {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut first = true;
-        for source in Source::ALL {
+        for &source in Source::ALL {
             if self.contains(source) {
                 if !first {
                     f.write_str(", ")?;
@@ -170,14 +170,23 @@ pub enum ReloadTarget {
 
 impl ReloadTarget {
     /// How late the target reloads, from the soonest: a value derived from a setting that
-    /// waits takes the later of its own moment and that of what it reads.
+    /// waits takes the later of its own moment and that of what it reads. Only the order of
+    /// two latenesses means something.
     pub const fn lateness(self) -> u8 {
-        match self {
-            Self::Resource(_) => 1,
-            Self::Scene => 2,
-            Self::Module => 3,
-            Self::Host => 4,
+        /// The targets, from the soonest to reload: the rank of each is its lateness.
+        #[derive(Clone, Copy)]
+        enum Rank {
+            Resource,
+            Scene,
+            Module,
+            Host,
         }
+        (match self {
+            Self::Resource(_) => Rank::Resource,
+            Self::Scene => Rank::Scene,
+            Self::Module => Rank::Module,
+            Self::Host => Rank::Host,
+        }) as u8
     }
 }
 

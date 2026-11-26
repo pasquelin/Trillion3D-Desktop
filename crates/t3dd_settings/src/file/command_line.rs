@@ -10,8 +10,9 @@ use t3dd_reflect::{TextSpan, ValueEvent};
 
 use crate::codes;
 use crate::fact::FactValue;
+use crate::file::AUTO;
 use crate::file::json::{self, JsonDocument, JsonKind};
-use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
+use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::{exact_fact_integer, unknown_name_message};
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;

@@ -32,8 +32,8 @@ const DEBUG_FAMILY: &str = "debug";
 /// The family of the editor: never in the versioned project (`etude-editeur.md` §5).
 const EDITOR_FAMILY: &str = "editor";
 /// The sources the family of the editor refuses: those of the versioned project.
-const EDITOR_REFUSED_SOURCES: [SourceWord; 3] =
-    [SourceWord::Project, SourceWord::Platform, SourceWord::Scene];
+const EDITOR_REFUSED_SOURCES: &[SourceWord] =
+    &[SourceWord::Project, SourceWord::Platform, SourceWord::Scene];
 /// The segment of the name of a setting per key that each key replaces (`journal.level.*`).
 const KEY_SEGMENT: &str = "*";
 /// The name of the constant that holds the declaration of the set.
@@ -58,7 +58,7 @@ const FLOAT_TYPES: &[&str] = &["f32", "f64"];
 /// a path, by its exact name, so that a type of the author named `AtomicityMode` passes. The
 /// raw cell of the standard library is not listed: it is not shared between threads, which
 /// `Reflect` asks of every set.
-const INTERIOR_MUTABILITY: [&str; 21] = [
+const INTERIOR_MUTABILITY: &[&str] = &[
     "Cell",
     "RefCell",
     "OnceCell",

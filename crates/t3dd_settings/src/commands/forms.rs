@@ -14,14 +14,14 @@ pub(crate) use crate::commands::declared::PAGE_SIZE_MAX;
 // may carry, not settings of behaviour (`docs/design/reglages.md`, amendment 18, point 15).
 // `length` counts characters, as the `maxLength` of the schema counts them.
 
-/// The characters of a name of profile or of platform at most: those of a `NameKey`, whose
-/// characters are ASCII, one byte each.
-pub(crate) const NAME_CHARS: u32 = 31;
-const _: () = assert!(NAME_CHARS as usize == t3dd_base::NAME_KEY_MAX_BYTES);
+/// Fixed (format): the characters of a name of profile or of platform at most: those of a
+/// `NameKey`, whose characters are ASCII, one byte each.
+pub(crate) const NAME_CHARS: u32 = t3dd_base::NAME_KEY_MAX_BYTES as u32;
 
-/// The characters of a name of setting at most, its address included (`calls.steps@world`), or
-/// of a name of the catalogue that selects some (a prefix, a module, a group, a cursor): a name
-/// of the catalogue is a few tens of characters; a longer text names nothing.
+/// Fixed (format): the characters of a name of setting at most, its address included
+/// (`calls.steps@world`), or of a name of the catalogue that selects some (a prefix, a module,
+/// a group, a cursor), a limit of the protocol of the commands: a name of the catalogue is a
+/// few tens of characters; a longer text names nothing.
 pub(crate) const SETTING_NAME_CHARS: u32 = 256;
 
 /// What opens the name of a source of the registry that is a platform: `platform:<name>`.
@@ -30,16 +30,17 @@ pub(crate) const PLATFORM_SOURCE: &str = "platform:";
 /// The characters of a source of the registry at most: a word, or `platform:<name>`.
 pub(crate) const SOURCE_CHARS: u32 = PLATFORM_SOURCE.len() as u32 + NAME_CHARS;
 
-/// The characters of a name of fact at most (`cpu.allowed_units`): a fact is named by the
-/// engine, in a few tens of characters.
+/// Fixed (format): the characters of a name of fact at most (`cpu.allowed_units`), a limit of
+/// the protocol of the commands: a fact is named by the engine, in a few tens of characters.
 pub(crate) const FACT_NAME_CHARS: u32 = 128;
 
-/// The characters of the text of a search at most: a few words, never a document.
+/// Fixed (format): the characters of the text of a search at most, a limit of the protocol of
+/// the commands: a few words, never a document.
 pub(crate) const SEARCH_CHARS: u32 = 1024;
 
-/// The bytes of a path, `root:path`, at most: `PATH_MAX` of Linux, 4 096 bytes, as the default
-/// of `setting.max_text_bytes` (§9). Checked in bytes when the path is read
-/// (`edit::path_fits`): a character takes up to four.
+/// Fixed (standard): the bytes of a path, `root:path`, at most: `PATH_MAX` of Linux, 4 096
+/// bytes, as the default of `setting.max_text_bytes` (§9). Checked in bytes when the path is
+/// read (`edit::path_fits`): a character takes up to four.
 pub(crate) const PATH_BYTES: usize = 4096;
 
 /// The same bound in characters, as `length` and the schema count them: never stricter than

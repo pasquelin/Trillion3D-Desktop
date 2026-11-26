@@ -487,6 +487,35 @@ fn an_empty_parent_takes_the_parent_away() -> Outcome {
 }
 
 #[test]
+fn profile_diff_lists_all_values() -> Outcome {
+    // `low` (a file of profiles of the project) against `ultra` (of the engine): each setting
+    // either sets, with both values, the one only `ultra` sets without a value on the side
+    // of `low`.
+    let mut host = shaped();
+    let diff = host.run(
+        "setting.profile.diff",
+        r#"{"selector":"calls.tier","a":"low","b":"ultra"}"#,
+    );
+    assert_eq!(diff.status, Status::Done, "{diff:?}");
+    let differences = &diff
+        .result_as::<DiffResult>()
+        .ok_or("the differences")?
+        .differences;
+    let rows: Vec<(&str, Option<&str>, Option<&str>)> = differences
+        .iter()
+        .map(|row| (row.name.as_str(), row.a.as_deref(), row.b.as_deref()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("calls.detail", None, Some("5")),
+            ("calls.quality", Some("1"), Some("6")),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn a_new_file_names_the_schema_of_its_setting() -> Outcome {
     let mut host = Host::new(Start::default());
     let set = host.run(
