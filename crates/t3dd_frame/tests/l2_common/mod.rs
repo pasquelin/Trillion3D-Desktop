@@ -164,6 +164,7 @@ pub fn world() -> World {
         returns_to_system: true,
         memory_budget_bytes: 8 << 30,
         max_backlog_ticks: 16,
+        step_nanos: 8_333_333,
     });
     match World::new(&types, &rules) {
         Ok(world) => world,
