@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
+use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NanoDuration};
 use t3dd_collections::BoundedQueue;
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
@@ -126,7 +126,7 @@ pub fn bound_to(
     let mut binding = world.storage_binding()?;
     Ok(graph
         .bind(&mut binding)
-        .map_err(|refused| format!("not bound: {}", refused.node))?)
+        .map_err(|refused| format!("not bound: {}: {}", refused.node, refused.error.code))?)
 }
 
 /// An exclusive node of a closure.
@@ -381,8 +381,28 @@ impl<'r> Machine<'r> {
 
     /// Plays `steps` steps in one lot.
     pub fn play(&mut self, steps: u64) -> Result<(), Box<dyn std::error::Error>> {
+        match self.play_to_end(steps)? {
+            RunOutcome::Done => Ok(()),
+            other => Err(format!("the lot did not end well: {other:?}").into()),
+        }
+    }
+
+    /// Plays `steps` steps in one lot, which must fail with the code `code`.
+    pub fn play_failing(
+        &mut self,
+        steps: u64,
+        code: ErrorCode,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        match self.play_to_end(steps)? {
+            RunOutcome::Failed { code: failed, .. } if failed == code => Ok(()),
+            other => Err(format!("the lot did not fail with {code}: {other:?}").into()),
+        }
+    }
+
+    /// Plays `steps` steps in one lot; how it ended.
+    fn play_to_end(&mut self, steps: u64) -> Result<RunOutcome, Box<dyn std::error::Error>> {
         if steps == 0 {
-            return Ok(());
+            return Ok(RunOutcome::Done);
         }
         let mut input = self.world.take().ok_or("a lot already runs")?;
         // A step played on the world between two lots (a system run alone) moved its
@@ -397,10 +417,7 @@ impl<'r> Machine<'r> {
         // The next step starts after the version of the boundary the last one left.
         self.base = back.report.version_base_end.0 + 1;
         self.world = Some(back.input);
-        match back.outcome {
-            RunOutcome::Done => Ok(()),
-            other => Err(format!("the lot did not end well: {other:?}").into()),
-        }
+        Ok(back.outcome)
     }
 
     /// The world, between two lots.

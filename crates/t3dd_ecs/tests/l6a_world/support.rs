@@ -3,14 +3,15 @@
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
-    Component, ComponentSet, DeferredWriter, EcsError, EcsRules, Event, EventInbox, EventOutbox,
-    FingerprintForm, Query, ReflectedValues, Resource, ResourceSet, ResourceWrite, RowsAdded,
-    SystemNeeds, TestWorld, World, component_set, system,
+    Component, ComponentSet, DeferredWriter, EcsError, EcsRules, Event, EventInbox, EventKey,
+    EventOutbox, FingerprintForm, Query, ReflectedValues, Resource, ResourceSet, ResourceWrite,
+    RowsAdded, SystemNeeds, TestWorld, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
+use t3dd_tasks::NodeRank;
 
 use crate::machine;
 
@@ -246,6 +247,43 @@ pub fn falter_in_graph(
     create_then_fail(deferred, &FALTER_IN_GRAPH_FAILS)
 }
 
+/// Woken when a speed changes; creates an entity at each run: the count of the healths is
+/// the count of its runs.
+#[system(module = "flock")]
+pub fn sprout(
+    _speeds: Query<'_, &Speed>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
+    Ok(())
+}
+
+/// Creates one entity with a health, then always fails, during its run: what it recorded is
+/// dropped.
+#[system(module = "flock", always)]
+pub fn crumble(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
+    Err(EcsError::Full)
+}
+
+/// An exclusive system that always fails.
+#[system(module = "flock", exclusive)]
+pub fn collapse(_world: &mut World) -> Result<(), EcsError> {
+    Err(EcsError::Full)
+}
+
+/// Whether `snag` fails at its next run.
+pub static SNAG_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// Runs at every step, and fails once when asked: what makes a step be abandoned.
+#[system(module = "flock", always)]
+pub fn snag() -> Result<(), EcsError> {
+    if SNAG_FAILS.swap(false, Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    Ok(())
+}
+
 /// Creates one entity with a health for each speed added since its last run, by deferred
 /// changes.
 #[system(module = "flock", always)]
@@ -280,6 +318,18 @@ fn hear_then_fail(
     }
     tally.heard += u64::from(heard);
     Ok(())
+}
+
+/// Whether `hear_measured` fails at its next run (the allocations of a step abandoned).
+pub static HEAR_MEASURED_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// `hear`, for the allocations of a step abandoned and of the step after it.
+#[system(module = "flock")]
+pub fn hear_measured(
+    mut wrapped: EventInbox<'_, Wrapped>,
+    mut tally: ResourceWrite<'_, Tally>,
+) -> Result<(), EcsError> {
+    hear_then_fail(&mut wrapped, &mut tally, &HEAR_MEASURED_FAILS)
 }
 
 /// Whether `hear_late` fails at its next run (a step abandoned after the step of the events).
@@ -399,6 +449,39 @@ pub fn populate(world: &mut World, movers: u32) -> Result<(), EcsError> {
         ]))?;
     }
     Ok(())
+}
+
+/// The events `Wrapped` the inboxes heard.
+pub fn heard(world: &World) -> Result<u64, EcsError> {
+    Ok(world.resource::<Tally>()?.heard)
+}
+
+/// The key of the events `Wrapped`.
+pub fn wrapped(world: &World) -> Result<EventKey, EcsError> {
+    world
+        .types()
+        .events()
+        .key_of::<Wrapped>()
+        .ok_or(EcsError::UnknownType)
+}
+
+/// Opens a step of one node after the boundary of `world`; its versions.
+pub fn open_step(world: &mut World) -> Result<VersionRange, EcsError> {
+    let start = world.version().0 + 1;
+    let step = VersionRange {
+        start: WorldVersion(start),
+        end: WorldVersion(start + 1),
+    };
+    world.open_step(step)?;
+    Ok(step)
+}
+
+/// Closes the step `step`, its node the rank 0 of the graph 0; whether the step's write
+/// summary says it wrote.
+pub fn close_step(world: &mut World, step: VersionRange) -> bool {
+    let mut ran = NodeSet::with_capacity(1);
+    ran.insert(NodeRank(0));
+    world.written_in(step, &ran)
 }
 
 /// The entities that have a health.

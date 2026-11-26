@@ -7,42 +7,16 @@
 //! refused never takes back the one before it.
 
 use core::sync::atomic::Ordering;
-use t3dd_ecs::change::WorldVersion;
-use t3dd_ecs::query::QueryState;
-use t3dd_ecs::{EcsError, EventKey, World};
+use t3dd_ecs::{EcsError, codes};
 use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner};
 use crate::support::{
-    ADVANCE, FALTER, FALTER_ALONE_FAILS, FALTER_IN_GRAPH, FALTER_IN_GRAPH_FAILS, HEAR,
+    ADVANCE, CRUMBLE, FALTER, FALTER_ALONE_FAILS, FALTER_IN_GRAPH, FALTER_IN_GRAPH_FAILS, HEAR,
     HEAR_ALONE_FAILS, HEAR_BEHIND, HEAR_BEHIND_FAILS, HEAR_IN_GRAPH, HEAR_IN_GRAPH_FAILS,
-    HEAR_LATE, HEAR_LATE_FAILS, HEAR_RELOADED, HEAR_RELOADED_FAILS, HERALD, Health, LISTEN, MIRROR,
-    Outcome, SPAWN, STEER, Tally, WRAP, Wrapped, flock, populate,
+    HEAR_LATE, HEAR_LATE_FAILS, HEAR_RELOADED, HEAR_RELOADED_FAILS, HERALD, LISTEN, MIRROR,
+    Outcome, SPAWN, STEER, WRAP, Wrapped, flock, healths, heard, populate, wrapped,
 };
-
-/// The key of the events `Wrapped`.
-fn wrapped(world: &World) -> Result<EventKey, EcsError> {
-    world
-        .types()
-        .events()
-        .key_of::<Wrapped>()
-        .ok_or(EcsError::UnknownType)
-}
-
-/// The events `Wrapped` the inboxes heard.
-fn heard(world: &World) -> Result<u64, EcsError> {
-    Ok(world.resource::<Tally>()?.heard)
-}
-
-/// The entities that have a health.
-fn healths(world: &mut World) -> Result<u32, EcsError> {
-    let mut all = QueryState::<&Health>::new(world.types())?;
-    let mut count = 0_u32;
-    world
-        .query(&mut all, WorldVersion(0))?
-        .for_each(|_| count += 1)?;
-    Ok(count)
-}
 
 #[test]
 fn runs_alone_keep_the_readers_of_the_others() -> Outcome {
@@ -70,9 +44,24 @@ fn runs_alone_keep_the_readers_of_the_others() -> Outcome {
 #[test]
 fn failed_run_alone_drops_only_its_own_changes() -> Outcome {
     let mut world = flock(0)?;
+    // A creation left waiting at rank 0; then a system at rank 1 that records a creation and
+    // fails during its run: only its own is dropped.
     world.run_system_alone(&SPAWN)?;
-    // The same rank, its writer still waiting for the point of application: refused, and the
-    // changes of the first run stay.
+    assert_eq!(
+        world.run_system_alone_at(&CRUMBLE, NodeRank(1)).err(),
+        Some(EcsError::Full)
+    );
+    world.write_queued_now()?;
+    assert_eq!(healths(&mut world)?, 1);
+    Ok(())
+}
+
+#[test]
+fn refused_run_alone_keeps_the_changes_before() -> Outcome {
+    let mut world = flock(0)?;
+    world.run_system_alone(&SPAWN)?;
+    // The same rank, its writer still waiting for the point of application: refused at its
+    // plan, and the changes of the first run stay.
     assert_eq!(world.run_system_alone(&SPAWN).err(), Some(EcsError::Busy));
     world.write_queued_now()?;
     assert_eq!(healths(&mut world)?, 1);
@@ -162,7 +151,7 @@ fn abandoned_step_reads_its_events_again() -> Outcome {
     machine.world()?.add_event(key, &Wrapped { x: 2.0 })?;
     // The step reads the two events, then fails: abandoned, its inbox goes back before them.
     HEAR_IN_GRAPH_FAILS.store(true, Ordering::Release);
-    assert!(machine.play(1).is_err());
+    machine.play_failing(1, codes::FULL)?;
     machine.world()?.abandon_step();
     assert_eq!(heard(machine.world()?)?, 0);
     // The next step reads them again.
@@ -182,7 +171,7 @@ fn abandoned_step_keeps_the_events_of_the_step_before() -> Outcome {
     assert_eq!(heard(machine.world()?)?, 0);
     // Step k+1: the inbox reads it, then fails; the step is abandoned.
     HEAR_LATE_FAILS.store(true, Ordering::Release);
-    assert!(machine.play(1).is_err());
+    machine.play_failing(1, codes::FULL)?;
     machine.world()?.abandon_step();
     // Step k+2: the queue of step k was kept, with the default of two queues: read again,
     // nothing lost.
@@ -202,7 +191,7 @@ fn graph_prepared_again_reads_the_events_of_an_abandoned_step() -> Outcome {
     machine.world()?.add_event(key, &Wrapped { x: 1.0 })?;
     machine.world()?.add_event(key, &Wrapped { x: 2.0 })?;
     HEAR_RELOADED_FAILS.store(true, Ordering::Release);
-    assert!(machine.play(1).is_err());
+    machine.play_failing(1, codes::FULL)?;
     machine.world()?.abandon_step();
     // The graph is built and prepared again before any plan: its new node takes the same
     // reader, given back at the abandon, and reads the two events again.
@@ -238,7 +227,7 @@ fn abandoned_step_runs_its_systems_again() -> Outcome {
     let mut machine = Machine::new(&mut runner, world, &[&FALTER_IN_GRAPH])?;
     FALTER_IN_GRAPH_FAILS.store(true, Ordering::Release);
     // The step fails: abandoned, as the end of a failed lot does.
-    assert!(machine.play(1).is_err());
+    machine.play_failing(1, codes::FULL)?;
     machine.world()?.abandon_step();
     assert_eq!(healths(machine.world()?)?, 0);
     // Nothing changed since: the system runs again in the next step, and its creation is made.

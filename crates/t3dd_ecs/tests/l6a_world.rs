@@ -1,7 +1,8 @@
 //! The tests of the lot L6a of `docs/design/ecs.md` (§14, amendment 24): the systems, their
 //! parameters and their nodes; the derivations; the world prepared for the systems of a graph,
-//! then bound; the systems run alone and on the workers of the scheduler; the tracked writes
-//! compared by their bits; the queries by handle and of the keyed types.
+//! then bound; the systems run alone and on the workers of the scheduler; what a run dropped
+//! leaves; the tracked writes compared by their bits; the queries by handle and of the keyed
+//! types.
 
 #[path = "common/machine.rs"]
 mod machine;
@@ -29,6 +30,9 @@ mod graph;
 
 #[path = "l6a_world/alone.rs"]
 mod alone;
+
+#[path = "l6a_world/rewind.rs"]
+mod rewind;
 
 #[path = "l6a_world/macros.rs"]
 mod macros;

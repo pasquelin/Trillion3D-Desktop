@@ -117,6 +117,21 @@ fn nap(mut wake: WakeAt<'_>) -> Result<(), EcsError> {
     Ok(())
 }
 
+/// Whether `stumble` fails at its next run.
+static STUMBLE_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// Records a change and asks to be called back at each run, then fails when asked: what a run
+/// alone that fails gives back, for the test of its allocations.
+#[crate::system(module = "unit", always)]
+fn stumble(mut wake: WakeAt<'_>, deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.create(&mut ReflectedValues(&[]));
+    wake.after(1);
+    if STUMBLE_FAILS.swap(false, Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    Ok(())
+}
+
 /// Records deferred changes, at each pass: the test of the allocations runs it step after step.
 #[crate::system(module = "unit", always)]
 fn spawner(movers: Query<'_, &Speed>, deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
@@ -550,5 +565,43 @@ fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
     assert_eq!(nap.plan_at(version).blocks, 1);
     nap.run_blocks(0, 0..1)?;
     close(&mut world, step);
+    Ok(())
+}
+
+#[test]
+fn failed_run_alone_gives_back_without_allocating() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let stumble = bound(&mut world, &STUMBLE, 0)?;
+    // A run that fails, as a run alone ends: its round dropped, its deadline and what it
+    // compared with given back (`abandon_writes`); then a run that succeeds, applied.
+    let round = |world: &mut World| -> Result<u64, EcsError> {
+        let (step, version) = open(world)?;
+        STUMBLE_FAILS.store(true, Ordering::Release);
+        let mut outcome = Ok(());
+        let allocations = allocation_counter::measure(|| {
+            let blocks = stumble.plan_at(version).blocks;
+            let ran = stumble.run_blocks(0, 0..blocks);
+            outcome = match ran {
+                Err(EcsError::Full) => stumble.abandon_writes(),
+                other => other.and(Err(EcsError::WrongType)),
+            };
+        })
+        .count_total;
+        outcome?;
+        close(world, step);
+        let (step, version) = open(world)?;
+        let blocks = stumble.plan_at(version).blocks;
+        stumble.run_blocks(0, 0..blocks)?;
+        close(world, step);
+        world.write_queued_now()?;
+        Ok(allocations)
+    };
+    // The first rounds make the room of the lane of its writer.
+    for _ in 0..3 {
+        round(&mut world)?;
+    }
+    for _ in 0..3 {
+        assert_eq!(round(&mut world)?, 0);
+    }
     Ok(())
 }

@@ -105,8 +105,10 @@ fn contradicting_accesses_are_refused_with_both_named() -> Outcome {
             ..
         })
     ));
-    // The refusal of a borrow at run time names the system and the type, in the domain of
-    // the tasks.
+    // The error of a borrow refused at run time names the system and the type, in the domain
+    // of the tasks: its code and its message, on a value made here; the refusal itself is
+    // tested on a node (`a_borrow_refused_is_an_access_conflict_with_the_type`, in the unit
+    // tests of the crate).
     let conflict = EcsError::AccessConflict {
         system: "flock.advance",
         other: "flock.position",
@@ -185,9 +187,10 @@ fn rows_added_come_from_the_log_once_each() -> Outcome {
     world.insert_now(late, Speed::default())?;
     let gone = world.create_now(&mut ReflectedValues(&[(Speed::DECL, &Speed::default())]))?;
     world.destroy_now(gone)?;
+    // Three, not six: the log is read from where the first run stopped.
     world.run(&GREET)?;
     assert_eq!(greeted(&world)? - first, 3);
-    // Nothing added since its last run: nothing more, the log read from where it stopped.
+    // Nothing added since its last run: it does not run, and counts nothing more.
     world.run(&GREET)?;
     assert_eq!(greeted(&world)? - first, 3);
     assert_eq!(world.resource::<Tally>()?.lost, 0);

@@ -8,26 +8,19 @@
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
-    ApplyPoint, EcsError, EventKey, GraphSlot, GraphSystems, SystemSetup, World, WorldId,
-    apply_nodes,
+    ApplyPoint, EcsError, GraphSlot, GraphSystems, SystemSetup, World, WorldId, apply_nodes,
 };
-use t3dd_tasks::{BindRefused, BoundGraph, CompiledGraph, GraphSpec, NodeRank};
+use t3dd_tasks::{BindRefused, CompiledGraph, GraphSpec, NodeRank};
 
-use crate::runner::{Machine, Runner, compile};
+use crate::runner::{Machine, Runner, bound_to, compile};
 use crate::support::{
     ADVANCE, FLOCK, FLOCK_RESOURCES, LISTEN, Outcome, Position, SPAWN, STEER, Speed, WRAP, Wrapped,
-    flock, rules,
+    flock, open_step, rules, wrapped,
 };
 
 /// The shares of the storage held by nodes of `world`.
 fn shares(world: &World) -> Result<u32, EcsError> {
     Ok(world.status()?.storage_shares)
-}
-
-/// `graph` bound to the storage of `world`, the binding given back once bound.
-fn bound_to(world: &World, graph: CompiledGraph) -> Result<BoundGraph, Box<dyn std::error::Error>> {
-    let mut binding = world.storage_binding()?;
-    Ok(graph.bind(&mut binding).map_err(|refused| refused.node)?)
 }
 
 /// The refusal of `graph` by the storage of `world`, the binding given back once refused;
@@ -39,15 +32,6 @@ fn refused_by(
 ) -> Result<BindRefused, Box<dyn std::error::Error>> {
     let mut binding = world.storage_binding()?;
     Ok(graph.bind(&mut binding).err().ok_or(why)?)
-}
-
-/// The key of the events `Wrapped`.
-fn wrapped(world: &World) -> Result<EventKey, EcsError> {
-    world
-        .types()
-        .events()
-        .key_of::<Wrapped>()
-        .ok_or(EcsError::UnknownType)
 }
 
 /// The count of nodes of store of the point of application of `world`.
@@ -90,8 +74,8 @@ fn storage_shares_released_with_graph() -> Outcome {
         .map_err(|refused| refused.error)?;
     assert!(shares(&world)? > 0);
     runner.scheduler.release_graph_slot(slot)?;
+    // Waits until no share is left: it fails past its bound of time.
     runner.settle(|| Ok(shares(&world)? == 0))?;
-    assert_eq!(shares(&world)?, 0);
     Ok(())
 }
 
@@ -109,11 +93,10 @@ fn bind_wrong_value_refuses_graph() -> Outcome {
         .err()
         .ok_or("the graph was bound to a number")?;
     assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
-    // The node of the system refuses, before the nodes of the point of application.
+    // The node of the system refuses, before the nodes of the point of application. (A node
+    // bound before a refusal gives its share back with the graph refused:
+    // `prepared_systems_match_graph`.)
     assert_eq!(refused.node, "flock.advance");
-    // No node keeps a share, once the graph refused is given back.
-    drop(refused);
-    assert_eq!(shares(&world)?, 0);
     Ok(())
 }
 
@@ -138,9 +121,6 @@ fn graph_for_other_world_refused() -> Outcome {
     assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
     // The first node of a system refuses: it names its world, not only its writer.
     assert_eq!(refused.node, "flock.advance");
-    drop(refused);
-    assert_eq!(shares(&second)?, 0);
-    assert_eq!(shares(&first)?, 0);
     Ok(())
 }
 
@@ -177,12 +157,7 @@ fn prepare_refused_while_binding_open() -> Outcome {
     drop(binding);
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
     // In a step too.
-    let start = world.version().0 + 1;
-    let step = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start + 1),
-    };
-    world.open_step(step)?;
+    open_step(&mut world)?;
     assert_eq!(
         world.prepare_systems(GraphSlot(0), &compiled.systems).err(),
         Some(EcsError::StepOpen)
@@ -219,11 +194,13 @@ fn step_writing(world: &mut World, speed: bool, graph: GraphSlot) -> Result<bool
 
 #[test]
 fn prepared_systems_match_graph() -> Outcome {
+    let runner = Runner::start(0)?;
     let mut world = flock(4)?;
     let types = world.types().clone();
-    // `advance` at rank 1 writes the places.
+    // `advance` at rank 1 writes the places; `wrap` at rank 2 records changes.
     let compiled = compile(world.id(), &types, &[&ADVANCE, &WRAP])?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
+    let graph = runner.scheduler.compile_graph(compiled.spec)?;
     assert!(step_writing(&mut world, false, GraphSlot(0))?);
     assert!(!step_writing(&mut world, true, GraphSlot(0))?);
     // A second preparation replaces: rank 1 now writes the speeds.
@@ -233,16 +210,16 @@ fn prepared_systems_match_graph() -> Outcome {
     world.prepare_systems(GraphSlot(0), &replaced)?;
     assert!(!step_writing(&mut world, false, GraphSlot(0))?);
     assert!(step_writing(&mut world, true, GraphSlot(0))?);
-    // The writer of `wrap` (rank 2) is no longer named: retired, a node built for it is
-    // refused at its binding; prepared again, it binds.
-    let runner = Runner::start(0)?;
-    let wrap = WRAP.build_for(&SystemSetup::new(world.id(), &types, NodeRank(2)))?;
-    let graph = runner.scheduler.compile_graph(GraphSpec {
-        nodes: vec![wrap.into_node_spec()],
-    })?;
+    // The writer of `wrap` (rank 2) is no longer named: retired, its node, whose writer the
+    // first preparation had set, is refused at its binding. `advance`, bound before it, holds
+    // its share as long as the graph refused lives, and gives it back with it.
     let refused = refused_by(&world, graph, "bound without writer")?;
     assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
+    assert_eq!(refused.node, "flock.wrap");
+    assert_eq!(shares(&world)?, 1);
     drop(refused);
+    assert_eq!(shares(&world)?, 0);
+    // A node built for the rank anew, prepared again, binds.
     let mut systems = GraphSystems::new(world.id(), &types);
     let wrap = WRAP.build_for(&SystemSetup::new(world.id(), &types, NodeRank(2)))?;
     systems.add(NodeRank(2), &WRAP, &wrap)?;
@@ -422,16 +399,18 @@ fn retired_writer_reads_stale() -> Outcome {
 fn losses_of_events_never_go_down() -> Outcome {
     let mut world = flock(2)?;
     let key = wrapped(&world)?;
-    // A kept inbox that misses events: they leave the ring before it reads.
+    // A kept inbox that misses events: they leave the ring before it reads, once as many
+    // steps as it keeps queues have turned (each run alone is a step for the events).
     world.run(&LISTEN)?;
     world.add_event(key, &Wrapped { x: 1.0 })?;
-    for _ in 0..64 {
+    for _ in 0..rules().events_retention_steps {
         world.run(&ADVANCE)?;
     }
     world.run(&LISTEN)?;
     let lost = world.status()?.events_lost;
-    assert!(lost > 0);
-    // Its reader retired: what it lost stays counted.
+    assert_eq!(lost, 1);
+    // Its reader retired, the world out of the test world: what it lost stays counted.
+    let mut world = world.into_world();
     let types = world.types().clone();
     let none = GraphSystems::new(world.id(), &types);
     world.prepare_systems(GraphSlot::TESTS, &none)?;

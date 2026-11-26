@@ -60,7 +60,7 @@ fn move_1() {}
 #[system(module = "flock")]
 fn move1() {}
 
-/// The author's own type.
+/// The author's own type: it only needs to exist beside the systems.
 struct Move1System;
 
 /// A raw name.
@@ -84,6 +84,7 @@ fn a_grouping_holds_a_writer_or_an_outbox() -> Outcome {
 
 #[test]
 fn names_a_body_would_take_are_free() {
+    // Named so that the type of the author is used: the test is that it compiles.
     let _author = Move1System;
     assert_eq!(MOVE_1.name, "flock.move_1");
     assert_eq!(MOVE1.name, "flock.move1");
@@ -91,11 +92,12 @@ fn names_a_body_would_take_are_free() {
     assert_eq!(KEYWORD.module, "match");
 }
 
-/// A variant with named fields and one with fields by rank.
+/// A variant with named fields, one with fields by rank and one without data.
 #[derive(Clone, Copy, Debug, SameBits)]
 enum Reading {
     Span { low: f32, high: f32 },
     Level(f32, u8),
+    Silent,
 }
 
 /// A type with a parameter, nested in a component.
@@ -114,6 +116,8 @@ fn same_bits_derived_on_variants_and_parameters() {
     assert!(Reading::Level(1.0, 2).same_bits(&Reading::Level(1.0, 2)));
     assert!(!Reading::Level(1.0, 2).same_bits(&Reading::Level(1.0, 3)));
     assert!(!Reading::Level(1.0, 2).same_bits(&span(1.0, 2.0)));
+    assert!(Reading::Silent.same_bits(&Reading::Silent));
+    assert!(!Reading::Silent.same_bits(&Reading::Level(0.0, 0)));
     let nan = f32::from_bits(0x7FC0_0001);
     let bounds = MinMax { min: nan, max: 1.0 };
     assert!(bounds.same_bits(&MinMax { min: nan, max: 1.0 }));
@@ -139,21 +143,52 @@ struct Door {
 #[test]
 fn socle_types_compare_by_bits() -> Result<(), EcsError> {
     let near = CellKey64::new(1, 2, 3, 4)?;
-    let door = |owner| Door {
+    let other = CellKey64::new(1, 2, 3, 5)?;
+    let door = Door {
         target: ObjectLink {
             document: StableId::from_bits(1),
             object: StableId::from_bits(2),
         },
-        owner: MachineId(owner),
+        owner: MachineId(1),
         asset: AssetRef(AssetId::from_bits(3)),
         handle: AssetHandle::from_raw(RawHandle::new(4, core::num::NonZeroU32::MIN)),
         near,
         far: near.widen(),
     };
-    assert!(door(1).same_bits(&door(1)));
-    assert!(!door(1).same_bits(&door(2)));
-    let door = door(1);
+    assert!(door.same_bits(&door));
+    // Each field of the socle compared: one of them changed, the door differs.
+    let changed = [
+        Door {
+            target: ObjectLink {
+                object: StableId::from_bits(9),
+                ..door.target
+            },
+            ..door
+        },
+        Door {
+            owner: MachineId(2),
+            ..door
+        },
+        Door {
+            asset: AssetRef(AssetId::from_bits(9)),
+            ..door
+        },
+        Door {
+            handle: AssetHandle::from_raw(RawHandle::new(9, core::num::NonZeroU32::MIN)),
+            ..door
+        },
+        Door {
+            near: other,
+            ..door
+        },
+        Door {
+            far: other.widen(),
+            ..door
+        },
+    ];
+    for (at, other) in changed.iter().enumerate() {
+        assert!(!door.same_bits(other), "field {at}");
+    }
     assert_eq!(<Door as Component>::DECL.desc.stable_name, "flock.door");
-    let _ = (door.target, door.asset, door.handle, door.far);
     Ok(())
 }

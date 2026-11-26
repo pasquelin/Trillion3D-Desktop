@@ -2,33 +2,15 @@
 //! (docs/design/ecs.md §3.7, amendment 20 point 19): by handle as `&T`, row by row as
 //! `Option<&T>`; never written by a query, never walked by runs.
 
-use t3dd_ecs::change::{VersionRange, WorldVersion};
+use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{QueryState, RowsChanged, Without};
 use t3dd_ecs::{
-    Component, ComponentDecl, ComponentSet, EcsError, OnTargetDestroyed, RelationDecl,
-    RelationTargets, Storage, TestWorld, World, component_set,
+    Component, ComponentDecl, ComponentSet, EcsError, OnTargetDestroyed, ReflectedValues,
+    RelationDecl, RelationTargets, Storage, TestWorld, World, component_set,
 };
 use t3dd_reflect::Reflect;
 
-use crate::support::{Mark, Outcome, Position, Speed, flock, rules};
-
-/// Opens a step of one node after the boundary; its versions.
-fn open(world: &mut World) -> Result<VersionRange, EcsError> {
-    let start = world.version().0 + 1;
-    let step = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start + 1),
-    };
-    world.open_step(step)?;
-    Ok(step)
-}
-
-/// Closes the step `step`.
-fn close(world: &mut World, step: VersionRange) {
-    let mut ran = t3dd_ecs::change::NodeSet::with_capacity(1);
-    ran.insert(t3dd_tasks::NodeRank(0));
-    world.written_in(step, &ran);
-}
+use crate::support::{Health, Mark, Outcome, Position, Speed, close_step, flock, open_step, rules};
 
 /// The entities the flock holds, in the order of the walk.
 fn entities(world: &mut World) -> Result<Vec<t3dd_ecs::EntityHandle>, EcsError> {
@@ -49,7 +31,7 @@ fn get_mut_writes_one_row_by_its_handle() -> Outcome {
         .key_of::<Position>()
         .ok_or(EcsError::UnknownType)?;
     let before = world.type_version(key)?;
-    let step = open(&mut world)?;
+    let step = open_step(&mut world)?;
     let target = *seen.get(1).ok_or("an entity")?;
     let mut writer = QueryState::<(&mut Position, &Speed)>::new(world.types())?;
     let moved =
@@ -59,24 +41,69 @@ fn get_mut_writes_one_row_by_its_handle() -> Outcome {
                 position.x += speed.x;
                 position.x
             })?;
-    close(&mut world, step);
+    close_step(&mut world, step);
     // The version of the type raised once, at the version of the node.
     assert_eq!(world.type_version(key)?, step.start);
     assert!(world.type_version(key)? > before);
-    // Only that row reads changed since before the step (a type marked by chunk shows its
-    // chunk: every row of the chunk of the target).
+    // The row reads changed since before the step, with the value written (a type marked by
+    // chunk shows its whole chunk; one marked by row, only that row: the test below).
     let mut changed = QueryState::<&Position, RowsChanged<Position>>::new(world.types())?;
     let mut read = Vec::new();
     world
         .query(&mut changed, before)?
         .for_each(|position| read.push(position.x))?;
     assert!(read.contains(&moved));
-    // A handle the query does not match, or a stale one, is refused.
+    // A handle the query does not match is refused.
     let mut speeds_only = QueryState::<&mut Speed, Without<Position>>::new(world.types())?;
     let refused = world
         .query(&mut speeds_only, WorldVersion(0))?
         .get_mut(target, |_| ());
     assert_eq!(refused.err(), Some(EcsError::NoComponent));
+    // So is the handle of an entity destroyed, its place given to another since.
+    world.destroy_now(target)?;
+    populate_one(&mut world)?;
+    let stale = world
+        .query(&mut writer, WorldVersion(0))?
+        .get_mut(target, |_| ());
+    assert_eq!(stale.err(), Some(EcsError::Stale));
+    Ok(())
+}
+
+/// Adds one mover at the start.
+fn populate_one(world: &mut World) -> Result<(), EcsError> {
+    world.create_now(&mut ReflectedValues(&[
+        (Position::DECL, &Position::default()),
+        (Speed::DECL, &Speed::default()),
+    ]))?;
+    Ok(())
+}
+
+#[test]
+fn get_mut_marks_only_its_row() -> Outcome {
+    let mut world = flock(10)?;
+    let seen = entities(&mut world)?;
+    for &entity in &seen {
+        world.insert_now(entity, Health(1))?;
+    }
+    let key = world
+        .types()
+        .key_of::<Health>()
+        .ok_or(EcsError::UnknownType)?;
+    let before = world.type_version(key)?;
+    let step = open_step(&mut world)?;
+    let target = *seen.get(3).ok_or("an entity")?;
+    let mut writer = QueryState::<&mut Health>::new(world.types())?;
+    world
+        .query(&mut writer, WorldVersion(0))?
+        .get_mut(target, |mut health| health.0 = 5)?;
+    close_step(&mut world, step);
+    // A type marked row by row: only that row reads changed, with its value.
+    let mut changed = QueryState::<&Health, RowsChanged<Health>>::new(world.types())?;
+    let mut read = Vec::new();
+    world
+        .query(&mut changed, before)?
+        .for_each(|health| read.push(health.0))?;
+    assert_eq!(read, [5]);
     Ok(())
 }
 
@@ -94,8 +121,8 @@ fn keyed_types_are_read_by_handle_and_row_by_row() -> Outcome {
     world
         .query(&mut optional, WorldVersion(0))?
         .for_each(|(_, mark)| marks.push(mark.map(|mark| mark.0)))?;
-    assert_eq!(marks.len(), seen.len());
-    assert_eq!(marks.iter().filter(|mark| mark.is_some()).count(), 3);
+    // Each row finds its own entity's mark, or none.
+    assert_eq!(marks, [Some(0), None, Some(2), None, Some(4), None]);
     // By handle, `&T`: the value, or `NoComponent` for an entity without it.
     let mut by_handle = QueryState::<(&Position, &Mark)>::new(world.types())?;
     let query = world.query(&mut by_handle, WorldVersion(0))?;
@@ -137,7 +164,7 @@ fn get_mut_finds_a_keyed_type_by_its_entity() -> Outcome {
     let marked = *seen.first().ok_or("an entity")?;
     let plain = *seen.get(1).ok_or("an entity")?;
     world.insert_now(marked, Mark(7))?;
-    let step = open(&mut world)?;
+    let step = open_step(&mut world)?;
     let mut writer = QueryState::<(&mut Position, &Mark)>::new(world.types())?;
     let mut query = world.query(&mut writer, WorldVersion(0))?;
     // The keyed value found by the entity, as `get` finds it.
@@ -152,7 +179,34 @@ fn get_mut_finds_a_keyed_type_by_its_entity() -> Outcome {
         Some(EcsError::NoComponent)
     );
     drop(query);
-    close(&mut world, step);
+    close_step(&mut world, step);
+    Ok(())
+}
+
+#[test]
+fn a_keyed_type_alone_is_read_by_handle_or_as_an_option() -> Outcome {
+    let mut world = flock(4)?;
+    let seen = entities(&mut world)?;
+    let marked = *seen.first().ok_or("an entity")?;
+    let plain = *seen.get(1).ok_or("an entity")?;
+    world.insert_now(marked, Mark(9))?;
+    // `&T` alone: built, read by handle, walked by neither `for_each` nor runs.
+    let mut by_handle = QueryState::<&Mark>::new(world.types())?;
+    let query = world.query(&mut by_handle, WorldVersion(0))?;
+    assert_eq!(query.get(marked)?.0, 9);
+    assert_eq!(query.get(plain).err(), Some(EcsError::NoComponent));
+    drop(query);
+    let walked = world
+        .query(&mut by_handle, WorldVersion(0))?
+        .for_each(|_| ());
+    assert!(matches!(walked, Err(EcsError::QueryRefused { .. })));
+    // `Option<&T>` alone: walked, each row with its own mark or none.
+    let mut optional = QueryState::<Option<&Mark>>::new(world.types())?;
+    let mut marks = Vec::new();
+    world
+        .query(&mut optional, WorldVersion(0))?
+        .for_each(|mark| marks.push(mark.map(|mark| mark.0)))?;
+    assert_eq!(marks, [Some(9), None, None, None]);
     Ok(())
 }
 
@@ -177,9 +231,7 @@ fn changes_of_a_keyed_type_are_refused() -> Outcome {
 /// A link declared by hand as kept by entity: no keyed store is made for a link.
 #[derive(Clone, Copy, Debug, Default, Reflect)]
 #[reflect(name = "links.bound")]
-struct Bound {
-    strength: u8,
-}
+struct Bound;
 
 impl Component for Bound {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Bound>()
@@ -196,7 +248,6 @@ static LINKS: ComponentSet = component_set!(links: Bound);
 #[test]
 fn a_link_is_refused_by_a_query() -> Outcome {
     let world = TestWorld::new(&[&LINKS], &[], &rules())?;
-    assert_eq!(Bound::default().strength, 0);
     assert!(matches!(
         QueryState::<&Bound>::new(world.types()),
         Err(EcsError::QueryRefused {

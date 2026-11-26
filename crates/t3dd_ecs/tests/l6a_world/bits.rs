@@ -1,13 +1,14 @@
 //! The tracked writes compared by their bits (docs/design/ecs.md §3.6, amendment 24 point 6):
-//! a NaN written back with its own bits marks nothing; zeros of opposite signs mark; the
-//! comparison a derivation writes is the one a person would write.
+//! a NaN written back with its own bits marks nothing, and the step's write summary says the
+//! step wrote nothing; zeros of opposite signs mark; the comparison a derivation writes is the
+//! one a person would write.
 
-use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::query::{QueryState, RowsChanged};
 use t3dd_ecs::{Component, EcsError, ReflectedValues, SameBits, TestWorld, World, component_set};
 use t3dd_reflect::Reflect;
+use t3dd_tasks::NodeRank;
 
-use crate::support::{Outcome, rules};
+use crate::support::{Outcome, close_step, open_step, rules};
 
 /// A level marked row by row: what a reader of the changes follows.
 #[derive(Clone, Copy, Debug, Default, Reflect, Component)]
@@ -31,42 +32,34 @@ impl SameBits for ByHand {
     }
 }
 
-/// A variant with data, compared variant then fields.
-#[derive(Clone, Copy, Debug, Default, SameBits)]
-enum Shape {
-    #[default]
-    Point,
-    Circle(f32),
-}
-
 static GAUGE: t3dd_ecs::ComponentSet = component_set!(gauge: Level);
 
-/// A step of one node: writes every level to `next` of its value, returns the rows marked.
-fn step(world: &mut World, next: impl Fn(&Level) -> Level) -> Result<u32, EcsError> {
-    let start = world.version().0 + 1;
-    let range = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start + 1),
-    };
-    world.open_step(range)?;
+/// A step of one node, the rank 0 of the graph 0, which writes the levels: writes every level
+/// to `next` of its value; the rows marked, and whether the step's write summary says the step
+/// wrote.
+fn step(world: &mut World, next: impl Fn(&Level) -> Level) -> Result<(u32, bool), EcsError> {
+    let since = world.version();
+    let range = open_step(world)?;
     let mut levels = QueryState::<&mut Level>::new(world.types())?;
     world
-        .query(&mut levels, WorldVersion(start - 1))?
+        .query(&mut levels, since)?
         .for_each_chunk(|view| view.split().write_tracked(&next))?;
     let mut changed = QueryState::<&Level, RowsChanged<Level>>::new(world.types())?;
     let mut marked = 0_u32;
     world
-        .query(&mut changed, WorldVersion(start - 1))?
+        .query(&mut changed, since)?
         .for_each(|_| marked += 1)?;
-    let mut ran = t3dd_ecs::change::NodeSet::with_capacity(1);
-    ran.insert(t3dd_tasks::NodeRank(0));
-    world.written_in(range, &ran);
-    Ok(marked)
+    Ok((marked, close_step(world, range)))
 }
 
 #[test]
 fn tracked_slice_compares_bits() -> Outcome {
     let mut world = TestWorld::new(&[&GAUGE], &[], &rules())?;
+    let level = world
+        .types()
+        .key_of::<Level>()
+        .ok_or(EcsError::UnknownType)?;
+    world.declare_node_writes(NodeRank(0), &[level])?;
     let quiet_nan = f32::from_bits(0x7FC0_0001);
     // A value the reflection refuses is never created: the NaN is written by a step.
     let placeholder = 2.5;
@@ -86,9 +79,10 @@ fn tracked_slice_compares_bits() -> Outcome {
             *level
         }
     })?;
-    assert_eq!(made_nan, 1);
-    // The same bits written back, the NaN with them: nothing marked.
-    assert_eq!(step(&mut world, |level| *level)?, 0);
+    assert_eq!(made_nan, (1, true));
+    // The same bits written back, the NaN with them: nothing marked, and the step wrote
+    // nothing.
+    assert_eq!(step(&mut world, |level| *level)?, (0, false));
     // `+0.0` made `-0.0`: one row marked, the others kept.
     let flipped = step(&mut world, |level| {
         if level.value == 0.0 {
@@ -100,7 +94,7 @@ fn tracked_slice_compares_bits() -> Outcome {
             *level
         }
     })?;
-    assert_eq!(flipped, 1);
+    assert_eq!(flipped, (1, true));
     // Another NaN: its bits changed, its row marked.
     let other_nan = step(&mut world, |level| {
         if level.value.is_nan() {
@@ -112,7 +106,7 @@ fn tracked_slice_compares_bits() -> Outcome {
             *level
         }
     })?;
-    assert_eq!(other_nan, 1);
+    assert_eq!(other_nan, (1, true));
     // The derivation compares as the hand does.
     let pairs = [
         (1.0_f32, 1.0_f32, 2_u8, 2_u8),
@@ -140,9 +134,5 @@ fn tracked_slice_compares_bits() -> Outcome {
         });
         assert_eq!(derived, by_hand, "{left} {right} {rank_left} {rank_right}");
     }
-    assert!(Shape::Circle(-0.0).same_bits(&Shape::Circle(-0.0)));
-    assert!(!Shape::Circle(-0.0).same_bits(&Shape::Circle(0.0)));
-    assert!(!Shape::Point.same_bits(&Shape::Circle(0.0)));
-    assert!(Shape::Point.same_bits(&Shape::Point));
     Ok(())
 }

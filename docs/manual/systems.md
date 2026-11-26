@@ -12,7 +12,7 @@ Components, resources and events are plain Rust types that derive a declaration.
 derive `Reflect`, which gives them a stable name.
 
 ```rust
-use t3dd_ecs::{Component, Event, Resource, component_set};
+use t3dd_ecs::{Component, Event, Resource, ResourceSet, component_set};
 use t3dd_reflect::Reflect;
 
 #[derive(Clone, Copy, Default, Reflect, Component)]
@@ -43,6 +43,13 @@ struct Wrapped {
 
 // The components of the module, given to the world when it is made.
 static FLOCK: t3dd_ecs::ComponentSet = component_set!(flock: Position, Speed);
+
+// Its resources and its events.
+static FLOCK_RESOURCES: ResourceSet = ResourceSet {
+    module: "flock",
+    resources: &[<Tally as Resource>::DECL],
+    events: &[<Wrapped as Event>::DECL],
+};
 ```
 
 `#[component(…)]` tunes a component; every key is optional:
@@ -111,7 +118,7 @@ The parameters a system can take:
 | `&mut DeferredWriter<'_>` | creates and destroys entities, adds and removes components, sends events; the changes are applied at the end of the step, always in the same order |
 | `Random<'_>` | random draws that give the same results at every run of the same world |
 | `WakeAt<'_>` | asks to run again at a later step of the world (`wake.after(4)`), even when nothing changed; the steps of systems run alone are not steps of the world |
-| `RowsAdded<'_, T>` | the entities that received `T` since the system last ran (created with it, or given it), each once, in the order they received it |
+| `RowsAdded<'_, T>` | the entities that received `T` since the system last ran (created with it, or given it) and still have it, each once, in the order they received it; `for_each` returns the versions it could not read when the log of the structure lost records, and the system then walks its rows again |
 
 A type alias works as a parameter (`type Movers<'w> = Query<'w, (&'w mut Position, &'w Speed)>;`),
 and so does a function that receives a query (`fn push(movers: &mut Query<'_, …>)`). Several
@@ -200,7 +207,7 @@ alone, one after the other, in the order of the graph.
 |------|------|
 | `ecs.access_contradiction` | a system names the same data twice with a write among them (a query that writes `Position` and one that reads it), or takes two deferred writers (two `EventOutbox`, or an `EventOutbox` and a `&mut DeferredWriter`), or two `EventInbox` of one type of event (they would share one reader). Refused when the system is built, with the system and the type named |
 | `task.access_conflict` | at run time, a system finds the data it declared held by another one: a mistake in a declaration, never a wait. The message names the system and the type |
-| `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it; a system built for another world added to a graph; a system built prepared for a second graph |
+| `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it; a system built for another world added to a graph; a built system already prepared for one graph, prepared again for another; a rank of a `TestWorld` that another system holds |
 | `ecs.stale` | a node of a graph whose world was prepared again without it: its reader of events, or its writer of deferred changes, was removed or given to another |
 
 ## Trying a system: `TestWorld`
@@ -211,21 +218,30 @@ thread, then applies its deferred changes:
 ```rust
 use t3dd_ecs::{EcsRules, ReflectedValues, TestWorld};
 
-let mut world = TestWorld::new(&[&FLOCK], &[], &rules)?;
-let mover = world.create_now(&mut ReflectedValues(&[
-    (Position::DECL, &Position { x: 1.0, y: 0.0 }),
-    (Speed::DECL, &Speed { x: 2.0, y: 0.0 }),
-]))?;
-world.run(&ADVANCE)?;
+fn advance_counts_its_chunks(rules: &EcsRules) -> Result<(), EcsError> {
+    let mut world = TestWorld::new(&[&FLOCK], &[&FLOCK_RESOURCES], rules)?;
+    world.insert_resource(Tally::default())?;
+    world.create_now(&mut ReflectedValues(&[
+        (Position::DECL, &Position { x: 1.0, y: 0.0 }),
+        (Speed::DECL, &Speed { x: 2.0, y: 0.0 }),
+    ]))?;
+    world.run(&ADVANCE)?;
+    assert_eq!(world.resource::<Tally>()?.runs, 1);
+    Ok(())
+}
 ```
 
-The second argument lists the resources and events of your modules, the third the rules of
-the world (`EcsRules`). A test world keeps each system it ran, as the game does: a second run
+The second argument lists the resources and events of your modules (each module's
+`ResourceSet`), the third the rules of the world (`EcsRules`, made from what the engine read of
+the machine). A resource the systems use is inserted before they run. A test world keeps each system it ran, as the game does: a second run
 compares with the first, an inbox goes on from where it stopped, `RowsAdded` reads only what
 was added since. `world.run_alone_at(&ADVANCE, rank)` places the system at a rank of your
 choice, so that several systems record their deferred changes in the order of a graph; it
 does not apply them (`world.write_queued_now()` does). A step played this way is exactly what
 the engine plays, so a test of a system alone tells you what the system does in the game.
+Each run alone that succeeds is a step for the events: it ages them as a step of the world
+does, and an event waits for as many as the world keeps queues; one that fails does not. Only
+`WakeAt` does not count it.
 
 `world.run_system_alone(&ADVANCE)` runs a system on any world, without applying its deferred
 changes, but builds it afresh at each call: every run is its first, though an inbox goes on
