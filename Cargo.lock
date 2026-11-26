@@ -236,6 +236,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "conformity-check"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "serde_json",
+ "syn 3.0.10",
+ "toml_parser",
+]
+
+[[package]]
 name = "const-oid"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2714,6 +2724,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "bench-runner",
+ "conformity-check",
  "jsonschema",
  "proc-macro2",
  "serde_json",

@@ -650,12 +650,10 @@ sans connaître les blocs.
   threads au repos à côté, quelle que soit la forme) ; dans un lancement, toutes les formes
   d'un groupe vivent ensemble et paient ce surplus de la même façon. Cause probable, non lue
   dans le source de la bibliothèque standard : ce qu'elle garde sur chaque thread vivant.
-- **Un alias de type pour la conformité.** Les requêtes gardées d'un cas nomment le type
-  `&'static mut Position` ; écrit tel quel, la recherche textuelle de la section 7 de
-  `tools/check-conformite.sh` le prend pour un élément `static mut`, ce qu'il n'est pas. Il
-  est écrit `Written<'static, Position>` (`loops/src/kernel.rs`), un simple alias de
-  `&'a mut T` : rien n'est contourné côté compilateur. Le script n'est pas modifié (il
-  appartient au lot LT) ; ce faux positif lui est signalé.
+- **Le type `&'static mut` des requêtes gardées.** Les requêtes gardées d'un cas nomment le
+  type `&'static mut Position`, écrit tel quel : le contrôle de conformité lit le Rust en
+  jetons et ne le prend pas pour un élément `static mut` (DEC-224, réponse A6). L'alias qui
+  contournait l'ancien script bash est retiré (lot `core-LT4`).
 - **Contrôles, hors région chronométrée.** Chaque cas est contrôlé après ses échantillons ;
   un échec arrête le lancement (sortie 1) et la commande refuse de fusionner. Intégrations :
   64 entités rejouées depuis leur départ pour autant de passes que la candidate en a faites,

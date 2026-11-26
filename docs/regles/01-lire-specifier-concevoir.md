@@ -187,7 +187,8 @@ Un design est validé quand son bloc « Validation » porte la ligne
 
 ## 8. Vérification automatique
 
-`tools/check-conformite.sh` est exécuté en CI et avant toute remise :
+Le contrôle de conformité (`tools/check.sh conformity`, commande `dev.conformity.check`) et
+l'étape `deny` de `tools/check.sh` sont exécutés en CI et avant toute remise :
 
 - aucun fichier C, C++ ou shader UE dans le dépôt ;
 - aucun extrait C++ ni chemin UE dans `docs/` ;

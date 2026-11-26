@@ -30,7 +30,9 @@ pub mod commands {
 
     use super::{SkeletonArgs, SkeletonResult};
     use crate::commands::{command_error, start_root};
-    use crate::crate_skeleton::{self, CRATE_TABLE};
+    use conformity_check::crate_map::CRATE_TABLE;
+
+    use crate::crate_skeleton;
 
     t3dd_base::error_code!(
         /// A crate could not be made.

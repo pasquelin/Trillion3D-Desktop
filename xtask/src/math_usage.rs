@@ -25,7 +25,7 @@ use crate::crate_graph::maintainer_rules::RESERVED_DEPENDENCIES_OWNER as MATH_CR
 use crate::crate_graph::manifest::{self, Package};
 use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
-use crate::math_api::{for_tests, math_source, parse_rust_file, public, rust_files};
+use crate::math_api::{for_tests, math_source, public, rust_files, with_rust_file, with_tokens};
 
 /// What one crate names of the maths crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,11 +107,13 @@ fn last_part(element: &str) -> &str {
     element.rsplit("::").next().unwrap_or(element)
 }
 
-/// The public elements of the source under `source`.
+/// The public elements of the source under `source`, read one file at a time: each file is let
+/// go, with what `proc-macro2` keeps for its positions, before the next is read
+/// (`math_api::with_rust_file`).
 pub fn public_elements(source: &Path) -> Result<BTreeSet<String>> {
     let mut elements = BTreeSet::new();
     for file in rust_files(source)? {
-        collect(&parse_rust_file(&file)?.items, &mut elements);
+        with_rust_file(&file, |parsed| collect(&parsed.items, &mut elements))?;
     }
     Ok(elements)
 }
@@ -183,7 +185,7 @@ fn collect(items: &[Item], elements: &mut BTreeSet<String>) {
 /// of tokens of Rust (a delimiter left open) is an error.
 pub fn identifiers_of(text: &str) -> std::result::Result<BTreeSet<String>, proc_macro2::LexError> {
     let mut found = BTreeSet::new();
-    collect_identifiers(text.parse::<proc_macro2::TokenStream>()?, &mut found);
+    with_tokens(text, |stream| collect_identifiers(stream, &mut found))?;
     Ok(found)
 }
 

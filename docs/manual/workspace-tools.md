@@ -1,8 +1,10 @@
 # Workspace tools
 
-Two tools help you work on the engine's own workspace: `cargo xtask`, the commands of the
-domain `dev` (it times builds, checks the crate graph, the maths crate and the benches), and
-`tools/check.sh`, which runs every check of the workspace in one go.
+Three tools help you work on the engine's own workspace: `cargo xtask`, the commands of the
+domain `dev` (it times builds, checks the crate graph, the maths crate, the benches and the
+rules of the project, and writes the generated documents), `conformity-check`, the check of
+the rules of the project as a program of its own, and `tools/check.sh`, which runs every check
+of the workspace in one go.
 
 | Command | What it is for |
 |---------|----------------|
@@ -17,6 +19,10 @@ domain `dev` (it times builds, checks the crate graph, the maths crate and the b
 | `dev.check.run` | run steps of `tools/check.sh` and answer one entry per step |
 | `dev.ignored_test.run` | run one ignored test alone, and fail unless it ran |
 | `dev.crate_skeleton.create` | make the crates of `tools/crates.tsv` that do not exist yet, empty |
+| `dev.conformity.check` | check the rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code |
+| `dev.crate_map.generate` | write the map of the crates, `docs/architecture/crates.md`, from `tools/crates.tsv` |
+| `dev.spec_index.generate` | write the index of the specs and the head of the specs of P1 from the specs |
+| `conformity-check` | the same check of the rules as `dev.conformity.check`, as a program that runs without Cargo |
 | `tools/check.sh` | run every check of the workspace: format, lints, tests, documentation, rules, licences, crate graph, maths interface, parity of the commands, release build |
 
 Run every command from the root of the workspace.
@@ -549,7 +555,9 @@ no step of the workspace reaches them. `dev.bench.check` checks each one, or tho
 checked with its workspace, not once more on its own: its lints are read from its manifest
 and refused as a project's would be, and the refusal names the member. For each project:
 
-1. its format (`cargo fmt --check`);
+1. its format (`cargo fmt --check`), and its manifest read as TOML: a manifest that is not
+   TOML fails the project (`manifest: not TOML`, with the line), and nothing else of it is
+   checked;
 2. the lints its manifest declares, since a project outside the workspace does not inherit
    them. Refused: a `[lints.cargo]` table without `unused_dependencies = "deny"`
    (`bench-lint-missing`), and a lint of `[lints.rust]` or `[lints.clippy]` less strict than
@@ -806,7 +814,7 @@ the modules written inside it; a name brought from another file, by `extern crat
 a macro, is not: it is a reading of the text. An item marked `pub` counts as public wherever
 it is; what only the tests compile is left out.
 
-The result: the `files` read and each `exposed` signature (its file, the item, the library).
+The result: the `files` read and each `exposed` signature (its file, the item, the line the item starts on, the library).
 The command fails (`dev.math_api.library_named`, status `1`) when one is found. It is the
 step `math-api` of `tools/check.sh`.
 
@@ -889,6 +897,177 @@ It makes the crates of `tools/crates.tsv` that do not exist yet, or the one name
 manifest that names its work package, its layer and its design, and a library that says it
 is empty until its design is validated. A crate whose manifest exists is never touched; the
 command answers `unchanged` when it made nothing. The result lists the crates `created`.
+After you add a crate to the table, write the map again with `dev.crate_map.generate`.
+
+## Check the rules of the project: `conformity-check` and `dev.conformity.check`
+
+```
+cargo run --package conformity-check
+cargo run --package conformity-check -- --section vocabulary --section 7
+cargo run --package conformity-check -- --json
+target/debug/conformity-check --threads 1
+cargo xtask call dev.conformity.check --args '{"sections": ["gate"], "threads": 1}'
+```
+
+The check reads every file git lists in the repository that holds the current folder (what
+`git ls-files` gives, the files git would add included, the files it ignores left out). It
+compiles nothing of the repository, so it runs on a lot whose code does not build. It reads
+the repository in one pass: each file is read once, given to every section that reads it, then
+let go, so that its memory stays that of a few files, however large the repository grows. The
+setting `dev.conformity.threads` says how many threads read the files: its default, `0`, is one
+per core the machine has, read where it runs; give it as `--threads <count>` to the program, or
+as the argument `threads` to the command. It has seven sections; without a section named, it
+checks them all. Name a section by its name or its number.
+
+| # | Name | What it refuses |
+|:-:|------|-----------------|
+| 1 | `provenance` | a C or C++ file, a file of the engine studied (its shaders, plugins, projects, assets, maps, build descriptions), in any case; a symbolic link git follows, which the check would not read through, and a link that has taken the place of a file git follows. A link git does not follow is neither read nor refused |
+| 2 | `languages` | a source file in a language other than Rust or Slang: Objective-C, Swift, Metal, WGSL, HLSL, GLSL and its stages, effects, and the scripting languages (Python, JavaScript, TypeScript, Ruby, Perl, Lua, PHP, PowerShell, the command files of Windows, the shells); `tools/check.sh` is the one script allowed. A Rust or Slang extension not in lower case. A `.mesh` or `.task` file whose first useful line is a version directive of a shading language |
+| 3 | `documentation` | in `docs/`: a C, C++ or shader code block, a marker of the studied engine's C++ (`#include`, its reflection macros), a path or a file name of its source tree; in `docs/specs/`, any code block. In every file: a local path under the home of a user, on macOS, Linux or Windows. An identifier in the form of the studied engine's in a spec or a design is a warning, to check by hand |
+| 4 | `structure` | a spec of `docs/specs/` or a design of `docs/design/` without one of its required sections, a design without one of the rows D1 to D16 of its defaults; a study of Trillion3D (`docs/references/trillion3d-*.md`) without its note `Notions, pas plafond (DEC-057)`, or with a former reference (the former name of the rule on Trillion3D, the former number of the duty to read it again in its head) |
+| 5 | `gate` | code (Rust or Slang) in a crate of `crates/` whose design is missing, not `Statut : VALIDÉ`, or marked `AMENDÉ`; a crate missing from `tools/crates.tsv`, listed twice, or whose manifest says another work package or design; a crate moved to `P0` outside the crates exempt from the gate. The table is the authority |
+| 6 | `vocabulary` | a name of the studied engine in the code (Rust, Slang, TOML, and the files of the languages section 2 refuses), in the user documentation, in a file or folder name, in the name of a package, in the table of the crates |
+| 7 | `clean-code` | in all the Rust of the repository, outside the boundary crates of `tools/frontieres-autorisees.txt`: `unsafe` in any of its uses, `transmute`, an item `static mut`, a function of ours named `…_unchecked`, `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw pointers, `#[allow]` in any of its forms, `#[expect]` without `reason = "…"`, an `include!` or a `#[path]` aimed at a file that is not Rust, a file that does not read as Rust. A lint level lowered in a configuration of Cargo. A member of the workspace whose lints are not the workspace's alone; a project outside the workspace whose lints do not keep `unsafe_code` at `forbid` or `deny`; a byte order mark in front of a manifest. A boundary crate listed that does not exist |
+
+The program writes each section, then `ok` or what it found, one line each: the file, the
+line when the finding has one, what is wrong, and its identifier between brackets. With
+`--json` it writes one object, `t3dd.conformity.v1`: `passed`, `files`, `threads` (the threads
+that read them; the text says both on its last line), the `sections` with
+their counts, and the `findings`, each with `section`, `severity`, `kind`, `file`, `line` (0
+when it has none) and `message`. The command `dev.conformity.check` answers the same
+findings in its envelope, `errors` and `warnings` apart, with `files` and `threads`, and fails
+with `dev.conformity.violations` when there is an error. It fails with `dev.conformity.read_failed`
+when the check cannot list the files, or when it stopped on a defect of the tool (a
+`check-defect` in the result): the tool, not the repository, is then at fault. When the check
+cannot run (no repository of git holds the current folder, git is missing), `--json` writes an
+object `failed` with its `message`, beside `format`.
+
+| Exit status | Meaning |
+|-------------|---------|
+| `0` | the repository conforms; warnings may remain |
+| `1` | the repository breaks a rule, the check could not list its files, or it stopped on a defect of the tool (`check-defect`), unless the program is refused (`3`) |
+| `2` | the command line was not understood, for instance a section that does not exist |
+| `3` | refused: the program is older than its sources, and gives no verdict |
+
+**While a measure holds the machine,** no compiler may run. Build the program once before
+the measure (`cargo build --package conformity-check`), then run it straight from the build
+folder, without Cargo, on one thread, so that it takes one core only from the bench:
+`target/debug/conformity-check --threads 1`. It compares the fingerprint of the
+sources it was built from with that of the sources present (`tools/conformity/`: its
+manifest, its files of Rust under `src/`, its templates), which it reads in its pass, among the
+files git lists: a file git ignores, a hidden file, or a file an editor leaves beside a source
+(`x.rs~`, `x.md.orig`) is no source. If they differ, it refuses (`sources_changed`), names
+the files that changed, and gives the command that builds it again, to run once the measure is
+over.
+
+**How it reads.** The names are compared as words: an identifier is cut at `_`, `-`, digits
+and changes of case. A refused root is refused where it starts inside a word, with the words
+glued to it by a capital: a word that holds one, or words cut inside one by a change of case,
+the root starting in the first of them; never across `_` or `-`, so two ordinary words joined
+by `_` are not read as one. A root that starts a word is refused with the words after it,
+across anything. The name that is also a unit of light
+passes as the unit, and is refused as the name of a system. A manifest or a configuration of
+Cargo is read as TOML: every form of a key is the same key (`[lints] workspace = true`,
+`lints.workspace = true`, `lints = { workspace = true }`), what lies in a text is never a
+header, and a table `workspace` in any form makes a workspace. The Rust is read as tokens:
+comments and the text of literals are never code, a lifetime `'static` is no item, and the
+tokens inside a macro are read like the rest; each attribute is read as a meta item, the
+forms of `cfg_attr` unfolded. The file an `include!` brings in is read as code, even when git
+ignores it.
+
+**Where the lists live.** The patterns that name the engine studied live in one file,
+`tools/conformity/src/vocabulary_patterns.rs`, the one file the vocabulary does not read. The
+lists that state a rule of the maintainer (crates exempt from the gate, scripts allowed,
+refused extensions, words admitted despite the vocabulary, refused and reserved dependencies,
+licence exclusions of the benches) live in `tools/conformity/src/maintainer_rules.rs`; only the
+maintainer extends or shrinks them. The licences are the step `deny` of `tools/check.sh`, not
+this check.
+
+| Identifier | Section | What it says |
+|------------|:-:|--------------|
+| `c-or-cpp-file`, `engine-file`, `tracked-symlink` | 1 | a C or C++ file; a file of the engine studied; a symbolic link git follows |
+| `other-language`, `extension-case`, `shader-stage` | 2 | a file in another language; an extension of Rust or Slang not in lower case; a mesh or task stage written in another shading language |
+| `cpp-code-block`, `engine-code-marker`, `engine-source-path`, `spec-code-block`, `local-path` | 3 | a code block of C, C++ or a shader in `docs/`; a marker of the studied engine's code; a path of its source; a code block in a spec; a local path in any file |
+| `engine-like-identifier` | 3 | a warning: an identifier in the studied engine's form in a spec or a design |
+| `missing-section`, `missing-default-row`, `study-note-missing`, `study-stale-reference` | 4 | a required section; a row of the defaults; the note of a study; a former reference in a study |
+| `crate-table-missing`, `crate-listed-twice`, `p0-not-exempt`, `crate-not-listed`, `manifest-disagrees`, `manifest-unreadable` | 5 | the table of the crates, and what the manifests say of each crate against it |
+| `design-missing`, `design-not-validated`, `design-amended` | 5 | code in a crate whose design is missing, not validated, or amended |
+| `refused-name`, `refused-name-in-path`, `refused-name-in-package`, `refused-name-in-crate-table` | 6 | a name of the studied engine in a text, a file or folder name, the name of a package, the table of the crates |
+| `unsafe-code`, `transmute`, `static-mut`, `unchecked-function`, `unsafe-cell`, `mem-forget`, `manually-drop`, `raw-pointer`, `allow-attribute`, `expect-without-reason` | 7 | what gets around the compiler, one identifier each |
+| `include-not-rust`, `path-not-rust`, `rust-unreadable` | 7 | an `include!` or a `#[path]` aimed at a file that is not Rust, or whose path is not written out; a file that does not read as Rust |
+| `lowered-lint`, `cargo-configuration-unreadable` | 7 | a lint level lowered in a configuration of Cargo; a configuration that is not TOML |
+| `lints-not-inherited`, `own-lints`, `own-workspace-lints`, `bom-in-manifest`, `manifest-unreadable` | 7 | a member without the workspace's lints, or with lints of its own; a project outside the workspace whose lints let `unsafe` through; a byte order mark; a manifest that is not TOML |
+| `unknown-boundary-crate` | 7 | a boundary crate listed that does not exist |
+| `check-defect` | any | a section stopped on a defect of the tool on the file named, which it leaves unchecked; the other files are checked, and a program older than its sources still refuses. Without a file named, a thread of the check stopped outside a section: the files it read are left unchecked, and the program does not then judge whether it is older than its sources. Either way the check fails |
+
+**Limits.**
+
+- A finding in an attribute says the line of its `#`, even when the attribute spans several
+  lines; a file that does not read as Rust says the line where the reading stopped.
+- A mesh or task stage written without a version directive passes (a file included by
+  another may do without one), and a file of data that starts with such a directive is
+  refused wrongly.
+- Three roots are refused only where a word starts (`LEADING_ROOTS`, in
+  `tools/conformity/src/vocabulary_patterns.rs`): the two major versions of the studied engine
+  and its word for the layer over the graphics APIs; a common English word that starts with
+  one of them is refused wrongly. Every root of `CONTAINED_ROOTS`, in the same file, is refused
+  wherever a word holds it: some of them are common English words themselves, and others are
+  held by common English words, which are refused wrongly too. The lists live in that file
+  alone, which this manual does not copy: it would be refused.
+- A word refused wrongly is let through only by the list of admitted words
+  (`ADMITTED_WORDS`, in `tools/conformity/src/maintainer_rules.rs`), which the maintainer
+  extends.
+- A submodule of git (another repository inside this one) is not read; the repository has
+  none.
+- What a macro takes first, whatever its delimiters (`m![…]`, `m!(…)`, `m! {…}`), is read as
+  an attribute when it sets a lint level and its arguments are lint names or a reason: its
+  name and its arguments, whatever follows them (`m![allow(dead_code); fn g() {}]`). An
+  `allow`, reason or not, an `expect` without its reason, or a `cfg_attr` that holds one (a
+  `path` to a file that is not Rust included) is refused, since the macro may make it an
+  attribute. What a macro takes after a comma (`assert_eq!(a, expect(&b))`), or first with an
+  expression for its arguments (`assert!(expect(&x))`), is read as a call and passes; so are
+  brackets that follow no macro (an array, an index), and a negation after one of the keywords
+  `if`, `while`, `match`, `return`, `break`, `in` and `yield` (`if !(…)`).
+- A call that looks like a lint, given first to a macro, whatever follows it
+  (`assert!(expect(x))`, `assert!(expect(x).is_some())`, `vec![allow(y); 3]`, with a function
+  of that name whose arguments are bare names), is refused wrongly: nothing tells its names
+  from the names of lints.
+- The check catches what a reading of the files can see. A disguised translation is left to
+  the review.
+
+## Write the map of the crates: `dev.crate_map.generate`
+
+```
+cargo xtask call dev.crate_map.generate
+```
+
+It writes `docs/architecture/crates.md` from `tools/crates.tsv`: the crates by layer, then by
+work package, with their design and their role, and the crates of each work package. Its fixed
+text is the template `tools/conformity/templates/crate-map.md`: change the template, never the
+map. The file is written only when it differs, through a file beside it renamed over it, so it
+is never left half written; the version it replaces stays in the history of git. The command
+answers `unchanged` when the map was already up to date. The work packages are those of the
+briefs of the plan that git follows, `docs/plan/P<number><letters>-….md`, in the order of their
+numbers, then of their letters: a work package added to the plan needs no change of the
+generator. A work package without a brief, or a layer outside the six, is refused. The heading
+of each layer is one constant, which the check of the crate graph reads too. When the map cannot
+be made or written, the command fails with `dev.crate_map.generate_failed`.
+
+## Write the index of the specs: `dev.spec_index.generate`
+
+```
+cargo xtask call dev.spec_index.generate
+```
+
+It writes `docs/specs/README.md`, the index of the specs, and `docs/specs/core.md`, the head
+of the specs of P1, from the specs themselves: for each spec, its work package, the prefix of
+its defects, how many defects, how many serious, its requirements, its questions, its
+assertions to check and its words; the defects that cite each default D1 to D16; and the
+serious defects of the specs of P1. The specs it lists, in their order, are those of
+`tools/conformity/templates/spec-order.txt`; its fixed texts are the templates `spec-index.md`
+and `spec-head.md` beside it. A spec of the list that is absent is refused. Each file is written
+only when it differs, as the map is. When the index or the head cannot be made or written, the
+command fails with `dev.spec_index.generate_failed`.
 
 ## Run every check: `tools/check.sh`
 
@@ -925,7 +1104,7 @@ Without an argument, the script runs these steps in this order:
 | `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask call dev.features.list --result-text argument)` |
 | `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation`: the feature of the example turns on the profiler's, and runs the example's test of the exchange with a profiler |
 | `command-parity` | the catalogue of the tooling follows the schema of the catalogue, and each command of the tooling is in it, in its help and in its gate; the parity tests of the surfaces of the tool `t3dd` join this step with their lots | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask` |
-| `conformity` | rules of the project, licences and sources included | `tools/check-conformite.sh` |
+| `conformity` | rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code | `cargo run --quiet --package conformity-check` |
 | `deny` | licences, sources and bans of the dependencies | `cargo deny check bans licenses sources` |
 | `crate-graph` | the rules of the crate graph | `cargo xtask call dev.crate_graph.check` |
 | `math-api` | no public signature of the maths crate names a library it wraps | `cargo xtask call dev.math_api.check` |

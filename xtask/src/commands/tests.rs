@@ -181,7 +181,12 @@ fn parity_dev_commands_reach_every_surface_of_the_tool() -> Result<()> {
 #[test]
 fn a_persist_command_runs_as_a_job_to_its_end() -> Result<()> {
     let tool = tool()?;
-    for name in ["dev.build_time.run_series", "dev.crate_skeleton.create"] {
+    for name in [
+        "dev.build_time.run_series",
+        "dev.crate_skeleton.create",
+        "dev.crate_map.generate",
+        "dev.spec_index.generate",
+    ] {
         let effect = tool
             .registry
             .decls()
@@ -234,12 +239,15 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
         "dev.build_time.measure",
         "dev.build_time.run_series",
         "dev.check.run",
+        "dev.conformity.check",
         "dev.crate_graph.check",
+        "dev.crate_map.generate",
         "dev.crate_skeleton.create",
         "dev.features.list",
         "dev.ignored_test.run",
         "dev.math_api.check",
         "dev.math_usage.measure",
+        "dev.spec_index.generate",
         "dev.target.check",
     ] {
         assert!(names.contains(&name), "{name}");
@@ -415,6 +423,48 @@ fn the_events_of_a_call_go_to_the_given_error_stream() -> Result<()> {
     Ok(())
 }
 
+/// The conformity check answers through the registry: the sections it was asked, the files it
+/// read, its verdict and a status that says it, whatever the state of the repository; a section
+/// no check has is refused with status 2.
+#[test]
+fn the_conformity_check_answers_its_report() -> Result<()> {
+    let tool = tool()?;
+    let envelope = call(
+        &tool,
+        "dev.conformity.check",
+        r#"{"sections": ["structure", "5"], "threads": 1}"#,
+    )?;
+    let answer = json(&envelope.to_json(&tool.registry))?;
+    assert_eq!(
+        answer["result"]["sections"],
+        serde_json::json!(["structure", "gate"])
+    );
+    // The threads that read the files, as the program says them.
+    assert_eq!(answer["result"]["threads"], 1, "{answer}");
+    // Whether the repository conforms is the step `conformity`'s business, not this test's: a
+    // design amended while its crate has code fails there. Here, the answer is well formed and
+    // its status says its verdict.
+    let passed = answer["result"]["passed"].as_bool();
+    assert!(passed.is_some(), "{answer}");
+    assert_eq!(
+        exit_status(&envelope) == 0,
+        passed == Some(true),
+        "{envelope:?}"
+    );
+    assert!(
+        answer["result"]["files"]
+            .as_u64()
+            .is_some_and(|files| files > 0)
+    );
+    let refused = call(
+        &tool,
+        "dev.conformity.check",
+        r#"{"sections": ["licences"]}"#,
+    )?;
+    assert_eq!(exit_status(&refused), EXIT_USAGE);
+    Ok(())
+}
+
 /// The dry run of `dev.check.run` refuses the words the call refuses, by the same function.
 #[test]
 fn the_dry_run_refuses_what_the_call_refuses() -> Result<()> {
@@ -465,6 +515,7 @@ fn every_dry_run_refuses_what_its_call_refuses() -> Result<()> {
         ("dev.crate_skeleton.create", r#"{"crate": "t3dd_absent"}"#),
         ("dev.ignored_test.run", "{}"),
         ("dev.ignored_test.run", r#"{"package": "xtask"}"#),
+        ("dev.conformity.check", r#"{"sections": ["licences"]}"#),
         // A project is named from the folder the tool runs in: `xtask/` for the tests.
         ("dev.bench.check", r#"{"projects": ["../bench/nope"]}"#),
     ] {

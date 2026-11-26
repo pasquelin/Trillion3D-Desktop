@@ -11,7 +11,7 @@ Design demandé : $ARGUMENTS
    `docs/gabarits/design.md`, à partir des specs listées dans le brief du chantier.
 3. Confie la relecture au sous-agent `conformite`. Fais corriger les écarts bloquants et
    majeurs par l'architecte.
-4. Lance `tools/check-conformite.sh`.
+4. Lance `tools/check.sh conformity` (pendant une mesure : `target/debug/conformity-check --threads 1`, construit avant, sans Cargo).
 5. Passe le statut du design à `SOUMIS`, mets `docs/plan/ETAT.md` à jour, et **arrête-toi**.
 
 Présente au mainteneur : les trois décisions les plus structurantes du design, les écarts

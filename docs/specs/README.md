@@ -1,6 +1,6 @@
 # Specs — ce que fait Unreal
 
-<!-- Fichier produit par tools/gen-index-specs.sh : modifier le script, pas ce fichier. -->
+<!-- Fichier produit par la commande dev.spec_index.generate : modifier son gabarit, dans tools/conformity/templates/, pas ce fichier. -->
 
 > Une spec décrit, en mots propres, ce que fait un système d'Unreal Engine 5.8, ce qu'il
 > coûte et ce qu'il fait mal. Elle ne contient ni code, ni nom de fichier, ni nom de
@@ -29,7 +29,7 @@ source de trop près, et dire pour chaque valeur par défaut si elle vient du co
 configuration livrée.
 
 Toutes restent au statut **BROUILLON** : elles ont passé le contrôle automatique
-(`tools/check-conformite.sh`) et cette relecture par agents, mais aucune relecture
+(`tools/check.sh conformity`) et cette relecture par agents, mais aucune relecture
 humaine. Chaque chantier commence par relire les siennes.
 
 Les specs `interface-en-jeu` et `editeur` servent le chantier P3b (DEC-063) ; `editeur`
@@ -40,12 +40,12 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 
 | Spec | Chantier | Préfixe | Défauts | dont graves | Exigences | Questions | `[à vérifier]` | Mots |
 |------|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| [`modules-et-build`](modules-et-build.md) | P0 | `BLD-F#` | 11 | 4 | 12 | 8 | 9 | 4862 |
-| [`core-memoire-conteneurs`](core-memoire-conteneurs.md) | P1 | `MEM-F#` | 14 | 2 | 16 | 10 | 5 | 7714 |
-| [`core-taches-threads`](core-taches-threads.md) | P1 | `TSK-F#` | 20 | 6 | 17 | 13 | 5 | 10487 |
-| [`core-boucle-de-frame`](core-boucle-de-frame.md) | P1 | `FRM-F#` | 14 | 3 | 14 | 10 | 7 | 8279 |
-| [`core-modele-objet`](core-modele-objet.md) | P1 | `OBJ-F#` | 24 | 9 | 20 | 14 | 14 | 11394 |
-| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | P1 | `AUT-F#` | 18 | 7 | 15 | 12 | 8 | 8888 |
+| [`modules-et-build`](modules-et-build.md) | P0 | `BLD-F#` | 11 | 4 | 12 | 8 | 7 | 5297 |
+| [`core-memoire-conteneurs`](core-memoire-conteneurs.md) | P1 | `MEM-F#` | 14 | 2 | 16 | 10 | 2 | 8344 |
+| [`core-taches-threads`](core-taches-threads.md) | P1 | `TSK-F#` | 20 | 6 | 17 | 14 | 2 | 13318 |
+| [`core-boucle-de-frame`](core-boucle-de-frame.md) | P1 | `FRM-F#` | 14 | 3 | 14 | 10 | 3 | 9152 |
+| [`core-modele-objet`](core-modele-objet.md) | P1 | `OBJ-F#` | 37 | 14 | 31 | 22 | 21 | 21649 |
+| [`pilotage-et-automatisation`](pilotage-et-automatisation.md) | P1 | `AUT-F#` | 31 | 13 | 25 | 18 | 9 | 17711 |
 | [`rhi`](rhi.md) | P2 | `RHI-F#` | 22 | 4 | 18 | 12 | 18 | 11896 |
 | [`render-graph`](render-graph.md) | P2 | `RDG-F#` | 18 | 6 | 15 | 13 | 5 | 9518 |
 | [`shaders-et-pipelines`](shaders-et-pipelines.md) | P2 | `SHD-F#` | 19 | 6 | 19 | 10 | 5 | 8863 |
@@ -55,21 +55,21 @@ sert aussi P8. Le chantier P3c n'a pas encore de spec : `ombres-ciel-et-image` e
 | [`upscaling-temporel`](upscaling-temporel.md) | P3 | `TSR-F#` | 11 | 4 | 18 | 12 | 7 | 8150 |
 | [`interface-en-jeu`](interface-en-jeu.md) | P3b | `GUI-F#` | 15 | 5 | 16 | 13 | 10 | 8720 |
 | [`editeur`](editeur.md) | P3b | `EDT-F#` | 17 | 8 | 14 | 15 | 8 | 7534 |
-| [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 13 | 6 | 22 | 12 | 9 | 8185 |
-| [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 16 | 7 | 12 | 10 | 3 | 8217 |
+| [`assets-registre-et-cook`](assets-registre-et-cook.md) | P4 | `AST-F#` | 13 | 6 | 22 | 12 | 9 | 8294 |
+| [`assets-chargement-et-streaming`](assets-chargement-et-streaming.md) | P4 | `STR-F#` | 16 | 7 | 12 | 10 | 3 | 8302 |
 | [`physique`](physique.md) | P5 | `PHY-F#` | 16 | 6 | 20 | 14 | 7 | 9062 |
-| [`monde`](monde.md) | P6 | `WLD-F#` | 14 | 4 | 23 | 15 | 5 | 8107 |
+| [`monde`](monde.md) | P6 | `WLD-F#` | 14 | 4 | 26 | 17 | 4 | 9305 |
 | [`animation`](animation.md) | P6b | `ANI-F#` | 16 | 4 | 22 | 15 | 15 | 10237 |
 | [`audio`](audio.md) | P6b | `AUD-F#` | 16 | 6 | 17 | 12 | 13 | 8298 |
 | [`script-et-code-de-jeu`](script-et-code-de-jeu.md) | P7 | `SCR-F#` | 14 | 6 | 22 | 12 | 12 | 8795 |
-| [`reseau`](reseau.md) | P9 | `NET-F#` | 14 | 5 | 21 | 14 | 9 | 8186 |
+| [`reseau`](reseau.md) | P9 | `NET-F#` | 15 | 5 | 28 | 17 | 13 | 10322 |
 | [`geometrie-virtualisee`](geometrie-virtualisee.md) | P10 | `NAN-F#` | 11 | 4 | 15 | 15 | 10 | 8602 |
 | [`ombres-virtuelles`](ombres-virtuelles.md) | P10 | `VSM-F#` | 12 | 4 | 13 | 12 | 3 | 8360 |
 | [`illumination-globale`](illumination-globale.md) | P10 | `LUM-F#` | 15 | 6 | 15 | 12 | 7 | 7532 |
 | [`texturing-virtuel`](texturing-virtuel.md) | P10 | `VTX-F#` | 14 | 3 | 14 | 12 | 4 | 8506 |
-| **Total : 27 specs** | | | **417** | **136** | | | | **233232** |
+| **Total : 27 specs** | | | **444** | **147** | | | | **260607** |
 
-`core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux cinq
+`core.md` est le chapeau des specs de P1 : le brief impose ce nom. Il renvoie aux
 specs du chantier et en rassemble les défauts graves.
 
 ## Défauts constatés, par référence D1–D16
@@ -79,23 +79,23 @@ concernées. Un défaut de spec peut citer plusieurs références.
 
 | Référence | Défauts de spec | Specs concernées |
 |:---:|:---:|:---:|
-| D1 | 28 | 13 |
+| D1 | 31 | 13 |
 | D2 | 49 | 19 |
 | D3 | 11 | 8 |
-| D4 | 47 | 20 |
+| D4 | 49 | 20 |
 | D5 | 11 | 6 |
 | D6 | 24 | 10 |
 | D7 | 19 | 8 |
 | D8 | 14 | 3 |
 | D9 | 7 | 3 |
-| D10 | 23 | 9 |
+| D10 | 28 | 10 |
 | D11 | 4 | 2 |
-| D12 | 12 | 4 |
+| D12 | 13 | 4 |
 | D13 | 18 | 8 |
 | D14 | 7 | 2 |
-| D15 | 36 | 10 |
-| D16 | 63 | 23 |
-| hors liste | 118 | |
+| D15 | 37 | 10 |
+| D16 | 65 | 24 |
+| hors liste | 138 | |
 
 Les défauts « hors liste » sont des constats de lecture qui ne relèvent d'aucun des seize
 points du brief. Ils sont légitimes : le design de leur système doit y répondre aussi.

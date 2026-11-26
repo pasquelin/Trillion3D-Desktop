@@ -1,0 +1,234 @@
+# Section 6, vocabulary: no name of the studied engine in the engine. The names are never
+# written here: `{root:N}` stands for the root N of the patterns (`{Root:N}` with a capital,
+# `{ROOT:N}` in capitals), `{split:N}` for the same root cut by `_` after its second letter,
+# `{cut:N:K}` for the root with its first letter and its letter K in capitals,
+# `{unit:0}` and `{unit:1}` for the name shared with a unit and its plural, `{unit-word:N}` for
+# a word of the system that bears it.
+
+### case the-name-of-the-engine | tool: 6
+=== src/a.rs
+// {Root:0} does it this way.
+
+### case the-name-of-its-object | tool: 6
+=== src/a.rs
+struct My{ROOT:0}{Root:1};
+
+### case its-class | tool: 6
+=== src/a.rs
+type X = {Root:2};
+
+### case its-structure | tool: 6
+=== src/a.rs
+type X = {Root:3};
+
+### case its-property | tool: 6
+=== src/a.rs
+type X = {ROOT:4};
+
+### case its-function | tool: 6
+=== src/a.rs
+type X = {ROOT:5};
+
+### case its-visual-scripting | tool: 6
+=== src/a.rs
+mod {root:6}s;
+
+### case its-older-visual-scripting | tool: 6
+=== src/a.rs
+mod {root:7};
+
+### case its-geometry | tool: 6
+=== src/a.rs
+mod x{root:8}x;
+
+### case its-effects | tool: 6
+=== src/a.toml
+name = "{root:9}"
+
+### case its-lights-in-the-plural | tool: 6
+=== src/a.rs
+mod {root:10}s;
+
+### case its-light-in-the-singular | tool: 6 | change: a root is refused whatever follows it | report: name-variants
+=== src/a.rs
+mod {root:10};
+
+### case its-task-graph | tool: 6
+=== shaders/a.slang
+{Root:11}
+
+### case its-task-graph-cut-by-a-separator | tool: 6 | change: the words of an identifier joined from one of them | report: name-variants
+=== src/a.rs
+mod {split:11};
+
+### case its-store | tool: 6
+=== src/a.rs
+mod {root:12};
+
+### case its-asset-files | tool: 6
+=== src/a.rs
+mod {root:13};
+
+### case its-publisher | tool: 6
+=== src/a.rs
+mod {root:14}s;
+
+### case its-sky-component | tool: 6 | change: the name of the component found in core.md is a root | report: component-name
+=== src/a.rs
+struct {Root:15};
+
+### case its-version-four | tool: 6
+=== src/a.rs
+const V: u8 = 4; // {ROOT:16}
+
+### case its-version-five-cut | tool: 6
+=== src/a.rs
+mod a_{root:17};
+
+### case its-version-followed-by-a-word | tool: 6 | change: a leading root is refused whatever follows it | report: name-variants
+=== src/a.rs
+struct {ROOT:16}Editor;
+
+### case a-colour-that-ends-like-its-version | tool: -
+=== src/a.rs
+const BLUE4: u8 = 4; // blue4
+
+### case its-graphics-layer | tool: 6
+=== src/a.rs
+mod {root:18};
+
+### case its-graphics-layer-before-a-word | tool: 6 | change: a leading root is refused whatever follows it | report: name-variants
+=== src/a.rs
+struct {ROOT:18}Device;
+
+### case its-graphics-layer-after-a-word | tool: 6
+=== src/a.rs
+struct My{Root:18};
+
+### case the-name-of-the-engine-followed-by-letters | tool: 6 | change: a root is refused whatever follows it | report: name-variants
+=== src/a.rs
+// {root:0}istic
+
+### case a-word-that-starts-like-the-graphics-layer | tool: 6 | change: a leading root is refused whatever follows it | report: name-variants
+=== src/a.rs
+// {root:18}no
+
+### case the-unit-and-its-plural | tool: -
+=== src/a.rs
+// one {unit:0}, two {unit:1}, {unit:1}_per_watt
+const UNIT: &str = "{unit:0}";
+
+### case the-system-of-the-unit | tool: 6
+=== src/a.rs
+mod {unit:0}_{unit-word:0};
+
+### case the-system-of-the-unit-with-a-capital | tool: 6
+=== src/a.rs
+struct {Unit:0}{Unit-word:2};
+
+### case the-system-of-the-unit-after-a-word | tool: 6
+=== src/a.rs
+mod my{unit:0}_{unit-word:1};
+
+### case the-plural-before-a-word-of-the-system | tool: 6 | change: the plural followed by a word of the system | report: name-variants
+=== src/a.rs
+mod {unit:1}_{unit-word:1};
+
+### case the-unit-followed-by-letters | tool: 6 | change: a word that starts with the unit and goes on | report: name-variants
+=== src/a.rs
+mod {unit:0}surface;
+
+### case the-system-of-the-unit-in-capitals | tool: 6 | change: the words are compared without case | report: name-variants
+=== src/a.rs
+const {UNIT:0}_{UNIT-WORD:3}: u8 = 0;
+
+### case the-unit-as-a-file-name | tool: 6
+=== src/{unit:0}.rs
+// x
+
+### case the-plural-as-a-file-name | tool: -
+=== src/{unit:1}.rs
+// x
+=== src/{unit:1}_per_watt.rs
+// x
+
+### case the-plural-before-a-word-of-the-system-as-a-file-name | tool: 6 | change: the plural followed by a word of the system | report: name-variants
+=== src/{unit:1}_{unit-word:1}.rs
+// x
+
+### case the-unit-inside-a-folder-name | tool: 6
+=== tools/t3dd_{unit:0}/a.txt
+x
+
+### case the-unit-inside-a-word-of-a-file-name | tool: 6
+=== data/vo{unit:0}.txt
+x
+
+### case a-root-in-a-file-name | tool: 6
+=== tools/{root:7}.txt
+x
+
+### case a-root-in-the-user-documentation | tool: 6
+=== docs/manual/a.md
+like {Root:6}s
+
+### case a-root-in-the-development-documentation | tool: -
+=== docs/notes/a.md
+like {Root:6}s, in {Root:0}
+
+### case a-root-in-the-sheet-of-a-bench | tool: -
+=== bench/x/README.md
+compared with {Root:0}
+=== bench/{root:7}-notes.md
+compared
+
+### case a-root-in-the-results-of-a-bench | tool: -
+=== bench/x/resultats/{root:7}.rs
+// {Root:0}
+
+### case a-root-in-the-table-of-the-crates | tool: 6
+=== tools/crates.tsv
+# name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
+t3dd_a{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate like {Root:8}.
+
+### case the-unit-as-the-name-of-a-crate-in-the-table | tool: 6 | change: the names of the crates are read as names | report: crate-names
+=== tools/crates.tsv
+# name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
+t3dd_{unit:0}{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
+
+### case the-unit-as-the-name-of-a-package | tool: 6 | change: the names of the packages are read as names | report: crate-names
+=== tools/x/Cargo.toml
+[package]
+name = "x_{unit:0}"
+
+[lints]
+workspace = true
+
+### case a-root-in-a-text-of-the-code | tool: 6
+=== src/a.rs
+const S: &str = "{root:6}";
+
+### case the-file-of-the-patterns | tool: - | change: the file of the patterns is the one file the section does not read
+=== tools/conformity/src/vocabulary_patterns.rs
+pub const ROOT: &str = "{root:0}";
+
+### case a-root-that-starts-inside-a-word-and-crosses-a-capital | tool: 6 | change: a root is refused where it starts inside a word, whatever the case after it (review of LT4, G1)
+=== src/a.rs
+struct G{cut:1:1}Array;
+
+### case a-file-whose-name-holds-a-root-across-a-capital | tool: 6 | change: a root is refused where it starts inside a word, whatever the case after it (review of LT4, G1)
+=== src/F{cut:1:1}Item.rs
+// x
+
+### case a-root-that-starts-inside-a-word-and-crosses-a-separator | tool: - | change: a root that starts inside a word is joined only to the words glued to it by a capital, never across `_` or `-`, as the former check read it (second review of LT4, F2)
+=== src/a.rs
+mod x{split:11};
+const Y: u8 = 0; // gx{split:1}
+
+### case a-file-whose-name-holds-a-root-across-a-separator | tool: - | change: a root that starts inside a word is joined only to the words glued to it by a capital (second review of LT4, F2)
+=== src/x{split:1}.rs
+// x
+
+### case a-root-that-starts-a-word-and-crosses-a-separator | tool: 6 | change: a root that starts a word is still joined across `_` (second review of LT4, F2)
+=== src/a.rs
+mod a_{split:1};

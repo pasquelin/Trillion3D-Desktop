@@ -31,6 +31,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use syn::spanned::Spanned;
 use syn::{
     Fields, FnArg, GenericArgument, GenericParam, Item, PathArguments, ReturnType, Signature, Type,
     TypeParamBound, UseTree, Visibility, WherePredicate,
@@ -67,8 +68,62 @@ pub struct Exposed {
     pub file: String,
     /// The item, as `fn name`, `struct Name`, `impl …`.
     pub item: String,
+    /// The line of the signature, from 1: that of its keyword, past its documentation and its
+    /// attributes (`proc-macro2` keeps the positions, its option `span-locations`:
+    /// docs/design/workspace.md, amendment 15).
+    pub line: u32,
     /// The library named.
     pub library: String,
+}
+
+/// The line, from 1, an element of the source starts on: its first token, which may be its
+/// documentation or an attribute.
+fn line_of(element: &impl Spanned) -> u32 {
+    line_at(element.span())
+}
+
+/// The line, from 1, a token starts on.
+fn line_at(span: proc_macro2::Span) -> u32 {
+    u32::try_from(span.start().line).unwrap_or(u32::MAX)
+}
+
+/// The line of the signature of `item`: that of its keyword (`fn`, `struct`, `impl`…), past its
+/// documentation and its attributes; its first token for an item without a keyword.
+fn item_line(item: &Item) -> u32 {
+    match item {
+        Item::Fn(function) => line_at(function.sig.fn_token.span),
+        Item::Struct(structure) => line_at(structure.struct_token.span),
+        Item::Union(union) => line_at(union.union_token.span),
+        Item::Enum(enumeration) => line_at(enumeration.enum_token.span),
+        Item::Type(alias) => line_at(alias.type_token.span),
+        Item::Trait(definition) => line_at(definition.trait_token.span),
+        Item::Impl(implementation) => line_at(implementation.impl_token.span),
+        Item::Use(used) => line_at(used.use_token.span),
+        Item::Const(constant) => line_at(constant.const_token.span),
+        Item::Static(value) => line_at(value.static_token.span),
+        Item::Mod(module) => line_at(module.mod_token.span),
+        other => line_of(other),
+    }
+}
+
+/// The line of the signature of an item of a trait: that of its keyword.
+fn trait_item_line(item: &syn::TraitItem) -> u32 {
+    match item {
+        syn::TraitItem::Fn(method) => line_at(method.sig.fn_token.span),
+        syn::TraitItem::Type(associated) => line_at(associated.type_token.span),
+        syn::TraitItem::Const(constant) => line_at(constant.const_token.span),
+        other => line_of(other),
+    }
+}
+
+/// The line of the signature of an item of an implementation: that of its keyword.
+fn impl_item_line(item: &syn::ImplItem) -> u32 {
+    match item {
+        syn::ImplItem::Fn(method) => line_at(method.sig.fn_token.span),
+        syn::ImplItem::Type(associated) => line_at(associated.type_token.span),
+        syn::ImplItem::Const(constant) => line_at(constant.const_token.span),
+        other => line_of(other),
+    }
 }
 
 /// What the check read and found.
@@ -81,19 +136,16 @@ pub struct MathApiReport {
 }
 
 /// Checks the source of the maths crate under `source`.
+///
+/// Each file is read once, one at a time, with what `proc-macro2` keeps for its positions: for
+/// the traits the crate keeps to itself and for its signatures. A trait may be defined in a
+/// file read after one of its implementations: what an implementation of a trait shows is kept
+/// with the name of that trait, and let go once every file is read when the trait is private.
 pub fn check(source: &Path) -> Result<MathApiReport> {
-    let mut report = MathApiReport::default();
-    let mut parsed_files = Vec::new();
-    for file in rust_files(source)? {
-        let parsed = parse_rust_file(&file)?;
-        parsed_files.push((file, parsed));
-    }
-    // The traits the crate keeps to itself, wherever they are defined.
+    let files = rust_files(source)?;
     let mut private_traits = Vec::new();
-    for (_, parsed) in &parsed_files {
-        private_traits_of(&parsed.items, &mut private_traits);
-    }
-    for (file, parsed) in &parsed_files {
+    let mut found = Vec::new();
+    for file in &files {
         let shown = file
             .strip_prefix(source)
             .unwrap_or(file)
@@ -101,17 +153,54 @@ pub fn check(source: &Path) -> Result<MathApiReport> {
             .map(|component| component.as_os_str().to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
-        report.files += 1;
-        let aliases = library_names(&parsed.items);
-        let mut reader = Reader {
-            file: &shown,
-            aliases: &aliases,
-            private_traits: &private_traits,
-            exposed: &mut report.exposed,
-        };
-        reader.items(&parsed.items);
+        with_rust_file(file, |parsed| {
+            private_traits_of(&parsed.items, &mut private_traits);
+            let aliases = library_names(&parsed.items);
+            let mut reader = Reader {
+                file: &shown,
+                aliases: &aliases,
+                implemented: None,
+                found: &mut found,
+                line: 0,
+            };
+            reader.items(&parsed.items);
+        })?;
     }
-    Ok(report)
+    let exposed = found
+        .into_iter()
+        .filter(|(implemented, _)| {
+            implemented
+                .as_ref()
+                .is_none_or(|name| !private_traits.contains(name))
+        })
+        .map(|(_, exposed)| exposed)
+        .collect();
+    Ok(MathApiReport {
+        files: files.len(),
+        exposed,
+    })
+}
+
+/// What `read` draws from the file of Rust `file`, read as a tree of `syn`. The tree is let go
+/// before this returns, read or not, and so is what `proc-macro2` keeps on this thread for its
+/// positions (a copy of the file and its starts of lines): whatever `read` keeps holds no
+/// position, and a process that reads many files holds one at a time.
+pub fn with_rust_file<T>(file: &Path, read: impl FnOnce(&syn::File) -> T) -> Result<T> {
+    let drawn = parse_rust_file(file).map(|parsed| read(&parsed));
+    proc_macro2::extra::invalidate_current_thread_spans();
+    drawn
+}
+
+/// What `read` draws from `text`, read as tokens of Rust. The tokens are let go before this
+/// returns, read or not, and so is what `proc-macro2` keeps on this thread for their positions,
+/// as [`with_rust_file`] does for a tree.
+pub fn with_tokens<T>(
+    text: &str,
+    read: impl FnOnce(proc_macro2::TokenStream) -> T,
+) -> std::result::Result<T, proc_macro2::LexError> {
+    let drawn = text.parse::<proc_macro2::TokenStream>().map(read);
+    proc_macro2::extra::invalidate_current_thread_spans();
+    drawn
 }
 
 /// The names of the traits `items` define without making them public, modules included.
@@ -155,7 +244,7 @@ pub fn rust_files(folder: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// The file of Rust source `file`, parsed.
-pub fn parse_rust_file(file: &Path) -> Result<syn::File> {
+fn parse_rust_file(file: &Path) -> Result<syn::File> {
     let text = fs::read_to_string(file).map_err(Error::io("read", file))?;
     syn::parse_file(&text).map_err(|error| Error::Failed {
         message: format!("cannot read `{}` as Rust: {error}", file.display()),
@@ -331,9 +420,13 @@ pub fn public(visibility: &Visibility) -> bool {
 struct Reader<'r> {
     file: &'r str,
     aliases: &'r [(String, String)],
-    /// The traits of the crate that are not public.
-    private_traits: &'r [String],
-    exposed: &'r mut Vec<Exposed>,
+    /// The trait of the implementation being read, by its last name; `None` outside an
+    /// implementation of a trait.
+    implemented: Option<String>,
+    /// The signatures found, each with the trait of its implementation.
+    found: &'r mut Vec<(Option<String>, Exposed)>,
+    /// The line of the item being read.
+    line: u32,
 }
 
 impl Reader<'_> {
@@ -375,11 +468,15 @@ impl Reader<'_> {
     /// Records `item` as naming `found`, when it names a library.
     fn record(&mut self, found: Option<String>, item: &str) {
         if let Some(library) = found {
-            self.exposed.push(Exposed {
-                file: self.file.to_owned(),
-                item: item.to_owned(),
-                library,
-            });
+            self.found.push((
+                self.implemented.clone(),
+                Exposed {
+                    file: self.file.to_owned(),
+                    item: item.to_owned(),
+                    line: self.line,
+                    library,
+                },
+            ));
         }
     }
 
@@ -416,6 +513,7 @@ impl Reader<'_> {
     }
 
     fn item(&mut self, item: &Item) {
+        self.line = item_line(item);
         match item {
             Item::Fn(function) if public(&function.vis) && !for_tests(&function.attrs) => {
                 let name = format!("fn {}", function.sig.ident);
@@ -483,8 +581,9 @@ impl Reader<'_> {
                     let mut inner = Reader {
                         file: self.file,
                         aliases: &aliases,
-                        private_traits: self.private_traits,
-                        exposed: self.exposed,
+                        implemented: None,
+                        found: self.found,
+                        line: self.line,
                     };
                     inner.items(items);
                 }
@@ -502,6 +601,7 @@ impl Reader<'_> {
         self.generics(&definition.generics, &mut found);
         self.record(found, &name);
         for inner in &definition.items {
+            self.line = trait_item_line(inner);
             match inner {
                 syn::TraitItem::Fn(method) if !for_tests(&method.attrs) => {
                     let item = format!("fn {}::{}", definition.ident, method.sig.ident);
@@ -529,16 +629,20 @@ impl Reader<'_> {
     /// An implementation: a header that names a library (the type or the trait of a trait
     /// implementation, the generic parameters and their `where` clause of any), its associated
     /// types and constants, and its methods. Every item of a trait implementation is public
-    /// when its header is; an inherent one shows its public items.
+    /// when its header is; an inherent one shows its public items. What it shows is found with
+    /// the name of its trait: [`check`] lets it go when the trait is private.
     fn implementation(&mut self, implementation: &syn::ItemImpl) {
-        let private_trait = implementation.trait_.as_ref().is_some_and(|(path, _)| {
-            path.segments
-                .last()
-                .is_some_and(|last| self.private_traits.contains(&last.ident.to_string()))
-        });
-        if private_trait {
-            return;
-        }
+        self.implemented = implementation
+            .trait_
+            .as_ref()
+            .and_then(|(path, _)| path.segments.last())
+            .map(|last| last.ident.to_string());
+        self.implementation_parts(implementation);
+        self.implemented = None;
+    }
+
+    /// The header and the items of `implementation`, as [`Reader::implementation`] reads them.
+    fn implementation_parts(&mut self, implementation: &syn::ItemImpl) {
         let mut header = None;
         if let Some((path, _)) = &implementation.trait_ {
             visit_type(&implementation.self_ty, self.aliases, &mut header);
@@ -551,6 +655,7 @@ impl Reader<'_> {
         }
         let inherent = implementation.trait_.is_none();
         for inner in &implementation.items {
+            self.line = impl_item_line(inner);
             match inner {
                 syn::ImplItem::Fn(method)
                     if (!inherent || public(&method.vis)) && !for_tests(&method.attrs) =>
@@ -591,6 +696,88 @@ mod tests {
             .into_iter()
             .map(|exposed| (exposed.item, exposed.library))
             .collect())
+    }
+
+    /// Each signature refused says the line its item starts on, a method the line of the
+    /// method, not of its implementation.
+    #[test]
+    fn a_refused_signature_says_its_line() -> Result<()> {
+        let directory = TemporaryDirectory::create("math-api-lines")?;
+        directory.write(
+            "lib.rs",
+            "pub struct Mine;\n\n\
+             pub fn one() -> glam::Vec3 { glam::Vec3::ZERO }\n\
+             impl Mine {\n\
+             \x20   pub fn two(&self) -> wide::f32x4 { wide::f32x4::ZERO }\n\
+             }\n",
+        )?;
+        let lines: Vec<(String, u32)> = check(directory.path())?
+            .exposed
+            .into_iter()
+            .map(|exposed| (exposed.item, exposed.line))
+            .collect();
+        assert_eq!(lines, [("fn one".to_owned(), 3), ("fn two".to_owned(), 5)]);
+        Ok(())
+    }
+
+    /// A private trait defined in a file read after one of its implementations still leaves
+    /// that implementation out: each file is read once (fifth review of LT4, T1).
+    #[test]
+    fn a_private_trait_read_after_its_implementation_leaves_it_out() -> Result<()> {
+        let directory = TemporaryDirectory::create("math-api-order")?;
+        directory.write(
+            "a.rs",
+            "pub struct Mine;\nimpl Inner for Mine { type Raw = glam::Vec3; }\n",
+        )?;
+        directory.write("b.rs", "trait Inner { type Raw; }\n")?;
+        let report = check(directory.path())?;
+        assert_eq!(report.files, 2);
+        assert_eq!(report.exposed, Vec::<Exposed>::new());
+        Ok(())
+    }
+
+    /// A documented signature, with attributes, says the line of its keyword, not of its first
+    /// line of documentation (review of LT4, zone D, F1).
+    #[test]
+    fn a_documented_signature_says_the_line_of_its_keyword() -> Result<()> {
+        let directory = TemporaryDirectory::create("math-api-documented")?;
+        directory.write(
+            "lib.rs",
+            "/// A struct.\n\
+             pub struct Mine;\n\n\
+             /// One.\n\
+             ///\n\
+             /// More.\n\
+             #[inline]\n\
+             pub fn one() -> glam::Vec3 { glam::Vec3::ZERO }\n\
+             impl Mine {\n\
+             \x20   /// Two.\n\
+             \x20   #[must_use]\n\
+             \x20   pub fn two(&self) -> wide::f32x4 { wide::f32x4::ZERO }\n\
+             }\n\
+             /// Three.\n\
+             pub trait Third {\n\
+             \x20   /// Four.\n\
+             \x20   fn four(&self) -> glam::Vec2;\n\
+             }\n\
+             /// Five.\n\
+             pub struct Five(pub glam::Vec4);\n",
+        )?;
+        let lines: Vec<(String, u32)> = check(directory.path())?
+            .exposed
+            .into_iter()
+            .map(|exposed| (exposed.item, exposed.line))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("fn one".to_owned(), 8),
+                ("fn two".to_owned(), 12),
+                ("fn Third::four".to_owned(), 17),
+                ("struct Five".to_owned(), 20),
+            ]
+        );
+        Ok(())
     }
 
     /// The wrappers of the maths crate keep their library in a private field: nothing found.

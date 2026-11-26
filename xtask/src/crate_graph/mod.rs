@@ -17,7 +17,9 @@ mod dependencies;
 mod games;
 mod justification;
 mod layers;
-pub mod maintainer_rules;
+/// The lists of the maintainer, written once, in the conformity package
+/// (docs/design/workspace.md, §15.12).
+pub use conformity_check::maintainer_rules;
 pub mod manifest;
 mod modules;
 pub mod platform_features;
@@ -130,7 +132,7 @@ mod tests {
     /// The files every workspace written for a test needs besides its crates: the
     /// declarations of the layers, a design that cites nothing, the stack rule.
     fn write_declarations(directory: &TemporaryDirectory, table: &str, map: &str) -> Result<()> {
-        directory.write(read::LAYER_TABLE, table)?;
+        directory.write(conformity_check::crate_map::CRATE_TABLE, table)?;
         directory.write(read::LAYER_MAP, map)?;
         directory.write(
             "docs/design/core.md",

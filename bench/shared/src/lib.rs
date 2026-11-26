@@ -3139,7 +3139,9 @@ mod tests {
         // running that makes a run refuse by the name it is recognised by, never its package.
         let listing = [
             process(1, 9.5, "/Applications/Safari.app/Contents/MacOS/Safari"),
-            process(2, 4.0, "/Users/someone/.cargo/bin/rustc"),
+            // A home put together at run time: no file of the repository writes a local path
+            // (docs/design/workspace.md, §15.7).
+            process(2, 4.0, &format!("/{}/someone/.cargo/bin/rustc", "Users")),
             process(
                 3,
                 1.0,

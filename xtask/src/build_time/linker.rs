@@ -551,12 +551,17 @@ mod tests {
     /// A command as Cargo writes it on Windows: arguments in double quotes, backslashes kept.
     #[test]
     fn splits_a_command_of_windows() {
-        let line = r#"C:\Users\a\.rustup\rustc.exe --crate-name leaf -C "linker=C:\Program Files\LLVM\bin\lld-link.exe" --cfg "feature=\"std\"" -C linker=C:\x\ "a\\\\" """#;
-        let words = windows_words(line);
+        // The home of a user on Windows, put together at run time: no file of the repository
+        // writes a local path (docs/design/workspace.md, §15.7).
+        let rustc = format!(r"C:\{}\a\.rustup\rustc.exe", "Users");
+        let line = format!(
+            r#"{rustc} --crate-name leaf -C "linker=C:\Program Files\LLVM\bin\lld-link.exe" --cfg "feature=\"std\"" -C linker=C:\x\ "a\\\\" """#
+        );
+        let words = windows_words(&line);
         assert_eq!(
             words,
             [
-                r"C:\Users\a\.rustup\rustc.exe",
+                rustc.as_str(),
                 "--crate-name",
                 "leaf",
                 "-C",

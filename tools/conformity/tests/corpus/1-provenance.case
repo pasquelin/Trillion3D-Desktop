@@ -1,0 +1,91 @@
+# Section 1, provenance: no C or C++ file, no file of the studied engine, in any case; no
+# symbolic link git follows. The grammar of a case is in tests/corpus/mod.rs.
+
+### case c-file | tool: 1
+=== src/a.c
+int x;
+
+### case cpp-file-in-capitals | tool: 1
+=== x/B.CPP
+int x;
+
+### case header-hpp | tool: 1
+=== inc/x.hpp
+int x;
+
+### case header-hh | tool: 1
+=== inc/x.hh
+int x;
+
+### case inline-file | tool: 1
+=== inc/x.inl
+int x;
+
+### case a-file-named-as-its-extension | tool: 1
+=== src/.cpp
+int x;
+
+### case engine-shader-file | tool: 1
+=== shaders/a.{extension:0}
+x
+
+### case engine-shader-header | tool: 1
+=== shaders/a.{extension:1}
+x
+
+### case engine-plugin-file | tool: 1
+=== plugin/a.{extension:2}
+x
+
+### case engine-project-file | tool: 1
+=== a.{EXTENSION:3}
+x
+
+### case engine-asset | tool: 1,6
+=== content/a.{extension:4}
+x
+
+### case engine-map | tool: 1
+=== content/a.{extension:5}
+x
+
+### case engine-build-description | tool: 1
+=== src/Module{build-ending:0}
+x
+
+### case engine-target-description | tool: 1
+=== src/Game{build-ending:1}
+x
+
+### case engine-build-description-in-small-letters | tool: 1
+=== src/module{build-ending-lower:0}
+x
+
+### case a-plain-c-sharp-file | tool: -
+=== tools/tool.cs
+x
+
+### case an-extension-that-only-starts-like-c | tool: -
+=== data/a.ccc
+x
+
+### case a-symbolic-link-git-follows | tool: 1 | change: a link git follows is refused, the script did not read links | report: links
+=== data/x.txt
+x
+=== link data/link.txt -> x.txt
+
+### case a-symbolic-link-git-does-not-follow | tool: - | report: links
+=== data/x.txt
+x
+=== untracked-link data/link.txt -> x.txt
+
+### case a-followed-file-replaced-by-a-link | tool: 1 | change: a file git follows that a link has replaced on the disk is not read through the link, and is refused as a link (review of LT4, zone B, F3) | report: links
+=== tools/a.rs
+//! A file.
+=== data/outside.txt
+static mut COUNT: u32 = 0;
+=== untracked-link tools/a.rs -> ../data/outside.txt
+
+### case header-h | tool: 1
+=== src/a.h
+x

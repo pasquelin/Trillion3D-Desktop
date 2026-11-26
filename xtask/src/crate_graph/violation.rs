@@ -4,12 +4,14 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use crate::document;
-use crate::workspace::{DependencyKind, MANIFEST, PROJECT_METADATA_TABLE};
+use conformity_check::crate_map::CRATE_TABLE;
 use serde_json::Value;
 
+use crate::document;
+use crate::workspace::{DependencyKind, MANIFEST, PROJECT_METADATA_TABLE};
+
 use super::modules::{FACT_LEAST_SEGMENTS, FACT_LONGEST_NAME, FACT_SEPARATOR, MARKS};
-use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LAYER_TABLE, LOCK_FILE};
+use super::read::{ENGINE_DIRECTORY, LAYER_MAP, LOCK_FILE};
 
 /// The name the report gives the owner of a domain of the foundation or of the tools.
 pub const FOUNDATION_OWNER: &str = "the foundation";
@@ -572,12 +574,12 @@ impl fmt::Display for Violation {
             Self::MissingFromTable { name } => {
                 write!(
                     formatter,
-                    "`{name}` is in `{ENGINE_DIRECTORY}/` but not in `{LAYER_TABLE}`"
+                    "`{name}` is in `{ENGINE_DIRECTORY}/` but not in `{CRATE_TABLE}`"
                 )
             }
             Self::MissingFromWorkspace { name } => write!(
                 formatter,
-                "`{LAYER_TABLE}` lists `{name}`, which is not a crate of `{ENGINE_DIRECTORY}/`"
+                "`{CRATE_TABLE}` lists `{name}`, which is not a crate of `{ENGINE_DIRECTORY}/`"
             ),
             Self::ManifestDisagrees {
                 name,
@@ -586,7 +588,7 @@ impl fmt::Display for Violation {
             } => {
                 write!(
                     formatter,
-                    "`{LAYER_TABLE}` puts `{name}` in layer {table}, its manifest "
+                    "`{CRATE_TABLE}` puts `{name}` in layer {table}, its manifest "
                 )?;
                 match manifest {
                     Some(layer) => write!(formatter, "declares layer {layer}"),
@@ -596,7 +598,7 @@ impl fmt::Display for Violation {
             Self::MapDisagrees { name, table, map } => {
                 write!(
                     formatter,
-                    "`{LAYER_TABLE}` puts `{name}` in layer {table}, `{LAYER_MAP}` "
+                    "`{CRATE_TABLE}` puts `{name}` in layer {table}, `{LAYER_MAP}` "
                 )?;
                 match map {
                     Some(layer) => write!(formatter, "lists it in layer {layer}")?,
@@ -611,7 +613,7 @@ impl fmt::Display for Violation {
             ),
             Self::MapNamesUnknownCrate { name } => write!(
                 formatter,
-                "`{LAYER_MAP}` lists `{name}`, which `{LAYER_TABLE}` does not: regenerate the \
+                "`{LAYER_MAP}` lists `{name}`, which `{CRATE_TABLE}` does not: regenerate the \
                  map from the table"
             ),
             Self::UpwardDependency {

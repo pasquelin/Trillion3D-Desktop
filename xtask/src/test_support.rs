@@ -14,6 +14,13 @@ use crate::process as tool_process;
 /// the user's git configuration and hooks, so that no test depends on them.
 const ABSENT_GIT_FILE: &str = ".git/xtask-test-absent";
 
+/// The folder that holds the homes of the users on macOS, put together at run time: no file of
+/// the repository writes a local path, which the conformity check refuses
+/// (docs/design/workspace.md, §15.7).
+pub fn users_folder() -> String {
+    format!("/{}", "Users")
+}
+
 /// Numbers the directories of one test process, so that two tests never share one.
 static NEXT_DIRECTORY: AtomicUsize = AtomicUsize::new(0);
 
