@@ -254,8 +254,8 @@ impl BuildSetting {
     }
 
     /// The value, in 32 bits, for a crate that keeps it in a `u32`. The width is judged on
-    /// the most value the setting admits, not on the value the build gave: a permitted value
-    /// always reads.
+    /// the most value the setting admits, not on the value the build gave: once the most
+    /// value fits, every permitted value reads.
     ///
     /// # Panics
     ///
@@ -677,6 +677,24 @@ mod tests {
         const IN_32_BITS: u32 = READ.value_u32();
         const IN_A_USIZE: usize = READ.value_usize();
         assert_eq!((IN_32_BITS, IN_A_USIZE), (64, 64));
+    }
+
+    /// On a target of 64 bits, a setting whose most value is past 32 bits is read in a
+    /// `usize`, the exact value, in a constant too.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_setting_whose_bound_is_past_32_bits_is_read_in_a_usize_of_64_bits() {
+        let wide = BuildSetting::read(KEY, VARIABLE, Some("4294967296"), 64, (1, u64::MAX));
+        assert_eq!(wide.value_usize(), 4_294_967_296);
+        const WIDE: BuildSetting = BuildSetting::read(
+            KEY,
+            VARIABLE,
+            Some("18446744073709551615"),
+            64,
+            (1, u64::MAX),
+        );
+        const WIDE_IN_A_USIZE: usize = WIDE.value_usize();
+        assert_eq!(WIDE_IN_A_USIZE, usize::MAX);
     }
 
     /// A setting whose most value is past 32 bits is never read in 32 bits, even when the
