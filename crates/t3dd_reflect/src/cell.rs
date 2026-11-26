@@ -19,11 +19,15 @@ const LEVEL_END: u8 = b':';
 /// What separates two coordinates.
 const COORDINATE_SEPARATOR: u8 = b',';
 
-/// The most bytes of the decimal form of a `u8`.
-const LEVEL_DIGITS: usize = 3;
-/// The longest text form: the mark, the level, its end, three coordinates and two
-/// separators.
-pub const CELL_COORDS_TEXT_BYTES: usize = 1 + LEVEL_DIGITS + 1 + 3 * DECIMAL_64_BYTES + 2;
+/// Fixed (format): the most bytes of the decimal form of a level, a `u8`.
+const LEVEL_DIGITS: usize = u8::MAX.ilog10() as usize + 1;
+/// Fixed (structure): the coordinates of a cell, `x`, `y` and `z`, each a field of
+/// [`CellCoords`].
+const CELL_COORDINATES: usize = 3;
+/// The longest text form: the mark, the level, its end, the coordinates and a separator
+/// between two of them.
+pub const CELL_COORDS_TEXT_BYTES: usize =
+    1 + LEVEL_DIGITS + 1 + CELL_COORDINATES * DECIMAL_64_BYTES + (CELL_COORDINATES - 1);
 
 /// The level and the coordinates of a cell, carried by the kind `cell_key`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]

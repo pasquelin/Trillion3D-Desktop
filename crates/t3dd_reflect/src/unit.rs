@@ -88,8 +88,9 @@ pub enum Unit {
 }
 
 impl Unit {
-    /// Every unit but the counts and the units of light, in a fixed order; the units of
-    /// light follow from `PhotometricUnit::ALL`.
+    /// Fixed (structure): every unit but the counts and the units of light, one per variant
+    /// of the closed list, in a fixed order; the units of light follow from
+    /// `PhotometricUnit::ALL`.
     pub const FIXED: [Unit; 34] = [
         Self::None,
         Self::Meter,
@@ -193,7 +194,8 @@ impl Unit {
     pub const fn count(text: &'static str) -> Option<Unit> {
         let bytes = text.as_bytes();
         // The opening, one byte of noun at least, the closing.
-        if bytes.len() < COUNT_OPEN.len() + 2 {
+        let shortest = COUNT_OPEN.len() + 1 + size_of_val(&COUNT_CLOSE);
+        if bytes.len() < shortest {
             return None;
         }
         let (open, rest) = bytes.split_at(COUNT_OPEN.len());

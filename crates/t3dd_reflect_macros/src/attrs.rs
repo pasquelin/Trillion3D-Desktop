@@ -46,7 +46,7 @@ pub(crate) enum Display {
 }
 
 impl Display {
-    /// Every form, with its word.
+    /// Fixed (structure): every form, one per variant, with its word.
     const WORDS: [(&'static str, Display); 5] = [
         ("color", Self::Color),
         ("angle", Self::Angle),

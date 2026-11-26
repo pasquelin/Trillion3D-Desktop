@@ -85,8 +85,9 @@ const KNOWN_NAME_FORM: &str = "a name the engine already knows";
 /// What a rate given as an integer must be.
 const WHOLE_RATE_FORM: &str = "a whole rate from 1 to 4294967295 images per second";
 
-/// The greatest integer a 32-bit float keeps exactly: 2²⁴.
-const EXACT_F32_INTEGER: u64 = 1 << 24;
+/// Fixed (math): the greatest integer a 32-bit float keeps exactly, every one below it with
+/// it: 2²⁴, two to the digits of its significand.
+const EXACT_F32_INTEGER: u64 = 1 << f32::MANTISSA_DIGITS;
 
 /// Where a value lies in the text read: byte offsets, `start` included, `end` excluded.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]

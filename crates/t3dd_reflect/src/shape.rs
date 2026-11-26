@@ -13,25 +13,101 @@ use t3dd_base::ColorSpace;
 use crate::desc::{FieldDesc, TimecodeFormatSource, TypeKind, ValueKind, VariantDesc};
 use crate::unit::Unit;
 
-/// FNV-1a, 64 bits: the starting value (the offset basis of the published algorithm).
+/// Fixed (standard): FNV-1a, 64 bits: the starting value (the offset basis of the published
+/// algorithm).
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-/// FNV-1a, 64 bits: the multiplier (the prime of the published algorithm).
+/// Fixed (standard): FNV-1a, 64 bits: the multiplier (the prime of the published algorithm).
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// Separators between the parts mixed, so that two different shapes never mix the same
-/// bytes.
+// Separators between the parts mixed, so that two different shapes never mix the same
+// bytes: each a mark of the frozen format of the fingerprint.
+
+/// The end of a text.
 const END_OF_TEXT: u8 = 0;
+/// Fixed (format): the mark before a field.
 const FIELD_MARK: u8 = 0xf1;
+/// Fixed (format): the mark before a former name.
 const ALIAS_MARK: u8 = 0xf2;
+/// Fixed (format): the mark before a variant.
 const VARIANT_MARK: u8 = 0xf3;
+/// Fixed (format): the mark of a field without unit.
 const NO_UNIT: u8 = 0xf4;
+/// Fixed (format): the mark of a field without color space.
 const NO_COLOR_SPACE: u8 = 0xf5;
+/// Fixed (format): the mark before a color space a project names.
 const NAMED_COLOR_SPACE: u8 = 0xf6;
+/// Fixed (format): the mark before the count of items of an array.
 const FIXED_COUNT_MARK: u8 = 0xf7;
+/// Fixed (format): the mark before the kind of the item of a list or an optional value.
 const ITEM_MARK: u8 = 0xf8;
+/// Fixed (format): the mark of a time code whose format is not said.
 const FORMAT_UNSET: u8 = 0xf9;
+/// Fixed (format): the mark before the fixed format of a time code.
 const FORMAT_FIXED: u8 = 0xfa;
+/// Fixed (format): the mark before the neighbor field that holds the format of a time code.
 const FORMAT_FIELD: u8 = 0xfb;
+
+/// The stable tag of each kind of a type.
+struct TypeKindTags {
+    structure: u8,
+    enumeration: u8,
+    tuple: u8,
+    opaque: u8,
+}
+
+/// Fixed (format): the stable tag of each kind of a type in the fingerprint: a tag never
+/// changes, and a retired one is never reused.
+const TYPE_KIND_TAGS: TypeKindTags = TypeKindTags {
+    structure: 1,
+    enumeration: 2,
+    tuple: 3,
+    opaque: 4,
+};
+
+/// The stable tag of each kind of a value.
+struct ValueKindTags {
+    boolean: u8,
+    int: u8,
+    float: u8,
+    text: u8,
+    name: u8,
+    stable_id: u8,
+    entity_handle: u8,
+    world_position: u8,
+    composite: u8,
+    list: u8,
+    optional: u8,
+    relation: u8,
+    asset_ref: u8,
+    rate: u8,
+    timecode: u8,
+    timecode_format: u8,
+    cell_key: u8,
+    text_key: u8,
+}
+
+/// Fixed (format): the stable tag of each kind of a value in the fingerprint: a tag never
+/// changes, and a retired one is never reused.
+const VALUE_KIND_TAGS: ValueKindTags = ValueKindTags {
+    boolean: 1,
+    int: 2,
+    float: 3,
+    text: 4,
+    name: 5,
+    stable_id: 6,
+    entity_handle: 7,
+    world_position: 8,
+    composite: 9,
+    list: 10,
+    optional: 11,
+    relation: 12,
+    asset_ref: 13,
+    rate: 14,
+    timecode: 15,
+    timecode_format: 16,
+    cell_key: 17,
+    text_key: 18,
+};
 
 /// The running hash: FNV-1a over 64 bits, also the fingerprint of an exported catalog. The
 /// one FNV-1a of the engine: what needs a short, stable fingerprint of a name computed at
@@ -77,37 +153,38 @@ impl Fnv {
 /// The stable tag of a shape.
 const fn type_kind_tag(kind: TypeKind) -> u8 {
     match kind {
-        TypeKind::Struct => 1,
-        TypeKind::Enum => 2,
-        TypeKind::Tuple => 3,
-        TypeKind::Opaque => 4,
+        TypeKind::Struct => TYPE_KIND_TAGS.structure,
+        TypeKind::Enum => TYPE_KIND_TAGS.enumeration,
+        TypeKind::Tuple => TYPE_KIND_TAGS.tuple,
+        TypeKind::Opaque => TYPE_KIND_TAGS.opaque,
     }
 }
 
 /// Mixes the kind of a value: its stable tag and what it carries.
 const fn mix_value_kind(hash: Fnv, kind: ValueKind) -> Fnv {
+    let tags = VALUE_KIND_TAGS;
     match kind {
-        ValueKind::Bool => hash.byte(1),
-        ValueKind::Int { bits, signed } => hash.byte(2).byte(bits).byte(signed as u8),
-        ValueKind::Float { bits } => hash.byte(3).byte(bits),
-        ValueKind::Text => hash.byte(4),
-        ValueKind::Name => hash.byte(5),
-        ValueKind::StableId => hash.byte(6),
-        ValueKind::EntityHandle => hash.byte(7),
-        ValueKind::WorldPosition => hash.byte(8),
-        ValueKind::Composite => hash.byte(9),
+        ValueKind::Bool => hash.byte(tags.boolean),
+        ValueKind::Int { bits, signed } => hash.byte(tags.int).byte(bits).byte(signed as u8),
+        ValueKind::Float { bits } => hash.byte(tags.float).byte(bits),
+        ValueKind::Text => hash.byte(tags.text),
+        ValueKind::Name => hash.byte(tags.name),
+        ValueKind::StableId => hash.byte(tags.stable_id),
+        ValueKind::EntityHandle => hash.byte(tags.entity_handle),
+        ValueKind::WorldPosition => hash.byte(tags.world_position),
+        ValueKind::Composite => hash.byte(tags.composite),
         ValueKind::List { fixed } => match fixed {
-            Some(count) => hash.byte(10).byte(FIXED_COUNT_MARK).word(count),
-            None => hash.byte(10),
+            Some(count) => hash.byte(tags.list).byte(FIXED_COUNT_MARK).word(count),
+            None => hash.byte(tags.list),
         },
-        ValueKind::Optional => hash.byte(11),
-        ValueKind::Relation => hash.byte(12),
-        ValueKind::AssetRef => hash.byte(13),
-        ValueKind::Rate => hash.byte(14),
-        ValueKind::Timecode { format } => mix_format_source(hash.byte(15), format),
-        ValueKind::TimecodeFormat => hash.byte(16),
-        ValueKind::CellKey => hash.byte(17),
-        ValueKind::TextKey => hash.byte(18),
+        ValueKind::Optional => hash.byte(tags.optional),
+        ValueKind::Relation => hash.byte(tags.relation),
+        ValueKind::AssetRef => hash.byte(tags.asset_ref),
+        ValueKind::Rate => hash.byte(tags.rate),
+        ValueKind::Timecode { format } => mix_format_source(hash.byte(tags.timecode), format),
+        ValueKind::TimecodeFormat => hash.byte(tags.timecode_format),
+        ValueKind::CellKey => hash.byte(tags.cell_key),
+        ValueKind::TextKey => hash.byte(tags.text_key),
     }
 }
 

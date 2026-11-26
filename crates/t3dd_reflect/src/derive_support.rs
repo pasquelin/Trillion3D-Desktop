@@ -319,7 +319,7 @@ pub const fn is_stable_name(text: &str) -> bool {
     dotted_segments(text) >= MODULE_AND_NAME
 }
 
-/// The segments a stable name has at least: its module, then its name.
+/// Fixed (format): the segments a stable name has at least: its module, then its name.
 const MODULE_AND_NAME: usize = 2;
 
 #[cfg(test)]
