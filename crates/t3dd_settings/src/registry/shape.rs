@@ -163,7 +163,6 @@ impl SettingsRegistry {
         shadow.project = self.project.clone();
         shadow.profile_files = self.profile_files.clone();
         shadow.platforms = self.platforms.clone();
-        shadow.checks_sets = self.checks_sets;
         ProfileCompiler { shadow }
     }
 

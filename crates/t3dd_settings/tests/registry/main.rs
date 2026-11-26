@@ -4,6 +4,7 @@
 
 mod allocation;
 mod imposed;
+mod judged;
 mod kit;
 mod machines;
 mod resolution;
