@@ -458,3 +458,24 @@ fn losses_of_events_never_go_down() -> Outcome {
     assert_eq!(world.status()?.events_lost, lost);
     Ok(())
 }
+
+#[test]
+fn stale_writer_refused_by_the_low_level_writes() -> Outcome {
+    let mut world = flock(2)?;
+    let types = world.types().clone();
+    // A writer of the graph 0 taken by the low-level API, then retired by a preparation of
+    // that graph that does not name it, and its place given to another.
+    let old = world.add_writer(t3dd_ecs::SystemId(NodeRank(4)))?;
+    let none = GraphSystems::new(world.id(), &types);
+    world.prepare_systems(GraphSlot(0), &none)?;
+    let new = world.add_writer(t3dd_ecs::SystemId(NodeRank(5)))?;
+    // The old identity is stale for the low-level writes; the new one writes.
+    assert_eq!(world.begin_writes(old, 1).err(), Some(EcsError::Stale));
+    assert_eq!(
+        world.write_deferred(old, 0, 0, &mut |_| ()).err(),
+        Some(EcsError::Stale)
+    );
+    world.begin_writes(new, 1)?;
+    world.write_deferred(new, 0, 0, &mut |_| ())?;
+    Ok(())
+}

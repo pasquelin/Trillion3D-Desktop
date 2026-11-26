@@ -305,18 +305,12 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             work.blocks = work.blocks.min(1);
         }
         if self.structural && work.blocks > 0 {
-            // Its writer checked first, once per round: an old node whose place was given to
-            // another writer is refused (`ecs.stale`), and never writes in it.
+            // An old node whose writer's place was given to another is refused there
+            // (`ecs.stale`), and never writes in it.
             let begun = self
                 .writer
                 .ok_or(EcsError::NodeNotBound)
-                .and_then(|writer| {
-                    if share.cells.deferred.writer_lives(writer)? {
-                        share.begin_writes(writer, work.blocks)
-                    } else {
-                        Err(EcsError::Stale)
-                    }
-                });
+                .and_then(|writer| share.begin_writes(writer, work.blocks));
             if let Err(error) = begun {
                 // Not run: what it compares with and its deadline stay those of its last run.
                 state.failure = Some(error);

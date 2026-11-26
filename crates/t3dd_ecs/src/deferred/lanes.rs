@@ -26,9 +26,9 @@ use crate::stage::GraphSlot;
 use crate::storage::StoreOp;
 
 /// A writer registered with a world (`World::add_writer`): its rank in the table of writers,
-/// and the generation of that place, which moves when a writer retired gives it to the next
-/// one: an identity kept by an old node is found stale (`ecs.stale`), never another's writer
-/// (docs/design/ecs.md amendment 24 point 13).
+/// and the generation of that place, which moves when its writer is retired: an identity kept
+/// by an old node, or through the low-level writes, is found stale (`ecs.stale`), never
+/// another's writer (docs/design/ecs.md amendment 24 point 13).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct WriterId(pub(crate) u32, pub(crate) u32);
 
@@ -364,7 +364,7 @@ pub(crate) struct Writer {
     pub(crate) system: SystemId,
     /// The graph of its node.
     pub(crate) graph: GraphSlot,
-    /// The generation of its place: one more each time a writer takes a place given back.
+    /// The generation of its place: one more each time its writer is retired.
     pub(crate) generation: u32,
     pub(crate) lanes: Vec<Lane>,
     pub(crate) cases: AtomicRefCell<BlockOutput<BlockSpan>>,
@@ -384,6 +384,19 @@ pub(crate) struct WriterTable {
     pub(crate) order: Vec<u32>,
     /// The lanes of each writer: the participants of the scheduler.
     pub(crate) lanes: u32,
+}
+
+impl WriterTable {
+    /// The writer `id` names, if it still lives: `UnknownType` past the table, `Stale` when
+    /// it was retired or its place given to another. One comparison: a retirement moves the
+    /// generation of the place.
+    pub(crate) fn live(&self, id: WriterId) -> Result<&Writer, EcsError> {
+        let writer = self.writers.get(id.index()).ok_or(EcsError::UnknownType)?;
+        if writer.generation != id.1 {
+            return Err(EcsError::Stale);
+        }
+        Ok(writer)
+    }
 }
 
 /// What the world holds of the deferred changes, shared with the nodes.
@@ -516,25 +529,11 @@ impl DeferredCells {
             .and_then(|(at, writer)| Some(WriterId(u32::try_from(at).ok()?, writer.generation))))
     }
 
-    /// Whether `writer` still names a writer registered: retired, or its place given to
-    /// another, it does not. What a node checks before it begins a round.
-    pub(crate) fn writer_lives(&self, writer: WriterId) -> Result<bool, EcsError> {
-        let table = self.writers.try_borrow().map_err(|_| EcsError::Busy)?;
-        Ok(table
-            .writers
-            .get(writer.index())
-            .is_some_and(|found| found.system != RETIRED && found.generation == writer.1))
-    }
-
     /// Drops the round of `writer` alone: what it recorded since its `begin_writes`, the other
     /// writers untouched (a system run alone that failed, lot L6a). Out of an application.
     pub(crate) fn drop_round(&self, writer: WriterId) -> Result<(), EcsError> {
         let table = self.writers.try_borrow().map_err(|_| EcsError::Busy)?;
-        let writer = table
-            .writers
-            .get(writer.index())
-            .filter(|found| found.system != RETIRED && found.generation == writer.1)
-            .ok_or(EcsError::Stale)?;
+        let writer = table.live(writer)?;
         for lane in &writer.lanes {
             lane.log
                 .try_borrow_mut()
@@ -609,8 +608,9 @@ impl World {
                 let id = u32::try_from(free).map_err(|_| EcsError::Full)?;
                 let mut generation = 0;
                 if let Some(slot) = table.writers.get_mut(free) {
-                    // The place given back: an identity kept of the writer before is stale.
-                    generation = slot.generation.wrapping_add(1);
+                    // The place given back keeps the generation its retirement moved: an
+                    // identity kept of the writer before is stale.
+                    generation = slot.generation;
                     writer.generation = generation;
                     *slot = writer;
                 }
@@ -662,6 +662,9 @@ impl World {
                 continue;
             }
             writer.system = RETIRED;
+            // Every identity kept of it is stale from now: the low-level writes and the nodes
+            // compare the generation alone.
+            writer.generation = writer.generation.wrapping_add(1);
             writer.lanes = Vec::new();
             *writer.cases.get_mut() = BlockOutput::with_capacity(0, BlockSpan::default);
             writer.state.store(round::IDLE, Ordering::Release);
