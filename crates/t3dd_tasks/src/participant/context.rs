@@ -137,7 +137,7 @@ impl<'t> TaskContext<'t> {
     /// Whether the task should give the hand back: the budget of its step spent (a task of
     /// a band of service; the budget is `task.background_step_budget_fraction` of the
     /// period of the image), or a higher band has work. One read of the clock, and the reads
-    /// of `frame_queued`: the masks, then, without a run open or a bit posed, the global
+    /// of `frame_queued`: the masks, then, unless a run is open with a bit posed, the global
     /// shelves; the queues behind a bit only between two runs.
     #[inline]
     pub fn should_yield(&self) -> bool {

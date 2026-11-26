@@ -942,4 +942,54 @@ mod tests {
         };
         assert!(!me.bits_left(), "a post leaves the flag down");
     }
+
+    /// A task of the background, run by the attached thread, that posts a task of a frame in
+    /// the thread's own queue: what a wait or a pump leaves behind when it stops.
+    fn leaves_a_task(scheduler: &Scheduler) -> crate::participant::TaskHandle {
+        let Ok(handle) = scheduler.spawn_boxed(
+            Band::Service,
+            crate::fixed::TaskTraits::default(),
+            Box::new(|ctx: &TaskContext<'_>| {
+                let Ok(()) =
+                    ctx.spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
+                else {
+                    panic!("posted in its own queue");
+                };
+            }),
+        ) else {
+            panic!("posted");
+        };
+        handle
+    }
+
+    /// The flag of a bit left rises at the end of a wait and of a pump stopped on its budget
+    /// when a task stays in the thread's own queue (amendment 25 point 19), and falls at a
+    /// pump that ends at rest (amendment 25 point 20). The thread is alone: no worker takes
+    /// what it posted.
+    #[test]
+    fn a_wait_and_a_pump_on_its_budget_raise_the_flag_and_a_pump_at_rest_lowers_it() {
+        let (scheduler, mut me) = started(0);
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        let _ = leaves_a_task(&scheduler);
+        let report = me.pump(t3dd_base::NanoDuration(0));
+        assert_eq!(report.ran, 1, "one task at a pump of no budget");
+        assert!(posed(&scheduler, Band::Frame, place), "its task left");
+        assert!(me.bits_left(), "a pump on its budget raises the flag");
+        let report = me.pump(t3dd_base::NanoDuration(u64::MAX));
+        assert!(report.idle, "the pump ends at rest");
+        assert!(!posed(&scheduler, Band::Frame, place), "no bit stays");
+        assert!(!me.bits_left(), "a pump at rest lowers the flag");
+        let handle = leaves_a_task(&scheduler);
+        assert_eq!(
+            me.wait_task(handle),
+            Ok(crate::participant::WaitReport::Done)
+        );
+        assert!(posed(&scheduler, Band::Frame, place), "its task left");
+        assert!(me.bits_left(), "a wait raises the flag");
+        let report = me.pump(t3dd_base::NanoDuration(u64::MAX));
+        assert!(report.idle, "the pump ends at rest");
+        assert!(!me.bits_left(), "a pump at rest lowers the flag");
+    }
 }

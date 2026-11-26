@@ -580,8 +580,9 @@ impl Shared {
     /// runs, no run writes the participants' queues: the queue behind each bit posed is read,
     /// so that a bit left on an empty queue (a frame worker that took back its last task and
     /// found no work since, a worker of service that no longer helps the frame) says nothing.
-    /// Only the bands whose mask was seen marked are walked, and no mask is asked again
-    /// whether it is empty (amendment 25 point 19).
+    /// Only the bands whose mask was seen marked, or not read (`Frame` when `Urgent` is
+    /// marked), are walked, and no mask is asked again whether it is empty (amendment 25 point
+    /// 19).
     #[inline]
     pub(crate) fn frame_queued(&self) -> bool {
         let urgent = !self.band_masks[Band::Urgent.index()].is_empty(Ordering::Acquire);

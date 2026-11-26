@@ -104,8 +104,9 @@ pub struct AttachedThread {
     /// The class it posed on itself: compared with `task.conductor_class`, one read.
     class: Option<ThreadClass>,
     /// Whether a bit of its own queues may be left posed on a queue a thief empties since:
-    /// posed when one stays at the end of `run_here`, `wait_for` or `pump`; only then does a
-    /// post or a launch read its queues and the masks (amendment 25 point 19).
+    /// posed when one stays at the end of `run_here`, `wait_for` or `pump`, lowered when none
+    /// does and at a pump that ends at rest; only then does a post or a launch read its queues
+    /// and the masks (amendment 25 points 19 and 20).
     bits_left: bool,
     /// Not `Send`: an attached thread stays on its thread. A marker only, no data.
     _thread_bound: PhantomData<Rc<()>>,
@@ -287,6 +288,9 @@ impl AttachedThread {
                     .graphs
                     .at_rest(shared, place, &mut self.stage.graphs, false);
                 arena.end_stage(None);
+                // `find` found its own queues empty and took their bits out (amendment 25
+                // point 20).
+                self.bits_left = false;
                 return PumpReport { ran, idle: true };
             };
             run_found(shared, place, arena, &mut self.stage, found);
@@ -313,9 +317,7 @@ impl AttachedThread {
         band: Band,
     ) -> Result<(), TaskError> {
         self.refresh_class();
-        if self.bits_left {
-            self.drop_empty_bits();
-        }
+        self.drop_left_bits();
         let poster = self.poster();
         let placed = post(
             &self.shared,
@@ -477,6 +479,12 @@ impl AttachedThread {
                 .graphs
                 .at_rest(&self.shared, place, &mut self.stage.graphs, false);
         }
+        self.drop_left_bits();
+    }
+
+    /// At a post or a launch: the bits of its own queues emptied leave their masks only when
+    /// one may be left posed; otherwise nothing is read (amendment 25 point 19).
+    fn drop_left_bits(&mut self) {
         if self.bits_left {
             self.drop_empty_bits();
         }
