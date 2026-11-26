@@ -10,8 +10,9 @@
 //! pointers, `#[allow]` in any of its forms, `#[expect]` without a reason, and an `include!` or
 //! a `#[path]` aimed at a file that is not Rust.
 //!
-//! The reader keeps no position: without the option `span-locations` of `proc_macro2`, which
-//! the design does not name, a token has no line; a finding names its file and what it found.
+//! Each finding says its line: `proc_macro2` keeps the positions of its tokens, its option
+//! `span-locations` (docs/design/workspace.md, amendment 15). A finding of an attribute says the
+//! line of its `#`.
 
 use std::str::FromStr;
 
@@ -29,6 +30,8 @@ pub struct Hatch {
     pub kind: &'static str,
     /// What was found.
     pub what: String,
+    /// The line it is on, from 1.
+    pub line: u32,
 }
 
 /// What a reading found in one file.
@@ -38,6 +41,17 @@ pub struct Reading {
     pub hatches: Vec<Hatch>,
     /// The files of Rust an `include!` brings in, as written.
     pub included: Vec<String>,
+    /// The line of the token being read.
+    line: u32,
+}
+
+/// Why a file does not read as Rust: the line where the reading stopped, and what stopped it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreadable {
+    /// The line, from 1; 0 when the file could not be read at all.
+    pub line: u32,
+    /// What stopped the reading.
+    pub why: String,
 }
 
 /// The extension of a file of Rust.
@@ -45,19 +59,37 @@ const RUST_EXTENSION: &str = ".rs";
 /// The ending of the name of a function that skips a check of its caller's.
 const UNCHECKED_SUFFIX: &str = "_unchecked";
 
-/// Reads `text`, a file of Rust; `Err` with why when it does not cut into tokens (a delimiter
-/// left open, a literal left unterminated).
-pub fn read(text: &str) -> Result<Reading, String> {
-    let tokens = TokenStream::from_str(text).map_err(|error| error.to_string())?;
-    let mut reading = Reading::default();
-    walk(tokens, &mut reading);
-    Ok(reading)
+/// Reads `text`, a file of Rust; `Err` with the line and why when it does not cut into tokens
+/// (a delimiter left open, a literal left unterminated).
+pub fn read(text: &str) -> Result<Reading, Unreadable> {
+    let tokens = TokenStream::from_str(text).map_err(|error| {
+        let line = u32::try_from(error.span().start().line).unwrap_or(u32::MAX);
+        Unreadable {
+            line,
+            why: error.to_string(),
+        }
+    });
+    let reading = tokens.map(|tokens| {
+        let mut reading = Reading::default();
+        walk(tokens, &mut reading);
+        reading
+    });
+    // Every token of the file is gone: the positions this thread kept for it are let go, so
+    // that a thread that reads many files does not keep them all.
+    proc_macro2::extra::invalidate_current_thread_spans();
+    reading
+}
+
+/// The line, from 1, a token starts on.
+fn line_of(token: &TokenTree) -> u32 {
+    u32::try_from(token.span().start().line).unwrap_or(u32::MAX)
 }
 
 /// Reads the tokens of `stream`, and of every group in it.
 fn walk(stream: TokenStream, reading: &mut Reading) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     for (at, token) in tokens.iter().enumerate() {
+        reading.line = line_of(token);
         let next = tokens.get(at + 1);
         let after_next = tokens.get(at + 2);
         match token {
@@ -262,7 +294,8 @@ fn meta_item(meta: &Meta, reading: &mut Reading) {
 
 impl Reading {
     fn hatch(&mut self, kind: &'static str, what: String) {
-        self.hatches.push(Hatch { kind, what });
+        let line = self.line;
+        self.hatches.push(Hatch { kind, what, line });
     }
 }
 
@@ -341,6 +374,25 @@ mod tests {
         assert_eq!(reading.included, ["part.rs"]);
         assert_eq!(kinds("let p: *const u8 = q;"), ["raw-pointer"]);
         assert_eq!(kinds("std::mem::forget(x);"), ["mem-forget"]);
+    }
+
+    #[test]
+    fn each_finding_says_its_line() {
+        let text = format!(
+            "//! A file.\n\nfn f() {{\n    {} {{ g() }}\n}}\n\n#[cfg_attr(\n    test,\n    {}(x)\n)]\nfn h() {{}}\n",
+            word(&["un", "safe"]),
+            word(&["al", "low"])
+        );
+        let lines: Vec<(&str, u32)> = read(&text)
+            .map(|reading| {
+                reading
+                    .hatches
+                    .into_iter()
+                    .map(|hatch| (hatch.kind, hatch.line))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(lines, [("unsafe-code", 4), ("allow-attribute", 7)]);
     }
 
     #[test]

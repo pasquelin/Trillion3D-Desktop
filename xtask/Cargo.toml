@@ -32,7 +32,9 @@ t3dd_base = { path = "../crates/t3dd_base" }
 syn = { workspace = true }
 # The tokens of the source of the crates that use the maths crate, for the identifiers they
 # name (`dev.math_usage.measure`): the reader `syn` stands on, never a second one written here.
-proc-macro2 = { workspace = true }
+# The option `span-locations` keeps the line of each token: `dev.math_api.check` says the line
+# of a signature it refuses (docs/design/workspace.md, amendment 15).
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 
 # The conformity check (`dev.conformity.check`), the generators of the crate map and of the
 # index of the specs, the lists of the maintainer, and the reader of TOML the checks of the

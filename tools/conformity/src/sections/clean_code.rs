@@ -4,12 +4,12 @@
 //! level lowered by a configuration of Cargo; every member of the workspace takes the
 //! workspace's lints and sets none of its own; no byte order mark in front of a manifest.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
 use super::{Found, in_bench_results, is_manifest};
 use crate::repository::{File, Repository};
-use crate::rust_source::{self, Hatch};
+use crate::rust_source::{self, Unreadable};
 use crate::text::{is_blank_or_comment, numbered_lines};
 use crate::toml_document::{Document, Value};
 
@@ -93,7 +93,7 @@ fn crate_of(path: &str) -> Option<&str> {
 /// Reads the files of Rust, on several threads, then the files an `include!` brings in that the
 /// repository does not list.
 fn rust_files(repository: &Repository, files: &[&File], found: &mut Found) {
-    let readings: Vec<(String, Result<rust_source::Reading, String>)> =
+    let readings: Vec<(String, Result<rust_source::Reading, Unreadable>)> =
         std::thread::scope(|scope| {
             let running: Vec<_> = files
                 .chunks(FILES_PER_THREAD)
@@ -103,7 +103,12 @@ fn rust_files(repository: &Repository, files: &[&File], found: &mut Found) {
                             .iter()
                             .map(|file| {
                                 let reading = repository.text(file).map_or_else(
-                                    || Err("the file does not read".to_owned()),
+                                    || {
+                                        Err(Unreadable {
+                                            line: 0,
+                                            why: "the file does not read".to_owned(),
+                                        })
+                                    },
                                     |text| rust_source::read(&text),
                                 );
                                 (file.path.clone(), reading)
@@ -139,36 +144,31 @@ fn rust_files(repository: &Repository, files: &[&File], found: &mut Found) {
 }
 
 /// Reports what the reading of `path` found: one error per kind, with how many times.
-fn report(path: &str, reading: &Result<rust_source::Reading, String>, found: &mut Found) {
+fn report(path: &str, reading: &Result<rust_source::Reading, Unreadable>, found: &mut Found) {
     let reading = match reading {
         Ok(reading) => reading,
-        Err(why) => {
+        Err(unreadable) => {
             found.error(
                 "rust-unreadable",
                 path,
-                0,
-                format!("the file does not read as Rust, so the check cannot clear it: {why}"),
+                unreadable.line,
+                format!(
+                    "the file does not read as Rust, so the check cannot clear it: {}",
+                    unreadable.why
+                ),
             );
             return;
         }
     };
-    let mut by_kind: BTreeMap<&'static str, Vec<&Hatch>> = BTreeMap::new();
     for hatch in &reading.hatches {
-        by_kind.entry(hatch.kind).or_default().push(hatch);
-    }
-    for (kind, hatches) in by_kind {
-        let first = hatches.first().map_or("", |hatch| hatch.what.as_str());
-        let count = hatches.len();
-        let times = if count > 1 {
-            format!(" ({count} times)")
-        } else {
-            String::new()
-        };
         found.error(
-            kind,
+            hatch.kind,
             path,
-            0,
-            format!("{first}{times}: unsafe or an escape hatch outside an allowed boundary crate"),
+            hatch.line,
+            format!(
+                "{}: unsafe or an escape hatch outside an allowed boundary crate",
+                hatch.what
+            ),
         );
     }
 }

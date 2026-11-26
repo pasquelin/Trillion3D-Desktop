@@ -31,6 +31,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use syn::spanned::Spanned;
 use syn::{
     Fields, FnArg, GenericArgument, GenericParam, Item, PathArguments, ReturnType, Signature, Type,
     TypeParamBound, UseTree, Visibility, WherePredicate,
@@ -67,8 +68,16 @@ pub struct Exposed {
     pub file: String,
     /// The item, as `fn name`, `struct Name`, `impl …`.
     pub item: String,
+    /// The line the item starts on, from 1 (`proc-macro2` keeps the positions, its option
+    /// `span-locations`: docs/design/workspace.md, amendment 15).
+    pub line: u32,
     /// The library named.
     pub library: String,
+}
+
+/// The line, from 1, an element of the source starts on.
+fn line_of(element: &impl Spanned) -> u32 {
+    u32::try_from(element.span().start().line).unwrap_or(u32::MAX)
 }
 
 /// What the check read and found.
@@ -108,6 +117,7 @@ pub fn check(source: &Path) -> Result<MathApiReport> {
             aliases: &aliases,
             private_traits: &private_traits,
             exposed: &mut report.exposed,
+            line: 0,
         };
         reader.items(&parsed.items);
     }
@@ -334,6 +344,8 @@ struct Reader<'r> {
     /// The traits of the crate that are not public.
     private_traits: &'r [String],
     exposed: &'r mut Vec<Exposed>,
+    /// The line of the item being read.
+    line: u32,
 }
 
 impl Reader<'_> {
@@ -378,6 +390,7 @@ impl Reader<'_> {
             self.exposed.push(Exposed {
                 file: self.file.to_owned(),
                 item: item.to_owned(),
+                line: self.line,
                 library,
             });
         }
@@ -416,6 +429,7 @@ impl Reader<'_> {
     }
 
     fn item(&mut self, item: &Item) {
+        self.line = line_of(item);
         match item {
             Item::Fn(function) if public(&function.vis) && !for_tests(&function.attrs) => {
                 let name = format!("fn {}", function.sig.ident);
@@ -485,6 +499,7 @@ impl Reader<'_> {
                         aliases: &aliases,
                         private_traits: self.private_traits,
                         exposed: self.exposed,
+                        line: self.line,
                     };
                     inner.items(items);
                 }
@@ -502,6 +517,7 @@ impl Reader<'_> {
         self.generics(&definition.generics, &mut found);
         self.record(found, &name);
         for inner in &definition.items {
+            self.line = line_of(inner);
             match inner {
                 syn::TraitItem::Fn(method) if !for_tests(&method.attrs) => {
                     let item = format!("fn {}::{}", definition.ident, method.sig.ident);
@@ -551,6 +567,7 @@ impl Reader<'_> {
         }
         let inherent = implementation.trait_.is_none();
         for inner in &implementation.items {
+            self.line = line_of(inner);
             match inner {
                 syn::ImplItem::Fn(method)
                     if (!inherent || public(&method.vis)) && !for_tests(&method.attrs) =>
@@ -591,6 +608,28 @@ mod tests {
             .into_iter()
             .map(|exposed| (exposed.item, exposed.library))
             .collect())
+    }
+
+    /// Each signature refused says the line its item starts on, a method the line of the
+    /// method, not of its implementation.
+    #[test]
+    fn a_refused_signature_says_its_line() -> Result<()> {
+        let directory = TemporaryDirectory::create("math-api-lines")?;
+        directory.write(
+            "lib.rs",
+            "pub struct Mine;\n\n\
+             pub fn one() -> glam::Vec3 { glam::Vec3::ZERO }\n\
+             impl Mine {\n\
+             \x20   pub fn two(&self) -> wide::f32x4 { wide::f32x4::ZERO }\n\
+             }\n",
+        )?;
+        let lines: Vec<(String, u32)> = check(directory.path())?
+            .exposed
+            .into_iter()
+            .map(|exposed| (exposed.item, exposed.line))
+            .collect();
+        assert_eq!(lines, [("fn one".to_owned(), 3), ("fn two".to_owned(), 5)]);
+        Ok(())
     }
 
     /// The wrappers of the maths crate keep their library in a private field: nothing found.

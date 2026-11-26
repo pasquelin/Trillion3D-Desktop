@@ -132,3 +132,31 @@ fn every_report_is_covered_by_a_case() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A refusal of the Rust says the line it is on, as the other findings do
+/// (docs/design/workspace.md, amendment 15).
+#[test]
+fn a_refusal_of_rust_says_its_line() -> Result<(), String> {
+    let scratch = Scratch::new("lines")?;
+    let case = Case {
+        file: "cases.rs".to_owned(),
+        name: "a-line".to_owned(),
+        tool: [7].into(),
+        change: None,
+        report: None,
+        actions: vec![Action::File {
+            path: "tools/a.rs".to_owned(),
+            content: "//! A file.\n\nfn f() {}\n\nstatic mut COUNT: u32 = 0;\n".to_owned(),
+        }],
+    };
+    let root = scratch.0.join("case");
+    make(&case, &root)?;
+    let report = conformity_check::check(&root, &[conformity_check::Section::CleanCode])
+        .map_err(|error| error.to_string())?;
+    let found: Vec<(&str, &str, u32)> = report
+        .errors()
+        .map(|finding| (finding.kind, finding.file.as_str(), finding.line))
+        .collect();
+    assert_eq!(found, [("static-mut", "tools/a.rs", 5)]);
+    Ok(())
+}

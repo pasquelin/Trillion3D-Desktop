@@ -812,7 +812,7 @@ the modules written inside it; a name brought from another file, by `extern crat
 a macro, is not: it is a reading of the text. An item marked `pub` counts as public wherever
 it is; what only the tests compile is left out.
 
-The result: the `files` read and each `exposed` signature (its file, the item, the library).
+The result: the `files` read and each `exposed` signature (its file, the item, the line the item starts on, the library).
 The command fails (`dev.math_api.library_named`, status `1`) when one is found. It is the
 step `math-api` of `tools/check.sh`.
 
@@ -984,8 +984,8 @@ this check.
 
 **Limits.**
 
-- A finding in Rust names its file and what it found, without a line: the reader of tokens
-  keeps no position.
+- A finding in an attribute says the line of its `#`, even when the attribute spans several
+  lines; a file that does not read as Rust says the line where the reading stopped.
 - A mesh or task stage written without a version directive passes (a file included by
   another may do without one), and a file of data that starts with such a directive is
   refused wrongly.

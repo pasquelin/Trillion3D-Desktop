@@ -25,9 +25,10 @@ kind = "tool"
 
 [dependencies]
 # The Rust of the repository read as tokens, comments and the text of literals left out, and
-# each attribute read as a meta item (docs/design/workspace.md, §15.7, §15.13).
+# each attribute read as a meta item (docs/design/workspace.md, §15.7, §15.13). The option
+# `span-locations` keeps the line of each token, so that a refusal says it (amendment 15).
 syn = { workspace = true }
-proc-macro2 = { workspace = true }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 # The manifests and the configurations of Cargo read as TOML: every form of a key is the same
 # key (docs/design/workspace.md, §15.7, §15.13).
 toml_parser = { workspace = true }
