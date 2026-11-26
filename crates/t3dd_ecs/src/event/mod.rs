@@ -208,8 +208,21 @@ pub(crate) trait EventRing: Any + Send + Sync {
     fn add_reflected(&mut self, value: &dyn Reflect) -> Result<u64, EcsError>;
     /// The step ends: the oldest queue is emptied and becomes the queue of the next step.
     fn next_step(&mut self);
-    /// Adds a reader; returns its rank.
-    fn add_reader(&mut self, name: &'static str) -> Result<u32, EcsError>;
+    /// Adds a reader owned by `owner`, in a place given back if there is one; returns its rank
+    /// and its generation.
+    fn add_reader(
+        &mut self,
+        name: &'static str,
+        owner: ReaderOwner,
+    ) -> Result<(u32, u32), EcsError>;
+    /// The live reader named `name` owned by `owner`, its rank and its generation.
+    fn owned_reader(&self, name: &'static str, owner: ReaderOwner) -> Option<(u32, u32)>;
+    /// Gives back the place of each reader owned by a node of the graph `graph` that `keep`
+    /// does not keep (its rank in the graph, its name): it reads no more, and is listed no
+    /// more.
+    fn retire_graph_readers(&mut self, graph: u8, keep: &dyn Fn(u32, &'static str) -> bool);
+    /// Whether the reader of rank `rank` lives with the generation `generation`.
+    fn reader_lives(&self, rank: u32, generation: u32) -> bool;
     /// Calls `f` with each event kept from `cursor` on, with its number; returns the number
     /// after the last and the events lost before the first kept.
     fn read(&self, cursor: u64, f: &mut dyn FnMut(u64, &dyn Reflect)) -> (u64, u64);
@@ -225,10 +238,30 @@ pub(crate) trait EventRing: Any + Send + Sync {
     fn trim(&mut self) -> u64;
 }
 
+/// Who owns a reader of events.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum ReaderOwner {
+    /// No one: its place is given back, for the next reader.
+    Free,
+    /// Who called `World::add_event_reader`: it lives as long as the world.
+    Direct,
+    /// The inbox of the node of rank `rank` of the graph `graph` (`World::prepare_systems`):
+    /// retired when a preparation of that graph no longer names it.
+    Node {
+        /// The graph of the world (`GraphSlot`).
+        graph: u8,
+        /// The rank of the node in it.
+        rank: u32,
+    },
+}
+
 /// One reader of a type of event: its cursor (the number of the next event it reads) and its
-/// losses. Written by the one task that reads, read by the commands.
+/// losses. Written by the one task that reads, read by the commands. Its generation moves when
+/// its place is given to another reader, so that an inbox of the reader before reads `Stale`.
 struct Reader {
     name: &'static str,
+    owner: ReaderOwner,
+    generation: u32,
     cursor: AtomicU64,
     lost: AtomicU64,
 }
@@ -349,14 +382,64 @@ impl<E: Reflected> EventRing for Ring<E> {
         }
     }
 
-    fn add_reader(&mut self, name: &'static str) -> Result<u32, EcsError> {
+    fn add_reader(
+        &mut self,
+        name: &'static str,
+        owner: ReaderOwner,
+    ) -> Result<(u32, u32), EcsError> {
+        let next = self.next;
+        if let Some((at, reader)) = self
+            .readers
+            .iter_mut()
+            .enumerate()
+            .find(|(_, reader)| reader.owner == ReaderOwner::Free)
+        {
+            reader.name = name;
+            reader.owner = owner;
+            reader.generation = reader.generation.wrapping_add(1);
+            *reader.cursor.get_mut() = next;
+            *reader.lost.get_mut() = 0;
+            let rank = u32::try_from(at).map_err(|_| EcsError::Full)?;
+            return Ok((rank, reader.generation));
+        }
         let rank = u32::try_from(self.readers.len()).map_err(|_| EcsError::Full)?;
         self.readers.push(Reader {
             name,
-            cursor: AtomicU64::new(self.next),
+            owner,
+            generation: 0,
+            cursor: AtomicU64::new(next),
             lost: AtomicU64::new(0),
         });
-        Ok(rank)
+        Ok((rank, 0))
+    }
+
+    fn owned_reader(&self, name: &'static str, owner: ReaderOwner) -> Option<(u32, u32)> {
+        let (at, reader) = self
+            .readers
+            .iter()
+            .enumerate()
+            .find(|(_, reader)| reader.owner == owner && reader.name == name)?;
+        Some((u32::try_from(at).ok()?, reader.generation))
+    }
+
+    fn retire_graph_readers(&mut self, graph: u8, keep: &dyn Fn(u32, &'static str) -> bool) {
+        for reader in &mut self.readers {
+            if let ReaderOwner::Node { graph: owned, rank } = reader.owner
+                && owned == graph
+                && !keep(rank, reader.name)
+            {
+                reader.owner = ReaderOwner::Free;
+            }
+        }
+    }
+
+    fn reader_lives(&self, rank: u32, generation: u32) -> bool {
+        usize::try_from(rank)
+            .ok()
+            .and_then(|rank| self.readers.get(rank))
+            .is_some_and(|reader| {
+                reader.owner != ReaderOwner::Free && reader.generation == generation
+            })
     }
 
     fn read(&self, cursor: u64, f: &mut dyn FnMut(u64, &dyn Reflect)) -> (u64, u64) {
@@ -364,7 +447,11 @@ impl<E: Reflected> EventRing for Ring<E> {
     }
 
     fn readers(&self, f: &mut dyn FnMut(&'static str, u64)) {
-        for reader in &self.readers {
+        for reader in self
+            .readers
+            .iter()
+            .filter(|reader| reader.owner != ReaderOwner::Free)
+        {
             f(reader.name, reader.lost.load(Ordering::Relaxed));
         }
     }
@@ -381,6 +468,7 @@ impl<E: Reflected> EventRing for Ring<E> {
     fn lost(&self) -> u64 {
         self.readers
             .iter()
+            .filter(|reader| reader.owner != ReaderOwner::Free)
             .map(|reader| reader.lost.load(Ordering::Relaxed))
             .fold(0, u64::saturating_add)
     }
@@ -472,6 +560,44 @@ impl EventCells {
         }
     }
 
+    /// The reader named `name` of the inbox of the node `rank` of the graph `graph`, for the
+    /// type `event`: the one it had, its cursor kept, or a new one that reads from now.
+    pub(crate) fn node_reader(
+        &self,
+        event: EventKey,
+        name: &'static str,
+        graph: u8,
+        rank: u32,
+    ) -> Result<EventReaderId, EcsError> {
+        let owner = ReaderOwner::Node { graph, rank };
+        let mut ring = self.ring_mut(event)?;
+        let (rank, generation) = match ring.owned_reader(name, owner) {
+            Some(found) => found,
+            None => ring.add_reader(name, owner)?,
+        };
+        Ok(EventReaderId {
+            event,
+            rank,
+            generation,
+        })
+    }
+
+    /// Retires the readers of the nodes of the graph `graph` that `keep` does not keep (the
+    /// type, the rank of the node, the name).
+    pub(crate) fn retire_graph_readers(
+        &self,
+        graph: u8,
+        keep: &dyn Fn(EventKey, u32, &'static str) -> bool,
+    ) -> Result<(), EcsError> {
+        for (at, ring) in self.rings.iter().enumerate() {
+            let event = EventKey(u16::try_from(at).map_err(|_| EcsError::Full)?);
+            ring.try_borrow_mut()
+                .map_err(|_| EcsError::Busy)?
+                .retire_graph_readers(graph, &|rank, name| keep(event, rank, name));
+        }
+        Ok(())
+    }
+
     /// The events lost by every reader of every type.
     pub(crate) fn lost(&self) -> u64 {
         self.rings
@@ -486,6 +612,7 @@ impl EventCells {
 pub struct EventReaderId {
     event: EventKey,
     rank: u32,
+    generation: u32,
 }
 
 /// What a system reads events through: its cursor, the ring of its type borrowed in shared
@@ -573,8 +700,16 @@ impl World {
             .events()
             .key_of::<E>()
             .ok_or(EcsError::UnknownType)?;
-        let rank = self.cells.events.ring_mut(event)?.add_reader(name)?;
-        Ok(EventReaderId { event, rank })
+        let (rank, generation) = self
+            .cells
+            .events
+            .ring_mut(event)?
+            .add_reader(name, ReaderOwner::Direct)?;
+        Ok(EventReaderId {
+            event,
+            rank,
+            generation,
+        })
     }
 
     /// The inbox of `reader`, for the events of `E`.
@@ -628,6 +763,10 @@ fn event_inbox<E: Event>(
     reader: EventReaderId,
 ) -> Result<EventInbox<'_, E>, EcsError> {
     let ring = events.ring(reader.event)?;
+    // A reader retired, or its place given to another: `Stale`, never another's cursor.
+    if !ring.reader_lives(reader.rank, reader.generation) {
+        return Err(EcsError::Stale);
+    }
     let ring = AtomicRef::filter_map(ring, |ring| (&**ring as &dyn Any).downcast_ref::<Ring<E>>())
         .ok_or(EcsError::WrongType)?;
     Ok(EventInbox {

@@ -39,8 +39,8 @@ impl World {
     /// `write_queued_now` (or the next point of application). Out of a step (`StepOpen`).
     ///
     /// The system is built afresh at each call: each run is its first, compared with version
-    /// 0, and an inbox reads only what is sent after it. `TestWorld` keeps its systems from one
-    /// run to the next, as a graph does.
+    /// 0; an inbox takes the reader of its rank in the graph of the systems run alone, and goes
+    /// on from it. `TestWorld` keeps its systems from one run to the next, as a graph does.
     pub fn run_system_alone(
         &mut self,
         system: &'static SystemDecl,

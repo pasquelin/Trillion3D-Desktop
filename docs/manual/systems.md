@@ -172,6 +172,7 @@ alone, one after the other, in the order of the graph.
 | `ecs.access_contradiction` | a system names the same data twice with a write among them (a query that writes `Position` and one that reads it), or takes two deferred writers. Refused when the system is built, with the system and the type named |
 | `task.access_conflict` | at run time, a system finds the data it declared held by another one: a mistake in a declaration, never a wait. The message names the system and the type |
 | `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it |
+| `ecs.stale` | the inbox of a node of a graph whose world was prepared again without it: its reader of events was removed |
 
 ## Trying a system: `TestWorld`
 
@@ -209,9 +210,12 @@ A tool that builds its own graph follows the same order:
    Its accesses, its activation and its node come out of it.
 2. **Gather** the built systems in a `GraphSystems`, and **prepare** the world with
    `world.prepare_systems(slot, &systems)`: the world registers a writer of deferred changes
-   for each system that records them, the readers of events, and what each system writes, kept
-   per graph (`GraphSlot`), so that several graphs of one world each keep their own. A
-   preparation replaces the previous one of the same graph. It is refused during a step
+   for each system that records them, a reader of events for each inbox, and what each system
+   writes, kept per graph (`GraphSlot`), so that several graphs of one world each keep their
+   own. A preparation replaces the previous one of the same graph: an inbox at the same rank
+   goes on with the reader it had, from where it stopped, and the readers the graph no longer
+   names are removed, so a graph compiled again and again leaves none behind (an old node that
+   still reads through a removed reader gets `ecs.stale`). It is refused during a step
    (`StepOpen`) or while a binding is open (`BindingOpen`).
 3. **Bind** the compiled graph to `world.storage_binding()`: each system takes its share of
    the world's storage, given back when the graph is released.

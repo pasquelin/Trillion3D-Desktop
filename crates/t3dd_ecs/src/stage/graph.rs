@@ -102,7 +102,8 @@ impl GraphSystems {
         entry.structural = structural;
         for request in &built.readers.0 {
             self.readers.push(ReaderRequest {
-                register: request.register,
+                event: request.event,
+                rank: request.rank,
                 name: request.name,
                 cell: Arc::clone(&request.cell),
             });
@@ -161,10 +162,13 @@ impl World {
     /// Prepares the world for the graph `graph`, whose systems are `systems`: out of a step,
     /// before `storage_binding()`. A writer per node that records deferred changes
     /// (`SystemId(rank)`); the writers no graph prepared names any more retired; the readers of
-    /// events the inboxes need registered once; the tables of the types and resources each
-    /// node of `graph` writes replaced. Refused: `StepOpen` in a step, `BindingOpen` while a
-    /// binding lives (prepare, then bind), `Busy`, `Full`, and `ecs.bind_wrong_value` for the
-    /// systems of another world. Out of a frame: it allocates.
+    /// events of the inboxes kept by graph and rank (an inbox takes the reader its node had,
+    /// its cursor kept), those `graph` no longer names retired, so that a graph compiled again
+    /// leaves no dead reader (an inbox of a reader retired reads `ecs.stale`); the tables of
+    /// the types and resources each node of `graph` writes replaced. Refused: `StepOpen` in a
+    /// step, `BindingOpen` while a binding lives (prepare, then bind), `Busy`, `Full`, and
+    /// `ecs.bind_wrong_value` for the systems of another world, or a system prepared for
+    /// another graph. Out of a frame: it allocates.
     pub fn prepare_systems(
         &mut self,
         graph: GraphSlot,
@@ -210,11 +214,29 @@ impl World {
             .map(|system| system.0)
             .collect();
         self.retire_writers(|system| keep_ranks.contains(&system.0))?;
-        for request in &systems.readers {
-            if request.cell.get().is_none() {
-                let reader = (request.register)(self, request.name)?;
-                // Set once: a second preparation of the same graph keeps the reader.
-                request.cell.get_or_init(|| reader);
+        // The readers of the inboxes of `graph` that its systems no longer name are retired,
+        // then each inbox takes the reader its node had (its cursor kept) or a new one: a graph
+        // compiled again leaves no dead reader.
+        let requests = &systems.readers;
+        self.cells
+            .events
+            .retire_graph_readers(graph.0, &|event, rank, name| {
+                requests.iter().any(|request| {
+                    request.event == event && request.rank.0 == rank && request.name == name
+                })
+            })?;
+        for request in requests {
+            let reader = self.cells.events.node_reader(
+                request.event,
+                request.name,
+                graph.0,
+                request.rank.0,
+            )?;
+            // Set once, by the first preparation of the system built: a preparation again
+            // finds the same reader, kept above.
+            let set = request.cell.get_or_init(|| reader);
+            if *set != reader {
+                return Err(EcsError::BindWrongValue);
             }
         }
         Ok(())

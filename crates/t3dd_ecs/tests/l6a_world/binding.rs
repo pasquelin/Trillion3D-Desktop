@@ -2,7 +2,8 @@
 //! amendment 24 point 3): one share per node that reaches the storage, given back with the
 //! graph; a graph refused for a wrong value or another world; the graphs of a track that is
 //! born bound to the world reserved for it; the tables of the step's write summary kept per
-//! graph; no preparation while a binding lives.
+//! graph; no preparation while a binding lives; the readers of events of the inboxes kept by
+//! graph and rank, none left behind by a graph compiled again (amendment 24 point 11).
 
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
@@ -11,9 +12,9 @@ use t3dd_ecs::{
 };
 use t3dd_tasks::NodeRank;
 
-use crate::runner::{Runner, compile};
+use crate::runner::{Machine, Runner, compile};
 use crate::support::{
-    ADVANCE, FLOCK, FLOCK_RESOURCES, Outcome, Position, Speed, WRAP, flock, rules,
+    ADVANCE, FLOCK, FLOCK_RESOURCES, LISTEN, Outcome, Position, Speed, WRAP, Wrapped, flock, rules,
 };
 
 /// The shares of the storage held by nodes of `world`.
@@ -271,5 +272,69 @@ fn two_graphs_keep_their_writes() -> Outcome {
     assert!(!step_writing(&mut world, false, GraphSlot(2))?);
     assert!(step_writing(&mut world, true, GraphSlot(2))?);
     assert!(!step_writing(&mut world, true, GraphSlot(0))?);
+    Ok(())
+}
+
+/// The readers of the events `Wrapped` that `world` lists.
+fn readers(world: &World) -> Result<usize, EcsError> {
+    let key = world
+        .types()
+        .events()
+        .key_of::<Wrapped>()
+        .ok_or(EcsError::UnknownType)?;
+    let mut count = 0_usize;
+    world.event_readers(key, &mut |_, _| count += 1, &mut |_| {})?;
+    Ok(count)
+}
+
+#[test]
+fn recompiled_graph_leaves_no_dead_reader() -> Outcome {
+    let mut world = flock(4)?;
+    let types = world.types().clone();
+    // A reader of its own, outside any graph: it stays.
+    world.add_event_reader::<Wrapped>("test.direct")?;
+    // The graph compiled again and again: each compilation builds its inbox anew.
+    for _ in 0..5 {
+        let compiled = compile(world.id(), &types, &[&ADVANCE, &LISTEN])?;
+        world.prepare_systems(GraphSlot(0), &compiled.systems)?;
+        assert_eq!(readers(&world)?, 2);
+    }
+    // Another graph of the world keeps its own.
+    let other = compile(world.id(), &types, &[&LISTEN])?;
+    world.prepare_systems(GraphSlot(2), &other.systems)?;
+    assert_eq!(readers(&world)?, 3);
+    // The graph no longer reads: its reader goes, the others stay.
+    let without = compile(world.id(), &types, &[&ADVANCE])?;
+    world.prepare_systems(GraphSlot(0), &without.systems)?;
+    assert_eq!(readers(&world)?, 2);
+    // Named again, the graph has one again, in the place given back.
+    let again = compile(world.id(), &types, &[&ADVANCE, &LISTEN])?;
+    world.prepare_systems(GraphSlot(0), &again.systems)?;
+    assert_eq!(readers(&world)?, 3);
+    Ok(())
+}
+
+#[test]
+fn retired_reader_reads_stale() -> Outcome {
+    let mut runner = Runner::start(0)?;
+    let world = flock(4)?.into_world();
+    let mut machine = Machine::new(&mut runner, world, &[&ADVANCE, &LISTEN])?;
+    machine.play(1)?;
+    // The graph prepared again without its inbox, while the old one is still installed: the
+    // node of the old inbox reads `Stale`, never the cursor of another reader.
+    let world = machine.world()?;
+    let types = world.types().clone();
+    let without = compile(world.id(), &types, &[&ADVANCE])?;
+    world.prepare_systems(GraphSlot(0), &without.systems)?;
+    assert_eq!(readers(world)?, 0);
+    // An event at the boundary: the old inbox is due.
+    let key = types
+        .events()
+        .key_of::<Wrapped>()
+        .ok_or(EcsError::UnknownType)?;
+    world.add_event(key, &Wrapped { x: 1.0 })?;
+    let error = machine.play(1).err().ok_or("the old inbox read")?;
+    assert!(error.to_string().contains("ecs.stale"), "{error}");
+    machine.release()?;
     Ok(())
 }

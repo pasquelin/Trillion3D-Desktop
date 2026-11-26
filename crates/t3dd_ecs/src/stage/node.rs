@@ -26,7 +26,7 @@ use t3dd_tasks::{
 use crate::change::WorldVersion;
 use crate::deferred::{SystemId, WriterId};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
-use crate::event::EventReaderId;
+use crate::event::{EventKey, EventReaderId};
 use crate::query::AccessMode;
 use crate::registry::error::{EcsError, codes};
 use crate::stage::access::{AccessKey, AccessList};
@@ -67,9 +67,11 @@ pub trait SystemBody: Send + Sync + 'static {
     fn run(states: &Self::States, ctx: &RunCtx<'_, '_>) -> Result<(), EcsError>;
 }
 
-/// A reader of events a system needs, registered when the world is prepared for its graph.
+/// A reader of events a system needs, registered when the world is prepared for its graph,
+/// owned by the node of rank `rank` of that graph.
 pub(crate) struct ReaderRequest {
-    pub(crate) register: fn(&mut World, &'static str) -> Result<EventReaderId, EcsError>,
+    pub(crate) event: EventKey,
+    pub(crate) rank: NodeRank,
     pub(crate) name: &'static str,
     pub(crate) cell: Arc<OnceLock<EventReaderId>>,
 }

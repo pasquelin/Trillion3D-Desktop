@@ -21,7 +21,7 @@ use crate::change::WorldVersion;
 use crate::deferred::DeferredWriter;
 use crate::entity::EntityHandle;
 use crate::entity::observer::StructureKind;
-use crate::entity::world::{StorageShare, World, WorldId};
+use crate::entity::world::{StorageShare, WorldId};
 use crate::event::{Event, EventInbox, EventKey, EventOutbox, EventReaderId};
 use crate::query::{AccessMode, Query, QueryRun, QueryState, RowAccess, RowFilter};
 use crate::registry::ComponentKey;
@@ -326,14 +326,6 @@ pub struct InboxNeed {
     reader: Arc<OnceLock<EventReaderId>>,
 }
 
-/// Registers the reader of `E` named `name`: what `World::prepare_systems` calls for an inbox.
-fn register_reader<E: Event>(
-    world: &mut World,
-    name: &'static str,
-) -> Result<EventReaderId, EcsError> {
-    world.add_event_reader::<E>(name)
-}
-
 /// The key of the event `E`: `UnknownType` when no module declared it.
 fn event_key<E: Event>(types: &FrozenTypes) -> Result<EventKey, EcsError> {
     types.events().key_of::<E>().ok_or(EcsError::UnknownType)
@@ -353,7 +345,8 @@ impl<'w, E: Event> SystemNeed for EventInbox<'w, E> {
         need.single_task();
         let reader = Arc::new(OnceLock::new());
         need.readers.push(ReaderRequest {
-            register: register_reader::<E>,
+            event: key,
+            rank: need.rank(),
             name: need.system(),
             cell: Arc::clone(&reader),
         });
