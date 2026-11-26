@@ -14,6 +14,13 @@
 //! No public signature of this crate names the library underneath: changing it touches this
 //! crate only.
 //!
+//! # Dimensions
+//!
+//! The length of every array the public signatures take or give is a constant of the crate:
+//! [`AXES`], [`VEC4_AXES`], [`QUAT_PARTS`], [`MAT3_TERMS`], [`MAT4_TERMS`],
+//! [`AFFINE_COLUMNS`], [`AFFINE_TERMS`], [`PLANE_TERMS`], [`SPHERE_TERMS`] and
+//! [`FRUSTUM_PLANES`]. Another crate that writes such an array reads them, never the number.
+//!
 //! # Positions of the world
 //!
 //! Positions stay absolute, in `f64` ([`WorldPosition`]); transforms on the processor side
@@ -64,6 +71,10 @@ mod volume;
 mod world;
 
 pub use aligned::{Affine, Vec3A};
+pub use fixed::{
+    AFFINE_COLUMNS, AFFINE_TERMS, AXES, FRUSTUM_PLANES, MAT3_TERMS, MAT4_TERMS, PLANE_TERMS,
+    QUAT_PARTS, SPHERE_TERMS, VEC4_AXES,
+};
 pub use lanes::SeriesLengthError;
 pub use stored::{Mat3, Mat4, Quat, Vec3, Vec4};
 pub use volume::{Aabb, Frustum, Plane, Ray, Sphere};
