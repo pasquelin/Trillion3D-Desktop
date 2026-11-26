@@ -19,6 +19,7 @@ use crate::decl::{
 use crate::fact::FactSet;
 use crate::index::{DeclIndex, IndexRefusal, Lookup, SettingKey};
 use crate::own::RegistrySettings;
+use crate::registry::engine::JudgedPlace;
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::profiles::ProfileBook;
 use crate::registry::types::{Note, Position, Refusal};
@@ -370,6 +371,14 @@ impl SettingsBuilder {
             host: self.host,
             profile: self.profile,
         };
+        // The time of each step, said when the whole passes `setting.freeze_warn_ms`.
+        let mut steps: Vec<(&'static str, u64)> = Vec::with_capacity(FREEZE_STEPS);
+        let mut since = clock.now().0;
+        let mut step_done = |name: &'static str| {
+            let now = clock.now().0;
+            steps.push((name, now.saturating_sub(since)));
+            since = now;
+        };
         let mut registry = SettingsRegistry::empty(self.profile, self.index);
         registry.derived_facts = self.derived_facts;
         registry.facts = self.facts;
@@ -378,17 +387,33 @@ impl SettingsBuilder {
         }
         let order = registry.link()?;
         registry.order_scopes(&order);
+        step_done("declarations");
         let mut report = FreezeReport::default();
         registry.install_files(self.files, &mut report);
+        step_done("files");
         // The settings of the registry alone first: the command line, the profiles and the
         // limits read them. Then the command line, then everything, then what depends on the
         // shape of the files, then everything again.
         registry.settle_own(&order);
+        step_done("first resolution");
         registry.take_command_line(&self.command_line)?;
+        step_done("command line");
         registry.settle(&order);
+        // From here every value read passes the check of its set, the files resolved: the
+        // profiles compiled next, and the files swapped in later.
+        registry.checks_sets = true;
         report.notes.extend(registry.reshape());
+        step_done("reshape");
         registry.settle(&order);
+        // The profiles judged on the structure each gives where it is chosen, then the files
+        // installed before, each whole; what one refuses is resolved again from the next
+        // source.
+        if registry.judge_profiles(&mut report.notes) {
+            registry.settle(&order);
+        }
         registry.check_command_line()?;
+        registry.judge_installed_sets(&order, &mut report);
+        step_done("resolution");
         // Said once at the start: a derived default brought within its bounds, a value
         // brought within a limit of the device.
         for (at, held) in registry.common.iter().enumerate() {
@@ -413,9 +438,8 @@ impl SettingsBuilder {
             t3dd_journal::journal!(
                 warn,
                 "setting",
-                "the freeze of {} settings took {} ms",
-                registry.settings.len(),
-                spent
+                "{}",
+                freeze_warning(registry.settings.len(), spent, &mut steps)
             );
         }
         Ok((registry, report))
@@ -424,6 +448,24 @@ impl SettingsBuilder {
 
 /// Nanoseconds in a millisecond.
 pub(crate) const NS_PER_MS: u64 = 1_000_000;
+
+/// Fixed (structure): the steps of the freeze whose time the journal says: the declarations,
+/// the files, the first resolution, the command line, the reshape, the resolution.
+const FREEZE_STEPS: usize = 6;
+
+/// What the journal says of a freeze of `settings` settings that took `spent` ms: each of its
+/// `steps` and its time, the slowest first.
+fn freeze_warning(settings: usize, spent: u64, steps: &mut [(&'static str, u64)]) -> String {
+    steps.sort_by_key(|step| core::cmp::Reverse(step.1));
+    let steps: Vec<String> = steps
+        .iter()
+        .map(|(name, ns)| format!("{name} {} ms", ns / NS_PER_MS))
+        .collect();
+    format!(
+        "the freeze of {settings} settings took {spent} ms: {}",
+        steps.join(", ")
+    )
+}
 
 /// Checks one declaration against the rules the derivation enforces; a declaration written by
 /// hand goes through them too.
@@ -487,8 +529,8 @@ impl SettingsRegistry {
             set_addresses: Vec::new(),
             own_rank: None,
             modules: Vec::new(),
-            scoped: [Vec::new(), Vec::new(), Vec::new()],
-            scoped_order: [Vec::new(), Vec::new(), Vec::new()],
+            scoped: core::array::from_fn(|_| Vec::new()),
+            scoped_order: core::array::from_fn(|_| Vec::new()),
             session: Vec::new(),
             user: Vec::new(),
             user_origin: None,
@@ -518,6 +560,8 @@ impl SettingsRegistry {
             own: RegistrySettings::default(),
             leaving: Vec::new(),
             pass: super::engine::Pass::default(),
+            checks_sets: false,
+            judging: crate::registry::engine::JudgeScratch::default(),
         }
     }
 
@@ -542,7 +586,7 @@ impl SettingsRegistry {
             }
         };
         let set = self.sets.len();
-        let mut scoped = [false; 3];
+        let mut scoped = [false; crate::registry::COPIED_SCOPES];
         let mut by_field = vec![None; decl.settings.len()];
         for &key in keys {
             let Some((_, field)) = self.index.location(key) else {
@@ -985,6 +1029,86 @@ impl SettingsRegistry {
         Ok(())
     }
 
+    /// Judges the files installed at the freeze, once shaped and resolved, by the judgment a
+    /// file swapped in passes (`docs/design/reglages.md` §3.8, step 7; amendment 19, points 35
+    /// and 38): each source whole, on the structure it gives, from the strongest down; a line
+    /// refused leaves its source, an error at its place in its file, and the registry resolves
+    /// again before the next source is judged: the next source decides.
+    fn judge_installed_sets(&mut self, order: &[SettingKey], report: &mut FreezeReport) {
+        if !self.judges() {
+            return;
+        }
+        let common = |source, addressed| JudgedPlace {
+            position: Position::direct(source, addressed),
+            ctx: Ctx::Common,
+            replaces: true,
+        };
+        let path_of = |origin: Option<&crate::source::FileOrigin>| -> Box<str> {
+            origin.map_or_else(Box::default, |origin| origin.path.clone())
+        };
+        let mut errors = Vec::new();
+        // The session, then the player's file: stores by setting.
+        let mut session = core::mem::take(&mut self.session);
+        let refused = self.judge_store(common(Source::Session, false), &mut session, &mut errors);
+        self.session = session;
+        self.settle_after(refused, order, Box::default(), &mut errors, report);
+        let mut user = core::mem::take(&mut self.user);
+        let refused = self.judge_store(common(Source::User, false), &mut user, &mut errors);
+        self.user = user;
+        let path = path_of(self.user_origin.as_ref());
+        self.settle_after(refused, order, path, &mut errors, report);
+        // The platforms that apply, the strongest first, then the project.
+        for at in (0..self.platforms.len()).rev() {
+            let Some(rank) = self
+                .platforms
+                .get(at)
+                .filter(|_| self.applying.contains(&at))
+                .and_then(|platform| platform.rank)
+            else {
+                continue;
+            };
+            let place = JudgedPlace {
+                position: Position::Direct {
+                    source: Source::Platform,
+                    addressed: false,
+                    platform: rank,
+                    auto: false,
+                },
+                ctx: Ctx::Common,
+                replaces: true,
+            };
+            let mut snapshot = core::mem::take(&mut self.platforms[at].snapshot);
+            let refused = self.judge_snapshot(place, &mut snapshot, &mut errors);
+            let path = path_of(snapshot.origin.as_ref());
+            self.platforms[at].snapshot = snapshot;
+            self.settle_after(refused, order, path, &mut errors, report);
+        }
+        let mut project = core::mem::take(&mut self.project);
+        let refused =
+            self.judge_snapshot(common(Source::Project, false), &mut project, &mut errors);
+        let path = path_of(project.origin.as_ref());
+        self.project = project;
+        self.settle_after(refused, order, path, &mut errors, report);
+    }
+
+    /// After the judgment of one source: its errors go to the report, under `path`, and the
+    /// registry resolves again when a line left.
+    fn settle_after(
+        &mut self,
+        refused: bool,
+        order: &[SettingKey],
+        path: Box<str>,
+        errors: &mut Vec<FileError>,
+        report: &mut FreezeReport,
+    ) {
+        report
+            .file_errors
+            .extend(errors.drain(..).map(|error| (path.clone(), error)));
+        if refused {
+            self.settle(order);
+        }
+    }
+
     /// Checks the value of `entry` for `key` when it comes from the command line.
     fn check_argument(
         &mut self,
@@ -1119,16 +1243,28 @@ fn fill_reference(state: &mut SetState, settings: &[SettingInfo], common: &[Reso
 
 /// The rank of a layer in the order files are installed.
 fn layer_rank(layer: FileLayer) -> u8 {
-    match layer {
-        FileLayer::Project => 0,
-        FileLayer::Platform(_) => 1,
-        FileLayer::EngineProfiles => 2,
-        FileLayer::ProjectProfiles => 3,
-        FileLayer::User => 4,
-        FileLayer::UserProfile(_) => 5,
-        FileLayer::Scene(_) => 6,
-        FileLayer::Session => 7,
+    /// The layers, in the order files are installed: the rank of each is its place.
+    #[derive(Clone, Copy)]
+    enum Rank {
+        Project,
+        Platform,
+        EngineProfiles,
+        ProjectProfiles,
+        User,
+        UserProfile,
+        Scene,
+        Session,
     }
+    (match layer {
+        FileLayer::Project => Rank::Project,
+        FileLayer::Platform(_) => Rank::Platform,
+        FileLayer::EngineProfiles => Rank::EngineProfiles,
+        FileLayer::ProjectProfiles => Rank::ProjectProfiles,
+        FileLayer::User => Rank::User,
+        FileLayer::UserProfile(_) => Rank::UserProfile,
+        FileLayer::Scene(_) => Rank::Scene,
+        FileLayer::Session => Rank::Session,
+    }) as u8
 }
 
 /// Fills a dense store from a snapshot.
@@ -1176,5 +1312,28 @@ fn kind_of(setting: &SettingDecl, leaf: &'static FieldDesc) -> Option<SettingKin
             })
         }
         Some(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_freeze_names_each_step_and_its_time() {
+        let mut steps = [
+            ("declarations", 2 * NS_PER_MS),
+            ("files", 80 * NS_PER_MS),
+            ("first resolution", 3 * NS_PER_MS),
+            ("command line", 0),
+            ("reshape", NS_PER_MS),
+            ("resolution", 15 * NS_PER_MS),
+        ];
+        assert_eq!(steps.len(), FREEZE_STEPS);
+        assert_eq!(
+            freeze_warning(10_000, 101, &mut steps),
+            "the freeze of 10000 settings took 101 ms: files 80 ms, resolution 15 ms, first \
+             resolution 3 ms, declarations 2 ms, reshape 1 ms, command line 0 ms"
+        );
     }
 }

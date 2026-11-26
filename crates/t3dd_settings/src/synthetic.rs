@@ -1,11 +1,15 @@
 //! The synthetic machines: the proof that no default supposes the machine (DEC-105,
 //! `docs/design/reglages.md` §3.6). Every setting of every crate resolves on each, within its
-//! bounds; a design that adds a fact adds its cases here. The machine of measure is one
-//! example among them, never a target.
+//! bounds; the machine of measure is one example among them, never a target.
+//!
+//! The table is data, not code (amendment 19, points 28 and 36):
+//! `data/synthetic_machines.facts`, included at compile time and read at each call of
+//! `synthetic_machines`, by the one reader of a fact written as text (`--fact`). A design that
+//! adds a fact adds a line there. Read by the tests and by `setting.machine.check`, never in
+//! an image.
 
-use t3dd_base::NameKey;
-
-use crate::fact::{CpuLevel, FactSet, FactValue};
+use crate::fact::{FactSet, FactValue};
+use crate::file::read_fact;
 
 /// A synthetic machine: its name and its facts.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,366 +20,98 @@ pub struct SyntheticMachine {
     pub facts: FactSet,
 }
 
-/// Bytes in a gibibyte.
-const GIB: u64 = 1 << 30;
-/// Bytes in a mebibyte.
-const MIB: u64 = 1 << 20;
-/// A data cache of level 1 of 64 KiB, and of 128 KiB.
-const L1D_SMALL: u64 = 64 * 1024;
-const L1D_LARGE: u64 = 128 * 1024;
-/// A cache of level 2 of 4 MiB, and of 16 MiB.
-const L2_SMALL: u64 = 4 * MIB;
-const L2_LARGE: u64 = 16 * MIB;
-/// A fine clock, in nanoseconds, and the coarse clock of a browser (100 µs).
-const CLOCK_FINE_NS: u64 = 1;
-const CLOCK_COARSE_NS: u64 = 100_000;
-/// The smallest periods a sound device accepts, in samples, and the default one.
-const AUDIO_PERIODS: [u64; 3] = [32, 128, 480];
-const AUDIO_DEFAULT_PERIOD: u64 = 512;
-const AUDIO_MAX_PERIOD: u64 = 4_096;
-const AUDIO_RATE: u64 = 48_000;
-/// The scale of the text a person chose on the system, and none.
-const TEXT_SCALE_LARGE: f64 = 1.5;
-const TEXT_SCALE_PLAIN: f64 = 1.0;
+/// The table of the machines, as the crate ships it.
+const TABLE: &str = include_str!("../data/synthetic_machines.facts");
 
-/// The cores that share a cache of level 2 on these machines.
-const CORES_PER_L2: u32 = 4;
+/// What opens a comment, to the end of its line.
+const COMMENT: char = '#';
+/// What opens the name of a block.
+const BLOCK_OPEN: char = '[';
+/// What closes the name of a block.
+const BLOCK_CLOSE: char = ']';
+/// The block of the facts every machine starts from.
+const EVERY_MACHINE: &str = "*";
 
-/// What a machine's processor and memory are made of: its instruction set, its cache line,
-/// its memory page. No default may suppose one of them (DEC-148).
-#[derive(Clone, Copy)]
-struct Isa {
-    arch: &'static str,
-    line_bytes: u64,
-    page_bytes: u64,
-}
-
-/// An ARM processor with lines of 128 bytes and pages of 16 KiB (a laptop of the kind the
-/// measures run on).
-const ARM_WIDE: Isa = Isa {
-    arch: "aarch64",
-    line_bytes: 128,
-    page_bytes: 16_384,
-};
-/// An ARM processor with lines of 64 bytes and pages of 4 KiB (a phone).
-const ARM: Isa = Isa {
-    arch: "aarch64",
-    line_bytes: 64,
-    page_bytes: 4_096,
-};
-/// An x86-64 processor with lines of 64 bytes and pages of 4 KiB (Windows, Linux, a
-/// console, a browser on a desktop).
-const X86_64: Isa = Isa {
-    arch: "x86_64",
-    line_bytes: 64,
-    page_bytes: 4_096,
-};
-
-/// A level of cores, from (name, available, max, level 1 data cache, level 2 cache). Every
-/// name of the table is a valid key.
-type LevelSpec<'a> = (&'a str, u32, u32, u64, u64);
-
-/// The levels of `specs`, in order.
-fn levels(specs: &[LevelSpec<'_>]) -> Vec<CpuLevel> {
-    specs
-        .iter()
-        .filter_map(|&(name, available, max, l1d_bytes, l2_bytes)| {
-            Some(CpuLevel {
-                name: NameKey::new(name).ok()?,
-                available,
-                max,
-                l1d_bytes,
-                l2_bytes,
-                cores_per_l2: max.clamp(1, CORES_PER_L2),
-            })
-        })
-        .collect()
-}
-
-/// The facts common to every machine, then the ones of this machine.
-fn machine(
-    os: &str,
-    isa: Isa,
-    levels: Vec<CpuLevel>,
-    allowed_units: u64,
-    memory_total: u64,
-    memory_allowed: u64,
-    device: &str,
-) -> FactSet {
-    let available: u64 = levels.iter().map(|level| u64::from(level.available)).sum();
-    FactSet::new()
-        .with("os", FactValue::Text(os.into()))
-        .with("arch", FactValue::Text(isa.arch.into()))
-        .with("cpu.model", FactValue::Text("synthetic".into()))
-        .with("cpu.levels", FactValue::Levels(levels.into_boxed_slice()))
-        .with("cpu.allowed_units", FactValue::Unsigned(allowed_units))
-        .with(
-            "cpu.available_total",
-            FactValue::Unsigned(available.min(allowed_units)),
-        )
-        .with("cpu.occupied_units", FactValue::Unsigned(0))
-        .with("cpu.quota", FactValue::Float(1.0))
-        .with("cpu.cache_line_bytes", FactValue::Unsigned(isa.line_bytes))
-        .with("memory.page_bytes", FactValue::Unsigned(isa.page_bytes))
-        .with("memory.total_bytes", FactValue::Unsigned(memory_total))
-        .with("memory.allowed_bytes", FactValue::Unsigned(memory_allowed))
-        .with("memory.pressure", FactValue::Text("normal".into()))
-        .with("memory.returns_to_system", FactValue::Bool(true))
-        .with("power.low_power_mode", FactValue::Bool(false))
-        .with("power.thermal_state", FactValue::Text("cool".into()))
-        .with("host.caller_may_wait", FactValue::Bool(true))
-        .with("device.class", FactValue::Text(device.into()))
-        .with("clock.resolution_ns", FactValue::Unsigned(CLOCK_FINE_NS))
-        .with("cpu.throttled", FactValue::Bool(false))
-        .with(
-            "audio.device.min_period_frames",
-            FactValue::Unsigned(AUDIO_PERIODS[1]),
-        )
-        .with(
-            "audio.device.default_period_frames",
-            FactValue::Unsigned(AUDIO_DEFAULT_PERIOD),
-        )
-        .with(
-            "audio.device.max_period_frames",
-            FactValue::Unsigned(AUDIO_MAX_PERIOD),
-        )
-        .with("audio.device.sample_rate", FactValue::Unsigned(AUDIO_RATE))
-        .with(
-            "platform.a11y.text_scale",
-            FactValue::Float(TEXT_SCALE_PLAIN),
-        )
-        .with("platform.a11y.high_contrast", FactValue::Bool(false))
-        .with("platform.a11y.reduce_motion", FactValue::Bool(false))
-        .with("platform.a11y.captions", FactValue::Bool(false))
-}
-
-/// One level of `cores` cores, all available.
-fn one_level(cores: u32) -> Vec<CpuLevel> {
-    levels(&[("cores", cores, cores, L1D_SMALL, L2_SMALL)])
+/// A line of the table that does not read: its number, from 1, and why.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct TableError {
+    /// The line.
+    pub(crate) line: usize,
+    /// Why, for a person.
+    pub(crate) message: String,
 }
 
 /// The table of synthetic machines of `docs/design/reglages.md` §3.6, with the sound devices
 /// of §3.18 and the facts of the third pass: each fact present and absent, each choice in
-/// two of its values.
+/// two of its values. The table ships checked: `the_table_covers_each_fact_present_and_absent`
+/// fails at the place of a line that does not read, and this gives no machine for such a
+/// table, never a part of it.
 pub fn synthetic_machines() -> Vec<SyntheticMachine> {
-    let reference_levels = || {
-        levels(&[
-            ("performance", 8, 8, L1D_LARGE, L2_LARGE),
-            ("efficiency", 4, 4, L1D_SMALL, L2_SMALL),
-        ])
-    };
-    let reference = || {
-        machine(
-            "macos",
-            ARM_WIDE,
-            reference_levels(),
-            12,
-            96 * GIB,
-            96 * GIB,
-            "laptop",
-        )
-    };
-    let named = |name, facts| SyntheticMachine { name, facts };
-    vec![
-        named(
-            "one core",
-            machine("linux", X86_64, one_level(1), 1, GIB, GIB, "desktop").with(
-                "audio.device.min_period_frames",
-                FactValue::Unsigned(AUDIO_PERIODS[0]),
-            ),
-        ),
-        named(
-            "two cores",
-            machine(
-                "linux",
-                X86_64,
-                one_level(2),
-                2,
-                2 * GIB,
-                2 * GIB,
-                "desktop",
-            ),
-        ),
-        named(
-            "four cores, one level",
-            machine(
-                "windows",
-                X86_64,
-                one_level(4),
-                4,
-                4 * GIB,
-                4 * GIB,
-                "desktop",
-            )
-            .with(
-                "audio.device.min_period_frames",
-                FactValue::Unsigned(AUDIO_PERIODS[2]),
-            ),
-        ),
-        named(
-            "the machine of measure",
-            reference()
-                .with("memory.copy_saturation_threads", FactValue::Unsigned(4))
-                .with("cpu.level_ratio", FactValue::Float(4.0)),
-        ),
-        named(
-            "three levels",
-            machine(
-                "android",
-                ARM,
-                levels(&[
-                    ("prime", 2, 2, L1D_LARGE, L2_LARGE),
-                    ("performance", 4, 4, L1D_SMALL, L2_SMALL),
-                    ("efficiency", 4, 4, L1D_SMALL, L2_SMALL),
-                ]),
-                10,
-                8 * GIB,
-                8 * GIB,
-                "phone",
-            )
-            .with(
-                "platform.a11y.text_scale",
-                FactValue::Float(TEXT_SCALE_LARGE),
-            )
-            .with("platform.a11y.high_contrast", FactValue::Bool(true)),
-        ),
-        named(
-            "64 cores",
-            machine(
-                "linux",
-                X86_64,
-                one_level(64),
-                64,
-                256 * GIB,
-                256 * GIB,
-                "desktop",
-            ),
-        ),
-        named(
-            "192 cores, two levels",
-            machine(
-                "linux",
-                X86_64,
-                levels(&[
-                    ("performance", 128, 128, L1D_LARGE, L2_LARGE),
-                    ("efficiency", 64, 64, L1D_SMALL, L2_SMALL),
-                ]),
-                192,
-                1024 * GIB,
-                1024 * GIB,
-                "desktop",
-            ),
-        ),
-        named(
-            "little memory",
-            machine(
-                "linux",
-                X86_64,
-                one_level(4),
-                4,
-                512 * MIB,
-                512 * MIB,
-                "handheld",
-            ),
-        ),
-        named(
-            "narrow container",
-            machine(
-                "linux",
-                X86_64,
-                one_level(64),
-                2,
-                256 * GIB,
-                512 * MIB,
-                "desktop",
-            )
-            .with("cpu.quota", FactValue::Float(0.5)),
-        ),
-        named(
-            "critical pressure",
-            reference().with("memory.pressure", FactValue::Text("critical".into())),
-        ),
-        named(
-            "low power",
-            machine(
-                "macos",
-                ARM_WIDE,
-                levels(&[
-                    ("performance", 2, 8, L1D_LARGE, L2_LARGE),
-                    ("efficiency", 4, 4, L1D_SMALL, L2_SMALL),
-                ]),
-                12,
-                96 * GIB,
-                96 * GIB,
-                "laptop",
-            )
-            .with("power.low_power_mode", FactValue::Bool(true))
-            .with("cpu.throttled", FactValue::Bool(true)),
-        ),
-        named(
-            "overheat",
-            reference().with("power.thermal_state", FactValue::Text("overheat".into())),
-        ),
-        named(
-            "unknown chip",
-            machine(
-                "macos",
-                ARM_WIDE,
-                one_level(8),
-                8,
-                16 * GIB,
-                16 * GIB,
-                "desktop",
-            )
-            .with("cpu.model", FactValue::Text("a chip never seen".into())),
-        ),
-        named(
-            "unknown system",
-            FactSet::new()
-                .with("os", FactValue::Text("a system never seen".into()))
-                .with(
-                    "cpu.levels",
-                    FactValue::Levels(one_level(2).into_boxed_slice()),
-                ),
-        ),
-        named(
-            "empty level",
-            machine(
-                "linux",
-                X86_64,
-                levels(&[
-                    ("performance", 0, 4, L1D_LARGE, L2_LARGE),
-                    ("efficiency", 4, 4, L1D_SMALL, L2_SMALL),
-                ]),
-                4,
-                4 * GIB,
-                4 * GIB,
-                "laptop",
-            ),
-        ),
-        named(
-            "browser",
-            machine("web", X86_64, one_level(4), 4, 4 * GIB, 2 * GIB, "browser")
-                .with("host.caller_may_wait", FactValue::Bool(false))
-                .with("memory.returns_to_system", FactValue::Bool(false))
-                .with("clock.resolution_ns", FactValue::Unsigned(CLOCK_COARSE_NS))
-                .with("cpu.throttled", FactValue::Absent),
-        ),
-        named(
-            "console",
-            machine(
-                "console",
-                X86_64,
-                one_level(8),
-                7,
-                16 * GIB,
-                12 * GIB,
-                "console",
-            )
-            .with("platform.a11y.reduce_motion", FactValue::Bool(true))
-            .with("platform.a11y.captions", FactValue::Bool(true)),
-        ),
-    ]
+    read_machines(TABLE).unwrap_or_default()
+}
+
+/// The machines of `text`, in the order of their blocks: each starts from the facts of the
+/// block `[*]`, then sets or replaces its own; `name=null` takes a fact out.
+pub(crate) fn read_machines(text: &'static str) -> Result<Vec<SyntheticMachine>, TableError> {
+    let mut common = FactSet::new();
+    let mut machines: Vec<SyntheticMachine> = Vec::new();
+    // The block being read: none before the first, `None` inside `[*]`.
+    let mut current: Option<Option<SyntheticMachine>> = None;
+    for (line, written) in (1..).zip(text.lines()) {
+        let refused = |message: String| TableError { line, message };
+        let written = written.trim();
+        if written.is_empty() || written.starts_with(COMMENT) {
+            continue;
+        }
+        if let Some(name) = written
+            .strip_prefix(BLOCK_OPEN)
+            .and_then(|rest| rest.strip_suffix(BLOCK_CLOSE))
+        {
+            let name = name.trim();
+            if let Some(Some(machine)) = current.take() {
+                machines.push(machine);
+            }
+            if name == EVERY_MACHINE {
+                if !machines.is_empty() || !common.is_empty() {
+                    return Err(refused(format!(
+                        "the block [{EVERY_MACHINE}] comes once, before the machines"
+                    )));
+                }
+                current = Some(None);
+                continue;
+            }
+            if name.is_empty() || machines.iter().any(|machine| machine.name == name) {
+                return Err(refused(format!(
+                    "a machine is named once, and not empty: [{name}]"
+                )));
+            }
+            current = Some(Some(SyntheticMachine {
+                name,
+                facts: common.clone(),
+            }));
+            continue;
+        }
+        let argument = u32::try_from(line).unwrap_or(u32::MAX);
+        let (name, value) =
+            read_fact(written, argument).map_err(|error| refused(String::from(&*error.message)))?;
+        let facts = match current.as_mut() {
+            None => {
+                return Err(refused(format!(
+                    "a fact comes in a block: [{EVERY_MACHINE}] or [<machine>]"
+                )));
+            }
+            Some(None) => &mut common,
+            Some(Some(machine)) => &mut machine.facts,
+        };
+        match value {
+            FactValue::Absent => facts.retain(|held, _| **held != *name),
+            value => facts.set(&name, value),
+        }
+    }
+    if let Some(Some(machine)) = current {
+        machines.push(machine);
+    }
+    Ok(machines)
 }
 
 #[cfg(test)]
@@ -384,7 +120,15 @@ mod tests {
 
     #[test]
     fn the_table_covers_each_fact_present_and_absent() {
-        let machines = synthetic_machines();
+        // The table reads whole, each line; a line that does not read says where.
+        let machines = match read_machines(TABLE) {
+            Ok(machines) => machines,
+            Err(error) => panic!(
+                "data/synthetic_machines.facts, line {}: {}",
+                error.line, error.message
+            ),
+        };
+        assert_eq!(machines, synthetic_machines());
         let has = |name: &str, value: &dyn Fn(&FactValue) -> bool| {
             machines
                 .iter()
@@ -408,14 +152,17 @@ mod tests {
         // Machine by machine, the processor and the memory hold together, as the system
         // has them: x86-64 with lines of 64 bytes and pages of 4 KiB for Windows, Linux, a
         // console and a browser; ARM for a phone and a laptop of the kind measures run on.
+        let x86_64 = ("x86_64", 64, 4_096);
+        let arm = ("aarch64", 64, 4_096);
+        let arm_wide = ("aarch64", 128, 16_384);
         for machine in &machines {
             let FactValue::Text(os) = machine.facts.get("os") else {
                 panic!("{}: a system", machine.name);
             };
-            let expected = match &**os {
-                "windows" | "linux" | "console" | "web" => X86_64,
-                "android" => ARM,
-                "macos" => ARM_WIDE,
+            let (arch, line, page) = match &**os {
+                "windows" | "linux" | "console" | "web" => x86_64,
+                "android" => arm,
+                "macos" => arm_wide,
                 _ => continue,
             };
             let triplet = (
@@ -426,39 +173,89 @@ mod tests {
             assert_eq!(
                 triplet,
                 (
-                    &FactValue::Text(expected.arch.into()),
-                    &FactValue::Unsigned(expected.line_bytes),
-                    &FactValue::Unsigned(expected.page_bytes),
+                    &FactValue::Text(arch.into()),
+                    &FactValue::Unsigned(line),
+                    &FactValue::Unsigned(page),
                 ),
                 "{}",
                 machine.name
             );
         }
-        for isa in [ARM_WIDE, ARM, X86_64] {
-            assert!(has("arch", &|value| *value == FactValue::Text(isa.arch.into())));
+        for (arch, line, page) in [arm_wide, arm, x86_64] {
+            assert!(has("arch", &|value| *value == FactValue::Text(arch.into())));
             assert!(has("cpu.cache_line_bytes", &|value| *value
-                == FactValue::Unsigned(isa.line_bytes)));
+                == FactValue::Unsigned(line)));
             assert!(has("memory.page_bytes", &|value| *value
-                == FactValue::Unsigned(isa.page_bytes)));
+                == FactValue::Unsigned(page)));
         }
         assert!(has("cpu.throttled", &|value| *value == FactValue::Bool(true)));
         assert!(has("cpu.throttled", &|value| *value == FactValue::Bool(false)));
-        assert!(has("clock.resolution_ns", &|value| *value
-            == FactValue::Unsigned(CLOCK_FINE_NS)));
-        assert!(has("clock.resolution_ns", &|value| *value
-            == FactValue::Unsigned(CLOCK_COARSE_NS)));
+        for clock in [1, 100_000] {
+            assert!(has("clock.resolution_ns", &|value| *value
+                == FactValue::Unsigned(clock)));
+        }
         assert!(has("host.caller_may_wait", &|value| *value
             == FactValue::Bool(false)));
         assert!(has("memory.returns_to_system", &|value| *value
             == FactValue::Bool(false)));
-        for period in AUDIO_PERIODS {
+        for period in [32, 128, 480] {
             assert!(has("audio.device.min_period_frames", &|value| *value
                 == FactValue::Unsigned(period)));
+        }
+        // Each level says the cores that share a cache of level 2, never more than it has.
+        for machine in &machines {
+            let FactValue::Levels(levels) = machine.facts.get("cpu.levels") else {
+                panic!("{}: levels of cores", machine.name);
+            };
+            for level in levels {
+                assert!(
+                    (1..=level.max.max(1)).contains(&level.cores_per_l2),
+                    "{}",
+                    machine.name
+                );
+            }
         }
         let names: Vec<_> = machines.iter().map(|machine| machine.name).collect();
         let mut sorted = names.clone();
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), names.len(), "each machine named once");
+        assert_eq!(machines.len(), 17, "the machines of §3.6");
+    }
+
+    #[test]
+    fn a_wrong_line_of_the_table_says_where() {
+        for (text, line) in [
+            ("[*]\nos=linux\n[a]\ncpu.levels=[{\"name\": \"p\"}]\n", 4),
+            ("os=linux\n", 1),
+            ("[a]\nos=linux\n# a comment\n[a]\n", 4),
+            ("[a]\n[*]\n", 2),
+            ("[a]\nno value\n", 2),
+        ] {
+            assert_eq!(
+                read_machines(text).map_err(|error| error.line),
+                Err(line),
+                "{text}"
+            );
+        }
+        // A machine starts from the facts of `[*]`, and a `null` takes one out.
+        let Ok(machines) =
+            read_machines("[*]\nos=linux\ncpu.quota=1.0\n[a]\ncpu.quota=null\n[b]\nos=web\n")
+        else {
+            panic!("the table reads");
+        };
+        assert_eq!(machines.len(), 2);
+        assert_eq!(
+            machines[0].facts.get("os"),
+            &FactValue::Text("linux".into())
+        );
+        assert!(
+            !machines[0]
+                .facts
+                .iter()
+                .any(|(name, _)| name == "cpu.quota")
+        );
+        assert_eq!(machines[1].facts.get("os"), &FactValue::Text("web".into()));
+        assert_eq!(machines[1].facts.get("cpu.quota"), &FactValue::Float(1.0));
     }
 }

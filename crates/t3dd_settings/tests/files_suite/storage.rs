@@ -18,6 +18,13 @@ use crate::common::{
     written_again,
 };
 
+/// The place of the files of the player as a shipped game makes it: from the file
+/// `setting.user_file` names, its default on a system that gives a folder of configuration.
+fn player_place() -> Option<UserFilePlace> {
+    StoragePath::new(StorageRoot::User, t3dd_settings::file::PLAYER_FILE_NAME)
+        .map(UserFilePlace::at)
+}
+
 /// How the tests write: copies kept, as for every file of the project and of the user.
 fn options() -> PersistOptions {
     PersistOptions {
@@ -111,7 +118,7 @@ fn settings_round_trip_on_memory_storage() {
     };
     write(&storage, &project, &created);
     // The file of the player, written whole.
-    let Some(place) = UserFilePlace::shipped() else {
+    let Some(place) = player_place() else {
         panic!("a place");
     };
     let player = player_text(
@@ -333,9 +340,27 @@ fn dev_user_file_is_per_project_and_outside() {
 }
 
 #[test]
+fn broken_user_file_starts_on_defaults() {
+    // A file of the player cut in its middle: nothing of it applies, not even the entries
+    // read before the fault; the host starts on the other sources, here the defaults.
+    let index = index();
+    let broken = "{\"format\": \"t3dd.settings.v1\", \"values\": {\"shadow.cascades\": 2,";
+    let (parsed, _) = crate::common::player(broken, &index);
+    assert!(!parsed.errors.is_empty(), "the fault is said");
+    let started = registry(vec![parsed]);
+    let defaults = registry(Vec::new());
+    let cascades = effective(&started, "shadow.cascades", Address::Common);
+    assert_eq!(
+        cascades,
+        effective(&defaults, "shadow.cascades", Address::Common)
+    );
+    assert_ne!(cascades, SettingValue::Unsigned(2));
+}
+
+#[test]
 fn unreadable_user_file_is_set_aside() {
     let storage = MemoryStorage::new();
-    let Some(place) = UserFilePlace::shipped() else {
+    let Some(place) = player_place() else {
         panic!("a place");
     };
     let broken = b"{\"format\": \"t3dd.settings.v1\", \"values\": {\0";

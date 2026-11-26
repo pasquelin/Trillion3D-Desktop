@@ -100,6 +100,12 @@ pub struct TierSettings {
     #[setting(default = 1, machine = none, origin = "reasoning: a test",
               sources = "project, platform, user, session", writer = player)]
     pub detail: u32,
+
+    /// A budget, chosen in its own group, which each tier chooses in turn.
+    #[setting(default = mid(), machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player,
+              selects = group("calls_budget"))]
+    pub budget: NameId,
 }
 
 /// Half the units the machine allows, one at least.
