@@ -451,7 +451,7 @@ pub(crate) fn fraction_of(period: NanoDuration, fraction: f64) -> u64 {
 pub(crate) const NS_PER_SECOND: f64 = 1_000_000_000.0;
 
 #[cfg(test)]
-std::thread_local! {
+thread_local! {
     /// The calls of `clear_frame_bits` on this thread, each a read of its own queues and of
     /// the masks: what the tests of the flag of a bit left count.
     pub(crate) static FRAME_BITS_READS: core::cell::Cell<u32> =

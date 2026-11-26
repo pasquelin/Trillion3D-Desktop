@@ -404,9 +404,9 @@ pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
 }
 
 /// Runs every task that filled the queues, at `at`: they all ran within `LIMIT`.
-pub fn drain_fillers(harness: &mut Harness, at: usize, count: u64) {
+pub fn drain_fillers(harness: &mut Harness, at: u64, count: u64) {
     let started = Instant::now();
-    let filled = counter_at(&FILLED, u64::try_from(at).unwrap_or(u64::MAX));
+    let filled = counter_at(&FILLED, at);
     while filled.load(Ordering::Acquire) < count {
         harness.me.pump(NanoDuration(1_000_000));
         assert!(

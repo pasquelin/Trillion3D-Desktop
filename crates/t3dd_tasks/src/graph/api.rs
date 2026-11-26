@@ -741,15 +741,14 @@ mod tests {
             };
             // Until the run ended, every place is idle and no bit stays: a worker that took
             // back its last half writes `running` before the empty take that removes its bit.
-            let mut tries = 0_u32;
-            while me.is_done(ticket).is_none()
-                || !idle(&scheduler)
-                || scheduler.shared.frame_queued()
-            {
-                tries += 1;
-                assert!(tries < 60_000, "the run ends and no bit stays");
-                std::thread::sleep(core::time::Duration::from_millis(1));
-            }
+            wait_until(
+                &|| {
+                    me.is_done(ticket).is_some()
+                        && idle(&scheduler)
+                        && !scheduler.shared.frame_queued()
+                },
+                "the run ends and no bit stays",
+            );
             assert!(
                 !posed(&scheduler, Band::Frame, place),
                 "no bit of the queue of the thread"
@@ -764,14 +763,20 @@ mod tests {
         ) else {
             panic!("posted");
         };
-        let mut tries = 0_u32;
-        while ASKED.load(Ordering::Acquire) == asked {
-            tries += 1;
-            assert!(tries < 60_000, "the task runs");
-            std::thread::sleep(core::time::Duration::from_millis(1));
-        }
+        wait_until(&|| ASKED.load(Ordering::Acquire) != asked, "the task runs");
         assert_eq!(YIELDED.load(Ordering::Acquire), 0, "not told to yield");
         scheduler.close_frame_run();
+    }
+
+    /// Waits until `done`, a sleep of a millisecond between two reads: the test fails on `what`
+    /// after 60 000 reads, a minute at the least.
+    fn wait_until(done: &dyn Fn() -> bool, what: &str) {
+        let mut tries = 0_u32;
+        while !done() {
+            tries += 1;
+            assert!(tries < 60_000, "{what}");
+            std::thread::sleep(core::time::Duration::from_millis(1));
+        }
     }
 
     /// Whether no place runs a task now.
@@ -839,13 +844,14 @@ mod tests {
         run: hold,
     };
 
-    /// Releases the held worker when it falls: at its place in the test, or when the test
-    /// fails before, so that the scheduler never waits for a worker still held.
-    struct Release;
+    /// Releases a held task when it falls, by raising its switch: at its place in the test, or
+    /// when the test fails before, so that neither the scheduler nor a scope that joins a
+    /// thread ever waits for a task still held.
+    struct Release<'a>(&'a AtomicU64);
 
-    impl Drop for Release {
+    impl Drop for Release<'_> {
         fn drop(&mut self) {
-            RELEASED.store(1, Ordering::Release);
+            self.0.store(1, Ordering::Release);
         }
     }
 
@@ -886,23 +892,15 @@ mod tests {
             panic!("no slot");
         };
         install_in(&scheduler, slot, halves(Band::Frame));
-        let wait = |done: &dyn Fn() -> bool, what: &str| {
-            let mut tries = 0_u32;
-            while !done() {
-                tries += 1;
-                assert!(tries < 60_000, "{what}");
-                std::thread::sleep(core::time::Duration::from_millis(1));
-            }
-        };
         // The frame worker held, then the global shelf filled. The guard falls before the
         // scheduler.
-        let release = Release;
+        let release = Release(&RELEASED);
         let Ok(()) =
             scheduler.spawn_fixed(&HOLD, crate::fixed::TaskPayload::default(), Band::Frame)
         else {
             panic!("posted");
         };
-        wait(&|| HELD.load(Ordering::Acquire) == 1, "the worker is held");
+        wait_until(&|| HELD.load(Ordering::Acquire) == 1, "the worker is held");
         for _ in 0..scheduler.status().global_queue_slots {
             let Ok(()) =
                 scheduler.spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
@@ -918,7 +916,7 @@ mod tests {
         assert!(me.bits_left(), "the flag rises with the halves posted");
         // The worker released empties the shelf, then steals the halves.
         drop(release);
-        wait(
+        wait_until(
             &|| me.is_done(first).is_some() && idle(&scheduler),
             "the first run ends",
         );
@@ -926,7 +924,7 @@ mod tests {
         let Ok(second) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
             panic!("refused");
         };
-        wait(
+        wait_until(
             &|| me.is_done(second).is_some() && idle(&scheduler),
             "the second run ends",
         );
@@ -1007,15 +1005,6 @@ mod tests {
         assert!(!me.bits_left(), "a pump at rest lowers the flag");
     }
 
-    /// Lets the task held by the other thread go when it falls, the test failing or not.
-    struct LetGo(Arc<AtomicU64>);
-
-    impl Drop for LetGo {
-        fn drop(&mut self) {
-            self.0.store(1, Ordering::Release);
-        }
-    }
-
     /// The reads of its own queues and of the masks the calling thread made so far.
     fn frame_bits_reads() -> u32 {
         crate::participant::FRAME_BITS_READS.with(core::cell::Cell::get)
@@ -1033,8 +1022,8 @@ mod tests {
             panic!("a participant");
         };
         let held = Arc::new(AtomicU64::new(0));
-        let release = Arc::new(AtomicU64::new(0));
-        let (runs, waits) = (Arc::clone(&held), Arc::clone(&release));
+        let released = Arc::new(AtomicU64::new(0));
+        let (runs, waits) = (Arc::clone(&held), Arc::clone(&released));
         let Ok(handle) = scheduler.spawn_boxed(
             Band::Service,
             crate::fixed::TaskTraits::default(),
@@ -1051,7 +1040,7 @@ mod tests {
         };
         std::thread::scope(|scope| {
             // It falls before the scope joins the other thread, the test failing or not.
-            let let_go = LetGo(Arc::clone(&release));
+            let release = Release(&released);
             scope.spawn(|| {
                 let Ok(mut other) = scheduler.attach_current_thread(
                     AttachedRole::Participant("other"),
@@ -1061,12 +1050,10 @@ mod tests {
                 };
                 let _ = other.pump(t3dd_base::NanoDuration(u64::MAX));
             });
-            let mut tries = 0_u32;
-            while held.load(Ordering::Acquire) == 0 {
-                tries += 1;
-                assert!(tries < 60_000, "the other thread holds the task");
-                std::thread::sleep(core::time::Duration::from_millis(1));
-            }
+            wait_until(
+                &|| held.load(Ordering::Acquire) != 0,
+                "the other thread holds the task",
+            );
             let _ = leaves_a_task(&scheduler);
             let _ = me.pump(t3dd_base::NanoDuration(0));
             left_posted();
@@ -1081,7 +1068,7 @@ mod tests {
             assert!(!me.bits_left(), "the flag falls");
             assert!(!posed(&scheduler, Band::Frame, place), "no bit of a frame");
             assert!(!posed(&scheduler, Band::Urgent, place), "no urgent bit");
-            drop(let_go);
+            drop(release);
         });
     }
 }
