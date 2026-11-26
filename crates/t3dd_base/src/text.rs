@@ -22,25 +22,29 @@ pub(crate) const HEX_DIGITS_64: usize = HEX_DIGITS_PER_BYTE * size_of::<u64>();
 pub(crate) const HEX_DIGITS_128: usize = HEX_DIGITS_PER_BYTE * size_of::<u128>();
 
 /// The ASCII digit of `value` modulo the decimal base.
-fn last_digit(value: u64) -> u8 {
-    // The rest is below ten: it fits a byte, and the cast is exact.
-    b'0' + (value % u64::from(DECIMAL_BASE)) as u8
+const fn last_digit(value: u64) -> u8 {
+    // Widening cast: exact. The rest is below ten: it fits a byte, and the cast is exact.
+    b'0' + (value % DECIMAL_BASE as u64) as u8
 }
 
 /// Writes `value` in canonical decimal at the start of `out`, no leading zero, and returns
 /// the number of bytes written: the one writer of the decimals of the engine's text forms,
 /// which a caller writes straight into its own buffer (`DECIMAL_64_BYTES` hold any `u64`).
+/// Constant: the refusal of a build setting is written by it at compile time too.
 ///
 /// # Panics
 ///
-/// When `out` is shorter than the decimal form of `value`.
-pub fn write_unsigned_decimal(value: u64, out: &mut [u8]) -> usize {
+/// When `out` is shorter than the decimal form of `value`, before any byte is written.
+pub const fn write_unsigned_decimal(value: u64, out: &mut [u8]) -> usize {
     // Its digits written in place, from the last: no buffer copied.
     let len = decimal_digits(value);
     let mut rest = value;
-    for digit in out[..len].iter_mut().rev() {
-        *digit = last_digit(rest);
-        rest /= u64::from(DECIMAL_BASE);
+    let mut at = len;
+    while at > 0 {
+        at -= 1;
+        out[at] = last_digit(rest);
+        // Widening cast: exact.
+        rest /= DECIMAL_BASE as u64;
     }
     len
 }

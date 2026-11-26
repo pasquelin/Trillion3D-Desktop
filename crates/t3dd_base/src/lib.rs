@@ -1,5 +1,5 @@
-//! Foundation types: handles, ids, time, errors, module names and hosts, and the units
-//! every crate counts in.
+//! Foundation types: handles, ids, time, errors, module names and hosts, the units every
+//! crate counts in, and the one reading of a numeric build setting.
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! amendments 2 and 3, §15).
@@ -16,6 +16,7 @@
 //! without `unsafe`.
 
 mod args;
+mod build_setting;
 mod error;
 mod extension;
 mod field_path;
@@ -37,6 +38,9 @@ mod wall;
 pub use args::{
     ArgKind, ArgValue, ArgValues, ArgWriter, ArgsView, ENCODED_ARGS_SLOTS, ENCODED_ARGS_WORDS,
     EncodeArg, EncodedArgs, MESSAGE_ARGS_SLOTS, MessageArgs, NameLookup, NoNames, write_formatted,
+};
+pub use build_setting::{
+    BUILD_VARIABLE_PREFIX, BuildSetting, BuildSettingFault, BuildSettingRefusal,
 };
 pub use error::{BaseError, ErrorCode, HasErrorCode, codes, is_valid_error_code};
 pub use extension::{
