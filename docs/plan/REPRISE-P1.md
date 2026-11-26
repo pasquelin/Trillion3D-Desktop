@@ -28,8 +28,8 @@ DEC-106). Ces règles l'emportent sur cette page. Les plus importantes, à ne ja
 - **Push** : `develop` seulement après un lot relu et fusionné, contrôles repassés
   (DEC-085, DEC-089). `main` seulement à la fin du chantier. Jamais de push forcé, jamais
   de branche de lot poussée, jamais d'historique réécrit.
-- **Sous-agents** : jamais plus de **cinq en même temps** (DEC-106, confirmé : cinq à la
-  fois, pas cinq au total ; un agent qui en lance d'autres compte pour autant). Chaque
+- **Sous-agents** : jamais plus de **huit en même temps** (DEC-238, qui remplace les cinq de
+  DEC-106 : huit à la fois, pas huit au total ; un agent qui en lance d'autres compte pour autant). Chaque
   lancement nomme son modèle (DEC-084) : `opus` pour le code et ses relectures, `sonnet`
   pour la recherche, le mécanique et les textes que lit une personne, `haiku` pour une
   petite tâche sans jugement. Jamais le modèle de la session principale, jamais de fork.
