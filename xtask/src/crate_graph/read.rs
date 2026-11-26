@@ -12,10 +12,10 @@ use crate::error::{Error, Result};
 /// Directory, under the workspace root, that holds the layered crates of the engine.
 pub const ENGINE_DIRECTORY: &str = "crates";
 
-/// The table of crates, under the workspace root: one line per crate, columns separated
-/// by tabulations. It is the authority on the layer of a crate. Named once, with the
-/// generator of the map, in the conformity package.
-pub use conformity_check::crate_map::CRATE_TABLE as LAYER_TABLE;
+// The table of crates, under the workspace root: one line per crate, columns separated by
+// tabulations. It is the authority on the layer of a crate. Named once, with the generator of
+// the map, in the conformity package, and known by that one name.
+use conformity_check::crate_map::CRATE_TABLE;
 
 /// Column of the table that holds the layer of the crate, counted from zero.
 const TABLE_LAYER_COLUMN: usize = 2;
@@ -75,7 +75,7 @@ impl Declarations {
                 .map_err(Error::io("read", &path))
                 .map(|text| (text, path))
         };
-        let (table, table_path) = read(LAYER_TABLE)?;
+        let (table, table_path) = read(CRATE_TABLE)?;
         let (map, map_path) = read(LAYER_MAP)?;
         let (lock, lock_path) = read(LOCK_FILE)?;
         Ok(Self {

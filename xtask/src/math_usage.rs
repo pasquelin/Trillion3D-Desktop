@@ -25,7 +25,7 @@ use crate::crate_graph::maintainer_rules::RESERVED_DEPENDENCIES_OWNER as MATH_CR
 use crate::crate_graph::manifest::{self, Package};
 use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
-use crate::math_api::{for_tests, math_source, parse_rust_file, public, rust_files};
+use crate::math_api::{for_tests, math_source, public, rust_files, with_rust_file};
 
 /// What one crate names of the maths crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -107,21 +107,13 @@ fn last_part(element: &str) -> &str {
     element.rsplit("::").next().unwrap_or(element)
 }
 
-/// The public elements of the source under `source`.
+/// The public elements of the source under `source`, read one file at a time: each file is let
+/// go, with what `proc-macro2` keeps for its positions, before the next is read
+/// (`math_api::with_rust_file`).
 pub fn public_elements(source: &Path) -> Result<BTreeSet<String>> {
-    let elements = elements_of(source);
-    // Every token read is gone, whether the reading ended or failed: the copy of each file,
-    // and of its starts of lines, that `proc-macro2` keeps on this thread for the positions is
-    // let go, as after the check of the maths API.
-    proc_macro2::extra::invalidate_current_thread_spans();
-    elements
-}
-
-/// Reads each file of Rust under `source` for its public elements.
-fn elements_of(source: &Path) -> Result<BTreeSet<String>> {
     let mut elements = BTreeSet::new();
     for file in rust_files(source)? {
-        collect(&parse_rust_file(&file)?.items, &mut elements);
+        with_rust_file(&file, |parsed| collect(&parsed.items, &mut elements))?;
     }
     Ok(elements)
 }

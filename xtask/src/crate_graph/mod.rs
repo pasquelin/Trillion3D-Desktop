@@ -132,7 +132,7 @@ mod tests {
     /// The files every workspace written for a test needs besides its crates: the
     /// declarations of the layers, a design that cites nothing, the stack rule.
     fn write_declarations(directory: &TemporaryDirectory, table: &str, map: &str) -> Result<()> {
-        directory.write(read::LAYER_TABLE, table)?;
+        directory.write(conformity_check::crate_map::CRATE_TABLE, table)?;
         directory.write(read::LAYER_MAP, map)?;
         directory.write(
             "docs/design/core.md",

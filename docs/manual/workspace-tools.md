@@ -941,7 +941,7 @@ object `failed` with its `message`, beside `format`.
 | Exit status | Meaning |
 |-------------|---------|
 | `0` | the repository conforms; warnings may remain |
-| `1` | the repository breaks a rule, the check could not list its files, or it stopped on a defect of the tool (`check-defect`) |
+| `1` | the repository breaks a rule, the check could not list its files, or it stopped on a defect of the tool (`check-defect`), unless the program is refused (`3`) |
 | `2` | the command line was not understood, for instance a section that does not exist |
 | `3` | refused: the program is older than its sources, and gives no verdict |
 

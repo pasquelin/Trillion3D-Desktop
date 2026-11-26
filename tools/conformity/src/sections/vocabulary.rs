@@ -22,7 +22,7 @@ use crate::vocabulary_patterns::{
     CONTAINED_ROOTS, LEADING_ROOTS, PATTERNS_FILE, REFUSED_NAME, SHARED_UNIT, SHARED_UNIT_PLURAL,
     SHARED_UNIT_SYSTEM_WORDS,
 };
-use crate::words::{Word, glued_length, identifiers, joined_from, words};
+use crate::words::{Joined, Word, identifiers, words};
 
 /// The extensions of the code the section reads, written in lower case: Rust, Slang, TOML,
 /// and the languages the section of the languages refuses.
@@ -181,29 +181,31 @@ fn refused(text: &str, reading: Reading) -> Option<String> {
 /// unit.
 fn refused_identifier(identifier: &str, reading: Reading) -> bool {
     let found = words(identifier);
+    // The words are joined once for the identifier; each place reads a slice of them.
+    let all = Joined::of(&found);
     (0..found.len()).any(|at| {
-        let joined = joined_from(&found, at);
+        let joined = all.from(at);
         let word = found.get(at).map_or("", |word| word.text.as_str());
         // A contained root is refused where it starts inside the word, the words glued to it by
         // a capital joined (`GU` + `Object`), never across `_` or `-` (`menu_class` is two
         // words); and where it starts the word, the words after it joined across anything (a
         // root cut by `_`). Its first place in the glued words suffices: if it starts past the
         // word, none starts within it.
-        let glued = joined.get(..glued_length(&found, at)).unwrap_or_default();
+        let glued = all.glued(at);
         let contained = CONTAINED_ROOTS.iter().any(|root| {
             glued.find(root).is_some_and(|start| start < word.len()) || joined.starts_with(root)
         });
         let leading = LEADING_ROOTS.iter().any(|root| joined.starts_with(root));
         let refused =
-            contained || leading || (reading == Reading::Text && system_of_unit(&found, at));
-        refused && !admitted(word, &joined)
+            contained || leading || (reading == Reading::Text && system_of_unit(&found, &all, at));
+        refused && !admitted(word, joined)
     })
 }
 
 /// Whether the word at `at` of `found` names, in a text, the system that shares its name with
 /// a unit: the name followed by more letters in the word, the name or its plural followed by a
 /// word of the system, or the name followed by a word joined by its capital.
-fn system_of_unit(found: &[Word], at: usize) -> bool {
+fn system_of_unit(found: &[Word], all: &Joined, at: usize) -> bool {
     let Some(word) = found.get(at) else {
         return false;
     };
@@ -212,7 +214,7 @@ fn system_of_unit(found: &[Word], at: usize) -> bool {
     let glued = text.starts_with(SHARED_UNIT) && text != SHARED_UNIT && text != SHARED_UNIT_PLURAL;
     let ends_with_name = text.ends_with(SHARED_UNIT) || text.ends_with(SHARED_UNIT_PLURAL);
     let followed_by_system = ends_with_name && {
-        let rest = joined_from(found, at + 1);
+        let rest = all.from(at + 1);
         SHARED_UNIT_SYSTEM_WORDS
             .iter()
             .any(|system| rest.starts_with(system))

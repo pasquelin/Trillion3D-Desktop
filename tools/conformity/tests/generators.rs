@@ -132,7 +132,7 @@ fn assert_refused<T>(generated: Result<T, crate_map::GenerateError>, reason: &st
     }
 }
 
-/// The files the generators write, as git keeps them in the repository, are those they make
+/// The files the generators write, as the repository holds them on the disk, are those they make
 /// from it now: no generated file is out of date (review of LT4, zone C, T7).
 #[test]
 fn the_generated_files_of_the_repository_are_up_to_date() -> Result<(), String> {

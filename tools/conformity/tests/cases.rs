@@ -6,6 +6,7 @@ mod corpus;
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::Scratch;
 use conformity_check::vocabulary_patterns::pattern;
@@ -102,27 +103,28 @@ fn every_case_gets_its_verdict_from_the_tool() -> Result<(), String> {
     let cases = makeable(cases()?);
     assert!(cases.len() > 100, "{} cases", cases.len());
     let scratch = Scratch::new("cases")?;
-    // As many runs of cases as the machine has cores, read where it runs; one when the system
-    // does not say.
+    // As many threads as the machine has cores, read where it runs (one when the system does
+    // not say), each taking the next case until none is left: the load shares itself, whatever
+    // each case costs. The number of a case names its folder.
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let per_thread = cases.len().div_ceil(cores).max(1);
-    let faults: Vec<String> = std::thread::scope(|scope| {
-        let running: Vec<_> = cases
-            .chunks(per_thread)
-            .enumerate()
-            .map(|(chunk_number, chunk)| {
-                let scratch = &scratch;
+    let next = AtomicUsize::new(0);
+    let mut faults: Vec<(usize, String)> = std::thread::scope(|scope| {
+        let running: Vec<_> = (0..cores.min(cases.len()).max(1))
+            .map(|_| {
+                let (scratch, cases, next) = (&scratch, &cases, &next);
                 scope.spawn(move || {
-                    chunk
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(number, case)| {
-                            let root = scratch
-                                .0
-                                .join(format!("{}", chunk_number * per_thread + number));
-                            tool_fault(case, &root)
-                        })
-                        .collect::<Vec<_>>()
+                    let mut found = Vec::new();
+                    loop {
+                        let number = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(case) = cases.get(number) else {
+                            break;
+                        };
+                        let root = scratch.0.join(number.to_string());
+                        if let Some(fault) = tool_fault(case, &root) {
+                            found.push((number, fault));
+                        }
+                    }
+                    found
                 })
             })
             .collect();
@@ -131,10 +133,12 @@ fn every_case_gets_its_verdict_from_the_tool() -> Result<(), String> {
             .flat_map(|handle| {
                 handle
                     .join()
-                    .unwrap_or_else(|_| vec!["a thread stopped".to_owned()])
+                    .unwrap_or_else(|_| vec![(usize::MAX, "a thread stopped".to_owned())])
             })
             .collect()
     });
+    faults.sort();
+    let faults: Vec<String> = faults.into_iter().map(|(_, fault)| fault).collect();
     assert!(faults.is_empty(), "{}", faults.join("\n\n"));
     Ok(())
 }

@@ -136,29 +136,20 @@ pub struct MathApiReport {
 }
 
 /// Checks the source of the maths crate under `source`.
+///
+/// Each file is read twice, one at a time: once for the traits the crate keeps to itself,
+/// wherever they are defined, then once for its signatures. No more than one file is held at a
+/// time, with what `proc-macro2` keeps for its positions.
 pub fn check(source: &Path) -> Result<MathApiReport> {
-    let report = check_files(source);
-    // Every token read is gone: the copy of each file, and of its starts of lines, that
-    // `proc-macro2` keeps on this thread for the positions is let go, so that a process that
-    // checks many times does not keep them all.
-    proc_macro2::extra::invalidate_current_thread_spans();
-    report
-}
-
-/// Reads and checks each file of Rust under `source`.
-fn check_files(source: &Path) -> Result<MathApiReport> {
-    let mut report = MathApiReport::default();
-    let mut parsed_files = Vec::new();
-    for file in rust_files(source)? {
-        let parsed = parse_rust_file(&file)?;
-        parsed_files.push((file, parsed));
-    }
-    // The traits the crate keeps to itself, wherever they are defined.
+    let files = rust_files(source)?;
     let mut private_traits = Vec::new();
-    for (_, parsed) in &parsed_files {
-        private_traits_of(&parsed.items, &mut private_traits);
+    for file in &files {
+        with_rust_file(file, |parsed| {
+            private_traits_of(&parsed.items, &mut private_traits);
+        })?;
     }
-    for (file, parsed) in &parsed_files {
+    let mut report = MathApiReport::default();
+    for file in &files {
         let shown = file
             .strip_prefix(source)
             .unwrap_or(file)
@@ -167,17 +158,29 @@ fn check_files(source: &Path) -> Result<MathApiReport> {
             .collect::<Vec<_>>()
             .join("/");
         report.files += 1;
-        let aliases = library_names(&parsed.items);
-        let mut reader = Reader {
-            file: &shown,
-            aliases: &aliases,
-            private_traits: &private_traits,
-            exposed: &mut report.exposed,
-            line: 0,
-        };
-        reader.items(&parsed.items);
+        with_rust_file(file, |parsed| {
+            let aliases = library_names(&parsed.items);
+            let mut reader = Reader {
+                file: &shown,
+                aliases: &aliases,
+                private_traits: &private_traits,
+                exposed: &mut report.exposed,
+                line: 0,
+            };
+            reader.items(&parsed.items);
+        })?;
     }
     Ok(report)
+}
+
+/// What `read` draws from the file of Rust `file`, read as a tree of `syn`. The tree is let go
+/// before this returns, read or not, and so is what `proc-macro2` keeps on this thread for its
+/// positions (a copy of the file and its starts of lines): whatever `read` keeps holds no
+/// position, and a process that reads many files holds one at a time.
+pub fn with_rust_file<T>(file: &Path, read: impl FnOnce(&syn::File) -> T) -> Result<T> {
+    let drawn = parse_rust_file(file).map(|parsed| read(&parsed));
+    proc_macro2::extra::invalidate_current_thread_spans();
+    drawn
 }
 
 /// The names of the traits `items` define without making them public, modules included.
