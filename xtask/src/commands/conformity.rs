@@ -67,7 +67,8 @@ pub struct ConformityReport {
     pub sections: Vec<String>,
     /// The files the repository lists.
     pub files: u32,
-    /// The threads that read them (the argument `threads`, or one per core).
+    /// The threads that read them: the argument `threads`, or one per core, never more than
+    /// the batches of files.
     pub threads: u32,
     /// The errors.
     pub errors: Vec<FindingEntry>,

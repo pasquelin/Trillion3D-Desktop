@@ -8,9 +8,8 @@
 //! answer A6), a function of ours named `…_unchecked` (calling one of a library is allowed, an
 //! `unsafe` call being refused anyway, A6), `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw
 //! pointers, `#[allow]` in any of its forms (an `allow` a macro takes first too, whatever its
-//! delimiters),
-//! `#[expect]` without a reason, and an `include!` or a `#[path]` aimed at a file that is not
-//! Rust.
+//! delimiters), `#[expect]` without a reason, and an `include!` or a `#[path]` aimed at a file
+//! that is not Rust.
 //!
 //! Each finding says its line: `proc_macro2` keeps the positions of its tokens, its option
 //! `span-locations` (docs/design/workspace.md, amendment 15). A finding of an attribute says the
@@ -20,7 +19,6 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Ident, Span, TokenStream, TokenTree};
 use syn::Meta;
-use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
 
@@ -74,12 +72,14 @@ const LINT_ATTRIBUTES: [[&str; 2]; 3] = [
     ["cfg_attr", "r#cfg_attr"],
 ];
 /// The words of the paths and macros the reading looks for, each as it is written and raw
-/// (`r#mem` is `mem`); a keyword (`unsafe`, `static`, `fn`) is never raw.
+/// (`r#mem` is `mem`); a keyword written raw (`r#unsafe`) is an identifier, not the keyword.
 const MEM: [&str; 2] = ["mem", "r#mem"];
 const FORGET: [&str; 2] = ["forget", "r#forget"];
 const INCLUDE: [&str; 2] = ["include", "r#include"];
 /// The keywords that may stand before `!` in an expression (`if !(…)`): no name of a macro.
 const EXPRESSION_KEYWORDS: [&str; 7] = ["if", "while", "match", "return", "break", "in", "yield"];
+/// What opens an identifier written raw (`r#mem`).
+const RAW_PREFIX: &str = "r#";
 /// The ending of the name of a function that skips a check of its caller's.
 const UNCHECKED_SUFFIX: &str = "_unchecked";
 /// The parts of an identifier refused wherever they stand in it, each with the kind of its
@@ -228,7 +228,7 @@ fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut R
         if reading.unchecked_in_text
             && let Some(TokenTree::Ident(function)) = next
         {
-            let function = function.unraw().to_string();
+            let function = written(function);
             if function.ends_with(UNCHECKED_SUFFIX) {
                 reading.hatch(
                     "unchecked-function",
@@ -266,13 +266,23 @@ fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut R
         }
     }
     if reading.parts_in_text {
-        let name = ident.unraw().to_string();
+        let name = written(ident);
         for (part, kind) in REFUSED_PARTS {
             if name.contains(part) {
                 reading.hatch(kind, format!("`{name}`"));
             }
         }
     }
+}
+
+/// The text of `ident`, written as it is read (`mem` for `r#mem`), in one allocation: the
+/// prefix of a raw identifier is taken off in place.
+fn written(ident: &Ident) -> String {
+    let mut text = ident.to_string();
+    if text.starts_with(RAW_PREFIX) {
+        text.drain(..RAW_PREFIX.len());
+    }
+    text
 }
 
 /// Whether `token` is the quote of a lifetime.
@@ -295,7 +305,7 @@ fn attribute(stream: TokenStream, reading: &mut Reading) {
             // An attribute `syn` cannot read as a meta item: its first word still says what it
             // is, and a lint level without a reason it can see is refused.
             if let Some(TokenTree::Ident(ident)) = stream.into_iter().next() {
-                let name = ident.unraw().to_string();
+                let name = written(&ident);
                 if name == ALLOW {
                     reading.hatch("allow-attribute", "`#[allow]`".to_owned());
                 } else if name == "expect" {
@@ -311,11 +321,7 @@ fn attribute(stream: TokenStream, reading: &mut Reading) {
 
 /// Reads one meta item of an attribute, or of what a macro takes first and may make one.
 fn meta_item(meta: &Meta, reading: &mut Reading) {
-    let Some(name) = meta
-        .path()
-        .get_ident()
-        .map(|ident| ident.unraw().to_string())
-    else {
+    let Some(name) = meta.path().get_ident().map(written) else {
         return;
     };
     match name.as_str() {
@@ -502,6 +508,36 @@ mod tests {
         assert_eq!(
             lines(&format!("m![{allow}(dead_code); fn g() {{}}];")),
             [("allow-attribute", 1)]
+        );
+    }
+
+    /// An identifier written raw is written out as it is read, its prefix taken off (ninth review
+    /// of LT4, F3).
+    #[test]
+    fn a_raw_identifier_is_written_as_it_is_read() {
+        let whats = |text: &str| -> Vec<String> {
+            read(text)
+                .map(|reading| {
+                    reading
+                        .hatches
+                        .into_iter()
+                        .map(|hatch| hatch.what)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            whats(&format!("fn r#get{UNCHECKED_SUFFIX}() {{}}")),
+            [format!("a function of ours named `get{UNCHECKED_SUFFIX}`")]
+        );
+        let (part, _) = REFUSED_PARTS[2];
+        assert_eq!(
+            whats(&format!("let x: r#{part} = y;")),
+            [format!("`{part}`")]
+        );
+        assert_eq!(
+            kinds(&format!("#[r#{} + 1] fn f() {{}}", word(&["al", "low"]))),
+            ["allow-attribute"]
         );
     }
 

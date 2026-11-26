@@ -1022,14 +1022,16 @@ this check.
 - What a macro takes first, whatever its delimiters (`m![…]`, `m!(…)`, `m! {…}`), is read as
   an attribute when it sets a lint level and its arguments are lint names or a reason: its
   name and its arguments, whatever follows them (`m![allow(dead_code); fn g() {}]`). An
-  `allow`, reason or not, an `expect` without its reason, or a `cfg_attr` that holds one (its
-  `path` included) is refused, since the macro may make it an attribute. What a macro takes
-  after a comma (`assert_eq!(a, expect(&b))`), or first with an expression for its arguments
-  (`assert!(expect(&x))`), is read as a call and passes; so are brackets that follow no macro
-  (an array, an index), and a negation after a keyword (`if !(…)`).
-- A call that looks like a lint, given first to a macro (`assert!(expect(x))`, `dbg!(allow(y))`,
-  with a function of that name whose arguments are bare names), is refused wrongly: nothing
-  tells its names from the names of lints.
+  `allow`, reason or not, an `expect` without its reason, or a `cfg_attr` that holds one (a
+  `path` to a file that is not Rust included) is refused, since the macro may make it an
+  attribute. What a macro takes after a comma (`assert_eq!(a, expect(&b))`), or first with an
+  expression for its arguments (`assert!(expect(&x))`), is read as a call and passes; so are
+  brackets that follow no macro (an array, an index), and a negation after one of the keywords
+  `if`, `while`, `match`, `return`, `break`, `in` and `yield` (`if !(…)`).
+- A call that looks like a lint, given first to a macro, whatever follows it
+  (`assert!(expect(x))`, `assert!(expect(x).is_some())`, `vec![allow(y); 3]`, with a function
+  of that name whose arguments are bare names), is refused wrongly: nothing tells its names
+  from the names of lints.
 - The check catches what a reading of the files can see. A disguised translation is left to
   the review.
 

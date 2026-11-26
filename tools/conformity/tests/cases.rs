@@ -359,16 +359,19 @@ fn one_thread_and_many_say_the_same_on_many_batches() -> Result<(), String> {
     let root = scratch.0.join("case");
     make(&case, &root)?;
     let one = check_with(&root, &[], 1).map_err(|error| error.to_string())?;
-    let many = check_with(&root, &[], 0).map_err(|error| error.to_string())?;
+    // A number of threads asked, so that the comparison holds on a machine of one core: the
+    // files make more batches than that.
+    let four = check_with(&root, &[], 4).map_err(|error| error.to_string())?;
+    let per_core = check_with(&root, &[], 0).map_err(|error| error.to_string())?;
     assert_eq!(one.threads, 1);
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    assert_eq!(many.threads > 1, cores > 1, "{} threads", many.threads);
+    assert_eq!(four.threads, 4);
     assert!(one.files > 40, "{} files", one.files);
     let kinds: BTreeSet<&str> = one.errors().map(|finding| finding.kind).collect();
     assert_eq!(
         kinds,
         ["design-not-validated", "local-path", "static-mut"].into()
     );
-    assert_eq!(one.findings, many.findings);
+    assert_eq!(one.findings, four.findings);
+    assert_eq!(one.findings, per_core.findings);
     Ok(())
 }

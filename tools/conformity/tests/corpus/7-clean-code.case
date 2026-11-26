@@ -554,6 +554,14 @@ fn f(ok: bool) -> bool {
         return !(allow(ok));
     }
     while !(expect(ok)) {}
+    match !(expect(ok)) {
+        _ => {}
+    }
+    for v in !(allow(ok)) {}
+    loop {
+        break !(allow(ok));
+    }
+    let _ = || yield !(expect(ok));
     ok
 }
 
