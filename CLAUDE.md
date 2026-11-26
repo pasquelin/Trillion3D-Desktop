@@ -60,8 +60,9 @@ la machine, dis-le et arrête-toi : une relecture « à la main » ne le remplac
 - Le source Unreal se lit, il ne se modifie pas ; son chemin est dans `.ue-ref/chemins.md`.
 - Trillion3D se lit, il ne se modifie pas ; son chemin est dans le même fichier.
 - Un seul banc à la fois sur la machine.
-- Jamais plus de cinq sous-agents en même temps (DEC-106) : tu comptes ceux qui tournent
-  avant d'en lancer ou d'en réveiller un ; au-delà de cinq, le suivant attend.
+- Jamais plus de huit sous-agents en même temps (DEC-238, qui remplace les cinq de DEC-106) :
+  tu comptes ceux qui tournent avant d'en lancer ou d'en réveiller un ; au-delà de huit, le
+  suivant attend.
 - Tu conduis le chantier en autonomie (DEC-079) : tu committes sur `develop` ce qui s'y écrit
   (règles, plan, état, designs, rapports), tu fusionnes un lot dans `develop` dès qu'il a
   passé sa relecture complète, la conformité et les contrôles, puis tu lances le lot
