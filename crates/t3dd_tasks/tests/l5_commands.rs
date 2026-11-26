@@ -9,7 +9,9 @@ mod l5_graphs;
 mod l5_topics;
 
 use core::num::NonZeroU32;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
+use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::{HostKind, ModuleName, NanoDuration, Nanos};
@@ -18,12 +20,12 @@ use t3dd_command::{
     CallRequest, Plan, Registry, SourceId, Status, TopicId, codes as command_codes,
 };
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, ExclusiveOutcome,
-    ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec, LaneList, LaneSpec, NodeKind,
-    NodeSpec, PlanInput, ProbeValue, RunInput, Scheduler, StatusReport, TaskContext, TaskEvents,
-    TaskFault, TaskKind, TaskPayload, TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading,
-    TimerList, TimerSpec, TopologyReport, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes,
-    task_codes,
+    AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
+    ExclusiveOutcome, ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec, LaneList,
+    LaneSpec, NodeKind, NodeSpec, PlanInput, ProbeValue, RunInput, RunOutcome, RunWait, Scheduler,
+    StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind, TaskPayload, TaskSettingSets,
+    ThreadList, ThrottleEvents, ThrottleReading, TimerList, TimerSpec, TopologyReport, VersionBase,
+    WorkPlan, WorkerList, WorkerRuleEntry, graph_codes, task_codes,
 };
 use t3dd_topology::{
     AbsentFact, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel, ThreadClass,
@@ -262,6 +264,19 @@ fn topology_get_gives_the_energy_and_the_mask() {
                 topology.energy.thermal.as_str()
             ),
             ("true", "hot")
+        );
+        scheduler.set_energy_state(&EnergyState {
+            low_power: Some(false),
+            thermal: Some(ThermalLevel::Cool),
+            absent: Vec::new(),
+        });
+        let topology: TopologyReport = result(&registry, "task.topology.get", "{}");
+        assert_eq!(
+            (
+                topology.energy.low_power.as_str(),
+                topology.energy.thermal.as_str()
+            ),
+            ("false", "cool")
         );
     });
 }
@@ -1089,6 +1104,184 @@ fn graph_get_gives_the_plan_and_the_time_of_each_node() {
             graph.nodes
         );
         assert_eq!(graph.nodes[0].plan_blocks, 4);
+        drop(me);
+    });
+}
+
+/// A system of four blocks over four hundred rows that panics in each batch.
+struct PlansThenPanics;
+
+impl t3dd_tasks::FrameTask for PlansThenPanics {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: 4,
+            rows: Some(400),
+        }
+    }
+
+    fn run(&self, _ctx: &TaskContext<'_>, _blocks: core::ops::Range<u32>) -> Result<(), TaskFault> {
+        panic!("the system of the test panics");
+    }
+}
+
+#[test]
+fn a_system_suspended_shows_no_plan_of_a_run_gone() {
+    within(|| {
+        let scheduler = start(&quiet(), &one_level(4));
+        let registry = registry(Some(&scheduler));
+        let mut me = participant(&scheduler);
+        let slot = slot(&scheduler);
+        install(
+            &scheduler,
+            slot,
+            GraphSpec::new(
+                "test.plans_then_panics",
+                vec![NodeSpec::new(
+                    "test.failing",
+                    MODULE,
+                    NodeKind::Parallel(Box::new(PlansThenPanics)),
+                )],
+            ),
+        );
+        let args = format!(
+            "{{\"slot\":\"{}\"}}",
+            listed_slot(&registry, "test.plans_then_panics")
+        );
+        // It plans, then panics: suspended, its plan of this run said.
+        run_once(&mut me, slot);
+        let graph: GraphReport = result(&registry, "task.graph.get", &args);
+        let node = &graph.nodes[0];
+        assert!(node.suspended);
+        assert_eq!((node.plan_blocks, node.plan_rows), (4, Some(400)));
+        // Suspended, the next run plans nothing: no plan, no rows, no batch.
+        run_once(&mut me, slot);
+        let graph: GraphReport = result(&registry, "task.graph.get", &args);
+        let node = &graph.nodes[0];
+        assert_eq!(
+            (node.plan_blocks, node.plan_rows, node.batch_blocks),
+            (0, None, 0),
+            "{node:?}"
+        );
+        // Timed (on by default), it ran nothing: no batch, a time of 0.
+        assert!(graph.node_timing);
+        assert_eq!(
+            (node.last_batches, node.last_run_ns),
+            (0, Some(0)),
+            "{node:?}"
+        );
+        drop(me);
+    });
+}
+
+/// An exclusive node held, when the test arms it, until the test lets it go.
+struct Held {
+    armed: Arc<AtomicBool>,
+    held: Arc<AtomicBool>,
+    released: Arc<AtomicBool>,
+}
+
+impl ExclusiveTask for Held {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        if self.armed.swap(false, Ordering::AcqRel) {
+            self.held.store(true, Ordering::Release);
+            let started = Instant::now();
+            while !self.released.load(Ordering::Acquire) && started.elapsed() < LIMIT {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        std::thread::sleep(NODE_TAKES);
+        Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+#[test]
+fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
+    within(|| {
+        let mut config = quiet();
+        config.graph.node_timing = false;
+        let scheduler = start(&config, &one_level(4));
+        let registry = registry(Some(&scheduler));
+        let mut me = participant(&scheduler);
+        let slot = slot(&scheduler);
+        let (armed, held, released) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        // The held node, then the system after it: it writes what the system reads.
+        let mut first = NodeSpec::new(
+            "test.held",
+            MODULE,
+            NodeKind::Exclusive(Box::new(Held {
+                armed: Arc::clone(&armed),
+                held: Arc::clone(&held),
+                released: Arc::clone(&released),
+            })),
+        );
+        first.access = AccessSet::new().write(AccessKey(1));
+        let mut then = NodeSpec::new("test.blocks", MODULE, NodeKind::Parallel(Box::new(Timed)));
+        then.access = AccessSet::new().read(AccessKey(1));
+        install(
+            &scheduler,
+            slot,
+            GraphSpec::new("test.toggled", vec![first, then]),
+        );
+        let args = format!(
+            "{{\"slot\":\"{}\"}}",
+            listed_slot(&registry, "test.toggled")
+        );
+        // A run started with `on`, the setting changed to `timing` while its first node is
+        // held: the time of every node, as the start read it.
+        let mut toggled = |on: bool, timing: bool| -> GraphReport {
+            config.graph.node_timing = on;
+            if let Err(error) = scheduler.apply(&config, &one_level(4)) {
+                panic!("{error}");
+            }
+            armed.store(true, Ordering::Release);
+            held.store(false, Ordering::Release);
+            released.store(false, Ordering::Release);
+            let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
+                Ok(ticket) => ticket,
+                Err(error) => panic!("the run starts: {error}"),
+            };
+            assert!(until(|| held.load(Ordering::Acquire)), "the node is held");
+            config.graph.node_timing = timing;
+            if let Err(error) = scheduler.apply(&config, &one_level(4)) {
+                panic!("{error}");
+            }
+            released.store(true, Ordering::Release);
+            assert!(matches!(
+                me.wait(ticket),
+                Ok(RunWait::Finished(RunOutcome::Done))
+            ));
+            result(&registry, "task.graph.get", &args)
+        };
+        // Started off, turned on during the run: the run stays untimed, every node.
+        let graph = toggled(false, true);
+        assert!(
+            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            "{:?}",
+            graph.nodes
+        );
+        // Started on, turned off during the run: the run stays timed, every node.
+        let graph = toggled(true, false);
+        assert!(
+            graph.nodes.iter().all(|node| node.last_run_ns.is_some()),
+            "{:?}",
+            graph.nodes
+        );
+        // The next, off from its start: untimed.
+        run_once(&mut me, slot);
+        let graph: GraphReport = result(&registry, "task.graph.get", &args);
+        assert!(
+            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            "{:?}",
+            graph.nodes
+        );
         drop(me);
     });
 }

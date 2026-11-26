@@ -91,6 +91,10 @@ pub(crate) struct RunState {
     /// The nodes run and skipped in this run.
     pub(crate) nodes_run: AtomicU32,
     pub(crate) nodes_skipped: AtomicU32,
+    /// `task.node_timing`, read once at the start of the run and kept for all of it: a
+    /// change during a run takes effect at the next, so that a time is never of a run timed
+    /// in part.
+    pub(crate) timed: AtomicBool,
 }
 
 /// A slot of the table.
@@ -276,6 +280,7 @@ impl SlotState {
                 after: AtomicU64::new(0),
                 nodes_run: AtomicU32::new(0),
                 nodes_skipped: AtomicU32::new(0),
+                timed: AtomicBool::new(false),
             }),
             input: BoundedQueue::new(NonZeroUsize::MIN),
             reservation: AtomicU64::new(0),

@@ -42,7 +42,8 @@ pub struct GraphConfig {
     pub cost_learning_weight: f64,
     /// `task.cost_sample_period`: one batch timed out of this many when `node_timing` is off.
     pub cost_sample_period: u32,
-    /// `task.node_timing`: every batch timed (two reads of the clock), its overruns counted.
+    /// `task.node_timing`: every batch and every exclusive node timed (two reads of the
+    /// clock), the overruns counted, the time of each node kept; read by a run at its start.
     pub node_timing: bool,
     /// `task.panic.on_system`.
     pub panic_on_system: PanicPolicy,

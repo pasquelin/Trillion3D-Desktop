@@ -231,15 +231,20 @@ const fn priority_of(code: u8) -> JobPriority {
     }
 }
 
-/// The thermal level of a stored value; `None` for an absent fact.
-const fn thermal_of(code: u8) -> Option<ThermalLevel> {
-    match code {
-        1 => Some(ThermalLevel::Cool),
-        2 => Some(ThermalLevel::Warm),
-        3 => Some(ThermalLevel::Hot),
-        4 => Some(ThermalLevel::Overheat),
-        _ => None,
-    }
+/// Every thermal level, from the coolest.
+const THERMAL_LEVELS: [ThermalLevel; 4] = [
+    ThermalLevel::Cool,
+    ThermalLevel::Warm,
+    ThermalLevel::Hot,
+    ThermalLevel::Overheat,
+];
+
+/// The thermal level of a stored value, by `thermal_code` itself, the one place of the
+/// mapping; `None` for an absent fact.
+fn thermal_of(code: u8) -> Option<ThermalLevel> {
+    THERMAL_LEVELS
+        .into_iter()
+        .find(|level| thermal_code(Some(*level)) == code)
 }
 
 /// The state of energy last given (`Scheduler::set_energy_state`), for `task.topology.get`:
@@ -1582,5 +1587,26 @@ mod bound_tests {
         assert!(stops.contains(&TaskError::Stopping.to_string()), "{stops}");
         assert!(full.contains("is full"), "{full}");
         assert_ne!(stops, full);
+    }
+}
+
+#[cfg(test)]
+mod energy_tests {
+    use t3dd_topology::ThermalLevel;
+
+    use super::{THERMAL_LEVELS, thermal_code, thermal_of};
+
+    /// Each thermal level comes back from its stored value, in their order, and the value of
+    /// an absent fact is none.
+    #[test]
+    fn every_thermal_level_comes_back_from_its_value() {
+        for level in THERMAL_LEVELS {
+            assert_eq!(thermal_of(thermal_code(Some(level))), Some(level));
+        }
+        assert_eq!(thermal_of(thermal_code(None)), None);
+        let codes = THERMAL_LEVELS.map(|level| thermal_code(Some(level)));
+        assert!(codes.is_sorted(), "{codes:?}");
+        assert_eq!(THERMAL_LEVELS.first(), Some(&ThermalLevel::Cool));
+        assert_eq!(THERMAL_LEVELS.last(), Some(&ThermalLevel::Overheat));
     }
 }

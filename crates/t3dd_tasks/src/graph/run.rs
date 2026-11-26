@@ -238,6 +238,10 @@ pub(crate) fn start(
     run.ended_by.store(0, Ordering::Relaxed);
     run.nodes_run.store(0, Ordering::Relaxed);
     run.nodes_skipped.store(0, Ordering::Relaxed);
+    run.timed.store(
+        shared.graphs.tunables.node_timing.load(Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
     while state.input.pop().is_some() {}
     if let Some(input) = input
         && let Err(input) = state.input.push(input)
@@ -1119,6 +1123,9 @@ impl<'a> Exec<'a> {
             .as_ref()
             .is_some_and(|presence| !presence.is_present());
         if self.failed() || absent || state.suspended.load(Ordering::Relaxed) {
+            // No plan in this run, as `task.graph.get` reads it: the one of a run gone is not
+            // shown as this one's.
+            state.blocks.store(0, Ordering::Relaxed);
             self.end_node(node, false);
             return;
         }
@@ -1147,19 +1154,19 @@ impl<'a> Exec<'a> {
                 let plan = match std::panic::catch_unwind(AssertUnwindSafe(|| task.plan(&input))) {
                     Ok(plan) => plan,
                     Err(payload) => {
+                        state.blocks.store(0, Ordering::Relaxed);
                         self.caught_panic(node, payload.as_ref());
                         self.end_node(node, false);
                         return;
                     }
                 };
-                if plan.blocks == 0 {
-                    // A plan of nothing is the plan of this run, as `task.graph.get` reads it.
+                if plan.blocks == 0 || plan.blocks > MOST_BLOCKS {
+                    // A plan of nothing, or refused, is no plan of this run, as
+                    // `task.graph.get` reads it.
                     state.blocks.store(0, Ordering::Relaxed);
-                    self.end_node(node, false);
-                    return;
-                }
-                if plan.blocks > MOST_BLOCKS {
-                    self.fail(node, codes::GRAPH_TOO_LARGE);
+                    if plan.blocks > MOST_BLOCKS {
+                        self.fail(node, codes::GRAPH_TOO_LARGE);
+                    }
                     self.end_node(node, false);
                     return;
                 }
@@ -1355,7 +1362,8 @@ impl<'a> Exec<'a> {
         };
         let shared = self.shared;
         let ctx = self.node_context(node, spec.band, place, scratch);
-        let every = self.tunables.node_timing.load(Ordering::Relaxed);
+        // `task.node_timing` as the run read it at its start.
+        let every = self.state.run.timed.load(Ordering::Relaxed);
         let timed = every || {
             *self.sampler = self.sampler.wrapping_add(1);
             self.sampler.is_multiple_of(
@@ -1528,10 +1536,12 @@ impl<'a> Exec<'a> {
             zone.attach_text(spec.name);
             zone
         });
-        // Timed only while `task.node_timing` is on: two reads of the clock, none otherwise.
+        // Timed only while `task.node_timing` is on, as the run read it at its start: two
+        // reads of the clock, none otherwise.
         let began = self
-            .tunables
-            .node_timing
+            .state
+            .run
+            .timed
             .load(Ordering::Relaxed)
             .then(|| self.shared.clock.now());
         let has_input = self.state.run.port.load(Ordering::Relaxed) != NO_PORT;
@@ -1553,14 +1563,15 @@ impl<'a> Exec<'a> {
                 task.run(&ctx, &mut none)
             })))
         };
-        #[cfg(feature = "allocation-probe")]
-        crate::probe::close(probed, spec.name);
-        // The zone and the time cover the task alone, not what its outcome asks.
-        crate::probe::outside(|| drop(zone));
+        // The time, then the zone, cover the task alone, not what its outcome asks: the time
+        // neither the opening of the zone nor its end.
         if let (Some(began), Some(state)) = (began, body.state.get(node as usize)) {
             let took = self.shared.clock.now().saturating_since(began);
             state.run_ns.fetch_add(took.0, Ordering::Relaxed);
         }
+        #[cfg(feature = "allocation-probe")]
+        crate::probe::close(probed, spec.name);
+        crate::probe::outside(|| drop(zone));
         let is_final = body.final_node == Some(node);
         let outcome = match result {
             None => {
@@ -1655,23 +1666,23 @@ impl<'a> Exec<'a> {
         let mut overruns = 0_u32;
         // The plan and the time of each node in this run, kept for `task.graph.get`: written
         // here, once per node and per run, read off the frame.
-        let timing = self.tunables.node_timing.load(Ordering::Relaxed);
+        // Timed or not as the run read `task.node_timing` at its start, for all of it.
+        let timed = run.timed.load(Ordering::Relaxed);
         for state in body.state.iter() {
             let ran = state.batches.swap(0, Ordering::Relaxed);
             batches = batches.saturating_add(ran);
             overruns = overruns.saturating_add(state.overruns_run.swap(0, Ordering::Relaxed));
             state.last_batches.store(ran, Ordering::Relaxed);
-            if timing {
-                let took = state.run_ns.swap(0, Ordering::Relaxed);
-                state
-                    .last_ns
-                    .store(took.min(NOT_TIMED - 1), Ordering::Relaxed);
-            } else if state.last_ns.load(Ordering::Relaxed) != NOT_TIMED {
-                // Turned off: what a run timed in part summed is dropped, never added to the
-                // next one.
-                state.run_ns.store(0, Ordering::Relaxed);
-                state.last_ns.store(NOT_TIMED, Ordering::Relaxed);
-            }
+            // Only a timed run adds to the sum, and its end takes it back to zero: a run not
+            // timed finds it at zero and leaves it there.
+            state.last_ns.store(
+                if timed {
+                    state.run_ns.swap(0, Ordering::Relaxed).min(NOT_TIMED - 1)
+                } else {
+                    NOT_TIMED
+                },
+                Ordering::Relaxed,
+            );
         }
         let report = RunReport {
             steps,

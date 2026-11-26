@@ -51,8 +51,10 @@ pub struct NodeReading {
     pub access: AccessSet,
     /// Its successors, by rank.
     pub successors: Vec<NodeId>,
-    /// The plan of its last run, a parallel node: its blocks, 0 when it planned nothing or
-    /// never ran; its rows, when it gave them; the blocks of a batch.
+    /// The plan of its run under way or of its last, a parallel node: its blocks, 0 when it
+    /// planned nothing (suspended, absent, its plan empty, panicked or too large) or never
+    /// ran; its rows, when it gave them; the blocks of a batch — both none and 0 with no
+    /// block.
     pub plan_blocks: u32,
     /// See `plan_blocks`.
     pub plan_rows: Option<u32>,
@@ -61,7 +63,8 @@ pub struct NodeReading {
     /// The batches it ran in the last run ended.
     pub last_batches: u32,
     /// Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,
-    /// summed; `None` when `task.node_timing` was off.
+    /// summed; 0 when it did not run in it (suspended, absent, its plan empty); `None` when
+    /// `task.node_timing` was off at the start of that run.
     pub last_run_ns: Option<u64>,
     /// The cost learnt per row, in nanoseconds; 0: not learnt.
     pub cost_per_row_ns: f64,
@@ -224,14 +227,20 @@ impl Scheduler {
             .enumerate()
             .map(|(rank, (node, state))| {
                 let rank = u32::try_from(rank).unwrap_or(u32::MAX);
-                // The plan of a parallel node, as its last planning posed it; none otherwise.
-                let (plan_blocks, plan_rows, batch_blocks) = match node.task {
-                    NodeTask::Parallel(_) => (
-                        state.blocks.load(Ordering::Relaxed),
+                // The plan of a parallel node, as its last planning posed it; none otherwise,
+                // nor when it planned nothing: its rows and its batch are then of a plan gone.
+                let blocks = match node.task {
+                    NodeTask::Parallel(_) => state.blocks.load(Ordering::Relaxed),
+                    NodeTask::Exclusive(_) | NodeTask::Milestone => 0,
+                };
+                let (plan_blocks, plan_rows, batch_blocks) = if blocks > 0 {
+                    (
+                        blocks,
                         Some(state.rows.load(Ordering::Relaxed)).filter(|rows| *rows != u32::MAX),
                         state.batch.load(Ordering::Relaxed),
-                    ),
-                    NodeTask::Exclusive(_) | NodeTask::Milestone => (0, None, 0),
+                    )
+                } else {
+                    (0, None, 0)
                 };
                 NodeReading {
                     rank: NodeRank(rank),

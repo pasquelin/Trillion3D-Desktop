@@ -98,18 +98,21 @@ fn plan_of_facts(view: &FactView<'_>) -> WorkerPlan {
         .unsigned(OCCUPIED_UNITS)
         .and_then(|units| u32::try_from(units).ok())
         .unwrap_or(0);
-    let topology = topology_of_facts(view).or_else(|| {
-        CpuTopology::from_description(&TopologyDescription::of_levels(
-            vec![LevelDescription::cores("unnamed", 1)],
-            0,
-            0,
-        ))
-        .ok()
-    });
+    let topology = topology_of_facts(view).or_else(least_machine);
     match topology {
         Some(topology) => plan_workers(&topology, occupying, &WorkerRules::default()),
         None => least_plan(),
     }
+}
+
+/// The least machine: one level of one unit, when the facts describe none.
+fn least_machine() -> Option<CpuTopology> {
+    CpuTopology::from_description(&TopologyDescription::of_levels(
+        vec![LevelDescription::cores("unnamed", LEAST_MACHINE_CORES)],
+        0,
+        0,
+    ))
+    .ok()
 }
 
 /// The units of the least machine: one.
@@ -120,9 +123,12 @@ const LEAST_MACHINE_UNITS: u32 = 1;
 /// unit.
 const LEAST_MACHINE_WORKERS: u32 = 1;
 
+/// The cores of the least machine, as `LevelDescription::cores` takes them.
+const LEAST_MACHINE_CORES: u16 = 1;
+
 /// The plan of the least machine, written out for the one case where even its description
-/// is refused: what `plan_workers` gives on one level of one unit, without placing anyone
-/// (a test keeps the two equal).
+/// is refused: the numbers `plan_workers` gives on one level of one unit, without placing
+/// anyone (a test keeps the numbers equal).
 fn least_plan() -> WorkerPlan {
     WorkerPlan {
         frame: LEAST_MACHINE_WORKERS,
@@ -855,7 +861,9 @@ pub struct TaskSettings {
               sources = "project", writer = author)]
     pub counters: bool,
 
-    /// Whether every batch is timed: on for development, off in a shipped game.
+    /// Whether every batch and every exclusive node is timed, and `task.graph.get` gives the
+    /// time of each node; a run keeps what it read at its start: on for development, off in a
+    /// shipped game.
     #[setting(default = by_host(development = true, shipped = false), machine = none,
               origin = "reasoning: it depends on the profile of launch, not on the hardware",
               sources = "project, session", writer = author)]
@@ -1715,11 +1723,7 @@ mod tests {
     /// level of one unit.
     #[test]
     fn the_least_plan_is_the_rule_on_one_unit() {
-        let Ok(one) = CpuTopology::from_description(&TopologyDescription::of_levels(
-            vec![LevelDescription::cores("unnamed", 1)],
-            0,
-            0,
-        )) else {
+        let Some(one) = least_machine() else {
             panic!("the least machine is described");
         };
         let rule = plan_workers(&one, 0, &WorkerRules::default());
