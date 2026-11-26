@@ -56,7 +56,7 @@ Règles qui s'appliquent à tout ce qui suit :
 
 - **DEC-107** : aucun lot d'un design ne part avant que ce design porte `Statut : VALIDÉ`.
   Un lot qui dépend d'un lot d'un autre design attend en plus la fusion de ce lot.
-- **DEC-106** : jamais plus de cinq sous-agents en même temps — implémenteurs, agents de
+- **DEC-238** (remplace DEC-106) : jamais plus de huit sous-agents en même temps — implémenteurs, agents de
   mesures, de conformité, relecteurs compris.
 - **DEC-082, DEC-089** : un arbre part du dernier `develop` ; un lot qui ne dépend pas du
   code du précédent n'attend pas sa relecture ; les lots se fusionnent un à un ; seuls la
