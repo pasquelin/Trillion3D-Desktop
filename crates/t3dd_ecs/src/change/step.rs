@@ -310,8 +310,9 @@ impl RunVersions {
     }
 
     /// Registers the node of `rewind`, once (a node binds to its world alone): at its
-    /// binding, out of a frame. The nodes gone are forgotten only when the list is full,
-    /// before it grows: one registration costs O(1), amortised. `Busy` while the list is read.
+    /// binding, out of a frame. The nodes gone are forgotten only when the list is full, and
+    /// the list then keeps room for as many again as it holds: one registration costs O(1),
+    /// amortised, however few were gone. `Busy` while the list is read.
     pub(crate) fn register(&self, rewind: &Arc<NodeRewind>) -> Result<(), EcsError> {
         if rewind.registered.load(Ordering::Acquire) {
             return Ok(());
@@ -319,6 +320,8 @@ impl RunVersions {
         let mut rewinds = self.rewinds.try_borrow_mut().map_err(|_| EcsError::Busy)?;
         if rewinds.len() == rewinds.capacity() {
             rewinds.retain(|kept| kept.strong_count() > 0);
+            let kept = rewinds.len();
+            rewinds.reserve(kept.max(1));
         }
         rewinds.push(Arc::downgrade(rewind));
         rewind.registered.store(true, Ordering::Release);

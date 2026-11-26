@@ -225,6 +225,13 @@ pub(crate) struct SystemNode<B: SystemBody> {
 }
 
 impl<B: SystemBody> SystemNode<B> {
+    /// The step it asked to be called back at, `NO_DEADLINE` for none: one read.
+    fn deadline_now(&self) -> u64 {
+        self.deadline
+            .as_ref()
+            .map_or(NO_DEADLINE, |cell| cell.load(Ordering::Acquire))
+    }
+
     /// Whether the system has something to do at `version`: its activation, then one read per
     /// type, resource or event it reads.
     fn due(&self, share: &StorageShare, last: Option<u64>) -> bool {
@@ -234,11 +241,7 @@ impl<B: SystemBody> SystemNode<B> {
         match self.activation {
             Activation::Always | Activation::EveryStep => return true,
             Activation::AtDeadline => {
-                let deadline = self
-                    .deadline
-                    .as_ref()
-                    .map_or(NO_DEADLINE, |cell| cell.load(Ordering::Acquire));
-                if deadline <= share.cells.run_versions.steps() {
+                if self.deadline_now() <= share.cells.run_versions.steps() {
                     return true;
                 }
             }
@@ -361,10 +364,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             }
             state.began = true;
         }
-        let deadline = self
-            .deadline
-            .as_ref()
-            .map_or(NO_DEADLINE, |cell| cell.load(Ordering::Acquire));
+        let deadline = self.deadline_now();
         state.before = Some(Before {
             seen: state.seen,
             deadline,

@@ -223,11 +223,12 @@ pub(crate) trait EventRing: Any + Send + Sync {
     fn retire_graph_readers(&mut self, graph: u8, keep: &dyn Fn(u32, &'static str) -> bool);
     /// Whether the reader of rank `rank` lives with the generation `generation`.
     fn reader_lives(&self, rank: u32, generation: u32) -> bool;
-    /// The cursor of the reader of rank `rank`.
-    fn cursor(&self, rank: u32) -> Option<u64>;
-    /// Puts the cursor of the reader of rank `rank` back to `cursor`: a run that failed reads
-    /// again what it had read.
-    fn set_cursor(&self, rank: u32, cursor: u64);
+    /// The cursor of the reader of rank `rank`, while it lives with the generation
+    /// `generation`.
+    fn cursor(&self, rank: u32, generation: u32) -> Option<u64>;
+    /// Puts the cursor of the reader of rank `rank` back to `cursor`, while it lives with the
+    /// generation `generation`: a run that failed reads again what it had read.
+    fn set_cursor(&self, rank: u32, generation: u32, cursor: u64);
     /// Calls `f` with each event kept from `cursor` on, with its number; returns the number
     /// after the last and the events lost before the first kept.
     fn read(&self, cursor: u64, f: &mut dyn FnMut(u64, &dyn Reflect)) -> (u64, u64);
@@ -315,6 +316,13 @@ impl<E: Reflected> Ring<E> {
         let number = self.next;
         self.next = self.next.saturating_add(1);
         Ok(number)
+    }
+
+    /// The reader of rank `rank`, while it lives with the generation `generation`: retired,
+    /// or its place given to another, it is not found.
+    fn live_reader(&self, rank: u32, generation: u32) -> Option<&Reader> {
+        let reader = self.readers.get(usize::try_from(rank).ok()?)?;
+        (reader.owner != ReaderOwner::Free && reader.generation == generation).then_some(reader)
     }
 
     /// The oldest number kept: the first of the queue after the head, the oldest one (a queue
@@ -444,28 +452,20 @@ impl<E: Reflected> EventRing for Ring<E> {
     }
 
     fn reader_lives(&self, rank: u32, generation: u32) -> bool {
-        usize::try_from(rank)
-            .ok()
-            .and_then(|rank| self.readers.get(rank))
-            .is_some_and(|reader| {
-                reader.owner != ReaderOwner::Free && reader.generation == generation
-            })
+        self.live_reader(rank, generation).is_some()
     }
 
     fn read(&self, cursor: u64, f: &mut dyn FnMut(u64, &dyn Reflect)) -> (u64, u64) {
         self.read_typed(cursor, &mut |number, value| f(number, value))
     }
 
-    fn cursor(&self, rank: u32) -> Option<u64> {
-        let reader = self.readers.get(usize::try_from(rank).ok()?)?;
-        Some(reader.cursor.load(Ordering::Acquire))
+    fn cursor(&self, rank: u32, generation: u32) -> Option<u64> {
+        self.live_reader(rank, generation)
+            .map(|reader| reader.cursor.load(Ordering::Acquire))
     }
 
-    fn set_cursor(&self, rank: u32, cursor: u64) {
-        if let Some(reader) = usize::try_from(rank)
-            .ok()
-            .and_then(|rank| self.readers.get(rank))
-        {
+    fn set_cursor(&self, rank: u32, generation: u32, cursor: u64) {
+        if let Some(reader) = self.live_reader(rank, generation) {
             reader.cursor.store(cursor, Ordering::Release);
         }
     }
@@ -609,11 +609,9 @@ impl EventCells {
     /// The cursor of `reader`, while it lives: what a plan keeps, to take it back if its run
     /// fails (amendment 24 point 15).
     pub(crate) fn reader_cursor(&self, reader: EventReaderId) -> Result<Option<u64>, EcsError> {
-        let ring = self.ring(reader.event)?;
-        Ok(ring
-            .reader_lives(reader.rank, reader.generation)
-            .then(|| ring.cursor(reader.rank))
-            .flatten())
+        Ok(self
+            .ring(reader.event)?
+            .cursor(reader.rank, reader.generation))
     }
 
     /// Puts the cursor of `reader` back to `cursor`, while it lives.
@@ -622,10 +620,8 @@ impl EventCells {
         reader: EventReaderId,
         cursor: u64,
     ) -> Result<(), EcsError> {
-        let ring = self.ring(reader.event)?;
-        if ring.reader_lives(reader.rank, reader.generation) {
-            ring.set_cursor(reader.rank, cursor);
-        }
+        self.ring(reader.event)?
+            .set_cursor(reader.rank, reader.generation, cursor);
         Ok(())
     }
 
