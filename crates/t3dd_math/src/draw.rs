@@ -16,7 +16,7 @@
 
 /// Fixed (standard): the four 32-bit words of a block of Philox 4×32, its counter and its
 /// output.
-const BLOCK_WORDS: usize = 4;
+pub const BLOCK_WORDS: usize = 4;
 /// Fixed (standard): the multiplier of the first product of a round of Philox 4×32, the
 /// published one.
 const MULTIPLIER_0: u32 = 0xD251_1F53;

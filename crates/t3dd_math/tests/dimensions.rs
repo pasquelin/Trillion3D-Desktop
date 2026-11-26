@@ -1,5 +1,6 @@
-//! The ten public dimensions of the crate keep their values: another crate writes the type of
-//! an array with them, so a change here is a change of every such type.
+//! The ten public dimensions of the crate, and the words of a block of its generator, keep
+//! their values: another crate writes the type of an array with them, so a change here is a
+//! change of every such type.
 
 use t3dd_math::{
     AFFINE_COLUMNS, AFFINE_TERMS, AXES, FRUSTUM_PLANES, MAT3_TERMS, MAT4_TERMS, PLANE_TERMS,
@@ -33,4 +34,13 @@ fn dimensions_are_the_lengths_of_the_public_arrays() {
     );
     assert_eq!(t3dd_math::WorldPosition::ORIGIN.to_array().len(), AXES);
     assert_eq!(t3dd_math::Frustum::default().planes.len(), FRUSTUM_PLANES);
+}
+
+#[test]
+fn a_block_of_the_generator_keeps_its_words() {
+    assert_eq!(t3dd_math::draw::BLOCK_WORDS, 4);
+    assert_eq!(
+        t3dd_math::draw::block(0, 0).len(),
+        t3dd_math::draw::BLOCK_WORDS
+    );
 }

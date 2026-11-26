@@ -10,8 +10,8 @@ use crate::fixed::HALF;
 use crate::stored::{Mat4, Vec4};
 use crate::transcendental;
 
-/// Fixed (math): the fourth coordinate of clip space is the distance in front of the camera,
-/// minus the depth of view space, since the camera looks along −z.
+/// Fixed (math): the fourth coordinate of clip space is minus the depth of view space, the
+/// distance in front of a camera that looks along −z (the engine's frame).
 const CLIP_W_PER_VIEW_Z: f32 = -1.0;
 
 /// A perspective projection without a far plane, depth reversed.
