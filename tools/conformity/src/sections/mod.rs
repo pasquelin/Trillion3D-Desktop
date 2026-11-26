@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::crate_map::CRATE_TABLE;
 use crate::repository::{Content, Repository};
+use crate::words::Words;
 use crate::{CHECK_DEFECT, FileFingerprint, Finding, Section, Severity};
 
 /// How many files a thread takes from the list at a time: few enough that the threads end
@@ -174,6 +175,8 @@ fn pass(repository: &Repository, setup: &Setup, found: &mut Found) -> Gathered {
                 let next = &next;
                 scope.spawn(move || {
                     let mut done = Vec::new();
+                    // The buffers the vocabulary cuts identifiers into, kept for the thread.
+                    let mut words = Words::default();
                     loop {
                         let batch = next.fetch_add(1, Ordering::Relaxed);
                         if batch >= batches {
@@ -184,7 +187,14 @@ fn pass(repository: &Repository, setup: &Setup, found: &mut Found) -> Gathered {
                         let start = batch * FILES_PER_BATCH;
                         let end = (start + FILES_PER_BATCH).min(repository.files.len());
                         for place in start..end {
-                            one_file(repository, setup, place, &mut found, &mut gathered);
+                            one_file(
+                                repository,
+                                setup,
+                                place,
+                                &mut found,
+                                &mut gathered,
+                                &mut words,
+                            );
                         }
                         gathered.found = found.list;
                         done.push((batch, gathered));
@@ -238,6 +248,7 @@ fn one_file(
     place: usize,
     found: &mut Found,
     gathered: &mut Gathered,
+    words: &mut Words,
 ) {
     let Some(file) = repository.files.get(place) else {
         return;
@@ -298,7 +309,7 @@ fn one_file(
                         gate.file(file, text, &mut gathered.gate);
                     }
                 }
-                Section::Vocabulary => vocabulary::file(file, text, found),
+                Section::Vocabulary => vocabulary::file(file, text, found, words),
                 Section::CleanCode => {
                     if let Some(clean_code) = &setup.clean_code {
                         clean_code.file(repository, file, text, found, &mut gathered.clean_code);

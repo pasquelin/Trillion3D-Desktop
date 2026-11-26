@@ -191,6 +191,18 @@ pub fn with_rust_file<T>(file: &Path, read: impl FnOnce(&syn::File) -> T) -> Res
     drawn
 }
 
+/// What `read` draws from `text`, read as tokens of Rust. The tokens are let go before this
+/// returns, read or not, and so is what `proc-macro2` keeps on this thread for their positions,
+/// as [`with_rust_file`] does for a tree.
+pub fn with_tokens<T>(
+    text: &str,
+    read: impl FnOnce(proc_macro2::TokenStream) -> T,
+) -> std::result::Result<T, proc_macro2::LexError> {
+    let drawn = text.parse::<proc_macro2::TokenStream>().map(read);
+    proc_macro2::extra::invalidate_current_thread_spans();
+    drawn
+}
+
 /// The names of the traits `items` define without making them public, modules included.
 fn private_traits_of(items: &[Item], names: &mut Vec<String>) {
     for item in items {
@@ -705,6 +717,22 @@ mod tests {
             .map(|exposed| (exposed.item, exposed.line))
             .collect();
         assert_eq!(lines, [("fn one".to_owned(), 3), ("fn two".to_owned(), 5)]);
+        Ok(())
+    }
+
+    /// A private trait defined in a file read after one of its implementations still leaves
+    /// that implementation out: each file is read once (fifth review of LT4, T1).
+    #[test]
+    fn a_private_trait_read_after_its_implementation_leaves_it_out() -> Result<()> {
+        let directory = TemporaryDirectory::create("math-api-order")?;
+        directory.write(
+            "a.rs",
+            "pub struct Mine;\nimpl Inner for Mine { type Raw = glam::Vec3; }\n",
+        )?;
+        directory.write("b.rs", "trait Inner { type Raw; }\n")?;
+        let report = check(directory.path())?;
+        assert_eq!(report.files, 2);
+        assert_eq!(report.exposed, Vec::<Exposed>::new());
         Ok(())
     }
 

@@ -22,7 +22,7 @@ use crate::vocabulary_patterns::{
     CONTAINED_ROOTS, LEADING_ROOTS, PATTERNS_FILE, REFUSED_NAME, SHARED_UNIT, SHARED_UNIT_PLURAL,
     SHARED_UNIT_SYSTEM_WORDS,
 };
-use crate::words::{Joined, Word, identifiers, words};
+use crate::words::{Words, identifiers};
 
 /// The extensions of the code the section reads, written in lower case: Rust, Slang, TOML,
 /// and the languages the section of the languages refuses.
@@ -58,8 +58,8 @@ fn lines_read(file: &File) -> bool {
 }
 
 /// Refuses the names `file` holds, in its path, and in `text`, its text, when the section reads
-/// it.
-pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
+/// it. `words` is the buffer the identifiers are cut into, kept by the thread that reads.
+pub fn file(file: &File, text: Option<&str>, found: &mut Found, words: &mut Words) {
     if file.path == PATTERNS_FILE {
         return;
     }
@@ -67,13 +67,13 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
     if let Some(text) = text
         && lines_read(file)
     {
-        text_of_file(file, text, found);
+        text_of_file(file, text, found, words);
     }
     let named = !(file.under(DOCS)
         || (file.under(BENCH) && file.extension() == Some(SHEET_EXTENSION))
         || in_bench_results(&file.path))
         || manual;
-    if named && let Some(word) = refused(&file.path, Reading::Name) {
+    if named && let Some(word) = refused(&file.path, Reading::Name, words) {
         found.error(
             "refused-name-in-path",
             &file.path,
@@ -83,10 +83,10 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
     }
     if let Some(text) = text {
         if is_manifest(file.name()) {
-            package_name(file, text, found);
+            package_name(file, text, found, words);
         }
         if file.path == CRATE_TABLE {
-            crate_names(file, text, found);
+            crate_names(file, text, found, words);
         }
     }
 }
@@ -99,12 +99,12 @@ fn is_code(file: &File) -> bool {
 }
 
 /// Refuses each line of `text`, the text of `file`, that holds a refused name.
-fn text_of_file(file: &File, text: &str, found: &mut Found) {
+fn text_of_file(file: &File, text: &str, found: &mut Found, words: &mut Words) {
     if !may_hold_a_name(text) {
         return;
     }
     for (number, line) in numbered_lines(text) {
-        if let Some(word) = refused(line, Reading::Text) {
+        if let Some(word) = refused(line, Reading::Text, words) {
             found.error(
                 "refused-name",
                 &file.path,
@@ -133,13 +133,13 @@ fn may_hold_a_name(text: &str) -> bool {
 }
 
 /// Refuses the name of the package of a manifest, `text`, read as a name.
-fn package_name(file: &File, text: &str, found: &mut Found) {
+fn package_name(file: &File, text: &str, found: &mut Found, words: &mut Words) {
     let Ok(document) = Document::read(text) else {
         return;
     };
     if let Some(entry) = document.entry(&["package", "name"])
         && let Value::Text(name) = &entry.value
-        && let Some(word) = refused(name, Reading::Name)
+        && let Some(word) = refused(name, Reading::Name, words)
     {
         found.error(
             "refused-name-in-package",
@@ -151,9 +151,9 @@ fn package_name(file: &File, text: &str, found: &mut Found) {
 }
 
 /// Refuses the name of each crate of the table, `text`, its first column, read as a name.
-fn crate_names(file: &File, text: &str, found: &mut Found) {
+fn crate_names(file: &File, text: &str, found: &mut Found, words: &mut Words) {
     for row in table_rows(text) {
-        if let Some(word) = refused(row.name, Reading::Name) {
+        if let Some(word) = refused(row.name, Reading::Name, words) {
             found.error(
                 "refused-name-in-crate-table",
                 &file.path,
@@ -164,8 +164,8 @@ fn crate_names(file: &File, text: &str, found: &mut Found) {
     }
 }
 
-/// The first refused identifier of `text`, if any.
-fn refused(text: &str, reading: Reading) -> Option<String> {
+/// The first refused identifier of `text`, if any; each identifier is cut into `words`.
+fn refused(text: &str, reading: Reading, words: &mut Words) -> Option<String> {
     if reading == Reading::Name
         && let Some(found) = refused_unit_name(text)
     {
@@ -173,56 +173,56 @@ fn refused(text: &str, reading: Reading) -> Option<String> {
     }
     identifiers(text)
         .map(|(_, identifier)| identifier)
-        .find(|identifier| refused_identifier(identifier, reading))
+        .find(|identifier| refused_identifier(identifier, reading, words))
         .map(str::to_owned)
 }
 
 /// Whether `identifier` holds a refused root, or names the system that shares its name with a
 /// unit.
-fn refused_identifier(identifier: &str, reading: Reading) -> bool {
-    let found = words(identifier);
-    // The words are joined once for the identifier; each place reads a slice of them.
-    let all = Joined::of(&found);
-    (0..found.len()).any(|at| {
-        let joined = all.from(at);
-        let word = found.get(at).map_or("", |word| word.text.as_str());
+fn refused_identifier(identifier: &str, reading: Reading, words: &mut Words) -> bool {
+    // The words are cut once for the identifier, into buffers that keep their room; each place
+    // reads a slice of them.
+    words.fill(identifier);
+    let words = &*words;
+    (0..words.count()).any(|at| {
+        let joined = words.after_word(at);
+        let word = words.word(at);
         // A contained root is refused where it starts inside the word, the words glued to it by
         // a capital joined (`GU` + `Object`), never across `_` or `-` (`menu_class` is two
         // words); and where it starts the word, the words after it joined across anything (a
         // root cut by `_`). Its first place in the glued words suffices: if it starts past the
         // word, none starts within it.
-        let glued = all.glued(at);
+        let glued = words.glued(at);
         let contained = CONTAINED_ROOTS.iter().any(|root| {
             glued.find(root).is_some_and(|start| start < word.len()) || joined.starts_with(root)
         });
         let leading = LEADING_ROOTS.iter().any(|root| joined.starts_with(root));
         let refused =
-            contained || leading || (reading == Reading::Text && system_of_unit(&found, &all, at));
+            contained || leading || (reading == Reading::Text && system_of_unit(words, at));
         refused && !admitted(word, joined)
     })
 }
 
-/// Whether the word at `at` of `found` names, in a text, the system that shares its name with
+/// Whether the word at `at` of `words` names, in a text, the system that shares its name with
 /// a unit: the name followed by more letters in the word, the name or its plural followed by a
 /// word of the system, or the name followed by a word joined by its capital.
-fn system_of_unit(found: &[Word], all: &Joined, at: usize) -> bool {
-    let Some(word) = found.get(at) else {
+fn system_of_unit(words: &Words, at: usize) -> bool {
+    if at >= words.count() {
         return false;
-    };
-    let text = word.text.as_str();
-    let next = found.get(at + 1);
+    }
+    let text = words.word(at);
     let glued = text.starts_with(SHARED_UNIT) && text != SHARED_UNIT && text != SHARED_UNIT_PLURAL;
     let ends_with_name = text.ends_with(SHARED_UNIT) || text.ends_with(SHARED_UNIT_PLURAL);
     let followed_by_system = ends_with_name && {
-        let rest = all.from(at + 1);
+        let rest = words.after_word(at + 1);
         SHARED_UNIT_SYSTEM_WORDS
             .iter()
             .any(|system| rest.starts_with(system))
     };
+    let next = words.word(at + 1);
     let joined_by_capital = text == SHARED_UNIT
-        && next.is_some_and(|next| {
-            next.joined_by_case && next.text.bytes().all(|byte| byte.is_ascii_alphabetic())
-        });
+        && words.joined_by_case(at + 1)
+        && next.bytes().all(|byte| byte.is_ascii_alphabetic());
     glued || followed_by_system || joined_by_capital
 }
 
@@ -261,6 +261,11 @@ fn admitted(word: &str, joined: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first refused identifier of `text`, cut into buffers of its own.
+    fn refused_alone(text: &str, reading: Reading) -> Option<String> {
+        refused(text, reading, &mut Words::default())
+    }
     use crate::vocabulary_patterns::pattern;
 
     /// The root at `index`, from the patterns.
@@ -284,12 +289,12 @@ mod tests {
             format!("x{first}s"),
             format!("my_{}", capital(first)),
         ] {
-            assert!(refused(&text, Reading::Text).is_some(), "{text}");
+            assert!(refused_alone(&text, Reading::Text).is_some(), "{text}");
         }
         // A root split by separators is found by joining the words.
         let (head, tail) = first.split_at(2);
-        assert!(refused(&format!("{head}_{tail}"), Reading::Text).is_some());
-        assert!(refused("plain words, nothing refused", Reading::Text).is_none());
+        assert!(refused_alone(&format!("{head}_{tail}"), Reading::Text).is_some());
+        assert!(refused_alone("plain words, nothing refused", Reading::Text).is_none());
     }
 
     #[test]
@@ -297,14 +302,14 @@ mod tests {
         let leading = root(CONTAINED_ROOTS.len());
         let (letters, digit) = leading.split_at(2);
         assert!(
-            refused(
+            refused_alone(
                 &format!("{}{digit}", letters.to_ascii_uppercase()),
                 Reading::Text
             )
             .is_some()
         );
-        assert!(refused(&format!("{letters}_{digit}"), Reading::Text).is_some());
-        assert!(refused(&format!("bl{letters}{digit}"), Reading::Text).is_none());
+        assert!(refused_alone(&format!("{letters}_{digit}"), Reading::Text).is_some());
+        assert!(refused_alone(&format!("bl{letters}{digit}"), Reading::Text).is_none());
     }
 
     #[test]
@@ -316,7 +321,7 @@ mod tests {
             plural.to_owned(),
             format!("{plural}_per_watt"),
         ] {
-            assert!(refused(&text, Reading::Text).is_none(), "{text}");
+            assert!(refused_alone(&text, Reading::Text).is_none(), "{text}");
         }
         for text in [
             format!("{name}_{system}"),
@@ -324,13 +329,13 @@ mod tests {
             format!("{name}surface"),
             format!("L{}X", &name[1..]),
         ] {
-            assert!(refused(&text, Reading::Text).is_some(), "{text}");
+            assert!(refused_alone(&text, Reading::Text).is_some(), "{text}");
         }
         for path in [
             format!("src/{plural}.rs"),
             format!("src/{plural}_per_watt.rs"),
         ] {
-            assert!(refused(&path, Reading::Name).is_none(), "{path}");
+            assert!(refused_alone(&path, Reading::Name).is_none(), "{path}");
         }
         for path in [
             format!("src/{name}.rs"),
@@ -339,7 +344,7 @@ mod tests {
             format!("src/{plural}_{system}.rs"),
             format!("vo{name}.rs"),
         ] {
-            assert!(refused(&path, Reading::Name).is_some(), "{path}");
+            assert!(refused_alone(&path, Reading::Name).is_some(), "{path}");
         }
     }
 }

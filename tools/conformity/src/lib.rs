@@ -200,9 +200,9 @@ impl Report {
         self.errors().next().is_none()
     }
 
-    /// Whether the check stopped on a defect of the tool somewhere: a file was left unchecked by
-    /// a section, so the verdict is a failure of the tool. Its fingerprints lack nothing unless
-    /// a thread was lost ([`Report::lost_files`]).
+    /// Whether the check stopped on a defect of the tool somewhere: a file, or the files of a
+    /// thread lost outside a section, was left unchecked, so the verdict is a failure of the
+    /// tool. Its fingerprints lack nothing unless a thread was lost ([`Report::lost_files`]).
     pub fn defective(&self) -> bool {
         self.findings
             .iter()
