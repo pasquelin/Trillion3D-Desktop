@@ -487,7 +487,7 @@ fn faults_after_the_first_of_a_code_allocate_nothing() {
         let mut input: Option<Box<dyn RunInput>> = Some(Box::new(Track::default()));
         let mut base = VersionBase(0);
         // One lot of one step, failing as `at` says: how it ended.
-        let mut lot = |harness: &mut Harness, at: u8| {
+        let mut lot = |at: u8| {
             let Some(mut taken) = input.take() else {
                 panic!("the input is lost");
             };
@@ -499,37 +499,33 @@ fn faults_after_the_first_of_a_code_allocate_nothing() {
             input = Some(back.input);
             back.outcome
         };
-        // The node and the code a lot that fails as `at` says ends with.
-        let expected = |at: u8| match at {
-            WHOLE_NEW => ("whole", NEW_CODE),
-            BLOCKS_NEW => ("blocks", NEW_CODE),
-            WHOLE_LISTED => ("whole", graph_codes::INPUT_BUSY),
-            _ => ("blocks", graph_codes::INPUT_BUSY),
-        };
-        let faults = [WHOLE_NEW, BLOCKS_NEW, WHOLE_LISTED, BLOCKS_LISTED];
+        // Each kind of fault: what `FAULT_AT` says, the node and the code the lot ends with.
+        let faults = [
+            (WHOLE_NEW, "whole", NEW_CODE),
+            (BLOCKS_NEW, "blocks", NEW_CODE),
+            (WHOLE_LISTED, "whole", graph_codes::INPUT_BUSY),
+            (BLOCKS_LISTED, "blocks", graph_codes::INPUT_BUSY),
+        ];
         // Warmed by lots that end well, then by one fault of each kind: the first one of the
         // new code names it (amendment 18 point 8), once for the life of the process.
         for _ in 0..20 {
-            assert_eq!(lot(&mut harness, NO_FAULT), RunOutcome::Done);
+            assert_eq!(lot(NO_FAULT), RunOutcome::Done);
         }
-        for at in faults {
-            let _ = lot(&mut harness, at);
+        for (at, _, _) in faults {
+            let _ = lot(at);
         }
         let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
         for round in 0..FAULTS_IN_A_ROW {
-            let at = faults[round % faults.len()];
-            let (node, code) = expected(at);
-            match lot(&mut harness, at) {
-                RunOutcome::Failed {
-                    node: failed,
-                    code: given,
-                } if failed == node && given == code => {}
-                other => panic!("the lot of the fault {at} ended {other:?}"),
-            }
+            let (at, node, code) = faults[round % faults.len()];
+            assert_eq!(
+                lot(at),
+                RunOutcome::Failed { node, code },
+                "the lot of the fault {at}"
+            );
         }
         let allocated = window.allocated_bytes();
         // The graph still ends well after its faults.
-        assert_eq!(lot(&mut harness, NO_FAULT), RunOutcome::Done);
+        assert_eq!(lot(NO_FAULT), RunOutcome::Done);
         allocated
     });
     assert_eq!(
