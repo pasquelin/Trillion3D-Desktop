@@ -27,11 +27,16 @@
 //! derivation compiles too; this file holds the search.
 
 pub(crate) use crate::pattern_syntax::compile;
-use crate::pattern_syntax::{CompiledPattern, Inst, PROGRAM_CAPACITY, Shorthand};
-pub use crate::pattern_syntax::{PatternError, pattern_is_supported};
+use crate::pattern_syntax::{BuildSetting, CompiledPattern, Inst, Shorthand};
+pub use crate::pattern_syntax::{
+    DEFAULT_PATTERN_INTERVAL_CAPACITY, DEFAULT_PATTERN_PROGRAM_CAPACITY, PATTERN_INTERVAL_CAPACITY,
+    PATTERN_INTERVAL_CAPACITY_MAX, PATTERN_INTERVAL_CAPACITY_MIN, PATTERN_PROGRAM_CAPACITY,
+    PATTERN_PROGRAM_CAPACITY_MAX, PATTERN_PROGRAM_CAPACITY_MIN, PatternError, pattern_is_supported,
+};
 
-/// The characters `.` does not match, and that end a line in the syntax of the pattern:
-/// line feed, carriage return, line separator, paragraph separator.
+/// Fixed (standard): the characters `.` does not match, and that end a line in the syntax of
+/// the pattern (ECMAScript, which JSON Schema takes): line feed, carriage return, line
+/// separator, paragraph separator.
 const LINE_TERMINATORS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
 
 /// The white space of `\s`, as the syntax of the pattern defines it: tab, line feed, line
@@ -61,6 +66,7 @@ impl Shorthand {
         }
     }
 
+    /// Fixed (structure): every shorthand, one per variant.
     const ALL: [Shorthand; 3] = [Self::Digit, Self::Word, Self::Space];
 }
 
@@ -177,8 +183,8 @@ fn new_round(round: &mut u32, current: &mut Threads, next: &mut Threads) {
     *round = match round.checked_add(1) {
         Some(following) if following < UNMARKED => following,
         _ => {
-            current.seen = [UNMARKED; PROGRAM_CAPACITY];
-            next.seen = [UNMARKED; PROGRAM_CAPACITY];
+            current.seen = [UNMARKED; PATTERN_PROGRAM_CAPACITY];
+            next.seen = [UNMARKED; PATTERN_PROGRAM_CAPACITY];
             0
         }
     };
@@ -220,14 +226,41 @@ fn verdict(
     }
 }
 
-/// The most patterns a walk on the stack keeps compiled at once.
-const KEPT_PATTERNS: usize = 4;
+/// Setting default (reflect.pattern.kept_on_stack): the patterns a walk on the stack keeps
+/// compiled at once (docs/design/ecs.md, amendment 5 point 6), when the variable of the build
+/// `T3DD_REFLECT_PATTERN_KEPT_ON_STACK` is not set.
+pub const DEFAULT_PATTERN_KEPT_ON_STACK: usize = 4;
+
+/// Setting bound (reflect.pattern.kept_on_stack): the least, one pattern kept
+/// (docs/design/ecs.md, amendment 25 point 10).
+pub const PATTERN_KEPT_ON_STACK_MIN: usize = 1;
+
+/// Setting bound (reflect.pattern.kept_on_stack): the most patterns kept on the stack of a walk,
+/// each a whole compiled program (docs/design/ecs.md, amendment 25 point 10).
+pub const PATTERN_KEPT_ON_STACK_MAX: usize = 64;
+
+/// The build setting `reflect.pattern.kept_on_stack`.
+const KEPT_ON_STACK_SETTING: BuildSetting = BuildSetting {
+    key: "reflect.pattern.kept_on_stack",
+    default: DEFAULT_PATTERN_KEPT_ON_STACK,
+    min: PATTERN_KEPT_ON_STACK_MIN,
+    max: PATTERN_KEPT_ON_STACK_MAX,
+};
+
+/// The most patterns a walk on the stack keeps compiled at once: the build setting
+/// `reflect.pattern.kept_on_stack` this build was compiled with (docs/design/reglages.md
+/// §3.13). A value outside its bounds stops the compilation. It changes only the cost of a
+/// walk: a pattern no longer kept is compiled again, with the same verdict.
+pub const PATTERN_KEPT_ON_STACK: usize =
+    KEPT_ON_STACK_SETTING.read::<{ KEPT_ON_STACK_SETTING.refusal_bytes() }>(option_env!(
+        "T3DD_REFLECT_PATTERN_KEPT_ON_STACK"
+    ));
 
 /// A few patterns compiled on the stack, for a walk that allocates nothing: a pattern met
-/// again is not compiled again while it is kept; past `KEPT_PATTERNS`, the oldest goes. One
+/// again is not compiled again while it is kept; past `PATTERN_KEPT_ON_STACK`, the oldest goes. One
 /// set of threads serves them all, set up once for the walk.
 pub(crate) struct KeptPatterns {
-    kept: [Option<Kept>; KEPT_PATTERNS],
+    kept: [Option<Kept>; PATTERN_KEPT_ON_STACK],
     /// The place the next pattern takes.
     next: usize,
     search: Search,
@@ -236,7 +269,7 @@ pub(crate) struct KeptPatterns {
 impl Default for KeptPatterns {
     fn default() -> Self {
         Self {
-            kept: [const { None }; KEPT_PATTERNS],
+            kept: [const { None }; PATTERN_KEPT_ON_STACK],
             next: 0,
             search: Search::new(),
         }
@@ -254,7 +287,7 @@ impl PatternCache for KeptPatterns {
             return verdict(compiled, text, &mut self.search);
         }
         let at = self.next;
-        self.next = (at + 1) % KEPT_PATTERNS;
+        self.next = (at + 1) % PATTERN_KEPT_ON_STACK;
         let (_, compiled) = self.kept[at].insert((pattern, compile(pattern)));
         verdict(compiled, text, &mut self.search)
     }
@@ -296,24 +329,24 @@ impl PatternCache for PatternTable {
 
 /// The set of instructions alive at one position of the text, each once.
 struct Threads {
-    pcs: [u16; PROGRAM_CAPACITY],
+    pcs: [u16; PATTERN_PROGRAM_CAPACITY],
     len: usize,
     /// The round at which each instruction was last added, so that none is added twice.
-    seen: [u32; PROGRAM_CAPACITY],
+    seen: [u32; PATTERN_PROGRAM_CAPACITY],
     matched: bool,
     /// The second branches of the splits still to follow while adding: set up once, not
     /// at every addition.
-    stack: [u16; PROGRAM_CAPACITY],
+    stack: [u16; PATTERN_PROGRAM_CAPACITY],
 }
 
 impl Threads {
     fn new() -> Self {
         Self {
-            pcs: [0; PROGRAM_CAPACITY],
+            pcs: [0; PATTERN_PROGRAM_CAPACITY],
             len: 0,
-            seen: [UNMARKED; PROGRAM_CAPACITY],
+            seen: [UNMARKED; PATTERN_PROGRAM_CAPACITY],
             matched: false,
-            stack: [0; PROGRAM_CAPACITY],
+            stack: [0; PATTERN_PROGRAM_CAPACITY],
         }
     }
 
@@ -438,6 +471,51 @@ mod tests {
             );
         }
         assert_eq!(table.matches("\\q", "q"), Err(PatternError::Unsupported));
+    }
+
+    #[test]
+    fn kept_patterns_take_their_build_setting() {
+        let variable = option_env!("T3DD_REFLECT_PATTERN_KEPT_ON_STACK");
+        assert_eq!(
+            KEPT_ON_STACK_SETTING.value(None),
+            Some(DEFAULT_PATTERN_KEPT_ON_STACK)
+        );
+        assert_eq!(
+            KEPT_ON_STACK_SETTING.value(variable),
+            Some(PATTERN_KEPT_ON_STACK)
+        );
+        if variable.is_none() {
+            assert_eq!(PATTERN_KEPT_ON_STACK, 4);
+        }
+        for refused in ["0", "65", "four"] {
+            assert_eq!(
+                KEPT_ON_STACK_SETTING.value(Some(refused)),
+                None,
+                "{refused}"
+            );
+        }
+        const BYTES: usize = KEPT_ON_STACK_SETTING.refusal_bytes();
+        assert_eq!(
+            KEPT_ON_STACK_SETTING.refusal::<BYTES>().as_str(),
+            "the build setting reflect.pattern.kept_on_stack \
+             (T3DD_REFLECT_PATTERN_KEPT_ON_STACK) takes a whole number from 1 to 64"
+        );
+    }
+
+    #[test]
+    fn more_patterns_than_kept_keep_their_verdict() {
+        // One pattern more than the walk keeps: the oldest goes, and is compiled again.
+        let patterns: Vec<&'static str> = (0..=PATTERN_KEPT_ON_STACK)
+            .map(|at| &*String::leak(format!("^x{{{}}}$", at + 1)))
+            .collect();
+        let mut kept = KeptPatterns::default();
+        for _ in 0..2 {
+            for (at, pattern) in patterns.iter().enumerate() {
+                let text = "x".repeat(at + 1);
+                assert_eq!(kept.matches(pattern, &text), Ok(true), "{pattern}");
+                assert_eq!(kept.matches(pattern, "y"), Ok(false), "{pattern}");
+            }
+        }
     }
 
     #[test]

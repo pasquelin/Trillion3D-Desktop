@@ -21,7 +21,13 @@
 //!   leaves its field as it was; a name read is interned or only looked up, as the caller
 //!   says (`NameRule`).
 //! - **The bounds** of a field (`check_bounds`): ranges, lengths, patterns, keys of text,
-//!   down to the fields of a composite inside, without allocation.
+//!   down to the fields of a composite inside, without allocation. The room of a compiled
+//!   pattern is three build settings, `reflect.pattern.program_capacity`,
+//!   `reflect.pattern.interval_capacity` and `reflect.pattern.kept_on_stack`, read at compile
+//!   time from `T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY`, `…_INTERVAL_CAPACITY` and
+//!   `…_KEPT_ON_STACK`: their defaults and bounds are the public constants
+//!   `DEFAULT_PATTERN_*` and `PATTERN_*_MIN`, `PATTERN_*_MAX`, which the declaration of each
+//!   setting names, and the values this build was compiled with, `PATTERN_*`.
 //! - **The level "texts"** (documentation, titles, categories, hints of the editor) only
 //!   with the option `descriptions`.
 //! - **The catalog** of descriptors written out of the process (`export_catalog`), for an
@@ -71,7 +77,13 @@ pub use desc::{
 };
 pub use error::{ReflectError, codes};
 pub use path::{FieldPathOverflow, check_field_paths_fit, resolve, resolve_mut, write_path_names};
-pub use pattern::{PatternError, pattern_is_supported, pattern_matches};
+pub use pattern::{
+    DEFAULT_PATTERN_INTERVAL_CAPACITY, DEFAULT_PATTERN_KEPT_ON_STACK,
+    DEFAULT_PATTERN_PROGRAM_CAPACITY, PATTERN_INTERVAL_CAPACITY, PATTERN_INTERVAL_CAPACITY_MAX,
+    PATTERN_INTERVAL_CAPACITY_MIN, PATTERN_KEPT_ON_STACK, PATTERN_KEPT_ON_STACK_MAX,
+    PATTERN_KEPT_ON_STACK_MIN, PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX,
+    PATTERN_PROGRAM_CAPACITY_MIN, PatternError, pattern_is_supported, pattern_matches,
+};
 pub use reader::{
     NameRule, ReadError, ReaderStacks, ReflectReader, TextSpan, UnknownFields, UnknownSink,
     ValueEvent,
