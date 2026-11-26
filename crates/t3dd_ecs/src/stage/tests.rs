@@ -8,7 +8,7 @@ use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
 use crate::change::step::one_version;
-use crate::change::{NodeSet, VersionRange, WorldVersion};
+use crate::change::{LogReaderId, NodeSet, VersionRange, WorldVersion};
 use crate::entity::ReflectedValues;
 use crate::event::EventInbox;
 use crate::query::{Query, QueryRun, QueryState};
@@ -246,27 +246,17 @@ fn bound_in(
     decl: &'static SystemDecl,
     rank: u32,
 ) -> Result<(Box<dyn StageTask>, GraphSystems), EcsError> {
-    let types = world.types().clone();
-    let setup = SystemSetup::new(world.id(), &types, NodeRank(rank));
-    let built = decl.build_for(&setup)?;
-    let mut systems = GraphSystems::new(world.id(), &types);
-    systems.add(NodeRank(rank), decl, &built)?;
-    world.prepare_systems(GraphSlot(0), &systems)?;
-    let StageNode::Parallel(mut task) = built.node else {
-        return Err(EcsError::WrongType);
-    };
-    let mut binding = world.storage_binding()?;
-    task.bind_to(&mut binding)?;
-    drop(binding);
+    let (mut nodes, systems) = bound_all(world, &[(decl, rank)])?;
+    let task = nodes.pop().ok_or(EcsError::WrongType)?;
     Ok((task, systems))
 }
 
 /// The parallel nodes of `decls` for `world`, each at its rank, prepared together for the
-/// graph 0 and bound.
+/// graph 0 and bound; with the systems of their graph.
 fn bound_all(
     world: &mut World,
     decls: &[(&'static SystemDecl, u32)],
-) -> Result<Vec<Box<dyn StageTask>>, EcsError> {
+) -> Result<(Vec<Box<dyn StageTask>>, GraphSystems), EcsError> {
     let types = world.types().clone();
     let mut systems = GraphSystems::new(world.id(), &types);
     let mut built = Vec::new();
@@ -286,7 +276,7 @@ fn bound_all(
         drop(binding);
         nodes.push(task);
     }
-    Ok(nodes)
+    Ok((nodes, systems))
 }
 
 /// The writes of the versions of the types so far.
@@ -739,7 +729,7 @@ fn ran_of_two() -> NodeSet {
 fn a_plan_stopped_in_a_step_lets_the_writers_left_play_again() -> Result<(), EcsError> {
     let mut world = world(0)?;
     let reader = world.add_event_reader::<Ping>("unit.reader")?;
-    let nodes = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
+    let (nodes, _) = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
     let share = world.storage_binding()?.share();
     // The herald sends an event, the builder makes an entity; the queue of the events read
     // elsewhere, the plan stops at the herald, and the step is abandoned.
@@ -764,7 +754,7 @@ fn a_plan_stopped_in_a_step_lets_the_writers_left_play_again() -> Result<(), Ecs
 fn write_queued_now_in_a_step_leaves_the_writers_left_waiting() -> Result<(), EcsError> {
     let mut world = world(0)?;
     let reader = world.add_event_reader::<Ping>("unit.reader")?;
-    let nodes = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
+    let (nodes, _) = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
     let share = world.storage_binding()?.share();
     let step = step_of_two(&mut world, &nodes)?;
     {
@@ -792,7 +782,7 @@ fn the_room_of_the_log_never_passes_its_bound() -> Result<(), EcsError> {
     let rule = log_held(&world)?;
     // A reader widens the window as far as it may: never past what `ecs.log.max_bytes`
     // holds, beside the room of the window of the rule.
-    world.require_log_window(crate::change::LogReaderId("unit.widest"), u32::MAX)?;
+    world.require_log_window(LogReaderId("unit.widest"), u32::MAX)?;
     let wide = log_held(&world)?;
     assert!(wide > rule);
     assert!(wide <= world.cells.rules.log_max_bytes.saturating_add(rule));
@@ -803,7 +793,7 @@ fn the_room_of_the_log_never_passes_its_bound() -> Result<(), EcsError> {
 fn the_room_of_the_log_comes_back_with_its_window() -> Result<(), EcsError> {
     let mut world = world(0)?;
     let rule = log_held(&world)?;
-    let reader = crate::change::LogReaderId("unit.wide");
+    let reader = LogReaderId("unit.wide");
     // A reader widens the window, within the bound, then withdraws: the next trim gives the
     // room back to that of the rule.
     world.require_log_window(

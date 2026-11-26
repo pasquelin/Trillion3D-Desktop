@@ -162,9 +162,8 @@ impl StructureLog {
         let steps = self
             .window(retained_ticks)
             .saturating_add(STEPS_PAST_WINDOW);
-        let segment = u64::try_from(size_of::<Segment>()).unwrap_or(u64::MAX);
         let most = max_bytes
-            .checked_div(segment)
+            .checked_div(bytes_of(1, size_of::<Segment>()))
             .and_then(|segments| usize::try_from(segments).ok())
             .unwrap_or(usize::MAX)
             .saturating_add(SEGMENT_PAST_BOUND);
@@ -172,12 +171,8 @@ impl StructureLog {
             .saturating_mul(SEGMENTS_PER_STEP)
             .saturating_add(LAST_BOUNDARY)
             .min(most);
-        if room > self.segment_room {
-            let wanted = room.saturating_sub(self.segments.len());
-            if self.segments.try_reserve_exact(wanted).is_ok() {
-                self.segment_room = room;
-            }
-        } else {
+        let wanted = room.saturating_sub(self.segments.len());
+        if room <= self.segment_room || self.segments.try_reserve_exact(wanted).is_ok() {
             self.segment_room = room;
         }
         self.count();

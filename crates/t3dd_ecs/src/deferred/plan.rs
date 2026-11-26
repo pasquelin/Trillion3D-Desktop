@@ -677,9 +677,8 @@ impl Planner<'_> {
                 // again (amendment 24 point 20).
                 self.first_not_reached = table
                     .order
-                    .get(at.saturating_add(1)..)
-                    .unwrap_or_default()
                     .iter()
+                    .skip(at.saturating_add(1))
                     .filter_map(|&next| table.writers.get(usize::try_from(next).ok()?))
                     .find(|next| next.state.load(Ordering::Acquire) == round::WRITTEN)
                     .map(|next| next.system);
