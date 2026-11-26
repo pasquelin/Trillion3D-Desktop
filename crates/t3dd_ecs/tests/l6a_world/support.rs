@@ -2,12 +2,14 @@
 //! derivations and the attribute of the systems, as a game declares its own.
 
 use core::sync::atomic::{AtomicBool, Ordering};
+
+use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, EcsRules, Event, EventInbox, EventOutbox,
     FingerprintForm, Query, ReflectedValues, Resource, ResourceSet, ResourceWrite, RowsAdded,
     SystemNeeds, TestWorld, World, component_set, system,
 };
-
 use t3dd_reflect::Reflect;
 
 use crate::machine;
@@ -316,6 +318,18 @@ pub fn hear_behind(
     hear_then_fail(&mut wrapped, &mut tally, &HEAR_BEHIND_FAILS)
 }
 
+/// Emits one event for each mover at the start, through `outbox`.
+fn send_at_start(
+    movers: &mut Query<'_, &Position>,
+    outbox: &mut EventOutbox<'_, '_, Wrapped>,
+) -> Result<(), EcsError> {
+    movers.for_each(|position| {
+        if position.x == 0.0 {
+            outbox.send(Wrapped { x: position.x });
+        }
+    })
+}
+
 /// Emits one event for each mover at the start when the places change: at its first run, then
 /// not while nothing moves.
 #[system(module = "flock")]
@@ -323,11 +337,7 @@ pub fn herald(
     mut movers: Query<'_, &Position>,
     mut outbox: EventOutbox<'_, '_, Wrapped>,
 ) -> Result<(), EcsError> {
-    movers.for_each(|position| {
-        if position.x == 0.0 {
-            outbox.send(Wrapped { x: position.x });
-        }
-    })
+    send_at_start(&mut movers, &mut outbox)
 }
 
 /// Counts the events of the wraps; fails once when asked, after it read them.
@@ -354,11 +364,7 @@ pub fn announce(
     mut movers: Query<'_, &Position>,
     mut outbox: EventOutbox<'_, '_, Wrapped>,
 ) -> Result<(), EcsError> {
-    movers.for_each(|position| {
-        if position.x == 0.0 {
-            outbox.send(Wrapped { x: position.x });
-        }
-    })
+    send_at_start(&mut movers, &mut outbox)
 }
 
 /// The rules of the tests: chunks of one page, of one row at least.
@@ -393,6 +399,16 @@ pub fn populate(world: &mut World, movers: u32) -> Result<(), EcsError> {
         ]))?;
     }
     Ok(())
+}
+
+/// The entities that have a health.
+pub fn healths(world: &mut World) -> Result<u32, EcsError> {
+    let mut all = QueryState::<&Health>::new(world.types())?;
+    let mut count = 0_u32;
+    world
+        .query(&mut all, WorldVersion(0))?
+        .for_each(|_| count += 1)?;
+    Ok(count)
 }
 
 /// The fingerprint of the layout of `world`.

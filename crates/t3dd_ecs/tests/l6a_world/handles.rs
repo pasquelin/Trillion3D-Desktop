@@ -3,7 +3,7 @@
 //! `Option<&T>`; never written by a query, never walked by runs.
 
 use t3dd_ecs::change::{VersionRange, WorldVersion};
-use t3dd_ecs::query::{QueryState, RowsChanged};
+use t3dd_ecs::query::{QueryState, RowsChanged, Without};
 use t3dd_ecs::{
     Component, ComponentDecl, ComponentSet, EcsError, OnTargetDestroyed, RelationDecl,
     RelationTargets, Storage, TestWorld, World, component_set,
@@ -30,23 +30,27 @@ fn close(world: &mut World, step: VersionRange) {
     world.written_in(step, &ran);
 }
 
-#[test]
-fn get_mut_writes_one_row_by_its_handle() -> Outcome {
-    let mut world = flock(10)?;
-    let mut handles = Vec::new();
+/// The entities the flock holds, in the order of the walk.
+fn entities(world: &mut World) -> Result<Vec<t3dd_ecs::EntityHandle>, EcsError> {
     let mut all = QueryState::<&Position>::new(world.types())?;
     let mut seen = Vec::new();
     world
         .query(&mut all, WorldVersion(0))?
         .for_each_chunk(|view| seen.extend_from_slice(view.entities()))?;
-    handles.extend(seen.iter().copied().take(3));
+    Ok(seen)
+}
+
+#[test]
+fn get_mut_writes_one_row_by_its_handle() -> Outcome {
+    let mut world = flock(10)?;
+    let seen = entities(&mut world)?;
     let key = world
         .types()
         .key_of::<Position>()
         .ok_or(EcsError::UnknownType)?;
     let before = world.type_version(key)?;
     let step = open(&mut world)?;
-    let target = *handles.get(1).ok_or("an entity")?;
+    let target = *seen.get(1).ok_or("an entity")?;
     let mut writer = QueryState::<(&mut Position, &Speed)>::new(world.types())?;
     let moved =
         world
@@ -68,8 +72,7 @@ fn get_mut_writes_one_row_by_its_handle() -> Outcome {
         .for_each(|position| read.push(position.x))?;
     assert!(read.contains(&moved));
     // A handle the query does not match, or a stale one, is refused.
-    let mut speeds_only =
-        QueryState::<&mut Speed, t3dd_ecs::query::Without<Position>>::new(world.types())?;
+    let mut speeds_only = QueryState::<&mut Speed, Without<Position>>::new(world.types())?;
     let refused = world
         .query(&mut speeds_only, WorldVersion(0))?
         .get_mut(target, |_| ());
@@ -80,11 +83,7 @@ fn get_mut_writes_one_row_by_its_handle() -> Outcome {
 #[test]
 fn keyed_types_are_read_by_handle_and_row_by_row() -> Outcome {
     let mut world = flock(6)?;
-    let mut all = QueryState::<&Position>::new(world.types())?;
-    let mut seen = Vec::new();
-    world
-        .query(&mut all, WorldVersion(0))?
-        .for_each_chunk(|view| seen.extend_from_slice(view.entities()))?;
+    let seen = entities(&mut world)?;
     // Every other entity gets a mark.
     for (at, &entity) in seen.iter().enumerate().filter(|(at, _)| at % 2 == 0) {
         world.insert_now(entity, Mark(u32::try_from(at)?))?;
@@ -129,16 +128,6 @@ fn keyed_types_are_read_by_handle_and_row_by_row() -> Outcome {
         })
     ));
     Ok(())
-}
-
-/// The entities the flock holds, in the order of the walk.
-fn entities(world: &mut World) -> Result<Vec<t3dd_ecs::EntityHandle>, EcsError> {
-    let mut all = QueryState::<&Position>::new(world.types())?;
-    let mut seen = Vec::new();
-    world
-        .query(&mut all, WorldVersion(0))?
-        .for_each_chunk(|view| seen.extend_from_slice(view.entities()))?;
-    Ok(seen)
 }
 
 #[test]

@@ -16,9 +16,10 @@ use t3dd_ecs::{
     ApplyPoint, EcsError, GraphSlot, GraphSystems, SystemDecl, SystemSetup, World, apply_nodes,
 };
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, ExclusiveOutcome,
-    ExclusiveTask, GraphSpec, NodeKind, NodeRank, NodeSpec, PortId, RunInput, RunOutcome,
-    RunReport, Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
+    AttachedRole, AttachedThread, Band, BoundGraph, CompiledGraph, CompletionPort, CoreOccupancy,
+    Count, ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind, NodeRank, NodeSpec, PortId,
+    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, TaskContext, TaskFault,
+    VersionBase,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -46,9 +47,9 @@ fn one_level(cores: u16) -> Result<CpuTopology, Box<dyn std::error::Error>> {
 fn config(workers: u32) -> SchedulerConfig {
     let mut config = SchedulerConfig::default();
     config.throttle.probe = false;
-    config.frame_workers = t3dd_tasks::Count::Set(workers);
-    config.service_workers = t3dd_tasks::Count::Set(u32::from(workers > 0));
-    config.max_participants = t3dd_tasks::Count::Set(workers + 1);
+    config.frame_workers = Count::Set(workers);
+    config.service_workers = Count::Set(u32::from(workers > 0));
+    config.max_participants = Count::Set(workers + 1);
     config.stack_bytes_frame = 256 << 10;
     config.stack_bytes_service = 256 << 10;
     config.arena_initial_bytes = Some(64 << 10);
@@ -87,6 +88,45 @@ fn world_of(input: &mut dyn RunInput) -> Result<&mut World, TaskFault> {
     input.as_any_mut().downcast_mut::<World>().ok_or(TaskFault {
         code: t3dd_ecs::codes::NODE_INPUT_NOT_WORLD,
     })
+}
+
+/// The world a lot gave back, read where it is.
+fn world_back(input: &mut dyn RunInput) -> Result<&mut World, &'static str> {
+    world_of(input).map_err(|_| "the world")
+}
+
+/// Takes part in the work of the scheduler from `me`, `budget` at a time, until `ready` gives
+/// a value; `late` once the bound of time from `started` is passed.
+fn wait_for<T>(
+    me: &mut AttachedThread,
+    started: Instant,
+    budget: NanoDuration,
+    late: &'static str,
+    mut ready: impl FnMut(&AttachedThread) -> Result<Option<T>, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    loop {
+        if let Some(value) = ready(&*me)? {
+            return Ok(value);
+        }
+        let pumped = me.pump(budget);
+        if started.elapsed() > LIMIT {
+            return Err(late.into());
+        }
+        if pumped.idle {
+            std::thread::sleep(IDLE_PAUSE);
+        }
+    }
+}
+
+/// `graph` bound to the storage of `world`, the binding given back once bound.
+pub fn bound_to(
+    world: &World,
+    graph: CompiledGraph,
+) -> Result<BoundGraph, Box<dyn std::error::Error>> {
+    let mut binding = world.storage_binding()?;
+    Ok(graph
+        .bind(&mut binding)
+        .map_err(|refused| format!("not bound: {}", refused.node))?)
 }
 
 /// An exclusive node of a closure.
@@ -144,17 +184,13 @@ impl Runner {
         &mut self,
         mut done: impl FnMut() -> Result<bool, EcsError>,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let started = Instant::now();
-        while !done()? {
-            let pumped = self.me.pump(NanoDuration(1_000_000));
-            if started.elapsed() > LIMIT {
-                return Err("the scheduler never settled".into());
-            }
-            if pumped.idle {
-                std::thread::sleep(IDLE_PAUSE);
-            }
-        }
-        Ok(())
+        wait_for(
+            &mut self.me,
+            Instant::now(),
+            NanoDuration(1_000_000),
+            "the scheduler never settled",
+            |_| Ok(done()?.then_some(())),
+        )
     }
 
     /// Runs one lot of `slot` from the base of versions `base` with `input`, waited for from
@@ -165,38 +201,26 @@ impl Runner {
         base: u64,
         input: Box<dyn RunInput>,
     ) -> Result<Back, Box<dyn std::error::Error>> {
-        let ticket =
-            match self
-                .me
-                .run_graph_owned(slot, Band::Frame, VersionBase(base), input, self.port)
-            {
-                Ok(ticket) => ticket,
-                Err(refused) => {
-                    return Err(format!("the lot was refused: {}", refused.error).into());
-                }
-            };
+        let ticket = self
+            .me
+            .run_graph_owned(slot, Band::Frame, VersionBase(base), input, self.port)
+            .map_err(|refused| format!("the lot was refused: {}", refused.error))?;
         let started = Instant::now();
-        while self.me.is_done(ticket).is_none() {
-            let pumped = self.me.pump(NanoDuration(1_000_000));
-            if started.elapsed() > LIMIT {
-                return Err("the lot never ended".into());
-            }
-            if pumped.idle {
-                std::thread::sleep(IDLE_PAUSE);
-            }
-        }
-        loop {
-            if let Some(back) = self.keep.back.pop() {
-                return Ok(back);
-            }
-            let pumped = self.me.pump(NanoDuration(10_000));
-            if started.elapsed() > LIMIT {
-                return Err("the port never received the lot".into());
-            }
-            if pumped.idle {
-                std::thread::sleep(IDLE_PAUSE);
-            }
-        }
+        wait_for(
+            &mut self.me,
+            started,
+            NanoDuration(1_000_000),
+            "the lot never ended",
+            |me| Ok(me.is_done(ticket)),
+        )?;
+        let keep = &self.keep;
+        wait_for(
+            &mut self.me,
+            started,
+            NanoDuration(10_000),
+            "the port never received the lot",
+            |_| Ok(keep.back.pop()),
+        )
     }
 }
 
@@ -240,8 +264,9 @@ pub fn compile(
     let systems_count = u32::try_from(decls.len()).map_err(|_| EcsError::Full)?;
     let stores = u32::try_from(apply.stores.len()).map_err(|_| EcsError::Full)?;
     let last = 1 + systems_count + 1 + stores + 1;
-    let mut spec = GraphSpec { nodes: Vec::new() };
-    spec.nodes.push(open_node(last));
+    let mut spec = GraphSpec {
+        nodes: vec![open_node(last)],
+    };
     let mut systems = GraphSystems::new(world, types);
     for (at, decl) in decls.iter().enumerate() {
         let rank = NodeRank(1 + u32::try_from(at).map_err(|_| EcsError::Full)?);
@@ -298,16 +323,11 @@ fn install(
     let types = world.types().clone();
     let compiled = compile(world.id(), &types, decls)?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
-    let graph = runner.scheduler.compile_graph(compiled.spec)?;
-    let mut binding = world.storage_binding()?;
-    let bound = match graph.bind(&mut binding) {
-        Ok(bound) => bound,
-        Err(refused) => return Err(format!("not bound: {}", refused.node).into()),
-    };
-    drop(binding);
-    if let Err(refused) = runner.scheduler.install_graph(slot, bound) {
-        return Err(format!("not installed: {}", refused.error).into());
-    }
+    let bound = bound_to(world, runner.scheduler.compile_graph(compiled.spec)?)?;
+    runner
+        .scheduler
+        .install_graph(slot, bound)
+        .map_err(|refused| format!("not installed: {}", refused.error))?;
     Ok((compiled.played, compiled.until))
 }
 
@@ -352,7 +372,7 @@ impl<'r> Machine<'r> {
         decls: &[&'static SystemDecl],
     ) -> Result<(), Box<dyn std::error::Error>> {
         let input = self.world.as_mut().ok_or("the world is in a lot")?;
-        let world = world_of(&mut **input).map_err(|_| "the world")?;
+        let world = world_back(&mut **input)?;
         let (played, until) = install(self.runner, self.slot, world, decls)?;
         self.played = played;
         self.until = until;
@@ -367,7 +387,7 @@ impl<'r> Machine<'r> {
         let mut input = self.world.take().ok_or("a lot already runs")?;
         // A step played on the world between two lots (a system run alone) moved its
         // boundary: the lot starts after it.
-        let boundary = world_of(&mut *input).map_err(|_| "the world")?.version().0;
+        let boundary = world_back(&mut *input)?.version().0;
         self.base = self.base.max(boundary + 1);
         self.until.store(
             self.played.load(Ordering::Acquire) + steps,
@@ -386,7 +406,7 @@ impl<'r> Machine<'r> {
     /// The world, between two lots.
     pub fn world(&mut self) -> Result<&mut World, Box<dyn std::error::Error>> {
         let input = self.world.as_mut().ok_or("the world is in a lot")?;
-        Ok(world_of(&mut **input).map_err(|_| "the world")?)
+        Ok(world_back(&mut **input)?)
     }
 
     /// Gives back the slot of the graph: the runner serves another world.

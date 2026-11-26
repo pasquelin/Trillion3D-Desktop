@@ -138,8 +138,7 @@ struct Spawning<'w, 'x> {
 
 A parameter that is none of these is refused when your code compiles; so is a query of a type
 that is not a component. A system is a plain function: `async`, `extern` and a qualifier of
-safety are refused. It returns nothing or `Result<(), EcsError>`. A `#[cfg(…)]` on the
-function takes its declaration away with it.
+safety are refused. A `#[cfg(…)]` on the function takes its declaration away with it.
 
 ### The attributes of `#[system]`
 

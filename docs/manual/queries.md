@@ -56,9 +56,10 @@ component kept by entity, outside the chunks) is read, never written: by handle 
 A query that reads it is never walked by runs (`for_each_chunk`), and one that reads it as
 `&T` is not walked at all: both are refused with `ecs.query_refused`, naming the type. Write a
 keyed type by deferred changes, or in an exclusive step. A link between entities or a marker
-is filtered by `With` and `Without`. A query that writes a type cannot read it a second time: it is refused when it is built, with `ecs.query_refused`.
-So is a query of more than 64 reads or writes (a type named twice counts twice), or whose
-filter tests more than eight types it does not read.
+is filtered by `With` and `Without`. A query that writes a type cannot read it a second time:
+it is refused when it is built, with `ecs.query_refused`. So is a query of more than 64 reads
+or writes (a type named twice counts twice), or whose filter tests more than eight types it
+does not read.
 
 ## Walks
 
@@ -82,8 +83,7 @@ number of threads.
   each row gets its new value, and only the rows whose value really changed are marked. A run
   written with its own values marks nothing. "Changed" compares the bits, not the values
   (`SameBits`): a NaN written back with its own bits marks nothing, `-0.0` written over `0.0`
-  marks. A component derives `SameBits` with `#[derive(Component)]`, field by field; a type of
-  your own used as a field derives it with `#[derive(SameBits)]`.
+  marks ([Comparing bit by bit](systems.md#comparing-bit-by-bit-samebits)).
 - **A row** (`for_each`, `row_mut`): the row is marked only when you take it to write, and
   `set_if_changed` compares before it writes. Reading through it marks nothing.
 - **The raw slice** (`write_all`): every row of the run is marked. Use it when you know every

@@ -4,18 +4,15 @@
 //! a raw name; a set of a module named by a keyword; `SameBits` derived on an enumeration of
 //! fields and on a type with parameters.
 
-use t3dd_ecs::change::WorldVersion;
-use t3dd_ecs::query::QueryState;
-use t3dd_ecs::{
-    Component, ComponentSet, DeferredWriter, EcsError, EventOutbox, Query, ReflectedValues,
-    SameBits, SystemNeeds, component_set, system,
-};
-
 use t3dd_base::{AssetId, RawHandle, StableId};
-use t3dd_ecs::{AssetHandle, AssetRef, CellKey64, MachineId, ObjectLink};
+use t3dd_ecs::{
+    AssetHandle, AssetRef, CellKey64, CellKey128, Component, ComponentSet, DeferredWriter,
+    EcsError, EventOutbox, MachineId, ObjectLink, Query, ReflectedValues, SameBits, SystemNeeds,
+    component_set, system,
+};
 use t3dd_reflect::Reflect;
 
-use crate::support::{Health, LISTEN, Outcome, Position, Tally, Wrapped, flock};
+use crate::support::{Health, LISTEN, Outcome, Position, Tally, Wrapped, flock, healths};
 
 /// A grouping that holds a writer of deferred changes: the task's lifetime, then the world's.
 #[derive(SystemNeeds)]
@@ -72,16 +69,6 @@ fn r#move() {}
 
 /// A module named by a keyword.
 static KEYWORD: ComponentSet = component_set!(match: Position);
-
-/// The entities that have a health.
-fn healths(world: &mut t3dd_ecs::World) -> Result<u32, EcsError> {
-    let mut all = QueryState::<&Health>::new(world.types())?;
-    let mut count = 0_u32;
-    world
-        .query(&mut all, WorldVersion(0))?
-        .for_each(|_| count += 1)?;
-    Ok(count)
-}
 
 #[test]
 fn a_grouping_holds_a_writer_or_an_outbox() -> Outcome {
@@ -146,7 +133,7 @@ struct Door {
     asset: AssetRef,
     handle: AssetHandle,
     near: CellKey64,
-    far: t3dd_ecs::CellKey128,
+    far: CellKey128,
 }
 
 #[test]
