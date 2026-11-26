@@ -491,12 +491,12 @@ m![allow(dead_code)];
 macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
 m![allow(dead_code, reason = "a probe")];
 
-### case an-allow-given-to-a-macro-in-parentheses | tool: 7 | change: the content of a call of a macro is read element by element, as an attribute, whatever its delimiters (amendment 15, point 12)
+### case an-allow-given-to-a-macro-in-parentheses | tool: 7 | change: the first element of the content of a call of a macro is read as an attribute, whatever its delimiters (amendment 15, point 12)
 === src/a.rs
 macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
 m!(allow(dead_code));
 
-### case an-allow-given-to-a-macro-in-braces | tool: 7 | change: the content of a call of a macro is read element by element, as an attribute, whatever its delimiters (amendment 15, point 12)
+### case an-allow-given-to-a-macro-in-braces | tool: 7 | change: the first element of the content of a call of a macro is read as an attribute, whatever its delimiters (amendment 15, point 12)
 === src/a.rs
 macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
 m! {

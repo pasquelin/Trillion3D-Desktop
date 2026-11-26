@@ -7,13 +7,14 @@
 //! of its uses, `transmute`, an item `static mut` (a type `&'static mut` is safe Rust, DEC-224
 //! answer A6), a function of ours named `…_unchecked` (calling one of a library is allowed, an
 //! `unsafe` call being refused anyway, A6), `UnsafeCell`, `mem::forget`, `ManuallyDrop`, raw
-//! pointers, `#[allow]` in any of its forms (an `allow` a macro takes between brackets too),
+//! pointers, `#[allow]` in any of its forms (an `allow` a macro takes first too, whatever its
+//! delimiters),
 //! `#[expect]` without a reason, and an `include!` or a `#[path]` aimed at a file that is not
 //! Rust.
 //!
 //! Each finding says its line: `proc_macro2` keeps the positions of its tokens, its option
 //! `span-locations` (docs/design/workspace.md, amendment 15). A finding of an attribute says the
-//! line of its `#`.
+//! line of its `#`; one of what a macro takes first, the line of its word.
 
 use std::str::FromStr;
 
@@ -165,21 +166,17 @@ fn read_macro_content(tokens: &[TokenTree], reading: &mut Reading) {
     let [TokenTree::Ident(ident), TokenTree::Group(group), ..] = element else {
         return;
     };
-    if group.delimiter() != Delimiter::Parenthesis
-        || !LINT_ATTRIBUTES.iter().any(|name| ident.unraw() == *name)
-    {
+    if group.delimiter() != Delimiter::Parenthesis {
+        return;
+    }
+    let name = ident.unraw();
+    if !LINT_ATTRIBUTES.iter().any(|lint| name == *lint) {
         return;
     }
     let Ok(meta) = syn::parse2::<Meta>(element.iter().cloned().collect()) else {
         return;
     };
-    let arguments_are_metas = match &meta {
-        Meta::List(list) => list
-            .parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)
-            .is_ok(),
-        Meta::Path(_) | Meta::NameValue(_) => false,
-    };
-    if arguments_are_metas {
+    if arguments(&meta).is_some() {
         // The line of the element, where its word stands.
         reading.line = line_of(ident.span());
         meta_item(&meta, Within::MacroContent, reading);
@@ -307,16 +304,11 @@ fn meta_item(meta: &Meta, within: Within, reading: &mut Reading) {
     match name.as_str() {
         ALLOW => reading.hatch("allow-attribute", "`#[allow]`".to_owned()),
         "expect" => {
-            let has_reason = match meta {
-                Meta::List(list) => list
-                    .parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)
-                    .is_ok_and(|items| {
-                        items.iter().any(|item| {
-                            matches!(item, Meta::NameValue(pair) if pair.path.is_ident("reason"))
-                        })
-                    }),
-                Meta::Path(_) | Meta::NameValue(_) => false,
-            };
+            let has_reason = arguments(meta).is_some_and(|items| {
+                items.iter().any(
+                    |item| matches!(item, Meta::NameValue(pair) if pair.path.is_ident("reason")),
+                )
+            });
             if !has_reason {
                 reading.hatch(
                     "expect-without-reason",
@@ -339,9 +331,7 @@ fn meta_item(meta: &Meta, within: Within, reading: &mut Reading) {
             }
         }
         "cfg_attr" => {
-            if let Meta::List(list) = meta
-                && let Ok(items) = list.parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)
-            {
+            if let Some(items) = arguments(meta) {
                 // The first item is the condition; the others are attributes.
                 for item in items.iter().skip(1) {
                     meta_item(item, within, reading);
@@ -349,6 +339,17 @@ fn meta_item(meta: &Meta, within: Within, reading: &mut Reading) {
             }
         }
         _ => {}
+    }
+}
+
+/// The arguments of `meta` read as meta items themselves (lint names, a reason, attributes);
+/// `None` when it has no parentheses or they hold something else (an expression).
+fn arguments(meta: &Meta) -> Option<Punctuated<Meta, Comma>> {
+    match meta {
+        Meta::List(list) => list
+            .parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)
+            .ok(),
+        Meta::Path(_) | Meta::NameValue(_) => None,
     }
 }
 
@@ -374,6 +375,19 @@ mod tests {
                     .collect()
             })
             .unwrap_or_else(|_| vec!["unreadable"])
+    }
+
+    /// The kinds a text holds, each with its line, in order; none when it does not read.
+    fn lines(text: &str) -> Vec<(&'static str, u32)> {
+        read(text)
+            .map(|reading| {
+                reading
+                    .hatches
+                    .into_iter()
+                    .map(|hatch| (hatch.kind, hatch.line))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     /// A word of Rust put together at run time, so that this file holds none of them.
@@ -443,16 +457,7 @@ mod tests {
             word(&["un", "safe"]),
             word(&["al", "low"])
         );
-        let lines: Vec<(&str, u32)> = read(&text)
-            .map(|reading| {
-                reading
-                    .hatches
-                    .into_iter()
-                    .map(|hatch| (hatch.kind, hatch.line))
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert_eq!(lines, [("unsafe-code", 4), ("allow-attribute", 7)]);
+        assert_eq!(lines(&text), [("unsafe-code", 4), ("allow-attribute", 7)]);
     }
 
     /// What a macro takes first, read as an attribute, is refused once, at the line of its word;
@@ -460,17 +465,6 @@ mod tests {
     #[test]
     fn an_attribute_given_to_a_macro_is_refused_once_at_its_line() {
         let allow = word(&["al", "low"]);
-        let lines = |text: &str| -> Vec<(&'static str, u32)> {
-            read(text)
-                .map(|reading| {
-                    reading
-                        .hatches
-                        .into_iter()
-                        .map(|hatch| (hatch.kind, hatch.line))
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
         assert_eq!(
             lines(&format!("m![\n    {allow}(dead_code, reason = \"r\")\n];")),
             [("allow-attribute", 2)]
