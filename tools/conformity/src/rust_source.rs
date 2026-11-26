@@ -62,15 +62,17 @@ pub struct Unreadable {
 
 /// The extension of a file of Rust.
 const RUST_EXTENSION: &str = ".rs";
-/// The attribute that lowers a lint level.
-const ALLOW: &str = "allow";
-/// The attributes that set a lint level, or hold one, each as it is written and raw: read in
-/// the content of a call of a macro.
-const LINT_ATTRIBUTES: [[&str; 2]; 3] = [
-    [ALLOW, "r#allow"],
-    ["expect", "r#expect"],
-    ["cfg_attr", "r#cfg_attr"],
-];
+/// The attributes the reading looks for, each as it is written and raw (`r#allow` is
+/// `allow`): compared to an identifier without a text of its own. The attribute that lowers a
+/// lint level, the one that expects a lint, the one that gives the file of a module, and the
+/// condition that holds attributes.
+const ALLOW: [&str; 2] = ["allow", "r#allow"];
+const EXPECT: [&str; 2] = ["expect", "r#expect"];
+const PATH: [&str; 2] = ["path", "r#path"];
+const CFG_ATTR: [&str; 2] = ["cfg_attr", "r#cfg_attr"];
+/// The attributes that set a lint level, or hold one: read in the content of a call of a
+/// macro.
+const LINT_ATTRIBUTES: [[&str; 2]; 3] = [ALLOW, EXPECT, CFG_ATTR];
 /// The words of the paths and macros the reading looks for, each as it is written and raw
 /// (`r#mem` is `mem`); a keyword written raw (`r#unsafe`) is an identifier, not the keyword.
 const MEM: [&str; 2] = ["mem", "r#mem"];
@@ -275,8 +277,8 @@ fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut R
     }
 }
 
-/// The text of `ident`, written as it is read (`mem` for `r#mem`), in one allocation: the
-/// prefix of a raw identifier is taken off in place.
+/// The text of `ident`, written as it is read (`mem` for `r#mem`): one allocation for a name
+/// not written raw; a raw one may cost two, its prefix taken off in place.
 fn written(ident: &Ident) -> String {
     let mut text = ident.to_string();
     if text.starts_with(RAW_PREFIX) {
@@ -305,10 +307,9 @@ fn attribute(stream: TokenStream, reading: &mut Reading) {
             // An attribute `syn` cannot read as a meta item: its first word still says what it
             // is, and a lint level without a reason it can see is refused.
             if let Some(TokenTree::Ident(ident)) = stream.into_iter().next() {
-                let name = written(&ident);
-                if name == ALLOW {
+                if is_one_of(&ident, &ALLOW) {
                     reading.hatch("allow-attribute", "`#[allow]`".to_owned());
-                } else if name == "expect" {
+                } else if is_one_of(&ident, &EXPECT) {
                     reading.hatch(
                         "expect-without-reason",
                         "`#[expect]` the check cannot read".to_owned(),
@@ -319,49 +320,47 @@ fn attribute(stream: TokenStream, reading: &mut Reading) {
     }
 }
 
-/// Reads one meta item of an attribute, or of what a macro takes first and may make one.
+/// Reads one meta item of an attribute, or of what a macro takes first and may make one. Each
+/// line of documentation is one (`#[doc = "…"]`): its name is compared without a text of its
+/// own.
 fn meta_item(meta: &Meta, reading: &mut Reading) {
-    let Some(name) = meta.path().get_ident().map(written) else {
+    let Some(name) = meta.path().get_ident() else {
         return;
     };
-    match name.as_str() {
-        ALLOW => reading.hatch("allow-attribute", "`#[allow]`".to_owned()),
-        "expect" => {
-            let has_reason = arguments(meta).is_some_and(|items| {
-                items.iter().any(
-                    |item| matches!(item, Meta::NameValue(pair) if pair.path.is_ident("reason")),
-                )
-            });
-            if !has_reason {
-                reading.hatch(
-                    "expect-without-reason",
-                    "`#[expect]` without `reason = \"…\"`".to_owned(),
-                );
-            }
+    if is_one_of(name, &ALLOW) {
+        reading.hatch("allow-attribute", "`#[allow]`".to_owned());
+    } else if is_one_of(name, &EXPECT) {
+        let has_reason = arguments(meta).is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| matches!(item, Meta::NameValue(pair) if pair.path.is_ident("reason")))
+        });
+        if !has_reason {
+            reading.hatch(
+                "expect-without-reason",
+                "`#[expect]` without `reason = \"…\"`".to_owned(),
+            );
         }
-        "path" => {
-            if let Meta::NameValue(pair) = meta
-                && let syn::Expr::Lit(syn::ExprLit {
-                    lit: syn::Lit::Str(target),
-                    ..
-                }) = &pair.value
-                && !target.value().ends_with(RUST_EXTENSION)
-            {
-                reading.hatch(
-                    "path-not-rust",
-                    format!("`#[path]` of `{}`, a file that is not Rust", target.value()),
-                );
-            }
+    } else if is_one_of(name, &PATH) {
+        if let Meta::NameValue(pair) = meta
+            && let syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(target),
+                ..
+            }) = &pair.value
+            && !target.value().ends_with(RUST_EXTENSION)
+        {
+            reading.hatch(
+                "path-not-rust",
+                format!("`#[path]` of `{}`, a file that is not Rust", target.value()),
+            );
         }
-        "cfg_attr" => {
-            if let Some(items) = arguments(meta) {
-                // The first item is the condition; the others are attributes.
-                for item in items.iter().skip(1) {
-                    meta_item(item, reading);
-                }
-            }
+    } else if is_one_of(name, &CFG_ATTR)
+        && let Some(items) = arguments(meta)
+    {
+        // The first item is the condition; the others are attributes.
+        for item in items.iter().skip(1) {
+            meta_item(item, reading);
         }
-        _ => {}
     }
 }
 
@@ -541,6 +540,31 @@ mod tests {
             kinds(&format!("#[r#{} + 1] fn f() {{}}", word(&["al", "low"]))),
             ["allow-attribute"]
         );
+    }
+
+    /// Each attribute the reading looks for is found written raw too, its name compared
+    /// without a text of its own (tenth review of LT4, M1).
+    #[test]
+    fn an_attribute_written_raw_is_the_attribute() {
+        let allow = word(&["al", "low"]);
+        assert_eq!(
+            kinds(&format!("#[r#{allow}(dead_code)] fn f() {{}}")),
+            ["allow-attribute"]
+        );
+        assert_eq!(
+            kinds("#[r#expect(dead_code)] fn f() {}"),
+            ["expect-without-reason"]
+        );
+        assert_eq!(
+            kinds("#[r#expect + 1] fn f() {}"),
+            ["expect-without-reason"]
+        );
+        assert_eq!(kinds("#[r#path = \"data.txt\"] mod m;"), ["path-not-rust"]);
+        assert_eq!(
+            kinds("#[r#cfg_attr(test, expect(dead_code))] fn f() {}"),
+            ["expect-without-reason"]
+        );
+        assert_eq!(kinds("#[doc = \"A line.\"] fn f() {}"), Vec::<&str>::new());
     }
 
     /// The tokens of an attribute are read once: an identifier refused inside it is one
