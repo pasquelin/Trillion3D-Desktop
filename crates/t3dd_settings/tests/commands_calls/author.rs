@@ -6,7 +6,7 @@
 use t3dd_command::{Status, StoragePath, StorageRoot};
 use t3dd_settings::codes;
 use t3dd_settings::commands::forms::{
-    CheckResult, DiffResult, FileWritten, MigrateResult, ProfileRow,
+    CheckResult, DiffResult, FileWritten, MigrateResult, ProfileRow, SelectorList,
 };
 
 use crate::host::{Host, Outcome, PROJECT_FILE, Start, project_path, queued, value};
@@ -512,6 +512,55 @@ fn profile_diff_lists_all_values() -> Outcome {
             ("calls.quality", Some("1"), Some("6")),
         ]
     );
+    Ok(())
+}
+
+/// The profiles of the engine of a level over a group: `ultra` chooses the budget `fine`.
+const LEVELS: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.ultra]\n\"calls.budget\" = \"fine\"\n\n[profiles.calls_budget.fine]\n\n[profiles.calls_budget.coarse]\n";
+
+#[test]
+fn selector_deviations_listed() -> Outcome {
+    // The level `ultra` chooses the budget `fine`: the group follows, nothing departs.
+    let mut host = Host::new(Start {
+        engine: Some(LEVELS),
+        ..Start::default()
+    });
+    for (budget, departing) in [(None, false), (Some("coarse"), true), (Some("fine"), false)] {
+        if let Some(budget) = budget {
+            let set = host.run(
+                "setting.set",
+                &format!(r#"{{"name":"calls.budget","value":"{budget}"}}"#),
+            );
+            assert_eq!(set.status, Status::Done, "{set:?}");
+        } else {
+            let set = host.run("setting.set", r#"{"name":"calls.tier","value":"ultra"}"#);
+            assert_eq!(set.status, Status::Done, "{set:?}");
+        }
+        let list = host.run("setting.selector.list", "{}");
+        let list = list.result_as::<SelectorList>().ok_or("the selectors")?;
+        let row = list
+            .selectors
+            .iter()
+            .find(|row| row.name == "calls.budget")
+            .ok_or("the budget")?;
+        // A name is written as a text of JSON.
+        assert_eq!(row.level_chooses, "\"fine\"", "{row:?}");
+        assert_eq!(
+            row.chosen,
+            format!("\"{}\"", budget.unwrap_or("fine")),
+            "{row:?}"
+        );
+        // A budget chosen past its level departs from it, and is listed.
+        let expected: &[&str] = if departing { &["calls.budget"] } else { &[] };
+        assert_eq!(list.departing_groups, expected, "{list:?}");
+        // The level itself belongs to no group: none chooses it.
+        let tier = list
+            .selectors
+            .iter()
+            .find(|row| row.name == "calls.tier")
+            .ok_or("the tier")?;
+        assert_eq!(tier.level_chooses, "", "{tier:?}");
+    }
     Ok(())
 }
 

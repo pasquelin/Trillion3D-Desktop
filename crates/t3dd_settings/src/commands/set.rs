@@ -401,6 +401,9 @@ pub mod commands {
     }
 
     /// List the selectors, their profiles, the profile chosen and the source of the choice.
+    ///
+    /// Says too the worlds, outputs and profiles of users that choose another profile, and
+    /// the groups that depart from the profile their level chooses for them.
     #[command(name = "setting.selector.list", effect = observe, scope = global,
               example(args = "{}"))]
     fn selector_list(

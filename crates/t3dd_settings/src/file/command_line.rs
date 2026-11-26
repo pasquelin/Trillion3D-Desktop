@@ -8,8 +8,10 @@
 use t3dd_base::ErrorCode;
 use t3dd_reflect::{TextSpan, ValueEvent};
 
+use t3dd_base::NameKey;
+
 use crate::codes;
-use crate::fact::FactValue;
+use crate::fact::{CpuLevel, FactValue};
 use crate::file::AUTO;
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
@@ -24,6 +26,14 @@ const SET_FLAG: &str = "--set";
 const FACT_FLAG: &str = "--fact";
 /// The flag of a file of settings for the session.
 const FILE_FLAG: &str = "--settings-file";
+/// The fact of the levels of cores, the one fact that is no scalar: an array of objects, one
+/// per level (`docs/design/reglages.md`, amendment 19, point 36).
+const LEVELS_FACT: &str = "cpu.levels";
+/// Fixed (format): how deep the value of `cpu.levels` nests: an array of objects.
+const LEVELS_DEPTH: usize = 2;
+/// What one level of `cpu.levels` says, each once: its name, its units available and in all,
+/// its caches of level 1 and 2, the cores that share one cache of level 2.
+const LEVEL_KEYS: &str = "name, available, max, l1d_bytes, l2_bytes and cores_per_l2";
 /// The extension of a file of the author.
 const TOML_EXTENSION: &str = "toml";
 /// The extension of a file of the player.
@@ -292,9 +302,24 @@ fn read_set(
     }
 }
 
-/// Reads `--fact name=value`: a boolean, a count, a real or a text.
-fn read_fact(given: &str, argument: u32) -> Result<(Box<str>, FactValue), ArgumentError> {
+/// Reads `--fact name=value`: a boolean, a count, a real or a text; for `cpu.levels`, the
+/// levels of cores, an array of objects (`[{"name": "performance", "available": 8, "max": 8,
+/// "l1d_bytes": 131072, "l2_bytes": 16777216, "cores_per_l2": 4}]`), which simulates a
+/// topology; `null`, a fact absent. The one reader of a fact written as text: the command
+/// line, `setting.fact.simulate` and the table of the synthetic machines.
+pub(crate) fn read_fact(
+    given: &str,
+    argument: u32,
+) -> Result<(Box<str>, FactValue), ArgumentError> {
     let (name, text) = split_assignment(given, argument)?;
+    if name == LEVELS_FACT {
+        let value = read_levels(text).map_err(|message| ArgumentError {
+            code: codes::ARGUMENT_INVALID,
+            argument,
+            message: format!("{LEVELS_FACT}: {message}").into_boxed_str(),
+        })?;
+        return Ok((Box::from(name), value));
+    }
     let refused = || ArgumentError {
         code: codes::OUT_OF_RANGE,
         argument,
@@ -320,6 +345,92 @@ fn read_fact(given: &str, argument: u32) -> Result<(Box<str>, FactValue), Argume
         _ => FactValue::Text(Box::from(text)),
     };
     Ok((Box::from(name), value))
+}
+
+/// The value of `cpu.levels`: an array of levels, or `null`; why not otherwise.
+fn read_levels(text: &str) -> Result<FactValue, String> {
+    let document = json::parse(text, LEVELS_DEPTH)
+        .map_err(|error| format!("{} at byte {}", error.message, error.at))?;
+    let Some(first) = document.tokens.first() else {
+        return Err(String::from("no value"));
+    };
+    match first.kind {
+        JsonKind::Null => return Ok(FactValue::Absent),
+        JsonKind::Array => {}
+        _ => return Err(format!("an array of levels, each with {LEVEL_KEYS}")),
+    }
+    let mut levels = Vec::new();
+    let mut at = 1;
+    while at < first.end {
+        let Some(item) = document.tokens.get(at) else {
+            break;
+        };
+        levels.push(read_level(&document, at)?);
+        at = item.end;
+    }
+    Ok(FactValue::Levels(levels.into_boxed_slice()))
+}
+
+/// The level of the object at `index` of `document`, each key once, none other.
+fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String> {
+    let refused = || format!("a level is an object with {LEVEL_KEYS}, each once");
+    if document.tokens.get(index).map(|token| token.kind) != Some(JsonKind::Object) {
+        return Err(refused());
+    }
+    let (mut name, mut available, mut max) = (None, None, None);
+    let (mut l1d_bytes, mut l2_bytes, mut cores_per_l2) = (None, None, None);
+    for key in document.members(index) {
+        let (Some(key_token), Some(value)) =
+            (document.tokens.get(key), document.tokens.get(key + 1))
+        else {
+            return Err(refused());
+        };
+        if key_token.duplicate {
+            return Err(refused());
+        }
+        let count = || match value.kind {
+            JsonKind::Int(number) => u64::try_from(number).ok(),
+            JsonKind::Unsigned(number) => Some(number),
+            _ => None,
+        };
+        let units = || count().and_then(|number| u32::try_from(number).ok());
+        let given = match document.text(key_token) {
+            "name" => name
+                .replace(
+                    (value.kind == JsonKind::Text)
+                        .then(|| NameKey::new(document.text(value)).ok())
+                        .flatten(),
+                )
+                .is_some(),
+            "available" => available.replace(units()).is_some(),
+            "max" => max.replace(units()).is_some(),
+            "l1d_bytes" => l1d_bytes.replace(count()).is_some(),
+            "l2_bytes" => l2_bytes.replace(count()).is_some(),
+            "cores_per_l2" => cores_per_l2.replace(units()).is_some(),
+            _ => return Err(refused()),
+        };
+        if given {
+            return Err(refused());
+        }
+    }
+    match (name, available, max, l1d_bytes, l2_bytes, cores_per_l2) {
+        (
+            Some(Some(name)),
+            Some(Some(available)),
+            Some(Some(max)),
+            Some(Some(l1d_bytes)),
+            Some(Some(l2_bytes)),
+            Some(Some(cores_per_l2)),
+        ) => Ok(CpuLevel {
+            name,
+            available,
+            max,
+            l1d_bytes,
+            l2_bytes,
+            cores_per_l2,
+        }),
+        _ => Err(refused()),
+    }
 }
 
 #[cfg(test)]
@@ -349,6 +460,50 @@ mod tests {
             assert_eq!(
                 toml.map_err(|error| error.code),
                 Err(codes::AUTHOR_FILES_ABSENT)
+            );
+        }
+    }
+
+    #[test]
+    fn levels_of_cores_simulate_a_topology() {
+        let fact = |given| read_fact(given, 0).map(|(_, value)| value);
+        let Ok(FactValue::Levels(levels)) = fact(
+            "cpu.levels=[{\"name\": \"performance\", \"available\": 2, \"max\": 8, \
+             \"l1d_bytes\": 131072, \"l2_bytes\": 16777216, \"cores_per_l2\": 4}, \
+             {\"name\": \"efficiency\", \"available\": 4, \"max\": 4, \"l1d_bytes\": 65536, \
+             \"l2_bytes\": 4194304, \"cores_per_l2\": 4}]",
+        ) else {
+            panic!("two levels read");
+        };
+        assert_eq!(levels.len(), 2);
+        assert_eq!(
+            (levels[0].name.as_str(), levels[0].available, levels[0].max),
+            ("performance", 2, 8)
+        );
+        assert_eq!(
+            (
+                levels[1].l1d_bytes,
+                levels[1].l2_bytes,
+                levels[1].cores_per_l2
+            ),
+            (65_536, 4_194_304, 4)
+        );
+        assert_eq!(fact("cpu.levels=null"), Ok(FactValue::Absent));
+        for wrong in [
+            "cpu.levels=8",
+            "cpu.levels=[{\"name\": \"p\"}]",
+            "cpu.levels=[{\"name\": \"p\", \"available\": 1, \"max\": 1, \"l1d_bytes\": 1, \
+             \"l2_bytes\": 1, \"cores_per_l2\": 1, \"speed\": 3}]",
+            "cpu.levels=[{\"name\": \"Not A Key\", \"available\": 1, \"max\": 1, \
+             \"l1d_bytes\": 1, \"l2_bytes\": 1, \"cores_per_l2\": 1}]",
+            "cpu.levels=[{\"name\": \"p\", \"available\": -1, \"max\": 1, \"l1d_bytes\": 1, \
+             \"l2_bytes\": 1, \"cores_per_l2\": 1}]",
+            "cpu.levels=[1, 2",
+        ] {
+            assert_eq!(
+                fact(wrong).map_err(|error| error.code),
+                Err(codes::ARGUMENT_INVALID),
+                "{wrong}"
             );
         }
     }

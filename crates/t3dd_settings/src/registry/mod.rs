@@ -799,6 +799,13 @@ impl SettingsRegistry {
         Some((state.position.source(), selector, entry))
     }
 
+    /// What the profile chosen in common by the level of the group of `key` gives `key`, when
+    /// it gives it a value (`setting.selector.list`, the groups that depart from their level).
+    pub(crate) fn level_choice(&self, key: SettingKey) -> Option<&EntryValue> {
+        self.group_profile(key, Ctx::Common)
+            .map(|(_, _, entry)| &entry.value)
+    }
+
     /// The value the profiles chosen in `source` give `key`, if any: the free profiles first,
     /// the strongest first, then `group`, the profile of its group.
     fn visit_profile(

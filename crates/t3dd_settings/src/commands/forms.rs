@@ -1064,6 +1064,11 @@ pub struct SelectorRow {
     /// The worlds, outputs or profiles that choose another profile.
     #[reflect(untrusted)]
     pub departing: Vec<String>,
+    /// For a group selector inside a group: the profile the level of that group, as chosen
+    /// in common, chooses for it; empty when it belongs to no group or that profile leaves
+    /// it.
+    #[reflect(untrusted)]
+    pub level_chooses: String,
 }
 
 /// The selectors.
@@ -1073,6 +1078,10 @@ pub struct SelectorRow {
 pub struct SelectorList {
     /// The selectors, by name.
     pub selectors: Vec<SelectorRow>,
+    /// The group selectors that depart from their level: the profile they choose in common
+    /// is not the one the level of their group chooses (`level_chooses`), by name.
+    #[reflect(trusted)]
+    pub departing_groups: Vec<String>,
 }
 
 /// One platform file.

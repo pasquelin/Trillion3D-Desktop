@@ -72,6 +72,7 @@ pub use storage::{
 // The one writer of the values of the settings, for the commands (lot L4b): a value answered
 // is written as the player's file writes it, the same text a command, a file and the command
 // line read.
+pub(crate) use command_line::read_fact;
 pub(crate) use meaning::ValueReader;
 pub(crate) use text::json_value;
 
