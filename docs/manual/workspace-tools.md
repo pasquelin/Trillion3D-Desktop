@@ -908,13 +908,15 @@ cargo xtask call dev.conformity.check --args '{"sections": ["gate"]}'
 
 The check reads every file git lists in the repository that holds the current folder (what
 `git ls-files` gives, the files git would add included, the files it ignores left out). It
-compiles nothing of the repository, so it runs on a lot whose code does not build. It has
-seven sections; without a section named, it checks them all, each section on a thread of its
-own. Name a section by its name or its number.
+compiles nothing of the repository, so it runs on a lot whose code does not build. It reads
+the repository in one pass, on as many threads as the machine has cores: each file is read
+once, given to every section that reads it, then let go, so that its memory stays that of a few
+files, however large the repository grows. It has seven sections; without a section named, it
+checks them all. Name a section by its name or its number.
 
 | # | Name | What it refuses |
 |:-:|------|-----------------|
-| 1 | `provenance` | a C or C++ file, a file of the engine studied (its shaders, plugins, projects, assets, maps, build descriptions), in any case; a symbolic link git follows, which the check would not read through. A link git does not follow is neither read nor refused |
+| 1 | `provenance` | a C or C++ file, a file of the engine studied (its shaders, plugins, projects, assets, maps, build descriptions), in any case; a symbolic link git follows, which the check would not read through, and a link that has taken the place of a file git follows. A link git does not follow is neither read nor refused |
 | 2 | `languages` | a source file in a language other than Rust or Slang: Objective-C, Swift, Metal, WGSL, HLSL, GLSL and its stages, effects, and the scripting languages (Python, JavaScript, TypeScript, Ruby, Perl, Lua, PHP, PowerShell, the command files of Windows, the shells); `tools/check.sh` is the one script allowed. A Rust or Slang extension not in lower case. A `.mesh` or `.task` file whose first useful line is a version directive of a shading language |
 | 3 | `documentation` | in `docs/`: a C, C++ or shader code block, a marker of the studied engine's C++ (`#include`, its reflection macros), a path or a file name of its source tree; in `docs/specs/`, any code block. In every file: a local path under the home of a user, on macOS, Linux or Windows. An identifier in the form of the studied engine's in a spec or a design is a warning, to check by hand |
 | 4 | `structure` | a spec of `docs/specs/` or a design of `docs/design/` without one of its required sections, a design without one of the rows D1 to D16 of its defaults; a study of Trillion3D (`docs/references/trillion3d-*.md`) without its note `Notions, pas plafond (DEC-057)`, or with a former reference (the former name of the rule on Trillion3D, the former number of the duty to read it again in its head) |
@@ -928,7 +930,9 @@ line when the finding has one, what is wrong, and its identifier between bracket
 their counts, and the `findings`, each with `section`, `severity`, `kind`, `file`, `line` (0
 when it has none) and `message`. The command `dev.conformity.check` answers the same
 findings in its envelope, `errors` and `warnings` apart, and fails with
-`dev.conformity.violations` when there is an error.
+`dev.conformity.violations` when there is an error. When the check cannot run (no repository
+of git holds the current folder, git is missing), `--json` writes an object `failed` with its
+`message`, beside `format`.
 
 | Exit status | Meaning |
 |-------------|---------|
@@ -941,13 +945,16 @@ findings in its envelope, `errors` and `warnings` apart, and fails with
 the measure (`cargo build --package conformity-check`), then run it straight from the build
 folder, without Cargo: `target/debug/conformity-check`. It compares the fingerprint of the
 sources it was built from with that of the sources present (`tools/conformity/`: its
-manifest, its code, its templates). If they differ, it refuses (`sources_changed`), names the
-files that changed, and gives the command that builds it again, to run once the measure is
+manifest, its files of Rust under `src/`, its templates), which it reads in its pass, among the
+files git lists: a file git ignores, a hidden file, or a file an editor leaves beside a source
+(`x.rs~`, `x.md.orig`) is no source. If they differ, it refuses (`sources_changed`), names
+the files that changed, and gives the command that builds it again, to run once the measure is
 over.
 
 **How it reads.** The names are compared as words: an identifier is cut at `_`, `-`, digits
-and changes of case, a word that holds a refused root is refused, and so is an identifier
-whose words, joined from one of them, start with one. The name that is also a unit of light
+and changes of case, and a refused root is refused where it starts inside a word, the words
+that follow joined to it: a word that holds one, or words cut inside one, the root starting in
+the first of them. The name that is also a unit of light
 passes as the unit, and is refused as the name of a system. A manifest or a configuration of
 Cargo is read as TOML: every form of a key is the same key (`[lints] workspace = true`,
 `lints.workspace = true`, `lints = { workspace = true }`), what lies in a text is never a
@@ -980,7 +987,7 @@ this check.
 | `lowered-lint`, `cargo-configuration-unreadable` | 7 | a lint level lowered in a configuration of Cargo; a configuration that is not TOML |
 | `lints-not-inherited`, `own-lints`, `own-workspace-lints`, `bom-in-manifest`, `manifest-unreadable` | 7 | a member without the workspace's lints, or with lints of its own; a project outside the workspace whose lints let `unsafe` through; a byte order mark; a manifest that is not TOML |
 | `unknown-boundary-crate` | 7 | a boundary crate listed that does not exist |
-| `check-defect` | any | a section stopped on a defect of the tool |
+| `check-defect` | any | the check stopped on a defect of the tool: files are left unchecked |
 
 **Limits.**
 
@@ -1005,8 +1012,10 @@ work package, with their design and their role, and the crates of each work pack
 text is the template `tools/conformity/templates/crate-map.md`: change the template, never the
 map. The file is written only when it differs, through a file beside it renamed over it, so it
 is never left half written; the version it replaces stays in the history of git. The command
-answers `unchanged` when the map was already up to date. A work package outside the list of the
-generator, or a layer outside the six, is refused. The heading of each layer is one constant,
+answers `unchanged` when the map was already up to date. The work packages are those of the
+briefs of the plan, `docs/plan/P<number><letters>-….md`, in the order of their numbers, then
+of their letters: a work package added to the plan needs no change of the generator. A work
+package without a brief, or a layer outside the six, is refused. The heading of each layer is one constant,
 which the check of the crate graph reads too.
 
 ## Write the index of the specs: `dev.spec_index.generate`

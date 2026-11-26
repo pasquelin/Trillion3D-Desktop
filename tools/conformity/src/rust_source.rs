@@ -58,6 +58,14 @@ pub struct Unreadable {
 const RUST_EXTENSION: &str = ".rs";
 /// The ending of the name of a function that skips a check of its caller's.
 const UNCHECKED_SUFFIX: &str = "_unchecked";
+/// The parts of an identifier refused wherever they stand in it, each with the kind of its
+/// finding: a change of type that skips the checks, a cell that skips the borrow rules, a value
+/// whose drop is skipped.
+const REFUSED_PARTS: [(&str, &str); 3] = [
+    ("transmute", "transmute"),
+    ("UnsafeCell", "unsafe-cell"),
+    ("ManuallyDrop", "manually-drop"),
+];
 
 /// Reads `text`, a file of Rust; `Err` with the line and why when it does not cut into tokens
 /// (a delimiter left open, a literal left unterminated).
@@ -180,11 +188,7 @@ fn ident_hatches(name: &str, tokens: &[TokenTree], at: usize, reading: &mut Read
         }
         _ => {}
     }
-    for (part, kind) in [
-        ("transmute", "transmute"),
-        ("UnsafeCell", "unsafe-cell"),
-        ("ManuallyDrop", "manually-drop"),
-    ] {
+    for (part, kind) in REFUSED_PARTS {
         if name.contains(part) {
             reading.hatch(kind, format!("`{name}`"));
         }
@@ -202,14 +206,15 @@ fn is_path_separator(first: Option<&TokenTree>, second: Option<&TokenTree>) -> b
     colon(first) && colon(second)
 }
 
-/// Reads one attribute, the tokens between its brackets; then its tokens like any other.
+/// Reads one attribute, the tokens between its brackets, as a meta item. Its tokens are read
+/// like any other by the loop of [`walk`], which reaches its group right after its `#`.
 fn attribute(stream: TokenStream, reading: &mut Reading) {
     match syn::parse2::<Meta>(stream.clone()) {
         Ok(meta) => meta_item(&meta, reading),
         Err(_) => {
             // An attribute `syn` cannot read as a meta item: its first word still says what it
             // is, and a lint level without a reason it can see is refused.
-            if let Some(TokenTree::Ident(ident)) = stream.clone().into_iter().next() {
+            if let Some(TokenTree::Ident(ident)) = stream.into_iter().next() {
                 let name = ident.unraw().to_string();
                 if name == "allow" {
                     reading.hatch("allow-attribute", "`#[allow]`".to_owned());
@@ -222,7 +227,6 @@ fn attribute(stream: TokenStream, reading: &mut Reading) {
             }
         }
     }
-    walk(stream, reading);
 }
 
 /// Reads one meta item of an attribute.
@@ -383,6 +387,27 @@ mod tests {
             })
             .unwrap_or_default();
         assert_eq!(lines, [("unsafe-code", 4), ("allow-attribute", 7)]);
+    }
+
+    /// The tokens of an attribute are read once: an identifier refused inside it is one
+    /// finding (review of LT4, zone B, F1).
+    #[test]
+    fn an_attribute_is_read_once() {
+        let unsafe_word = word(&["un", "safe"]);
+        assert_eq!(
+            kinds(&format!("#[{unsafe_word}(no_mangle)] fn f() {{}}")),
+            ["unsafe-code"]
+        );
+        assert_eq!(
+            kinds(&format!(
+                "#[cfg_attr(x, {unsafe_word}(export_name = \"f\"))] fn f() {{}}"
+            )),
+            ["unsafe-code"]
+        );
+        assert_eq!(
+            kinds(&format!("#![{}(no_mangle)]", word(&["un", "safe"]))),
+            ["unsafe-code"]
+        );
     }
 
     #[test]

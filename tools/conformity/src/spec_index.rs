@@ -33,7 +33,9 @@ const WORK_PACKAGE_CELL: &str = "| **Chantier**";
 const SHARED_WORK_PACKAGE: &str = " (transverse)";
 
 /// The number of defaults of the brief, D1 to D16.
-const DEFAULTS: u32 = 16;
+const DEFAULTS: usize = 16;
+/// What starts the citation of a default in a cell, before its number.
+const DEFAULT_MARK: u8 = b'D';
 
 /// What a serious defect, and a defect outside the defaults of the brief, write in their cells.
 const SERIOUS: &str = "haute";
@@ -89,50 +91,58 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); 2], GenerateErro
         "| **Total : {} specs** | | | **{defects}** | **{serious}** | | | | **{words}** |\n",
         specs.len()
     ));
+    // Each cell of the defaults is read once: the defaults it cites, and whether it says it is
+    // outside the list.
+    let mut cited = [0usize; DEFAULTS + 1];
+    let mut citing_specs = [0usize; DEFAULTS + 1];
+    let mut outside = 0usize;
+    for spec in &read_specs {
+        let mut in_spec = [false; DEFAULTS + 1];
+        for defect in &spec.defects {
+            let cell = defect.field_from_end(2);
+            for number in cited_defaults(cell) {
+                if let (Some(count), Some(seen)) = (cited.get_mut(number), in_spec.get_mut(number))
+                {
+                    *count += 1;
+                    *seen = true;
+                }
+            }
+            if contains_ignoring_case(cell, OUTSIDE_THE_LIST) {
+                outside += 1;
+            }
+        }
+        for (count, seen) in citing_specs.iter_mut().zip(in_spec) {
+            *count += usize::from(seen);
+        }
+    }
     let mut default_rows = String::new();
     for number in 1..=DEFAULTS {
-        let citing: Vec<usize> = read_specs
-            .iter()
-            .map(|spec| {
-                spec.defects
-                    .iter()
-                    .filter(|defect| cites_default(defect.field_from_end(2), number))
-                    .count()
-            })
-            .collect();
         default_rows.push_str(&format!(
             "| D{number} | {} | {} |\n",
-            citing.iter().sum::<usize>(),
-            citing.iter().filter(|count| **count > 0).count()
+            cited.get(number).copied().unwrap_or_default(),
+            citing_specs.get(number).copied().unwrap_or_default()
         ));
     }
-    let outside: usize = read_specs
-        .iter()
-        .map(|spec| {
-            spec.defects
-                .iter()
-                .filter(|defect| {
-                    defect
-                        .field_from_end(2)
-                        .to_ascii_lowercase()
-                        .contains(OUTSIDE_THE_LIST)
-                })
-                .count()
-        })
-        .sum();
-    default_rows.push_str(&format!("| hors liste | {outside} | |\n"));
-    let trim = |field: &str| field.trim_matches(' ').to_owned();
+    default_rows.push_str(&format!("| {OUTSIDE_THE_LIST} | {outside} | |\n"));
     let mut serious_defects = String::new();
     for ((name, of_p1, _), spec) in specs.iter().zip(&read_specs) {
         if !of_p1 {
             continue;
         }
         for defect in spec.defects.iter().filter(|defect| defect.is_serious()) {
-            let id = trim(defect.field(2)).replace('`', "");
+            // The identifier, its backquotes left out, written straight into the head.
+            serious_defects.push_str("| `");
+            serious_defects.extend(
+                defect
+                    .field(2)
+                    .trim_matches(' ')
+                    .chars()
+                    .filter(|character| *character != '`'),
+            );
             serious_defects.push_str(&format!(
-                "| `{id}` | {} | {} | `{name}` |\n",
-                trim(defect.field(3)),
-                trim(defect.field_from_end(2)),
+                "` | {} | {} | `{name}` |\n",
+                defect.field(3).trim_matches(' '),
+                defect.field_from_end(2).trim_matches(' '),
             ));
         }
     }
@@ -203,9 +213,7 @@ impl Row<'_> {
 
     /// Whether the defect is serious: its cell before the last one says `haute`.
     fn is_serious(&self) -> bool {
-        self.field_from_end(1)
-            .to_ascii_lowercase()
-            .contains(SERIOUS)
+        contains_ignoring_case(self.field_from_end(1), SERIOUS)
     }
 }
 
@@ -275,13 +283,53 @@ fn word_count(text: &str) -> usize {
         .count()
 }
 
-/// Whether a cell cites the default `number`: `D<number>` not followed by a digit.
-fn cites_default(cell: &str, number: u32) -> bool {
-    let wanted = format!("D{number}");
-    cell.match_indices(&wanted).any(|(at, _)| {
-        !cell
-            .as_bytes()
-            .get(at + wanted.len())
-            .is_some_and(u8::is_ascii_digit)
-    })
+/// The defaults a cell cites, each as often as it is cited: `D` then a number from 1 to
+/// [`DEFAULTS`], written without a leading zero and not followed by a digit.
+fn cited_defaults(cell: &str) -> impl Iterator<Item = usize> {
+    let bytes = cell.as_bytes();
+    bytes
+        .iter()
+        .enumerate()
+        .filter(|(_, byte)| **byte == DEFAULT_MARK)
+        .filter_map(move |(at, _)| {
+            let digits = bytes.get(at + 1..)?;
+            let count = digits
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            let written = digits.get(..count)?;
+            if written.first() == Some(&b'0') {
+                return None;
+            }
+            let number = written.iter().try_fold(0usize, |number, digit| {
+                number
+                    .checked_mul(10)?
+                    .checked_add(usize::from(digit - b'0'))
+            })?;
+            (1..=DEFAULTS).contains(&number).then_some(number)
+        })
+}
+
+/// Whether `text` holds `wanted`, written in small letters, its ASCII letters compared without
+/// case.
+fn contains_ignoring_case(text: &str, wanted: &str) -> bool {
+    text.as_bytes()
+        .windows(wanted.len())
+        .any(|window| window.eq_ignore_ascii_case(wanted.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_defaults_of_a_cell_are_read_once() {
+        let cited = |cell: &str| cited_defaults(cell).collect::<Vec<_>>();
+        assert_eq!(cited(" D1, D16 "), [1, 16]);
+        assert_eq!(cited("D1D2 and D12"), [1, 2, 12]);
+        // A number with a leading zero, or out of the defaults, cites none.
+        assert_eq!(cited("D01 D0 D17 D123 D"), Vec::<usize>::new());
+        assert!(contains_ignoring_case("Hors Liste", OUTSIDE_THE_LIST));
+        assert!(!contains_ignoring_case("hors", OUTSIDE_THE_LIST));
+    }
 }

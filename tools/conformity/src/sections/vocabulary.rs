@@ -14,7 +14,7 @@
 use super::{DOCS, Found, MANIFEST, in_bench_results, is_manifest};
 use crate::crate_map::CRATE_TABLE;
 use crate::maintainer_rules::{ADMITTED_WORDS, OTHER_LANGUAGE_EXTENSIONS};
-use crate::repository::{File, Repository};
+use crate::repository::File;
 use crate::text::numbered_lines;
 use crate::toml_document::{Document, Value};
 use crate::vocabulary_patterns::{
@@ -42,33 +42,46 @@ enum Reading {
     Name,
 }
 
-pub fn check(repository: &Repository, found: &mut Found) {
-    for file in &repository.files {
-        if file.path == PATTERNS_FILE {
-            continue;
-        }
-        let code = is_code(file) && !in_bench_results(&file.path);
-        let manual = file.under(MANUAL);
-        if code || manual || file.path == CRATE_TABLE {
-            text_of_file(repository, file, found);
-        }
-        let named = !(file.under(DOCS)
-            || (file.under(BENCH) && file.extension() == Some(SHEET_EXTENSION))
-            || in_bench_results(&file.path))
-            || manual;
-        if named && let Some(word) = refused(&file.path, Reading::Name) {
-            found.error(
-                "refused-name-in-path",
-                &file.path,
-                0,
-                format!("{REFUSED_NAME}: `{word}` in a file or folder name"),
-            );
-        }
+/// Whether the section reads the text of `file`: code, the user documentation, a manifest or
+/// the table of the crates; never the file of the patterns.
+pub fn reads(file: &File) -> bool {
+    file.path != PATTERNS_FILE
+        && ((is_code(file) && !in_bench_results(&file.path))
+            || file.under(MANUAL)
+            || file.path == CRATE_TABLE
+            || is_manifest(file.name()))
+}
+
+/// Refuses the names `file` holds, in its path, and in `text`, its text, when the section reads
+/// it.
+pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
+    if file.path == PATTERNS_FILE {
+        return;
+    }
+    let manual = file.under(MANUAL);
+    if let Some(text) = text
+        && ((is_code(file) && !in_bench_results(&file.path)) || manual || file.path == CRATE_TABLE)
+    {
+        text_of_file(file, text, found);
+    }
+    let named = !(file.under(DOCS)
+        || (file.under(BENCH) && file.extension() == Some(SHEET_EXTENSION))
+        || in_bench_results(&file.path))
+        || manual;
+    if named && let Some(word) = refused(&file.path, Reading::Name) {
+        found.error(
+            "refused-name-in-path",
+            &file.path,
+            0,
+            format!("{REFUSED_NAME}: `{word}` in a file or folder name"),
+        );
+    }
+    if let Some(text) = text {
         if is_manifest(file.name()) {
-            package_name(repository, file, found);
+            package_name(file, text, found);
         }
         if file.path == CRATE_TABLE {
-            crate_names(repository, file, found);
+            crate_names(file, text, found);
         }
     }
 }
@@ -80,11 +93,8 @@ fn is_code(file: &File) -> bool {
     })
 }
 
-/// Refuses each line of `file` that holds a refused name.
-fn text_of_file(repository: &Repository, file: &File, found: &mut Found) {
-    let Some(text) = repository.text(file) else {
-        return;
-    };
+/// Refuses each line of `text`, the text of `file`, that holds a refused name.
+fn text_of_file(file: &File, text: &str, found: &mut Found) {
     if !may_hold_a_name(text) {
         return;
     }
@@ -117,9 +127,9 @@ fn may_hold_a_name(text: &str) -> bool {
         .any(|root| folded.contains(root))
 }
 
-/// Refuses the name of the package of a manifest, read as a name.
-fn package_name(repository: &Repository, file: &File, found: &mut Found) {
-    let Some(Ok(document)) = repository.text(file).map(Document::read) else {
+/// Refuses the name of the package of a manifest, `text`, read as a name.
+fn package_name(file: &File, text: &str, found: &mut Found) {
+    let Ok(document) = Document::read(text) else {
         return;
     };
     if let Some(entry) = document.entry(&["package", "name"])
@@ -135,11 +145,8 @@ fn package_name(repository: &Repository, file: &File, found: &mut Found) {
     }
 }
 
-/// Refuses the name of each crate of the table, its first column, read as a name.
-fn crate_names(repository: &Repository, file: &File, found: &mut Found) {
-    let Some(text) = repository.text(file) else {
-        return;
-    };
+/// Refuses the name of each crate of the table, `text`, its first column, read as a name.
+fn crate_names(file: &File, text: &str, found: &mut Found) {
     for (number, line) in numbered_lines(text) {
         let name = line.split('\t').next().unwrap_or_default();
         if let Some(word) = refused(name, Reading::Name) {

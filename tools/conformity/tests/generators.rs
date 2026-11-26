@@ -40,6 +40,9 @@ impl Drop for Scratch {
 #[test]
 fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String> {
     let scratch = Scratch::new("map")?;
+    for brief in ["P1-coeur.md", "P2-gpu.md"] {
+        scratch.write(&format!("docs/plan/{brief}"), "# Brief\n")?;
+    }
     scratch.write(
         CRATE_TABLE,
         "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
@@ -67,6 +70,52 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
         assert!(crate_map::generate(&scratch.0).is_err(), "{row}");
     }
     assert_eq!(CRATE_MAP, "docs/architecture/crates.md");
+    Ok(())
+}
+
+/// The work packages of the map are those of the briefs of the plan, in the order of the plan:
+/// a work package added to the plan needs no change of the tool (review of LT4, zone B, F4).
+#[test]
+fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
+    let scratch = Scratch::new("plan")?;
+    for brief in [
+        "P1-coeur.md",
+        "P1-lots.md",
+        "P3d-personnages.md",
+        "P3-renderer.md",
+        "P10-rendu.md",
+        "P11-jumeaux.md",
+        "P9c-production.md",
+        "plan-action.md",
+    ] {
+        scratch.write(&format!("docs/plan/{brief}"), "# Brief\n")?;
+    }
+    scratch.write(
+        CRATE_TABLE,
+        "# name\tchantier\tcouche\tdesign\ttype\tdescription\n\
+         t3dd_twin\tP11\t5\t-\tlib\tTwin.\n\
+         t3dd_body\tP3d\t5\t-\tlib\tBody.\n\
+         t3dd_core\tP1\t5\t-\tlib\tCore.\n\
+         t3dd_late\tP10\t5\t-\tlib\tLate.\n\
+         t3dd_film\tP9c\t5\t-\tlib\tFilm.\n",
+    )?;
+    let map = crate_map::generate(&scratch.0).map_err(|error| error.to_string())?;
+    let at = |name: &str| map.find(&format!("| `{name}` |"));
+    let order: Vec<Option<usize>> = [
+        "t3dd_core",
+        "t3dd_body",
+        "t3dd_film",
+        "t3dd_late",
+        "t3dd_twin",
+    ]
+    .into_iter()
+    .map(at)
+    .collect();
+    assert!(order.iter().all(Option::is_some), "{map}");
+    assert!(order.is_sorted(), "{map}");
+    // A work package without a brief in the plan is refused.
+    scratch.write(CRATE_TABLE, "t3dd_x\tP6c\t0\t-\tlib\tX.\n")?;
+    assert!(crate_map::generate(&scratch.0).is_err());
     Ok(())
 }
 

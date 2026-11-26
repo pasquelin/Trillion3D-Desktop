@@ -14,9 +14,11 @@ pub const PATTERNS_FILE: &str = "tools/conformity/src/vocabulary_patterns.rs";
 /// (`UObject`, `UClass`, `UStruct`, `UProperty`, `UFunction`), its visual scripting
 /// (Blueprint, Kismet), its systems (Nanite, Niagara, MegaLights, the task graph, the I/O
 /// store, the asset files), its publisher, and the name of its sky component, found in an
-/// example of `core.md`. Written in lower case, compared without case. A word that holds one
-/// is refused (`xblueprints`), and so is an identifier whose words, joined from one of them,
-/// start with one (`task_graph`, `MegaLights`, `u_object`).
+/// example of `core.md`. Written in lower case, compared without case. A root is refused where
+/// it starts inside a word, whatever follows it, the words after that one joined to it: a word
+/// that holds one (`xblueprints`), or words cut by `_` or by a change of case, with the root
+/// starting in the first of them (`task_graph`, `MegaLights`, `u_object`, `xu_object`). A root
+/// that starts only past a word is found from the word it starts in.
 pub const CONTAINED_ROOTS: [&str; 16] = [
     "unreal",
     "uobject",

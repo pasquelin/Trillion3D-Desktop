@@ -61,16 +61,24 @@ pub const C_EXTENSIONS: [&str; 9] = ["c", "cc", "cpp", "cxx", "h", "hh", "hpp", 
 /// then the common scripting languages: Python, JavaScript and TypeScript, Ruby, Perl, Lua,
 /// PHP, PowerShell, the command files of Windows and the shells. The mesh and task stages of a
 /// shader are refused by their first line, not by their extension (`SHADER_STAGE_EXTENSIONS`).
+// One group of languages a line, each after its comment: the formatter would glue the comments
+// to the ends of the lines before them.
+#[rustfmt::skip]
 pub const OTHER_LANGUAGE_EXTENSIONS: [&str; 46] = [
     // Objective-C, Swift, Metal, WGSL, HLSL, effects.
     "m", "mm", "swift", "metal", "wgsl", "hlsl", "hlsli", "fx",
     // GLSL and its stages, ray tracing included.
     "glsl", "vert", "frag", "comp", "geom", "tesc", "tese", "rgen", "rint", "rahit", "rchit",
-    "rmiss", "rcall", // Python.
-    "py", "pyw", "pyi", // JavaScript and TypeScript.
-    "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", // Ruby, Perl, Lua, PHP.
-    "rb", "pl", "pm", "lua", "php", // PowerShell and the command files of Windows.
-    "ps1", "psm1", "psd1", "bat", "cmd", // The shells.
+    "rmiss", "rcall",
+    // Python.
+    "py", "pyw", "pyi",
+    // JavaScript and TypeScript.
+    "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx",
+    // Ruby, Perl, Lua, PHP.
+    "rb", "pl", "pm", "lua", "php",
+    // PowerShell and the command files of Windows.
+    "ps1", "psm1", "psd1", "bat", "cmd",
+    // The shells.
     "sh", "bash", "zsh", "ksh",
 ];
 

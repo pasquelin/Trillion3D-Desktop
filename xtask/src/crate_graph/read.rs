@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use conformity_check::crate_map::table_rows;
+
 use crate::error::{Error, Result};
 
 /// Directory, under the workspace root, that holds the layered crates of the engine.
@@ -15,14 +17,8 @@ pub const ENGINE_DIRECTORY: &str = "crates";
 /// generator of the map, in the conformity package.
 pub use conformity_check::crate_map::CRATE_TABLE as LAYER_TABLE;
 
-/// Column of the table that holds the name of the crate, counted from zero.
-const TABLE_NAME_COLUMN: usize = 0;
-
 /// Column of the table that holds the layer of the crate, counted from zero.
 const TABLE_LAYER_COLUMN: usize = 2;
-
-/// First character of a comment line of the table.
-const TABLE_COMMENT: char = '#';
 
 /// The lock file of the workspace, under its root: it lists every package a build uses.
 pub const LOCK_FILE: &str = "Cargo.lock";
@@ -159,22 +155,24 @@ pub fn parse_lock(text: &str, path: &Path) -> Result<Vec<LockedPackage>> {
     Ok(packages)
 }
 
-/// Reads the table of crates: the layer of each crate it lists.
+/// Reads the table of crates: the layer of each crate it lists. The rows are those of the
+/// one reader of the table, in the conformity package.
 pub fn parse_table(text: &str, path: &Path) -> Result<Layers> {
     let mut layers = Layers::new();
-    for (index, line) in text.lines().enumerate() {
-        if line.trim().is_empty() || line.starts_with(TABLE_COMMENT) {
-            continue;
-        }
+    for row in table_rows(text) {
+        let index = usize::try_from(row.line).map_or(usize::MAX, |line| line.saturating_sub(1));
         let error = declaration(path, index);
-        let column = |number: usize| line.split('\t').nth(number).map(str::trim);
-        let (Some(name), Some(layer)) = (column(TABLE_NAME_COLUMN), column(TABLE_LAYER_COLUMN))
-        else {
+        if row.fields <= TABLE_LAYER_COLUMN {
             return Err(error(
                 "too few columns for a crate and its layer".to_owned(),
             ));
-        };
-        insert_once(&mut layers, name, parse_layer(layer, &error)?, &error)?;
+        }
+        insert_once(
+            &mut layers,
+            row.name,
+            parse_layer(row.layer, &error)?,
+            &error,
+        )?;
     }
     Ok(layers)
 }

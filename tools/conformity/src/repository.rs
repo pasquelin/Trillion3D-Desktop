@@ -1,15 +1,18 @@
 //! The files of the repository the check reads: those git follows and those it would follow
-//! (`git ls-files`, the ignored files left out), each read once, when a section first needs
-//! it.
+//! (`git ls-files`, the ignored files left out). The list keeps their paths only: the pass of the
+//! check reads each file once, gives it to every section that reads it, then lets it go
+//! (`docs/design/workspace.md`, amendment 15, point 9).
 //!
 //! A symbolic link git follows is a file of its own: the check refuses it and never reads
-//! through it. A link git does not follow (the one the command of `prep-maths` makes) is
-//! neither read nor refused. A file git follows that is gone from the disk is not read.
+//! through it, nor through a link that has taken the place of a file git follows, which a
+//! `git add` would follow. A link git does not follow (the one the command of `prep-maths`
+//! makes) is neither read nor refused. A file git follows that is gone from the disk is not
+//! read.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::CheckError;
 
@@ -23,9 +26,6 @@ const SUBMODULE_MODE: &str = "160000";
 pub struct File {
     /// Its path, relative to the root, `/` between its parts.
     pub path: String,
-    /// Its content as text, what is not UTF-8 replaced, read the first time it is asked for;
-    /// `None` when it cannot be read.
-    content: OnceLock<Option<String>>,
 }
 
 impl File {
@@ -49,14 +49,38 @@ impl File {
     }
 }
 
+/// One file read: its bytes decoded as text, what is not UTF-8 replaced, and the fingerprint
+/// of its bytes when it was asked for.
+pub struct Content {
+    /// The text.
+    pub text: String,
+    /// The fingerprint of the bytes ([`crate::fingerprint`]).
+    pub fingerprint: Option<u64>,
+}
+
+/// What git says of a path it lists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Listed {
+    /// A file git follows.
+    Followed,
+    /// A symbolic link git follows.
+    FollowedLink,
+    /// A file git would follow, not ignored.
+    Unfollowed,
+}
+
 /// The files of a repository.
 pub struct Repository {
     /// Its root.
     pub root: PathBuf,
     /// Its files, sorted by path.
     pub files: Vec<File>,
-    /// The symbolic links git follows, sorted by path.
+    /// The symbolic links git follows, or that have taken the place of a file it follows,
+    /// sorted by path.
     pub tracked_links: Vec<String>,
+    /// How many times a file was read from the disk: each file at most once, which a test
+    /// checks.
+    readings: AtomicUsize,
 }
 
 impl Repository {
@@ -64,8 +88,7 @@ impl Repository {
     pub fn open(root: &Path) -> Result<Self, CheckError> {
         let followed = git(root, &["ls-files", "-z", "--stage"])?;
         let others = git(root, &["ls-files", "-z", "--others", "--exclude-standard"])?;
-        let mut paths = Vec::new();
-        let mut tracked_links = Vec::new();
+        let mut listed: Vec<(String, Listed)> = Vec::new();
         for record in followed.split('\0').filter(|record| !record.is_empty()) {
             // `<mode> <object> <stage>\t<path>`.
             let Some((stage, path)) = record.split_once('\t') else {
@@ -73,59 +96,66 @@ impl Repository {
             };
             let mode = stage.split(' ').next().unwrap_or_default();
             if mode == LINK_MODE {
-                tracked_links.push(path.to_owned());
+                listed.push((path.to_owned(), Listed::FollowedLink));
             } else if mode != SUBMODULE_MODE {
-                paths.push(path.to_owned());
+                listed.push((path.to_owned(), Listed::Followed));
             }
         }
         for path in others.split('\0').filter(|path| !path.is_empty()) {
-            // A link git does not follow is not read.
-            let is_link = fs::symlink_metadata(root.join(path))
-                .is_ok_and(|metadata| metadata.file_type().is_symlink());
-            if !is_link {
-                paths.push(path.to_owned());
+            listed.push((path.to_owned(), Listed::Unfollowed));
+        }
+        let mut files = Vec::new();
+        let mut tracked_links = Vec::new();
+        for (path, listed) in listed {
+            if listed == Listed::FollowedLink {
+                tracked_links.push(path);
+                continue;
+            }
+            // What lies on the disk, its links not followed: a file is read; a link in the
+            // place of a file git follows is refused as a link, one git does not follow is
+            // left; a file gone, or a folder of another repository, is no file to read.
+            match fs::symlink_metadata(root.join(&path)).map(|metadata| metadata.file_type()) {
+                Ok(kind) if kind.is_file() => files.push(File { path }),
+                Ok(kind) if kind.is_symlink() && listed == Listed::Followed => {
+                    tracked_links.push(path);
+                }
+                _ => {}
             }
         }
-        paths.sort();
-        paths.dedup();
+        files.sort_by(|first, second| first.path.cmp(&second.path));
+        files.dedup_by(|first, second| first.path == second.path);
         tracked_links.sort();
         tracked_links.dedup();
-        // A file gone from the disk, or a folder of another repository, is not a file to read.
-        let files = paths
-            .into_iter()
-            .filter(|path| root.join(path).is_file())
-            .map(|path| File {
-                path,
-                content: OnceLock::new(),
-            })
-            .collect();
         Ok(Self {
             root: root.to_path_buf(),
             files,
             tracked_links,
+            readings: AtomicUsize::new(0),
         })
     }
 
-    /// The content of `file` as text, read and decoded once, with what is not UTF-8 replaced;
-    /// `None` when it cannot be read.
-    pub fn text<'r>(&'r self, file: &'r File) -> Option<&'r str> {
-        file.content
-            .get_or_init(|| {
-                fs::read(self.root.join(&file.path)).ok().map(|bytes| {
-                    String::from_utf8(bytes).unwrap_or_else(|error| {
-                        String::from_utf8_lossy(error.as_bytes()).into_owned()
-                    })
-                })
-            })
-            .as_deref()
+    /// Reads `file` from the disk: its text, and the fingerprint of its bytes when
+    /// `fingerprinted`; `None` when it cannot be read.
+    pub fn read(&self, file: &File, fingerprinted: bool) -> Option<Content> {
+        self.readings.fetch_add(1, Ordering::Relaxed);
+        let bytes = fs::read(self.root.join(&file.path)).ok()?;
+        let fingerprint = fingerprinted.then(|| crate::fingerprint(&bytes));
+        let text = String::from_utf8(bytes)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+        Some(Content { text, fingerprint })
     }
 
-    /// The file at `path`, relative to the root, if the repository lists it.
-    pub fn file(&self, path: &str) -> Option<&File> {
+    /// How many times a file was read from the disk.
+    #[cfg(test)]
+    pub fn readings(&self) -> usize {
+        self.readings.load(Ordering::Relaxed)
+    }
+
+    /// The place of the file at `path`, relative to the root, if the repository lists it.
+    pub fn place(&self, path: &str) -> Option<usize> {
         self.files
             .binary_search_by(|file| file.path.as_str().cmp(path))
             .ok()
-            .and_then(|at| self.files.get(at))
     }
 }
 

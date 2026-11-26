@@ -4,7 +4,7 @@
 //! lists, no local path of a machine: those live in `.ue-ref/`, never in the repository.
 
 use super::{DESIGNS, DOCS, Found, SPECS};
-use crate::repository::{File, Repository};
+use crate::repository::File;
 use crate::text::{fence_language, is_fence, is_word_byte, numbered_lines};
 use crate::vocabulary_patterns::{
     ENGINE_CODE, ENGINE_CODE_MARKERS, ENGINE_IDENTIFIER_PREFIXES, ENGINE_IDENTIFIERS_ALLOWED,
@@ -36,43 +36,42 @@ const WINDOWS_HOMES: [&str; 2] = [":\\Users", ":\\\\Users"];
 /// character of a path), so that a folder `home` inside a relative path is no home.
 const NAME_ENDS: &[u8] = b"\"'`";
 
-pub fn check(repository: &Repository, found: &mut Found) {
-    for file in &repository.files {
-        let in_docs = file.under(DOCS);
-        let in_specs = file.under(SPECS);
-        let identifiers_warned = in_specs || file.under(DESIGNS);
-        let Some(text) = repository.text(file) else {
-            continue;
-        };
-        local_paths(file, text, found);
-        if !in_docs {
-            continue;
+/// Refuses what `text`, the text of `file`, holds: the section reads every file.
+pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
+    let in_docs = file.under(DOCS);
+    let in_specs = file.under(SPECS);
+    let identifiers_warned = in_specs || file.under(DESIGNS);
+    let Some(text) = text else {
+        return;
+    };
+    local_paths(file, text, found);
+    if !in_docs {
+        return;
+    }
+    // Whether the line read lies in a code block: a block is refused at its opening fence
+    // only.
+    let mut in_block = false;
+    for (number, line) in numbered_lines(text) {
+        documentation_line(file, number, line, found);
+        let fence = is_fence(line);
+        let opens = fence && !in_block;
+        in_block ^= fence;
+        if in_specs && opens {
+            found.error(
+                "spec-code-block",
+                &file.path,
+                number,
+                "a code block in docs/specs/: a spec describes behaviours".to_owned(),
+            );
         }
-        // Whether the line read lies in a code block: a block is refused at its opening fence
-        // only.
-        let mut in_block = false;
-        for (number, line) in numbered_lines(text) {
-            documentation_line(file, number, line, found);
-            let fence = is_fence(line);
-            let opens = fence && !in_block;
-            in_block ^= fence;
-            if in_specs && opens {
-                found.error(
-                    "spec-code-block",
+        if identifiers_warned {
+            for identifier in engine_like_identifiers(line) {
+                found.warning(
+                    "engine-like-identifier",
                     &file.path,
                     number,
-                    "a code block in docs/specs/: a spec describes behaviours".to_owned(),
+                    format!("{ENGINE_LIKE_IDENTIFIER}: `{identifier}`"),
                 );
-            }
-            if identifiers_warned {
-                for identifier in engine_like_identifiers(line) {
-                    found.warning(
-                        "engine-like-identifier",
-                        &file.path,
-                        number,
-                        format!("{ENGINE_LIKE_IDENTIFIER}: `{identifier}`"),
-                    );
-                }
             }
         }
     }

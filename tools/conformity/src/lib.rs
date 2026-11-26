@@ -13,8 +13,8 @@
 //! 7. clean code: no `unsafe` outside an allowed boundary crate, nothing that gets around the
 //!    compiler, the lints of the workspace in every member.
 //!
-//! It reads the files git lists and compiles nothing of the repository. The licences are the
-//! step `deny` of `tools/check.sh` (DEC-224, answer A2).
+//! It reads the files git lists, in one pass, each file once, and compiles nothing of the
+//! repository. The licences are the step `deny` of `tools/check.sh` (DEC-224, answer A2).
 //!
 //! It catches mistakes a reading of the files can see; a disguised translation is left to
 //! the review.
@@ -160,6 +160,37 @@ pub struct Report {
     pub files: usize,
     /// What was found, by section, then in the order of the files.
     pub findings: Vec<Finding>,
+    /// The fingerprints of the files asked for ([`check_and_fingerprint`]), by path.
+    pub fingerprints: Vec<FileFingerprint>,
+}
+
+/// The fingerprint of a file the pass read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileFingerprint {
+    /// The file, relative to the root.
+    pub path: String,
+    /// The fingerprint of its bytes ([`fingerprint`]); `None` when it cannot be read.
+    pub fingerprint: Option<u64>,
+}
+
+/// The fingerprint of `bytes`: FNV-1a, 64 bits, over their length then the bytes. Computed at
+/// compile time as well, for the sources carved into the binary.
+pub const fn fingerprint(bytes: &[u8]) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = OFFSET_BASIS;
+    let length = (bytes.len() as u64).to_le_bytes();
+    let mut rest: &[u8] = &length;
+    while let Some((byte, after)) = rest.split_first() {
+        hash = (hash ^ *byte as u64).wrapping_mul(PRIME);
+        rest = after;
+    }
+    rest = bytes;
+    while let Some((byte, after)) = rest.split_first() {
+        hash = (hash ^ *byte as u64).wrapping_mul(PRIME);
+        rest = after;
+    }
+    hash
 }
 
 impl Report {
@@ -210,9 +241,20 @@ impl fmt::Display for CheckError {
 
 impl std::error::Error for CheckError {}
 
-/// Checks the repository at `root` on `sections` (every section when empty), each section on
-/// a thread of its own.
+/// Checks the repository at `root` on `sections` (every section when empty), in one pass over
+/// its files.
 pub fn check(root: &Path, sections: &[Section]) -> Result<Report, CheckError> {
+    check_and_fingerprint(root, sections, |_| false)
+}
+
+/// Checks the repository at `root` on `sections` (every section when empty), and gives in the
+/// same pass the fingerprint of each file whose path `fingerprinted` chooses: each file is
+/// read once, for the sections and for its fingerprint.
+pub fn check_and_fingerprint(
+    root: &Path,
+    sections: &[Section],
+    fingerprinted: fn(&str) -> bool,
+) -> Result<Report, CheckError> {
     let repository = Repository::open(root)?;
     let mut chosen: Vec<Section> = if sections.is_empty() {
         Section::ALL.to_vec()
@@ -221,35 +263,11 @@ pub fn check(root: &Path, sections: &[Section]) -> Result<Report, CheckError> {
     };
     chosen.sort();
     chosen.dedup();
-    let found: Vec<Vec<Finding>> = std::thread::scope(|scope| {
-        let running: Vec<_> = chosen
-            .iter()
-            .map(|section| {
-                let repository = &repository;
-                scope.spawn(move || sections::run(*section, repository))
-            })
-            .collect();
-        running
-            .into_iter()
-            .zip(&chosen)
-            .map(|(handle, section)| {
-                // A section that panicked is a defect of the tool: said as an error.
-                handle.join().unwrap_or_else(|_| {
-                    vec![Finding {
-                        section: *section,
-                        severity: Severity::Error,
-                        kind: "check-defect",
-                        file: String::new(),
-                        line: 0,
-                        message: "the section stopped on a defect of the tool".to_owned(),
-                    }]
-                })
-            })
-            .collect()
-    });
+    let outcome = sections::run(&repository, &chosen, fingerprinted);
     Ok(Report {
         sections: chosen,
         files: repository.files.len(),
-        findings: found.into_iter().flatten().collect(),
+        findings: outcome.findings,
+        fingerprints: outcome.fingerprints,
     })
 }

@@ -8,8 +8,9 @@
 //! It writes each section and what it found, or, with `--json`, one JSON object
 //! (`t3dd.conformity.v1`). Its exit status is the one of the terminal of the commands
 //! (docs/design/commandes.md §3.12.1): 0 the repository conforms (warnings allowed), 1 it does
-//! not, or the check could not run, 2 the command line is not understood, 3 refused: the binary
-//! is older than its sources, and gives no verdict (`sources_changed`).
+//! not, or the check could not run (with `--json`, said in an object `failed`), 2 the command
+//! line is not understood, 3 refused: the binary is older than its sources, and gives no verdict
+//! (`sources_changed`). Its sources are read in the pass of the check, with the other files.
 //!
 //! Built once outside a measure (`cargo build -p conformity-check`), it runs straight from the
 //! build folder while a measure holds the machine, without Cargo.
@@ -17,9 +18,10 @@
 mod sources;
 
 use std::io::{self, Write};
+use std::path::Path;
 use std::process::ExitCode;
 
-use conformity_check::{Report, Section, Severity, check, root_of};
+use conformity_check::{Report, Section, Severity, check_and_fingerprint, root_of};
 use serde_json::{Value, json};
 
 /// The exit statuses (docs/design/commandes.md §3.12.1).
@@ -52,11 +54,13 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let mut out = io::stdout().lock();
     let mut errors = io::stderr().lock();
-    ExitCode::from(run(&arguments, &mut out, &mut errors))
+    let start = std::env::current_dir().unwrap_or_default();
+    ExitCode::from(run(&arguments, &start, &mut out, &mut errors))
 }
 
-/// Runs the binary with `arguments`, its name left out; gives its exit status.
-fn run(arguments: &[String], out: &mut dyn Write, errors: &mut dyn Write) -> u8 {
+/// Runs the binary with `arguments`, its name left out, on the repository that holds `start`;
+/// gives its exit status.
+fn run(arguments: &[String], start: &Path, out: &mut dyn Write, errors: &mut dyn Write) -> u8 {
     let asked = match asked(arguments) {
         Ok(asked) => asked,
         Err(message) => {
@@ -71,17 +75,13 @@ fn run(arguments: &[String], out: &mut dyn Write, errors: &mut dyn Write) -> u8 
             EXIT_FAILED
         };
     }
-    let root = match std::env::current_dir()
-        .map_err(|error| error.to_string())
-        .and_then(|start| root_of(&start).map_err(|error| error.to_string()))
+    let report = match root_of(start)
+        .and_then(|root| check_and_fingerprint(&root, &asked.sections, sources::is_source))
     {
-        Ok(root) => root,
-        Err(message) => {
-            let _said = writeln!(errors, "error: {message}").is_ok();
-            return EXIT_FAILED;
-        }
+        Ok(report) => report,
+        Err(error) => return failed(&error.to_string(), asked.json, out, errors),
     };
-    let changed = sources::changed(&root);
+    let changed = sources::changed(&report.fingerprints);
     if !changed.is_empty() {
         let message = format!(
             "the binary is older than its sources ({}): it gives no verdict. Build it again, \
@@ -103,13 +103,6 @@ fn run(arguments: &[String], out: &mut dyn Write, errors: &mut dyn Write) -> u8 
         let _said = writeln!(errors, "refused: {message}").is_ok() && written.is_ok();
         return EXIT_REFUSED;
     }
-    let report = match check(&root, &asked.sections) {
-        Ok(report) => report,
-        Err(error) => {
-            let _said = writeln!(errors, "error: {error}").is_ok();
-            return EXIT_FAILED;
-        }
-    };
     let written = if asked.json {
         writeln!(out, "{}", as_json(&report))
     } else {
@@ -123,6 +116,22 @@ fn run(arguments: &[String], out: &mut dyn Write, errors: &mut dyn Write) -> u8 
         (Ok(()), true) => 0,
         (Ok(()), false) => EXIT_FAILED,
     }
+}
+
+/// Says that the check could not run, for `message`: on the standard error, and with `json`
+/// also as an object on the standard output; gives the exit status.
+fn failed(message: &str, json: bool, out: &mut dyn Write, errors: &mut dyn Write) -> u8 {
+    let written = if json {
+        writeln!(
+            out,
+            "{}",
+            json!({ "format": FORMAT, "failed": { "message": message } })
+        )
+    } else {
+        Ok(())
+    };
+    let _said = writeln!(errors, "error: {message}").is_ok() && written.is_ok();
+    EXIT_FAILED
 }
 
 /// The usage, with the sections.
@@ -257,8 +266,31 @@ mod tests {
         assert!(asked(&words("--licences")).is_err());
         let mut out = Vec::new();
         let mut errors = Vec::new();
-        assert_eq!(run(&words("--nope"), &mut out, &mut errors), EXIT_USAGE);
-        assert_eq!(run(&words("--help"), &mut out, &mut errors), 0);
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert_eq!(
+            run(&words("--nope"), here, &mut out, &mut errors),
+            EXIT_USAGE
+        );
+        assert_eq!(run(&words("--help"), here, &mut out, &mut errors), 0);
         assert!(String::from_utf8_lossy(&out).contains("clean-code"));
+    }
+
+    /// With `--json`, a check that cannot run says so in JSON on the standard output, as a
+    /// refusal does (review of LT4, zone B, F5).
+    #[test]
+    fn a_check_that_cannot_run_answers_in_json() -> Result<(), String> {
+        let outside =
+            std::env::temp_dir().join(format!("t3dd-conformity-outside-{}", std::process::id()));
+        std::fs::create_dir_all(&outside).map_err(|error| error.to_string())?;
+        let mut out = Vec::new();
+        let mut errors = Vec::new();
+        let status = run(&words("--json"), &outside, &mut out, &mut errors);
+        let _removed = std::fs::remove_dir_all(&outside).is_ok();
+        assert_eq!(status, EXIT_FAILED);
+        let answer: Value = serde_json::from_slice(&out).map_err(|error| error.to_string())?;
+        assert_eq!(answer["format"], FORMAT);
+        assert!(answer["failed"]["message"].is_string(), "{answer}");
+        assert!(!errors.is_empty());
+        Ok(())
     }
 }

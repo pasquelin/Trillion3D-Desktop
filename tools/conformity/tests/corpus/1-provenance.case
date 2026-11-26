@@ -78,3 +78,10 @@ x
 === data/x.txt
 x
 === untracked-link data/link.txt -> x.txt
+
+### case a-followed-file-replaced-by-a-link | tool: 1 | change: a file git follows that a link has replaced on the disk is not read through the link, and is refused as a link (review of LT4, zone B, F3) | report: links
+=== tools/a.rs
+//! A file.
+=== data/outside.txt
+static mut COUNT: u32 = 0;
+=== untracked-link tools/a.rs -> ../data/outside.txt

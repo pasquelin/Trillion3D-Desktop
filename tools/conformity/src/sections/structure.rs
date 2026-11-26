@@ -3,7 +3,7 @@
 //! notions and no ceiling (DEC-057), with references to the rules under their current names.
 
 use super::{DESIGNS, Found, SPECS};
-use crate::repository::{File, Repository};
+use crate::repository::File;
 use crate::spec_index::{SPEC_HEAD, SPEC_INDEX};
 use crate::text::numbered_lines;
 
@@ -46,22 +46,39 @@ const STALE_DUTY: &str = "T3D-14";
 /// The lines of the head of a study.
 const STUDY_HEAD_LINES: u32 = 14;
 
-pub fn check(repository: &Repository, found: &mut Found) {
-    for file in &repository.files {
-        if directly_in(file, SPECS).is_some() {
-            if !NOT_SPECS.contains(&file.path.as_str()) {
-                sections_present(repository, file, &SPEC_SECTIONS, false, found);
-            }
-        } else if directly_in(file, DESIGNS).is_some() {
-            if !NOT_DESIGNS.contains(&file.path.as_str()) {
-                sections_present(repository, file, &DESIGN_SECTIONS, true, found);
-            }
-        } else if let Some(name) = directly_in(file, REFERENCES)
-            && name.starts_with(STUDY_PREFIX)
-            && name.ends_with(STUDY_SUFFIX)
-        {
-            study(repository, file, found);
-        }
+/// What a file is to the section.
+enum Kind {
+    Spec,
+    Design,
+    Study,
+}
+
+/// What `file` is to the section, if it is anything.
+fn kind(file: &File) -> Option<Kind> {
+    if directly_in(file, SPECS).is_some() {
+        (!NOT_SPECS.contains(&file.path.as_str())).then_some(Kind::Spec)
+    } else if directly_in(file, DESIGNS).is_some() {
+        (!NOT_DESIGNS.contains(&file.path.as_str())).then_some(Kind::Design)
+    } else {
+        directly_in(file, REFERENCES)
+            .filter(|name| name.starts_with(STUDY_PREFIX) && name.ends_with(STUDY_SUFFIX))
+            .map(|_| Kind::Study)
+    }
+}
+
+/// Whether the section reads the text of `file`: a spec, a design or a study of Trillion3D.
+pub fn reads(file: &File) -> bool {
+    kind(file).is_some()
+}
+
+/// Refuses what `text`, the text of `file`, lacks; a file that cannot be read lacks all.
+pub fn file(file: &File, text: Option<&str>, found: &mut Found) {
+    let text = text.unwrap_or_default();
+    match kind(file) {
+        Some(Kind::Spec) => sections_present(file, text, &SPEC_SECTIONS, false, found),
+        Some(Kind::Design) => sections_present(file, text, &DESIGN_SECTIONS, true, found),
+        Some(Kind::Study) => study(file, text, found),
+        None => {}
     }
 }
 
@@ -73,16 +90,9 @@ fn directly_in<'f>(file: &'f File, folder: &str) -> Option<&'f str> {
         .filter(|name| !name.contains('/') && name.ends_with(".md"))
 }
 
-/// Refuses each section of `sections` that no line of `file` holds, and, when `defaults`, each
-/// row D1 to D16 it lacks.
-fn sections_present(
-    repository: &Repository,
-    file: &File,
-    sections: &[&str],
-    defaults: bool,
-    found: &mut Found,
-) {
-    let text = repository.text(file).unwrap_or_default();
+/// Refuses each section of `sections` that no line of `text`, the text of `file`, holds, and,
+/// when `defaults`, each row D1 to D16 it lacks.
+fn sections_present(file: &File, text: &str, sections: &[&str], defaults: bool, found: &mut Found) {
     let mut seen = vec![false; sections.len()];
     let mut rows = [false; DEFAULTS + 1];
     for (_, line) in numbered_lines(text) {
@@ -135,8 +145,7 @@ fn default_row(line: &str) -> Option<usize> {
 }
 
 /// Refuses a study of Trillion3D without its note, or with a former reference.
-fn study(repository: &Repository, file: &File, found: &mut Found) {
-    let text = repository.text(file).unwrap_or_default();
+fn study(file: &File, text: &str, found: &mut Found) {
     if !text.contains(STUDY_NOTE) {
         found.error(
             "study-note-missing",

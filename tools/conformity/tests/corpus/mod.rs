@@ -16,7 +16,8 @@
 //!   out);
 //! - `=== link <path> -> <target>`: a symbolic link git follows;
 //! - `=== untracked-link <path> -> <target>`: a symbolic link made after git has listed the
-//!   files, which it does not follow;
+//!   files, which it does not follow; made over a file of the case, it takes the place of a
+//!   file git follows;
 //! - `=== delete <path>`: a file of the base removed;
 //! - `=== crate <name> <work package> <design>`: a crate whose manifest takes the lints of the
 //!   workspace, and its row in `tools/crates.tsv`;
@@ -394,7 +395,12 @@ pub fn make(case: &Case, root: &Path) -> Result<(), String> {
     git(root, &["init", "-q"])?;
     git(root, &["add", "-A"])?;
     for (path, target) in untracked {
-        link(&root.join(path), target)?;
+        // Over a file git follows, the link takes its place on the disk, out of git's sight.
+        let path = root.join(path);
+        if path.is_file() {
+            fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        link(&path, target)?;
     }
     Ok(())
 }

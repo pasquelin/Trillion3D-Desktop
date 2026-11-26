@@ -134,7 +134,11 @@ fn write_generated(root: &Path, files: &[(&str, String)]) -> Result<GeneratedFil
             continue;
         }
         let temporary = target.with_extension(TEMPORARY_EXTENSION);
-        fs::write(&temporary, text).map_err(Error::io("write", &temporary))?;
+        if let Err(error) = fs::write(&temporary, text) {
+            // A write that fails on the way leaves nothing behind either.
+            let _removed = fs::remove_file(&temporary).is_ok();
+            return Err(Error::io("write", &temporary)(error));
+        }
         if let Err(error) = fs::rename(&temporary, &target) {
             // Nothing is left behind when the rename fails.
             let _removed = fs::remove_file(&temporary).is_ok();

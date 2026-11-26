@@ -4,6 +4,10 @@
 //! repository; no lint level lowered by a configuration of Cargo; every member of the workspace
 //! takes the workspace's lints and sets none of its own; no byte order mark in front of a
 //! manifest.
+//!
+//! The list of the boundary crates is read before the pass. The pass gives the section each file
+//! of Rust outside them, each configuration of Cargo and each manifest; the files an `include!`
+//! brings in that the repository does not list are read once the pass is done.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
@@ -16,7 +20,7 @@ use crate::toml_document::{Document, Value};
 use crate::words::is_identifier_char;
 
 /// The list of the boundary crates.
-const BOUNDARY_LIST: &str = "tools/frontieres-autorisees.txt";
+pub const BOUNDARY_LIST: &str = "tools/frontieres-autorisees.txt";
 /// What starts a comment line of the list.
 const LIST_COMMENT: &str = "#";
 /// The manifest of the root, which sets the lints of the workspace.
@@ -32,46 +36,30 @@ const LOWERING_OPTIONS: [&str; 4] = ["-A", "--allow", "--cap-lints", "--force-wa
 /// The levels of `unsafe_code` a project outside the workspace may keep.
 const KEPT_LEVELS: [&str; 2] = ["forbid", "deny"];
 
-/// The fewest files of Rust one thread reads: below, a thread costs more than it saves.
-const FEWEST_FILES_PER_THREAD: usize = 16;
-
-/// How many files each thread reads, for `files` files on a machine of `cores` cores: as many
-/// threads as cores, each with at least [`FEWEST_FILES_PER_THREAD`] files.
-fn files_per_thread(files: usize, cores: usize) -> usize {
-    files.div_ceil(cores.max(1)).max(FEWEST_FILES_PER_THREAD)
+/// What the section knows before the pass: the boundary crates.
+pub struct Setup {
+    boundaries: BTreeSet<String>,
 }
 
-pub fn check(repository: &Repository, found: &mut Found) {
-    let boundaries = boundary_crates(repository, found);
-    let outside_boundaries =
-        |file: &File| in_crate(&file.path).is_none_or(|(name, _)| !boundaries.contains(name));
-    let rust: Vec<&File> = repository
-        .files
-        .iter()
-        .filter(|file| file.extension() == Some(RUST_EXTENSION) && outside_boundaries(file))
-        .collect();
-    rust_files(repository, &rust, found);
-    for file in &repository.files {
-        if is_cargo_configuration(&file.path) {
-            cargo_configuration(repository, file, found);
-        }
-        if is_manifest(file.name()) && !in_bench_results(&file.path) {
-            let checked_lints = file.path != ROOT_MANIFEST && outside_boundaries(file);
-            manifest(repository, file, checked_lints, found);
-        }
+/// What the pass gives the section: the files an `include!` brings in that the repository does
+/// not list, by path.
+#[derive(Default)]
+pub struct Gathered {
+    included: BTreeSet<String>,
+}
+
+impl Gathered {
+    /// Adds what a later run of files gave.
+    pub fn merge(&mut self, later: Gathered) {
+        self.included.extend(later.included);
     }
 }
 
-/// The crates of the list of boundary crates; a crate it names that does not exist is an error.
-fn boundary_crates(repository: &Repository, found: &mut Found) -> BTreeSet<String> {
-    let mut crates = BTreeSet::new();
-    let Some(text) = repository
-        .file(BOUNDARY_LIST)
-        .and_then(|file| repository.text(file))
-    else {
-        return crates;
-    };
-    for (number, line) in numbered_lines(text) {
+/// Reads the list of the boundary crates, `list` (`None`: absent, no crate is one); a crate it
+/// names that does not exist is an error.
+pub fn set_up(repository: &Repository, list: Option<&str>, found: &mut Found) -> Setup {
+    let mut boundaries = BTreeSet::new();
+    for (number, line) in numbered_lines(list.unwrap_or_default()) {
         if is_blank_or_comment(line, LIST_COMMENT) {
             continue;
         }
@@ -86,65 +74,85 @@ fn boundary_crates(repository: &Repository, found: &mut Found) -> BTreeSet<Strin
                 format!("unknown crate \"{name}\""),
             );
         }
-        crates.insert(name.to_owned());
+        boundaries.insert(name.to_owned());
     }
-    crates
+    Setup { boundaries }
 }
 
-/// Reads the files of Rust, on several threads, then the files an `include!` brings in that the
-/// repository does not list.
-fn rust_files(repository: &Repository, files: &[&File], found: &mut Found) {
-    // The cores of the machine, read where it runs; one when the system does not say.
-    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let per_thread = files_per_thread(files.len(), cores);
-    let readings: Vec<(String, Result<rust_source::Reading, Unreadable>)> =
-        std::thread::scope(|scope| {
-            let running: Vec<_> = files
-                .chunks(per_thread)
-                .map(|chunk| {
-                    scope.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|file| {
-                                let reading = repository.text(file).map_or_else(
-                                    || {
-                                        Err(Unreadable {
-                                            line: 0,
-                                            why: "the file does not read".to_owned(),
-                                        })
-                                    },
-                                    rust_source::read,
-                                );
-                                (file.path.clone(), reading)
-                            })
-                            .collect::<Vec<_>>()
+impl Setup {
+    /// Whether `file` lies outside the boundary crates.
+    fn outside_boundaries(&self, file: &File) -> bool {
+        in_crate(&file.path).is_none_or(|(name, _)| !self.boundaries.contains(name))
+    }
+
+    /// Whether `file` is a file of Rust the section reads: outside the boundary crates.
+    fn is_rust(&self, file: &File) -> bool {
+        file.extension() == Some(RUST_EXTENSION) && self.outside_boundaries(file)
+    }
+
+    /// Whether the section reads the text of `file`: Rust outside the boundary crates, a
+    /// configuration of Cargo, a manifest outside the results of the benches.
+    pub fn reads(&self, file: &File) -> bool {
+        self.is_rust(file) || is_cargo_configuration(&file.path) || is_checked_manifest(file)
+    }
+
+    /// Refuses what `text`, the text of `file` (`None`: unread), holds; notes the files its
+    /// `include!` brings in that the repository does not list.
+    pub fn file(
+        &self,
+        repository: &Repository,
+        file: &File,
+        text: Option<&str>,
+        found: &mut Found,
+        gathered: &mut Gathered,
+    ) {
+        if self.is_rust(file) {
+            let reading = text.map_or_else(
+                || {
+                    Err(Unreadable {
+                        line: 0,
+                        why: "the file does not read".to_owned(),
                     })
-                })
-                .collect();
-            running
-                .into_iter()
-                .flat_map(|handle| handle.join().unwrap_or_default())
-                .collect()
-        });
-    let mut included: BTreeSet<String> = BTreeSet::new();
-    for (path, reading) in &readings {
-        report(path, reading, found);
-        if let Ok(reading) = reading {
-            for target in &reading.included {
-                if let Some(target) = beside(path, target)
-                    && repository.file(&target).is_none()
-                {
-                    included.insert(target);
+                },
+                rust_source::read,
+            );
+            report(&file.path, &reading, found);
+            if let Ok(reading) = reading {
+                for target in &reading.included {
+                    if let Some(target) = beside(&file.path, target)
+                        && repository.place(&target).is_none()
+                    {
+                        gathered.included.insert(target);
+                    }
                 }
             }
         }
-    }
-    // A file an `include!` brings in is code too, wherever it lies.
-    for path in included {
-        if let Ok(text) = std::fs::read_to_string(repository.root.join(&path)) {
-            report(&path, &rust_source::read(&text), found);
+        let Some(text) = text else {
+            return;
+        };
+        if is_cargo_configuration(&file.path) {
+            cargo_configuration(file, text, found);
+        }
+        if is_checked_manifest(file) {
+            let checked_lints = file.path != ROOT_MANIFEST && self.outside_boundaries(file);
+            manifest(file, text, checked_lints, found);
         }
     }
+}
+
+/// Reads, once the pass is done, the files an `include!` brings in that the repository does not
+/// list: they are code too, wherever they lie.
+pub fn conclude(repository: &Repository, gathered: &Gathered, found: &mut Found) {
+    for path in &gathered.included {
+        if let Ok(text) = std::fs::read_to_string(repository.root.join(path)) {
+            report(path, &rust_source::read(&text), found);
+        }
+    }
+}
+
+/// Whether `file` is a manifest the section reads: outside the results of the benches.
+fn is_checked_manifest(file: &File) -> bool {
+    is_manifest(file.name()) && !in_bench_results(&file.path)
 }
 
 /// Reports what the reading of `path` found: one error per finding, with its line.
@@ -217,10 +225,7 @@ fn is_cargo_configuration(path: &str) -> bool {
 
 /// Refuses each text of a configuration of Cargo that lowers a lint level: `-A`, `--allow` or
 /// `--cap-lints`, at the start of the text or after a character that cannot stand in an option.
-fn cargo_configuration(repository: &Repository, file: &File, found: &mut Found) {
-    let Some(text) = repository.text(file) else {
-        return;
-    };
+fn cargo_configuration(file: &File, text: &str, found: &mut Found) {
     let document = match Document::read(text) {
         Ok(document) => document,
         Err(error) => {
@@ -266,10 +271,7 @@ fn lowers_lints(text: &str) -> bool {
 /// at `forbid` or `deny`, in `lints.rust`, or in `workspace.lints.rust` with
 /// `lints.workspace = true`; a virtual manifest (no package, no code of its own) needs only
 /// `workspace.lints.rust`.
-fn manifest(repository: &Repository, file: &File, checked_lints: bool, found: &mut Found) {
-    let Some(text) = repository.text(file) else {
-        return;
-    };
+fn manifest(file: &File, text: &str, checked_lints: bool, found: &mut Found) {
     let document = match Document::read(text) {
         Ok(document) => document,
         Err(error) => {
@@ -411,15 +413,6 @@ mod tests {
             )),
             Some("own-workspace-lints")
         );
-    }
-
-    #[test]
-    fn the_files_of_rust_are_shared_among_the_cores() {
-        assert_eq!(files_per_thread(900, 12), 75);
-        assert_eq!(files_per_thread(900, 1), 900);
-        // Never fewer files a thread than the floor, nor a division by no core.
-        assert_eq!(files_per_thread(40, 12), FEWEST_FILES_PER_THREAD);
-        assert_eq!(files_per_thread(40, 0), 40);
     }
 
     #[test]
