@@ -397,6 +397,16 @@ impl WriterTable {
         }
         Ok(writer)
     }
+
+    /// The place and the generation of the writer of the node of rank `system` of the graph
+    /// `graph`, if one is registered.
+    fn find(&self, graph: GraphSlot, system: SystemId) -> Option<(usize, u32)> {
+        self.writers
+            .iter()
+            .enumerate()
+            .find(|(_, writer)| writer.system == system && writer.graph == graph)
+            .map(|(at, writer)| (at, writer.generation))
+    }
 }
 
 /// What the world holds of the deferred changes, shared with the nodes.
@@ -522,11 +532,8 @@ impl DeferredCells {
         }
         let table = self.writers.try_borrow().map_err(|_| EcsError::Busy)?;
         Ok(table
-            .writers
-            .iter()
-            .enumerate()
-            .find(|(_, writer)| writer.system == system && writer.graph == graph)
-            .and_then(|(at, writer)| Some(WriterId(u32::try_from(at).ok()?, writer.generation))))
+            .find(graph, system)
+            .and_then(|(at, generation)| Some(WriterId(u32::try_from(at).ok()?, generation))))
     }
 
     /// Drops the round of `writer` alone: what it recorded since its `begin_writes`, the other
@@ -577,14 +584,9 @@ impl World {
         if system == RETIRED {
             return Err(EcsError::Full);
         }
-        if let Some((found, writer)) = table
-            .writers
-            .iter()
-            .enumerate()
-            .find(|(_, writer)| writer.system == system && writer.graph == graph)
-        {
+        if let Some((found, generation)) = table.find(graph, system) {
             let index = u32::try_from(found).map_err(|_| EcsError::Full)?;
-            return Ok(WriterId(index, writer.generation));
+            return Ok(WriterId(index, generation));
         }
         let lanes = table.lanes.max(1);
         let mut writer = Writer {

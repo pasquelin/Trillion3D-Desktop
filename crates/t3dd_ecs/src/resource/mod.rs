@@ -509,10 +509,7 @@ impl StorageShare {
 
 /// The resources each node of each graph writes, by graph then by rank, for the step's write
 /// summary: one table per graph prepared.
-#[derive(Default, Debug)]
-pub(crate) struct NodeResources {
-    graphs: PerGraph<Vec<Vec<ResourceKey>>>,
-}
+pub(crate) type NodeResources = PerGraph<Vec<Vec<ResourceKey>>>;
 
 impl World {
     /// Places the resource `value`, replacing the one the world had, at the current version:
@@ -642,7 +639,7 @@ impl World {
         keys: &[ResourceKey],
     ) -> Result<(), EcsError> {
         let rank = usize::try_from(node.0).map_err(|_| EcsError::Full)?;
-        let by_rank = self.node_resources.graphs.get_mut(graph);
+        let by_rank = self.node_resources.get_mut(graph);
         if by_rank.len() <= rank {
             by_rank.resize_with(rank.saturating_add(1), Vec::new);
         }
@@ -661,7 +658,7 @@ impl World {
 
     /// Forgets the resources every node of the graph `graph` writes: it is prepared again.
     pub(crate) fn clear_graph_resource_writes(&mut self, graph: GraphSlot) {
-        for entry in self.node_resources.graphs.get_mut(graph) {
+        for entry in self.node_resources.get_mut(graph) {
             entry.clear();
         }
     }
@@ -674,7 +671,7 @@ impl World {
         executed: &crate::change::NodeSet,
     ) -> bool {
         // The nodes that ran, not every node of the graph.
-        let by_rank = self.node_resources.graphs.get(executed.graph);
+        let by_rank = self.node_resources.get(executed.graph);
         for rank in executed.ranks.iter() {
             let Some(keys) = by_rank.and_then(|by_rank| by_rank.get(rank)) else {
                 continue;

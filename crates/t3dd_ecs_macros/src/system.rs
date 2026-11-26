@@ -2,10 +2,10 @@
 //! stays as it is; beside it, a `static` of its name in capitals holds its `SystemDecl`. The
 //! body of the system lives in the block that makes the `static`, out of sight of the module
 //! (its names start with `__`, which an author does not write, so that they shadow none of
-//! the author's names the parameters use): a type that builds each parameter through its trait `SystemNeed` (named by the type of the
-//! parameter, every lifetime made `'static`), plans them, and takes them for a task to call
-//! the function. The macro reads no meaning in the signature: what a parameter reads and
-//! writes is said by its trait.
+//! the author's names the parameters use): a type that builds each parameter through its
+//! trait `SystemNeed` (named by the type of the parameter, every lifetime made `'static`),
+//! plans them, and takes them for a task to call the function. The macro reads no meaning in
+//! the signature: what a parameter reads and writes is said by its trait.
 
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};

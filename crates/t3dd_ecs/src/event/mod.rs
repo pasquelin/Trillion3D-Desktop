@@ -426,17 +426,16 @@ impl<E: Reflected> EventRing for Ring<E> {
     }
 
     fn retire_graph_readers(&mut self, graph: u8, keep: &dyn Fn(u32, &'static str) -> bool) {
-        let mut lost = 0_u64;
         for reader in &mut self.readers {
             if let ReaderOwner::Node { graph: owned, rank } = reader.owner
                 && owned == graph
                 && !keep(rank, reader.name)
             {
                 reader.owner = ReaderOwner::Free;
-                lost = lost.saturating_add(*reader.lost.get_mut());
+                // Its losses stay in the total.
+                self.retired_lost = self.retired_lost.saturating_add(*reader.lost.get_mut());
             }
         }
-        self.retired_lost = self.retired_lost.saturating_add(lost);
     }
 
     fn reader_lives(&self, rank: u32, generation: u32) -> bool {

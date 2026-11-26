@@ -9,23 +9,10 @@ use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{Data, DeriveInput, Fields};
 
-/// `#[derive(SameBits)]`.
-pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
-    implementation(input)
-}
-
-/// The implementation of `SameBits` for the type of `input`.
+/// The implementation of `SameBits` for the type of `input`: `#[derive(SameBits)]`, and the
+/// comparison `#[derive(Component)]` writes.
 pub(crate) fn implementation(input: &DeriveInput) -> syn::Result<TokenStream> {
     let ty = &input.ident;
-    let field_types: Vec<&syn::Type> = match &input.data {
-        Data::Struct(data) => data.fields.iter().map(|field| &field.ty).collect(),
-        Data::Enum(data) => data
-            .variants
-            .iter()
-            .flat_map(|variant| variant.fields.iter().map(|field| &field.ty))
-            .collect(),
-        Data::Union(_) => Vec::new(),
-    };
     let body = match &input.data {
         Data::Struct(data) => {
             let fields = compared(&data.fields, |at, field| {
@@ -69,18 +56,25 @@ pub(crate) fn implementation(input: &DeriveInput) -> syn::Result<TokenStream> {
     };
     let (impl_generics, ty_generics, where_clause) = input.generics.split_for_impl();
     // A type without parameter needs no bound: its fields are checked where they are written.
-    let bounds = (!input.generics.params.is_empty()).then(|| {
+    let where_clause = if input.generics.params.is_empty() {
+        quote!(#where_clause)
+    } else {
         let predicates = where_clause
             .into_iter()
             .flat_map(|clause| clause.predicates.iter());
+        let field_types: Vec<&syn::Type> = match &input.data {
+            Data::Struct(data) => data.fields.iter().map(|field| &field.ty).collect(),
+            Data::Enum(data) => data
+                .variants
+                .iter()
+                .flat_map(|variant| variant.fields.iter().map(|field| &field.ty))
+                .collect(),
+            // Refused above.
+            Data::Union(_) => Vec::new(),
+        };
         quote! {
             where #(#predicates,)* #(#field_types: ::t3dd_ecs::SameBits,)*
         }
-    });
-    let where_clause = if bounds.is_some() {
-        bounds
-    } else {
-        where_clause.map(|clause| quote!(#clause))
     };
     Ok(quote! {
         impl #impl_generics ::t3dd_ecs::SameBits for #ty #ty_generics #where_clause {

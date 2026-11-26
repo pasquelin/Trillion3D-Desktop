@@ -22,32 +22,10 @@ pub trait AuthoredClone: Reflected + Clone {}
 
 impl<T: Reflected + Clone> AuthoredClone for T {}
 
-/// Whether `text` is a stable name: segments of the engine's grammar (`is_name_segment`)
-/// joined by dots, two at least. The expansion asserts its names with it, in a constant, so
-/// that the macros' own check, which places the message, never parts from the engine's rule.
-pub const fn is_stable_name(text: &str) -> bool {
-    let mut rest = text.as_bytes();
-    let mut segments = 0_u32;
-    loop {
-        let mut end = 0;
-        while end < rest.len() && rest[end] != b'.' {
-            end += 1;
-        }
-        let (segment, tail) = rest.split_at(end);
-        let named = match core::str::from_utf8(segment) {
-            Ok(segment) => is_name_segment(segment),
-            Err(_) => false,
-        };
-        if !named {
-            return false;
-        }
-        segments += 1;
-        if tail.is_empty() {
-            return segments >= 2;
-        }
-        rest = tail.split_at(1).1;
-    }
-}
+/// Whether `text` is a stable name: segments of the engine's grammar joined by dots, two at
+/// least, the one rule of the reflection. The expansion asserts its names with it, in a
+/// constant, so that the macros' own check, which places the message, never parts from it.
+pub use t3dd_reflect::derive_support::is_stable_name;
 
 /// Asks `T` to be `AuthoredClone`: the bound the expansion writes for a type `authored`, so
 /// that the message above is the one shown.

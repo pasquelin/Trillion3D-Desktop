@@ -79,7 +79,7 @@ pub fn derive_event(input: TokenStream) -> TokenStream {
 #[proc_macro_derive(SameBits)]
 pub fn derive_same_bits(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
-    same_bits::derive(&input)
+    same_bits::implementation(&input)
         .unwrap_or_else(syn::Error::into_compile_error)
         .into()
 }

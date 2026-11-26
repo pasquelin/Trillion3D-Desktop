@@ -448,8 +448,7 @@ impl World {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        let table = self.node_writes.graphs.get_mut(GraphSlot::default());
-        table.clear();
+        self.node_writes.graphs.get_mut(GraphSlot::default()).clear();
         Ok(())
     }
 

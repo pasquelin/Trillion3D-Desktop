@@ -164,12 +164,9 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         // Only the stores of the query written: nothing to fill nor to empty past them.
         let mut stores = InlineVec::default();
         for wanted in &state.data {
-            if stores
+            stores
                 .push(TypedStore::borrow_data(source, wanted)?)
-                .is_err()
-            {
-                return Err(EcsError::Full);
-            }
+                .map_err(|_| EcsError::Full)?;
         }
         let mut own: [Option<TypedStore<'w>>; FILTER_STORES_MAX] = Default::default();
         for (slot, &key) in own.iter_mut().zip(&state.own) {
@@ -302,11 +299,6 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         ))
     }
 
-    /// The stores of the data, in order.
-    fn data_stores(&self) -> &[TypedStore<'w>] {
-        &self.stores
-    }
-
     /// The row of `entity`, read by its handle: the table of the entities (borrowed at the
     /// first call, then kept) and the layouts the query holds, then the chunk and the row (or,
     /// for a keyed type, its value by the entity); no other borrow. `NoComponent` when its
@@ -317,7 +309,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// handle whose entity is gone, `Busy` when its chunk is borrowed to write.
     pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError> {
         let (at, row) = self.place_of(entity)?;
-        D::read(self.data_stores(), at, row, entity)
+        D::read(&self.stores, at, row, entity)
     }
 
     /// Calls `f` with the row of `entity`, to write it by its handle: found as by `get`, its

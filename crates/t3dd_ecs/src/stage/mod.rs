@@ -13,7 +13,8 @@
 //! - **Prepared, then bound**: the compiler of the graph gathers its systems
 //!   (`GraphSystems`); the binder calls `World::prepare_systems` (a writer per node that
 //!   records deferred changes and a reader per inbox, both by graph and rank, the types and
-//!   resources each node writes, kept per graph) then `World::storage_binding`, where each node takes its share.
+//!   resources each node writes, kept per graph) then `World::storage_binding`, where each
+//!   node takes its share.
 //! - **Planned and run**: the plan of a node compares, in one read per type, resource or event
 //!   it reads, the versions with those of its last run, and gives the blocks of its first query,
 //!   or none; the scheduler alone cuts them; each task borrows its stores without waiting and
