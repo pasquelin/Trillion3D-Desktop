@@ -13,7 +13,7 @@ use crate::desc::{
     FieldDesc, LengthRange, NumericRange, TypeDesc, TypeKind, ValueKind, VariantDesc, narrow_to_f32,
 };
 use crate::error::ReflectError;
-use crate::pattern::{KeptPatterns, PatternCache, PatternError};
+use crate::pattern::{LazyKeptPatterns, PatternCache, PatternError};
 use crate::provided::{BITS_32, BITS_64};
 use crate::reflect::Reflect;
 use crate::text_form::is_text_key;
@@ -253,7 +253,8 @@ fn check_bounds_of(
     value: &dyn Reflect,
     infinities: Infinities,
 ) -> Result<(), ReflectError> {
-    let mut patterns = KeptPatterns::default();
+    // The patterns are prepared at the first one met, not for a value that has none.
+    let mut patterns = LazyKeptPatterns::new();
     check_value(
         Bounds::of_field(field, None, infinities),
         value,
@@ -291,7 +292,7 @@ impl Bounds {
 fn check_value(
     bounds: Bounds,
     value: &dyn Reflect,
-    patterns: &mut KeptPatterns,
+    patterns: &mut LazyKeptPatterns,
 ) -> Result<(), Refusal> {
     let desc = value.type_desc();
     match (desc.kind, desc.value_kind) {
@@ -351,7 +352,7 @@ fn check_scalars(
     bounds: Bounds,
     kind: ValueKind,
     value: &dyn Reflect,
-    patterns: &mut KeptPatterns,
+    patterns: &mut LazyKeptPatterns,
 ) -> Result<(), Refusal> {
     let mut scalar = ScalarCheck {
         bounds,
@@ -368,7 +369,7 @@ fn check_fields(
     fields: &'static [FieldDesc],
     value: &dyn Reflect,
     infinities: Infinities,
-    patterns: &mut KeptPatterns,
+    patterns: &mut LazyKeptPatterns,
 ) -> Result<(), Refusal> {
     for (rank, field) in fields.iter().enumerate() {
         if let Some(child) = value.field(rank) {
@@ -526,7 +527,7 @@ mod tests {
             Err(ReflectError::TooLong)
         );
         assert!(check_count(length, 3).is_ok() && check_count(None, 99).is_ok());
-        let mut patterns = KeptPatterns::default();
+        let mut patterns = crate::pattern::KeptPatterns::default();
         let mut text = |kind, pattern, value| {
             check_text(kind, None, pattern, value, &mut patterns).map_err(|refusal| refusal.error)
         };
@@ -608,5 +609,30 @@ mod tests {
             outer: Some(NumericRange::Unsigned { min: 0, max: 10 }),
         };
         assert!(wrapped.check_unsigned(10).is_ok() && wrapped.check_unsigned(11).is_err());
+    }
+
+    #[test]
+    fn a_check_prepares_its_patterns_only_at_the_first_one() {
+        let prepared = || crate::pattern::tests::PREPARED.with(core::cell::Cell::get);
+        let before = prepared();
+        let plain = FieldDesc::of::<String>("plain");
+        assert_eq!(check_bounds(&plain, &String::from("any text")), Ok(()));
+        assert_eq!(check_bounds(&FieldDesc::of::<u32>("count"), &7_u32), Ok(()));
+        assert_eq!(
+            prepared(),
+            before,
+            "a value without pattern prepares nothing"
+        );
+        let patterned = FieldDesc::of::<String>("patterned").with_pattern("^a");
+        assert_eq!(check_bounds(&patterned, &String::from("abc")), Ok(()));
+        assert_eq!(
+            check_bounds(&patterned, &String::from("bc")),
+            Err(ReflectError::PatternMismatch)
+        );
+        assert_eq!(
+            prepared(),
+            before + 2,
+            "one preparation per check that meets a pattern"
+        );
     }
 }

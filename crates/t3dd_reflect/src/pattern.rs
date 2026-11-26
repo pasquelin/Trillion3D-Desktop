@@ -27,11 +27,15 @@
 //! derivation compiles too; this file holds the search.
 
 pub(crate) use crate::pattern_syntax::compile;
-use crate::pattern_syntax::{BuildSetting, CompiledPattern, Inst, Shorthand};
+use crate::pattern_syntax::{
+    BuildSetting, CompiledPattern, Compiler, INTERVAL_CAPACITY_SETTING, Inst,
+    PROGRAM_CAPACITY_SETTING, Refusal, Shorthand, USIZE_DIGITS,
+};
 pub use crate::pattern_syntax::{
-    DEFAULT_PATTERN_INTERVAL_CAPACITY, DEFAULT_PATTERN_PROGRAM_CAPACITY, PATTERN_INTERVAL_CAPACITY,
-    PATTERN_INTERVAL_CAPACITY_MAX, PATTERN_INTERVAL_CAPACITY_MIN, PATTERN_PROGRAM_CAPACITY,
-    PATTERN_PROGRAM_CAPACITY_MAX, PATTERN_PROGRAM_CAPACITY_MIN, PatternError, pattern_is_supported,
+    DEFAULT_PATTERN_INTERVAL_CAPACITY, DEFAULT_PATTERN_PROGRAM_CAPACITY, PATTERN_INDEX_LIMIT,
+    PATTERN_INTERVAL_CAPACITY, PATTERN_INTERVAL_CAPACITY_MAX, PATTERN_INTERVAL_CAPACITY_MIN,
+    PATTERN_PROGRAM_CAPACITY, PATTERN_PROGRAM_CAPACITY_MAX, PATTERN_PROGRAM_CAPACITY_MIN,
+    PatternError, pattern_is_supported,
 };
 
 /// Fixed (standard): the characters `.` does not match, and that end a line in the syntax of
@@ -240,21 +244,126 @@ pub const PATTERN_KEPT_ON_STACK_MIN: usize = 1;
 pub const PATTERN_KEPT_ON_STACK_MAX: usize = 64;
 
 /// The build setting `reflect.pattern.kept_on_stack`.
-const KEPT_ON_STACK_SETTING: BuildSetting = BuildSetting {
-    key: "reflect.pattern.kept_on_stack",
-    default: DEFAULT_PATTERN_KEPT_ON_STACK,
-    min: PATTERN_KEPT_ON_STACK_MIN,
-    max: PATTERN_KEPT_ON_STACK_MAX,
-};
+const KEPT_ON_STACK_SETTING: BuildSetting = build_setting!(
+    "reflect.pattern.kept_on_stack",
+    "T3DD_REFLECT_PATTERN_KEPT_ON_STACK",
+    DEFAULT_PATTERN_KEPT_ON_STACK,
+    PATTERN_KEPT_ON_STACK_MIN,
+    PATTERN_KEPT_ON_STACK_MAX
+);
 
 /// The most patterns a walk on the stack keeps compiled at once: the build setting
 /// `reflect.pattern.kept_on_stack` this build was compiled with (docs/design/reglages.md
 /// §3.13). A value outside its bounds stops the compilation. It changes only the cost of a
 /// walk: a pattern no longer kept is compiled again, with the same verdict.
 pub const PATTERN_KEPT_ON_STACK: usize =
-    KEPT_ON_STACK_SETTING.read::<{ KEPT_ON_STACK_SETTING.refusal_bytes() }>(option_env!(
-        "T3DD_REFLECT_PATTERN_KEPT_ON_STACK"
-    ));
+    KEPT_ON_STACK_SETTING.read::<{ KEPT_ON_STACK_SETTING.refusal_bytes() }>();
+
+/// Setting default (reflect.pattern.stack_room_bytes): the bytes of stack a thread leaves to a
+/// check of patterns, 64 KiB (docs/design/ecs.md, amendment 25 point 14: the defaults of the
+/// three capacities hold about 26 KiB), when the variable of the build
+/// `T3DD_REFLECT_PATTERN_STACK_ROOM_BYTES` is not set.
+pub const DEFAULT_PATTERN_STACK_ROOM_BYTES: usize = 1 << 16;
+
+/// Setting bound (reflect.pattern.stack_room_bytes): the least room, 16 KiB
+/// (docs/design/ecs.md, amendment 25 point 14).
+pub const PATTERN_STACK_ROOM_BYTES_MIN: usize = 1 << 14;
+
+/// Setting bound (reflect.pattern.stack_room_bytes): the most room, 512 KiB, under the smallest
+/// stack the engine does not set itself, 1 MiB (docs/design/ecs.md, amendment 25 point 14).
+pub const PATTERN_STACK_ROOM_BYTES_MAX: usize = 1 << 19;
+
+/// The build setting `reflect.pattern.stack_room_bytes`.
+const STACK_ROOM_SETTING: BuildSetting = build_setting!(
+    "reflect.pattern.stack_room_bytes",
+    "T3DD_REFLECT_PATTERN_STACK_ROOM_BYTES",
+    DEFAULT_PATTERN_STACK_ROOM_BYTES,
+    PATTERN_STACK_ROOM_BYTES_MIN,
+    PATTERN_STACK_ROOM_BYTES_MAX
+);
+
+/// The bytes of stack a thread leaves to a check of patterns: the build setting
+/// `reflect.pattern.stack_room_bytes` this build was compiled with. When the patterns hold
+/// more ([`PATTERN_STACK_BYTES`]), the compilation stops.
+pub const PATTERN_STACK_ROOM_BYTES: usize =
+    STACK_ROOM_SETTING.read::<{ STACK_ROOM_SETTING.refusal_bytes() }>();
+
+/// The most bytes a check of bounds holds on the stack for its patterns, as the compiler lays
+/// out the types: the kept patterns and the threads of their search, and one compilation (the
+/// compiler with the program it builds, the copy of a block a repetition makes, the compiled
+/// pattern it gives back). The other walks hold less: the reader keeps its patterns in a box,
+/// and `pattern_matches` holds one compiled pattern and one search, which the kept patterns
+/// already hold.
+pub const PATTERN_STACK_BYTES: usize = size_of::<LazyKeptPatterns>()
+    + size_of::<Compiler<'static>>()
+    + size_of::<[Inst; PATTERN_PROGRAM_CAPACITY]>()
+    + size_of::<Result<CompiledPattern, PatternError>>();
+
+// The patterns this build was compiled for fit the room a thread leaves them.
+const _: () =
+    check_stack_room::<STACK_REFUSAL_BYTES>(PATTERN_STACK_BYTES, PATTERN_STACK_ROOM_BYTES);
+
+/// The texts of the refusal of patterns that hold more stack than their room, around the bytes,
+/// the three capacities and the room.
+const STACK_REFUSAL_OPENING: &str = "the check of a pattern holds ";
+const STACK_REFUSAL_CAPACITIES: &str = " bytes of stack with ";
+const STACK_REFUSAL_VALUE: &str = " ";
+const STACK_REFUSAL_BETWEEN: &str = ", ";
+const STACK_REFUSAL_LAST: &str = " and ";
+const STACK_REFUSAL_ROOM: &str = ": more than ";
+
+/// The bytes the refusal of patterns that hold more stack than their room takes, each number at
+/// its widest.
+const STACK_REFUSAL_BYTES: usize = STACK_REFUSAL_OPENING.len()
+    + USIZE_DIGITS
+    + STACK_REFUSAL_CAPACITIES.len()
+    + PROGRAM_CAPACITY_SETTING.key.len()
+    + STACK_REFUSAL_VALUE.len()
+    + USIZE_DIGITS
+    + STACK_REFUSAL_BETWEEN.len()
+    + INTERVAL_CAPACITY_SETTING.key.len()
+    + STACK_REFUSAL_VALUE.len()
+    + USIZE_DIGITS
+    + STACK_REFUSAL_LAST.len()
+    + KEPT_ON_STACK_SETTING.key.len()
+    + STACK_REFUSAL_VALUE.len()
+    + USIZE_DIGITS
+    + STACK_REFUSAL_ROOM.len()
+    + STACK_ROOM_SETTING.key.len()
+    + STACK_REFUSAL_VALUE.len()
+    + USIZE_DIGITS;
+
+/// The refusal of patterns that hold `bytes` of stack, more than the room `room`: the bytes, the
+/// three capacities this build was compiled with and the room.
+const fn stack_refusal<const BYTES: usize>(bytes: usize, room: usize) -> Refusal<BYTES> {
+    Refusal::new()
+        .text(STACK_REFUSAL_OPENING)
+        .number(bytes)
+        .text(STACK_REFUSAL_CAPACITIES)
+        .text(PROGRAM_CAPACITY_SETTING.key)
+        .text(STACK_REFUSAL_VALUE)
+        .number(PATTERN_PROGRAM_CAPACITY)
+        .text(STACK_REFUSAL_BETWEEN)
+        .text(INTERVAL_CAPACITY_SETTING.key)
+        .text(STACK_REFUSAL_VALUE)
+        .number(PATTERN_INTERVAL_CAPACITY)
+        .text(STACK_REFUSAL_LAST)
+        .text(KEPT_ON_STACK_SETTING.key)
+        .text(STACK_REFUSAL_VALUE)
+        .number(PATTERN_KEPT_ON_STACK)
+        .text(STACK_REFUSAL_ROOM)
+        .text(STACK_ROOM_SETTING.key)
+        .text(STACK_REFUSAL_VALUE)
+        .number(room)
+}
+
+/// Stops the compilation when patterns that hold `bytes` of stack do not fit the room `room`.
+/// `BYTES` is `STACK_REFUSAL_BYTES`.
+const fn check_stack_room<const BYTES: usize>(bytes: usize, room: usize) {
+    if bytes > room {
+        panic!("{}", stack_refusal::<BYTES>(bytes, room).as_str());
+    }
+}
 
 /// A few patterns compiled on the stack, for a walk that allocates nothing: a pattern met
 /// again is not compiled again while it is kept; past `PATTERN_KEPT_ON_STACK`, the oldest goes. One
@@ -268,6 +377,8 @@ pub(crate) struct KeptPatterns {
 
 impl Default for KeptPatterns {
     fn default() -> Self {
+        #[cfg(test)]
+        tests::PREPARED.with(|prepared| prepared.set(prepared.get() + 1));
         Self {
             kept: [const { None }; PATTERN_KEPT_ON_STACK],
             next: 0,
@@ -290,6 +401,25 @@ impl PatternCache for KeptPatterns {
         self.next = (at + 1) % PATTERN_KEPT_ON_STACK;
         let (_, compiled) = self.kept[at].insert((pattern, compile(pattern)));
         verdict(compiled, text, &mut self.search)
+    }
+}
+
+/// The patterns of a walk on the stack, kept from the first pattern met: a walk over values
+/// without pattern prepares nothing (the threads of a search are some kilobytes to set up).
+pub(crate) struct LazyKeptPatterns(Option<KeptPatterns>);
+
+impl LazyKeptPatterns {
+    /// Nothing prepared yet.
+    pub(crate) const fn new() -> Self {
+        Self(None)
+    }
+}
+
+impl PatternCache for LazyKeptPatterns {
+    fn matches(&mut self, pattern: &'static str, text: &str) -> Result<bool, PatternError> {
+        self.0
+            .get_or_insert_with(KeptPatterns::default)
+            .matches(pattern, text)
     }
 }
 
@@ -402,8 +532,16 @@ impl Threads {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use core::cell::Cell;
+
     use super::*;
+
+    std::thread_local! {
+        /// The kept patterns this thread has prepared, for the tests of a walk that has no
+        /// pattern to prepare.
+        pub(crate) static PREPARED: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn found(pattern: &str, text: &str) -> bool {
         pattern_matches(pattern, text) == Ok(true)
@@ -475,31 +613,101 @@ mod tests {
 
     #[test]
     fn kept_patterns_take_their_build_setting() {
-        let variable = option_env!("T3DD_REFLECT_PATTERN_KEPT_ON_STACK");
-        assert_eq!(
-            KEPT_ON_STACK_SETTING.value(None),
-            Some(DEFAULT_PATTERN_KEPT_ON_STACK)
-        );
-        assert_eq!(
-            KEPT_ON_STACK_SETTING.value(variable),
-            Some(PATTERN_KEPT_ON_STACK)
-        );
-        if variable.is_none() {
+        let setting = KEPT_ON_STACK_SETTING;
+        assert!(setting.variable_follows_key(), "{}", setting.variable);
+        assert_eq!(setting.value(None), Some(DEFAULT_PATTERN_KEPT_ON_STACK));
+        assert_eq!(setting.value(setting.read), Some(PATTERN_KEPT_ON_STACK));
+        if setting.read.is_none() {
             assert_eq!(PATTERN_KEPT_ON_STACK, 4);
         }
         for refused in ["0", "65", "four"] {
-            assert_eq!(
-                KEPT_ON_STACK_SETTING.value(Some(refused)),
-                None,
-                "{refused}"
-            );
+            assert_eq!(setting.value(Some(refused)), None, "{refused}");
         }
         const BYTES: usize = KEPT_ON_STACK_SETTING.refusal_bytes();
         assert_eq!(
-            KEPT_ON_STACK_SETTING.refusal::<BYTES>().as_str(),
-            "the build setting reflect.pattern.kept_on_stack \
-             (T3DD_REFLECT_PATTERN_KEPT_ON_STACK) takes a whole number from 1 to 64"
+            setting.refusal::<BYTES>().as_str(),
+            format!(
+                "the build setting reflect.pattern.kept_on_stack ({}) takes a whole number from 1 \
+                 to 64",
+                setting.variable
+            )
         );
+    }
+
+    #[test]
+    fn the_stack_room_takes_its_build_setting() {
+        let setting = STACK_ROOM_SETTING;
+        assert!(setting.variable_follows_key(), "{}", setting.variable);
+        assert_eq!(setting.value(None), Some(DEFAULT_PATTERN_STACK_ROOM_BYTES));
+        assert_eq!(setting.value(setting.read), Some(PATTERN_STACK_ROOM_BYTES));
+        if setting.read.is_none() {
+            assert_eq!(PATTERN_STACK_ROOM_BYTES, 65_536);
+        }
+        assert_eq!(setting.value(Some("16384")), Some(16_384));
+        assert_eq!(setting.value(Some("524288")), Some(524_288));
+        for refused in ["16383", "524289", "64k"] {
+            assert_eq!(setting.value(Some(refused)), None, "{refused}");
+        }
+        const BYTES: usize = STACK_ROOM_SETTING.refusal_bytes();
+        assert_eq!(
+            setting.refusal::<BYTES>().as_str(),
+            format!(
+                "the build setting reflect.pattern.stack_room_bytes ({}) takes a whole number \
+                 from 16384 to 524288",
+                setting.variable
+            )
+        );
+    }
+
+    #[test]
+    fn stack_bytes_are_those_of_the_types() {
+        let compiled = size_of::<CompiledPattern>();
+        // The program and the intervals of a compiled pattern, laid out by the compiler.
+        assert!(
+            compiled
+                >= PATTERN_PROGRAM_CAPACITY * size_of::<Inst>()
+                    + PATTERN_INTERVAL_CAPACITY * size_of::<(char, char)>()
+        );
+        // The kept patterns hold each a compiled pattern, beside the threads of their search.
+        assert!(
+            size_of::<LazyKeptPatterns>() >= PATTERN_KEPT_ON_STACK * compiled + size_of::<Search>()
+        );
+        assert_eq!(
+            PATTERN_STACK_BYTES,
+            size_of::<LazyKeptPatterns>()
+                + size_of::<Compiler<'static>>()
+                + size_of::<[Inst; PATTERN_PROGRAM_CAPACITY]>()
+                + size_of::<Result<CompiledPattern, PatternError>>()
+        );
+        // `pattern_matches`, the other walk on the stack, holds less.
+        assert!(size_of::<CompiledPattern>() + size_of::<Search>() <= size_of::<KeptPatterns>());
+    }
+
+    /// A room too small for the patterns, in a test.
+    const SMALL_ROOM: usize = 1000;
+
+    #[test]
+    fn patterns_that_outgrow_their_room_are_refused() {
+        check_stack_room::<STACK_REFUSAL_BYTES>(PATTERN_STACK_BYTES, PATTERN_STACK_BYTES);
+        assert_eq!(
+            stack_refusal::<STACK_REFUSAL_BYTES>(PATTERN_STACK_BYTES, SMALL_ROOM).as_str(),
+            format!(
+                "the check of a pattern holds {PATTERN_STACK_BYTES} bytes of stack with \
+                 reflect.pattern.program_capacity {PATTERN_PROGRAM_CAPACITY}, \
+                 reflect.pattern.interval_capacity {PATTERN_INTERVAL_CAPACITY} and \
+                 reflect.pattern.kept_on_stack {PATTERN_KEPT_ON_STACK}: more than \
+                 reflect.pattern.stack_room_bytes {SMALL_ROOM}"
+            )
+        );
+        // The widest numbers fit the room the refusal takes.
+        let widest = stack_refusal::<STACK_REFUSAL_BYTES>(usize::MAX, usize::MAX);
+        assert!(widest.as_str().ends_with(&usize::MAX.to_string()));
+    }
+
+    #[test]
+    #[should_panic(expected = "bytes of stack with reflect.pattern.program_capacity")]
+    fn patterns_that_outgrow_their_room_stop() {
+        check_stack_room::<STACK_REFUSAL_BYTES>(PATTERN_STACK_BYTES, PATTERN_STACK_BYTES - 1);
     }
 
     #[test]

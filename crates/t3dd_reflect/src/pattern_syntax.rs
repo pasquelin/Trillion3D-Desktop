@@ -24,9 +24,15 @@ pub const DEFAULT_PATTERN_PROGRAM_CAPACITY: usize = 256;
 /// (docs/design/ecs.md, amendment 25 point 10).
 pub const PATTERN_PROGRAM_CAPACITY_MIN: usize = 16;
 
-/// Setting bound (reflect.pattern.program_capacity): the most room of a compiled pattern: an
-/// instruction is reached by an index of 16 bits.
-pub const PATTERN_PROGRAM_CAPACITY_MAX: usize = 1 << u16::BITS;
+/// Fixed (structure): the most instructions, and the most intervals, a compiled pattern can
+/// name: an instruction, and the first interval of a class, are reached by an index of 16 bits.
+/// A jump is relative, on 16 signed bits: a loop longer than `i16::MAX` (32 767) instructions is
+/// refused as too complex, whatever the room.
+pub const PATTERN_INDEX_LIMIT: usize = 1 << u16::BITS;
+
+/// Setting bound (reflect.pattern.program_capacity): the most room of a compiled pattern, the
+/// most instructions it can name.
+pub const PATTERN_PROGRAM_CAPACITY_MAX: usize = PATTERN_INDEX_LIMIT;
 
 /// Setting default (reflect.pattern.interval_capacity): the intervals the classes of a compiled
 /// pattern hold together (docs/design/ecs.md, amendment 5 point 6), when the variable of the
@@ -38,42 +44,62 @@ pub const DEFAULT_PATTERN_INTERVAL_CAPACITY: usize = 256;
 pub const PATTERN_INTERVAL_CAPACITY_MIN: usize = 16;
 
 /// Setting bound (reflect.pattern.interval_capacity): the most room for the intervals of a
-/// compiled pattern: a class names its first interval by an index of 16 bits.
-pub const PATTERN_INTERVAL_CAPACITY_MAX: usize = 1 << u16::BITS;
+/// compiled pattern, the most it can name.
+pub const PATTERN_INTERVAL_CAPACITY_MAX: usize = PATTERN_INDEX_LIMIT;
+
+/// A build setting, its key and the name of its variable each written once: the name goes to
+/// `option_env!`, which takes only a text written as such, and to the refusal; a check at
+/// compile time stops the build when the name is not the one the key gives.
+macro_rules! build_setting {
+    ($key:literal, $variable:literal, $default:expr, $min:expr, $max:expr) => {{
+        let setting = BuildSetting {
+            key: $key,
+            variable: $variable,
+            read: option_env!($variable),
+            default: $default,
+            min: $min,
+            max: $max,
+        };
+        assert!(
+            setting.variable_follows_key(),
+            "the variable of a build setting is `T3DD_` and its key in capitals, each dot an underscore"
+        );
+        setting
+    }};
+}
 
 /// The build setting `reflect.pattern.program_capacity`.
-const PROGRAM_CAPACITY_SETTING: BuildSetting = BuildSetting {
-    key: "reflect.pattern.program_capacity",
-    default: DEFAULT_PATTERN_PROGRAM_CAPACITY,
-    min: PATTERN_PROGRAM_CAPACITY_MIN,
-    max: PATTERN_PROGRAM_CAPACITY_MAX,
-};
+pub(crate) const PROGRAM_CAPACITY_SETTING: BuildSetting = build_setting!(
+    "reflect.pattern.program_capacity",
+    "T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY",
+    DEFAULT_PATTERN_PROGRAM_CAPACITY,
+    PATTERN_PROGRAM_CAPACITY_MIN,
+    PATTERN_PROGRAM_CAPACITY_MAX
+);
 
 /// The build setting `reflect.pattern.interval_capacity`.
-const INTERVAL_CAPACITY_SETTING: BuildSetting = BuildSetting {
-    key: "reflect.pattern.interval_capacity",
-    default: DEFAULT_PATTERN_INTERVAL_CAPACITY,
-    min: PATTERN_INTERVAL_CAPACITY_MIN,
-    max: PATTERN_INTERVAL_CAPACITY_MAX,
-};
+pub(crate) const INTERVAL_CAPACITY_SETTING: BuildSetting = build_setting!(
+    "reflect.pattern.interval_capacity",
+    "T3DD_REFLECT_PATTERN_INTERVAL_CAPACITY",
+    DEFAULT_PATTERN_INTERVAL_CAPACITY,
+    PATTERN_INTERVAL_CAPACITY_MIN,
+    PATTERN_INTERVAL_CAPACITY_MAX
+);
 
 /// The most instructions a compiled pattern holds, its repetitions unrolled: the build setting
 /// `reflect.pattern.program_capacity` this build was compiled with. A pattern that needs more
 /// is refused as too complex, by the derivation, before any value is read.
 pub const PATTERN_PROGRAM_CAPACITY: usize =
-    PROGRAM_CAPACITY_SETTING.read::<{ PROGRAM_CAPACITY_SETTING.refusal_bytes() }>(option_env!(
-        "T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY"
-    ));
+    PROGRAM_CAPACITY_SETTING.read::<{ PROGRAM_CAPACITY_SETTING.refusal_bytes() }>();
 
 /// The most intervals the classes of a compiled pattern hold, together: the build setting
 /// `reflect.pattern.interval_capacity` this build was compiled with.
 pub const PATTERN_INTERVAL_CAPACITY: usize =
-    INTERVAL_CAPACITY_SETTING.read::<{ INTERVAL_CAPACITY_SETTING.refusal_bytes() }>(option_env!(
-        "T3DD_REFLECT_PATTERN_INTERVAL_CAPACITY"
-    ));
+    INTERVAL_CAPACITY_SETTING.read::<{ INTERVAL_CAPACITY_SETTING.refusal_bytes() }>();
 
-/// What the variable of the build of a setting starts with, before its key in capitals, each
-/// dot an underscore (docs/design/reglages.md §3.13).
+/// Fixed (format): what the variable of a build setting starts with, before its key in
+/// capitals, each dot an underscore: the form of the variables of the build that the
+/// configuration of a project writes (docs/design/reglages.md §3.13).
 const BUILD_VARIABLE_PREFIX: &str = "T3DD_";
 
 /// Fixed (format): the base of the numbers of a variable of the build, and of the bounds its
@@ -81,7 +107,7 @@ const BUILD_VARIABLE_PREFIX: &str = "T3DD_";
 const DECIMAL_RADIX: u32 = 10;
 
 /// The most digits of a `usize` in decimal.
-const USIZE_DIGITS: usize = usize::MAX.ilog(DECIMAL_RADIX as usize) as usize + 1;
+pub(crate) const USIZE_DIGITS: usize = usize::MAX.ilog(DECIMAL_RADIX as usize) as usize + 1;
 
 /// The texts of the refusal of a value of a build setting, around its key, its variable and its
 /// bounds.
@@ -91,11 +117,16 @@ const REFUSAL_BOUNDS_OPENING: &str = ") takes a whole number from ";
 const REFUSAL_BOUNDS_BETWEEN: &str = " to ";
 
 /// A numeric build setting, read at compile time (docs/design/reglages.md §3.13): its key, its
-/// default and its bounds, each the public constant of this file that the declaration of the
-/// setting names.
+/// variable and what the build gives it, its default and its bounds, each the public constant
+/// that the declaration of the setting names. Made by `build_setting!`.
+#[derive(Clone, Copy)]
 pub(crate) struct BuildSetting {
     /// The key, `domain.name`.
     pub(crate) key: &'static str,
+    /// The name of its variable of the build, the one `option_env!` read.
+    pub(crate) variable: &'static str,
+    /// What the variable gave when the crate was compiled, `None` when it was not set.
+    pub(crate) read: Option<&'static str>,
     /// The value when its variable is not set.
     pub(crate) default: usize,
     /// The least value admitted.
@@ -122,13 +153,41 @@ impl BuildSetting {
         Some(value)
     }
 
-    /// The value `read` gives (`value`); a text it refuses stops the compilation, with the key,
-    /// the variable and the bounds in the message. `BYTES` is `refusal_bytes`.
-    pub(crate) const fn read<const BYTES: usize>(&self, read: Option<&str>) -> usize {
-        match self.value(read) {
+    /// The value its variable gave the build (`value`); a text it refuses stops the
+    /// compilation, with the key, the variable and the bounds in the message. `BYTES` is
+    /// `refusal_bytes`.
+    pub(crate) const fn read<const BYTES: usize>(&self) -> usize {
+        match self.value(self.read) {
             Some(value) => value,
             None => panic!("{}", self.refusal::<BYTES>().as_str()),
         }
+    }
+
+    /// Whether the name of its variable is `T3DD_` and its key in capitals, each dot an
+    /// underscore.
+    pub(crate) const fn variable_follows_key(&self) -> bool {
+        let variable = self.variable.as_bytes();
+        let prefix = BUILD_VARIABLE_PREFIX.as_bytes();
+        let key = self.key.as_bytes();
+        if variable.len() != prefix.len() + key.len() {
+            return false;
+        }
+        let mut at = 0;
+        while at < variable.len() {
+            let expected = if at < prefix.len() {
+                prefix[at]
+            } else {
+                match key[at - prefix.len()] {
+                    b'.' => b'_',
+                    other => other.to_ascii_uppercase(),
+                }
+            };
+            if variable[at] != expected {
+                return false;
+            }
+            at += 1;
+        }
+        true
     }
 
     /// The bytes the refusal of a value of this setting takes, each bound at its widest.
@@ -136,8 +195,7 @@ impl BuildSetting {
         REFUSAL_OPENING.len()
             + self.key.len()
             + REFUSAL_VARIABLE_OPENING.len()
-            + BUILD_VARIABLE_PREFIX.len()
-            + self.key.len()
+            + self.variable.len()
             + REFUSAL_BOUNDS_OPENING.len()
             + USIZE_DIGITS
             + REFUSAL_BOUNDS_BETWEEN.len()
@@ -146,19 +204,15 @@ impl BuildSetting {
 
     /// The refusal of a value of this setting: its key, its variable and its bounds.
     pub(crate) const fn refusal<const BYTES: usize>(&self) -> Refusal<BYTES> {
-        Refusal {
-            bytes: [0; BYTES],
-            len: 0,
-        }
-        .text(REFUSAL_OPENING)
-        .text(self.key)
-        .text(REFUSAL_VARIABLE_OPENING)
-        .text(BUILD_VARIABLE_PREFIX)
-        .variable(self.key)
-        .text(REFUSAL_BOUNDS_OPENING)
-        .number(self.min)
-        .text(REFUSAL_BOUNDS_BETWEEN)
-        .number(self.max)
+        Refusal::new()
+            .text(REFUSAL_OPENING)
+            .text(self.key)
+            .text(REFUSAL_VARIABLE_OPENING)
+            .text(self.variable)
+            .text(REFUSAL_BOUNDS_OPENING)
+            .number(self.min)
+            .text(REFUSAL_BOUNDS_BETWEEN)
+            .number(self.max)
     }
 }
 
@@ -170,8 +224,16 @@ pub(crate) struct Refusal<const BYTES: usize> {
 }
 
 impl<const BYTES: usize> Refusal<BYTES> {
+    /// An empty refusal.
+    pub(crate) const fn new() -> Self {
+        Self {
+            bytes: [0; BYTES],
+            len: 0,
+        }
+    }
+
     /// The refusal with `text` after it.
-    const fn text(mut self, text: &str) -> Self {
+    pub(crate) const fn text(mut self, text: &str) -> Self {
         let text = text.as_bytes();
         let mut at = 0;
         while at < text.len() {
@@ -182,24 +244,8 @@ impl<const BYTES: usize> Refusal<BYTES> {
         self
     }
 
-    /// The refusal with the name of the variable of the key `key` after it: the key in
-    /// capitals, each dot an underscore.
-    const fn variable(mut self, key: &str) -> Self {
-        let key = key.as_bytes();
-        let mut at = 0;
-        while at < key.len() {
-            self.bytes[self.len] = match key[at] {
-                b'.' => b'_',
-                other => other.to_ascii_uppercase(),
-            };
-            self.len += 1;
-            at += 1;
-        }
-        self
-    }
-
     /// The refusal with `number` after it, in decimal.
-    const fn number(mut self, number: usize) -> Self {
+    pub(crate) const fn number(mut self, number: usize) -> Self {
         let radix = DECIMAL_RADIX as usize;
         let mut digits = 1;
         let mut rest = number / radix;
@@ -346,7 +392,7 @@ fn offset(from: usize, to: usize) -> Result<i16, PatternError> {
 }
 
 /// The compiler: a descent over the syntax.
-struct Compiler<'p> {
+pub(crate) struct Compiler<'p> {
     pattern: &'p str,
     at: usize,
     program: CompiledPattern,
@@ -684,17 +730,9 @@ mod tests {
 
     #[test]
     fn build_settings_take_their_default_without_variable() {
-        for (setting, built, variable) in [
-            (
-                PROGRAM_CAPACITY_SETTING,
-                PATTERN_PROGRAM_CAPACITY,
-                option_env!("T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY"),
-            ),
-            (
-                INTERVAL_CAPACITY_SETTING,
-                PATTERN_INTERVAL_CAPACITY,
-                option_env!("T3DD_REFLECT_PATTERN_INTERVAL_CAPACITY"),
-            ),
+        for (setting, built) in [
+            (PROGRAM_CAPACITY_SETTING, PATTERN_PROGRAM_CAPACITY),
+            (INTERVAL_CAPACITY_SETTING, PATTERN_INTERVAL_CAPACITY),
         ] {
             assert_eq!(
                 setting.value(None),
@@ -702,13 +740,34 @@ mod tests {
                 "{}",
                 setting.key
             );
-            assert_eq!(Some(built), setting.value(variable), "{}", setting.key);
-            if variable.is_none() {
+            assert_eq!(Some(built), setting.value(setting.read), "{}", setting.key);
+            if setting.read.is_none() {
                 assert_eq!(built, setting.default, "{}", setting.key);
             }
         }
         assert_eq!(PROGRAM_CAPACITY_SETTING.default, 256);
         assert_eq!(INTERVAL_CAPACITY_SETTING.default, 256);
+    }
+
+    #[test]
+    fn the_variable_of_a_build_setting_follows_its_key() {
+        for setting in [PROGRAM_CAPACITY_SETTING, INTERVAL_CAPACITY_SETTING] {
+            assert!(setting.variable_follows_key(), "{}", setting.variable);
+        }
+        for wrong in [
+            "T3DD_REFLECT_PATTERN_PROGRAM_CAPACITIES",
+            "T3DD_REFLECT_PATTERN_PROGRAM",
+            "T3DD_REFLECT_PATTERN_INTERVAL_CAPACITY",
+            "T3DD_REFLECT.PATTERN.PROGRAM_CAPACITY",
+            "t3dd_reflect_pattern_program_capacity",
+            "",
+        ] {
+            let setting = BuildSetting {
+                variable: wrong,
+                ..PROGRAM_CAPACITY_SETTING
+            };
+            assert!(!setting.variable_follows_key(), "{wrong}");
+        }
     }
 
     #[test]
@@ -734,16 +793,22 @@ mod tests {
         const BYTES: usize = PROGRAM_CAPACITY_SETTING.refusal_bytes();
         assert_eq!(
             PROGRAM_CAPACITY_SETTING.refusal::<BYTES>().as_str(),
-            "the build setting reflect.pattern.program_capacity \
-             (T3DD_REFLECT_PATTERN_PROGRAM_CAPACITY) takes a whole number from 16 to 65536"
+            format!(
+                "the build setting reflect.pattern.program_capacity ({}) takes a whole number \
+                 from 16 to 65536",
+                PROGRAM_CAPACITY_SETTING.variable
+            )
         );
         const INTERVAL_BYTES: usize = INTERVAL_CAPACITY_SETTING.refusal_bytes();
         assert_eq!(
             INTERVAL_CAPACITY_SETTING
                 .refusal::<INTERVAL_BYTES>()
                 .as_str(),
-            "the build setting reflect.pattern.interval_capacity \
-             (T3DD_REFLECT_PATTERN_INTERVAL_CAPACITY) takes a whole number from 16 to 65536"
+            format!(
+                "the build setting reflect.pattern.interval_capacity ({}) takes a whole number \
+                 from 16 to 65536",
+                INTERVAL_CAPACITY_SETTING.variable
+            )
         );
         // The widest bounds fit the room the refusal takes.
         let widest = BuildSetting {
@@ -759,6 +824,10 @@ mod tests {
     #[should_panic(expected = "takes a whole number from 16 to 65536")]
     fn a_refused_build_setting_stops() {
         const BYTES: usize = PROGRAM_CAPACITY_SETTING.refusal_bytes();
-        PROGRAM_CAPACITY_SETTING.read::<BYTES>(Some("65537"));
+        let refused = BuildSetting {
+            read: Some("65537"),
+            ..PROGRAM_CAPACITY_SETTING
+        };
+        refused.read::<BYTES>();
     }
 }

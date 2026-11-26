@@ -155,9 +155,10 @@ const TIMECODE_FORMAT_FIELDS: &[FieldDesc] = &[
     FieldDesc::of::<bool>("drop_frame"),
 ];
 
-/// Fixed (standard): the starting format of a time code: 24 whole images per second, the rate
-/// of film, one of those the time code of SMPTE ST 12-1 counts, no dropped numbers; what a
-/// list or an optional value makes an item with, before its value is read.
+/// Fixed (format): the starting format of a time code, 24 whole images per second and no
+/// dropped numbers: what a list or an optional value makes an item with before its value is
+/// read, so what a format written without its rate reads (the reader takes an absent field as
+/// its starting value). Changing it would change the meaning of documents already written.
 const STARTING_TIMECODE_FORMAT: TimecodeFormat = TimecodeFormat {
     rate: Rate::new_const(24, 1),
     drop_frame: false,

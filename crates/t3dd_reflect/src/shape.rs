@@ -22,7 +22,7 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 // Separators between the parts mixed, so that two different shapes never mix the same
 // bytes: each a mark of the frozen format of the fingerprint.
 
-/// The end of a text.
+/// Fixed (format): the mark of the end of a text.
 const END_OF_TEXT: u8 = 0;
 /// Fixed (format): the mark before a field.
 const FIELD_MARK: u8 = 0xf1;
