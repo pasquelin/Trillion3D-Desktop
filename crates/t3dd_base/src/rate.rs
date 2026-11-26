@@ -133,7 +133,7 @@ impl Rate {
         assert!(hz != 0, "a rate is at least one image per second");
         assert!(
             hz <= Self::WHOLE_MAX,
-            "a rate above `Rate::WHOLE_MAX` (one per nanosecond) per second has a period under one nanosecond"
+            "a rate above `Rate::WHOLE_MAX` images per second has a period under one nanosecond"
         );
         Self {
             num: hz,
