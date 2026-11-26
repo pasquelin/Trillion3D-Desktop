@@ -41,6 +41,14 @@ const SOURCE_FOLDER: &str = "src";
 /// What separates the parts of the path of an item of Rust.
 const PATH_SEPARATOR: &str = "::";
 
+/// The manifest that makes a folder a package.
+const PACKAGE_MANIFEST: &str = "Cargo.toml";
+
+/// Fixed (standard): the folders of a package that Cargo gives to its tests, its benches, its
+/// examples and its builds: none is the code of the engine (reglages.md §3.15), so a package
+/// named by a path is read without them.
+const PACKAGE_FOLDERS_LEFT_OUT: &[&str] = &["tests", "benches", "examples", "target"];
+
 /// The folder of the programs of a package, whose every file is the root of one.
 const PROGRAMS_FOLDER: &str = "bin";
 
@@ -250,7 +258,7 @@ pub fn listed_files(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {
         let mut found = Vec::new();
         for place in matching_places(root, &parts)? {
             if place.is_dir() {
-                found.extend(crate::math_api::rust_files(&place)?);
+                found.extend(engine_files(&place)?);
             } else if place
                 .extension()
                 .is_some_and(|extension| extension == RUST_EXTENSION)
@@ -268,6 +276,39 @@ pub fn listed_files(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {
     }
     files.sort();
     files.dedup();
+    Ok(files)
+}
+
+/// Every file of Rust under `folder`, sorted, the folders of tests, benches, examples and
+/// builds of every package below it left out ([`PACKAGE_FOLDERS_LEFT_OUT`]): a path given by
+/// hand reads what the default path reads.
+fn engine_files(folder: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    let mut pending = vec![folder.to_path_buf()];
+    while let Some(directory) = pending.pop() {
+        let package = directory.join(PACKAGE_MANIFEST).is_file();
+        for entry in fs::read_dir(&directory).map_err(Error::io("read directory", &directory))? {
+            let path = entry
+                .map_err(Error::io("read directory", &directory))?
+                .path();
+            if path.is_dir() {
+                let left_out = package
+                    && path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| PACKAGE_FOLDERS_LEFT_OUT.contains(&name));
+                if !left_out {
+                    pending.push(path);
+                }
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == RUST_EXTENSION)
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
     Ok(files)
 }
 

@@ -139,3 +139,12 @@ fn only_in_the_tests_of_one_system() -> u32 {
 fn only_in_tests_twice() -> u32 {
     18
 }
+
+/// Fixed (format): the kinds of a value, numbered as the format writes them; a variant
+/// inserted never moves the others (reglages.md, amendment 19, point 31).
+#[repr(u8)]
+pub enum ValueKind {
+    Unsigned = 1,
+    Signed = 2,
+    Text = 7,
+}

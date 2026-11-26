@@ -6,7 +6,8 @@
 //! What is admitted, in the order of §3.15 and of amendment 19: the attributes (a declaration
 //! of a setting, of a range, of a length, and the name of a constant they read, point 9), never
 //! read; the item of a `const` or a `static` whose documentation starts with `Fixed (<kind>):`,
-//! one of the four kinds of rule n°4, and a reason; the item of a public constant whose
+//! one of the four kinds of rule n°4, and a reason, and so the written numbers of the variants
+//! of an enumeration documented so (point 31); the item of a public constant whose
 //! documentation starts with `Setting default (<key>):` or `Setting bound (<key>):` (points 7
 //! and 10), listed; the literals of the list admitted (the setting
 //! `dev.hardcoded.allowed_literals`); what is only structure (point 1): an index between
@@ -733,6 +734,16 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                     name: &constant.ident,
                 };
                 self.in_constant(&described, |reader| visit::visit_item(reader, item));
+            }
+            // The written numbers of the variants of an enumeration that is a format, a
+            // standard or a structure: admitted as a constant is (reglages.md, amendment 19,
+            // point 31).
+            Item::Enum(enumeration)
+                if !test_only(&enumeration.attrs) && justified(&enumeration.attrs) =>
+            {
+                let former = std::mem::replace(&mut self.constant, Constant::Fixed);
+                visit::visit_item(self, item);
+                self.constant = former;
             }
             Item::Impl(block) if !test_only(&block.attrs) => {
                 let former = self

@@ -63,6 +63,11 @@ enum Code {
     First = 7, // refused: literal-in-expression
 }
 
+/// Fixed (taste): the numbers of an enumeration whose kind is not one of the four.
+enum Flavour {
+    Sweet = 3, // refused: literal-in-expression
+}
+
 #[cfg(not(test))]
 fn outside_the_tests() -> u32 {
     9 // refused: literal-in-expression

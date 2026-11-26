@@ -223,6 +223,35 @@ fn a_file_that_does_not_read_fails_the_check() -> Result<()> {
     Ok(())
 }
 
+/// A path given by hand that names a package leaves out its tests, benches and examples, as
+/// the default path does (reglages.md §3.15; workspace.md, amendment 16, point 6 (b)); a
+/// folder of tests named itself is read.
+#[test]
+fn a_package_given_by_hand_leaves_its_tests_out() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-package")?;
+    directory.write("crates/t3dd_a/Cargo.toml", "[package]\nname = \"t3dd_a\"\n")?;
+    directory.write("crates/t3dd_a/src/lib.rs", "fn a() -> u32 {\n    5\n}\n")?;
+    directory.write("crates/t3dd_a/tests/a.rs", "fn t() -> u32 {\n    6\n}\n")?;
+    directory.write(
+        "crates/t3dd_a/tests/inner/main.rs",
+        "fn i() -> u32 {\n    7\n}\n",
+    )?;
+    directory.write("crates/t3dd_a/benches/b.rs", "fn b() -> u32 {\n    8\n}\n")?;
+    directory.write("crates/t3dd_a/examples/e.rs", "fn e() -> u32 {\n    9\n}\n")?;
+    let report = checked(directory.path(), &["crates/t3dd_a"])?;
+    let files: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.file.as_str())
+        .collect();
+    assert_eq!(files, ["crates/t3dd_a/src/lib.rs"]);
+    assert_eq!(report.files, 1);
+    // The folder of tests named itself is what was asked.
+    let named = checked(directory.path(), &["crates/t3dd_a/tests"])?;
+    assert_eq!(named.files, 2);
+    Ok(())
+}
+
 #[test]
 fn the_paths_are_read_with_their_wildcards() -> Result<()> {
     let directory = TemporaryDirectory::create("hardcoded-paths")?;
