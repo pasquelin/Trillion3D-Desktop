@@ -20,9 +20,15 @@ pub(crate) const NAME_CHARS: u32 = 31;
 const _: () = assert!(NAME_CHARS as usize == t3dd_base::NAME_KEY_MAX_BYTES);
 
 /// The characters of a name of setting at most, its address included (`calls.steps@world`), or
-/// of a part of one (a prefix, a module, a group, a cursor, a source): a name of the catalogue
-/// is a few tens of characters; a longer text names nothing.
+/// of a name of the catalogue that selects some (a prefix, a module, a group, a cursor): a name
+/// of the catalogue is a few tens of characters; a longer text names nothing.
 pub(crate) const SETTING_NAME_CHARS: u32 = 256;
+
+/// What opens the name of a source of the registry that is a platform: `platform:<name>`.
+pub(crate) const PLATFORM_SOURCE: &str = "platform:";
+
+/// The characters of a source of the registry at most: a word, or `platform:<name>`.
+pub(crate) const SOURCE_CHARS: u32 = PLATFORM_SOURCE.len() as u32 + NAME_CHARS;
 
 /// The characters of a name of fact at most (`cpu.allowed_units`): a fact is named by the
 /// engine, in a few tens of characters.
@@ -33,7 +39,7 @@ pub(crate) const SEARCH_CHARS: u32 = 1024;
 
 /// The bytes of a path, `root:path`, at most: `PATH_MAX` of Linux, 4 096 bytes, as the default
 /// of `setting.max_text_bytes` (§9). Checked in bytes when the path is read
-/// (`edit::storage_path`): a character takes up to four.
+/// (`edit::path_fits`): a character takes up to four.
 pub(crate) const PATH_BYTES: usize = 4096;
 
 /// The same bound in characters, as `length` and the schema count them: never stricter than
@@ -1286,7 +1292,7 @@ pub struct ExportResult {
 pub struct DiffSide {
     /// A source of the registry: `effective`, `default`, `project`, `user`, `session`, or
     /// `platform:<name>`.
-    #[reflect(length(1..=SETTING_NAME_CHARS))]
+    #[reflect(length(1..=SOURCE_CHARS))]
     pub source: Option<String>,
     /// A file of settings, as `root:path`.
     #[reflect(length(1..=PATH_CHARS))]

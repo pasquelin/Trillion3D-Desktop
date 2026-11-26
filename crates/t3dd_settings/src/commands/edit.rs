@@ -303,7 +303,10 @@ pub(crate) fn path_fits(text: &str) -> Result<(), CommandError> {
     if text.len() > PATH_BYTES {
         return Err(failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
-            format!("a path of {} bytes: a path holds {PATH_BYTES} at most", text.len()),
+            format!(
+                "a path of {} bytes: a path holds {PATH_BYTES} at most",
+                text.len()
+            ),
         ));
     }
     Ok(())

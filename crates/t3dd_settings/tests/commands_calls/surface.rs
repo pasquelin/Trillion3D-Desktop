@@ -503,8 +503,13 @@ fn a_path_too_long_is_refused_as_an_argument() {
     let refused = |envelope: &t3dd_command::Envelope| {
         envelope.error_code() == Some(t3dd_command::codes::INVALID_ARGUMENTS)
     };
-    // One character more than a path holds.
-    let long = format!("project:{}.json", "a".repeat(4096));
+    // A path as long as a path holds is taken; one character more is refused.
+    let relative = 4096 - "project:".len() - ".json".len();
+    let full = format!("project:{}.json", "a".repeat(relative));
+    assert_eq!(full.len(), 4096);
+    let export = host.run("setting.export", &format!(r#"{{"path":"{full}"}}"#));
+    assert_eq!(export.status, Status::Done, "{export:?}");
+    let long = format!("project:{}.json", "a".repeat(relative + 1));
     let export = host.run("setting.export", &format!(r#"{{"path":"{long}"}}"#));
     assert!(refused(&export), "{export:?}");
     // Within the bound in characters, beyond it in bytes: four bytes a character.
@@ -512,6 +517,53 @@ fn a_path_too_long_is_refused_as_an_argument() {
     assert!(wide.chars().count() < 4096 && wide.len() > 4096);
     let export = host.run("setting.export", &format!(r#"{{"path":"{wide}"}}"#));
     assert!(refused(&export), "{export:?}");
+}
+
+#[test]
+fn a_schema_path_too_long_is_refused() {
+    let mut host = Host::new(Start::default());
+    // Within the bound in characters, beyond it in bytes: four bytes a character.
+    let relative = format!("{}.json", "\u{1F600}".repeat(1100));
+    // Not prepared: the job starts, and refuses the path in its first step.
+    let started = host.run(
+        "setting.schema.generate",
+        &format!(r#"{{"path":"project:{relative}"}}"#),
+    );
+    assert_eq!(started.status, Status::Pending, "{started:?}");
+    host.settle();
+    let generate = host.answer(started.invocation);
+    assert_eq!(
+        generate.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{generate:?}"
+    );
+    // Nothing written.
+    let path = StoragePath::new(StorageRoot::Project, &relative);
+    assert!(path.is_some_and(|path| host.file(&path).is_none()));
+}
+
+#[test]
+fn a_source_too_long_is_refused_as_an_argument() {
+    let mut host = Host::new(Start::default());
+    // One character more than `platform:<name>` holds.
+    let source = format!("platform:{}", "p".repeat(t3dd_base::NAME_KEY_MAX_BYTES + 1));
+    assert_eq!(source.len(), 41);
+    let diff = host.run(
+        "setting.diff",
+        &format!(r#"{{"a":{{"source":"{source}"}},"b":{{"source":"default"}}}}"#),
+    );
+    let error = diff.error.as_ref().map(|error| &error.0);
+    assert_eq!(
+        error.map(|error| error.code),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{diff:?}"
+    );
+    // Refused by the check of the arguments, which names the field, not by the reading of the
+    // source.
+    assert!(
+        error.is_some_and(|error| !error.field.is_empty()),
+        "{diff:?}"
+    );
 }
 
 #[test]

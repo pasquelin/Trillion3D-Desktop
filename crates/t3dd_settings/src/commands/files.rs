@@ -25,7 +25,7 @@ use crate::commands::forms::{
     CheckResult, ConflictRow, DiffArgs, DiffResult, DiffSide, ExportArgs, ExportInclude,
     ExportResult, Exported, FileWritten, Finding, GetArgs, GetResult, ImportArgs, ImportResult,
     MachineCheck, MachineCheckArgs, MachineRow, MergeArgs, MergeResult, MigrateResult,
-    MigratedEntry, PathArgs, RefusedEntry, SchemaGenerateArgs, SchemaWritten,
+    MigratedEntry, PLATFORM_SOURCE, PathArgs, RefusedEntry, SchemaGenerateArgs, SchemaWritten,
 };
 use crate::commands::observe::{self, ProfileCheckWork, differences};
 use crate::commands::service::SettingsService;
@@ -633,7 +633,7 @@ fn source_values(
         "session" => dense(&registry.session, &mut texts),
         other => {
             let platform = other
-                .strip_prefix("platform:")
+                .strip_prefix(PLATFORM_SOURCE)
                 .and_then(|name| NameKey::new(name).ok())
                 .and_then(|name| registry.platforms.iter().find(|state| state.name == name))
                 .ok_or_else(|| {
