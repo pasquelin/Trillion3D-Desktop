@@ -394,6 +394,11 @@ fn listed(
     }
 }
 
+/// The names of the list `list`, in its order, without a copy.
+fn names_of(list: &SettingList<String>) -> impl Iterator<Item = &str> + '_ {
+    list.values().iter().filter_map(SettingValue::as_text)
+}
+
 /// `within` for a setting held in 32 bits: its bounds hold it there.
 fn within_u32(setting: SettingRef, value: u32) -> Result<u32, OutOfBounds> {
     within(setting, u64::from(value)).map(|_| value)
@@ -545,18 +550,12 @@ impl McpSettings {
 
     /// `mcp.pinned`, in its order.
     pub fn pinned(&self) -> impl Iterator<Item = &str> + '_ {
-        self.pinned
-            .values()
-            .iter()
-            .filter_map(SettingValue::as_text)
+        names_of(&self.pinned)
     }
 
     /// `mcp.domains`, in its order.
     pub fn domains(&self) -> impl Iterator<Item = &str> + '_ {
-        self.domains
-            .values()
-            .iter()
-            .filter_map(SettingValue::as_text)
+        names_of(&self.domains)
     }
 
     /// `mcp.list_page_size`.
@@ -586,13 +585,16 @@ mod tests {
 
     use super::*;
 
+    /// A `with_*` method of a list of names.
+    type WithNames = fn(McpSettings, &[String]) -> Result<McpSettings, OutOfBounds>;
+
+    /// A `with_*` method of a number held in 32 bits.
+    type WithNumber = fn(McpSettings, u32) -> Result<McpSettings, OutOfBounds>;
+
     /// The bounds of the setting `setting`, as its declaration gives them.
     fn bounds_of(setting: SettingRef) -> (u64, u64) {
-        match within(setting, u64::MAX) {
-            Err(OutOfBounds {
-                admitted: Admitted::Range(NumericRange::Unsigned { min, max }),
-                ..
-            }) => (min, max),
+        match declared(setting).1.and_then(|field| field.range) {
+            Some(NumericRange::Unsigned { min, max }) => (min, max),
             other => panic!("the setting has unsigned bounds: {other:?}"),
         }
     }
@@ -716,23 +718,17 @@ mod tests {
             choices(ConfirmedClass::TYPE_DESC.variants)
         );
         let mut registry = registry();
-        for setting in [McpSettings::PINNED, McpSettings::DOMAINS] {
+        let lists: [(SettingRef, &str, WithNames); 2] = [
+            (McpSettings::PINNED, "session.info", McpSettings::with_pinned),
+            (McpSettings::DOMAINS, "session", McpSettings::with_domains),
+        ];
+        for (setting, fitting, with) in lists {
             let length = length_of(setting);
             let most = usize::try_from(length.max).unwrap_or(usize::MAX);
             let (name, _) = declared(setting);
-            let fitting = if setting.field == McpSettings::PINNED.field {
-                "session.info"
-            } else {
-                "session"
-            };
             // Without a registry: refused with the length.
             let long = vec![fitting.to_owned(); most + 1];
-            let refused = if setting.field == McpSettings::PINNED.field {
-                McpSettings::default().with_pinned(&long)
-            } else {
-                McpSettings::default().with_domains(&long)
-            };
-            let Err(refused) = refused else {
+            let Err(refused) = with(McpSettings::default(), &long) else {
                 panic!("{name}: a list past its length is refused");
             };
             assert_eq!(refused.admitted, Admitted::Length(length), "{name}");
@@ -760,20 +756,15 @@ mod tests {
     #[test]
     fn a_name_outside_the_grammar_is_refused_with_its_form() {
         let mut registry = registry();
-        for (setting, wrong, form) in [
-            (McpSettings::PINNED, "session", PINNED_FORM),
-            (McpSettings::PINNED, "Session.info", PINNED_FORM),
-            (McpSettings::DOMAINS, "session.info", DOMAIN_FORM),
-            (McpSettings::DOMAINS, "Session", DOMAIN_FORM),
-        ] {
+        let cases: [(SettingRef, &str, &str, WithNames); 4] = [
+            (McpSettings::PINNED, "session", PINNED_FORM, McpSettings::with_pinned),
+            (McpSettings::PINNED, "Session.info", PINNED_FORM, McpSettings::with_pinned),
+            (McpSettings::DOMAINS, "session.info", DOMAIN_FORM, McpSettings::with_domains),
+            (McpSettings::DOMAINS, "Session", DOMAIN_FORM, McpSettings::with_domains),
+        ];
+        for (setting, wrong, form, with) in cases {
             let (name, _) = declared(setting);
-            let names = [wrong.to_owned()];
-            let refused = if setting.field == McpSettings::PINNED.field {
-                McpSettings::default().with_pinned(&names)
-            } else {
-                McpSettings::default().with_domains(&names)
-            };
-            let Err(refused) = refused else {
+            let Err(refused) = with(McpSettings::default(), &[wrong.to_owned()]) else {
                 panic!("{name}: `{wrong}` is refused");
             };
             assert_eq!(refused.admitted, Admitted::Form(form), "{name}: {wrong}");
@@ -820,13 +811,7 @@ mod tests {
                 "mcp.pending_lines",
             ]
         );
-        let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
-        if let Err(error) = builder.add_set(ModuleName("mcp"), McpSettings::DECL) {
-            panic!("the set is taken: {error}");
-        }
-        if let Err(error) = builder.freeze() {
-            panic!("the registry freezes with the set: {error}");
-        }
+        let _frozen = registry();
     }
 
     #[test]
@@ -894,29 +879,20 @@ mod tests {
         );
         let (_, most) = bounds_of(McpSettings::LIST_TTL_MS);
         assert!(settings.clone().with_list_ttl_ms(most + 1).is_err());
-        let (least, most) = bounds_of(McpSettings::FOLLOWED_JOBS);
-        for refused in [least - 1, most + 1] {
-            let jobs = u32::try_from(refused).unwrap_or(u32::MAX);
-            assert!(settings.clone().with_followed_jobs(jobs).is_err());
-        }
-        let (least, most) = bounds_of(McpSettings::CONCURRENT_CALLS);
-        for refused in [least - 1, most + 1] {
-            let calls = u32::try_from(refused).unwrap_or(u32::MAX);
-            assert!(settings.clone().with_concurrent_calls(calls).is_err());
-        }
         let (least, most) = bounds_of(McpSettings::MAX_MESSAGE_BYTES);
         assert!(settings.clone().with_max_message_bytes(least - 1).is_err());
         assert!(settings.clone().with_max_message_bytes(most + 1).is_err());
-        for setting in [McpSettings::PIPE_BYTES, McpSettings::PENDING_LINES] {
+        let numbers: [(SettingRef, WithNumber); 4] = [
+            (McpSettings::FOLLOWED_JOBS, McpSettings::with_followed_jobs),
+            (McpSettings::CONCURRENT_CALLS, McpSettings::with_concurrent_calls),
+            (McpSettings::PIPE_BYTES, McpSettings::with_pipe_bytes),
+            (McpSettings::PENDING_LINES, McpSettings::with_pending_lines),
+        ];
+        for (setting, with) in numbers {
             let (least, most) = bounds_of(setting);
             for refused in [least - 1, most + 1] {
                 let value = u32::try_from(refused).unwrap_or(u32::MAX);
-                let outcome = if setting.field == McpSettings::PIPE_BYTES.field {
-                    settings.clone().with_pipe_bytes(value).map(|_| ())
-                } else {
-                    settings.clone().with_pending_lines(value).map(|_| ())
-                };
-                assert!(outcome.is_err(), "{value}");
+                assert!(with(settings.clone(), value).is_err(), "{value}");
             }
         }
         assert_eq!(
