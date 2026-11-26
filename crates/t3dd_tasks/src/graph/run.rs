@@ -19,13 +19,13 @@ use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NanoDuration};
 
 use super::GraphWork;
 use super::body::{
-    GraphBody, NOT_TIMED, NodePlan, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH,
+    GraphBody, NO_PLAN, NOT_TIMED, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH,
     OUTCOME_REPEAT, arm_past, end_then_release, mark_of_range, open_step, play_signal, rearm_count,
     release_one,
 };
 use super::config::GraphTunables;
 use super::error::{GraphError, codes};
-use super::spec::{ExclusiveOutcome, NoInput, NodeOrigin, PlanInput, RunInput};
+use super::spec::{ExclusiveOutcome, NoInput, NodeOrigin, PlanInput, RunInput, WorkPlan};
 use super::table::{
     CellHeld, GraphCache, GraphSlot, KeptOutcome, NO_PORT, NO_TEXT, OutcomeWords, PortId, RunState,
     SlotState,
@@ -922,7 +922,7 @@ impl<'a> Exec<'a> {
 
     /// The estimated cost of `blocks` blocks of node `node` under `plan`, the plan of this
     /// run given by the caller, when its rows and the cost per row are known.
-    fn estimate(&self, node: u32, blocks: u32, plan: NodePlan) -> Option<f64> {
+    fn estimate(&self, node: u32, blocks: u32, plan: WorkPlan) -> Option<f64> {
         let state = &self.body.state.get(node as usize)?.0;
         let cost = GraphTunables::real(&state.cost_per_row);
         let rows = plan.rows?;
@@ -1125,7 +1125,7 @@ impl<'a> Exec<'a> {
         if self.failed() || absent || state.suspended.load(Ordering::Relaxed) {
             // No plan in this run, as `task.graph.get` reads it: the one of a run gone is not
             // shown as this one's.
-            state.set_plan(NodePlan::NONE);
+            state.set_plan(NO_PLAN);
             self.end_node(node, false);
             return;
         }
@@ -1144,7 +1144,7 @@ impl<'a> Exec<'a> {
                     start: 0,
                     end: 0,
                 },
-                NodePlan::NONE,
+                NO_PLAN,
             ),
             NodeTask::Parallel(task) => {
                 let participants = self.participants();
@@ -1169,21 +1169,16 @@ impl<'a> Exec<'a> {
                 let Some(plan) = planned else {
                     // A plan of nothing, refused or panicked is no plan of this run, as
                     // `task.graph.get` reads it.
-                    state.set_plan(NodePlan::NONE);
+                    state.set_plan(NO_PLAN);
                     self.end_node(node, false);
                     return;
                 };
                 // Its blocks and rows in one word, so that a reading never mixes two plans;
                 // the batch from the same plan, given rather than read again.
-                let posed = NodePlan {
-                    blocks: plan.blocks,
-                    rows: plan.rows,
-                };
-                state.set_plan(posed);
-                state.batch.store(
-                    self.batch_size(node, posed, participants),
-                    Ordering::Relaxed,
-                );
+                state.set_plan(plan);
+                state
+                    .batch
+                    .store(self.batch_size(node, plan, participants), Ordering::Relaxed);
                 state.unclaimed.store(plan.blocks, Ordering::Relaxed);
                 state.units_left.store(plan.blocks, Ordering::Release);
                 (
@@ -1193,7 +1188,7 @@ impl<'a> Exec<'a> {
                         start: 0,
                         end: plan.blocks,
                     },
-                    posed,
+                    plan,
                 )
             }
         };
@@ -1217,7 +1212,7 @@ impl<'a> Exec<'a> {
     /// `max(1, min(k, participants × task.batches_per_participant))` batches of at least
     /// `task.min_blocks_per_batch` blocks, fewer blocks when the learnt cost would pass the
     /// budget of a batch.
-    fn batch_size(&self, node: u32, plan: NodePlan, participants: u32) -> u32 {
+    fn batch_size(&self, node: u32, plan: WorkPlan, participants: u32) -> u32 {
         let blocks = plan.blocks;
         let per = self
             .tunables
@@ -1277,10 +1272,8 @@ impl<'a> Exec<'a> {
             let batch = state.batch.load(Ordering::Relaxed).max(1);
             let seed = self.tunables.shuffle();
             // Each half given away decides its wake alone: a fresh gather per half, its
-            // threshold read once, and only when the range is cut.
-            let mut fresh: Option<Gather> = None;
-            // The plan of this run, read once for every half.
-            let plan = state.plan();
+            // threshold and the plan of this run read once, and only when the range is cut.
+            let mut fresh: Option<(Gather, WorkPlan)> = None;
             while end - start > batch {
                 let mid = start + (end - start).div_ceil(2);
                 let upper_kept = seed.is_some_and(|seed| mix(seed ^ u64::from(start)) & 1 == 1);
@@ -1289,8 +1282,8 @@ impl<'a> Exec<'a> {
                 } else {
                     ((start, mid), (mid, end))
                 };
-                let mut gather =
-                    *fresh.get_or_insert_with(|| Gather::new(self.shared, self.tunables));
+                let (mut gather, plan) = *fresh
+                    .get_or_insert_with(|| (Gather::new(self.shared, self.tunables), state.plan()));
                 let wake = gather.wake_for(self.estimate(node, given.1 - given.0, plan));
                 self.post_or_spill(
                     GraphWork::Node {
@@ -1437,7 +1430,7 @@ impl<'a> Exec<'a> {
                 );
             }
         }
-        let NodePlan {
+        let WorkPlan {
             blocks: total,
             rows: Some(rows),
         } = state.plan()
@@ -1696,7 +1689,7 @@ impl<'a> Exec<'a> {
             if ran == 0 {
                 // No batch in this run — a node past the barrier of an `EndRun`, which never
                 // came to plan — so no plan of a run gone is shown as this one's.
-                state.set_plan(NodePlan::NONE);
+                state.set_plan(NO_PLAN);
             }
             // Only a timed run adds to the sum, and its end takes it back to zero: a run not
             // timed finds it at zero and leaves it there.

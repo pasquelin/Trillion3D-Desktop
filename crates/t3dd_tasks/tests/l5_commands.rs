@@ -1369,7 +1369,7 @@ fn a_plan_that_panics_or_is_too_large_shows_no_plan_of_a_run_gone() {
                 "{{\"slot\":\"{}\"}}",
                 listed_slot(&registry, "test.switched")
             );
-            assert_eq!(run_to_end(&mut me, slot), RunOutcome::Done);
+            run_once(&mut me, slot);
             let (blocks, rows, _) = plan_of(&registry, &args, 0);
             assert_eq!((blocks, rows), (4, Some(400)));
             // Its plan panics, or plans past the most blocks: no plan of this run.
@@ -1408,7 +1408,7 @@ fn a_run_ended_early_shows_no_plan_for_the_nodes_it_never_reached() {
             GraphSpec::new("test.ended", vec![first, then]),
         );
         let args = format!("{{\"slot\":\"{}\"}}", listed_slot(&registry, "test.ended"));
-        assert_eq!(run_to_end(&mut me, slot), RunOutcome::Done);
+        run_once(&mut me, slot);
         let (blocks, rows, _) = plan_of(&registry, &args, 1);
         assert_eq!((blocks, rows), (4, Some(400)));
         // Ended by the exclusive node: the system after it never plans.

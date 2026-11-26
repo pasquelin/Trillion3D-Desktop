@@ -232,7 +232,7 @@ impl Scheduler {
                 // is then of a plan gone.
                 let plan = match node.task {
                     NodeTask::Parallel(_) => state.plan(),
-                    NodeTask::Exclusive(_) | NodeTask::Milestone => super::body::NodePlan::NONE,
+                    NodeTask::Exclusive(_) | NodeTask::Milestone => super::body::NO_PLAN,
                 };
                 let (plan_blocks, plan_rows, batch_blocks) = if plan.blocks > 0 {
                     (plan.blocks, plan.rows, state.batch.load(Ordering::Relaxed))

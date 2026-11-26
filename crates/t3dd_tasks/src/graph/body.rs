@@ -12,7 +12,9 @@ use t3dd_alloc::CacheAligned;
 use t3dd_base::ModuleName;
 
 use super::spec::NodeOrigin;
-use super::spec::{AccessSet, Determinism, ExclusiveTask, FrameTask, GpuVariantId, ModulePresence};
+use super::spec::{
+    AccessSet, Determinism, ExclusiveTask, FrameTask, GpuVariantId, ModulePresence, WorkPlan,
+};
 use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware};
 use crate::queue::{Band, HALF_WORD, START_SHIFT};
 
@@ -324,7 +326,7 @@ pub(crate) struct NodeState {
     /// The blocks of a batch of this run.
     pub(crate) batch: AtomicU32,
     /// The blocks and rows of this run, as its plan gave them, in one word written and read
-    /// at once (`NodePlan`), so that a reading never mixes two plans.
+    /// at once (`plan_word`), so that a reading never mixes two plans.
     plan: AtomicU64,
     /// A batch panicked in this step: the batches not begun are not taken.
     pub(crate) panicked: AtomicBool,
@@ -383,33 +385,23 @@ pub(crate) const NOT_TIMED: u64 = u64::MAX;
 /// The rows of a plan that did not give them, in the word of a plan.
 const NO_ROWS: u32 = u32::MAX;
 
-/// The plan of a parallel node in a run: its blocks (0: no plan in this run) and its rows,
-/// when it gave them.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct NodePlan {
-    pub(crate) blocks: u32,
-    pub(crate) rows: Option<u32>,
+/// No plan of a parallel node in a run: no blocks, no rows.
+pub(crate) const NO_PLAN: WorkPlan = WorkPlan {
+    blocks: 0,
+    rows: None,
+};
+
+/// The word of plan `plan`: its blocks in the high half, its rows in the low.
+fn plan_word(plan: WorkPlan) -> u64 {
+    (u64::from(plan.blocks) << HALF_WORD) | u64::from(plan.rows.unwrap_or(NO_ROWS))
 }
 
-impl NodePlan {
-    /// No plan.
-    pub(crate) const NONE: Self = Self {
-        blocks: 0,
-        rows: None,
-    };
-
-    /// The word of the plan: its blocks in the high half, its rows in the low.
-    fn word(self) -> u64 {
-        (u64::from(self.blocks) << HALF_WORD) | u64::from(self.rows.unwrap_or(NO_ROWS))
-    }
-
-    /// The plan of a word.
-    fn of(word: u64) -> Self {
-        let low = word & ((1 << HALF_WORD) - 1);
-        Self {
-            blocks: u32::try_from(word >> HALF_WORD).unwrap_or(0),
-            rows: u32::try_from(low).ok().filter(|rows| *rows != NO_ROWS),
-        }
+/// The plan of word `word`.
+fn plan_of_word(word: u64) -> WorkPlan {
+    let low = word & ((1 << HALF_WORD) - 1);
+    WorkPlan {
+        blocks: u32::try_from(word >> HALF_WORD).unwrap_or(0),
+        rows: u32::try_from(low).ok().filter(|rows| *rows != NO_ROWS),
     }
 }
 
@@ -428,7 +420,7 @@ impl NodeState {
             preds_left: AtomicU32::new(preds),
             units_left: AtomicU32::new(units),
             batch: AtomicU32::new(1),
-            plan: AtomicU64::new(NodePlan::NONE.word()),
+            plan: AtomicU64::new(plan_word(NO_PLAN)),
             panicked: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             suspended_step: AtomicU64::new(0),
@@ -452,14 +444,14 @@ impl NodeState {
 
     /// The plan of this run, read at once.
     #[inline]
-    pub(crate) fn plan(&self) -> NodePlan {
-        NodePlan::of(self.plan.load(Ordering::Relaxed))
+    pub(crate) fn plan(&self) -> WorkPlan {
+        plan_of_word(self.plan.load(Ordering::Relaxed))
     }
 
     /// Poses the plan of this run, written at once.
     #[inline]
-    pub(crate) fn set_plan(&self, plan: NodePlan) {
-        self.plan.store(plan.word(), Ordering::Relaxed);
+    pub(crate) fn set_plan(&self, plan: WorkPlan) {
+        self.plan.store(plan_word(plan), Ordering::Relaxed);
     }
 }
 
@@ -574,7 +566,7 @@ pub(crate) fn starting_units(task: &NodeTask) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{NodePlan, mark_as_range, mark_of_range};
+    use super::{NO_PLAN, WorkPlan, mark_as_range, mark_of_range, plan_of_word, plan_word};
 
     /// A plan comes back whole from its word: its blocks and its rows, given or not, at
     /// every width.
@@ -582,11 +574,11 @@ mod tests {
     fn a_plan_comes_back_from_its_word() {
         for blocks in [0, 1, 4, 0xFFFF, u32::MAX] {
             for rows in [None, Some(0), Some(400), Some(u32::MAX - 1)] {
-                let plan = NodePlan { blocks, rows };
-                assert_eq!(NodePlan::of(plan.word()), plan, "{plan:?}");
+                let plan = WorkPlan { blocks, rows };
+                assert_eq!(plan_of_word(plan_word(plan)), plan, "{plan:?}");
             }
         }
-        assert_eq!(NodePlan::of(NodePlan::NONE.word()), NodePlan::NONE);
+        assert_eq!(plan_of_word(plan_word(NO_PLAN)), NO_PLAN);
     }
 
     /// The mark of a step crosses the range of a task of a node and comes back whole, at every
