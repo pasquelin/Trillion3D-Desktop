@@ -338,8 +338,8 @@ impl BuildSettingMessage {
         }
     }
 
-    /// The message with `text` after what it says; cut at its room, which a key longer than
-    /// a name of the engine alone could reach.
+    /// The message with `text` after what it says; cut at its room, which only a refused key
+    /// or variable, longer than a name of the engine and its variable, could reach.
     const fn text(mut self, text: &str) -> Self {
         let text = text.as_bytes();
         let mut at = 0;
