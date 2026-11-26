@@ -1,8 +1,8 @@
-//! Section 6, vocabulary: the studied engine is a subject of study and a point of comparison (DEC-018).
-//! It may be named in `docs/` and in the sheets and results of the benches, never in the
-//! engine: not in the code, wherever it is (crates, examples, benches, tools, manifests), not in
-//! the user documentation (`docs/manual/`), not in a file or folder name, not in the name of a
-//! package nor in the table of the crates.
+//! Section 6, vocabulary: the studied engine is a subject of study and a point of comparison
+//! (DEC-018). It may be named in `docs/` and in the sheets and results of the benches, never in
+//! the engine: not in the code, wherever it is (crates, examples, benches, tools, manifests),
+//! not in the user documentation (`docs/manual/`), not in a file or folder name, not in the
+//! name of a package nor in the table of the crates.
 //!
 //! The check compares words (`crate::words`): a word that holds a refused root is refused, and
 //! so is an identifier whose words, joined from one of them, start with a root; the roots, and
@@ -10,7 +10,7 @@
 //! this section does not read. What is refused wrongly is let through by the list of admitted
 //! words, which only the maintainer extends.
 
-use super::{Found, MANIFEST, in_bench_results, is_manifest};
+use super::{DOCS, Found, MANIFEST, in_bench_results, is_manifest};
 use crate::crate_map::CRATE_TABLE;
 use crate::maintainer_rules::{ADMITTED_WORDS, OTHER_LANGUAGE_EXTENSIONS};
 use crate::repository::{File, Repository};
@@ -26,10 +26,9 @@ use crate::words::{Word, identifiers, joined_from, words};
 /// and the languages the section of the languages refuses.
 const CODE_EXTENSIONS: [&str; 3] = ["rs", "slang", "toml"];
 
-/// The user documentation, part of the engine.
+/// The user documentation, part of the engine; the rest of `docs/` is the development
+/// documentation, where the studied engine is studied and compared.
 const MANUAL: &str = "docs/manual";
-/// The development documentation, where the studied engine is studied and compared.
-const DOCS: &str = "docs";
 /// The folder of the benches, whose sheets (`.md`) may compare.
 const BENCH: &str = "bench";
 const SHEET_EXTENSION: &str = "md";

@@ -1,24 +1,24 @@
-//! Section 7, clean code (DEC-042, DEC-083, DEC-086): no `unsafe` outside the boundary crates the agent
-//! leading the work package lists in `tools/frontieres-autorisees.txt`, once the case for it is
-//! made, and nothing that gets around the compiler, in all the Rust of the repository; no lint
-//! level lowered by a configuration of Cargo; every member of the workspace takes the
-//! workspace's lints and sets none of its own; no byte order mark in front of a manifest.
+//! Section 7, clean code (DEC-042, DEC-083, DEC-086): no `unsafe` outside the boundary crates
+//! the agent leading the work package lists in `tools/frontieres-autorisees.txt`, once the case
+//! for it is made, and nothing that gets around the compiler, in all the Rust of the
+//! repository; no lint level lowered by a configuration of Cargo; every member of the workspace
+//! takes the workspace's lints and sets none of its own; no byte order mark in front of a
+//! manifest.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-use super::{Found, in_bench_results, is_manifest};
+use super::{CRATES, Found, in_bench_results, in_crate, is_manifest};
 use crate::repository::{File, Repository};
 use crate::rust_source::{self, Unreadable};
 use crate::text::{is_blank_or_comment, numbered_lines};
 use crate::toml_document::{Document, Value};
+use crate::words::is_identifier_char;
 
 /// The list of the boundary crates.
 const BOUNDARY_LIST: &str = "tools/frontieres-autorisees.txt";
 /// What starts a comment line of the list.
 const LIST_COMMENT: &str = "#";
-/// The folder of the crates.
-const CRATES: &str = "crates";
 /// The manifest of the root, which sets the lints of the workspace.
 const ROOT_MANIFEST: &str = "Cargo.toml";
 /// The extension of a file of Rust.
@@ -37,7 +37,7 @@ const FILES_PER_THREAD: usize = 64;
 pub fn check(repository: &Repository, found: &mut Found) {
     let boundaries = boundary_crates(repository, found);
     let outside_boundaries =
-        |file: &File| crate_of(&file.path).is_none_or(|name| !boundaries.contains(name));
+        |file: &File| in_crate(&file.path).is_none_or(|(name, _)| !boundaries.contains(name));
     let rust: Vec<&File> = repository
         .files
         .iter()
@@ -82,12 +82,6 @@ fn boundary_crates(repository: &Repository, found: &mut Found) -> BTreeSet<Strin
         crates.insert(name.to_owned());
     }
     crates
-}
-
-/// The crate a file under `crates/` belongs to.
-fn crate_of(path: &str) -> Option<&str> {
-    let rest = path.strip_prefix(CRATES)?.strip_prefix('/')?;
-    rest.split_once('/').map(|(name, _)| name)
 }
 
 /// Reads the files of Rust, on several threads, then the files an `include!` brings in that the
@@ -247,9 +241,10 @@ fn lowers_lints(text: &str) -> bool {
     LOWERING_OPTIONS.iter().any(|option| {
         text.match_indices(option).any(|(at, _)| {
             at == 0
-                || text.as_bytes().get(at - 1).is_some_and(|byte| {
-                    !(byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-')
-                })
+                || text
+                    .as_bytes()
+                    .get(at - 1)
+                    .is_some_and(|byte| !is_identifier_char(char::from(*byte)))
         })
     })
 }

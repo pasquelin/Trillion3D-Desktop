@@ -1,14 +1,14 @@
-//! Section 4, structure: the required sections of the specs and of the designs, the rows D1 to D16 of
-//! the defaults a design avoids; and in each study of Trillion3D, the note that it gives notions
-//! and no ceiling (DEC-057), with references to the rules under their current names.
+//! Section 4, structure: the required sections of the specs and of the designs, the rows D1 to
+//! D16 of the defaults a design avoids; and in each study of Trillion3D, the note that it gives
+//! notions and no ceiling (DEC-057), with references to the rules under their current names.
 
-use super::Found;
+use super::{DESIGNS, Found, SPECS};
 use crate::repository::{File, Repository};
+use crate::spec_index::{SPEC_HEAD, SPEC_INDEX};
 use crate::text::numbered_lines;
 
-/// The folder of the specs; its index and the head of P1 are no specs.
-const SPECS: &str = "docs/specs";
-const NOT_SPECS: [&str; 2] = ["README.md", "core.md"];
+/// The files of the folder of the specs that are no specs: its index and the head of P1.
+const NOT_SPECS: [&str; 2] = [SPEC_INDEX, SPEC_HEAD];
 /// The sections every spec holds: a line that holds each text.
 const SPEC_SECTIONS: [&str; 5] = [
     "## 4. Flux de bout en bout",
@@ -18,9 +18,8 @@ const SPEC_SECTIONS: [&str; 5] = [
     "## 16. Actions et états pilotables",
 ];
 
-/// The folder of the designs; its index is no design.
-const DESIGNS: &str = "docs/design";
-const NOT_DESIGNS: [&str; 1] = ["README.md"];
+/// The file of the folder of the designs that is no design: its index.
+const NOT_DESIGNS: [&str; 1] = ["docs/design/README.md"];
 /// The sections every design holds.
 const DESIGN_SECTIONS: [&str; 7] = [
     "## 7. Défauts évités",
@@ -32,7 +31,7 @@ const DESIGN_SECTIONS: [&str; 7] = [
     "## 16. Validation",
 ];
 /// The defaults D1 to D16 a design answers, each a row of its table: `| D<n> |`.
-const DEFAULTS: u32 = 16;
+const DEFAULTS: usize = 16;
 
 /// The folder of the studies, and how the name of a study of Trillion3D starts and ends.
 const REFERENCES: &str = "docs/references";
@@ -49,12 +48,12 @@ const STUDY_HEAD_LINES: u32 = 14;
 
 pub fn check(repository: &Repository, found: &mut Found) {
     for file in &repository.files {
-        if let Some(name) = directly_in(file, SPECS) {
-            if !NOT_SPECS.contains(&name) {
+        if directly_in(file, SPECS).is_some() {
+            if !NOT_SPECS.contains(&file.path.as_str()) {
                 sections_present(repository, file, &SPEC_SECTIONS, false, found);
             }
-        } else if let Some(name) = directly_in(file, DESIGNS) {
-            if !NOT_DESIGNS.contains(&name) {
+        } else if directly_in(file, DESIGNS).is_some() {
+            if !NOT_DESIGNS.contains(&file.path.as_str()) {
                 sections_present(repository, file, &DESIGN_SECTIONS, true, found);
             }
         } else if let Some(name) = directly_in(file, REFERENCES)
@@ -85,13 +84,11 @@ fn sections_present(
 ) {
     let text = repository.text(file).unwrap_or_default();
     let mut seen = vec![false; sections.len()];
-    let mut rows = vec![false; usize::try_from(DEFAULTS).unwrap_or(0) + 1];
+    let mut rows = [false; DEFAULTS + 1];
     for (_, line) in numbered_lines(&text) {
-        for (index, section) in sections.iter().enumerate() {
-            if line.contains(section)
-                && let Some(seen) = seen.get_mut(index)
-            {
-                *seen = true;
+        for (seen, section) in seen.iter_mut().zip(sections) {
+            if !*seen {
+                *seen = line.contains(section);
             }
         }
         if defaults
@@ -113,11 +110,7 @@ fn sections_present(
     }
     if defaults {
         for number in 1..=DEFAULTS {
-            if !rows
-                .get(usize::try_from(number).unwrap_or(0))
-                .copied()
-                .unwrap_or(false)
-            {
+            if !rows.get(number).copied().unwrap_or(false) {
                 found.error(
                     "missing-default-row",
                     &file.path,

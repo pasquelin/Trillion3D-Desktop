@@ -10,15 +10,13 @@
 
 use std::collections::BTreeMap;
 
-use super::{Found, is_manifest};
+use super::{Found, OWN_EXTENSIONS, in_crate, is_manifest};
 use crate::crate_map::CRATE_TABLE;
 use crate::maintainer_rules::GATE_EXEMPT;
 use crate::repository::Repository;
 use crate::text::{is_blank_or_comment, numbered_lines};
 use crate::toml_document::{Document, Value};
 
-/// The folder of the crates.
-const CRATES: &str = "crates";
 /// What starts a comment line of the table.
 const TABLE_COMMENT: &str = "#";
 /// The work package of the crates without a design.
@@ -33,8 +31,6 @@ const VALIDATED: &str = "- Statut : VALIDÉ";
 /// The line of the head of an amended design: `| **Statut** |`, blanks, `AMENDÉ`, blanks, `|`.
 const STATUS_CELL: &str = "| **Statut** |";
 const AMENDED: &str = "AMENDÉ";
-/// The extensions of the files that hold code in a crate.
-const CODE_EXTENSIONS: [&str; 2] = ["rs", "slang"];
 /// What starts a comment line in Rust and in Slang.
 const CODE_COMMENT: &str = "//";
 
@@ -62,12 +58,12 @@ pub fn check(repository: &Repository, found: &mut Found) {
     // The crates that hold code: a line of Rust or shader that is neither blank nor a comment.
     let mut with_code: BTreeMap<&str, bool> = BTreeMap::new();
     for file in &repository.files {
-        let Some(crate_name) = crate_of(&file.path) else {
+        let Some((crate_name, _)) = in_crate(&file.path) else {
             continue;
         };
         if !file
             .extension()
-            .is_some_and(|extension| CODE_EXTENSIONS.contains(&extension))
+            .is_some_and(|extension| OWN_EXTENSIONS.contains(&extension))
         {
             continue;
         }
@@ -202,18 +198,10 @@ fn read_table<'t>(text: &'t str, found: &mut Found) -> BTreeMap<&'t str, Row> {
     rows
 }
 
-/// The crate a file under `crates/` belongs to: the folder right under it.
-fn crate_of(path: &str) -> Option<&str> {
-    let rest = path.strip_prefix(CRATES)?.strip_prefix('/')?;
-    let (name, inside) = rest.split_once('/')?;
-    (!inside.is_empty()).then_some(name)
-}
-
 /// The crate whose manifest is at `path`: `crates/<name>/Cargo.toml`, the name of the
 /// manifest compared without case.
 fn manifest_crate(path: &str) -> Option<&str> {
-    let rest = path.strip_prefix(CRATES)?.strip_prefix('/')?;
-    let (name, file) = rest.split_once('/')?;
+    let (name, file) = in_crate(path)?;
     is_manifest(file).then_some(name)
 }
 

@@ -73,8 +73,8 @@ pub fn extension_in(extension: Option<&str>, list: &[&str]) -> bool {
     })
 }
 
-/// Whether the file at `path` is a manifest of Cargo: named `Cargo.toml`, case left aside (a
-/// disk that ignores case reads `cargo.toml` as the manifest).
+/// Whether a file named `name` is a manifest of Cargo: `Cargo.toml`, case left aside (a disk
+/// that ignores case reads `cargo.toml` as the manifest).
 pub fn is_manifest(name: &str) -> bool {
     name.eq_ignore_ascii_case(MANIFEST)
 }
@@ -86,4 +86,25 @@ pub const MANIFEST: &str = "Cargo.toml";
 pub fn in_bench_results(path: &str) -> bool {
     path.strip_prefix("bench/")
         .is_some_and(|rest| rest.contains("/resultats/"))
+}
+
+/// The folder of the documentation.
+pub const DOCS: &str = "docs";
+/// The folder of the specs.
+pub const SPECS: &str = "docs/specs";
+/// The folder of the designs.
+pub const DESIGNS: &str = "docs/design";
+
+/// The folder of the crates.
+pub const CRATES: &str = "crates";
+
+/// The extensions of Rust and Slang, written in lower case: the files that hold code.
+pub const OWN_EXTENSIONS: [&str; 2] = ["rs", "slang"];
+
+/// The crate a file under `crates/` belongs to, the folder right under it, with the path of
+/// the file in that folder.
+pub fn in_crate(path: &str) -> Option<(&str, &str)> {
+    path.strip_prefix(CRATES)?
+        .strip_prefix('/')?
+        .split_once('/')
 }

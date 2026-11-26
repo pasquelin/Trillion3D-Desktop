@@ -1,15 +1,12 @@
 //! Section 2, languages: everything is written in Rust, the shaders in Slang or in Rust
 //! (docs/regles/04-stack-imposee.md, "Langage"). C and C++ are refused by the provenance.
 
-use super::{Found, extension_in};
+use super::{Found, OWN_EXTENSIONS, extension_in};
 use crate::maintainer_rules::{
     ADMITTED_SCRIPTS, OTHER_LANGUAGE_EXTENSIONS, SHADER_STAGE_EXTENSIONS,
 };
 use crate::repository::Repository;
-use crate::text::is_blank_or_comment;
-
-/// The extensions of Rust and Slang, written in lower case.
-const OWN_EXTENSIONS: [&str; 2] = ["rs", "slang"];
+use crate::text::{is_blank_or_comment, numbered_lines};
 
 /// What starts the version directive of a shading language.
 const VERSION_DIRECTIVE: &str = "#version";
@@ -47,8 +44,8 @@ pub fn check(repository: &Repository, found: &mut Found) {
         }
         if extension_in(extension, &SHADER_STAGE_EXTENSIONS)
             && let Some(text) = repository.text(file)
-            && let Some((number, line)) = crate::text::numbered_lines(&text)
-                .find(|(_, line)| !is_blank_or_comment(line, SHADER_COMMENT))
+            && let Some((number, line)) =
+                numbered_lines(&text).find(|(_, line)| !is_blank_or_comment(line, SHADER_COMMENT))
             && line.trim_start().starts_with(VERSION_DIRECTIVE)
         {
             found.error(

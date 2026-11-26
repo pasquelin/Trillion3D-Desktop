@@ -1,5 +1,5 @@
-//! Section 1, provenance: no C or C++ file, no file of the studied engine, in any case; and no symbolic
-//! link git follows, which the check would not read.
+//! Section 1, provenance: no C or C++ file, no file of the studied engine, in any case; and no
+//! symbolic link git follows, which the check would not read.
 
 use super::{Found, extension_in};
 use crate::maintainer_rules::C_EXTENSIONS;
@@ -19,11 +19,11 @@ pub fn check(repository: &Repository, found: &mut Found) {
             );
         } else if extension_in(extension, &ENGINE_FILE_EXTENSIONS)
             || ENGINE_BUILD_FILE_ENDINGS.iter().any(|ending| {
-                file.path.len() >= ending.len()
-                    && file
-                        .path
-                        .get(file.path.len() - ending.len()..)
-                        .is_some_and(|end| end.eq_ignore_ascii_case(ending))
+                file.path
+                    .len()
+                    .checked_sub(ending.len())
+                    .and_then(|start| file.path.get(start..))
+                    .is_some_and(|end| end.eq_ignore_ascii_case(ending))
             })
         {
             found.error("engine-file", &file.path, 0, ENGINE_FILE.to_owned());

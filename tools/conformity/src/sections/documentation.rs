@@ -1,9 +1,9 @@
-//! Section 3, documentation: no C, C++ or shader code block, no marker of the studied engine's code and
-//! no path of its source in `docs/`; no code block in a spec; an identifier of the studied
-//! engine's form in a spec or a design is a warning. And in every file the repository lists, no
-//! local path of a machine: those live in `.ue-ref/`, never in the repository.
+//! Section 3, documentation: no C, C++ or shader code block, no marker of the studied engine's
+//! code and no path of its source in `docs/`; no code block in a spec; an identifier of the
+//! studied engine's form in a spec or a design is a warning. And in every file the repository
+//! lists, no local path of a machine: those live in `.ue-ref/`, never in the repository.
 
-use super::Found;
+use super::{DESIGNS, DOCS, Found, SPECS};
 use crate::repository::{File, Repository};
 use crate::text::{fence_language, is_fence, is_word_byte, numbered_lines};
 use crate::vocabulary_patterns::{
@@ -11,13 +11,6 @@ use crate::vocabulary_patterns::{
     ENGINE_LIKE_IDENTIFIER, ENGINE_SHADER_LANGUAGES, ENGINE_SOURCE_EXTENSIONS,
     ENGINE_SOURCE_FOLDERS, ENGINE_SOURCE_PATH,
 };
-
-/// The folder of the documentation.
-const DOCS: &str = "docs";
-/// The folder of the specs.
-const SPECS: &str = "docs/specs";
-/// The folder of the designs.
-const DESIGNS: &str = "docs/design";
 
 /// The languages of a code block refused in the documentation: C, C++ and the shading
 /// languages; those of the studied engine are added from its patterns.
