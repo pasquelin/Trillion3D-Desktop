@@ -16,6 +16,8 @@ pub struct ExposedEntry {
     /// The item: `fn name`, `struct Name`, `impl`, `use Name`…
     #[reflect(untrusted)]
     pub item: String,
+    /// The line the item starts on, from 1.
+    pub line: u32,
     /// The library it names: `glam`, `wide` or `ultraviolet`.
     #[reflect(trusted)]
     pub library: String,
@@ -43,6 +45,7 @@ impl MathApiResult {
                 .map(|exposed| ExposedEntry {
                     file: exposed.file,
                     item: exposed.item,
+                    line: exposed.line,
                     library: exposed.library,
                 })
                 .collect(),

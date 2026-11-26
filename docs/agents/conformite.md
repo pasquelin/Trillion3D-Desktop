@@ -13,12 +13,12 @@ liste d'écarts. Tu ne corriges pas à la place de l'auteur.
 ## Commence par l'outil
 
 ```
-tools/check-conformite.sh
+tools/check.sh conformity
 ```
 
 Il attrape les fautes grossières : fichiers interdits, blocs de code dans les specs,
 sections manquantes, code sans design validé, noms d'Unreal reconnaissables dans le code,
-licences. Il ne voit ni une traduction
+code qui contourne le compilateur ; les licences sont l'étape `tools/check.sh deny`. Il ne voit ni une traduction
 déguisée, ni un design creux. C'est pour cela que tu relis.
 
 ## Relire une spec

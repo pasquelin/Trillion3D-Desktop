@@ -311,9 +311,10 @@ mod tests {
         for refused in ["", "clone:", "clone", "Wrapper", "copy:/b"] {
             assert_eq!(Seed::parse(refused), None, "{refused}");
         }
-        let home = Path::new("/Users/ann");
+        let ann = format!("{}/ann", crate::test_support::users_folder());
+        let home = Path::new(&ann);
         assert_eq!(
-            Seed::Clone(PathBuf::from("/Users/ann/t")).written(Some(home)),
+            Seed::Clone(PathBuf::from(format!("{ann}/t"))).written(Some(home)),
             "clone:<home>/t"
         );
         assert_eq!(Seed::None.written(Some(home)), "none");

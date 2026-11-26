@@ -80,8 +80,7 @@ build_time_folder="${T3DD_BUILD_TIME_TOOL_DIR:-${system_temporary%/}/t3dd-build-
 pinned_in=.github/workflows/ci.yml
 
 # Prints the command that installs the cargo-deny version the CI pins. The value may be
-# written bare or between single or double quotes. tools/check-conformite.sh asks for
-# this line too (`--cargo-deny-install`): one reading of the version.
+# written bare or between single or double quotes: one reading of the version.
 cargo_deny_install_command() {
     local version
     version="$(sed -n "s/^[[:space:]]*CARGO_DENY_VERSION:[[:space:]]*[\"']\{0,1\}\([0-9][0-9.]*\)[\"']\{0,1\}[[:space:]]*\(#.*\)\{0,1\}$/\1/p" \
@@ -275,8 +274,11 @@ step() {
             shown="cargo clippy --all-targets, then cargo test, --package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation"
             set -- profiling_full ;;
         conformity)
-            description="rules of the project (licences and sources included)"
-            set -- tools/check-conformite.sh ;;
+            # The binary of the conformity package, which depends on nothing of the engine: it
+            # runs on a lot that does not compile (docs/design/workspace.md, §15.7). The
+            # licences are the step `deny`.
+            description="rules of the project: provenance, languages, documentation, structure, validation gate, vocabulary, clean code"
+            set -- cargo run --quiet --package conformity-check ;;
         deny)
             description="licences, sources, bans of the dependencies (deny.toml)"
             set -- cargo deny check bans licenses sources ;;

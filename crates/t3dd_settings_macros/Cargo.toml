@@ -9,8 +9,8 @@ publish.workspace = true
 [lib]
 proc-macro = true
 
-# Porte de validation : tools/check-conformite.sh refuse tout code dans cette
-# crate tant que son design ne porte pas « Statut : VALIDÉ ».
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
 [package.metadata.t3dd]
 chantier = "P1"
 couche = 1

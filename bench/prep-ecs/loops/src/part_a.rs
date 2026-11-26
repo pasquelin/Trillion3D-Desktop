@@ -6,7 +6,7 @@
 use crate::components::{Health, HealthSummarised, Mass, Position, Velocity, step_of_pass};
 use crate::data::{Population, Rng, rank_of};
 use crate::kernel::{
-    Case, GroupFields, IntegrationCheck, Kernel, Metric, Written, timed_passes, timed_whole,
+    Case, GroupFields, IntegrationCheck, Kernel, Metric, timed_passes, timed_whole,
 };
 use crate::segmented::{self, SegmentedWorld};
 use crate::t1::{self, ChunkRule, Handle, Prepared};
@@ -311,12 +311,12 @@ pub fn integration_cases(
 
 pub(crate) type BevyIntegrate = (
     bevy_ecs::world::World,
-    bevy_ecs::query::QueryState<(Written<'static, Position>, &'static Velocity)>,
+    bevy_ecs::query::QueryState<(&'static mut Position, &'static Velocity)>,
     Vec<bevy_ecs::entity::Entity>,
 );
 type HecsIntegrate = (
     hecs::World,
-    hecs::PreparedQuery<(Written<'static, Position>, &'static Velocity)>,
+    hecs::PreparedQuery<(&'static mut Position, &'static Velocity)>,
     Vec<hecs::Entity>,
 );
 
