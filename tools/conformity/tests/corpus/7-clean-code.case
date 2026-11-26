@@ -490,3 +490,49 @@ m![allow(dead_code)];
 === src/a.rs
 macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
 m![allow(dead_code, reason = "a probe")];
+
+### case an-allow-given-to-a-macro-in-parentheses | tool: 7 | change: the content of a call of a macro is read element by element, as an attribute, whatever its delimiters (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m!(allow(dead_code));
+
+### case an-allow-given-to-a-macro-in-braces | tool: 7 | change: the content of a call of a macro is read element by element, as an attribute, whatever its delimiters (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m! {
+    allow(dead_code)
+}
+
+### case an-allow-in-a-condition-given-to-a-macro | tool: 7 | change: a condition given to a macro is unfolded as in an attribute (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m![cfg_attr(all(), allow(dead_code))];
+
+### case an-expect-without-its-reason-given-to-a-macro | tool: 7 | change: an expect without its reason given to a macro is refused as the attribute it becomes (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m![expect(dead_code)];
+
+### case an-expect-with-its-reason-given-to-a-macro | tool: -
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] fn g() {} } }
+m![expect(dead_code, reason = "a probe")];
+
+### case an-allow-after-a-comma-given-to-a-macro | tool: - | change: only the first element of the content of a macro is read as an attribute; one after a comma is read as a call, as a call named like the attribute is (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:literal, $b:meta) => { #[$b] fn g() {} } }
+m!("probe", allow(dead_code));
+
+### case a-call-named-like-the-attribute-at-the-head-of-a-macro | tool: - | change: an element whose arguments are an expression is read as a call (amendment 15, point 12)
+=== src/a.rs
+fn f(x: u8) {
+    assert!(expect(&x));
+    assert_eq!(allow(x + 1), 2);
+}
+
+### case calls-of-a-function-named-allow-between-brackets | tool: - | change: brackets that follow no call of a macro (an array, an index) are no content of a macro (amendment 15, point 12)
+=== src/a.rs
+fn f(table: &[u8]) -> [u8; 1] {
+    let _ = table[allow(0)];
+    [allow(1)]
+}

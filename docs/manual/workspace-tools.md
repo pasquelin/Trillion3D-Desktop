@@ -931,7 +931,8 @@ checks them all. Name a section by its name or its number.
 
 The program writes each section, then `ok` or what it found, one line each: the file, the
 line when the finding has one, what is wrong, and its identifier between brackets. With
-`--json` it writes one object, `t3dd.conformity.v1`: `passed`, `files`, the `sections` with
+`--json` it writes one object, `t3dd.conformity.v1`: `passed`, `files`, `threads` (the threads
+that read them; the text says both on its last line), the `sections` with
 their counts, and the `findings`, each with `section`, `severity`, `kind`, `file`, `line` (0
 when it has none) and `message`. The command `dev.conformity.check` answers the same
 findings in its envelope, `errors` and `warnings` apart, and fails with
@@ -950,7 +951,7 @@ object `failed` with its `message`, beside `format`.
 
 **While a measure holds the machine,** no compiler may run. Build the program once before
 the measure (`cargo build --package conformity-check`), then run it straight from the build
-folder, without Cargo, on one thread, so that it takes no core from the bench:
+folder, without Cargo, on one thread, so that it takes one core only from the bench:
 `target/debug/conformity-check --threads 1`. It compares the fingerprint of the
 sources it was built from with that of the sources present (`tools/conformity/`: its
 manifest, its files of Rust under `src/`, its templates), which it reads in its pass, among the
@@ -1006,18 +1007,24 @@ this check.
 - A mesh or task stage written without a version directive passes (a file included by
   another may do without one), and a file of data that starts with such a directive is
   refused wrongly.
-- Three roots are refused only where a word starts: the two major versions of the studied
-  engine and its word for the layer over the graphics APIs. The other roots are refused
-  wherever a word holds them, so a common English word that starts with one of the three, or
-  holds the name of the studied engine, is refused wrongly.
+- Three roots are refused only where a word starts (`LEADING_ROOTS`, in
+  `tools/conformity/src/vocabulary_patterns.rs`): the two major versions of the studied engine
+  and its word for the layer over the graphics APIs; a common English word that starts with
+  one of them is refused wrongly. Every root of `CONTAINED_ROOTS`, in the same file, is refused
+  wherever a word holds it: some of them are common English words themselves, and others are
+  held by common English words, which are refused wrongly too. The lists live in that file
+  alone, which this manual does not copy: it would be refused.
 - A word refused wrongly is let through only by the list of admitted words
   (`ADMITTED_WORDS`, in `tools/conformity/src/maintainer_rules.rs`), which the maintainer
   extends.
 - A submodule of git (another repository inside this one) is not read; the repository has
   none.
-- An `allow` given to a macro as the first thing between its brackets (`m![allow(…)]`) is
-  refused, reason or not, since the macro may make it an attribute; one given after a comma is
-  read as a call, and passes.
+- What a macro takes first, whatever its delimiters (`m![…]`, `m!(…)`, `m! {…}`), is read as
+  an attribute when it sets a lint level and its arguments are lint names or a reason: an
+  `allow`, reason or not, an `expect` without its reason, or a `cfg_attr` that holds one is
+  refused, since the macro may make it an attribute. What a macro takes after a comma, or an
+  element whose arguments are an expression (`assert!(expect(&x))`), is read as a call and
+  passes; so are brackets that follow no macro (an array, an index).
 - The check catches what a reading of the files can see. A disguised translation is left to
   the review.
 

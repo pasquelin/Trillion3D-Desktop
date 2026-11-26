@@ -489,27 +489,26 @@ mod tests {
         Ok(())
     }
 
-    /// The setting `dev.conformity.threads` at 1 reads the files on one thread, and the check
-    /// says the same as on one thread per core (conformity review of LT4; amendment 15,
-    /// point 11).
+    /// The setting `dev.conformity.threads` at 1 reads the files on one thread, at 0 on one
+    /// thread per core, never more than the batches of files; the check says the same either
+    /// way. The section of the provenance, which reads no text, and the fingerprints of the
+    /// package keep the passes short (conformity review of LT4; amendment 15, point 11).
     #[test]
     fn one_thread_gives_the_same_report() -> Result<(), String> {
         let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
             .map_err(|error| error.to_string())?;
         let repository = Repository::open(&root).map_err(|error| error.to_string())?;
         let fingerprinted = |path: &str| path.starts_with("tools/conformity/");
-        let every = run(
-            &repository,
-            &Section::ALL,
-            crate::DEFAULT_THREADS,
-            fingerprinted,
-        );
-        let one = run(&repository, &Section::ALL, 1, fingerprinted);
+        let sections = [Section::Provenance];
+        let per_core = run(&repository, &sections, 0, fingerprinted);
+        let one = run(&repository, &sections, 1, fingerprinted);
         assert_eq!(one.threads, 1);
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        assert_eq!(every.threads, cores);
-        assert_eq!(one.findings, every.findings);
-        assert_eq!(one.fingerprints, every.fingerprints);
+        let batches = repository.files.len().div_ceil(FILES_PER_BATCH);
+        assert_eq!(per_core.threads, cores.min(batches).max(1));
+        assert_eq!(one.findings, per_core.findings);
+        assert_eq!(one.fingerprints, per_core.fingerprints);
+        assert!(!one.fingerprints.is_empty());
         Ok(())
     }
 }

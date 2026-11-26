@@ -59,6 +59,8 @@ pub struct Unreadable {
 const RUST_EXTENSION: &str = ".rs";
 /// The attribute that lowers a lint level.
 const ALLOW: &str = "allow";
+/// The attributes that set a lint level, or hold one: read in the content of a call of a macro.
+const LINT_ATTRIBUTES: [&str; 3] = [ALLOW, "expect", "cfg_attr"];
 /// The ending of the name of a function that skips a check of its caller's.
 const UNCHECKED_SUFFIX: &str = "_unchecked";
 /// The parts of an identifier refused wherever they stand in it, each with the kind of its
@@ -93,16 +95,14 @@ fn line_of(span: Span) -> u32 {
     u32::try_from(span.start().line).unwrap_or(u32::MAX)
 }
 
-/// Reads the tokens of `stream`, and of every group in it; `in_brackets` when they stand
-/// between brackets other than an attribute's, where an `allow` is refused
-/// ([`bracketed_allow`]).
-fn walk(stream: TokenStream, in_brackets: bool, reading: &mut Reading) {
+/// Reads the tokens of `stream`, and of every group in it; `macro_content` when they are the
+/// content of a call of a macro, whose first element is read also as an attribute
+/// ([`read_macro_content`]).
+fn walk(stream: TokenStream, macro_content: bool, reading: &mut Reading) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
-    if in_brackets {
-        bracketed_allow(&tokens, reading);
+    if macro_content {
+        read_macro_content(&tokens, reading);
     }
-    // The place of the brackets of the last attribute met, which [`attribute`] reads.
-    let mut attribute_at = None;
     for (at, token) in tokens.iter().enumerate() {
         reading.line = line_of(token.span());
         let next = tokens.get(at + 1);
@@ -120,42 +120,69 @@ fn walk(stream: TokenStream, in_brackets: bool, reading: &mut Reading) {
             }
             TokenTree::Punct(punct) if punct.as_char() == '#' => {
                 let brackets = match (next, after_next) {
-                    (Some(TokenTree::Group(group)), _) => Some((at + 1, group)),
+                    (Some(TokenTree::Group(group)), _) => Some(group),
                     (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group)))
                         if bang.as_char() == '!' =>
                     {
-                        Some((at + 2, group))
+                        Some(group)
                     }
                     _ => None,
                 };
-                if let Some((place, group)) = brackets
+                if let Some(group) = brackets
                     && group.delimiter() == Delimiter::Bracket
                 {
-                    attribute_at = Some(place);
                     attribute(group.stream(), reading);
                 }
             }
             TokenTree::Group(group) => {
-                let in_brackets =
-                    group.delimiter() == Delimiter::Bracket && attribute_at != Some(at);
-                walk(group.stream(), in_brackets, reading);
+                walk(group.stream(), is_macro_call(&tokens, at), reading);
             }
             TokenTree::Punct(_) | TokenTree::Literal(_) => {}
         }
     }
 }
 
-/// Refuses an `allow` that opens brackets other than an attribute's, `tokens`, followed by its
-/// parentheses (`m![allow(dead_code)]`): a macro may make it an attribute, reason or not.
-fn bracketed_allow(tokens: &[TokenTree], reading: &mut Reading) {
-    if let [TokenTree::Ident(ident), TokenTree::Group(group), ..] = tokens
-        && ident.unraw() == ALLOW
-        && group.delimiter() == Delimiter::Parenthesis
+/// Whether the group at `at` of `tokens` is the content of a call of a macro: it follows
+/// `name !`, whatever its delimiters (`m![…]`, `m!(…)`, `m! {…}`). An attribute (`#![…]`), an
+/// array or an index (`[…]`, `t[…]`) is none.
+fn is_macro_call(tokens: &[TokenTree], at: usize) -> bool {
+    let before = |back: usize| at.checked_sub(back).and_then(|place| tokens.get(place));
+    matches!(before(1), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
+        && matches!(before(2), Some(TokenTree::Ident(_)))
+}
+
+/// Reads the content of a call of a macro, `tokens`: its first element (up to its first comma),
+/// read as an attribute when it sets a lint level (`allow`, `expect`, a `cfg_attr` that holds
+/// one) and reads as a meta item whose arguments are meta items too (lint names, a reason): a
+/// macro may make it the attribute it reads as. An element after a comma, or one whose
+/// arguments are an expression (`assert!(expect(&x))`), is read as a call.
+fn read_macro_content(tokens: &[TokenTree], reading: &mut Reading) {
+    let comma =
+        |token: &TokenTree| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',');
+    let Some(element) = tokens.split(comma).next() else {
+        return;
+    };
+    let [TokenTree::Ident(ident), TokenTree::Group(group), ..] = element else {
+        return;
+    };
+    if group.delimiter() != Delimiter::Parenthesis
+        || !LINT_ATTRIBUTES.iter().any(|name| ident.unraw() == *name)
     {
-        reading.hatch(
-            "allow-attribute",
-            "`allow` given between brackets, which a macro may make an attribute".to_owned(),
-        );
+        return;
+    }
+    let Ok(meta) = syn::parse2::<Meta>(element.iter().cloned().collect()) else {
+        return;
+    };
+    let arguments_are_metas = match &meta {
+        Meta::List(list) => list
+            .parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)
+            .is_ok(),
+        Meta::Path(_) | Meta::NameValue(_) => false,
+    };
+    if arguments_are_metas {
+        // The line of the element, where its word stands.
+        reading.line = line_of(ident.span());
+        meta_item(&meta, Within::MacroContent, reading);
     }
 }
 
@@ -239,7 +266,7 @@ fn is_path_separator(first: Option<&TokenTree>, second: Option<&TokenTree>) -> b
 /// like any other by the loop of [`walk`], which reaches its group right after its `#`.
 fn attribute(stream: TokenStream, reading: &mut Reading) {
     match syn::parse2::<Meta>(stream.clone()) {
-        Ok(meta) => meta_item(&meta, reading),
+        Ok(meta) => meta_item(&meta, Within::Attribute, reading),
         Err(_) => {
             // An attribute `syn` cannot read as a meta item: its first word still says what it
             // is, and a lint level without a reason it can see is refused.
@@ -258,8 +285,18 @@ fn attribute(stream: TokenStream, reading: &mut Reading) {
     }
 }
 
-/// Reads one meta item of an attribute.
-fn meta_item(meta: &Meta, reading: &mut Reading) {
+/// Where a meta item is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Within {
+    /// An attribute: everything it says is read.
+    Attribute,
+    /// The content of a call of a macro: only what sets a lint level (a named argument
+    /// `path = "…"` is no attribute there).
+    MacroContent,
+}
+
+/// Reads one meta item, read `within` an attribute or the content of a call of a macro.
+fn meta_item(meta: &Meta, within: Within, reading: &mut Reading) {
     let Some(name) = meta
         .path()
         .get_ident()
@@ -287,7 +324,7 @@ fn meta_item(meta: &Meta, reading: &mut Reading) {
                 );
             }
         }
-        "path" => {
+        "path" if within == Within::Attribute => {
             if let Meta::NameValue(pair) = meta
                 && let syn::Expr::Lit(syn::ExprLit {
                     lit: syn::Lit::Str(target),
@@ -307,7 +344,7 @@ fn meta_item(meta: &Meta, reading: &mut Reading) {
             {
                 // The first item is the condition; the others are attributes.
                 for item in items.iter().skip(1) {
-                    meta_item(item, reading);
+                    meta_item(item, within, reading);
                 }
             }
         }
@@ -416,6 +453,36 @@ mod tests {
             })
             .unwrap_or_default();
         assert_eq!(lines, [("unsafe-code", 4), ("allow-attribute", 7)]);
+    }
+
+    /// What a macro takes first, read as an attribute, is refused once, at the line of its word;
+    /// a real attribute stays one finding (seventh review of LT4; amendment 15, point 12).
+    #[test]
+    fn an_attribute_given_to_a_macro_is_refused_once_at_its_line() {
+        let allow = word(&["al", "low"]);
+        let lines = |text: &str| -> Vec<(&'static str, u32)> {
+            read(text)
+                .map(|reading| {
+                    reading
+                        .hatches
+                        .into_iter()
+                        .map(|hatch| (hatch.kind, hatch.line))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            lines(&format!("m![\n    {allow}(dead_code, reason = \"r\")\n];")),
+            [("allow-attribute", 2)]
+        );
+        assert_eq!(
+            lines(&format!(
+                "#[{allow}(dead_code, reason = \"r\")]\nfn f() {{}}"
+            )),
+            [("allow-attribute", 1)]
+        );
+        assert_eq!(lines(&format!("m!(\"x\", {allow}(dead_code));")), []);
+        assert_eq!(lines(&format!("let v = [{allow}(1)];")), []);
     }
 
     /// The tokens of an attribute are read once: an identifier refused inside it is one

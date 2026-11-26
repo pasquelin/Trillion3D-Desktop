@@ -238,9 +238,11 @@ fn as_text(report: &Report) -> String {
         }
     }
     text.push_str(&format!(
-        "\n{} error(s), {} warning(s).\n",
+        "\n{} error(s), {} warning(s); {} files read on {} thread(s).\n",
         report.errors().count(),
-        report.warnings().count()
+        report.warnings().count(),
+        report.files,
+        report.threads
     ));
     text
 }
@@ -286,6 +288,7 @@ fn as_json(report: &Report) -> Value {
         "format": FORMAT,
         "passed": report.passed(),
         "files": report.files,
+        "threads": report.threads,
         "sections": sections,
         "findings": findings,
     })
