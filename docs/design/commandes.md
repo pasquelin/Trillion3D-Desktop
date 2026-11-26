@@ -4430,6 +4430,7 @@ Lot `commandes-L11` :
 | 3 | un test de `xtask`, seul endroit qui voit les commandes du moteur et celles de l'outillage, construit l'index réel et vérifie que chaque mot de droite y figure : un texte de commande reformulé qui rend une paire muette fait échouer le test. Écrit par `commandes-L10` (exception de fichier) | §14 |
 | 4 | une paire qui met une mauvaise commande en tête sur une requête de sonde écrite par l'auteur de la table (jamais un jeu d'intentions) se retire ; une paire juste aujourd'hui mais qu'une commande à venir rendra trompeuse (`task`, `spawn`, `destroy`) reste, et `commandes-L10b` la revoit (amendement 29 point 1, corrigé) | §14 |
 | 5 | un mot n'entre dans les termes d'une recherche que si aucune de ses formes n'est déjà portée par un terme présent : un mot de droite (« view lists » avec `view → list`) comme un mot de la requête (« step steps ») ne compte jamais deux fois les mêmes commandes. Écrit par `commandes-L10` (l'exception du point 2 couvre aussi la liste des mots de la requête, jamais le calcul du score) | §3.12.2 |
+| 6 | (d'après la conformité de `reglages-L4b`, `reglages.md` amendement 18 point 15) les bornes des arguments des commandes de `t3dd_command` écrites en nombres nus deviennent des constantes nommées et commentées : à faire par `commandes-L10b` | §9, §14 |
 
 ## 16. Validation
 
