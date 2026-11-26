@@ -498,6 +498,37 @@ fn an_optional_name_too_long_is_refused_as_an_argument() -> Outcome {
 }
 
 #[test]
+fn a_path_too_long_is_refused_as_an_argument() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let refused = |envelope: &t3dd_command::Envelope| {
+        envelope.error_code() == Some(t3dd_command::codes::INVALID_ARGUMENTS)
+    };
+    // One character more than a path holds.
+    let long = format!("project:{}.json", "a".repeat(4096));
+    let export = host.run("setting.export", &format!(r#"{{"path":"{long}"}}"#));
+    assert!(refused(&export), "{export:?}");
+    // Within the bound in characters, beyond it in bytes: four bytes a character.
+    let wide = format!("project:{}.json", "\u{1F600}".repeat(1100));
+    assert!(wide.chars().count() < 4096 && wide.len() > 4096);
+    let export = host.run("setting.export", &format!(r#"{{"path":"{wide}"}}"#));
+    assert!(refused(&export), "{export:?}");
+    Ok(())
+}
+
+#[test]
+fn a_prefix_too_long_is_refused_as_an_argument() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let prefix = "a".repeat(257);
+    let get = host.run("setting.get", &format!(r#"{{"prefix":"{prefix}"}}"#));
+    assert_eq!(
+        get.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{get:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn every_error_a_command_answers_is_declared() -> Outcome {
     let mut host = Host::new(Start {
         user_place: true,

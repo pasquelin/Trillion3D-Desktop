@@ -288,12 +288,29 @@ impl AuthorWork {
 
 /// A path written `root:path` by a call.
 pub(crate) fn storage_path(text: &str) -> Result<StoragePath, CommandError> {
+    path_fits(text)?;
     StoragePath::parse(text).ok_or_else(|| {
         failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
             format!("{text}: a path is `root:path`, as `project:settings/project.toml`"),
         )
     })
+}
+
+/// A path a call gives refused when it is longer than a path may be, in bytes (the argument
+/// is bounded in characters): read in place, nothing made.
+pub(crate) fn path_fits(text: &str) -> Result<(), CommandError> {
+    if text.len() > crate::commands::forms::PATH_BYTES {
+        return Err(failure(
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            format!(
+                "a path of {} bytes: a path holds {} at most",
+                text.len(),
+                crate::commands::forms::PATH_BYTES
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// A name of a platform or a profile, as a call gives it.

@@ -1644,6 +1644,9 @@ pub(crate) fn schema_generate(
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
     let catalog = catalog(ctx.registry())?;
+    if let Some(path) = args.path.as_deref() {
+        crate::commands::edit::path_fits(path)?;
+    }
     let file =
         schema_file(catalog, args.path.as_deref()).map_err(|error| settings_file_error(&error))?;
     let (path, bytes, fingerprint) = (file.path.clone(), file.bytes.to_vec(), file.fingerprint);

@@ -465,6 +465,28 @@ fn each_fault_of_a_limit_names_its_setting() -> Outcome {
 }
 
 #[test]
+fn an_empty_parent_takes_the_parent_away() -> Outcome {
+    let mut host = shaped();
+    let create = host.run(
+        "setting.profile.create",
+        r#"{"selector":"calls.tier","profile":"top","extends":"ultra","values":[{"name":"calls.detail","value":"7"}]}"#,
+    );
+    assert_eq!(create.status, Status::Done, "{create:?}");
+    let set = host.run(
+        "setting.profile.set",
+        r#"{"selector":"calls.tier","profile":"top","extends":""}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let describe = host.run(
+        "setting.profile.describe",
+        r#"{"selector":"calls.tier","profile":"top"}"#,
+    );
+    let row = describe.result_as::<ProfileRow>().ok_or("the profile")?;
+    assert_eq!(row.extends, None, "{row:?}");
+    Ok(())
+}
+
+#[test]
 fn an_inherited_value_names_the_file_of_its_parent() -> Outcome {
     let mut host = shaped();
     let create = host.run(
