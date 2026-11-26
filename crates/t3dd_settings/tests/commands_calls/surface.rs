@@ -552,18 +552,15 @@ fn a_source_too_long_is_refused_as_an_argument() {
         "setting.diff",
         &format!(r#"{{"a":{{"source":"{source}"}},"b":{{"source":"default"}}}}"#),
     );
-    let error = diff.error.as_ref().map(|error| &error.0);
     assert_eq!(
-        error.map(|error| error.code),
+        diff.error_code(),
         Some(t3dd_command::codes::INVALID_ARGUMENTS),
         "{diff:?}"
     );
     // Refused by the check of the arguments, which names the field, not by the reading of the
     // source.
-    assert!(
-        error.is_some_and(|error| !error.field.is_empty()),
-        "{diff:?}"
-    );
+    let field = diff.error.as_ref().map(|error| &error.0.field);
+    assert!(field.is_some_and(|field| !field.is_empty()), "{diff:?}");
 }
 
 #[test]
