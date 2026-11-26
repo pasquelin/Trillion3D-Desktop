@@ -5,17 +5,14 @@
 //! quoted. Its meaning is the reader of the reflection's, as for a file; an argument the
 //! engine does not own is left to its host.
 
-use t3dd_base::ErrorCode;
+use t3dd_base::{ErrorCode, NameKey};
 use t3dd_reflect::{TextSpan, ValueEvent};
-
-use t3dd_base::NameKey;
 
 use crate::codes;
 use crate::fact::{CpuLevel, FactValue};
-use crate::file::AUTO;
 use crate::file::json::{self, JsonDocument, JsonKind};
 use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
-use crate::file::{exact_fact_integer, unknown_name_message};
+use crate::file::{AUTO, exact_fact_integer, unknown_name_message};
 use crate::index::{DeclIndex, Lookup};
 use crate::own::RegistrySettings;
 use crate::registry::CommandLineSetting;
@@ -385,9 +382,7 @@ fn read_level(document: &JsonDocument, index: usize) -> Result<CpuLevel, String>
         else {
             return Err(refused());
         };
-        if key_token.duplicate {
-            return Err(refused());
-        }
+        // A key written twice is found by its second `replace`.
         let count = || match value.kind {
             JsonKind::Int(number) => u64::try_from(number).ok(),
             JsonKind::Unsigned(number) => Some(number),

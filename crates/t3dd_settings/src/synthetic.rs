@@ -93,7 +93,7 @@ pub(crate) fn read_machines(text: &'static str) -> Result<Vec<SyntheticMachine>,
         }
         let argument = u32::try_from(line).unwrap_or(u32::MAX);
         let (name, value) =
-            read_fact(written, argument).map_err(|error| refused(String::from(&*error.message)))?;
+            read_fact(written, argument).map_err(|error| refused(String::from(error.message)))?;
         let facts = match current.as_mut() {
             None => {
                 return Err(refused(format!(
@@ -103,9 +103,12 @@ pub(crate) fn read_machines(text: &'static str) -> Result<Vec<SyntheticMachine>,
             Some(None) => &mut common,
             Some(Some(machine)) => &mut machine.facts,
         };
+        // The name read is kept as it is: a new fact takes it, without a copy.
         match value {
             FactValue::Absent => facts.retain(|held, _| **held != *name),
-            value => facts.set(&name, value),
+            value => {
+                facts.replace_owned(name, value);
+            }
         }
     }
     if let Some(Some(machine)) = current {

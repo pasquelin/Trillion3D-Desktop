@@ -16,13 +16,12 @@ use t3dd_reflect::{
 
 use crate::codes;
 use crate::decl::{FieldIndex, SettingDecl, SettingSetDecl, SettingSetValue};
+use crate::file::AUTO;
 use crate::file::text::{Plain, PlainVisitor};
 use crate::index::{DeclIndex, SettingKey};
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::source::EntryValue;
 use crate::value::SettingValue;
-
-use crate::file::AUTO;
 
 /// The index a rank of a path or a slot of a key gives: a `u32` holds in a `usize` on every
 /// target the engine runs on; past it, an index no field has, which every read refuses.
