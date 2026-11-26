@@ -56,9 +56,12 @@ pub(crate) const INVALID_PARAMS: i64 = -32602;
 /// error », §5.1).
 pub(crate) const INTERNAL_ERROR: i64 = -32603;
 /// Fixed (standard): the code MCP gives a revision of the protocol this server does not
-/// implement.
+/// implement, `UnsupportedProtocolVersion`: the revision 2026-07-28 of MCP renumbered it from
+/// -32004 into the range -32020 to -32099 it reserves to the specification (its changelog).
 pub(crate) const UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
-/// Fixed (standard): the code MCP gives a header of HTTP that says otherwise than the body.
+/// Fixed (standard): the code MCP gives a header of HTTP that says otherwise than the body,
+/// `HeaderMismatch`: the revision 2026-07-28 of MCP renumbered it from -32001 into the range
+/// -32020 to -32099 it reserves to the specification (its changelog).
 pub(crate) const HEADER_MISMATCH: i64 = -32020;
 
 /// An error of JSON-RPC: its code, its message, and what it carries.

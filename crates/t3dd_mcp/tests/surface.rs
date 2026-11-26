@@ -23,10 +23,10 @@ use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
     Exposure, HostCall, HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, McpHost,
-    McpServer, McpSettings, OutOfBounds, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN,
-    answer_http, finish_http, serve_lines,
+    McpServer, McpSettings, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http,
+    finish_http, serve_lines,
 };
-use t3dd_reflect::{Admitted, NumericRange};
+use t3dd_reflect::{NumericRange, Reflected};
 
 const BOTH: [Served; 2] = [Served::PlanB, Served::Rmcp];
 
@@ -42,11 +42,14 @@ fn mcp_over(
 
 /// The least bound of a message `mcp.max_message_bytes` admits, as its declaration gives it.
 fn least_message_bytes() -> Result<u64, Box<dyn std::error::Error>> {
-    match McpSettings::default().with_max_message_bytes(0) {
-        Err(OutOfBounds {
-            admitted: Admitted::Range(NumericRange::Unsigned { min, .. }),
-            ..
-        }) => Ok(min),
+    let range = McpSettings::MAX_MESSAGE_BYTES
+        .decl()
+        .and_then(|decl| decl.path.first())
+        .and_then(|rank| usize::try_from(*rank).ok())
+        .and_then(|rank| McpSettings::TYPE_DESC.fields.get(rank))
+        .and_then(|field| field.range);
+    match range {
+        Some(NumericRange::Unsigned { min, .. }) => Ok(min),
         other => Err(format!("mcp.max_message_bytes has unsigned bounds: {other:?}").into()),
     }
 }
@@ -558,18 +561,28 @@ fn a_list_stays_fresh_for_mcp_list_ttl_ms() -> Outcome {
 }
 
 #[test]
-fn the_mode_search_lists_mcp_pinned() -> Outcome {
-    let pinned = ["job.wait".to_owned(), "session.info".to_owned()];
-    let settings = McpSettings::default().with_pinned(&pinned)?;
-    for served in BOTH {
-        let (server, _host) = mcp_over(&["garden"], settings.clone())?;
-        let lines = session(served, server, &[request(1, "tools/list", json!({}))])?;
-        let mut names: Vec<&str> = tools_of(answer_of(&lines[0])?)?
-            .iter()
-            .filter_map(|tool| tool["name"].as_str())
-            .collect();
-        names.sort_unstable();
-        assert_eq!(names, pinned, "{served:?}");
+fn the_mode_search_lists_mcp_pinned_and_its_meta_tools() -> Outcome {
+    // The three meta-tools are listed even when `mcp.pinned` does not name them, each once.
+    let meta = ["command.call", "command.describe", "command.search"];
+    for pinned in [
+        vec!["job.wait"],
+        vec!["job.wait", "session.info", "command.call"],
+    ] {
+        let names: Vec<String> = pinned.iter().map(|name| (*name).to_owned()).collect();
+        let settings = McpSettings::default().with_pinned(&names)?;
+        let mut expected: Vec<&str> = pinned.iter().chain(&meta).copied().collect();
+        expected.sort_unstable();
+        expected.dedup();
+        for served in BOTH {
+            let (server, _host) = mcp_over(&["garden"], settings.clone())?;
+            let lines = session(served, server, &[request(1, "tools/list", json!({}))])?;
+            let mut listed: Vec<&str> = tools_of(answer_of(&lines[0])?)?
+                .iter()
+                .filter_map(|tool| tool["name"].as_str())
+                .collect();
+            listed.sort_unstable();
+            assert_eq!(listed, expected, "{served:?}: {pinned:?}");
+        }
     }
     Ok(())
 }

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use t3dd_command::grammar::domain_of;
 use t3dd_command::{Effect, Grants, envelope_schema};
 
-use crate::settings::{Exposure, McpSettings};
+use crate::settings::{Exposure, META_TOOLS, McpSettings};
 
 /// One command of the catalogue, as the surface needs it after the list: its name, and the
 /// schema of its result (where the texts that come from data are marked).
@@ -97,12 +97,13 @@ impl Catalogue {
     }
 }
 
-/// Whether `name` is a tool of the list under `settings`.
+/// Whether `name` is a tool of the list under `settings`. The list keeps the order of the
+/// catalogue: a meta-tool the pinned list does not name is listed once, like any other tool.
 fn exposed(name: &str, settings: &McpSettings) -> bool {
     let pinned = settings.pinned().any(|pin| pin == name);
     match settings.exposure() {
         Exposure::All => true,
-        Exposure::Search => pinned,
+        Exposure::Search => pinned || META_TOOLS.contains(&name),
         Exposure::Domains => pinned || settings.domains().any(|domain| domain == domain_of(name)),
     }
 }

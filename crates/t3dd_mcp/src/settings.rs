@@ -7,7 +7,9 @@
 
 use t3dd_command::grammar::check_command_name;
 use t3dd_command::{Effect, Grants};
-use t3dd_reflect::{Admitted, FieldDesc, LengthRange, NumericRange, Reflect, Reflected, value_as};
+use t3dd_reflect::{
+    Admitted, FieldDesc, LengthRange, NumericRange, Reflect, Reflected, VariantDesc, value_as,
+};
 use t3dd_settings::{
     CombinationError, SettingChoice, SettingList, SettingRef, SettingSetValue, SettingValue,
     Settings,
@@ -109,8 +111,9 @@ impl ConfirmedClass {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "mcp.exposure_choice")]
 pub enum Exposure {
-    /// The meta-tools (`command.search`, `command.describe`, `command.call`) and the pinned
-    /// list: an initial call of a few KiB whatever the catalogue.
+    /// The pinned list (`mcp.pinned`) and the three meta-tools (`command.search`,
+    /// `command.describe`, `command.call`), listed even when the pinned list does not name
+    /// them, each once: an initial call of a few KiB whatever the catalogue.
     Search,
     /// The pinned list and the native tools of the domains chosen (`mcp.domains`).
     Domains,
@@ -132,27 +135,42 @@ pub enum TextMirror {
     None,
 }
 
+/// A name of a list refused for its form: its place in the list, from 0, and its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefusedName {
+    /// Its place in the list, from 0.
+    pub at: usize,
+    /// Its text.
+    pub name: String,
+}
+
 /// A value of a setting outside what its declaration admits: a number out of its range, a
 /// list longer than its length, a name outside its form.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OutOfBounds {
     /// The name of the setting.
     pub setting: &'static str,
     /// What the declaration admits.
     pub admitted: Admitted,
+    /// The name of the list refused for its form, when one is.
+    pub refused: Option<RefusedName>,
 }
 
 impl std::fmt::Display for OutOfBounds {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} is out of its bounds", self.setting)?;
         match self.admitted {
-            Admitted::Range(NumericRange::Signed { min, max }) => write!(f, " {min}..={max}"),
-            Admitted::Range(NumericRange::Unsigned { min, max }) => write!(f, " {min}..={max}"),
-            Admitted::Range(NumericRange::Float { min, max }) => write!(f, " {min}..={max}"),
+            Admitted::Range(NumericRange::Signed { min, max }) => write!(f, ": {min}..={max}"),
+            Admitted::Range(NumericRange::Unsigned { min, max }) => write!(f, ": {min}..={max}"),
+            Admitted::Range(NumericRange::Float { min, max }) => write!(f, ": {min}..={max}"),
             Admitted::Length(LengthRange { min, max }) => write!(f, ": {min}..={max} items"),
             Admitted::Form(form) | Admitted::Pattern(form) => write!(f, ": {form}"),
             Admitted::Kind(kind) => write!(f, ": {}", kind.label()),
             Admitted::Nothing => Ok(()),
+        }?;
+        match &self.refused {
+            Some(RefusedName { at, name }) => write!(f, "; refused: `{name}`, at {at}"),
+            None => Ok(()),
         }
     }
 }
@@ -166,17 +184,61 @@ impl std::error::Error for OutOfBounds {}
 /// (amendment 30, point 10).
 const FIXED_BLOCKING_THREADS: usize = 3;
 
+/// The count of `variants`, in 32 bits, counted one by one so that no conversion cuts it: a list
+/// past what 32 bits count stops the build.
+const fn count_of(variants: &[VariantDesc]) -> u32 {
+    let mut count: u32 = 0;
+    let mut rank = 0;
+    while rank < variants.len() {
+        count = match count.checked_add(1) {
+            Some(count) => count,
+            None => panic!("more choices than 32 bits count"),
+        };
+        rank += 1;
+    }
+    count
+}
+
 /// The most scopes `mcp.grants` holds: one of each of its choices, counted from the list of its
 /// choices.
-const GRANTED_SCOPE_CHOICES: u32 = GrantedScope::TYPE_DESC.variants.len() as u32;
+const GRANTED_SCOPE_CHOICES: u32 = count_of(GrantedScope::TYPE_DESC.variants);
 
 /// The most classes `mcp.confirm_classes` holds: one of each of its choices, counted from the
 /// list of its choices.
-const CONFIRMED_CLASS_CHOICES: u32 = ConfirmedClass::TYPE_DESC.variants.len() as u32;
+const CONFIRMED_CLASS_CHOICES: u32 = count_of(ConfirmedClass::TYPE_DESC.variants);
+
+/// The name of `setting`, as its declaration gives it: the rank of a field of the set is its
+/// place among the settings of the declaration (a `u16` widened, never cut).
+const fn name_of(setting: SettingRef) -> &'static str {
+    setting.set.settings[setting.field.0 as usize].name
+}
+
+/// `mcp.pinned`, as a refusal of the check of the set names it.
+const PINNED_SETTING: &[&str] = &[name_of(McpSettings::PINNED)];
+
+/// `mcp.domains`, as a refusal of the check of the set names it.
+const DOMAINS_SETTING: &[&str] = &[name_of(McpSettings::DOMAINS)];
+
+/// The meta-tools of the mode `search`, always listed in that mode: what reaches the rest of the
+/// catalogue (§3.12.2, amendment 32 point 22).
+pub(crate) const META_TOOLS: &[&str] = &["command.search", "command.describe", "command.call"];
+
+/// The default of `mcp.pinned`: the reads that orient an agent around the meta-tools of the
+/// mode `search`, in this order.
+fn default_pinned() -> SettingList<String> {
+    let names: Vec<String> = ["session.info", "command.list"]
+        .iter()
+        .chain(META_TOOLS)
+        .chain(&["event.read", "job.wait"])
+        .map(|name| (*name).to_owned())
+        .collect();
+    SettingList::of(&names)
+}
 
 /// The form of a name of `mcp.pinned`, said by its refusals.
 const PINNED_FORM: &str = "the name of a command: `domain.verb`, segments of `[a-z][a-z0-9_]*` \
-joined by dots, as the grammar of the names says (docs/design/commandes.md §9.3)";
+joined by dots, its last segment a verb of the closed list, within the segments and the length \
+the grammar of the names bounds (docs/design/commandes.md §9.3)";
 
 /// The form of a name of `mcp.domains`, said by its refusals.
 const DOMAIN_FORM: &str = "a domain: the first segment of the name of a command, \
@@ -200,13 +262,13 @@ fn names_follow_the_grammar(set: &dyn SettingSetValue) -> Result<(), Combination
     };
     if !settings.pinned().all(pinned_name) {
         return Err(CombinationError {
-            settings: &["mcp.pinned"],
+            settings: PINNED_SETTING,
             reason: PINNED_FORM,
         });
     }
     if !settings.domains().all(domain_name) {
         return Err(CombinationError {
-            settings: &["mcp.domains"],
+            settings: DOMAINS_SETTING,
             reason: DOMAIN_FORM,
         });
     }
@@ -249,10 +311,7 @@ pub struct McpSettings {
     exposure: Exposure,
 
     /// The tools always listed, by their names in the catalogue.
-    #[setting(default = SettingList::of(&["session.info", "command.list", "command.search",
-                                          "command.describe", "command.call", "event.read",
-                                          "job.wait"].map(String::from)),
-              machine = none,
+    #[setting(default = default_pinned(), machine = none,
               origin = "reasoning: the meta-tools of the mode search and the reads that orient an agent (§3.12.2); at most 256 names, since the list is sent whole with each tools/list, and past that the mode search loses its point",
               sources = "project, user", writer = author,
               takes_effect = reload(host, reason = "the server reads it when it starts"))]
@@ -361,6 +420,7 @@ fn within(setting: SettingRef, value: u64) -> Result<u64, OutOfBounds> {
         range => Err(OutOfBounds {
             setting: name,
             admitted: range.map_or(Admitted::Nothing, Admitted::Range),
+            refused: None,
         }),
     }
 }
@@ -381,16 +441,20 @@ fn listed(
             return Err(OutOfBounds {
                 setting: name,
                 admitted: length.map_or(Admitted::Nothing, Admitted::Length),
+                refused: None,
             });
         }
     }
-    if names.iter().all(|name| fits(name)) {
-        Ok(SettingList::of(names))
-    } else {
-        Err(OutOfBounds {
+    match names.iter().position(|name| !fits(name)) {
+        None => Ok(SettingList::of(names)),
+        Some(at) => Err(OutOfBounds {
             setting: name,
             admitted: Admitted::Form(form),
-        })
+            refused: Some(RefusedName {
+                at,
+                name: names[at].clone(),
+            }),
+        }),
     }
 }
 
@@ -406,17 +470,26 @@ fn within_u32(setting: SettingRef, value: u32) -> Result<u32, OutOfBounds> {
 
 impl McpSettings {
     /// `mcp.grants` and `mcp.confirm_classes`: the classes granted, `admin`, and the classes
-    /// that wait for a person. `approve` is never given to MCP.
+    /// that wait for a person. `approve` is never given to MCP. A class given twice is kept
+    /// once: each list holds at most one of each of its choices, within the length its
+    /// declaration admits.
     pub fn with_grants(mut self, granted: &[Effect], admin: bool, confirmed: &[Effect]) -> Self {
-        let scopes: Vec<GrantedScope> = granted
+        let mut scopes: Vec<GrantedScope> = Vec::new();
+        for scope in granted
             .iter()
             .map(|effect| GrantedScope::of(*effect))
             .chain(admin.then_some(GrantedScope::Admin))
-            .collect();
-        let classes: Vec<ConfirmedClass> = confirmed
-            .iter()
-            .map(|effect| ConfirmedClass::of(*effect))
-            .collect();
+        {
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
+        }
+        let mut classes: Vec<ConfirmedClass> = Vec::new();
+        for class in confirmed.iter().map(|effect| ConfirmedClass::of(*effect)) {
+            if !classes.contains(&class) {
+                classes.push(class);
+            }
+        }
         self.grants = SettingList::of(&scopes);
         self.confirm_classes = SettingList::of(&classes);
         self
@@ -670,7 +743,7 @@ mod tests {
 
     #[test]
     fn the_scopes_and_classes_follow_the_classes_of_effect() {
-        let name_of = |value: SettingValue, variants: &[t3dd_reflect::VariantDesc]| match value {
+        let choice_name = |value: SettingValue, variants: &[VariantDesc]| match value {
             SettingValue::Choice(rank) => {
                 variants.get(usize::from(rank)).map(|variant| variant.name)
             }
@@ -680,19 +753,19 @@ mod tests {
             let scope = GrantedScope::of(effect);
             assert_eq!(scope.effect(), Some(effect));
             assert_eq!(
-                name_of(scope.to_value(), GrantedScope::TYPE_DESC.variants),
+                choice_name(scope.to_value(), GrantedScope::TYPE_DESC.variants),
                 Some(effect.as_str())
             );
             let class = ConfirmedClass::of(effect);
             assert_eq!(class.effect(), effect);
             assert_eq!(
-                name_of(class.to_value(), ConfirmedClass::TYPE_DESC.variants),
+                choice_name(class.to_value(), ConfirmedClass::TYPE_DESC.variants),
                 Some(effect.as_str())
             );
         }
         assert_eq!(GrantedScope::Admin.effect(), None);
         assert_eq!(
-            name_of(
+            choice_name(
                 GrantedScope::Admin.to_value(),
                 GrantedScope::TYPE_DESC.variants
             ),
@@ -708,7 +781,7 @@ mod tests {
 
     #[test]
     fn the_lists_are_bounded() {
-        let choices = |variants: &[t3dd_reflect::VariantDesc]| u32::try_from(variants.len()).ok();
+        let choices = |variants: &[VariantDesc]| u32::try_from(variants.len()).ok();
         assert_eq!(
             Some(length_of(McpSettings::GRANTS).max),
             choices(GrantedScope::TYPE_DESC.variants)
@@ -719,7 +792,11 @@ mod tests {
         );
         let mut registry = registry();
         let lists: [(SettingRef, &str, WithNames); 2] = [
-            (McpSettings::PINNED, "session.info", McpSettings::with_pinned),
+            (
+                McpSettings::PINNED,
+                "session.info",
+                McpSettings::with_pinned,
+            ),
             (McpSettings::DOMAINS, "session", McpSettings::with_domains),
         ];
         for (setting, fitting, with) in lists {
@@ -756,18 +833,57 @@ mod tests {
     #[test]
     fn a_name_outside_the_grammar_is_refused_with_its_form() {
         let mut registry = registry();
-        let cases: [(SettingRef, &str, &str, WithNames); 4] = [
-            (McpSettings::PINNED, "session", PINNED_FORM, McpSettings::with_pinned),
-            (McpSettings::PINNED, "Session.info", PINNED_FORM, McpSettings::with_pinned),
-            (McpSettings::DOMAINS, "session.info", DOMAIN_FORM, McpSettings::with_domains),
-            (McpSettings::DOMAINS, "Session", DOMAIN_FORM, McpSettings::with_domains),
+        let cases: [(SettingRef, &str, &str, &str, WithNames); 4] = [
+            (
+                McpSettings::PINNED,
+                "session.info",
+                "session",
+                PINNED_FORM,
+                McpSettings::with_pinned,
+            ),
+            (
+                McpSettings::PINNED,
+                "session.info",
+                "Session.info",
+                PINNED_FORM,
+                McpSettings::with_pinned,
+            ),
+            (
+                McpSettings::DOMAINS,
+                "session",
+                "session.info",
+                DOMAIN_FORM,
+                McpSettings::with_domains,
+            ),
+            (
+                McpSettings::DOMAINS,
+                "session",
+                "Session",
+                DOMAIN_FORM,
+                McpSettings::with_domains,
+            ),
         ];
-        for (setting, wrong, form, with) in cases {
+        for (setting, fitting, wrong, form, with) in cases {
             let (name, _) = declared(setting);
-            let Err(refused) = with(McpSettings::default(), &[wrong.to_owned()]) else {
+            // The wrong name after a right one: the refusal says which, and where.
+            let names = [fitting.to_owned(), wrong.to_owned()];
+            let Err(refused) = with(McpSettings::default(), &names) else {
                 panic!("{name}: `{wrong}` is refused");
             };
             assert_eq!(refused.admitted, Admitted::Form(form), "{name}: {wrong}");
+            let at = names.iter().position(|name| name == wrong);
+            assert_eq!(
+                refused.refused,
+                at.map(|at| RefusedName {
+                    at,
+                    name: wrong.to_owned(),
+                }),
+                "{name}: {wrong}"
+            );
+            assert!(
+                refused.to_string().contains(&format!("`{wrong}`")),
+                "{refused}"
+            );
             let through = written(&mut registry, name, texts(wrong, 1));
             let Some(Refusal::InvalidCombination { error }) = through else {
                 panic!("{name}: `{wrong}` is refused by the registry: {through:?}");
@@ -779,10 +895,13 @@ mod tests {
     #[test]
     fn mcp_defaults_are_read_only() {
         let grants = McpSettings::default().grants();
-        assert!(grants.grants(Effect::Observe));
-        for effect in &Effect::ALL[1..] {
-            assert!(!grants.grants(*effect), "{effect:?}");
-            assert!(grants.confirms(*effect), "{effect:?}");
+        for effect in Effect::ALL {
+            if effect == Effect::Observe {
+                assert!(grants.grants(effect), "{effect:?}");
+            } else {
+                assert!(!grants.grants(effect), "{effect:?}");
+                assert!(grants.confirms(effect), "{effect:?}");
+            }
         }
         assert!(!grants.admin());
         assert!(!grants.approve());
@@ -814,12 +933,27 @@ mod tests {
         let _frozen = registry();
     }
 
+    /// The defaults the server had before the settings were declared (the constants of
+    /// amendment 26 point 7 and of amendment 28 point 7), written here as they were.
     #[test]
-    fn the_default_of_each_setting_is_its_declaration() {
+    fn the_defaults_are_those_before_the_declaration() {
         let settings = McpSettings::default();
+        assert_eq!(
+            settings.read(McpSettings::GRANTS.field),
+            SettingList::of(&[GrantedScope::Observe]).to_value()
+        );
+        assert_eq!(
+            settings.read(McpSettings::CONFIRM_CLASSES.field),
+            SettingList::of(&[
+                ConfirmedClass::Control,
+                ConfirmedClass::Edit,
+                ConfirmedClass::Persist,
+                ConfirmedClass::Destroy,
+                ConfirmedClass::External,
+            ])
+            .to_value()
+        );
         assert_eq!(settings.exposure(), Exposure::Search);
-        assert_eq!(settings.text_mirror(), TextMirror::Json);
-        assert_eq!(settings.domains().count(), 0);
         assert_eq!(
             settings.pinned().collect::<Vec<_>>(),
             [
@@ -832,26 +966,15 @@ mod tests {
                 "job.wait",
             ]
         );
-        let unsigned = |setting: SettingRef| match settings.read(setting.field) {
-            SettingValue::Unsigned(value) => value,
-            other => panic!("an unsigned value: {other:?}"),
-        };
-        assert_eq!(
-            unsigned(McpSettings::LIST_PAGE_SIZE),
-            u64::from(settings.list_page_size())
-        );
-        assert_eq!(
-            unsigned(McpSettings::MAX_MESSAGE_BYTES),
-            settings.max_message_bytes()
-        );
-        assert_eq!(
-            unsigned(McpSettings::PIPE_BYTES),
-            u64::from(settings.pipe_bytes())
-        );
-        assert_eq!(
-            unsigned(McpSettings::PENDING_LINES),
-            u64::from(settings.pending_lines())
-        );
+        assert_eq!(settings.domains().count(), 0);
+        assert_eq!(settings.list_page_size(), 100);
+        assert_eq!(settings.list_ttl_ms(), 3_600_000);
+        assert_eq!(settings.text_mirror(), TextMirror::Json);
+        assert_eq!(settings.followed_jobs(), 64);
+        assert_eq!(settings.concurrent_calls(), 16);
+        assert_eq!(settings.max_message_bytes(), 64 * 1024 * 1024);
+        assert_eq!(settings.pipe_bytes(), 64 * 1024);
+        assert_eq!(settings.pending_lines(), 64);
     }
 
     #[test]
@@ -867,9 +990,11 @@ mod tests {
         assert_eq!(refused.setting, "mcp.list_page_size");
         assert_eq!(
             refused.to_string(),
-            format!("mcp.list_page_size is out of its bounds {least}..={most}")
+            format!("mcp.list_page_size is out of its bounds: {least}..={most}")
         );
-        assert!(settings.clone().with_list_page_size(least_u32 - 1).is_err());
+        if let Some(below) = least_u32.checked_sub(1) {
+            assert!(settings.clone().with_list_page_size(below).is_err());
+        }
         assert_eq!(
             settings
                 .clone()
@@ -880,18 +1005,30 @@ mod tests {
         let (_, most) = bounds_of(McpSettings::LIST_TTL_MS);
         assert!(settings.clone().with_list_ttl_ms(most + 1).is_err());
         let (least, most) = bounds_of(McpSettings::MAX_MESSAGE_BYTES);
-        assert!(settings.clone().with_max_message_bytes(least - 1).is_err());
-        assert!(settings.clone().with_max_message_bytes(most + 1).is_err());
+        for refused in [least.checked_sub(1), most.checked_add(1)]
+            .into_iter()
+            .flatten()
+        {
+            assert!(settings.clone().with_max_message_bytes(refused).is_err());
+        }
         let numbers: [(SettingRef, WithNumber); 4] = [
             (McpSettings::FOLLOWED_JOBS, McpSettings::with_followed_jobs),
-            (McpSettings::CONCURRENT_CALLS, McpSettings::with_concurrent_calls),
+            (
+                McpSettings::CONCURRENT_CALLS,
+                McpSettings::with_concurrent_calls,
+            ),
             (McpSettings::PIPE_BYTES, McpSettings::with_pipe_bytes),
             (McpSettings::PENDING_LINES, McpSettings::with_pending_lines),
         ];
         for (setting, with) in numbers {
             let (least, most) = bounds_of(setting);
-            for refused in [least - 1, most + 1] {
-                let value = u32::try_from(refused).unwrap_or(u32::MAX);
+            for refused in [least.checked_sub(1), most.checked_add(1)]
+                .into_iter()
+                .flatten()
+            {
+                let Ok(value) = u32::try_from(refused) else {
+                    continue;
+                };
                 assert!(with(settings.clone(), value).is_err(), "{value}");
             }
         }
@@ -900,6 +1037,31 @@ mod tests {
             usize::try_from(settings.concurrent_calls()).unwrap_or_default()
                 + FIXED_BLOCKING_THREADS
         );
+    }
+
+    #[test]
+    fn a_class_given_twice_is_kept_once() {
+        let once = McpSettings::default().with_grants(&[Effect::Edit], true, &[Effect::Destroy]);
+        let twice = McpSettings::default().with_grants(
+            &[Effect::Edit, Effect::Edit],
+            true,
+            &[Effect::Destroy, Effect::Destroy],
+        );
+        assert_eq!(twice, once);
+        assert_eq!(twice.grants(), once.grants());
+        // Every class twice: each list stays within the length its declaration admits.
+        let every = McpSettings::default().with_grants(
+            &[Effect::ALL, Effect::ALL].concat(),
+            true,
+            &[Effect::ALL, Effect::ALL].concat(),
+        );
+        for setting in [McpSettings::GRANTS, McpSettings::CONFIRM_CLASSES] {
+            let SettingValue::List(items) = every.read(setting.field) else {
+                panic!("a list");
+            };
+            let count = u32::try_from(items.len()).unwrap_or(u32::MAX);
+            assert_eq!(count, length_of(setting).max);
+        }
     }
 
     #[test]
