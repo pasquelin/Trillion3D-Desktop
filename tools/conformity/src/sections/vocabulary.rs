@@ -85,6 +85,9 @@ fn text_of_file(repository: &Repository, file: &File, found: &mut Found) {
     let Some(text) = repository.text(file) else {
         return;
     };
+    if !may_hold_a_name(&text) {
+        return;
+    }
     for (number, line) in numbered_lines(&text) {
         if let Some(word) = refused(line, Reading::Text) {
             found.error(
@@ -95,6 +98,23 @@ fn text_of_file(repository: &Repository, file: &File, found: &mut Found) {
             );
         }
     }
+}
+
+/// Whether `text` may hold a refused name: once in lower case and without its `_` and `-`, it
+/// holds a root, or the name shared with a unit. Every name the words find is found so (a word
+/// that holds a root, or words joined from one of them), so a text that holds none is read no
+/// further: most files of the repository, at the cost of one pass over each.
+fn may_hold_a_name(text: &str) -> bool {
+    let folded: String = text
+        .chars()
+        .filter(|character| *character != '_' && *character != '-')
+        .map(|character| character.to_ascii_lowercase())
+        .collect();
+    CONTAINED_ROOTS
+        .iter()
+        .chain(LEADING_ROOTS.iter())
+        .chain(std::iter::once(&SHARED_UNIT))
+        .any(|root| folded.contains(root))
 }
 
 /// Refuses the name of the package of a manifest, read as a name.

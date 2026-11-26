@@ -187,6 +187,14 @@ fn engine_like_identifiers(line: &str) -> Vec<&str> {
 /// Refuses each local path of a machine in `text`: a folder under the home of a user, on macOS,
 /// Linux or Windows.
 fn local_paths(file: &File, text: &str, found: &mut Found) {
+    // A text that holds no folder of the homes is read no further: most files.
+    if !HOME_FOLDERS
+        .iter()
+        .chain(std::iter::once(&WINDOWS_HOME))
+        .any(|folder| text.contains(folder))
+    {
+        return;
+    }
     for (number, line) in numbered_lines(text) {
         if holds_local_path(line) {
             found.error(
