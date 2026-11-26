@@ -337,7 +337,11 @@ impl<'r> Machine<'r> {
         if steps == 0 {
             return Ok(());
         }
-        let input = self.world.take().ok_or("a lot already runs")?;
+        let mut input = self.world.take().ok_or("a lot already runs")?;
+        // A step played on the world between two lots (a system run alone) moved its
+        // boundary: the lot starts after it.
+        let boundary = world_of(&mut *input).map_err(|_| "the world")?.version().0;
+        self.base = self.base.max(boundary + 1);
         self.until.store(
             self.played.load(Ordering::Acquire) + steps,
             Ordering::Release,

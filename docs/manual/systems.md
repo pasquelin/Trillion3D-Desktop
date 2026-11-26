@@ -106,7 +106,7 @@ The parameters a system can take:
 | `Query<'_, D, F>` | the rows of the entities that have the components `D`, kept by the filter `F` (see [Queries](queries.md)) |
 | `ResourceRead<'_, T>`, `ResourceWrite<'_, T>` | a resource, read or written |
 | `EventInbox<'_, E>` | the events `E` sent since the system last read them, each seen once |
-| `EventOutbox<'_, '_, E>` | sends events `E`; they arrive at the end of the step |
+| `EventOutbox<'_, '_, E>` | sends events `E`; they arrive at the end of the step. It takes the system's deferred writer: a system that sends events of two types, or that also changes the structure, takes one `&mut DeferredWriter<'_>` and calls `emit` for each event instead |
 | `&mut DeferredWriter<'_>` | creates and destroys entities, adds and removes components, sends events; the changes are applied at the end of the step, always in the same order |
 | `Random<'_>` | random draws that give the same results at every run of the same world |
 | `WakeAt<'_>` | asks to run again at a later step (`wake.after(4)`), even when nothing changed |
@@ -158,9 +158,14 @@ A system runs at least once, the first time.
 The engine splits the rows of a system's first query into blocks, and runs the blocks on as
 many cores as are free. You write the function once; it receives only its share of the rows.
 Two systems run at the same time when neither writes what the other reads or writes. A system
-that writes a resource, reads an inbox or takes `RowsAdded` runs as one task over all its
-rows, since its parameter cannot be shared. A system that writes deferred changes is called once per block,
-so the order the changes are applied in never depends on the number of cores.
+that writes a resource, reads an inbox, takes `RowsAdded`, or has a second query that writes,
+runs as one task over all its rows, since that parameter cannot be shared between tasks. A
+second query that only reads stays shared, but each task walks it whole: keep the query you
+walk by rows first. A system that writes deferred changes is called once per block, so the
+order the changes are applied in never depends on the number of cores.
+
+`RowsAdded<'_, T>` wakes the system when `T` is added, but reads no value of `T`: the same
+system may write `T` (`Query<'_, &mut T>`), to set up the rows that just arrived.
 
 The result of a step is the same on one core or on many, and the same as when each system runs
 alone, one after the other, in the order of the graph.
@@ -169,9 +174,9 @@ alone, one after the other, in the order of the graph.
 
 | Code | When |
 |------|------|
-| `ecs.access_contradiction` | a system names the same data twice with a write among them (a query that writes `Position` and one that reads it), or takes two deferred writers. Refused when the system is built, with the system and the type named |
+| `ecs.access_contradiction` | a system names the same data twice with a write among them (a query that writes `Position` and one that reads it), or takes two deferred writers (two `EventOutbox`, or an `EventOutbox` and a `&mut DeferredWriter`). Refused when the system is built, with the system and the type named |
 | `task.access_conflict` | at run time, a system finds the data it declared held by another one: a mistake in a declaration, never a wait. The message names the system and the type |
-| `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it |
+| `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it; a system built for another world added to a graph; a system built prepared for a second graph |
 | `ecs.stale` | the inbox of a node of a graph whose world was prepared again without it: its reader of events was removed |
 
 ## Trying a system: `TestWorld`
@@ -199,7 +204,12 @@ does not apply them (`world.write_queued_now()` does). A step played this way is
 the engine plays, so a test of a system alone tells you what the system does in the game.
 
 `world.run_system_alone(&ADVANCE)` runs a system on any world, without applying its deferred
-changes, but builds it afresh at each call: every run is its first.
+changes, but builds it afresh at each call: every run is its first, though an inbox goes on
+with the reader of its rank. It adds its own node to the graph of the systems run alone and
+removes nobody's, so it can be mixed with a test world's runs. Two systems that record
+changes at the same rank share its writer: the second is refused with `ecs.busy` until the
+first's changes are applied, so give them two ranks (`run_system_alone_at`). A run that fails
+drops its own deferred changes, never those of another.
 
 ## How the engine wires systems
 
@@ -212,10 +222,13 @@ A tool that builds its own graph follows the same order:
    `world.prepare_systems(slot, &systems)`: the world registers a writer of deferred changes
    for each system that records them, a reader of events for each inbox, and what each system
    writes, kept per graph (`GraphSlot`), so that several graphs of one world each keep their
-   own. A preparation replaces the previous one of the same graph: an inbox at the same rank
-   goes on with the reader it had, from where it stopped, and the readers the graph no longer
-   names are removed, so a graph compiled again and again leaves none behind (an old node that
-   still reads through a removed reader gets `ecs.stale`). It is refused during a step
-   (`StepOpen`) or while a binding is open (`BindingOpen`).
+   own; two graphs never share a writer. A preparation replaces the previous one of the same
+   graph: an inbox at the same rank goes on with the reader it had, from where it stopped, and
+   the writers and readers the graph no longer names are removed, so a graph compiled again and
+   again leaves none behind (an old node that still reads through a removed reader gets
+   `ecs.stale`). Everything is checked before anything changes: a preparation refused leaves
+   the world as it was. It is refused during a step (`StepOpen`) or while a binding is open
+   (`BindingOpen`). The two last slots, `GraphSlot::ALONE` and `GraphSlot::TESTS`, are the
+   engine's own.
 3. **Bind** the compiled graph to `world.storage_binding()`: each system takes its share of
    the world's storage, given back when the graph is released.

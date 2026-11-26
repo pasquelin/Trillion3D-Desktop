@@ -31,6 +31,7 @@ use crate::registry::frozen::FrozenTypes;
 use crate::resource::{Random, Resource, ResourceKey, ResourceRead, ResourceWrite};
 use crate::stage::access::{AccessKey, AccessList};
 use crate::stage::decl::SystemSetup;
+use crate::stage::graph::GraphSlot;
 use crate::stage::node::{EventReaders, ReaderRequest};
 
 /// A parameter of a system: a real type of the engine, implemented for its canonical form
@@ -228,10 +229,21 @@ where
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
         let state = QueryState::<D, F>::new(need.types())?;
         let accesses = need.accesses();
-        state.accesses(&mut |key, mode| accesses.push(AccessKey::Component(key), mode));
+        let mut writes = false;
+        state.accesses(&mut |key, mode| {
+            writes |= mode == AccessMode::Write;
+            accesses.push(AccessKey::Component(key), mode);
+        });
+        let drives = need.claim_blocks();
+        // A query that does not give the blocks is walked whole by each task: one that writes
+        // makes the system one task, or each task would write it again (amendment 24 point
+        // 12). One that only reads stays shared: it serves the reads by handle.
+        if !drives && writes {
+            need.single_task();
+        }
         Ok(QueryNeed {
             state,
-            drives: need.claim_blocks(),
+            drives,
             blocks: 0,
         })
     }
@@ -321,9 +333,9 @@ impl<'w, T: Resource> SystemNeed for ResourceWrite<'w, T> {
 }
 
 /// The state of an inbox: the type of its events, and its reader, made when the world is
-/// prepared for the graph (`World::prepare_systems`).
+/// prepared for the graph (`World::prepare_systems`), with the graph it was made for.
 pub struct InboxNeed {
-    reader: Arc<OnceLock<EventReaderId>>,
+    reader: Arc<OnceLock<(GraphSlot, EventReaderId)>>,
 }
 
 /// The key of the event `E`: `UnknownType` when no module declared it.
@@ -357,8 +369,8 @@ impl<'w, E: Event> SystemNeed for EventInbox<'w, E> {
         state: &'a Self::State,
         ctx: &'a RunCtx<'c, 'b>,
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
-        let reader = state.reader.get().ok_or(EcsError::NodeNotBound)?;
-        ctx.share.event_inbox::<E>(*reader)
+        let &(_, reader) = state.reader.get().ok_or(EcsError::NodeNotBound)?;
+        ctx.share.event_inbox::<E>(reader)
     }
 }
 
@@ -567,8 +579,10 @@ impl<'w, T: Component> SystemNeed for RowsAdded<'w, T> {
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
         let key = need.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
+        // Its own access: it wakes the system, reads no value of `T`, and contradicts no
+        // query that writes `T` (amendment 24 point 12).
         need.accesses()
-            .push(AccessKey::Component(key), AccessMode::Read);
+            .push(AccessKey::Added(key), AccessMode::Read);
         // The log is read whole by each task that takes it: one task, so that each row added
         // is given once.
         need.single_task();

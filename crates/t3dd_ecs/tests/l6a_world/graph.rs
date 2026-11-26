@@ -8,7 +8,7 @@ use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner};
 use crate::support::{
-    ADVANCE, ANNOUNCE, GREET, LISTEN, Outcome, STEER, Tally, WRAP, flock, layout,
+    ADVANCE, ANNOUNCE, GREET, HASTEN, LISTEN, Outcome, STEER, Tally, WRAP, flock, layout,
 };
 
 /// The steps of the tests.
@@ -96,6 +96,23 @@ fn systems_on_real_workers_match_alone() -> Outcome {
         assert_eq!(
             played(workers, &with_events, STEPS)?,
             one,
+            "{workers} workers"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn second_writing_query_runs_as_one_task() -> Outcome {
+    // `hasten` is cut by the blocks of its first query, which reads; its second writes every
+    // speed: walked by each task, it would be written as many times as there are tasks, or
+    // refused to one of two tasks at once (`task.access_conflict`).
+    let decls: [&SystemDecl; 2] = [&ADVANCE, &HASTEN];
+    let reference = alone(&decls, STEPS)?;
+    for workers in [1, 8] {
+        assert_eq!(
+            played(workers, &decls, STEPS)?,
+            reference,
             "{workers} workers"
         );
     }

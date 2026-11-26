@@ -26,3 +26,6 @@ mod binding;
 
 #[path = "l6a_world/graph.rs"]
 mod graph;
+
+#[path = "l6a_world/alone.rs"]
+mod alone;

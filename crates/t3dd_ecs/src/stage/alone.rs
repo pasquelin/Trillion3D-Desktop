@@ -19,7 +19,7 @@ use crate::registry::frozen::TypeRegistry;
 use crate::registry::rules::EcsRules;
 use crate::resource::ResourceSet;
 use crate::stage::decl::{SystemDecl, SystemSetup};
-use crate::stage::graph::{GraphSlot, GraphSystems};
+use crate::stage::graph::{GraphSlot, GraphSystems, Preparation};
 use crate::stage::node::StageNode;
 
 /// What a system run alone did.
@@ -33,14 +33,19 @@ pub struct AloneReport {
 
 impl World {
     /// Runs the system of `system` alone, without a scheduler, on this thread: built for this
-    /// world at rank 0 of the graph of the systems run alone (`GraphSlot::ALONE`), the world
-    /// prepared for it, its node bound, then a step of one node opened, its plan and its run
-    /// over every block one after the other, and the step closed. Its deferred changes wait for
-    /// `write_queued_now` (or the next point of application). Out of a step (`StepOpen`).
+    /// world at rank 0 of the graph of the systems run alone (`GraphSlot::ALONE`), added to the
+    /// world (its writer and its readers, none of the others retired), its node bound, then a
+    /// step of one node opened, its plan and its run over every block one after the other, and
+    /// the step closed. Its deferred changes wait for `write_queued_now` (or the next point of
+    /// application); a run that fails drops its own, never those of another. Out of a step
+    /// (`StepOpen`).
     ///
     /// The system is built afresh at each call: each run is its first, compared with version
     /// 0; an inbox takes the reader of its rank in the graph of the systems run alone, and goes
-    /// on from it. `TestWorld` keeps its systems from one run to the next, as a graph does.
+    /// on from it. Two systems that record changes at one rank share its writer: the second is
+    /// refused (`Busy`) until the changes of the first are applied, so give them two ranks
+    /// (`run_system_alone_at`). `TestWorld` keeps its systems from one run to the next, as a
+    /// graph does.
     pub fn run_system_alone(
         &mut self,
         system: &'static SystemDecl,
@@ -63,16 +68,18 @@ impl World {
         let built = system.build_for(&SystemSetup::new(self.id(), &cells.types, rank))?;
         let mut systems = GraphSystems::new(self.id(), &cells.types);
         systems.add(rank, system, &built)?;
-        self.prepare_systems(GraphSlot::ALONE, &systems)?;
+        self.prepare_graph(GraphSlot::ALONE, &systems, Preparation::Add)?;
         let mut node = built.node;
-        self.run_node_alone(&mut node, rank)
+        self.run_node_alone(&mut node, GraphSlot::ALONE, rank)
     }
 
-    /// Binds `node`, prepared at `rank` of the graph of the systems run alone, then plays it in
-    /// a step of one node: its plan, then its run over every block, one after the other.
+    /// Binds `node`, prepared at `rank` of the graph `graph`, then plays it in a step of one
+    /// node: its plan, then its run over every block, one after the other. A run that fails
+    /// drops what it recorded, and only that; the step is closed all the same.
     fn run_node_alone(
         &mut self,
         node: &mut StageNode,
+        graph: GraphSlot,
         rank: NodeRank,
     ) -> Result<AloneReport, EcsError> {
         let start = self.version.saturating_add(1);
@@ -81,7 +88,7 @@ impl World {
             end: WorldVersion(start.saturating_add(1)),
         };
         let version = WorldVersion(start);
-        let mut ran = NodeSet::for_graph(GraphSlot::ALONE, rank.0.saturating_add(1));
+        let mut ran = NodeSet::for_graph(graph, rank.0.saturating_add(1));
         ran.insert(rank);
         let blocks = match node {
             StageNode::Parallel(task) => {
@@ -92,7 +99,9 @@ impl World {
                 self.open_step(step)?;
                 let plan = task.plan_at(version);
                 if let Err(error) = task.run_blocks(0, 0..plan.blocks) {
-                    self.abandon_step();
+                    let dropped = task.abandon_writes();
+                    self.written_in(step, &ran);
+                    dropped?;
                     return Err(error);
                 }
                 plan.blocks
@@ -100,7 +109,8 @@ impl World {
             StageNode::Exclusive(exclusive) => {
                 self.open_step(step)?;
                 if let Err(error) = exclusive.run_on(self, version) {
-                    self.abandon_step();
+                    // It records no deferred change of its own: nothing to drop.
+                    self.written_in(step, &ran);
                     return Err(error);
                 }
                 1
@@ -169,10 +179,11 @@ impl TestWorld {
         self.world.write_queued_now()
     }
 
-    /// Plays `system` alone at the rank `rank` of the graph of the systems run alone, as
-    /// `World::run_system_alone_at` does, its node kept: built at its first run, the world
-    /// prepared again for every system kept and the node bound at each. Its deferred changes
-    /// wait for `write_queued_now`. `ecs.bind_wrong_value` when another system holds the rank.
+    /// Plays `system` alone at the rank `rank` of the graph of the test world
+    /// (`GraphSlot::TESTS`), as `World::run_system_alone_at` does, its node kept: built at its
+    /// first run, the world prepared again for every system kept and the node bound at each.
+    /// Its deferred changes wait for `write_queued_now`. `ecs.bind_wrong_value` when another
+    /// system holds the rank.
     pub fn run_alone_at(
         &mut self,
         system: &'static SystemDecl,
@@ -199,9 +210,10 @@ impl TestWorld {
         };
         // Every system kept named: none of their writers is retired.
         self.world
-            .prepare_systems(GraphSlot::ALONE, &self.systems)?;
+            .prepare_systems(GraphSlot::TESTS, &self.systems)?;
         let kept = self.kept.get_mut(at).ok_or(EcsError::NodeNotBound)?;
-        self.world.run_node_alone(&mut kept.node, rank)
+        self.world
+            .run_node_alone(&mut kept.node, GraphSlot::TESTS, rank)
     }
 
     /// The rank after those of the systems kept.

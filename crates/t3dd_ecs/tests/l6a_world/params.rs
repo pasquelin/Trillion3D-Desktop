@@ -12,8 +12,8 @@ use t3dd_ecs::{
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
-    ADVANCE, ANNOUNCE, Clock, GREET, LISTEN, Outcome, Position, STEER, Speed, Tally, WRAP, flock,
-    populate,
+    ADVANCE, ANNOUNCE, Clock, GREET, HEAL, Health, LISTEN, Outcome, Position, STEER, Speed, Tally,
+    WRAP, flock, populate,
 };
 
 #[system(module = "flock")]
@@ -178,5 +178,19 @@ fn rows_added_come_from_the_log_once_each() -> Outcome {
     world.run(&GREET)?;
     assert_eq!(greeted(&world)? - first, 3);
     assert_eq!(world.resource::<Tally>()?.lost, 0);
+    Ok(())
+}
+
+#[test]
+fn rows_added_and_a_write_of_the_same_type_are_admitted() -> Outcome {
+    let mut world = flock(2)?;
+    // `RowsAdded<Health>` wakes the system without reading `Health`: the query that writes it
+    // contradicts nothing.
+    world.run(&HEAL)?;
+    let healed = world.create_now(&mut ReflectedValues(&[(Health::DECL, &Health(1))]))?;
+    world.run(&HEAL)?;
+    let mut healths = QueryState::<&Health>::new(world.types())?;
+    let health = world.query(&mut healths, WorldVersion(0))?.get(healed)?.0;
+    assert_eq!(health, 10);
     Ok(())
 }

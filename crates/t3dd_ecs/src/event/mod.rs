@@ -582,6 +582,13 @@ impl EventCells {
         })
     }
 
+    /// Whether `reader` still lives: retired, or its place given to another, it does not.
+    pub(crate) fn reader_lives(&self, reader: EventReaderId) -> Result<bool, EcsError> {
+        Ok(self
+            .ring(reader.event)?
+            .reader_lives(reader.rank, reader.generation))
+    }
+
     /// Retires the readers of the nodes of the graph `graph` that `keep` does not keep (the
     /// type, the rank of the node, the name).
     pub(crate) fn retire_graph_readers(

@@ -77,51 +77,63 @@ impl NodeSet {
     }
 }
 
-/// The types each node of each graph of the world writes: one table per graph, by its slot,
-/// and the writers each graph names.
+/// The types each node of each graph of the world writes: one table per graph prepared, found
+/// by its slot among the few a world has (a world pays only for the graphs it prepared).
 #[derive(Default, Debug)]
 pub(crate) struct NodeWrites {
-    graphs: Vec<GraphWrites>,
+    graphs: Vec<(GraphSlot, GraphWrites)>,
 }
 
 impl NodeWrites {
     /// The table of `graph`, made empty when the world has none yet.
     fn graph_mut(&mut self, graph: GraphSlot) -> &mut GraphWrites {
-        let at = usize::from(graph.0);
-        if self.graphs.len() <= at {
-            self.graphs.resize_with(at + 1, GraphWrites::default);
-        }
-        // Grown just above to hold `at`.
-        &mut self.graphs[at]
+        let at = match self.graphs.iter().position(|(slot, _)| *slot == graph) {
+            Some(at) => at,
+            None => {
+                self.graphs.push((graph, GraphWrites::default()));
+                self.graphs.len() - 1
+            }
+        };
+        // Found, or pushed just above.
+        &mut self.graphs[at].1
     }
 
     /// The table of `graph`, if the world has one.
     fn graph(&self, graph: GraphSlot) -> Option<&GraphWrites> {
-        self.graphs.get(usize::from(graph.0))
-    }
-
-    /// Whether a graph prepared names the writer of the node of rank `rank`.
-    pub(crate) fn names_writer(&self, rank: NodeRank) -> bool {
         self.graphs
             .iter()
-            .any(|graph| graph.writers.contains(&rank))
+            .find(|(slot, _)| *slot == graph)
+            .map(|(_, table)| table)
     }
 
-    /// Replaces the table of `graph`: the types each of `nodes` writes, and the writers it
-    /// names.
+    /// Replaces the table of `graph`: the types each of `nodes` writes.
     pub(crate) fn replace_graph<'a>(
         &mut self,
         graph: GraphSlot,
-        nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey], bool)>,
+        nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey])>,
     ) -> Result<(), EcsError> {
         let table = self.graph_mut(graph);
         table.clear();
-        table.writers.clear();
-        for (rank, keys, structural) in nodes {
+        Self::declare_all(table, nodes)
+    }
+
+    /// Declares in the table of `graph` the types each of `nodes` writes, the other ranks
+    /// kept: a system run alone adds its own.
+    pub(crate) fn add_to_graph<'a>(
+        &mut self,
+        graph: GraphSlot,
+        nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey])>,
+    ) -> Result<(), EcsError> {
+        Self::declare_all(self.graph_mut(graph), nodes)
+    }
+
+    /// Declares the types of each of `nodes` in `table`.
+    fn declare_all<'a>(
+        table: &mut GraphWrites,
+        nodes: impl Iterator<Item = (NodeRank, &'a [ComponentKey])>,
+    ) -> Result<(), EcsError> {
+        for (rank, keys) in nodes {
             table.declare(usize::try_from(rank.0).map_err(|_| EcsError::Full)?, keys)?;
-            if structural {
-                table.writers.push(rank);
-            }
         }
         Ok(())
     }
@@ -134,8 +146,6 @@ struct GraphWrites {
     /// For each rank, where its types start in `keys` and how many they are.
     spans: Vec<(u32, u32)>,
     keys: Vec<ComponentKey>,
-    /// The ranks of the nodes whose writers the graph names.
-    writers: Vec<NodeRank>,
 }
 
 impl GraphWrites {

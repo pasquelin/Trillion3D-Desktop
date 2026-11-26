@@ -507,21 +507,32 @@ impl StorageShare {
 }
 
 /// The resources each node of each graph writes, by graph then by rank, for the step's write
-/// summary.
+/// summary: one table per graph prepared, found by its slot among the few a world has.
 #[derive(Default, Debug)]
 pub(crate) struct NodeResources {
-    graphs: Vec<Vec<Vec<ResourceKey>>>,
+    graphs: Vec<(GraphSlot, Vec<Vec<ResourceKey>>)>,
 }
 
 impl NodeResources {
     /// The table of `graph`, made empty when the world has none yet.
     fn graph_mut(&mut self, graph: GraphSlot) -> &mut Vec<Vec<ResourceKey>> {
-        let at = usize::from(graph.0);
-        if self.graphs.len() <= at {
-            self.graphs.resize_with(at + 1, Vec::new);
-        }
-        // Grown just above to hold `at`.
-        &mut self.graphs[at]
+        let at = match self.graphs.iter().position(|(slot, _)| *slot == graph) {
+            Some(at) => at,
+            None => {
+                self.graphs.push((graph, Vec::new()));
+                self.graphs.len() - 1
+            }
+        };
+        // Found, or pushed just above.
+        &mut self.graphs[at].1
+    }
+
+    /// The table of `graph`, if the world has one.
+    fn graph(&self, graph: GraphSlot) -> Option<&Vec<Vec<ResourceKey>>> {
+        self.graphs
+            .iter()
+            .find(|(slot, _)| *slot == graph)
+            .map(|(_, table)| table)
     }
 }
 
@@ -685,10 +696,7 @@ impl World {
         executed: &crate::change::NodeSet,
     ) -> bool {
         // The nodes that ran, not every node of the graph.
-        let by_rank = self
-            .node_resources
-            .graphs
-            .get(usize::from(executed.graph.0));
+        let by_rank = self.node_resources.graph(executed.graph);
         for rank in executed.ranks.iter() {
             let Some(keys) = by_rank.and_then(|by_rank| by_rank.get(rank)) else {
                 continue;

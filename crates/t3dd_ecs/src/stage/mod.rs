@@ -12,18 +12,19 @@
 //!   contradict each other are refused there (`ecs.access_contradiction`).
 //! - **Prepared, then bound**: the compiler of the graph gathers its systems
 //!   (`GraphSystems`); the binder calls `World::prepare_systems` (a writer per node that
-//!   records deferred changes, the readers of events, the types and resources each node
-//!   writes, kept per graph) then `World::storage_binding`, where each node takes its share.
+//!   records deferred changes and a reader per inbox, both by graph and rank, the types and
+//!   resources each node writes, kept per graph) then `World::storage_binding`, where each node takes its share.
 //! - **Planned and run**: the plan of a node compares, in one read per type, resource or event
 //!   it reads, the versions with those of its last run, and gives the blocks of its first query,
 //!   or none; the scheduler alone cuts them; each task borrows its stores without waiting and
 //!   calls the function on its range. A system that records deferred changes is called once
 //!   per block, with the writer of that block: the order of application depends neither on the
 //!   workers nor on the cutting. A system whose parameter is taken whole (a resource written,
-//!   an inbox, the rows added) is one task over all its blocks: two of its tasks at once
-//!   would refuse each other the borrow, or read the same rows twice.
+//!   an inbox, the rows added, a second query that writes) is one task over all its blocks:
+//!   two of its tasks at once would refuse each other the borrow, or read or write the same
+//!   rows twice.
 //! - **Alone**: `World::run_system_alone` plays the same plan and run on the calling thread;
-//!   `TestWorld` makes a world of the types of a test.
+//!   `TestWorld` makes a world of the types of a test, and keeps its systems in its own graph.
 //!
 //! ```
 //! use t3dd_ecs::{

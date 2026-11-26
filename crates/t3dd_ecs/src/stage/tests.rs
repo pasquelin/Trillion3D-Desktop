@@ -363,25 +363,31 @@ fn each_activation_plans_as_it_says() -> Result<(), EcsError> {
 fn system_node_allocates_nothing() -> Result<(), EcsError> {
     // Several blocks: the tasks of many blocks allocate nothing either.
     let mut world = world(8 * 512)?;
-    // Two systems that run at each step, one of them recording deferred changes.
+    // Three systems that run at each step: one cut in blocks, one recording deferred changes,
+    // one that reads the log whole and runs as one task over every block.
+    let react = bound(&mut world, &REACT, 2)?;
     let drift = bound(&mut world, &DRIFT, 0)?;
     let spawner = bound(&mut world, &SPAWNER, 1)?;
     let frame = |world: &mut World| -> Result<u64, EcsError> {
         let (step, version) = open(world)?;
-        let mut outcome: Result<(u32, u32), EcsError> = Ok((0, 0));
+        let mut outcome: Result<(u32, u32, u32), EcsError> = Ok((0, 0, 0));
         let allocations = allocation_counter::measure(|| {
             outcome = (|| {
                 let moved = drift.plan_at(version).blocks;
                 drift.run_blocks(0, 0..moved)?;
                 let spawned = spawner.plan_at(version).blocks;
                 spawner.run_blocks(0, 0..spawned)?;
-                Ok((moved, spawned))
+                let reacted = react.plan_at(version).blocks;
+                react.run_blocks(0, 0..reacted)?;
+                Ok((moved, spawned, reacted))
             })();
         })
         .count_total;
-        let (moved, spawned) = outcome?;
-        // Both ran: an allocation-free step that runs nothing proves nothing.
+        let (moved, spawned, reacted) = outcome?;
+        // All ran: an allocation-free step that runs nothing proves nothing.
         assert!(moved > 1 && spawned > 1, "{moved} {spawned}");
+        assert_eq!(reacted, 1);
+        assert_eq!(REACTED_ROWS.load(Ordering::Relaxed), 8 * 512);
         close(world, step);
         world.write_queued_now()?;
         Ok(allocations)

@@ -28,9 +28,11 @@ use crate::deferred::{SystemId, WriterId};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::event::{EventKey, EventReaderId};
 use crate::query::AccessMode;
+use crate::registry::ComponentKey;
 use crate::registry::error::{EcsError, codes};
 use crate::stage::access::{AccessKey, AccessList};
 use crate::stage::decl::{Activation, BuiltSystem, SystemSetup};
+use crate::stage::graph::GraphSlot;
 use crate::stage::need::{NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, deadline_of};
 
 /// The body of a system, written by `#[system]`: the states of its parameters, built, planned,
@@ -74,8 +76,13 @@ pub(crate) struct ReaderRequest {
     pub(crate) event: EventKey,
     pub(crate) rank: NodeRank,
     pub(crate) name: &'static str,
-    pub(crate) cell: Arc<OnceLock<EventReaderId>>,
+    /// The reader, with the graph it was made for: set by the first preparation.
+    pub(crate) cell: Arc<OnceLock<(GraphSlot, EventReaderId)>>,
 }
+
+/// The writer of the deferred changes of a node, with the graph it was registered for: set by
+/// the first preparation of the system built (`World::prepare_systems`), read at its binding.
+pub(crate) type WriterCell = Arc<OnceLock<(GraphSlot, WriterId)>>;
 
 /// The readers of events a system needs.
 #[derive(Default)]
@@ -101,6 +108,9 @@ pub(crate) trait StageTask: Send + Sync {
     fn deadline(&self) -> Option<u64>;
     /// The cell of its deadline, for a system that asks to be called back.
     fn deadline_cell(&self) -> Option<Arc<AtomicU64>>;
+    /// Drops what its last run recorded in its writer, if its plan began a round: a run alone
+    /// that failed, the other writers untouched.
+    fn abandon_writes(&self) -> Result<(), EcsError>;
 }
 
 /// The node of a system, before it is given to the scheduler.
@@ -161,6 +171,8 @@ struct NodeState<S> {
     /// The blocks of the first query at the last plan: what the one task of a node that is
     /// never cut walks.
     walk: u32,
+    /// Whether the last plan began a round of its writer.
+    began: bool,
     /// What the plan failed with: the run gives it as its fault.
     failure: Option<EcsError>,
 }
@@ -170,7 +182,9 @@ pub(crate) struct SystemNode<B: SystemBody> {
     world: WorldId,
     rank: NodeRank,
     activation: Activation,
-    accesses: AccessList,
+    /// The types of components its queries read or write: what a borrow refused is looked
+    /// for in, on the way of a fault.
+    components: Box<[(ComponentKey, AccessMode)]>,
     /// The types and resources whose versions wake the system.
     watched: Box<[AccessKey]>,
     /// Whether it reads events: one read of the version of the events ranged.
@@ -179,6 +193,8 @@ pub(crate) struct SystemNode<B: SystemBody> {
     /// Whether a parameter is taken whole by one task: the node is one task over the blocks
     /// of its first query.
     single: bool,
+    /// The writer the preparation registered, for a node that records changes.
+    writer_cell: Option<WriterCell>,
     writer: Option<WriterId>,
     deadline: Option<Arc<AtomicU64>>,
     share: Option<StorageShare>,
@@ -207,7 +223,9 @@ impl<B: SystemBody> SystemNode<B> {
         }
         let cells = &share.cells;
         let moved = self.watched.iter().any(|key| match *key {
-            AccessKey::Component(key) => cells.stores.type_version(key).is_ok_and(|v| v > last),
+            AccessKey::Component(key) | AccessKey::Added(key) => {
+                cells.stores.type_version(key).is_ok_and(|v| v > last)
+            }
             AccessKey::Resource(key) => cells.resources.version(key) > last,
             AccessKey::Event(_) | AccessKey::Structural => false,
         });
@@ -220,17 +238,14 @@ impl<B: SystemBody> SystemNode<B> {
     fn conflict(&self, share: &StorageShare) -> EcsError {
         let types = &share.cells.types;
         let mut written = None;
-        for access in self.accesses.iter() {
-            let AccessKey::Component(key) = access.key else {
-                continue;
-            };
+        for &(key, mode) in &*self.components {
             if share.cells.stores.borrow_store(key).is_err() {
                 return EcsError::AccessConflict {
                     system: B::NAME,
                     other: types.name_of(key),
                 };
             }
-            if access.mode == AccessMode::Write && written.is_none() {
+            if mode == AccessMode::Write && written.is_none() {
                 written = Some(key);
             }
         }
@@ -269,6 +284,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             return unbound;
         };
         state.failure = None;
+        state.began = false;
         if !self.due(share, state.last) {
             return WorkPlan::default();
         }
@@ -288,6 +304,18 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             // One task walks every block: two at once would refuse each other the parameter.
             work.blocks = work.blocks.min(1);
         }
+        if self.structural && work.blocks > 0 {
+            let begun = self
+                .writer
+                .ok_or(EcsError::NodeNotBound)
+                .and_then(|writer| share.begin_writes(writer, work.blocks));
+            if let Err(error) = begun {
+                // Not run: what it compares with and its deadline stay those of its last run.
+                state.failure = Some(error);
+                return unbound;
+            }
+            state.began = true;
+        }
         state.since = WorldVersion(state.last.unwrap_or(0));
         state.last = Some(version.0);
         state.version = version;
@@ -295,16 +323,6 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         if let Some(cell) = &self.deadline {
             // A run that does not ask again has no deadline.
             cell.store(NO_DEADLINE, Ordering::Release);
-        }
-        if self.structural && work.blocks > 0 {
-            let begun = self
-                .writer
-                .ok_or(EcsError::NodeNotBound)
-                .and_then(|writer| share.begin_writes(writer, work.blocks));
-            if let Err(error) = begun {
-                state.failure = Some(error);
-                return unbound;
-            }
         }
         work
     }
@@ -367,19 +385,26 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             return Err(EcsError::BindWrongValue);
         }
         let share = binding.share();
-        if self.structural {
+        if let Some(cell) = &self.writer_cell {
             // The writer of a node that records changes is registered when the world is
-            // prepared for its graph: a world not prepared is a wrong binding.
-            self.writer = Some(
-                share
-                    .cells
-                    .deferred
-                    .writer_of(SystemId(self.rank))?
-                    .ok_or(EcsError::BindWrongValue)?,
-            );
+            // prepared for its graph, by (graph, rank): a world not prepared, or prepared
+            // again without the node, is a wrong binding.
+            let &(graph, writer) = cell.get().ok_or(EcsError::BindWrongValue)?;
+            if share.cells.deferred.writer_of(graph, SystemId(self.rank))? != Some(writer) {
+                return Err(EcsError::BindWrongValue);
+            }
+            self.writer = Some(writer);
         }
         self.share = Some(share);
         Ok(())
+    }
+
+    fn abandon_writes(&self) -> Result<(), EcsError> {
+        let state = self.state.try_borrow().map_err(|_| EcsError::Busy)?;
+        match (&self.share, self.writer) {
+            (Some(share), Some(writer)) if state.began => share.cells.deferred.drop_round(writer),
+            _ => Ok(()),
+        }
     }
 
     fn deadline(&self) -> Option<u64> {
@@ -420,7 +445,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
     let mut watches_events = false;
     for access in accesses.iter() {
         match access.key {
-            AccessKey::Component(_) | AccessKey::Resource(_) => {
+            AccessKey::Component(_) | AccessKey::Added(_) | AccessKey::Resource(_) => {
                 if !watched.contains(&access.key) {
                     watched.push(access.key);
                 }
@@ -430,15 +455,24 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         }
     }
     let structural = accesses.is_structural();
+    let components = accesses
+        .iter()
+        .filter_map(|access| match access.key {
+            AccessKey::Component(key) => Some((key, access.mode)),
+            _ => None,
+        })
+        .collect();
+    let writer = structural.then(|| Arc::new(OnceLock::new()));
     let node = SystemNode::<B> {
         world: setup.world,
         rank: setup.rank,
         activation,
-        accesses: accesses.clone(),
+        components,
         watched: watched.into_boxed_slice(),
         watches_events,
         structural,
         single: single_task,
+        writer_cell: writer.clone(),
         writer: None,
         deadline,
         share: None,
@@ -449,6 +483,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
             since: WorldVersion(0),
             steps: 0,
             walk: 0,
+            began: false,
             failure: None,
         }),
     };
@@ -460,6 +495,9 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         activation,
         node: StageNode::Parallel(Box::new(node)),
         readers,
+        world: setup.world,
+        stamp: setup.types.stamp(),
+        writer,
     })
 }
 
@@ -527,5 +565,8 @@ pub fn build_exclusive(
             run,
         }),
         readers: EventReaders::default(),
+        world: setup.world,
+        stamp: setup.types.stamp(),
+        writer: None,
     })
 }

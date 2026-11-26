@@ -175,6 +175,39 @@ pub fn greet(
     Ok(())
 }
 
+/// Speeds every mover up by a hundredth for each place read: its first query reads, its
+/// second writes (each task would walk the second whole).
+#[system(module = "flock", always)]
+pub fn hasten(
+    mut places: Query<'_, &Position>,
+    mut speeds: Query<'_, &mut Speed>,
+) -> Result<(), EcsError> {
+    places.for_each(|_| ())?;
+    speeds.for_each(|mut speed| speed.y += 0.01)
+}
+
+/// Gives a health of ten to each entity that received one since its last run: the rows added,
+/// and the same type written.
+#[system(module = "flock")]
+pub fn heal(
+    added: RowsAdded<'_, Health>,
+    mut healths: Query<'_, &mut Health>,
+) -> Result<(), EcsError> {
+    let mut found = Vec::new();
+    added.for_each(|entity| found.push(entity))?;
+    for entity in found {
+        healths.get_mut(entity, |mut health| health.0 = 10)?;
+    }
+    Ok(())
+}
+
+/// Creates one entity at each run, by a deferred change.
+#[system(module = "flock", always)]
+pub fn spawn(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
+    Ok(())
+}
+
 /// Emits one event for each mover at the start, through an outbox.
 #[system(module = "flock", always)]
 pub fn announce(

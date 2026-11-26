@@ -16,8 +16,13 @@ use crate::resource::ResourceKey;
 /// record deferred changes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum AccessKey {
-    /// A type of component, read or written by a query or by the log of the structure.
+    /// A type of component, read or written by a query.
     Component(ComponentKey),
+    /// The rows of a type of component added, read in the log of the structure (`RowsAdded`):
+    /// it wakes the system when the type moves, but reads no value of it, so it orders nothing
+    /// and contradicts no write of the type (the log changes only at the points of
+    /// application).
+    Added(ComponentKey),
     /// A resource.
     Resource(ResourceKey),
     /// A type of event: read by an inbox, emitted by an outbox. Emitting goes into the lanes
@@ -158,7 +163,7 @@ impl AccessList {
             let key = match access.key {
                 AccessKey::Component(key) => u32::from(key.raw()),
                 AccessKey::Resource(key) => RESOURCE_KEYS_START + u32::from(key.raw()),
-                AccessKey::Event(_) | AccessKey::Structural => continue,
+                AccessKey::Added(_) | AccessKey::Event(_) | AccessKey::Structural => continue,
             };
             let key = t3dd_tasks::AccessKey(key);
             set = match access.mode {
@@ -173,7 +178,7 @@ impl AccessList {
 /// The stable name of what `key` names, for a message.
 fn name_of(key: AccessKey, types: &FrozenTypes) -> &'static str {
     match key {
-        AccessKey::Component(key) => types.name_of(key),
+        AccessKey::Component(key) | AccessKey::Added(key) => types.name_of(key),
         AccessKey::Resource(key) => types
             .resources()
             .decl(key)

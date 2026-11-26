@@ -1,7 +1,8 @@
 //! The systems of a graph, gathered when it is compiled, and the world prepared for them
-//! before the graph is bound (docs/design/ecs.md amendment 24 point 3): a writer per node that
-//! records deferred changes, the readers of events its inboxes need, and the tables of the
-//! types and resources each node writes, kept per graph, which the step's write summary reads.
+//! before the graph is bound (docs/design/ecs.md amendment 24 points 3, 11 and 12): a writer
+//! per node that records deferred changes and a reader per inbox, both by (graph, rank), and
+//! the tables of the types and resources each node writes, kept per graph, which the step's
+//! write summary reads.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -16,25 +17,33 @@ use crate::registry::frozen::FrozenTypes;
 use crate::resource::ResourceKey;
 use crate::stage::decl::{BuiltSystem, SystemDecl};
 use crate::stage::need::deadline_of;
-use crate::stage::node::{ReaderRequest, StageNode};
+use crate::stage::node::{ReaderRequest, StageNode, WriterCell};
 
 /// Which graph of a world: the step, the service, the resimulation of a track that predicts…
 /// chosen by who binds. A world plays several graphs whose ranks overlap; the tables of the
-/// step's write summary are kept per graph.
+/// step's write summary, the writers and the readers of events are kept per graph. A world
+/// pays only for the graphs it prepared. The two last slots are the engine's own: `ALONE`
+/// and `TESTS`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
 pub struct GraphSlot(pub u8);
 
 impl GraphSlot {
-    /// The graph of a system run alone (`World::run_system_alone`): its own tables.
+    /// The graph of the systems run alone (`World::run_system_alone`): each run adds its own
+    /// node, and retires nobody's.
     pub const ALONE: GraphSlot = GraphSlot(u8::MAX);
+    /// The graph of the systems a `TestWorld` keeps.
+    pub const TESTS: GraphSlot = GraphSlot(u8::MAX - 1);
 }
 
-/// What one node of a graph writes.
+/// What one node of a graph brings: the types and resources it writes, its writer of deferred
+/// changes, the readers of its inboxes and its deadline. Replaced whole when its rank is.
 struct GraphEntry {
     rank: NodeRank,
-    structural: bool,
+    writer: Option<WriterCell>,
     components: Vec<ComponentKey>,
     resources: Vec<ResourceKey>,
+    readers: Vec<ReaderRequest>,
+    deadline: Option<Arc<AtomicU64>>,
 }
 
 /// The systems of one graph, gathered by its compiler without the world (`add` for each
@@ -44,8 +53,6 @@ pub struct GraphSystems {
     world: WorldId,
     stamp: u64,
     entries: Vec<GraphEntry>,
-    readers: Vec<ReaderRequest>,
-    deadlines: Vec<Arc<AtomicU64>>,
 }
 
 impl GraphSystems {
@@ -55,72 +62,73 @@ impl GraphSystems {
             world,
             stamp: types.stamp(),
             entries: Vec::new(),
-            readers: Vec::new(),
-            deadlines: Vec::new(),
         }
     }
 
-    /// The entry of `rank`, made empty when it has none: a second addition for a rank
-    /// replaces the first.
-    fn entry(&mut self, rank: NodeRank) -> &mut GraphEntry {
-        let at = match self.entries.iter().position(|entry| entry.rank == rank) {
-            Some(at) => at,
-            None => {
-                self.entries.push(GraphEntry {
-                    rank,
-                    structural: false,
-                    components: Vec::new(),
-                    resources: Vec::new(),
-                });
-                self.entries.len() - 1
-            }
-        };
-        // Found, or pushed just above.
-        &mut self.entries[at]
+    /// Puts `entry` at its rank: a second entry for a rank replaces the first, whole.
+    fn put(&mut self, entry: GraphEntry) {
+        match self.entries.iter_mut().find(|old| old.rank == entry.rank) {
+            Some(old) => *old = entry,
+            None => self.entries.push(entry),
+        }
     }
 
     /// Adds the system of `decl`, built as `built`, at the rank of its node: what it writes,
-    /// whether it records deferred changes, the readers of events and the deadline it needs.
-    /// `ecs.bind_wrong_value` for a system built for another world.
+    /// whether it records deferred changes, the readers of events and the deadline it needs;
+    /// what the rank had before is replaced. `ecs.bind_wrong_value` for a system built for
+    /// another world, other types, another rank or from another declaration.
     pub fn add(
         &mut self,
         rank: NodeRank,
         decl: &'static SystemDecl,
         built: &BuiltSystem,
     ) -> Result<(), EcsError> {
-        if built.rank != rank || built.name != decl.name {
+        if built.rank != rank
+            || built.name != decl.name
+            || built.world != self.world
+            || built.stamp != self.stamp
+        {
             return Err(EcsError::BindWrongValue);
         }
         let mut components = Vec::new();
         built.accesses.components_written(&mut components);
         let mut resources = Vec::new();
         built.accesses.resources_written(&mut resources);
-        let structural = built.accesses.is_structural();
-        let entry = self.entry(rank);
-        entry.components = components;
-        entry.resources = resources;
-        entry.structural = structural;
-        self.readers.extend(built.readers.0.iter().cloned());
         // An exclusive system declares no access: only a parallel one asks for a deadline.
-        if built.accesses.wants_deadline() {
-            self.deadlines.push(built.deadline_cell()?);
-        }
+        let deadline = if built.accesses.wants_deadline() {
+            Some(built.deadline_cell()?)
+        } else {
+            None
+        };
+        self.put(GraphEntry {
+            rank,
+            writer: built.writer.clone(),
+            components,
+            resources,
+            readers: built.readers.0.clone(),
+            deadline,
+        });
         Ok(())
     }
 
     /// Adds what a node of the graph that is not a system writes (an exclusive node of the
-    /// template): the types and resources the step's write summary reads for it.
+    /// template): the types and resources the step's write summary reads for it. What the
+    /// rank had before is replaced: it records no deferred change, reads no event, asks no
+    /// deadline.
     pub fn add_node_writes(
         &mut self,
         rank: NodeRank,
         components: &[ComponentKey],
         resources: &[ResourceKey],
     ) -> Result<(), EcsError> {
-        let entry = self.entry(rank);
-        entry.components.clear();
-        entry.components.extend_from_slice(components);
-        entry.resources.clear();
-        entry.resources.extend_from_slice(resources);
+        self.put(GraphEntry {
+            rank,
+            writer: None,
+            components: components.to_vec(),
+            resources: resources.to_vec(),
+            readers: Vec::new(),
+            deadline: None,
+        });
         Ok(())
     }
 
@@ -132,10 +140,15 @@ impl GraphSystems {
     /// The least step a system of the graph asked to be called back at (`WakeAt`), if one
     /// asked: what the end of the step reads.
     pub fn next_deadline(&self) -> Option<u64> {
-        self.deadlines
+        self.entries
             .iter()
-            .filter_map(|cell| deadline_of(cell))
+            .filter_map(|entry| entry.deadline.as_deref().and_then(deadline_of))
             .min()
+    }
+
+    /// The readers of events of every node.
+    fn readers(&self) -> impl Iterator<Item = &ReaderRequest> {
+        self.entries.iter().flat_map(|entry| entry.readers.iter())
     }
 }
 
@@ -149,21 +162,41 @@ impl BuiltSystem {
     }
 }
 
+/// How a preparation treats what its graph had.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Preparation {
+    /// The graph is replaced whole: what its systems no longer name is retired.
+    Replace,
+    /// The nodes are added to the graph: nothing is retired (a system run alone).
+    Add,
+}
+
 impl World {
     /// Prepares the world for the graph `graph`, whose systems are `systems`: out of a step,
-    /// before `storage_binding()`. A writer per node that records deferred changes
-    /// (`SystemId(rank)`); the writers no graph prepared names any more retired; the readers of
-    /// events of the inboxes kept by graph and rank (an inbox takes the reader its node had,
-    /// its cursor kept), those `graph` no longer names retired, so that a graph compiled again
-    /// leaves no dead reader (an inbox of a reader retired reads `ecs.stale`); the tables of
-    /// the types and resources each node of `graph` writes replaced. Refused: `StepOpen` in a
-    /// step, `BindingOpen` while a binding lives (prepare, then bind), `Busy`, `Full`, and
-    /// `ecs.bind_wrong_value` for the systems of another world, or a system prepared for
-    /// another graph. Out of a frame: it allocates.
+    /// before `storage_binding()`. A writer per node that records deferred changes and a reader
+    /// per inbox, both by (graph, rank): an inbox takes the reader its node had (its cursor
+    /// kept), and the writers and readers `graph` no longer names are retired, so that a graph
+    /// compiled again leaves no dead one (an inbox of a reader retired reads `ecs.stale`); the
+    /// tables of the types and resources each node of `graph` writes replaced. Every check is
+    /// made before anything changes: a refusal leaves the world as it was. Refused: `StepOpen`
+    /// in a step, `BindingOpen` while a binding lives (prepare, then bind), `Busy`, and
+    /// `ecs.bind_wrong_value` for the systems of another world or other types, or a system
+    /// built prepared for another graph, or whose writer or reader was retired since. Out of a
+    /// frame: it allocates.
     pub fn prepare_systems(
         &mut self,
         graph: GraphSlot,
         systems: &GraphSystems,
+    ) -> Result<(), EcsError> {
+        self.prepare_graph(graph, systems, Preparation::Replace)
+    }
+
+    /// `prepare_systems`, the graph replaced whole or the nodes of `systems` added to it.
+    pub(crate) fn prepare_graph(
+        &mut self,
+        graph: GraphSlot,
+        systems: &GraphSystems,
+        how: Preparation,
     ) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
@@ -174,57 +207,75 @@ impl World {
         if systems.world != self.id() || systems.stamp != self.cells.types.stamp() {
             return Err(EcsError::BindWrongValue);
         }
-        // Every check passed: the tables of the graph are replaced whole.
-        self.node_writes.replace_graph(
-            graph,
-            systems
-                .entries
-                .iter()
-                .map(|entry| (entry.rank, entry.components.as_slice(), entry.structural)),
-        )?;
-        self.clear_graph_resource_writes(graph);
+        self.check_cells(graph, systems)?;
+        // Every check passed: the world changes from here.
+        let nodes = systems
+            .entries
+            .iter()
+            .map(|entry| (entry.rank, entry.components.as_slice()));
+        match how {
+            Preparation::Replace => {
+                self.node_writes.replace_graph(graph, nodes)?;
+                self.clear_graph_resource_writes(graph);
+            }
+            Preparation::Add => self.node_writes.add_to_graph(graph, nodes)?,
+        }
         for entry in &systems.entries {
             self.declare_graph_resource_writes(graph, entry.rank, &entry.resources)?;
         }
-        for entry in systems.entries.iter().filter(|entry| entry.structural) {
-            self.add_writer(SystemId(entry.rank))?;
+        if how == Preparation::Replace {
+            let named = |rank: NodeRank| {
+                systems
+                    .entries
+                    .iter()
+                    .any(|entry| entry.rank == rank && entry.writer.is_some())
+            };
+            self.retire_writers(graph, |system| named(system.0))?;
+            self.cells
+                .events
+                .retire_graph_readers(graph.0, &|event, rank, name| {
+                    systems.readers().any(|request| {
+                        request.event == event && request.rank.0 == rank && request.name == name
+                    })
+                })?;
         }
-        // The borrow of the writers ends with this statement: they are retired after.
-        let keep_ranks: Vec<NodeRank> = self
-            .cells
-            .deferred
-            .writers
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?
-            .writers
-            .iter()
-            .map(|writer| writer.system.0)
-            .filter(|&rank| self.node_writes.names_writer(rank))
-            .collect();
-        self.retire_writers(|system| keep_ranks.contains(&system.0))?;
-        // The readers of the inboxes of `graph` that its systems no longer name are retired,
-        // then each inbox takes the reader its node had (its cursor kept) or a new one: a graph
-        // compiled again leaves no dead reader.
-        let requests = &systems.readers;
-        self.cells
-            .events
-            .retire_graph_readers(graph.0, &|event, rank, name| {
-                requests.iter().any(|request| {
-                    request.event == event && request.rank.0 == rank && request.name == name
-                })
-            })?;
-        for request in requests {
+        for entry in &systems.entries {
+            if let Some(cell) = &entry.writer {
+                let writer = self.add_graph_writer(graph, SystemId(entry.rank))?;
+                // Checked above: unset, or set to this very writer.
+                let _ = cell.get_or_init(|| (graph, writer));
+            }
+        }
+        for request in systems.readers() {
             let reader = self.cells.events.node_reader(
                 request.event,
                 request.name,
                 graph.0,
                 request.rank.0,
             )?;
-            // Set once, by the first preparation of the system built: a preparation again
-            // finds the same reader, kept above.
-            let set = request.cell.get_or_init(|| reader);
-            if *set != reader {
-                return Err(EcsError::BindWrongValue);
+            // Checked above: unset, or set to this very reader, kept.
+            let _ = request.cell.get_or_init(|| (graph, reader));
+        }
+        Ok(())
+    }
+
+    /// Checks the writers and the readers the systems built already hold: made for `graph`,
+    /// and still living (`ecs.bind_wrong_value` otherwise). Changes nothing.
+    fn check_cells(&self, graph: GraphSlot, systems: &GraphSystems) -> Result<(), EcsError> {
+        for entry in &systems.entries {
+            if let Some(&(made_for, writer)) = entry.writer.as_ref().and_then(|cell| cell.get()) {
+                let lives =
+                    self.cells.deferred.writer_of(graph, SystemId(entry.rank))? == Some(writer);
+                if made_for != graph || !lives {
+                    return Err(EcsError::BindWrongValue);
+                }
+            }
+            for request in &entry.readers {
+                if let Some(&(made_for, reader)) = request.cell.get()
+                    && (made_for != graph || !self.cells.events.reader_lives(reader)?)
+                {
+                    return Err(EcsError::BindWrongValue);
+                }
             }
         }
         Ok(())

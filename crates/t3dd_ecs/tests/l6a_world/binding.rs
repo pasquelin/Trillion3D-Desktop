@@ -338,3 +338,67 @@ fn retired_reader_reads_stale() -> Outcome {
     machine.release()?;
     Ok(())
 }
+
+#[test]
+fn refused_preparation_leaves_world_unchanged() -> Outcome {
+    let mut world = flock(4)?;
+    let types = world.types().clone();
+    let compiled = compile(world.id(), &types, &[&ADVANCE, &LISTEN])?;
+    world.prepare_systems(GraphSlot(0), &compiled.systems)?;
+    assert_eq!(readers(&world)?, 1);
+    // The same systems built, prepared for another graph: refused, and neither its readers
+    // nor its tables changed.
+    assert_eq!(
+        world.prepare_systems(GraphSlot(1), &compiled.systems).err(),
+        Some(EcsError::BindWrongValue)
+    );
+    assert_eq!(readers(&world)?, 1);
+    assert!(!step_writing(&mut world, false, GraphSlot(1))?);
+    assert!(step_writing(&mut world, false, GraphSlot(0))?);
+    Ok(())
+}
+
+#[test]
+fn system_built_for_other_world_refused_when_added() -> Outcome {
+    let first = flock(1)?;
+    let second = World::new(first.types(), &rules())?;
+    let built = WRAP.build_for(&SystemSetup::new(second.id(), second.types(), NodeRank(1)))?;
+    let mut systems = GraphSystems::new(first.id(), first.types());
+    assert_eq!(
+        systems.add(NodeRank(1), &WRAP, &built).err(),
+        Some(EcsError::BindWrongValue)
+    );
+    Ok(())
+}
+
+#[test]
+fn replacing_a_rank_replaces_all_it_brought() -> Outcome {
+    let mut world = flock(4)?;
+    let types = world.types().clone();
+    let setup = |rank| SystemSetup::new(world.id(), &types, NodeRank(rank));
+    // A system with an inbox replaced at its rank by one without: no reader left.
+    let listen = LISTEN.build_for(&setup(1))?;
+    let advance = ADVANCE.build_for(&setup(1))?;
+    let mut systems = GraphSystems::new(world.id(), &types);
+    systems.add(NodeRank(1), &LISTEN, &listen)?;
+    systems.add(NodeRank(1), &ADVANCE, &advance)?;
+    // A node that records changes replaced by a node of the template that does not: no
+    // writer for it, a node built for it is refused at its binding.
+    let wrap = WRAP.build_for(&setup(2))?;
+    systems.add(NodeRank(2), &WRAP, &wrap)?;
+    systems.add_node_writes(NodeRank(2), &[], &[])?;
+    world.prepare_systems(GraphSlot(0), &systems)?;
+    assert_eq!(readers(&world)?, 0);
+    let runner = Runner::start(0)?;
+    let mut spec = t3dd_tasks::GraphSpec { nodes: Vec::new() };
+    spec.nodes.push(wrap.into_node_spec());
+    let graph = runner.scheduler.compile_graph(spec)?;
+    let mut binding = world.storage_binding()?;
+    let refused = graph
+        .bind(&mut binding)
+        .err()
+        .ok_or("bound without writer")?;
+    drop(binding);
+    assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
+    Ok(())
+}

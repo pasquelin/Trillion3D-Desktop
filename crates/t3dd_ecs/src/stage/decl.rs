@@ -8,7 +8,7 @@ use crate::entity::world::WorldId;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::stage::access::AccessList;
-use crate::stage::node::{EventReaders, StageNode};
+use crate::stage::node::{EventReaders, StageNode, WriterCell};
 
 /// A constraint of order, by the stable name of a system or the name of a set of systems: the
 /// compiler of the graph resolves it to the place of the other node.
@@ -77,7 +77,7 @@ pub struct SystemSetup<'a> {
     /// The types of that world.
     pub types: &'a FrozenTypes,
     /// The rank of the node in its graph: the writer of a system that records deferred changes
-    /// is `SystemId(rank)`.
+    /// is the one of (graph, rank), its records in the order of `SystemId(rank)`.
     pub rank: NodeRank,
 }
 
@@ -102,6 +102,11 @@ pub struct BuiltSystem {
     pub activation: Activation,
     pub(crate) node: StageNode,
     pub(crate) readers: EventReaders,
+    /// The world and the stamp of the types it was built for: a graph of another refuses it.
+    pub(crate) world: WorldId,
+    pub(crate) stamp: u64,
+    /// The writer of its deferred changes, for a system that records them.
+    pub(crate) writer: Option<WriterCell>,
 }
 
 impl BuiltSystem {
