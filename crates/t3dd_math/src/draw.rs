@@ -133,7 +133,8 @@ pub fn unit_f64(bits: u64) -> f64 {
 }
 
 /// Fixed (structure): the stream reserved to the keys of children, the last one. No draw of a
-/// key on any other stream is a child key.
+/// key on any other stream is a child key. It is not a setting: changing it changes every child
+/// key, which replays and the values pinned by the tests hold.
 pub const CHILD_KEY_STREAM: u64 = u64::MAX;
 
 /// The key of a child drawn by a parent: the first two words of the block of `parent` on the

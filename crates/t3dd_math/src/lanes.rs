@@ -482,13 +482,6 @@ const F32_SUM_STEP: usize = F32_SUM_PACKS * F32_LANES;
 const F64_SUM_PACKS: usize = 4;
 /// Fixed (structure): the `f64` a sum takes at each step: four packs of two.
 const F64_SUM_STEP: usize = F64_SUM_PACKS * F64_LANES;
-/// Fixed (structure): the running packs the reduction of a sum adds, as it is written below:
-/// `(s₀ + s₁) + (s₂ + s₃)`.
-const REDUCED_PACKS: usize = 4;
-// The reductions below are written for `REDUCED_PACKS` running packs: a number of packs that
-// differs stops the build instead of giving a wrong sum.
-const _: () = assert!(F32_SUM_PACKS == REDUCED_PACKS);
-const _: () = assert!(F64_SUM_PACKS == REDUCED_PACKS);
 
 /// The sum of `values`, in a fixed order whatever the machine: sixteen running sums, value
 /// `i` of each step of sixteen going to sum `i`; the sixteen sums added pack by pack, then
@@ -504,7 +497,10 @@ pub fn sum_f32(values: &[f32]) -> f32 {
             *sum += f32x4::new(*pack);
         }
     }
-    let packed_total = (running[0] + running[1]) + (running[2] + running[3]);
+    // The pattern holds only four packs: another number of packs stops the build instead of
+    // giving a wrong sum.
+    let [s0, s1, s2, s3] = running;
+    let packed_total = (s0 + s1) + (s2 + s3);
     let lanes = packed_total.to_array();
     let mut total = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]);
     for v in tail {
@@ -527,7 +523,10 @@ pub fn sum_f64(values: &[f64]) -> f64 {
             *sum += f64x2::new(*pack);
         }
     }
-    let packed_total = (running[0] + running[1]) + (running[2] + running[3]);
+    // The pattern holds only four packs: another number of packs stops the build instead of
+    // giving a wrong sum.
+    let [s0, s1, s2, s3] = running;
+    let packed_total = (s0 + s1) + (s2 + s3);
     let lanes = packed_total.to_array();
     let mut total = lanes[0] + lanes[1];
     for v in tail {
