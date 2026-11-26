@@ -315,7 +315,7 @@ pub fn step_end(name: &'static str) -> NodeSpec {
 }
 
 /// The places of the counters of the fillers: one per test that fills the queues.
-const FILL_PLACES: usize = 5;
+pub const FILL_PLACES: usize = 5;
 
 /// The tasks that filled the queues of a test, by the first word of the payload: one place per
 /// test that fills them.
@@ -323,7 +323,7 @@ pub static FILLED: [AtomicU64; FILL_PLACES] = [const { AtomicU64::new(0) }; FILL
 
 /// The counter of `counters` at `at`, the first word of a payload of a filler: a place out of
 /// the counters is a fault of the test, and panics.
-fn counter_at(counters: &'static [AtomicU64; FILL_PLACES], at: u64) -> &'static AtomicU64 {
+pub fn counter_at(counters: &'static [AtomicU64; FILL_PLACES], at: u64) -> &'static AtomicU64 {
     let Some(count) = usize::try_from(at).ok().and_then(|at| counters.get(at)) else {
         panic!("a place of the fillers");
     };

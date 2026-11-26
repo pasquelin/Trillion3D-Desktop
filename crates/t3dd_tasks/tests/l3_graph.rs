@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use atomic_refcell::AtomicRefCell;
 use l3_common::{
-    Back, Excl, FILL, FILLED, Harness, LIMIT, MODULE, Par, Track, back_track, config,
+    Back, Excl, FILL, FILLED, Harness, LIMIT, MODULE, Par, Track, back_track, config, counter_at,
     drain_fillers, excl, fill_queues, one_level, par, small_queues, step_end, track, within,
 };
 use t3dd_base::{HasErrorCode, NanoDuration};
@@ -2381,7 +2381,7 @@ fn a_start_that_finds_every_queue_full_runs_here() {
         ));
         let filled = fill_queues(&mut harness, 3);
         assert_eq!(
-            FILLED[3].load(Ordering::Acquire),
+            counter_at(&FILLED, 3).load(Ordering::Acquire),
             0,
             "the queues hold the fillers"
         );

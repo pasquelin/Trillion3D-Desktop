@@ -768,8 +768,8 @@ mod tests {
         scheduler.close_frame_run();
     }
 
-    /// Waits until `done`, a sleep of a millisecond between two reads: the test fails on `what`
-    /// after 60 000 reads, a minute at the least.
+    /// Waits until `done`, a sleep of a millisecond between two reads. It counts its tries, not
+    /// the time: the test fails on `what` after 60 000 tries, a minute at the least.
     fn wait_until(done: &dyn Fn() -> bool, what: &str) {
         let mut tries = 0_u32;
         while !done() {
@@ -788,19 +788,28 @@ mod tests {
             .all(|slot| slot.state.running.load(Ordering::Acquire) == 0)
     }
 
+    /// Whether the bit of `place` is posed in `mask`.
+    fn holds(mask: &crate::queue::ParticipantMask, place: usize) -> bool {
+        let mut posed = false;
+        mask.each_from(0, usize::MAX, crate::queue::Within::All, |at| {
+            posed |= at == place;
+            !posed
+        });
+        posed
+    }
+
     /// Whether the bit of `place` is posed in the mask of `band`.
     fn posed(scheduler: &Scheduler, band: Band, place: usize) -> bool {
-        let mut posed = false;
-        scheduler.shared.band_masks[band.index()].each_from(
-            0,
-            usize::MAX,
-            crate::queue::Within::All,
-            |at| {
-                posed |= at == place;
-                !posed
-            },
-        );
-        posed
+        holds(&scheduler.shared.band_masks[band.index()], place)
+    }
+
+    /// Whether `place` sleeps among the frame family: an attached thread asleep in its wait,
+    /// its wait registered.
+    fn asleep(scheduler: &Scheduler, place: usize) -> bool {
+        holds(
+            &scheduler.shared.sleep.sleepers[crate::participant::Family::Frame.index()],
+            place,
+        )
     }
 
     /// Between two runs, a bit posed on an empty queue says nothing: the queue behind it is
@@ -829,11 +838,17 @@ mod tests {
     static HELD: AtomicU64 = AtomicU64::new(0);
     static RELEASED: AtomicU64 = AtomicU64::new(0);
 
-    /// Holds the worker that runs it until the test releases it.
+    /// Holds the thread that runs it until the test releases it.
     fn hold(_: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
-        HELD.store(1, Ordering::Release);
+        hold_until(&HELD, &RELEASED);
+    }
+
+    /// Raises `held`, then holds the calling thread until `released` rises, a minute at the
+    /// least: 60 000 tries, a millisecond apart.
+    fn hold_until(held: &AtomicU64, released: &AtomicU64) {
+        held.store(1, Ordering::Release);
         let mut tries = 0_u32;
-        while RELEASED.load(Ordering::Acquire) == 0 && tries < 60_000 {
+        while released.load(Ordering::Acquire) == 0 && tries < 60_000 {
             tries += 1;
             std::thread::sleep(core::time::Duration::from_millis(1));
         }
@@ -1027,14 +1042,7 @@ mod tests {
         let Ok(handle) = scheduler.spawn_boxed(
             Band::Service,
             crate::fixed::TaskTraits::default(),
-            Box::new(move |_: &TaskContext<'_>| {
-                runs.store(1, Ordering::Release);
-                let mut tries = 0_u32;
-                while waits.load(Ordering::Acquire) == 0 && tries < 60_000 {
-                    tries += 1;
-                    std::thread::sleep(core::time::Duration::from_millis(1));
-                }
-            }),
+            Box::new(move |_: &TaskContext<'_>| hold_until(&runs, &waits)),
         ) else {
             panic!("posted");
         };
@@ -1068,6 +1076,103 @@ mod tests {
             assert!(!me.bits_left(), "the flag falls");
             assert!(!posed(&scheduler, Band::Frame, place), "no bit of a frame");
             assert!(!posed(&scheduler, Band::Urgent, place), "no urgent bit");
+            drop(release);
+        });
+    }
+
+    /// Whether the calling thread left its wait without reading its queues, without a flag up
+    /// and without a bit posed, from `reads` reads before it.
+    fn left_without_reading(scheduler: &Scheduler, me: &AttachedThread, reads: u32) {
+        assert_eq!(
+            frame_bits_reads(),
+            reads,
+            "no read of its queues at the end of the wait"
+        );
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        assert!(!me.bits_left(), "the flag down");
+        assert!(!posed(scheduler, Band::Frame, place), "no bit of a frame");
+        assert!(!posed(scheduler, Band::Urgent, place), "no urgent bit");
+    }
+
+    /// A wait where the caller may block leaves after its last search found nothing and no
+    /// task ran since, whatever the exit (amendment 25 point 20): refused because another
+    /// thread already waits for the task, or the task seen finished at the top of its loop
+    /// once a worker ended it while this thread slept. Neither reads its queues again. The
+    /// tasks waited for are of the band of service, which the attached thread does not take
+    /// while a worker of service exists.
+    #[test]
+    fn a_wait_that_ran_nothing_since_its_empty_search_reads_no_queue() {
+        let (scheduler, mut me) = started(1);
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        // A task of service held by a worker until the test lets it go.
+        let held_task = |held: &Arc<AtomicU64>, released: &Arc<AtomicU64>| {
+            let (held, released) = (Arc::clone(held), Arc::clone(released));
+            let Ok(handle) = scheduler.spawn_boxed(
+                Band::Service,
+                crate::fixed::TaskTraits::default(),
+                Box::new(move |_: &TaskContext<'_>| hold_until(&held, &released)),
+            ) else {
+                panic!("posted");
+            };
+            handle
+        };
+        // Refused: another attached thread waits for the task first, asleep in its wait.
+        let held = Arc::new(AtomicU64::new(0));
+        let released = Arc::new(AtomicU64::new(0));
+        let first = held_task(&held, &released);
+        let other_place = AtomicU64::new(u64::MAX);
+        std::thread::scope(|scope| {
+            // It falls before the scope joins the other thread, the test failing or not.
+            let release = Release(&released);
+            scope.spawn(|| {
+                let Ok(mut other) = scheduler.attach_current_thread(
+                    AttachedRole::Participant("other"),
+                    CoreOccupancy::Sleeping,
+                ) else {
+                    panic!("not attached");
+                };
+                let Some(at) = other.id().map(|id| id.0) else {
+                    panic!("a participant");
+                };
+                other_place.store(u64::try_from(at).unwrap_or(u64::MAX), Ordering::Release);
+                assert_eq!(other.wait_task(first), Ok(WaitReport::Done));
+            });
+            wait_until(
+                &|| held.load(Ordering::Acquire) != 0,
+                "a worker holds the task",
+            );
+            wait_until(
+                &|| {
+                    usize::try_from(other_place.load(Ordering::Acquire))
+                        .is_ok_and(|at| asleep(&scheduler, at))
+                },
+                "the other thread waits for the task",
+            );
+            let reads = frame_bits_reads();
+            assert_eq!(
+                me.wait_task(first),
+                Err(crate::participant::TaskError::WaitTaken)
+            );
+            left_without_reading(&scheduler, &me, reads);
+            drop(release);
+        });
+        // Seen finished at the top of its loop: the task ends while this thread sleeps.
+        let held = Arc::new(AtomicU64::new(0));
+        let released = Arc::new(AtomicU64::new(0));
+        let second = held_task(&held, &released);
+        std::thread::scope(|scope| {
+            let release = Release(&released);
+            scope.spawn(|| {
+                wait_until(&|| asleep(&scheduler, place), "the test thread sleeps");
+                released.store(1, Ordering::Release);
+            });
+            let reads = frame_bits_reads();
+            assert_eq!(me.wait_task(second), Ok(WaitReport::Done));
+            left_without_reading(&scheduler, &me, reads);
             drop(release);
         });
     }

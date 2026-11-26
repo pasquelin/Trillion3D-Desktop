@@ -105,9 +105,9 @@ pub struct AttachedThread {
     class: Option<ThreadClass>,
     /// Whether a bit of its own queues may be left posed on a queue a thief empties since:
     /// posed when one stays at the end of `run_here`, `wait_for` or `pump`, lowered when none
-    /// does, and without reading the queues at a pump that ends at rest or a wait that leaves
-    /// on a search that found nothing; only then does a post or a launch read its queues and
-    /// the masks (amendment 25 points 19 and 20).
+    /// does, and without reading the queues at a pump that ends at rest or a wait whose last
+    /// search found nothing, no task run since; only then does a post or a launch read its
+    /// queues and the masks (amendment 25 points 19 and 20).
     bits_left: bool,
     /// Not `Send`: an attached thread stays on its thread. A marker only, no data.
     _thread_bound: PhantomData<Rc<()>>,
@@ -540,8 +540,9 @@ impl AttachedThread {
         // The families it was woken in, counted as searching by who woke it: the count is
         // given back once it found work (and the next is woken), or before it sleeps again.
         let mut searching = Searching::default();
-        // Whether it leaves on a search that found nothing, no task run since: that search
-        // found its own queues empty and took their bits out (amendment 25 point 20).
+        // Whether its last search found nothing and no task ran since, whatever the exit: that
+        // search found its own queues empty and took their bits out (amendment 25 point 20).
+        // True after each empty search, false again as soon as a task runs.
         let mut emptied = false;
         let answer = loop {
             let shared = &self.shared;
@@ -557,15 +558,17 @@ impl AttachedThread {
             // (amendment 7 point 2): a task that waits for a timer is never stuck.
             let keeper = keeps_time(shared, seeker.occupant);
             if keeper && keep_time(shared, place, arena) {
+                emptied = false;
                 continue;
             }
             if let Some(found) = seeker.find(shared) {
                 searching.stop(shared, place, StopSearch::Found);
                 run_found(shared, place, arena, &mut self.stage, found);
+                emptied = false;
                 continue;
             }
+            emptied = true;
             if !may_block {
-                emptied = true;
                 break Ok(WaitReport::NotYet);
             }
             let occupant = seeker.occupant;
@@ -586,14 +589,8 @@ impl AttachedThread {
                 .at_rest(shared, place, &mut self.stage.graphs, false);
             arena.end_stage(None);
             match awaited.register(shared, place) {
-                WaitFor::Finished => {
-                    emptied = true;
-                    break Ok(WaitReport::Done);
-                }
-                WaitFor::Taken => {
-                    emptied = true;
-                    break Err(TaskError::WaitTaken);
-                }
+                WaitFor::Finished => break Ok(WaitReport::Done),
+                WaitFor::Taken => break Err(TaskError::WaitTaken),
                 WaitFor::Wait => {}
             }
             // Nothing found: it stops searching before it sleeps again.
@@ -634,6 +631,7 @@ impl AttachedThread {
                 if let Some((kind, payload)) = shared.sleep.take_due(shared.clock.now()) {
                     run_due(shared, place, arena, kind, payload);
                     arena.end_stage(None);
+                    emptied = false;
                 }
                 // The role is handed over (amendment 8 point 6): a worker of service came
                 // meanwhile and a deadline is still set, the service keeps it.
