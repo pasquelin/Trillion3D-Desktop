@@ -73,6 +73,28 @@ pub const DEFAULT_PSI_WARNING_PERCENT: f64 = 7.0;
 /// Setting default (memory.pressure.psi_critical_percent): (Linux) 70 %, its full stall
 /// threshold, 700 ms per second.
 pub const DEFAULT_PSI_CRITICAL_PERCENT: f64 = 70.0;
+/// Setting bound (memory.pressure.poll_interval_ms): 50 ms, the shortest interval of a
+/// reading that is on (0 turns the reading off), which the pressure watcher refuses under.
+pub const PRESSURE_POLL_INTERVAL_MS_LOWEST: u32 = 50;
+/// Setting bound (memory.pressure.poll_interval_ms): 60 s, the longest interval.
+pub const PRESSURE_POLL_INTERVAL_MS_HIGHEST: u32 = 60_000;
+/// Setting bound (memory.pressure.idle_poll_max_ms): 600 s, the longest interval at rest;
+/// the shortest is `memory.pressure.poll_interval_ms`.
+pub const PRESSURE_IDLE_POLL_MAX_MS_HIGHEST: u32 = 600_000;
+/// Setting bound (memory.pressure.idle_backoff_factor): 1, an interval that stays the same at
+/// rest; under it, the interval would shrink at each reading.
+pub const PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST: f64 = 1.0;
+/// Setting bound (memory.pressure.idle_backoff_factor): 16, the largest growth of the
+/// interval at one reading.
+pub const PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST: f64 = 16.0;
+/// Setting bound (memory.pressure.psi_warning_percent): 0.1 %, the smallest share of time.
+pub const PSI_WARNING_PERCENT_LOWEST: f64 = 0.1;
+/// Setting bound (memory.pressure.psi_warning_percent): 100 %, the whole time.
+pub const PSI_WARNING_PERCENT_HIGHEST: f64 = 100.0;
+/// Setting bound (memory.pressure.psi_critical_percent): 0.1 %, the smallest share of time.
+pub const PSI_CRITICAL_PERCENT_LOWEST: f64 = 0.1;
+/// Setting bound (memory.pressure.psi_critical_percent): 100 %, the whole time.
+pub const PSI_CRITICAL_PERCENT_HIGHEST: f64 = 100.0;
 /// Setting default (memory.huge_pages): off, by decision; refused with its reason where the
 /// system has none.
 pub const DEFAULT_HUGE_PAGES: HugePages = HugePages::Off;
@@ -481,29 +503,40 @@ mod in_force {
 
     /// The value of `PREFAULT` before any setting is applied: the rule on this system.
     const PREFAULT_BY_RULE: u8 = u8::MAX;
-    /// `PREFAULT` holds `off`.
-    const PREFAULT_OFF: u8 = 0;
-    /// `PREFAULT` holds `arenas`.
-    const PREFAULT_ARENAS: u8 = 1;
-    /// Fixed (structure): `PREFAULT` holds `arenas_and_pools`, the third code of the byte.
-    const PREFAULT_ARENAS_AND_POOLS: u8 = 2;
+
+    /// Fixed (structure): the code of each choice of `memory.prefault` in the byte `PREFAULT`
+    /// holds; `PREFAULT_BY_RULE` stays apart from them.
+    #[repr(u8)]
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum PrefaultCode {
+        /// `off`.
+        Off = 0,
+        /// `arenas`.
+        Arenas = 1,
+        /// `arenas_and_pools`.
+        ArenasAndPools = 2,
+    }
 
     /// `memory.prefault` as `PREFAULT` holds it.
     pub(super) const fn prefault_code(prefault: Prefault) -> u8 {
         match prefault {
-            Prefault::Off => PREFAULT_OFF,
-            Prefault::Arenas => PREFAULT_ARENAS,
-            Prefault::ArenasAndPools => PREFAULT_ARENAS_AND_POOLS,
+            Prefault::Off => PrefaultCode::Off as u8,
+            Prefault::Arenas => PrefaultCode::Arenas as u8,
+            Prefault::ArenasAndPools => PrefaultCode::ArenasAndPools as u8,
         }
     }
 
-    /// What `PREFAULT` holds, as `memory.prefault`.
+    /// What `PREFAULT` holds, as `memory.prefault`: the rule on this system for any other
+    /// code (`PREFAULT_BY_RULE`).
     pub(super) fn prefault_from_code(code: u8) -> Prefault {
-        match code {
-            PREFAULT_OFF => Prefault::Off,
-            PREFAULT_ARENAS => Prefault::Arenas,
-            PREFAULT_ARENAS_AND_POOLS => Prefault::ArenasAndPools,
-            _ => rules::prefault_rule(std::env::consts::OS),
+        if code == PrefaultCode::Off as u8 {
+            Prefault::Off
+        } else if code == PrefaultCode::Arenas as u8 {
+            Prefault::Arenas
+        } else if code == PrefaultCode::ArenasAndPools as u8 {
+            Prefault::ArenasAndPools
+        } else {
+            rules::prefault_rule(std::env::consts::OS)
         }
     }
 
@@ -670,6 +703,22 @@ mod tests {
         );
         values.trim_on_pressure = TrimOnPressure::Never;
         assert_eq!(values.trim_for_pressure(MemoryPressure::Critical), None);
+    }
+
+    #[test]
+    fn every_choice_of_prefault_keeps_its_code() {
+        for prefault in [Prefault::Off, Prefault::Arenas, Prefault::ArenasAndPools] {
+            let code = in_force::prefault_code(prefault);
+            assert_eq!(in_force::prefault_from_code(code), prefault, "{prefault:?}");
+        }
+        // The numbers written, as the byte holds them; any other code is the rule.
+        assert_eq!(in_force::prefault_code(Prefault::Off), 0);
+        assert_eq!(in_force::prefault_code(Prefault::Arenas), 1);
+        assert_eq!(in_force::prefault_code(Prefault::ArenasAndPools), 2);
+        assert_eq!(
+            in_force::prefault_from_code(u8::MAX),
+            rules::prefault_rule(std::env::consts::OS)
+        );
     }
 
     #[test]

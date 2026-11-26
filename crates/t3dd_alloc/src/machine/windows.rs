@@ -4,7 +4,7 @@
 //!
 //! Two facts have no safe reading: the limit of a job object holding the process (read
 //! only through calls that are `unsafe`), so the allowed memory is the physical memory and
-//! the facts say so; and the cache line on ARM, which takes the alignment of the target.
+//! the facts say so; and the cache line on ARM, which is then absent, its reason said.
 
 use super::common_reads::SystemMemory;
 pub(super) use super::common_reads::{read_page_bytes, read_total_bytes};

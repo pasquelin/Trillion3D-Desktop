@@ -15,8 +15,9 @@
 //!
 //! Every value of behaviour is a setting the facade declares (`memory.*`), whose default
 //! or rule, and the defaults of the rule's factors, are written once here, each in a
-//! constant `Setting default (<key>):` or `Setting bound (<key>):` (`settings`, `rules`). No `unsafe` here: the global
-//! allocator is installed by a declaration, the libraries write the rest.
+//! constant `Setting default (<key>):` or `Setting bound (<key>):` (`settings`, `rules`).
+//! No `unsafe` here: the global allocator is installed by a declaration, the libraries
+//! write the rest.
 
 pub mod account;
 pub mod allocator;
@@ -54,8 +55,8 @@ pub use pool::{
     Pool, PoolFull, PoolLayout, PoolLimits, PoolLimitsError, PoolOverflow, PoolSizing, PoolStats,
 };
 pub use pressure::{
-    MemoryPressure, PressurePoll, PressureReading, PressureSource, PressureThresholds,
-    PressureWatcher, pressure, pressure_parts, simulate_pressure,
+    MemoryPressure, PressurePoll, PressureReading, PressureSettingRefused, PressureSource,
+    PressureThresholds, PressureWatcher, pressure, pressure_parts, simulate_pressure,
 };
 pub use settings::{
     ArenaPolicy, ArenaRetention, DirectBufferPolicy, DirectMinBytes, HugePages, MemoryRuleFacts,

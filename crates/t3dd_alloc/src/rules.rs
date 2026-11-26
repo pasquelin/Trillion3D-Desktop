@@ -77,9 +77,10 @@ pub const DEFAULT_BUDGET_CLASS_CAP_BYTES: [(DeviceClass, Option<u64>); DeviceCla
     (DeviceClass::Browser, Some(512 * MIB)),
 ];
 
-/// The platforms where measure B2 showed prefaulting gains nothing beyond the noise, so
-/// that `memory.prefault` defaults to `off` there (values of the fact `os`). None yet:
-/// prefaulting stays on everywhere until its measure, platform by platform.
+/// Setting default (memory.prefault): the part of its rule that a measure fills, the
+/// systems (values of the fact `os`) where `memory.prefault` starts `off` because measure B2
+/// showed prefaulting gains nothing there beyond the noise. Empty until B2 fills it, system
+/// by system: until then the setting starts `arenas_and_pools` everywhere.
 pub const PREFAULT_OFF_ON: &[&str] = &[];
 
 /// `memory.arena.initial_bytes`: `initial_pages` (`memory.arena.initial_pages`) pages read.
@@ -134,8 +135,14 @@ pub fn prefault_rule(os: &str) -> Prefault {
 /// The smaller of `cap_bytes` and the share `fraction` of `allowed_bytes`, the fraction of a
 /// byte dropped.
 const fn share_under_cap(allowed_bytes: u64, fraction: f64, cap_bytes: u64) -> u64 {
-    // A share of the allowed memory is within `u64`; the conversion back only drops the
-    // fraction of a byte.
+    // Two losses, neither felt under a cap. As a real, `allowed_bytes` keeps every byte up to
+    // 2^53 and loses its last digits past it; the conversion back drops the fraction of a
+    // byte, and saturates past `u64`. At the defaults the share equals the integer division:
+    // 1/8 is exact in binary, and up to 2^53 the product is exact; past 2^53 the share is over
+    // 2^50 bytes, far above the highest cap (64 GiB). 1/20 is stored a little above itself:
+    // for `allowed = 20k + r` the exact product is at least `k`, which is a real exactly, so
+    // rounding never gives `k - 1`; reaching `k + 1` would take an error of 1/40 of a byte,
+    // only possible from 2^48 bytes, where the share is again far above any cap.
     let share = (allowed_bytes as f64 * fraction) as u64;
     if share < cap_bytes { share } else { cap_bytes }
 }
@@ -385,7 +392,12 @@ mod tests {
                 "{class}"
             );
         }
+        // Each cap, written: the test does not read the table it checks.
         assert_eq!(class_cap_rule(DeviceClass::Desktop), None);
+        assert_eq!(class_cap_rule(DeviceClass::Laptop), None);
+        assert_eq!(class_cap_rule(DeviceClass::Console), None);
+        assert_eq!(class_cap_rule(DeviceClass::Handheld), Some(2 * GIB));
+        assert_eq!(class_cap_rule(DeviceClass::Tablet), Some(GIB));
         assert_eq!(class_cap_rule(DeviceClass::Phone), Some(768 * MIB));
         assert_eq!(class_cap_rule(DeviceClass::Browser), Some(512 * MIB));
     }
@@ -440,8 +452,33 @@ mod tests {
             pressure_critical_rule(64 * GIB, 1.0 / 20.0, 100 * MIB),
             100 * MIB
         );
-        // The defaults give the rules as they were: an eighth and a twentieth, floored.
-        for allowed in [0, 1, 19, 20, 21, 2 * GIB, 3 * GIB + 7, 96 * GIB, 512 * GIB] {
+        // The defaults give the rules as they were: an eighth and a twentieth, floored. With
+        // the places where the real could stray (around 2^53, where a real stops holding
+        // every byte; 20 × 2^48, where the error of 1/20 nears a byte; the largest memory)
+        // and the switch to the cap at 8000 MiB, the same for both thresholds.
+        let exact_reals = 1_u64 << f64::MANTISSA_DIGITS;
+        let twentieth_drift = 20 * (1_u64 << 48);
+        let cap_switch = 8000 * MIB;
+        for allowed in [
+            0,
+            1,
+            19,
+            20,
+            21,
+            2 * GIB,
+            3 * GIB + 7,
+            96 * GIB,
+            512 * GIB,
+            cap_switch - 1,
+            cap_switch,
+            cap_switch + 1,
+            exact_reals - 1,
+            exact_reals,
+            exact_reals + 19,
+            twentieth_drift - 1,
+            twentieth_drift + 19,
+            u64::MAX,
+        ] {
             assert_eq!(
                 pressure_warning_rule(
                     allowed,

@@ -127,13 +127,13 @@ const MIMALLOC_BUILT: InstalledAllocator = if MIMALLOC_V2_BUILT {
 pub const MIMALLOC_VERSION_MAJOR_UNIT: u32 = 10_000;
 
 /// Fixed (standard): the variable through which what launches the process sets mimalloc's
-/// purge delay, and its older name, which mimalloc still reads; the engine reads it back, it cannot set it
-/// in time (mimalloc reads its options as it loads).
+/// purge delay, and its older name, which mimalloc still reads; the engine reads it back,
+/// it cannot set it in time (mimalloc reads its options as it loads).
 pub const PURGE_DELAY_VARIABLES: [&str; 2] = ["MIMALLOC_PURGE_DELAY", "MIMALLOC_RESET_DELAY"];
 
 /// Fixed (standard): the variable through which what launches the process asks mimalloc
-/// for the large pages of the system (Windows, with the right to lock pages), and its older name, which
-/// mimalloc still reads.
+/// for the large pages of the system (Windows, with the right to lock pages), and its older
+/// name, which mimalloc still reads.
 pub const LARGE_PAGES_VARIABLES: [&str; 2] =
     ["MIMALLOC_ALLOW_LARGE_OS_PAGES", "MIMALLOC_LARGE_OS_PAGES"];
 
