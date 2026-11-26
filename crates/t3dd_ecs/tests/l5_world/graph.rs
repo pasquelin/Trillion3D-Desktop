@@ -403,7 +403,7 @@ impl<'r> Machine<'r> {
         let step = Arc::new(AtomicU64::new(0));
         let played = Arc::new(AtomicU64::new(0));
         let until = Arc::new(AtomicU64::new(0));
-        let mut spec = GraphSpec::new("test", Vec::new());
+        let mut spec = GraphSpec::new("test.steps", Vec::new());
         // The rank of the node that closes the step: the last.
         let types = world.types().clone();
         let apply = apply_nodes(world.id(), &types, ApplyPoint::AfterSimulate);
@@ -762,7 +762,7 @@ fn trim_nodes_give_back_the_emptied_chunks() -> Outcome {
     let mut trim = trim_nodes(world.id(), &types);
     let nodes = trim.take_nodes();
     let count = u32::try_from(nodes.len())?;
-    let slot = runner.install(GraphSpec::new("test", nodes), &world)?;
+    let slot = runner.install(GraphSpec::new("test.trim", nodes), &world)?;
     let back = runner.lot(slot, 10, Box::new(world))?;
     assert!(matches!(back.outcome, RunOutcome::Done));
     let next_base = back.report.version_base_end.0;
@@ -794,7 +794,7 @@ fn trim_nodes_keep_everything_where_memory_never_returns() -> Outcome {
     let mut trim = trim_nodes(world.id(), &types);
     let nodes = trim.take_nodes();
     let count = u32::try_from(nodes.len())?;
-    let slot = runner.install(GraphSpec::new("test", nodes), &world)?;
+    let slot = runner.install(GraphSpec::new("test.trim_kept", nodes), &world)?;
     let back = runner.lot(slot, 10, Box::new(world))?;
     assert!(matches!(back.outcome, RunOutcome::Done));
     // A chunk given back would be made again: the nodes leave it to the trim of the world,
@@ -819,7 +819,7 @@ fn an_abandoned_step_ends_the_application_it_planned() -> Outcome {
     // The open node, the systems, the node of plan, then a node that fails: the stores and
     // the log of the application are never reached by the graph.
     let last = 1 + setup.systems + 1;
-    let mut spec = GraphSpec::new("test", Vec::new());
+    let mut spec = GraphSpec::new("test.abandoned_step", Vec::new());
     spec.nodes
         .push(open_node(last, step.clone(), Arc::new(AtomicU64::new(0))));
     for system in 0..setup.systems {
@@ -862,7 +862,10 @@ fn trimmed_after(
         let mut runner = Runner::start(2, None)?;
         let types = world.types().clone();
         let mut trim = trim_nodes(world.id(), &types);
-        let slot = runner.install(GraphSpec::new("test", trim.take_nodes()), &world)?;
+        let slot = runner.install(
+            GraphSpec::new("test.trimmed_after", trim.take_nodes()),
+            &world,
+        )?;
         let back = runner.lot(slot, 10, Box::new(world))?;
         assert!(matches!(back.outcome, RunOutcome::Done));
         runner.release(slot)?;
@@ -1041,7 +1044,7 @@ fn reduce_in_order_same_in_a_graph_at_any_count_of_workers() -> Outcome {
         let end_planned = Arc::clone(&planned);
         let end_bits = Arc::clone(&ended);
         let spec = GraphSpec::new(
-            "test",
+            "test.reduce",
             vec![
                 NodeSpec::new(
                     "test.sum",
