@@ -6,21 +6,23 @@ use core::fmt;
 use crate::error::BaseError;
 use crate::text::{LeadingZeros, read_keyword, read_number, write_ascii, write_unsigned_decimal};
 
-/// The longest text of a version: `65535.65535`.
+/// Fixed (format): the longest text of a version, `65535.65535`.
 pub const EXTENSION_API_VERSION_TEXT_BYTES: usize = 11;
 
-/// The separator of the two ends of a range.
+/// Fixed (format): the separator of the two ends of a range.
 const RANGE_SEPARATOR: &str = "..";
 
-/// The longest text of a range: two versions and their separator.
+/// Fixed (format): the longest text of a range, two versions and their separator.
 pub const EXTENSION_API_RANGE_TEXT_BYTES: usize =
     2 * EXTENSION_API_VERSION_TEXT_BYTES + RANGE_SEPARATOR.len();
 
-/// The forms named by `base.text_invalid`.
+/// Fixed (format): the form named by `base.text_invalid` when a version cannot be read.
 const VERSION_TEXT_FORM: &str =
     "a version of the extension interface: `<major>.<minor>`, in canonical decimal";
+/// Fixed (format): the form named when a range cannot be read.
 const RANGE_TEXT_FORM: &str =
     "a range of versions of the extension interface: `<min>..<end>`, as `1.4..2.0`";
+/// Fixed (format): the form named when a level of trust cannot be read.
 const TRUST_TEXT_FORM: &str = "`trusted_rust` or `isolated_wasm`";
 
 /// A version of the extension interface, which is drawn from the registry of commands and
@@ -158,7 +160,7 @@ pub enum ExtensionTrust {
 }
 
 impl ExtensionTrust {
-    /// Every level of trust.
+    /// Fixed (structure): every level of trust.
     pub const ALL: [ExtensionTrust; 2] = [Self::TrustedRust, Self::IsolatedWasm];
 
     /// The text form.

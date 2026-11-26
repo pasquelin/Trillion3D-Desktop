@@ -4,27 +4,31 @@
 use core::fmt;
 
 use crate::error::BaseError;
-use crate::text::{halves, parse_hex_lower, write_ascii, write_hex};
+use crate::text::{HEX_DIGITS_64, HEX_DIGITS_128, halves, parse_hex_lower, write_ascii, write_hex};
 
-/// The length of the text of a `StableId`: 16 hexadecimal digits, a dash, 16 digits.
-pub const STABLE_ID_TEXT_BYTES: usize = 33;
+/// Fixed (format): the position of the dash in the text of a `StableId`, past the 16
+/// hexadecimal digits of its session part.
+const STABLE_ID_DASH_AT: usize = HEX_DIGITS_64;
 
-/// The length of the text of an `AssetId`: 32 hexadecimal digits.
-pub const ASSET_ID_TEXT_BYTES: usize = 32;
+/// Fixed (format): the length of the text of a `StableId`: 16 hexadecimal digits, a dash,
+/// 16 digits.
+pub const STABLE_ID_TEXT_BYTES: usize = STABLE_ID_DASH_AT + 1 + HEX_DIGITS_64;
 
-/// The position of the dash in the text of a `StableId`.
-const STABLE_ID_DASH_AT: usize = 16;
+/// Fixed (format): the length of the text of an `AssetId`: 32 hexadecimal digits.
+pub const ASSET_ID_TEXT_BYTES: usize = HEX_DIGITS_128;
 
-/// The bit of the session part that marks a derived identity (the highest bit of the
-/// 128): 0 for a drawn identity, 1 for a derived one, so the two families never meet.
-const DERIVED_BIT: u128 = 1 << 127;
+/// Fixed (structure): the bit of the session part that marks a derived identity (the
+/// highest bit of the 128): 0 for a drawn identity, 1 for a derived one, so the two
+/// families never meet.
+const DERIVED_BIT: u128 = 1 << (u128::BITS - 1);
 
-/// The same bit, in the 64 bits of a session seed.
-const SEED_DERIVED_BIT: u64 = 1 << 63;
+/// Fixed (structure): the same bit, in the 64 bits of a session seed.
+const SEED_DERIVED_BIT: u64 = 1 << (u64::BITS - 1);
 
-/// The forms named by `base.text_invalid`.
+/// Fixed (format): the form named by `base.text_invalid` when a `StableId` cannot be read.
 const STABLE_ID_TEXT_FORM: &str =
     "`<16 lowercase hexadecimal digits>-<16 lowercase hexadecimal digits>`";
+/// Fixed (format): the form named when an `AssetId` cannot be read.
 const ASSET_ID_TEXT_FORM: &str = "32 lowercase hexadecimal digits";
 
 /// The stable identity of an object of a document: 64 bits of session seed, then 64 bits
@@ -127,10 +131,10 @@ impl fmt::Debug for StableId {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SessionSeed(pub u64);
 
-/// The length of the text of a `SessionSeed`.
-pub const SESSION_SEED_TEXT_BYTES: usize = 16;
+/// Fixed (format): the length of the text of a `SessionSeed`: 16 hexadecimal digits.
+pub const SESSION_SEED_TEXT_BYTES: usize = HEX_DIGITS_64;
 
-/// The form named by `base.text_invalid` when a seed cannot be read.
+/// Fixed (format): the form named by `base.text_invalid` when a seed cannot be read.
 const SESSION_SEED_TEXT_FORM: &str = "a session seed: 16 lowercase hexadecimal digits";
 
 impl SessionSeed {
@@ -369,11 +373,11 @@ impl fmt::Debug for AssetId {
 pub struct PlayerId(u32);
 
 impl PlayerId {
-    /// A command sent by a system, not by a player: the highest number, out of the range
-    /// that the table of players hands out from zero.
+    /// Fixed (format): a command sent by a system, not by a player: the highest number, out
+    /// of the range that the table of players hands out from zero.
     pub const WORLD: Self = Self(u32::MAX);
 
-    /// The player of a solo game, the first one of a machine.
+    /// Fixed (format): the player of a solo game, the first one of a machine.
     pub const FIRST_LOCAL: Self = Self(0);
 
     /// A player from its number, as handed out by the table of players.
@@ -404,6 +408,8 @@ mod tests {
 
     #[test]
     fn stable_id_text_roundtrip() {
+        assert_eq!(STABLE_ID_DASH_AT, 16);
+        assert_eq!((DERIVED_BIT, SEED_DERIVED_BIT), (1 << 127, 1 << 63));
         let id = StableId::from_parts(0x3f2a_9c0d_81e4_b7a2, 0x17);
         let mut out = [0u8; STABLE_ID_TEXT_BYTES];
         id.write_text(&mut out);

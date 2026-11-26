@@ -6,25 +6,31 @@ use core::fmt;
 
 use crate::error::{ErrorCode, HasErrorCode, codes};
 
-/// The bytes of ranks a `FieldPath` holds: with its length byte, the path is 32 bytes. A
-/// structural invariant (rule 4): the size of a type, carried by every error, every
-/// binding of the interface and every edit step of a scene; not a setting, not read on the
-/// machine.
+/// Fixed (structure): the bytes of ranks a `FieldPath` holds: with its length byte, the
+/// path is 32 bytes (`core.md` amendment 2 point 1). A structural invariant (rule 4): the
+/// size of a type, carried by every error, every binding of the interface and every edit
+/// step of a scene; not a setting, not read on the machine.
 pub const FIELD_PATH_BYTES: usize = 31;
 
-/// The length byte: the count of bytes of ranks on its low 7 bits, and a mark when the
-/// path was cut.
+/// Fixed (format): the length byte holds the count of bytes of ranks on its low 7 bits.
 const LEN_MASK: u8 = 0x7f;
+
+/// Fixed (format): the high bit of the length byte marks a path that was cut.
 const TRUNCATED: u8 = 0x80;
 
-/// A rank is written 7 bits per byte, low bits first; the high bit says another byte
-/// follows. A `u32` takes at most five bytes.
+/// Fixed (format): a rank is written 7 bits per byte, low bits first.
 const RANK_PAYLOAD_BITS: u32 = 7;
-const RANK_PAYLOAD_MASK: u32 = 0x7f;
-const RANK_MORE: u8 = 0x80;
-const RANK_MAX_BYTES: usize = 5;
 
-/// What a cut path ends with, when written.
+/// Fixed (format): the mask of the 7 bits of a rank a byte holds.
+const RANK_PAYLOAD_MASK: u32 = (1 << RANK_PAYLOAD_BITS) - 1;
+
+/// Fixed (format): the high bit of a byte of a rank says another byte follows.
+const RANK_MORE: u8 = 0x80;
+
+/// Fixed (format): the most bytes of a rank: a `u32` takes five, 7 bits each.
+const RANK_MAX_BYTES: usize = u32::BITS.div_ceil(RANK_PAYLOAD_BITS) as usize;
+
+/// Fixed (format): what a cut path ends with, when written.
 const TRUNCATION_MARK: &str = "/…";
 
 /// The path to a field, from a value as a whole: at least 6 ranks of any size, and up to 31
@@ -55,7 +61,7 @@ impl fmt::Display for FieldPathFull {
 impl std::error::Error for FieldPathFull {}
 
 impl FieldPath {
-    /// No field: the value as a whole.
+    /// Fixed (structure): no field, the value as a whole.
     pub const EMPTY: Self = Self {
         len_and_truncated: 0,
         bytes: [0; FIELD_PATH_BYTES],
@@ -216,6 +222,7 @@ mod tests {
 
     #[test]
     fn field_path_capacity_and_text() -> Outcome {
+        assert_eq!((RANK_PAYLOAD_MASK, RANK_MAX_BYTES), (0x7f, 5));
         // Six ranks of any size.
         let mut wide = FieldPath::EMPTY;
         for _ in 0..6 {

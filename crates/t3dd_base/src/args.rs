@@ -15,73 +15,88 @@ use crate::rate::{RATE_TEXT_BYTES, Rate};
 use crate::text::halves;
 use crate::time::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 
-/// The bytes of a slot.
-const SLOT_BYTES: usize = 8;
+/// Fixed (structure): the bytes of a slot, one word of 64 bits.
+const SLOT_BYTES: usize = size_of::<u64>();
 
-/// The slots of a value of 128 bits.
-const WIDE_SLOTS: usize = 2;
+/// Fixed (structure): the slots of a value of 128 bits.
+const WIDE_SLOTS: usize = size_of::<u128>() / SLOT_BYTES;
 
-/// The bits of the kind of a slot, and their mask.
+/// Fixed (structure): the bits of the kind of a slot, enough for the fifteen kinds
+/// (`core.md` amendment 2 point 4).
 const KIND_BITS: usize = 4;
-const KIND_MASK: u64 = 0xf;
 
-/// The slots of a record of the journal.
+/// Fixed (structure): the mask of the bits of the kind of a slot.
+const KIND_MASK: u64 = (1 << KIND_BITS) - 1;
+
+/// Fixed (format): the slots of a record of the journal (`core.md` amendment 2 point 4).
 pub const ENCODED_ARGS_SLOTS: usize = 12;
 
-/// The words of `EncodedArgs` as stored in the history of the journal: the word of the
-/// kinds, then one word per slot.
+/// Fixed (format): the words of `EncodedArgs` as stored in the history of the journal: the
+/// word of the kinds, then one word per slot.
 pub const ENCODED_ARGS_WORDS: usize = ENCODED_ARGS_SLOTS + 1;
 
-/// The slots of an error message.
+/// Fixed (structure): the slots of an error message, which keep `EngineError` under 128
+/// bytes (`core.md` amendment 2 point 2).
 pub const MESSAGE_ARGS_SLOTS: usize = 6;
 
-/// The first byte of a text: its length on the low 7 bits, and a mark when it was cut.
+/// Fixed (format): the first byte of a text holds its length on its low 7 bits.
 const TEXT_LEN_MASK: u8 = 0x7f;
+
+/// Fixed (format): the high bit of the first byte of a text marks it cut.
 const TEXT_TRUNCATED: u8 = 0x80;
 
-/// What a cut text ends with, when written.
+/// Fixed (format): what a cut text ends with, when written.
 const TRUNCATION_MARK: &str = "…";
+
+/// Fixed (format): an opening brace written twice in a template, which writes one.
+pub(crate) const OPENING_BRACE_TWICE: &str = "{{";
+
+/// Fixed (format): a closing brace written twice in a template, which writes one.
+const CLOSING_BRACE_TWICE: &str = "}}";
 
 /// The kind of a slot, on 4 bits. A value of 128 bits takes two slots, a text one slot
 /// for its length and first bytes and as many as its bytes need; the slots after the
 /// first are `Continuation`.
+///
+/// The number of a kind, kept in the word of the kinds and in the history of the journal,
+/// is its rank in this declaration, from 0: a kind is only ever added at the end.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ArgKind {
     /// No value: the values end here.
-    Empty = 0,
+    Empty,
     /// An unsigned integer.
-    Unsigned = 1,
+    Unsigned,
     /// A signed integer.
-    Signed = 2,
+    Signed,
     /// A real number, `f64`.
-    Float = 3,
+    Float,
     /// A boolean.
-    Bool = 4,
+    Bool,
     /// A generational handle, written `17v3`.
-    Handle = 5,
+    Handle,
     /// An interned name, by its number; its text comes from the reader's lookup.
-    Name = 6,
+    Name,
     /// A value of 128 bits, written as an `AssetId`: two slots.
-    Wide = 7,
+    Wide,
     /// A duration in nanoseconds.
-    Duration = 8,
+    Duration,
     /// An instant of the engine in nanoseconds.
-    Instant = 9,
+    Instant,
     /// The index of a step.
-    Tick = 10,
+    Tick,
     /// A text, copied.
-    Text = 11,
+    Text,
     /// The rest of the value of an earlier slot.
-    Continuation = 12,
+    Continuation,
     /// A `StableId`, written with its dash: two slots.
-    StableId = 13,
+    StableId,
     /// A real number, `f32`, kept in its own bits and written as an `f32`.
-    Float32 = 14,
+    Float32,
 }
 
 impl ArgKind {
-    /// Every kind, by its number.
+    /// Fixed (structure): every kind, by its number.
     const ALL: [ArgKind; 15] = [
         Self::Empty,
         Self::Unsigned,
@@ -140,7 +155,7 @@ pub struct EncodedArgs {
 }
 
 impl EncodedArgs {
-    /// No value.
+    /// Fixed (structure): no value.
     pub const EMPTY: Self = Self {
         kinds: 0,
         slots: [0; ENCODED_ARGS_SLOTS * SLOT_BYTES],
@@ -221,7 +236,7 @@ pub struct MessageArgs {
 }
 
 impl MessageArgs {
-    /// No value.
+    /// Fixed (structure): no value.
     pub const EMPTY: Self = Self {
         kinds: 0,
         slots: [0; MESSAGE_ARGS_SLOTS * SLOT_BYTES],
@@ -912,9 +927,11 @@ pub(crate) fn write_marks(
     while let Some(brace) = rest.find(['{', '}']) {
         out.write_str(&rest[..brace])?;
         let from_brace = &rest[brace..];
-        if from_brace.starts_with("{{") || from_brace.starts_with("}}") {
+        if from_brace.starts_with(OPENING_BRACE_TWICE)
+            || from_brace.starts_with(CLOSING_BRACE_TWICE)
+        {
             out.write_str(&from_brace[..1])?;
-            rest = &from_brace[2..];
+            rest = &from_brace[OPENING_BRACE_TWICE.len()..];
             continue;
         }
         if let Some(after) = from_brace.strip_prefix('}') {
@@ -1040,6 +1057,37 @@ mod tests {
         let mut args = MessageArgs::EMPTY;
         args.writer().write_all(values);
         args
+    }
+
+    /// The number of each kind is a format, kept in the history of the journal: it never
+    /// changes, whatever the declaration says.
+    #[test]
+    fn every_kind_keeps_its_number() {
+        let numbers = [
+            (ArgKind::Empty, 0),
+            (ArgKind::Unsigned, 1),
+            (ArgKind::Signed, 2),
+            (ArgKind::Float, 3),
+            (ArgKind::Bool, 4),
+            (ArgKind::Handle, 5),
+            (ArgKind::Name, 6),
+            (ArgKind::Wide, 7),
+            (ArgKind::Duration, 8),
+            (ArgKind::Instant, 9),
+            (ArgKind::Tick, 10),
+            (ArgKind::Text, 11),
+            (ArgKind::Continuation, 12),
+            (ArgKind::StableId, 13),
+            (ArgKind::Float32, 14),
+        ];
+        assert_eq!(numbers.len(), ArgKind::ALL.len());
+        for (kind, number) in numbers {
+            assert_eq!(kind as u8, number, "{kind:?}");
+        }
+        assert_eq!(
+            (SLOT_BYTES, WIDE_SLOTS, KIND_BITS, KIND_MASK),
+            (8, 2, 4, 0xf)
+        );
     }
 
     #[test]

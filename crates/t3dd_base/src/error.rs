@@ -6,6 +6,9 @@ use crate::extension::{ExtensionApiRange, ExtensionApiVersion};
 use crate::label::is_name_segment_bytes;
 use crate::rate::Rate;
 
+/// Fixed (format): the fewest segments of an error code, its domain and its reason.
+const ERROR_CODE_MIN_SEGMENTS: usize = 2;
+
 /// A stable error code: lower `snake_case` segments joined by dots, at least two, the
 /// first naming the domain (`memory.pool_full`, `command.not_found`). A code never changes
 /// meaning, and a retired code is never reused. A code is declared once, by the
@@ -68,7 +71,7 @@ pub const fn is_valid_error_code(text: &str) -> bool {
         }
         segments += 1;
         match after {
-            [] => return segments >= 2,
+            [] => return segments >= ERROR_CODE_MIN_SEGMENTS,
             [_dot, next @ ..] => rest = next,
         }
     }
@@ -155,7 +158,7 @@ pub mod codes {
         pub SESSION_SEED_NOT_DRAWN = "base.session_seed_not_drawn"
     );
 
-    /// Every code of the domain `base`.
+    /// Fixed (format): every code of the domain `base`.
     pub static ALL: &[&ErrorCode] = &[
         &TEXT_INVALID,
         &RATE_ZERO,
@@ -294,6 +297,7 @@ mod tests {
 
     #[test]
     fn error_code_grammar() {
+        assert!(!is_valid_error_code("memory"));
         for good in [
             "memory.pool_full",
             "command.not_found",

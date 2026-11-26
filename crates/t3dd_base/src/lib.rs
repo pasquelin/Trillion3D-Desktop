@@ -1,4 +1,5 @@
-//! Foundation types: handles, ids, time, errors, module names and hosts.
+//! Foundation types: handles, ids, time, errors, module names and hosts, and the units
+//! every crate counts in.
 //!
 //! Work package P1. Design: `docs/design/core.md` (§3.3, §3.12, §3.13, §3.16, §4;
 //! amendments 2 and 3, §15).
@@ -30,6 +31,7 @@ mod test_support;
 mod text;
 mod time;
 mod timecode;
+mod units;
 mod wall;
 
 pub use args::{
@@ -62,6 +64,7 @@ pub use time::{
     FrameIndex, MonotonicClock, NanoDuration, Nanos, ThreadStopwatch, TickIndex, TrackId,
 };
 pub use timecode::{TIMECODE_TEXT_BYTES, Timecode, TimecodeFormat};
+pub use units::{GIB, KIB, MIB, MS_PER_SECOND, NS_PER_MS, NS_PER_SECOND, NS_PER_US, PERMILLE};
 pub use wall::{
     TimeScale, UTC_TIME_TEXT_BYTES, UtcClock, UtcTime, WallClock, WallSource, WallTime,
 };

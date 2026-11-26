@@ -6,7 +6,8 @@
 use core::fmt;
 
 use crate::args::{
-    ArgsView, MESSAGE_ARGS_SLOTS, MessageArgs, NameLookup, NoNames, write_formatted, write_marks,
+    ArgsView, MESSAGE_ARGS_SLOTS, MessageArgs, NameLookup, NoNames, OPENING_BRACE_TWICE,
+    write_formatted, write_marks,
 };
 use crate::error::ErrorCode;
 use crate::field_path::FieldPath;
@@ -74,7 +75,7 @@ const fn marks_match(text: &str, names: &[&str], every_name_used: bool) -> bool 
             continue;
         }
         if at + 1 < bytes.len() && bytes[at + 1] == b'{' {
-            at += 2;
+            at += OPENING_BRACE_TWICE.len();
             continue;
         }
         let start = at + 1;

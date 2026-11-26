@@ -6,19 +6,22 @@ use core::fmt;
 use crate::error::BaseError;
 use crate::text::write_ascii;
 
-/// The most bytes of a `NameKey`.
+/// Fixed (structure): the most bytes of a `NameKey`, which keeps its text in place with a
+/// byte of length: 32 bytes in all.
 pub const NAME_KEY_MAX_BYTES: usize = 31;
 // The length of a key is kept in a byte: the most bytes fit one.
 const _: () = assert!(NAME_KEY_MAX_BYTES <= u8::MAX as usize);
 
-/// The prefix of the text of a color space a project declares: `named:<key>`.
+/// Fixed (format): the prefix of the text of a color space a project declares,
+/// `named:<key>`.
 const NAMED_PREFIX: &str = "named:";
 
-/// The longest text of a color space: the prefix and the longest key.
+/// Fixed (format): the longest text of a color space, the prefix and the longest key.
 pub const COLOR_SPACE_TEXT_BYTES: usize = NAMED_PREFIX.len() + NAME_KEY_MAX_BYTES;
 
-/// The forms named by `base.text_invalid`.
+/// Fixed (format): the form named by `base.text_invalid` when a color space cannot be read.
 const COLOR_SPACE_TEXT_FORM: &str = "a color space: `srgb`, `linear_srgb`, `display_p3`, `linear_display_p3`, `rec2020_linear`, `rec2100_pq`, `rec2100_hlg`, `acescg`, `aces2065_1`, `cie_xyz_d65`, or `named:<name>`";
+/// Fixed (format): the form named when a unit of light cannot be read.
 const PHOTOMETRIC_UNIT_TEXT_FORM: &str = "a unit of light: `lm`, `cd`, `lx`, `nit` or `ev100`";
 
 /// A short name kept in place, 32 bytes, copiable, without allocation: one segment of a
@@ -67,8 +70,9 @@ impl NameKey {
     }
 }
 
-/// The longest name of the engine made of segments joined by dots (a setting, a command,
-/// `domain.path`), in bytes: the grammar of the commands.
+/// Fixed (format): the longest name of the engine made of segments joined by dots (a
+/// setting, a command, `domain.path`), in bytes: the grammar of the commands
+/// (`commandes.md` §9.3).
 pub const NAME_MAX_BYTES: usize = 64;
 
 /// Whether `text` is one segment of a name of the engine, `[a-z][a-z0-9_]*`: the one place
@@ -198,25 +202,26 @@ const fn xy(x: f64, y: f64) -> Chromaticity {
     Chromaticity { x, y }
 }
 
-/// The white of daylight at 6504 K (ITU-R BT.709, BT.2020).
+/// Fixed (standard): the white of daylight at 6504 K, D65 of the CIE (ITU-R BT.709,
+/// BT.2020).
 const WHITE_D65: Chromaticity = xy(0.3127, 0.3290);
-/// The white of ACES (SMPTE ST 2065-1).
+/// Fixed (standard): the white of ACES (SMPTE ST 2065-1).
 const WHITE_ACES: Chromaticity = xy(0.32168, 0.33767);
-/// The primaries of ITU-R BT.709, which sRGB shares.
+/// Fixed (standard): the primaries of ITU-R BT.709, which sRGB shares.
 const PRIMARIES_BT709: [Chromaticity; 3] = [xy(0.640, 0.330), xy(0.300, 0.600), xy(0.150, 0.060)];
-/// The primaries of P3.
+/// Fixed (standard): the primaries of P3 (SMPTE EG 432-1).
 const PRIMARIES_P3: [Chromaticity; 3] = [xy(0.680, 0.320), xy(0.265, 0.690), xy(0.150, 0.060)];
-/// The primaries of ITU-R BT.2020, which BT.2100 shares.
+/// Fixed (standard): the primaries of ITU-R BT.2020, which BT.2100 shares.
 const PRIMARIES_BT2020: [Chromaticity; 3] = [xy(0.708, 0.292), xy(0.170, 0.797), xy(0.131, 0.046)];
-/// The AP1 primaries of ACEScg.
+/// Fixed (standard): the AP1 primaries of ACEScg (SMPTE ST 2065-1, ACES).
 const PRIMARIES_AP1: [Chromaticity; 3] = [xy(0.713, 0.293), xy(0.165, 0.830), xy(0.128, 0.044)];
-/// The AP0 primaries of ACES 2065-1.
+/// Fixed (standard): the AP0 primaries of ACES 2065-1 (SMPTE ST 2065-1).
 const PRIMARIES_AP0: [Chromaticity; 3] = [xy(0.7347, 0.2653), xy(0.0, 1.0), xy(0.0001, -0.0770)];
-/// The axes of CIE XYZ, as chromaticities.
+/// Fixed (standard): the axes of CIE XYZ, as chromaticities.
 const PRIMARIES_XYZ: [Chromaticity; 3] = [xy(1.0, 0.0), xy(0.0, 1.0), xy(0.0, 0.0)];
 
 impl ColorSpace {
-    /// Every known space, in the order of their text forms.
+    /// Fixed (structure): every known space, in the order of their text forms.
     pub const KNOWN: [ColorSpace; 10] = [
         Self::Srgb,
         Self::LinearSrgb,
@@ -345,7 +350,7 @@ pub enum PhotometricUnit {
 }
 
 impl PhotometricUnit {
-    /// Every unit.
+    /// Fixed (structure): every unit.
     pub const ALL: [PhotometricUnit; 5] = [
         Self::LuminousFlux,
         Self::LuminousIntensity,
