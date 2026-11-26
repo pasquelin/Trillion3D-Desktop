@@ -208,6 +208,15 @@ impl Report {
             .any(|finding| finding.kind == CHECK_DEFECT)
     }
 
+    /// Whether a thread of the pass stopped outside a section (a defect that names no file):
+    /// what it had gathered is lost, the fingerprints of the files it read included. A defect
+    /// on a named file loses nothing but what that section would have found in that file.
+    pub fn lost_files(&self) -> bool {
+        self.findings
+            .iter()
+            .any(|finding| finding.kind == CHECK_DEFECT && finding.file.is_empty())
+    }
+
     /// The errors.
     pub fn errors(&self) -> impl Iterator<Item = &Finding> {
         self.findings

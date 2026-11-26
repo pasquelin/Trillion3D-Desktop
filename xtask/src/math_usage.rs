@@ -109,6 +109,16 @@ fn last_part(element: &str) -> &str {
 
 /// The public elements of the source under `source`.
 pub fn public_elements(source: &Path) -> Result<BTreeSet<String>> {
+    let elements = elements_of(source);
+    // Every token read is gone, whether the reading ended or failed: the copy of each file,
+    // and of its starts of lines, that `proc-macro2` keeps on this thread for the positions is
+    // let go, as after the check of the maths API.
+    proc_macro2::extra::invalidate_current_thread_spans();
+    elements
+}
+
+/// Reads each file of Rust under `source` for its public elements.
+fn elements_of(source: &Path) -> Result<BTreeSet<String>> {
     let mut elements = BTreeSet::new();
     for file in rust_files(source)? {
         collect(&parse_rust_file(&file)?.items, &mut elements);

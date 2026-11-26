@@ -12,9 +12,9 @@ use std::path::Path;
 use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::error::{Error, Result};
 
-/// The table of the crates, relative to the root of the repository: named once, with the
-/// generator of the map, in the conformity package.
-pub use conformity_check::crate_map::CRATE_TABLE;
+// The table of the crates, relative to the root of the repository: named once, with the
+// generator of the map, in the conformity package.
+use conformity_check::crate_map::CRATE_TABLE;
 
 /// What separates the columns of the table.
 const COLUMN_SEPARATOR: char = '\t';

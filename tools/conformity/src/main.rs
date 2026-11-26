@@ -97,10 +97,11 @@ fn run(
 }
 
 /// Answers `report`, in JSON when `json`: refused when the binary is older than its sources;
-/// gives the exit status. A check that stopped on a defect of the tool is not judged against
-/// its sources, whose fingerprints it may lack: it answers its findings, and fails.
+/// gives the exit status. A check whose thread stopped outside a section is not judged against
+/// its sources, whose fingerprints it lacks: it answers its findings, and fails. A defect on a
+/// named file keeps every fingerprint: a stale binary still refuses.
 fn answer(report: &Report, json: bool, out: &mut dyn Write, errors: &mut dyn Write) -> u8 {
-    let changed = if report.defective() {
+    let changed = if report.lost_files() {
         Vec::new()
     } else {
         sources::changed(&report.fingerprints)
@@ -330,27 +331,42 @@ mod tests {
         Ok(())
     }
 
-    /// A check that stopped on a defect of the tool is not judged against its sources: its
-    /// fingerprints may lack some. It answers its findings, the defect among them, and fails
-    /// (second review of LT4, M1).
-    #[test]
-    fn a_defective_check_is_not_refused_as_older_than_its_sources() {
-        let report = Report {
+    /// A report whose one finding is a defect of the tool on `file` (empty: a thread lost).
+    fn defective_on(file: &str) -> Report {
+        Report {
             sections: vec![Section::Provenance],
             files: 1,
             findings: vec![conformity_check::Finding {
                 section: Section::Provenance,
                 severity: Severity::Error,
                 kind: conformity_check::CHECK_DEFECT,
-                file: "a.rs".to_owned(),
+                file: file.to_owned(),
                 line: 0,
                 message: "stopped".to_owned(),
             }],
             fingerprints: Vec::new(),
-        };
+        }
+    }
+
+    /// A check whose thread stopped outside a section has lost the fingerprints that thread
+    /// took: it is not judged against its sources, answers its findings, the defect among
+    /// them, and fails (second review of LT4, M1).
+    #[test]
+    fn a_check_that_lost_a_thread_is_not_refused_as_older_than_its_sources() {
         let mut out = Vec::new();
         let mut errors = Vec::new();
+        let report = defective_on("");
         assert_eq!(answer(&report, false, &mut out, &mut errors), EXIT_FAILED);
         assert!(String::from_utf8_lossy(&out).contains(conformity_check::CHECK_DEFECT));
+    }
+
+    /// A defect on a named file keeps every fingerprint: a binary older than its sources still
+    /// refuses, with status 3 (third review of LT4, D-1).
+    #[test]
+    fn a_defect_on_a_file_still_refuses_a_stale_binary() {
+        let mut out = Vec::new();
+        let mut errors = Vec::new();
+        let report = defective_on("a.rs");
+        assert_eq!(answer(&report, false, &mut out, &mut errors), EXIT_REFUSED);
     }
 }

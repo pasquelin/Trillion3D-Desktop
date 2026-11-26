@@ -307,7 +307,6 @@ fn one_file(
             }
         }));
         if checked.is_err() {
-            found.section = *section;
             found.error(
                 CHECK_DEFECT,
                 &file.path,
@@ -421,7 +420,9 @@ mod tests {
         let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
             .map_err(|error| error.to_string())?;
         let repository = Repository::open(&root).map_err(|error| error.to_string())?;
-        let outcome = run(&repository, &Section::ALL, |path| path.ends_with(".rs"));
+        let outcome = run(&repository, &Section::ALL, |path| {
+            path.starts_with("tools/conformity/")
+        });
         // The documentation reads every file: each is read, and no file twice.
         assert_eq!(repository.readings(), repository.files.len());
         assert!(!outcome.fingerprints.is_empty());
@@ -436,7 +437,7 @@ mod tests {
         let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
             .map_err(|error| error.to_string())?;
         let repository = Repository::open(&root).map_err(|error| error.to_string())?;
-        let fingerprinted = |path: &str| path.ends_with(".rs");
+        let fingerprinted = |path: &str| path.starts_with("tools/conformity/");
         let whole = run(&repository, &[Section::Provenance], fingerprinted);
         let broken = "tools/conformity/src/lib.rs";
         let mut found = Found::new();

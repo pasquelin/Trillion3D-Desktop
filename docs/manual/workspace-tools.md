@@ -941,7 +941,7 @@ object `failed` with its `message`, beside `format`.
 | Exit status | Meaning |
 |-------------|---------|
 | `0` | the repository conforms; warnings may remain |
-| `1` | the repository breaks a rule, or the check could not list its files |
+| `1` | the repository breaks a rule, the check could not list its files, or it stopped on a defect of the tool (`check-defect`) |
 | `2` | the command line was not understood, for instance a section that does not exist |
 | `3` | refused: the program is older than its sources, and gives no verdict |
 
@@ -993,7 +993,7 @@ this check.
 | `lowered-lint`, `cargo-configuration-unreadable` | 7 | a lint level lowered in a configuration of Cargo; a configuration that is not TOML |
 | `lints-not-inherited`, `own-lints`, `own-workspace-lints`, `bom-in-manifest`, `manifest-unreadable` | 7 | a member without the workspace's lints, or with lints of its own; a project outside the workspace whose lints let `unsafe` through; a byte order mark; a manifest that is not TOML |
 | `unknown-boundary-crate` | 7 | a boundary crate listed that does not exist |
-| `check-defect` | any | a section stopped on a defect of the tool on the file named, which it leaves unchecked; the other files are checked. The check fails, and the program does not then judge whether it is older than its sources |
+| `check-defect` | any | a section stopped on a defect of the tool on the file named, which it leaves unchecked; the other files are checked, and a program older than its sources still refuses. Without a file named, a thread of the check stopped outside a section: the files it read are left unchecked, and the program does not then judge whether it is older than its sources. Either way the check fails |
 
 **Limits.**
 

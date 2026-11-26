@@ -51,14 +51,20 @@ const TABLE_COMMENT: &str = "#";
 
 /// The work packages of the repository at `root`, in the order of the plan: those its briefs
 /// name, right in `docs/plan/` (`P3d-personnages.md` names `P3d`), by their number, then their
-/// letters. The briefs are those git follows, as for the rest of the check: a draft not added
-/// names no work package. A work package the table names outside them is an error.
+/// letters. The briefs are the files git follows that lie on the disk: a draft not added names
+/// no work package, nor does a brief removed from the disk whose removal git has not yet been
+/// given. Unlike the check, which also reads the files git would follow, a file git does not
+/// follow counts not. A work package the table names outside them is an error.
 fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
     let followed = followed_under(root, PLAN).map_err(|error| GenerateError {
         message: format!("cannot list {PLAN}: {error}"),
     })?;
     let mut found: Vec<(u32, String)> = Vec::new();
-    for path in &followed {
+    // What lies on the disk, its links not followed, as the check reads it.
+    let on_disk = |path: &str| {
+        fs::symlink_metadata(root.join(path)).is_ok_and(|metadata| metadata.file_type().is_file())
+    };
+    for path in followed.iter().filter(|path| on_disk(path)) {
         let name = path
             .strip_prefix(PLAN)
             .and_then(|rest| rest.strip_prefix('/'))
@@ -246,4 +252,53 @@ pub fn generate(root: &Path) -> Result<String, GenerateError> {
             ("work-packages", by_work_package),
         ],
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    /// Runs git in `folder`, with none of the configuration or hooks of whoever runs the test.
+    fn run_in(folder: &Path, arguments: &[&str]) -> Result<(), String> {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(folder)
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                folder.join(".git-absent-configuration"),
+            )
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "init.defaultBranch=main", "-c", "core.hooksPath="])
+            .args(arguments)
+            .status()
+            .map_err(|error| error.to_string())?;
+        status
+            .success()
+            .then_some(())
+            .ok_or_else(|| format!("{} failed", arguments.join(" ")))
+    }
+
+    /// A brief git follows but that is gone from the disk, its removal not yet given to git,
+    /// names no work package (third review of LT4, D-2).
+    #[test]
+    fn a_brief_gone_from_the_disk_names_no_work_package() -> Result<(), String> {
+        let folder =
+            std::env::temp_dir().join(format!("t3dd-conformity-briefs-{}", std::process::id()));
+        let _cleared = fs::remove_dir_all(&folder).is_ok();
+        let plan = folder.join(PLAN);
+        fs::create_dir_all(&plan).map_err(|error| error.to_string())?;
+        for brief in ["P1-coeur.md", "P2-gpu.md"] {
+            fs::write(plan.join(brief), "# Brief\n").map_err(|error| error.to_string())?;
+        }
+        let made = run_in(&folder, &["init", "-q"]).and_then(|()| run_in(&folder, &["add", "-A"]));
+        let removed = fs::remove_file(plan.join("P2-gpu.md")).map_err(|error| error.to_string());
+        let found = made
+            .and(removed)
+            .and_then(|()| work_packages(&folder).map_err(|error| error.to_string()));
+        let _cleared = fs::remove_dir_all(&folder).is_ok();
+        assert_eq!(found?, ["P1"]);
+        Ok(())
+    }
 }
