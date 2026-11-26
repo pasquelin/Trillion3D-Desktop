@@ -398,10 +398,16 @@ impl SettingsBuilder {
         registry.take_command_line(&self.command_line)?;
         step_done("command line");
         registry.settle(&order);
+        // From here every value read passes the check of its set, the files resolved: the
+        // profiles compiled next, and the files swapped in later.
+        registry.checks_sets = true;
         report.notes.extend(registry.reshape());
         step_done("reshape");
         registry.settle(&order);
         registry.check_command_line()?;
+        // The entries of the files installed before, against the check of their set; what
+        // one refuses is resolved again from the next source.
+        registry.check_installed_sets(&order, &mut report);
         step_done("resolution");
         // Said once at the start: a derived default brought within its bounds, a value
         // brought within a limit of the device.
@@ -518,8 +524,8 @@ impl SettingsRegistry {
             set_addresses: Vec::new(),
             own_rank: None,
             modules: Vec::new(),
-            scoped: [Vec::new(), Vec::new(), Vec::new()],
-            scoped_order: [Vec::new(), Vec::new(), Vec::new()],
+            scoped: core::array::from_fn(|_| Vec::new()),
+            scoped_order: core::array::from_fn(|_| Vec::new()),
             session: Vec::new(),
             user: Vec::new(),
             user_origin: None,
@@ -549,6 +555,7 @@ impl SettingsRegistry {
             own: RegistrySettings::default(),
             leaving: Vec::new(),
             pass: super::engine::Pass::default(),
+            checks_sets: false,
         }
     }
 
@@ -1014,6 +1021,100 @@ impl SettingsRegistry {
             self.check_argument(key, Some(entry))?;
         }
         Ok(())
+    }
+
+    /// Checks the entries of the files installed at the freeze against the check of their set,
+    /// once the files are shaped and resolved (`docs/design/reglages.md` §3.8, step 7;
+    /// amendment 19, point 35). The lines are read from the strongest source down, the last
+    /// line of a file first: of two lines that break a combination together, the one written
+    /// last is refused. Each refused leaves its source, an error at its place in its file,
+    /// and the registry resolves again before the next check: the next source decides.
+    fn check_installed_sets(&mut self, order: &[SettingKey], report: &mut FreezeReport) {
+        while let Some((path, error)) = self.take_one_set_refusal() {
+            report.file_errors.push((path, error));
+            self.settle(order);
+        }
+    }
+
+    /// The first entry of a file installed that the check of its set refuses, in the order
+    /// of `check_installed_sets`, taken out of its source with its file and its error.
+    fn take_one_set_refusal(&mut self) -> Option<(Box<str>, FileError)> {
+        let path_of = |origin: Option<&crate::source::FileOrigin>| {
+            origin.map_or_else(Box::default, |origin| origin.path.clone())
+        };
+        let session_path: Box<str> = Box::default();
+        let mut session = core::mem::take(&mut self.session);
+        let found = self.take_dense_refusal(&mut session);
+        self.session = session;
+        if let Some(error) = found {
+            return Some((session_path, error));
+        }
+        let user_path = path_of(self.user_origin.as_ref());
+        let mut user = core::mem::take(&mut self.user);
+        let found = self.take_dense_refusal(&mut user);
+        self.user = user;
+        if let Some(error) = found {
+            return Some((user_path, error));
+        }
+        for at in (0..self.platforms.len()).rev() {
+            let mut snapshot = core::mem::take(&mut self.platforms[at].snapshot);
+            let found = self.take_snapshot_refusal(&mut snapshot);
+            let path = path_of(snapshot.origin.as_ref());
+            self.platforms[at].snapshot = snapshot;
+            if let Some(error) = found {
+                return Some((path, error));
+            }
+        }
+        let mut project = core::mem::take(&mut self.project);
+        let found = self.take_snapshot_refusal(&mut project);
+        let path = path_of(project.origin.as_ref());
+        self.project = project;
+        found.map(|error| (path, error))
+    }
+
+    /// The last line of `snapshot` the check of its set refuses, taken out.
+    fn take_snapshot_refusal(&mut self, snapshot: &mut SourceSnapshot) -> Option<FileError> {
+        for at in (0..snapshot.values.len()).rev() {
+            let (key, entry) = &mut snapshot.values[at];
+            if let Some(error) = self.set_refusal_of(*key, entry) {
+                snapshot.values.remove(at);
+                return Some(error);
+            }
+        }
+        None
+    }
+
+    /// The entry of a dense store read from a file that the check of its set refuses, the
+    /// last setting first, taken out.
+    fn take_dense_refusal(&mut self, store: &mut [Option<SourceEntry>]) -> Option<FileError> {
+        for at in (0..store.len()).rev() {
+            let (Some(key), Some(entry)) = (crate::registry::key_at(at), store[at].as_mut()) else {
+                continue;
+            };
+            if let Some(error) = self.set_refusal_of(key, entry) {
+                store[at] = None;
+                return Some(error);
+            }
+        }
+        None
+    }
+
+    /// The error of an entry of a file the check of its set refuses; none for an entry of
+    /// the command line, which `check_command_line` checks, or for a rule (`auto`).
+    fn set_refusal_of(&mut self, key: SettingKey, entry: &mut SourceEntry) -> Option<FileError> {
+        let ValueOrigin::File(at) = entry.origin else {
+            return None;
+        };
+        let EntryValue::Value(value) = &mut entry.value else {
+            return None;
+        };
+        let code = self.check_set_of(key, value).err()?.code()?;
+        Some(FileError {
+            code,
+            at,
+            message: Box::from(self.name(key)),
+            key: Some(key),
+        })
     }
 
     /// Checks the value of `entry` for `key` when it comes from the command line.

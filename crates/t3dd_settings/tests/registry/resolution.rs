@@ -875,6 +875,128 @@ fn reload_of_a_file_applies_without_restart() {
 }
 
 #[test]
+fn file_value_refused_by_its_set_check() {
+    // The check of the throttle wants the release under the slowdown. A file that sets both,
+    // the release past the slowdown: its line is refused at its place, the next source (the
+    // default) decides; the other line applies.
+    let probe = names();
+    let lines = [
+        ("task.throttle.slowdown_factor", SettingValue::Float(2.0)),
+        ("task.throttle.release_factor", SettingValue::Float(3.0)),
+    ];
+    let mut start = builder(HostProfile::Development);
+    start.add_source_file(file(
+        &probe,
+        FileLayer::Project,
+        "settings/project.toml",
+        &lines,
+    ));
+    let Ok((mut registry, report)) = start.freeze() else {
+        panic!("the registry freezes");
+    };
+    let refused: Vec<(&str, t3dd_base::ErrorCode, u32)> = report
+        .file_errors
+        .iter()
+        .map(|(path, error)| (&**path, error.code, error.at.line))
+        .collect();
+    assert_eq!(
+        refused,
+        [("settings/project.toml", codes::INVALID_COMBINATION, 2)]
+    );
+    assert_eq!(
+        value(&registry, "task.throttle.slowdown_factor"),
+        SettingValue::Float(2.0)
+    );
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(1.1)
+    );
+    // The same file read again while the registry runs: refused the same, at its place.
+    let index = registry.decl_index().clone();
+    let again = file(&index, FileLayer::Project, "settings/project.toml", &lines);
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![SettingsEntry::SwapSource(prepared(again))],
+        0,
+    );
+    let [ReplyOutcome::Swapped(swap)] = &replies[..] else {
+        panic!("one swap: {replies:?}");
+    };
+    let codes_at: Vec<(t3dd_base::ErrorCode, u32)> = swap
+        .errors
+        .iter()
+        .map(|error| (error.code, error.at.line))
+        .collect();
+    assert_eq!(codes_at, [(codes::INVALID_COMBINATION, 2)]);
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(1.1)
+    );
+    // Two lines that hold together pass, each checked with the lines before it.
+    let together = file(
+        &index,
+        FileLayer::Project,
+        "settings/project.toml",
+        &[
+            ("task.throttle.slowdown_factor", SettingValue::Float(10.0)),
+            ("task.throttle.release_factor", SettingValue::Float(5.0)),
+        ],
+    );
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![SettingsEntry::SwapSource(prepared(together))],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [ReplyOutcome::Swapped(swap)] if swap.errors.is_empty()),
+        "{replies:?}"
+    );
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(5.0)
+    );
+}
+
+#[test]
+fn profile_value_refused_by_its_set_check() {
+    // The free profile `bench` asks a release past the slowdown: refused when the profile
+    // compiles, said with its place; on, the profile gives nothing for it.
+    let probe = names();
+    let mut parsed = ParsedSettingsFile::new(origin(
+        FileLayer::ProjectProfiles,
+        "settings/profiles/bench.toml",
+    ));
+    parsed.profiles = vec![profile(
+        &probe,
+        "render.bench",
+        "bench",
+        None,
+        &[("task.throttle.release_factor", SettingValue::Float(5.0))],
+    )];
+    let mut start = builder(HostProfile::Development);
+    start.add_source_file(parsed);
+    let Ok((mut registry, report)) = start.freeze() else {
+        panic!("the registry freezes");
+    };
+    let said: Vec<&str> = report
+        .notes
+        .iter()
+        .filter(|note| note.code == codes::INVALID_COMBINATION)
+        .map(|note| &*note.message)
+        .collect();
+    assert_eq!(said, ["bench (line 1, column 1)"]);
+    run(
+        &mut registry,
+        vec![crate::set("render.bench", SettingValue::Bool(true))],
+        0,
+    );
+    assert_eq!(
+        value(&registry, "task.throttle.release_factor"),
+        SettingValue::Float(1.1)
+    );
+}
+
+#[test]
 fn command_line_beats_reloaded_file() {
     // The command line writes into the session: a file of the project read again later gives
     // its value below it, and the value of the command line stays.

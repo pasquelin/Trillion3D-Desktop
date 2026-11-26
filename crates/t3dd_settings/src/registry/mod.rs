@@ -293,6 +293,10 @@ pub struct SettingsRegistry {
     /// The pass of settings of a service batch: open from its first entry to the end of node
     /// S2, one version at most (`docs/design/reglages.md`, amendment 16, point 2).
     pub(crate) pass: engine::Pass,
+    /// Whether an entry of a file or a value of a profile passes the check of its set as it is
+    /// read: once the files are shaped (§3.8, step 7; amendment 19, point 35). Before, during
+    /// the freeze, the entries installed are checked in one pass once the files are shaped.
+    pub(crate) checks_sets: bool,
 }
 
 impl SettingsRegistry {

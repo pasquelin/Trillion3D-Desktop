@@ -97,18 +97,18 @@ pub(crate) const CONTENT_HEAD_BYTES: usize = size_of::<u64>();
 /// The bits below the kind of the target.
 const TARGET_BITS: u64 = (1 << TARGET_SHIFT) - 1;
 
-/// The kind of the target a `setting.changed` names, in the last byte of its word: its rank,
-/// a word of the format of the event.
+/// Fixed (format): the kind of the target a `setting.changed` names, the number in the last
+/// byte of its word.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum TargetKind {
     /// The common value: no target.
-    Common,
+    Common = 0,
     /// A world.
-    Track,
+    Track = 1,
     /// An output stage.
-    Output,
+    Output = 2,
     /// A user profile.
-    User,
+    User = 3,
 }
 
 impl TargetKind {
@@ -250,24 +250,24 @@ pub(crate) fn setting_changed_words(event: &SettingChanged, target: u64) -> Word
     [head, event.version, event.invocation, old, new, target]
 }
 
-/// The kind of a scalar an event carries, in the byte of its mark: its rank, a word of the
-/// format of the event.
+/// Fixed (format): the kind of a scalar an event carries, the number in the byte of its
+/// mark.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum ScalarTag {
     /// No value carried: none, or not one word (a rate, a vector, a text).
-    None,
+    None = 0,
     /// A boolean.
-    Bool,
+    Bool = 1,
     /// A signed integer.
-    Signed,
+    Signed = 2,
     /// An unsigned integer.
-    Unsigned,
+    Unsigned = 3,
     /// A float.
-    Float,
+    Float = 4,
     /// The rank of a choice.
-    Choice,
+    Choice = 5,
     /// An interned name.
-    Name,
+    Name = 6,
 }
 
 impl ScalarTag {
@@ -318,7 +318,8 @@ fn scalar_of(tag: ScalarTag, word: u64) -> Option<SettingValue> {
     }
 }
 
-/// What a value waiting for its reload did, in `setting.pending.changed`.
+/// Fixed (format): what a value waiting for its reload did, the number `setting.pending.changed`
+/// carries.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum PendingState {
     /// It began to wait for its target.
@@ -345,18 +346,18 @@ pub(crate) fn pending_words(
     ]
 }
 
-/// The moment a value waits for, as `setting.pending.changed` says it, by the rank of its
-/// variant: the resource named is read again by the command that lists the waits.
+/// Fixed (format): the moment a value waits for, the number `setting.pending.changed` carries:
+/// the resource named is read again by the command that lists the waits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WaitMoment {
     /// A resource is loaded again.
-    Resource,
+    Resource = 0,
     /// The scene is loaded again.
-    Scene,
+    Scene = 1,
     /// The module is loaded again.
-    Module,
+    Module = 2,
     /// The program restarts.
-    Program,
+    Program = 3,
 }
 
 impl WaitMoment {
@@ -443,4 +444,48 @@ fn source_of(layer: FileLayer) -> Source {
 /// The words of `setting.fact.changed`: the facts applied and those that wait to settle.
 pub(crate) fn fact_words(applied: u32, waiting: u32) -> Words {
     [u64::from(applied), u64::from(waiting), 0, 0, 0, 0]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_of_the_words_of_an_event_are_fixed() {
+        // A format: the numbers an event carries never move, and each table of decoding
+        // finds a variant at its number.
+        let targets = [
+            TargetKind::Common,
+            TargetKind::Track,
+            TargetKind::Output,
+            TargetKind::User,
+        ];
+        assert_eq!(targets.map(|kind| kind as u8), [0, 1, 2, 3]);
+        let tags = [
+            ScalarTag::None,
+            ScalarTag::Bool,
+            ScalarTag::Signed,
+            ScalarTag::Unsigned,
+            ScalarTag::Float,
+            ScalarTag::Choice,
+            ScalarTag::Name,
+        ];
+        assert_eq!(tags.map(|tag| tag as u8), [0, 1, 2, 3, 4, 5, 6]);
+        let moments = [
+            WaitMoment::Resource,
+            WaitMoment::Scene,
+            WaitMoment::Module,
+            WaitMoment::Program,
+        ];
+        assert_eq!(moments.map(|moment| moment as u8), [0, 1, 2, 3]);
+        for (rank, kind) in TargetKind::ALL.iter().enumerate() {
+            assert_eq!(*kind as usize, rank);
+        }
+        for (rank, tag) in ScalarTag::ALL.iter().enumerate() {
+            assert_eq!(*tag as usize, rank);
+        }
+        for (rank, moment) in WaitMoment::ALL.iter().enumerate() {
+            assert_eq!(*moment as usize, rank);
+        }
+    }
 }

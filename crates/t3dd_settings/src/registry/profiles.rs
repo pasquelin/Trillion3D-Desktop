@@ -215,6 +215,33 @@ impl SettingsRegistry {
             }
             refusal.is_none()
         });
+        // The values that pass alone pass the check of their set, in their order, once the
+        // files are shaped: a combination refused is said at its place in its file.
+        if self.checks_sets {
+            let mut refused: Vec<(usize, SettingKey, t3dd_base::ErrorCode)> = Vec::new();
+            self.check_lines_sets(
+                &mut values,
+                |entry| match &mut entry.value {
+                    EntryValue::Value(value) => Some(value),
+                    EntryValue::Auto => None,
+                },
+                |at, key, code| refused.push((at, key, code)),
+            );
+            for &(at, key, code) in refused.iter().rev() {
+                let (_, entry) = values.remove(at);
+                let place = match entry.origin {
+                    ValueOrigin::File(place) => {
+                        format!(" (line {}, column {})", place.line, place.column)
+                    }
+                    _ => String::new(),
+                };
+                notes.push(Note {
+                    code,
+                    key: Some(key),
+                    message: format!("{}{place}", def.name.as_str()).into_boxed_str(),
+                });
+            }
+        }
         let id = match group {
             Some(_) => match intern(def.name.as_str()) {
                 Ok(id) => Some(id),

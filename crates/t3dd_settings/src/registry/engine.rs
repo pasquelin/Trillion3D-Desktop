@@ -491,6 +491,122 @@ impl SettingsRegistry {
         check_on_reference(&mut *copy, &plan, value, (true, check)).0
     }
 
+    /// The lines of one source checked against the check of their set, in their order
+    /// (`docs/design/reglages.md` §3.8, step 7; amendment 19, point 35): each against the
+    /// running common values and the lines before it that passed, held in the reference while
+    /// the next ones are checked, then given back, in the reverse order. The refused ones are
+    /// said by `refused`, with their rank. A value moves in and out, nothing is copied.
+    pub(crate) fn check_lines_sets<E>(
+        &mut self,
+        lines: &mut [(SettingKey, E)],
+        value_of: impl Fn(&mut E) -> Option<&mut SettingValue>,
+        mut refused: impl FnMut(usize, SettingKey, t3dd_base::ErrorCode),
+    ) {
+        // The ranks of the lines held: no list unless a set of a line has a check.
+        let mut held: Vec<usize> = Vec::new();
+        for (at, (key, line)) in lines.iter_mut().enumerate() {
+            let Some(value) = value_of(line) else {
+                continue;
+            };
+            match self.hold_for_set_check(*key, value) {
+                Ok(true) => held.push(at),
+                Ok(false) => {}
+                Err(refusal) => {
+                    if let Some(code) = refusal.code() {
+                        refused(at, *key, code);
+                    }
+                }
+            }
+        }
+        for &at in held.iter().rev() {
+            if let Some((key, line)) = lines.get_mut(at)
+                && let Some(value) = value_of(line)
+            {
+                self.give_back_held(*key, value);
+            }
+        }
+    }
+
+    /// Puts `value` in the reference of the set of `key` when the check of the set admits it
+    /// with the other fields as they are, and leaves it there, its former value in `value`:
+    /// whether it is held. Not held: a set without a check, or a setting per key, checked in
+    /// place by `check_set_of`. Refused, the reference is as it was.
+    fn hold_for_set_check(
+        &mut self,
+        key: SettingKey,
+        value: &mut SettingValue,
+    ) -> Result<bool, Refusal> {
+        let Some((set, field, keyed)) = self
+            .info(key)
+            .map(|info| (info.set, info.field, info.key_slot.is_some()))
+        else {
+            return Ok(false);
+        };
+        let Some(check) = self.sets.get(set).and_then(|state| state.decl.check) else {
+            return Ok(false);
+        };
+        if keyed {
+            return self.check_set_of(key, value).map(|()| false);
+        }
+        let Some(reference) = self.reference_mut(set, Ctx::Common) else {
+            return Ok(false);
+        };
+        if reference.swap(field, value).is_err() {
+            return Ok(false);
+        }
+        match check(&*reference) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                // Back as it was: the line refused holds its own value again.
+                let _ = reference.swap(field, value);
+                Err(Refusal::InvalidCombination { error })
+            }
+        }
+    }
+
+    /// Gives the reference of the set of `key` back its former value, held in `value` by
+    /// `hold_for_set_check`; `value` holds the line's own value again.
+    fn give_back_held(&mut self, key: SettingKey, value: &mut SettingValue) {
+        let Some((set, field)) = self.info(key).map(|info| (info.set, info.field)) else {
+            return;
+        };
+        if let Some(reference) = self.reference_mut(set, Ctx::Common) {
+            let given = reference.swap(field, value);
+            debug_assert!(given.is_ok(), "a value held goes back to its field");
+        }
+    }
+
+    /// The check of the set of `key` on `value`, against the running common values, the
+    /// other fields as they are (`docs/design/reglages.md` §3.8, step 7): what an entry of a
+    /// file and a value of a profile pass, as a direct write and the command line do. Nothing
+    /// when the set has no check. The value is swapped into the reference and back: a text or
+    /// a list moves, nothing is copied.
+    pub(crate) fn check_set_of(
+        &mut self,
+        key: SettingKey,
+        value: &mut SettingValue,
+    ) -> Result<(), Refusal> {
+        let Some(set) = self.info(key).map(|info| info.set) else {
+            return Ok(());
+        };
+        let Some(check) = self.sets.get(set).and_then(|state| state.decl.check) else {
+            return Ok(());
+        };
+        let plan = self.check_plan(key, value, false)?;
+        let reference = self
+            .reference_mut(plan.set, Ctx::Common)
+            .ok_or(Refusal::WrongType {
+                expected: plan.kind,
+            })?;
+        let (checked, former) = check_on_reference(reference, &plan, value, (true, Some(check)));
+        if let Some(former) = former
+            && !former.is_scalar()
+        {
+            self.leaving.push(former);
+        }
+        checked
+    }
+
     /// The checks of a value that need no reference: its kind and width, the caps of texts
     /// and lists, and, for a direct write, the profile a selector names and the limits of the
     /// device. Gives what the check on the reference needs.
@@ -1296,6 +1412,38 @@ impl SettingsRegistry {
                 None => {
                     snapshot.values.swap(kept, at);
                     kept += 1;
+                }
+            }
+        }
+        if self.checks_sets {
+            let mut refused_at = Vec::new();
+            let lines = &mut snapshot.values[..kept];
+            self.check_lines_sets(
+                lines,
+                |entry| match &mut entry.value {
+                    EntryValue::Value(value) => Some(value),
+                    EntryValue::Auto => None,
+                },
+                |at, key, code| refused_at.push((at, key, code)),
+            );
+            // The lines refused leave, each an error at its place; the others keep their order.
+            for &(at, key, code) in refused_at.iter().rev() {
+                let (_, entry) = snapshot.values.remove(at);
+                let place = match entry.origin {
+                    ValueOrigin::File(place) => place,
+                    _ => Default::default(),
+                };
+                errors.push(FileError {
+                    code,
+                    at: place,
+                    message: Box::from(self.name(key)),
+                    key: Some(key),
+                });
+                kept -= 1;
+                if let EntryValue::Value(value) = entry.value
+                    && !value.is_scalar()
+                {
+                    self.leaving.push(value);
                 }
             }
         }
