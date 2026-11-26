@@ -2,7 +2,7 @@
 //! without a scheduler, so that the borrows, the activations and the allocations of a task
 //! are read exactly.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -92,7 +92,7 @@ fn sleeper(mut wake: WakeAt<'_>) {
 }
 
 /// Whether `doze` fails at its next run.
-static DOZE_FAILS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static DOZE_FAILS: AtomicBool = AtomicBool::new(false);
 
 /// Asks to be called back at the next step; fails once when asked, before it asks.
 #[crate::system(module = "unit")]

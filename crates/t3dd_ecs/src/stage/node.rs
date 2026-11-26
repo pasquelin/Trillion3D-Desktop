@@ -165,11 +165,8 @@ impl FrameTask for ParallelHost {
 /// its tasks in shared mode (the scheduler never runs them at once).
 struct NodeState<S> {
     states: S,
-    /// The version of the last run planned, `None` before the first.
-    last: Option<u64>,
-    version: WorldVersion,
-    since: WorldVersion,
-    steps: u64,
+    /// What the last plan that ran the node set, which its tasks read.
+    seen: Seen,
     /// The blocks of the first query at the last plan: what the one task of a node that is
     /// never cut walks.
     walk: u32,
@@ -181,13 +178,20 @@ struct NodeState<S> {
     failure: Option<EcsError>,
 }
 
-/// What a node had before a plan that ran it: what a failure gives back.
+/// What a plan that runs a node sets: what a failure takes back.
 #[derive(Clone, Copy)]
-struct Before {
+struct Seen {
+    /// The version of the last run planned, `None` before the first.
     last: Option<u64>,
     version: WorldVersion,
     since: WorldVersion,
     steps: u64,
+}
+
+/// What a node had before a plan that ran it: what a failure gives back.
+#[derive(Clone, Copy)]
+struct Before {
+    seen: Seen,
     deadline: u64,
 }
 
@@ -195,10 +199,7 @@ impl<S> NodeState<S> {
     /// Takes back the state before the last plan, the deadline with it.
     fn rewind(&mut self, deadline: Option<&AtomicU64>) {
         if let Some(before) = self.before.take() {
-            self.last = before.last;
-            self.version = before.version;
-            self.since = before.since;
-            self.steps = before.steps;
+            self.seen = before.seen;
             if let Some(cell) = deadline {
                 cell.store(before.deadline, Ordering::Release);
             }
@@ -316,11 +317,14 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         };
         state.failure = None;
         state.began = false;
-        // The step of the last plan was abandoned: the state before it comes back.
-        if self.rewind.pending.swap(false, Ordering::AcqRel) {
+        // The step of the last plan was abandoned: the state before it comes back. A plain
+        // read first: the exchange, which takes the line to write it, only when it is marked.
+        if self.rewind.pending.load(Ordering::Acquire)
+            && self.rewind.pending.swap(false, Ordering::AcqRel)
+        {
             state.rewind(self.deadline.as_deref());
         }
-        if !self.due(share, state.last) {
+        if !self.due(share, state.seen.last) {
             return WorkPlan::default();
         }
         let mut plan = NeedPlan {
@@ -354,20 +358,19 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             state.began = true;
         }
         state.before = Some(Before {
-            last: state.last,
-            version: state.version,
-            since: state.since,
-            steps: state.steps,
+            seen: state.seen,
             deadline: self
                 .deadline
                 .as_ref()
                 .map_or(NO_DEADLINE, |cell| cell.load(Ordering::Acquire)),
         });
         self.rewind.planned.store(version.0, Ordering::Release);
-        state.since = WorldVersion(state.last.unwrap_or(0));
-        state.last = Some(version.0);
-        state.version = version;
-        state.steps = share.cells.run_versions.steps();
+        state.seen = Seen {
+            last: Some(version.0),
+            version,
+            since: WorldVersion(state.seen.last.unwrap_or(0)),
+            steps: share.cells.run_versions.steps(),
+        };
         if let Some(cell) = &self.deadline {
             // A run that does not ask again has no deadline.
             cell.store(NO_DEADLINE, Ordering::Release);
@@ -400,14 +403,14 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 share.write_deferred(writer, participant, block, &mut |deferred| {
                     let ctx = RunCtx {
                         share,
-                        version: state.version,
-                        since: state.since,
+                        version: state.seen.version,
+                        since: state.seen.since,
                         blocks: if self.single {
                             walked.clone()
                         } else {
                             block..block.saturating_add(1)
                         },
-                        steps: state.steps,
+                        steps: state.seen.steps,
                         writer: Cell::new(Some(deferred)),
                     };
                     ran = B::run(&state.states, &ctx);
@@ -417,10 +420,10 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         } else {
             let ctx = RunCtx {
                 share,
-                version: state.version,
-                since: state.since,
+                version: state.seen.version,
+                since: state.seen.since,
                 blocks: walked,
-                steps: state.steps,
+                steps: state.seen.steps,
                 writer: Cell::new(None),
             };
             B::run(&state.states, &ctx)
@@ -532,10 +535,12 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         rewind: Arc::new(NodeRewind::new()),
         state: AtomicRefCell::new(NodeState {
             states,
-            last: None,
-            version: WorldVersion(0),
-            since: WorldVersion(0),
-            steps: 0,
+            seen: Seen {
+                last: None,
+                version: WorldVersion(0),
+                since: WorldVersion(0),
+                steps: 0,
+            },
             walk: 0,
             began: false,
             before: None,
