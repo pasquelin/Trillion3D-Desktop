@@ -36,7 +36,7 @@ fn settings_coverage() {
     let mut checked = 0;
     let mut to_measure = BTreeSet::new();
     let mut measured_without_machine = BTreeSet::new();
-    let mut unverified = BTreeSet::new();
+    let mut named = BTreeSet::new();
     let machines = synthetic_machines();
     for profile in HostProfile::ALL {
         for machine in &machines {
@@ -73,7 +73,7 @@ fn settings_coverage() {
             }
             to_measure.extend(result.to_measure.iter().cloned());
             measured_without_machine.extend(result.measured_without_machine.iter().cloned());
-            unverified.extend(result.unverified_setting_constants.iter().cloned());
+            named.extend(result.named_constants.iter().cloned());
         }
     }
     // What the report of each lot copies.
@@ -89,7 +89,7 @@ fn settings_coverage() {
     );
     println!(
         "constants named by the declarations, for the join of dev.settings_coverage.check:\n  {}",
-        joined(&unverified, "\n  ")
+        joined(&named, "\n  ")
     );
     assert!(checked > 0);
     assert!(

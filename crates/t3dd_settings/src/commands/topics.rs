@@ -213,8 +213,9 @@ impl SettingChangedEvent {
             source: *Source::ALL.get(usize::from(byte(SOURCE_SHIFT)))?,
             version,
             invocation,
-            old: scalar_of(ScalarTag::of(byte(OLD_SHIFT))?, old),
-            new: scalar_of(ScalarTag::of(byte(NEW_SHIFT))?, new),
+            // A mark no table knows loses its value only: the event stays.
+            old: ScalarTag::of(byte(OLD_SHIFT)).and_then(|tag| scalar_of(tag, old)),
+            new: ScalarTag::of(byte(NEW_SHIFT)).and_then(|tag| scalar_of(tag, new)),
         })
     }
 }
@@ -487,5 +488,33 @@ mod tests {
         for (rank, moment) in WaitMoment::ALL.iter().enumerate() {
             assert_eq!(*moment as usize, rank);
         }
+    }
+
+    #[test]
+    fn an_unknown_mark_loses_its_value_only() {
+        // A mark of a scalar no table knows (a newer engine's): the event stays, without that
+        // value.
+        let event = SettingChanged {
+            key: SettingKey(7),
+            target: None,
+            position: crate::registry::types::Position::direct(Source::Session, false),
+            cause: Cause::Write,
+            version: 3,
+            invocation: 9,
+            old: Some(SettingValue::Bool(false)),
+            new: Some(SettingValue::Bool(true)),
+        };
+        let mut words = setting_changed_words(&event, 0);
+        let unknown = u64::try_from(ScalarTag::ALL.len()).unwrap_or(u64::MAX);
+        words[0] = (words[0] & !(BYTE << OLD_SHIFT)) | (unknown << OLD_SHIFT);
+        let Some(read) = SettingChangedEvent::from_words(&words) else {
+            panic!("the event stays");
+        };
+        assert_eq!(
+            (read.key, read.version, read.invocation),
+            (SettingKey(7), 3, 9)
+        );
+        assert_eq!(read.old, None);
+        assert_eq!(read.new, Some(SettingValue::Bool(true)));
     }
 }

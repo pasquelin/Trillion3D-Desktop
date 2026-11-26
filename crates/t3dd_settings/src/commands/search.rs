@@ -18,9 +18,7 @@ use crate::commands::declared::FileSettings;
 use crate::commands::forms::{CoverageResult, CoverageRow, SearchHit, SearchResult};
 use t3dd_reflect::{NumericRange, Reflected, ValueKind};
 
-use crate::decl::{
-    DefaultOrigin, DefaultRule, GroupName, MachineRule, SettingDecl, SettingTexts, TakesEffect,
-};
+use crate::decl::{DefaultOrigin, DefaultRule, GroupName, MachineRule, SettingTexts, TakesEffect};
 use crate::index::SettingKey;
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::{Ctx, SettingsRegistry};
@@ -173,7 +171,6 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
         ..CoverageResult::default()
     };
     let mut released = Vec::new();
-    let mut declarations: Vec<&'static SettingDecl> = Vec::new();
     for key in (0..index.len()).filter_map(crate::registry::key_at) {
         let name = index.name(key);
         let (Some(decl), Some((set, field))) = (index.decl(key), index.location(key)) else {
@@ -187,11 +184,12 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
                 lacks: lacks.into_iter().map(String::from).collect(),
             });
         }
-        // What the declaration says, once per declaration: a setting per key shares it.
-        if declarations.iter().any(|seen| core::ptr::eq(*seen, decl)) {
+        // What the declaration says, once per declaration: the settings per key of one field
+        // share it, and only the first key of the field reads it; any other setting has its
+        // own. One pass over the settings, each read once: linear in their count.
+        if index.key_slot(key).is_some_and(|slot| slot != 0) {
             continue;
         }
-        declarations.push(decl);
         match (decl.origin, decl.machine) {
             (DefaultOrigin::ToMeasure(text), _) => {
                 result.to_measure.push(format!("{}: {text}", decl.name));
@@ -209,7 +207,7 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
         if let Some(texts) = texts {
             for (kind, text) in named_constants(texts) {
                 result
-                    .unverified_setting_constants
+                    .named_constants
                     .push(format!("{} ({kind}) <- {text}", decl.name));
             }
         }
@@ -217,7 +215,7 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
     result
 }
 
-/// What a constant of a default is called in `unverified_setting_constants`, as the listing of
+/// What a constant of a default is called in `named_constants`, as the listing of
 /// the code calls it (`Setting default (<key>):`).
 const DEFAULT_KIND: &str = "default";
 
@@ -448,11 +446,11 @@ mod tests {
         // A bound named by a constant: the size of a page, by the limit of the protocol.
         assert!(
             result
-                .unverified_setting_constants
+                .named_constants
                 .iter()
                 .any(|line| line == "setting.list_page_size (bound) <- PAGE_SIZE_MAX"),
             "{:?}",
-            result.unverified_setting_constants
+            result.named_constants
         );
     }
 
@@ -501,6 +499,49 @@ mod tests {
         #[setting(default = 9, machine = none, origin = "reasoning: a test",
                   sources = "project", writer = author)]
         count: u32,
+    }
+
+    /// A set with a setting per key whose default waits for a measure.
+    #[derive(Clone, Debug, PartialEq, crate::Settings, t3dd_reflect::Reflect)]
+    #[reflect(name = "trial.keyed_settings", version = 1, default)]
+    #[settings(domain = "keyed", group = none)]
+    struct KeyedTrialSettings {
+        /// A level per kind.
+        #[reflect(range(0..=5), unit = "none")]
+        #[setting(default = 2, machine = none, origin = "to_measure: a bench of the tests",
+                  sources = "project", writer = author, keys = "trial_kinds")]
+        level: crate::KeyedSetting<u8>,
+    }
+
+    #[test]
+    fn coverage_reads_a_declaration_once_for_all_its_keys() {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        let kinds = ["sun", "spot", "area"].map(|text| match t3dd_base::NameKey::new(text) {
+            Ok(key) => key,
+            Err(error) => panic!("{text} is a key: {error:?}"),
+        });
+        builder.declare_keys("trial_kinds", &kinds);
+        assert!(
+            builder
+                .add_set(t3dd_base::ModuleName("keyed"), KeyedTrialSettings::DECL)
+                .is_ok()
+        );
+        let Ok((registry, _)) = builder.freeze() else {
+            panic!("the keyed settings freeze");
+        };
+        // Three settings, one declaration: said once.
+        let keyed = (0..registry.len())
+            .filter_map(crate::registry::key_at)
+            .filter(|key| registry.decl_index().name(*key).starts_with("keyed."))
+            .count();
+        assert_eq!(keyed, kinds.len());
+        let result = coverage(&registry);
+        let said: Vec<&String> = result
+            .to_measure
+            .iter()
+            .filter(|line| line.starts_with("keyed."))
+            .collect();
+        assert_eq!(said, ["keyed.level.*: a bench of the tests"]);
     }
 
     #[test]

@@ -1439,10 +1439,11 @@ pub struct CoverageResult {
     /// proof that the value does not depend on the machine to write (DEC-105).
     #[reflect(trusted)]
     pub measured_without_machine: Vec<String>,
-    /// The constants the declarations name for a default or a bound, `<setting> (default) <-
-    /// <path>` or `(bound)`: what the join of `dev.settings_coverage.check` to the constants
-    /// `Setting default` and `Setting bound` of the code verifies; the registry, which reads
-    /// no code, only lists them.
+    /// The constants the declarations name for a default or a bound, of any kind,
+    /// `<setting> (default) <- <path>` or `(bound)` (`docs/design/reglages.md`, amendment 19,
+    /// point 38 (d)): the registry, which reads no code, only lists them; the join of
+    /// `dev.settings_coverage.check` to the listing of the code says which of them are not
+    /// verified.
     #[reflect(trusted)]
-    pub unverified_setting_constants: Vec<String>,
+    pub named_constants: Vec<String>,
 }

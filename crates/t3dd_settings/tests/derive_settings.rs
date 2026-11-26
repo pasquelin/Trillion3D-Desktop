@@ -258,6 +258,20 @@ fn constants_hold_the_defaults_and_bounds_as_declared() {
     // The defaults and the bounds read outside the registry, never copied.
     assert_eq!(GlowSettings::PASSES_DEFAULT, 4);
     assert_eq!(GlowSettings::PASSES_RANGE, 1..=8);
+    // The bounds of a length: of a text, a number or a named constant; of a list.
+    assert_eq!(GlowSettings::LABEL_LENGTH, 1..=MOST_LABEL_BYTES);
+    assert_eq!(ShadowSettings::LABEL_LENGTH, 1..=32);
+    assert_eq!(ShadowSettings::SPLITS_LENGTH, 0..=8);
+    assert_eq!(ShadowSettings::SPLITS_RANGE, 0.0..=1.0);
+    let label = GlowSettings::TYPE_DESC
+        .fields
+        .iter()
+        .find(|field| field.name == "label")
+        .and_then(|field| field.length);
+    assert_eq!(
+        label.map(|length| length.min..=length.max),
+        Some(GlowSettings::LABEL_LENGTH)
+    );
     assert_eq!(GlowSettings::STRENGTH_DEFAULT, 0.5);
     assert_eq!(GlowSettings::STRENGTH_RANGE, 0.0..=2.0);
     assert_eq!(GlowSettings::BIAS_DEFAULT, 16);

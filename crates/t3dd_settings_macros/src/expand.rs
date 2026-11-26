@@ -44,6 +44,8 @@ const TEXTS_CONSTANT: &str = "DECL_TEXTS";
 const DEFAULT_SUFFIX: &str = "_DEFAULT";
 /// What the name of the constant of the bounds of a field ends with.
 const RANGE_SUFFIX: &str = "_RANGE";
+/// The suffix of the constant of the bounds of a length.
+const LENGTH_SUFFIX: &str = "_LENGTH";
 /// Fixed (standard): the number types of the Rust language, the only types whose bounds the
 /// constant `<FIELD>_RANGE` holds as a range of the type itself.
 const NUMBER_TYPES: &[&str] = &[
@@ -842,6 +844,33 @@ fn range_constant<'a>(
     ))
 }
 
+/// One bound of a `length(…)`, as the constant writes it: a whole number, or the path of a
+/// constant `u32`, the two forms the reflection reads; any other form, `None`.
+fn length_bound(expr: &Expr) -> Option<TokenStream> {
+    match expr {
+        Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(int),
+            ..
+        }) => Some(quote!(#int)),
+        Expr::Path(_) => Some(quote!(#expr)),
+        Expr::Paren(paren) => length_bound(&paren.expr),
+        Expr::Group(group) => length_bound(&group.expr),
+        _ => None,
+    }
+}
+
+/// The constant of the bounds of the length of `field`, `<FIELD>_LENGTH`, a `RangeInclusive`
+/// of `u32` (the bytes of a text, the items of a list), when it has a `length(…)`: its name
+/// and both bounds.
+fn length_constant(field: &SettingField) -> Option<(Ident, TokenStream, TokenStream)> {
+    let length = field.length.as_ref()?;
+    Some((
+        suffixed_name(field.ident, LENGTH_SUFFIX),
+        length_bound(&length.least)?,
+        length_bound(&length.greatest)?,
+    ))
+}
+
 /// Refuses two constants of the set of one name: the texts of the declaration, the constant
 /// of a field, its default and its bounds (the declaration itself is checked by
 /// `check_field`).
@@ -870,6 +899,13 @@ fn check_associated_names(owner: &Ident, fields: &[SettingField], refusals: &mut
                 name.to_string(),
                 field.ident.span(),
                 format!("the bounds of `{setting}`"),
+            ));
+        }
+        if let Some((name, _, _)) = length_constant(field) {
+            names.push((
+                name.to_string(),
+                field.ident.span(),
+                format!("the bounds of the length of `{setting}`"),
             ));
         }
     }
@@ -1231,6 +1267,18 @@ fn write_set(
                     ::core::ops::RangeInclusive::new(#least, #greatest);
             }
         });
+        let length = length_constant(field).map(|(name, least, greatest)| {
+            let doc = format!(
+                "The bounds of the length of the setting `{}`, both included, as its declaration \
+                 writes them: bytes of a text, items of a list.",
+                field.name
+            );
+            quote! {
+                #[doc = #doc]
+                #vis const #name: ::core::ops::RangeInclusive<u32> =
+                    ::core::ops::RangeInclusive::new(#least, #greatest);
+            }
+        });
         quote! {
             #[doc = #doc]
             #vis const #constant: #s::SettingRef = #s::SettingRef {
@@ -1239,6 +1287,7 @@ fn write_set(
             };
             #default
             #range
+            #length
         }
     });
     let texts = fields.iter().map(setting_texts);

@@ -330,12 +330,8 @@ const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.conflict", "section", true),
     ("setting.conflict", "theirs", true),
     ("setting.coverage_result", "measured_without_machine", false),
+    ("setting.coverage_result", "named_constants", false),
     ("setting.coverage_result", "to_measure", false),
-    (
-        "setting.coverage_result",
-        "unverified_setting_constants",
-        false,
-    ),
     ("setting.coverage_row", "lacks", false),
     ("setting.coverage_row", "name", false),
     ("setting.description", "default", false),

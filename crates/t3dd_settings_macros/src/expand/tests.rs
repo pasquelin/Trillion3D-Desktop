@@ -138,11 +138,26 @@ fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String
             #[setting(default = Steps(2), machine = none, origin = "reasoning: a test",
                       sources = "project", writer = author)]
             steps: Steps,
+            /// A rate: no range declared (the check of its set bounds it), no constant of its
+            /// bounds.
+            #[reflect(unit = "Hz")]
+            #[setting(default = Rate::new(60, 1), machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            rate: Rate,
+            /// A list bounded by a length of two numbers.
+            #[reflect(range(0..=9), length(0..=4), unit = "none")]
+            #[setting(default = SettingList::of(&[1_u8]), machine = none,
+                      origin = "reasoning: a test", sources = "project", writer = author)]
+            marks: SettingList<u8>,
         }
     };
     let code = written(&input)?;
     syn::parse_str::<syn::File>(&code).map_err(|error| format!("{error}: {code}"))?;
     for part in [
+        "const MARKS_LENGTH : :: core :: ops :: RangeInclusive < u32 > = :: core :: ops :: \
+         RangeInclusive :: new (0 , 4) ;",
+        "const MARKS_RANGE : :: core :: ops :: RangeInclusive < u8 > = :: core :: ops :: \
+         RangeInclusive :: new (0 , 9) ;",
         "const SHARE_DEFAULT : f32 = 1.0 / 8.0 ;",
         "const SHARE_RANGE : :: core :: ops :: RangeInclusive < f32 > = :: core :: ops :: \
          RangeInclusive :: new (0.0 , 4.0) ;",
@@ -150,6 +165,8 @@ fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String
         "const DEPTH_RANGE : :: core :: ops :: RangeInclusive < i32 > = :: core :: ops :: \
          RangeInclusive :: new (- 2 , (t3dd_kit :: MOST) as i32) ;",
         "const STEPS_DEFAULT : Steps = Steps (2) ;",
+        "const LABEL_LENGTH : :: core :: ops :: RangeInclusive < u32 > = :: core :: ops :: \
+         RangeInclusive :: new (1 , MOST_BYTES) ;",
         "default : & [\"1.0/8.0\"] , range : :: core :: option :: Option :: Some (:: \
          t3dd_settings :: BoundTexts { least : \"0\" , greatest : \"4\" })",
         "least : \"-2\" , greatest : \"t3dd_kit::MOST\"",
@@ -162,7 +179,16 @@ fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String
     ] {
         holds(&code, part)?;
     }
-    for absent in ["LABEL_DEFAULT", "LABEL_RANGE", "STEPS_RANGE"] {
+    for absent in [
+        "LABEL_DEFAULT",
+        "LABEL_RANGE",
+        "STEPS_RANGE",
+        "SHARE_LENGTH",
+        "STEPS_LENGTH",
+        "RATE_RANGE",
+        "RATE_LENGTH",
+        "RATE_DEFAULT",
+    ] {
         if count(&code, absent) != 0 {
             return Err(format!("`{absent}` is written: {code}"));
         }
@@ -213,6 +239,13 @@ fn default_exists_once() -> Result<(), String> {
     holds(&code, "const FIXED_DEFAULT : u32 = 4321 ;")?;
     holds(&code, "fixed : KitSettings :: FIXED_DEFAULT")?;
     holds(&code, "const LEVEL_DEFAULT : u32 = 6543 ;")?;
+    // A default by host holds two values, a derived one a rule on the machine: neither has a
+    // constant.
+    for absent in ["BY_HOST_DEFAULT", "DERIVED_DEFAULT"] {
+        if count(&code, absent) != 0 {
+            return Err(format!("`{absent}` is written: {code}"));
+        }
+    }
     // The rule is named once, in the declaration; the starting value runs it from there.
     if count(&code, "edge_rule") != 1 {
         return Err(format!("the rule is not named once: {code}"));
