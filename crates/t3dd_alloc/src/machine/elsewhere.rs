@@ -38,7 +38,7 @@ impl PressureProbe {
     }
 
     /// Normal and unreadable; the allowed memory, the fallback and its reason.
-    pub(crate) fn read(
+    pub(super) fn read_system(
         &mut self,
         _thresholds: &PressureThresholds,
         total_bytes: u64,

@@ -11,18 +11,13 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 
-use t3dd_base::NanoDuration;
+use t3dd_base::{GIB, MIB, NS_PER_MS, NS_PER_SECOND, NanoDuration};
 
 use crate::allocator::AllocatorChoice;
 use crate::budget::DeviceClass;
 use crate::pool::{PoolLayout, PoolOverflow};
 use crate::rules;
 use crate::trim::TrimScope;
-
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
-/// Nanoseconds in a second.
-const NS_PER_SECOND: u64 = 1_000_000_000;
 
 /// Setting default (memory.arena.retention): nothing shrinks unless asked.
 pub const DEFAULT_ARENA_RETENTION: ArenaRetention = ArenaRetention::Keep;
@@ -55,7 +50,7 @@ pub const DEFAULT_RELEASE_ON: ReleaseOn = ReleaseOn::Never;
 pub const DEFAULT_ALLOCATOR_PURGE_DELAY_MS: u32 = 1000;
 /// Setting default (memory.release.nudge_bytes): 64 MiB, far above the size classes of the
 /// allocator, so that the block takes and gives back pages of its own.
-pub const DEFAULT_RELEASE_NUDGE_BYTES: u64 = 64 * rules::MIB;
+pub const DEFAULT_RELEASE_NUDGE_BYTES: u64 = 64 * MIB;
 /// Setting default (memory.pressure.poll_interval_ms): 1000 ms; a reading costs about 1.7 µs,
 /// and once a second takes a negligible share of a core. A reaction delay, not a frame
 /// budget.
@@ -104,7 +99,7 @@ pub const DEFAULT_ALLOCATOR: AllocatorChoice = AllocatorChoice::Auto;
 /// Setting default (memory.unread_total_bytes): 2 GiB, the physical memory the rules read
 /// when the fact `memory.total_bytes` is absent: the small end of the smallest machines the
 /// engine is designed for, so that no rule "per GiB" overcommits.
-pub const DEFAULT_UNREAD_TOTAL_BYTES: u64 = 2 * rules::GIB;
+pub const DEFAULT_UNREAD_TOTAL_BYTES: u64 = 2 * GIB;
 
 /// What an arena keeps after its stage (`memory.arena.retention`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -637,7 +632,7 @@ mod tests {
     fn values() -> MemorySettingsValues {
         MemorySettingsValues::with_rules(&MemoryRuleFacts {
             page_bytes: 16_384,
-            allowed_bytes: 96 * rules::GIB,
+            allowed_bytes: 96 * GIB,
             device_class: DeviceClass::Laptop,
             os: "macos",
         })
@@ -649,13 +644,10 @@ mod tests {
         assert_eq!(values.release_on, ReleaseOn::Never);
         assert_eq!(values.allocator_purge_delay_ms, 1000);
         assert_eq!(values.release_nudge_delay_ms, 1100);
-        assert_eq!(values.release_nudge_bytes, 64 * rules::MIB);
+        assert_eq!(values.release_nudge_bytes, 64 * MIB);
         assert_eq!(values.huge_pages, HugePages::Off);
         assert_eq!(values.allocator, AllocatorChoice::Auto);
-        assert_eq!(
-            values.direct_min_bytes,
-            DirectMinBytes::Bytes(2 * rules::MIB)
-        );
+        assert_eq!(values.direct_min_bytes, DirectMinBytes::Bytes(2 * MIB));
         assert_eq!(values.arena_policy().retention, ArenaRetention::Keep);
         assert_eq!(values.arena_policy().page_bytes, 16_384);
         assert_eq!(
@@ -664,7 +656,7 @@ mod tests {
         );
         assert_eq!(DEFAULT_POOL_LAYOUT, PoolLayout::Blocks);
         assert_eq!(values.pool_layout, PoolLayout::Blocks);
-        assert_eq!(values.unread_total_bytes, 2 * rules::GIB);
+        assert_eq!(values.unread_total_bytes, 2 * GIB);
     }
 
     #[test]

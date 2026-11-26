@@ -13,6 +13,7 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 
 use crate::cache::CACHE_ALIGNMENT_BYTES;
 use crate::codes;
+use crate::pressure::PressureThresholds;
 
 #[cfg(any(
     target_os = "macos",
@@ -199,16 +200,42 @@ fn allowed_against(total_bytes: Option<u64>, unread_total_bytes: u64) -> (u64, F
     )
 }
 
+impl PressureProbe {
+    /// The pressure and the allowed memory now, read against the physical memory
+    /// `total_bytes` or, when it is absent, against `unread_total_bytes`
+    /// (`memory.unread_total_bytes`): the reading of the system, its allowed memory said as
+    /// `allowance_origin` says. The one reading of a probe: no caller sees the origin the
+    /// system gives before that rule. Allocates a little, on the service thread, at the
+    /// pressure interval.
+    pub(crate) fn read(
+        &mut self,
+        thresholds: &PressureThresholds,
+        total_bytes: Option<u64>,
+        unread_total_bytes: u64,
+    ) -> ProbeReading {
+        let reading = self.read_system(thresholds, total_bytes.unwrap_or(unread_total_bytes));
+        ProbeReading {
+            allowed_origin: allowance_origin(
+                total_bytes,
+                unread_total_bytes,
+                reading.allowed_bytes,
+                reading.allowed_origin,
+            ),
+            ..reading
+        }
+    }
+}
+
 /// Why the allowed memory is not read when the physical memory is absent and no limit under
 /// `memory.unread_total_bytes` was read: the setting stands for it.
-const UNREAD_TOTAL_TAKEN: &str =
+pub(crate) const UNREAD_TOTAL_TAKEN: &str =
     "the physical memory is absent: the setting `memory.unread_total_bytes` is taken";
 
 /// How the allowed memory `allowed_bytes` is known, read against the physical memory
 /// `total_bytes` or, when it is absent, against `unread_total_bytes`: not read, with its
 /// reason, when the physical memory is absent and the limit read is not under the setting
 /// (the value is then the setting's, never a reading); else `origin`, as the system gave it.
-pub(crate) fn allowance_origin(
+fn allowance_origin(
     total_bytes: Option<u64>,
     unread_total_bytes: u64,
     allowed_bytes: u64,
@@ -281,8 +308,8 @@ impl fmt::Display for CacheLineLarger {
 mod tests {
     use super::*;
 
-    use crate::rules::GIB;
     use crate::settings::DEFAULT_UNREAD_TOTAL_BYTES;
+    use t3dd_base::GIB;
 
     #[test]
     fn every_fact_is_read_or_says_why_not() {
@@ -371,9 +398,16 @@ mod tests {
                 );
             }
         }
-        // A limit read under the setting stays as the system says it; a physical memory
-        // read keeps the system's origin too.
+        // A limit the system says read, equal to the setting, is the setting's value: said
+        // not read, on every machine. A limit read under the setting stays as the system says
+        // it; a physical memory read keeps the system's origin too.
         let read = FactOrigin::Read;
+        assert_eq!(
+            allowance_origin(None, 5 * GIB, 5 * GIB, read),
+            FactOrigin::Fallback {
+                reason: UNREAD_TOTAL_TAKEN
+            }
+        );
         assert_eq!(allowance_origin(None, 5 * GIB, GIB, read), read);
         assert_eq!(
             allowance_origin(Some(5 * GIB), 5 * GIB, 5 * GIB, read),

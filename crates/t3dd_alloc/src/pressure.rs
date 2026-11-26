@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use t3dd_base::{ErrorCode, HasErrorCode};
 
 use crate::codes;
-use crate::machine::{FactOrigin, PressureProbe, ProbeReading, allowance_origin};
+use crate::machine::{FactOrigin, PressureProbe, ProbeReading};
 use crate::settings::{
     MemorySettingsValues, PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST,
     PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST, PRESSURE_IDLE_POLL_MAX_MS_HIGHEST,
@@ -294,16 +294,9 @@ impl PressureWatcher {
             pressure: reading,
             allowed_bytes,
             allowed_origin,
-        } = self.probe.read(
-            &self.thresholds,
-            self.total_bytes.unwrap_or(self.unread_total_bytes),
-        );
-        let allowed_origin = allowance_origin(
-            self.total_bytes,
-            self.unread_total_bytes,
-            allowed_bytes,
-            allowed_origin,
-        );
+        } = self
+            .probe
+            .read(&self.thresholds, self.total_bytes, self.unread_total_bytes);
         publish_read(reading.level);
         let in_force = pressure();
         let changed = self.in_force != in_force;
@@ -470,9 +463,9 @@ fn grow_interval(interval_ms: u32, factor: f64, ceiling_ms: u32) -> u32 {
 mod tests {
     use super::*;
     use crate::budget::DeviceClass;
-    use crate::machine::read_machine_memory_facts;
-    use crate::rules::GIB;
+    use crate::machine::{UNREAD_TOTAL_TAKEN, read_machine_memory_facts};
     use crate::settings::{DEFAULT_UNREAD_TOTAL_BYTES, MemoryRuleFacts};
+    use t3dd_base::{GIB, MIB};
 
     /// The published value is shared by the whole process: the tests that write it take
     /// turns.
@@ -514,17 +507,17 @@ mod tests {
     #[test]
     fn available_memory_gives_its_levels() {
         let thresholds = PressureThresholds::from_values(&values());
-        assert_eq!(thresholds.available_warning_bytes, 1000 * crate::rules::MIB);
+        assert_eq!(thresholds.available_warning_bytes, 1000 * MIB);
         assert_eq!(
             thresholds.level_of_available(4 * GIB),
             MemoryPressure::Normal
         );
         assert_eq!(
-            thresholds.level_of_available(900 * crate::rules::MIB),
+            thresholds.level_of_available(900 * MIB),
             MemoryPressure::Warning
         );
         assert_eq!(
-            thresholds.level_of_available(100 * crate::rules::MIB),
+            thresholds.level_of_available(100 * MIB),
             MemoryPressure::Critical
         );
     }
@@ -673,10 +666,14 @@ mod tests {
             );
             #[cfg(not(any(target_os = "linux", target_os = "android")))]
             assert_eq!(poll.allowed_bytes, unread, "{poll:?}");
-            // The setting's value is said not read, never read on the machine.
+            // The setting's value is said not read, never read on the machine, with the
+            // reason that says the setting is taken.
             if poll.allowed_bytes >= unread {
-                assert!(
-                    matches!(poll.allowed_origin, FactOrigin::Fallback { reason } if !reason.is_empty()),
+                assert_eq!(
+                    poll.allowed_origin,
+                    FactOrigin::Fallback {
+                        reason: UNREAD_TOTAL_TAKEN
+                    },
                     "{poll:?}"
                 );
             }

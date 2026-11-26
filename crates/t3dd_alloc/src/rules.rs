@@ -4,15 +4,10 @@
 //! settings])`); a value written in any source replaces the rule. No factor is written in a
 //! rule: each is a setting, passed in, whose default is a constant below.
 
+use t3dd_base::{GIB, MIB};
+
 use crate::budget::DeviceClass;
 use crate::settings::{DirectMinBytes, Prefault};
-
-/// A kibibyte, in bytes.
-pub const KIB: u64 = 1 << 10;
-/// A mebibyte, in bytes.
-pub const MIB: u64 = 1 << 20;
-/// A gibibyte, in bytes.
-pub const GIB: u64 = 1 << 30;
 
 /// Setting default (memory.arena.initial_pages): the first chunk of a task arena is four
 /// pages; the arena grows by itself afterwards, the start only spares its first growths
@@ -236,6 +231,8 @@ const MAX_SLOTS_PER_BLOCK: u64 = 1 << 31;
 
 #[cfg(test)]
 mod tests {
+    use t3dd_base::KIB;
+
     use super::*;
     use crate::settings::{MemoryRuleFacts, MemorySettingsValues};
 

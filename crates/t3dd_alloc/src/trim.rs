@@ -289,8 +289,8 @@ mod tests {
     use super::*;
     use crate::arena::WorkerArena;
     use crate::budget::DeviceClass;
-    use crate::rules::MIB;
     use crate::settings::{ArenaPolicy, ArenaRetention, MemoryRuleFacts};
+    use t3dd_base::MIB;
     use t3dd_base::NanoDuration;
 
     fn values() -> MemorySettingsValues {

@@ -46,7 +46,7 @@ impl PressureProbe {
 
     /// The pressure and the allowed memory now. Allocates a little, on the service
     /// thread, at the pressure interval.
-    pub(crate) fn read(
+    pub(super) fn read_system(
         &mut self,
         thresholds: &PressureThresholds,
         total_bytes: u64,
