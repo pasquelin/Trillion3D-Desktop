@@ -15,6 +15,7 @@ use core::cell::OnceCell;
 use core::ops::Range;
 
 use atomic_refcell::AtomicRef;
+use t3dd_collections::InlineVec;
 
 use crate::change::WorldVersion;
 use crate::change::marks::{WORD_ROWS, bit_rank, word_rows};
@@ -60,7 +61,7 @@ pub struct Query<'w, D: RowAccess, F: RowFilter = ()> {
     layouts: LayoutsGuard<'w>,
     /// The stores of the data, one per type in order: erased guards, so that the query is
     /// covariant in what it reads.
-    stores: [Option<TypedStore<'w>>; DATA_TYPES_MAX],
+    stores: InlineVec<TypedStore<'w>, DATA_TYPES_MAX>,
     own: [Option<TypedStore<'w>>; FILTER_STORES_MAX],
     version: u64,
     since: u64,
@@ -160,9 +161,15 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         cells.run_versions.check(run.version, run.since)?;
         let source = Source { cells };
         let layouts = cells.stores.read_layouts()?;
-        let mut stores: [Option<TypedStore<'w>>; DATA_TYPES_MAX] = core::array::from_fn(|_| None);
-        for (slot, wanted) in stores.iter_mut().zip(&state.data) {
-            *slot = Some(TypedStore::borrow_data(source, wanted)?);
+        // Only the stores of the query written: nothing to fill nor to empty past them.
+        let mut stores = InlineVec::default();
+        for wanted in &state.data {
+            if stores
+                .push(TypedStore::borrow_data(source, wanted)?)
+                .is_err()
+            {
+                return Err(EcsError::Full);
+            }
         }
         let mut own: [Option<TypedStore<'w>>; FILTER_STORES_MAX] = Default::default();
         for (slot, &key) in own.iter_mut().zip(&state.own) {
@@ -202,12 +209,20 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     }
 
     /// Each row the query keeps where a type it reads changed after `since`: the types,
-    /// columns and chunks that did not change are skipped without reading their rows.
+    /// columns and chunks that did not change are skipped without reading their rows. A query
+    /// that reads a keyed type is refused (`ecs.query_refused`): the change of a value kept by
+    /// entity is not seen in the marks of the chunks, and a change is never lost in silence.
     pub fn for_each_changed(
         &mut self,
         since: WorldVersion,
         f: impl FnMut(D::Item<'_>),
     ) -> Result<(), EcsError> {
+        if self.state.keyed_data {
+            return Err(self.state.keyed_walk_refused(
+                "the changes of a keyed type are not in the marks of the chunks: walk its rows \
+                 with `for_each`, or keep the type in the columns to follow them row by row",
+            ));
+        }
         self.walk_rows(
             Walk {
                 data_since: Some(since.0),
@@ -281,14 +296,15 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             ChunkAt {
                 archetype: location.archetype,
                 block,
+                entity: Some(entity),
             },
             usize::try_from(offset).unwrap_or(usize::MAX),
         ))
     }
 
     /// The stores of the data, in order.
-    fn data_stores(&self) -> &[Option<TypedStore<'w>>] {
-        self.stores.get(..self.state.data.len()).unwrap_or_default()
+    fn data_stores(&self) -> &[TypedStore<'w>] {
+        &self.stores
     }
 
     /// The row of `entity`, read by its handle: the table of the entities (borrowed at the
@@ -317,8 +333,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     ) -> Result<R, EcsError> {
         let (at, row) = self.place_of(entity)?;
         let version = self.version;
-        let stores = self.stores.get(..self.state.data.len()).unwrap_or_default();
-        let mut chunks = D::chunks(stores, at)?;
+        let mut chunks = D::chunks(&self.stores, at)?;
         let result = f(D::item(&mut chunks, row, entity, version));
         D::finish(&chunks, version, 0, &mut self.changed);
         drop(chunks);
@@ -417,10 +432,9 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         let state: &QueryState<D, F> = state;
         let layouts: &LayoutsGuard<'_> = layouts;
         let blocks = blocks.clone();
-        let data = state.data.len();
         let walker = Walker {
             state,
-            stores: stores.get(..data).unwrap_or_default(),
+            stores: stores.as_slice(),
             own,
             version: *version,
             since: *since,
@@ -454,7 +468,17 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 let done = layouts
                     .chunk_entities(archetype, block)
                     .and_then(|entities| {
-                        walker.chunk(ChunkAt { archetype, block }, rows, entities, changed, visit)
+                        walker.chunk(
+                            ChunkAt {
+                                archetype,
+                                block,
+                                entity: None,
+                            },
+                            rows,
+                            entities,
+                            changed,
+                            visit,
+                        )
                     });
                 match done {
                     Ok(()) => true,
@@ -494,7 +518,7 @@ impl<D: RowAccess, F: RowFilter> Drop for Query<'_, D, F> {
 /// What the walk of one task reads, borrowed from its query.
 struct Walker<'a, 'w, D: RowAccess, F: RowFilter> {
     state: &'a QueryState<D, F>,
-    stores: &'a [Option<TypedStore<'w>>],
+    stores: &'a [TypedStore<'w>],
     own: &'a [Option<TypedStore<'w>>; FILTER_STORES_MAX],
     version: u64,
     since: u64,
@@ -505,7 +529,7 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
     /// The store a test reads.
     fn store_of(&self, source: MetaSource) -> Option<&TypedStore<'_>> {
         match source {
-            MetaSource::Data(at) => self.stores.get(at).and_then(Option::as_ref),
+            MetaSource::Data(at) => self.stores.get(at),
             MetaSource::Own(at) => self.own.get(at).and_then(Option::as_ref),
         }
     }
@@ -523,13 +547,7 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
         self.state.changes_may_pass(
             self.walk.data_since,
             |test| Self::column_changed(self.store_of(test.source), archetype, self.since),
-            |at, since| {
-                Self::column_changed(
-                    self.stores.get(at).and_then(Option::as_ref),
-                    archetype,
-                    since,
-                )
-            },
+            |at, since| Self::column_changed(self.stores.get(at), archetype, since),
         )
     }
 

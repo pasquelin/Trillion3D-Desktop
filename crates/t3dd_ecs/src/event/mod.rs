@@ -281,6 +281,8 @@ pub(crate) struct Ring<E> {
     /// The number of the next event.
     next: u64,
     readers: Vec<Reader>,
+    /// The events the readers retired had lost: the total of the losses never goes down.
+    retired_lost: u64,
 }
 
 impl<E: Reflected> Ring<E> {
@@ -297,6 +299,7 @@ impl<E: Reflected> Ring<E> {
             head: 0,
             next: 0,
             readers: Vec::new(),
+            retired_lost: 0,
         })
     }
 
@@ -423,14 +426,17 @@ impl<E: Reflected> EventRing for Ring<E> {
     }
 
     fn retire_graph_readers(&mut self, graph: u8, keep: &dyn Fn(u32, &'static str) -> bool) {
+        let mut lost = 0_u64;
         for reader in &mut self.readers {
             if let ReaderOwner::Node { graph: owned, rank } = reader.owner
                 && owned == graph
                 && !keep(rank, reader.name)
             {
                 reader.owner = ReaderOwner::Free;
+                lost = lost.saturating_add(*reader.lost.get_mut());
             }
         }
+        self.retired_lost = self.retired_lost.saturating_add(lost);
     }
 
     fn reader_lives(&self, rank: u32, generation: u32) -> bool {
@@ -470,7 +476,7 @@ impl<E: Reflected> EventRing for Ring<E> {
             .iter()
             .filter(|reader| reader.owner != ReaderOwner::Free)
             .map(|reader| reader.lost.load(Ordering::Relaxed))
-            .fold(0, u64::saturating_add)
+            .fold(self.retired_lost, u64::saturating_add)
     }
 }
 

@@ -232,8 +232,8 @@ fn node_borrow_released_at_finish() -> Result<(), EcsError> {
     assert_eq!(world_writes(&world) - before, 1);
     close(&mut world, step);
     drop(world.read_reflected(any, key)?);
-    // Eight threads at once, a chunk per task: at most one write per thread that raced the
-    // first, never one per task.
+    // Eight threads at once, a chunk per task: one write, the one that raised the version,
+    // whatever the race.
     let (step, version) = open(&mut world)?;
     let plan = task.plan_at(version);
     let before = world_writes(&world);
@@ -251,10 +251,7 @@ fn node_borrow_released_at_finish() -> Result<(), EcsError> {
         }
     });
     let written = world_writes(&world) - before;
-    assert!(
-        (1..=u64::from(threads)).contains(&written),
-        "{written} writes"
-    );
+    assert_eq!(written, 1, "{written} writes");
     close(&mut world, step);
     drop(world.read_reflected(any, key)?);
     Ok(())
@@ -414,6 +411,28 @@ fn a_parameter_taken_whole_makes_one_task() -> Result<(), EcsError> {
     assert_eq!(react.plan_at(version).blocks, 1);
     react.run_blocks(0, 0..1)?;
     assert_eq!(REACTED_ROWS.load(Ordering::Relaxed), 8 * 512);
+    close(&mut world, step);
+    Ok(())
+}
+
+#[test]
+fn steps_alone_never_move_a_deadline() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let sleeper = bound(&mut world, &SLEEPER, 0)?;
+    // Its first run asks to be called back two steps of the world later.
+    let (step, version) = open(&mut world)?;
+    assert_eq!(sleeper.plan_at(version).blocks, 1);
+    sleeper.run_blocks(0, 0..1)?;
+    close(&mut world, step);
+    let asked = sleeper.deadline();
+    assert_eq!(asked, Some(world.steps_opened() + 2));
+    // Systems run alone open steps of their own, which the world does not count.
+    for _ in 0..3 {
+        world.run_system_alone(&PULSE)?;
+    }
+    assert_eq!(sleeper.deadline(), asked);
+    let (step, version) = open(&mut world)?;
+    assert_eq!(sleeper.plan_at(version).blocks, 0);
     close(&mut world, step);
     Ok(())
 }

@@ -1185,11 +1185,9 @@ impl<'s> StoreGuard<'s> {
 /// Raises a version shared by the tasks of a node: read first, written only when lower;
 /// whether it was written.
 fn raise_shared(version: &AtomicU64, to: u64) -> bool {
-    let lower = version.load(Ordering::Relaxed) < to;
-    if lower {
-        version.fetch_max(to, Ordering::AcqRel);
-    }
-    lower
+    // Read first; written only when lower, and said written only by the task whose write
+    // raised it (two tasks at once: one of them).
+    version.load(Ordering::Relaxed) < to && version.fetch_max(to, Ordering::AcqRel) < to
 }
 
 /// A chunk borrowed in shared mode: its rows and what it holds beside them.

@@ -146,13 +146,7 @@ impl Component for Predicted {
 
 // The comparison by bits of the components of the socle, written by hand as their
 // declarations (amendment 24 point 6): integers inside, their equality is that of their bits.
-crate::query::same_bits_by_equality!(
-    StableIdentity,
-    Name,
-    Authority,
-    ReplicationGroup,
-    Predicted
-);
+crate::query::same_bits_by_equality!(StableIdentity, Name, Authority, ReplicationGroup, Predicted);
 
 /// The types of components of the socle declared here: the registry holds them first.
 pub static IDENTITY_TYPES: ComponentSet = ComponentSet {

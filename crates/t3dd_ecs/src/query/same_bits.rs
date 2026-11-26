@@ -16,6 +16,7 @@ use t3dd_math::{Mat3, Mat4, Quat, Vec3, Vec4, WorldPosition};
 use t3dd_reflect::CellCoords;
 
 use crate::entity::EntityHandle;
+use crate::identity::{AssetHandle, AssetRef, CellKey64, CellKey128, MachineId, ObjectLink};
 
 /// Two values with the same bits, every field compared without short-circuit: what the tracked
 /// writes compare (`ChunkWrite::write_tracked`, `write_tracked_with`,
@@ -80,6 +81,13 @@ same_bits_by_equality!(
     ColorSpace,
     PhotometricUnit,
     EntityHandle,
+    // The types of the socle a component may hold (amendment 24 point 13).
+    ObjectLink,
+    MachineId,
+    AssetRef,
+    AssetHandle,
+    CellKey64,
+    CellKey128,
 );
 
 impl SameBits for f32 {

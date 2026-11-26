@@ -32,11 +32,13 @@ pub struct Source<'w> {
     pub(crate) cells: &'w WorldCells,
 }
 
-/// One chunk of the walk: its archetype and its slot.
+/// One chunk of the walk: its archetype and its slot, and the entity of the row for a row
+/// taken by its handle (`Query::get_mut`): a keyed type read as `&T` is found by it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ChunkAt {
     pub(crate) archetype: ArchetypeId,
     pub(crate) block: BlockIndex,
+    pub(crate) entity: Option<crate::entity::EntityHandle>,
 }
 
 /// Where a type of a query lives.
@@ -129,6 +131,15 @@ impl<'s, T: Reflected> SharedChunk<'s, T> {
             meta: self.chunk.meta(),
         }
     }
+}
+
+/// What a query that reads a type (`&T`) reads in a chunk: the chunk of its column, or, for a
+/// keyed type taken by a handle, the value of that entity.
+pub enum ReadChunk<'s, T> {
+    /// The chunk of the column of the type.
+    Present(SharedChunk<'s, T>),
+    /// A keyed type: the value of the entity of the row taken by its handle.
+    Keyed(&'s T),
 }
 
 /// What a query that reads a type if present (`Option<&T>`) reads in a chunk.

@@ -14,7 +14,8 @@ use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner, compile};
 use crate::support::{
-    ADVANCE, FLOCK, FLOCK_RESOURCES, LISTEN, Outcome, Position, Speed, WRAP, Wrapped, flock, rules,
+    ADVANCE, FLOCK, FLOCK_RESOURCES, LISTEN, Outcome, Position, SPAWN, STEER, Speed, WRAP, Wrapped,
+    flock, rules,
 };
 
 /// The shares of the storage held by nodes of `world`.
@@ -400,5 +401,60 @@ fn replacing_a_rank_replaces_all_it_brought() -> Outcome {
         .ok_or("bound without writer")?;
     drop(binding);
     assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
+    Ok(())
+}
+
+#[test]
+fn retired_writer_reads_stale() -> Outcome {
+    let mut runner = Runner::start(0)?;
+    let world = flock(20)?.into_world();
+    // `wrap` records changes at rank 3 of the graph installed.
+    let mut machine = Machine::new(&mut runner, world, &[&ADVANCE, &STEER, &WRAP])?;
+    machine.play(1)?;
+    // The graph prepared again without `wrap`, while the old one is still installed: its
+    // writer retired; then another graph takes its place.
+    let world = machine.world()?;
+    let types = world.types().clone();
+    let without = compile(world.id(), &types, &[&ADVANCE])?;
+    world.prepare_systems(GraphSlot(0), &without.systems)?;
+    let spawn = SPAWN.build_for(&SystemSetup::new(world.id(), &types, NodeRank(7)))?;
+    let mut other = GraphSystems::new(world.id(), &types);
+    other.add(NodeRank(7), &SPAWN, &spawn)?;
+    world.prepare_systems(GraphSlot(2), &other)?;
+    // The old node of `wrap` is refused, and never writes in the writer of the other graph:
+    // prepared again, that writer is still its own.
+    let error = machine.play(1).err().ok_or("the old node wrote")?;
+    assert!(error.to_string().contains("ecs.stale"), "{error}");
+    // The step the fault left open closed, as the end of a failed lot does.
+    let world = machine.world()?;
+    world.abandon_step();
+    world.prepare_systems(GraphSlot(2), &other)?;
+    machine.release()?;
+    Ok(())
+}
+
+#[test]
+fn losses_of_events_never_go_down() -> Outcome {
+    let mut world = flock(2)?;
+    let key = world
+        .types()
+        .events()
+        .key_of::<Wrapped>()
+        .ok_or(EcsError::UnknownType)?;
+    // A kept inbox that misses events: they leave the ring before it reads.
+    world.run(&LISTEN)?;
+    world.add_event(key, &Wrapped { x: 1.0 })?;
+    for _ in 0..64 {
+        world.run(&ADVANCE)?;
+    }
+    world.run(&LISTEN)?;
+    let lost = world.status()?.events_lost;
+    assert!(lost > 0);
+    // Its reader retired: what it lost stays counted.
+    let types = world.types().clone();
+    let none = GraphSystems::new(world.id(), &types);
+    world.prepare_systems(GraphSlot::TESTS, &none)?;
+    assert_eq!(readers(&world)?, 0);
+    assert_eq!(world.status()?.events_lost, lost);
     Ok(())
 }

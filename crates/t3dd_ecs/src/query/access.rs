@@ -15,7 +15,8 @@ use t3dd_reflect::Reflected;
 use crate::entity::EntityHandle;
 use crate::entity::keyed::KeyedColumn;
 use crate::query::fetch::{
-    ChunkAt, DataKey, ExclusiveChunk, KeyedRead, MetaView, OptionalChunk, SharedChunk, TypedStore,
+    ChunkAt, DataKey, ExclusiveChunk, KeyedRead, MetaView, OptionalChunk, ReadChunk, SharedChunk,
+    TypedStore,
 };
 use crate::query::filter::key_of;
 use crate::query::write::{ChunkWrite, RowRef, TrackedMut};
@@ -61,10 +62,7 @@ pub trait RowAccess {
     fn declare(types: &FrozenTypes, out: &mut Vec<DataKey>) -> Result<(), EcsError>;
     /// Borrows the chunks of `at` in `stores` (this access's own, in order).
     #[doc(hidden)]
-    fn chunks<'s>(
-        stores: &'s [Option<TypedStore<'_>>],
-        at: ChunkAt,
-    ) -> Result<Self::Chunks<'s>, EcsError>;
+    fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError>;
     /// What the chunk of the type of rank `index` holds beside its rows.
     #[doc(hidden)]
     fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>>;
@@ -91,7 +89,7 @@ pub trait RowAccess {
     /// The row `row` of the chunk `at`, of the entity `entity`, read by its handle.
     #[doc(hidden)]
     fn read<'q>(
-        stores: &'q [Option<TypedStore<'_>>],
+        stores: &'q [TypedStore<'_>],
         at: ChunkAt,
         row: usize,
         entity: EntityHandle,
@@ -114,21 +112,20 @@ fn declare_one<T: Component>(
     optional: bool,
 ) -> Result<(), EcsError> {
     let key = key_of::<T>(types)?;
+    let decl = types.decl(key)?;
     out.push(DataKey {
         key,
         write,
         optional,
-        keyed: matches!(types.decl(key)?.storage, Storage::Keyed),
+        // A link declared keyed has no keyed store: refused by the query, never read here.
+        keyed: matches!(decl.storage, Storage::Keyed) && decl.relation.is_none(),
     });
     Ok(())
 }
 
 /// The store of the first of `stores`, borrowed by the query.
-fn first<'s, 'w>(stores: &'s [Option<TypedStore<'w>>]) -> Result<&'s TypedStore<'w>, EcsError> {
-    stores
-        .first()
-        .and_then(Option::as_ref)
-        .ok_or(EcsError::UnknownType)
+fn first<'s, 'w>(stores: &'s [TypedStore<'w>]) -> Result<&'s TypedStore<'w>, EcsError> {
+    stores.first().ok_or(EcsError::UnknownType)
 }
 
 /// A row read by its handle in the store: in its chunk, or by its entity in a keyed store.
@@ -159,22 +156,29 @@ impl<T: Component> RowAccess for &T {
     type Run<'r> = &'r [T];
     type Item<'r> = &'r T;
     type ReadItem<'q> = RowRef<'q, T>;
-    type Chunks<'s> = SharedChunk<'s, T>;
+    type Chunks<'s> = ReadChunk<'s, T>;
     const TYPES: usize = 1;
 
     fn declare(types: &FrozenTypes, out: &mut Vec<DataKey>) -> Result<(), EcsError> {
         declare_one::<T>(types, out, false, false)
     }
 
-    fn chunks<'s>(
-        stores: &'s [Option<TypedStore<'_>>],
-        at: ChunkAt,
-    ) -> Result<Self::Chunks<'s>, EcsError> {
-        SharedChunk::borrow(first(stores)?, at)
+    fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError> {
+        let store = first(stores)?;
+        match (store.keyed(), at.entity) {
+            // A row taken by its handle: the value of its entity, `NoComponent` without one.
+            (Some(keyed), Some(entity)) => keyed_row(keyed, entity).map(ReadChunk::Keyed),
+            // A keyed type is never walked as `&T`: the walk is refused before any chunk.
+            (Some(_), None) => Err(EcsError::NoComponent),
+            (None, _) => SharedChunk::borrow(store, at).map(ReadChunk::Present),
+        }
     }
 
     fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>> {
-        (index == 0).then(|| chunks.meta())
+        match chunks {
+            ReadChunk::Present(chunk) if index == 0 => Some(chunk.meta()),
+            _ => None,
+        }
     }
 
     fn run<'r>(
@@ -183,7 +187,11 @@ impl<T: Component> RowAccess for &T {
         _whole: bool,
         _version: u64,
     ) -> Self::Run<'r> {
-        chunks.rows(rows)
+        match chunks {
+            ReadChunk::Present(chunk) => chunk.rows(rows),
+            // Never walked by runs: refused before any chunk.
+            ReadChunk::Keyed(value) => core::slice::from_ref(*value),
+        }
     }
 
     fn item<'r>(
@@ -192,18 +200,20 @@ impl<T: Component> RowAccess for &T {
         _entity: EntityHandle,
         _version: u64,
     ) -> Self::Item<'r> {
-        // Invariant: `row < len`, the rows the walk gives (`Walker::chunk` bounds them by the
-        // rows the layout counts in the chunk and by its entities), and the storage keeps the
-        // rows of each column of a chunk equal to that count at every change of structure:
-        // the index is in the chunk. A keyed type is never walked as `&T`: the walk is
-        // refused before any chunk.
-        &chunks.chunk.rows()[row]
+        match chunks {
+            // Invariant: `row < len`, the rows the walk gives (`Walker::chunk` bounds them by
+            // the rows the layout counts in the chunk and by its entities), and the storage
+            // keeps the rows of each column of a chunk equal to that count at every change of
+            // structure: the index is in the chunk.
+            ReadChunk::Present(chunk) => &chunk.chunk.rows()[row],
+            ReadChunk::Keyed(value) => value,
+        }
     }
 
     fn finish(_chunks: &Self::Chunks<'_>, _version: u64, _first: usize, _changed: &mut u64) {}
 
     fn read<'q>(
-        stores: &'q [Option<TypedStore<'_>>],
+        stores: &'q [TypedStore<'_>],
         at: ChunkAt,
         row: usize,
         entity: EntityHandle,
@@ -223,10 +233,7 @@ impl<T: Component> RowAccess for &mut T {
         declare_one::<T>(types, out, true, false)
     }
 
-    fn chunks<'s>(
-        stores: &'s [Option<TypedStore<'_>>],
-        at: ChunkAt,
-    ) -> Result<Self::Chunks<'s>, EcsError> {
+    fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError> {
         ExclusiveChunk::borrow(first(stores)?, at)
     }
 
@@ -275,7 +282,7 @@ impl<T: Component> RowAccess for &mut T {
     }
 
     fn read<'q>(
-        stores: &'q [Option<TypedStore<'_>>],
+        stores: &'q [TypedStore<'_>],
         at: ChunkAt,
         row: usize,
         entity: EntityHandle,
@@ -295,10 +302,7 @@ impl<T: Component> RowAccess for Option<&T> {
         declare_one::<T>(types, out, false, true)
     }
 
-    fn chunks<'s>(
-        stores: &'s [Option<TypedStore<'_>>],
-        at: ChunkAt,
-    ) -> Result<Self::Chunks<'s>, EcsError> {
+    fn chunks<'s>(stores: &'s [TypedStore<'_>], at: ChunkAt) -> Result<Self::Chunks<'s>, EcsError> {
         let store = first(stores)?;
         if let Some(keyed) = store.keyed() {
             return Ok(OptionalChunk::Keyed(KeyedRead(keyed)));
@@ -347,7 +351,7 @@ impl<T: Component> RowAccess for Option<&T> {
     fn finish(_chunks: &Self::Chunks<'_>, _version: u64, _first: usize, _changed: &mut u64) {}
 
     fn read<'q>(
-        stores: &'q [Option<TypedStore<'_>>],
+        stores: &'q [TypedStore<'_>],
         at: ChunkAt,
         row: usize,
         entity: EntityHandle,
@@ -377,7 +381,7 @@ macro_rules! row_access_tuple {
             }
 
             fn chunks<'s>(
-                stores: &'s [Option<TypedStore<'_>>],
+                stores: &'s [TypedStore<'_>],
                 at: ChunkAt,
             ) -> Result<Self::Chunks<'s>, EcsError> {
                 let mut rest = stores;
@@ -433,7 +437,7 @@ macro_rules! row_access_tuple {
             }
 
             fn read<'q>(
-                stores: &'q [Option<TypedStore<'_>>],
+                stores: &'q [TypedStore<'_>],
                 at: ChunkAt,
                 row: usize,
                 entity: EntityHandle,

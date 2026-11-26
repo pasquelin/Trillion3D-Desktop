@@ -439,8 +439,9 @@ impl<'w> SystemNeed for Random<'w> {
 }
 
 /// The step at which a system asks to be called back (docs/design/ecs.md §3.6): its plan
-/// gives no block before it, unless a type it reads moved. A step is the number of the steps
-/// the world opened (`World::steps_opened`). A run that does not ask again has no deadline.
+/// gives no block before it, unless a type it reads moved. A step is the number of the step of
+/// the world (`World::steps_opened`), which the systems run alone never move. A run that does
+/// not ask again has no deadline.
 pub struct WakeAt<'w> {
     cell: &'w AtomicU64,
     now: u64,

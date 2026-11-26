@@ -215,8 +215,8 @@ impl GraphWrites {
 pub(crate) struct RunVersions {
     start: AtomicU64,
     end: AtomicU64,
-    /// The steps the world opened: the number of its step, what a system called back at a
-    /// step compares with (`WakeAt`, lot L6a).
+    /// The steps of the world: the number of its step, what a system called back at a step
+    /// compares with (`WakeAt`, lot L6a). A step of a system run alone is not one of them.
     steps: AtomicU64,
 }
 
@@ -274,8 +274,10 @@ impl World {
         WorldVersion(self.version)
     }
 
-    /// The steps this world opened (`open_step`): the number of its step, counted from 1 for
-    /// the first, which a system called back at a step compares with (`WakeAt`).
+    /// The steps of this world (`open_step`): the number of its step, counted from 1 for the
+    /// first, which a system called back at a step compares with (`WakeAt`). The steps of the
+    /// systems run alone (`run_system_alone`, `TestWorld`) do not count: they never move the
+    /// step a system is called back at (amendment 24 point 13).
     pub fn steps_opened(&self) -> u64 {
         self.cells.run_versions.steps()
     }
@@ -300,6 +302,16 @@ impl World {
     /// `VersionOutOfStep` for versions that do not start after the version of the boundary,
     /// or that hold none.
     pub fn open_step(&mut self, step: VersionRange) -> Result<(), EcsError> {
+        self.open_step_counted(step, true)
+    }
+
+    /// `open_step`, the step counted among the steps of the world (`steps_opened`) or not: a
+    /// step of a system run alone is not.
+    pub(crate) fn open_step_counted(
+        &mut self,
+        step: VersionRange,
+        counted: bool,
+    ) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
@@ -318,7 +330,9 @@ impl World {
         self.step = Some(step);
         self.version = step.start.0;
         self.cells.run_versions.set(step);
-        self.cells.run_versions.steps.fetch_add(1, Ordering::AcqRel);
+        if counted {
+            self.cells.run_versions.steps.fetch_add(1, Ordering::AcqRel);
+        }
         Ok(())
     }
 

@@ -11,6 +11,10 @@ use t3dd_ecs::{
     SameBits, SystemNeeds, component_set, system,
 };
 
+use t3dd_base::{AssetId, RawHandle, StableId};
+use t3dd_ecs::{AssetHandle, AssetRef, CellKey64, MachineId, ObjectLink};
+use t3dd_reflect::Reflect;
+
 use crate::support::{Health, LISTEN, Outcome, Position, Tally, Wrapped, flock};
 
 /// A grouping that holds a writer of deferred changes: the task's lifetime, then the world's.
@@ -129,4 +133,39 @@ fn same_bits_derived_on_variants_and_parameters() {
         min: f32::from_bits(0x7FC0_0002),
         max: 1.0,
     }));
+}
+
+/// A component that holds the types of the socle a component may hold: it derives `Component`,
+/// and so `SameBits`, field by field.
+#[derive(Clone, Copy, Debug, Reflect, Component)]
+#[reflect(name = "flock.door")]
+struct Door {
+    target: ObjectLink,
+    owner: MachineId,
+    asset: AssetRef,
+    handle: AssetHandle,
+    near: CellKey64,
+    far: t3dd_ecs::CellKey128,
+}
+
+#[test]
+fn socle_types_compare_by_bits() -> Result<(), EcsError> {
+    let near = CellKey64::new(1, 2, 3, 4)?;
+    let door = |owner| Door {
+        target: ObjectLink {
+            document: StableId::from_bits(1),
+            object: StableId::from_bits(2),
+        },
+        owner: MachineId(owner),
+        asset: AssetRef(AssetId::from_bits(3)),
+        handle: AssetHandle::from_raw(RawHandle::new(4, core::num::NonZeroU32::MIN)),
+        near,
+        far: near.widen(),
+    };
+    assert!(door(1).same_bits(&door(1)));
+    assert!(!door(1).same_bits(&door(2)));
+    let door = door(1);
+    assert_eq!(<Door as Component>::DECL.desc.stable_name, "flock.door");
+    let _ = (door.target, door.asset, door.handle, door.far);
+    Ok(())
 }

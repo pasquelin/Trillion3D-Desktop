@@ -6,14 +6,14 @@ use t3dd_base::HasErrorCode;
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::{AccessMode, QueryState};
 use t3dd_ecs::{
-    AccessKey, Activation, Component, DeferredWriter, EcsError, Query, ReflectedValues,
+    AccessKey, Activation, Component, DeferredWriter, EcsError, EventInbox, Query, ReflectedValues,
     ResourceRead, SystemDecl, SystemSetup, WakeAt, codes, conflicts, system,
 };
 use t3dd_tasks::NodeRank;
 
 use crate::support::{
     ADVANCE, ANNOUNCE, Clock, GREET, HEAL, Health, LISTEN, Outcome, Position, STEER, Speed, Tally,
-    WRAP, flock, populate,
+    WRAP, Wrapped, flock, populate,
 };
 
 #[system(module = "flock")]
@@ -21,6 +21,11 @@ fn twice(_moved: Query<'_, &mut Position>, _seen: Query<'_, &Position>) {}
 
 #[system(module = "flock")]
 fn two_writers(_first: &mut DeferredWriter<'_>, _second: &mut DeferredWriter<'_>) {}
+
+#[system(module = "flock")]
+fn hear_twice(mut first: EventInbox<'_, Wrapped>, mut second: EventInbox<'_, Wrapped>) {
+    let _ = (first.for_each(|_| ()), second.for_each(|_| ()));
+}
 
 #[system(module = "flock")]
 fn on_the_clock(clock: ResourceRead<'_, Clock>) {
@@ -84,6 +89,14 @@ fn contradicting_accesses_are_refused_with_both_named() -> Outcome {
     assert_eq!(
         refused.map(|error| error.code()),
         Some(codes::ACCESS_CONTRADICTION)
+    );
+    // Two inboxes of one type of event would share one reader: the second would see nothing.
+    assert_eq!(
+        built(&world, &HEAR_TWICE).err(),
+        Some(EcsError::AccessContradiction {
+            system: "flock.hear_twice",
+            ty: "flock.wrapped",
+        })
     );
     assert!(matches!(
         built(&world, &TWO_WRITERS),

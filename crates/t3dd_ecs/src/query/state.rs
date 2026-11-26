@@ -135,6 +135,12 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         }
         for (at, wanted) in data.iter().enumerate() {
             let decl = types.decl(wanted.key)?;
+            if decl.relation.is_some() {
+                return Err(refused(
+                    wanted.key,
+                    "a link between entities is not read by a query: it lives in the store of its relation; filter by `With`, or read the relation",
+                ));
+            }
             if wanted.keyed && wanted.write {
                 return Err(refused(
                     wanted.key,
