@@ -24,22 +24,15 @@ use crate::decl::{
     DefaultOrigin, DefaultRule, GroupName, MachineRule, OnlyIn, ReloadTarget, Selects, SettingDecl,
     Source, TakesEffect, Writer,
 };
-use crate::file::{FORMAT, KeptEntries, write_player_file};
+use crate::file::{AUTO, FORMAT, KeptEntries, SELECT, VALUES, write_player_file};
 use crate::index::{DeclIndex, SettingKey};
 use crate::registry::SettingsRegistry;
 use crate::registry::kind::{ScalarKind, Shape};
 use crate::source::{EntryValue, SourceEntry, SourceSnapshot, ValueOrigin};
 use crate::value::SettingValue;
 
-/// The value of a derived default in a file: the rule at this position.
-const AUTO: &str = "auto";
-
-/// The section of a file that gives values, and the one that gives the selectors.
-const VALUES: &str = "values";
-const SELECT: &str = "select";
-
 /// The texts a schema keeps from the form it replaces: its description and its unit.
-const KEPT_TEXTS: [&str; 2] = ["description", "x-t3dd-unit"];
+const KEPT_TEXTS: &[&str] = &["description", "x-t3dd-unit"];
 
 /// The schema of the settings, in its two forms, made once.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -392,7 +385,7 @@ fn entry_of(decl: &SettingDecl, name: &str) -> Value {
 /// Copies into `into` the description and the unit of `from`, when `from` has them.
 fn keep_texts(from: &Value, into: &mut Value) {
     if let Value::Object(into) = into {
-        for key in KEPT_TEXTS {
+        for &key in KEPT_TEXTS {
             if let Some(text) = from.get(key) {
                 into.insert(key.to_owned(), text.clone());
             }

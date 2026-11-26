@@ -114,9 +114,94 @@ fn accepted_declaration_writes_its_parts() -> Result<(), String> {
 }
 
 #[test]
+fn constants_and_texts_of_defaults_and_bounds_are_written() -> Result<(), String> {
+    let input: DeriveInput = parse_quote! {
+        #[settings(domain = "kit", group = none)]
+        struct KitSettings {
+            /// Integers bounding a float, a default of operators.
+            #[reflect(range(0..=4), unit = "ratio")]
+            #[setting(default = 1.0 / 8.0, machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            share: f32,
+            /// A bound named by a path, a negative bound.
+            #[reflect(range(-2..=t3dd_kit::MOST), unit = "none")]
+            #[setting(default = Some(t3dd_kit::MOST), machine = none,
+                      origin = "reasoning: a test", sources = "project", writer = author)]
+            depth: Option<i32>,
+            /// A default a constant may not hold, bounded by a length.
+            #[reflect(length(1..=MOST_BYTES))]
+            #[setting(default = String::from("kit"), machine = none,
+                      origin = "reasoning: a test", sources = "project", writer = author)]
+            label: String,
+            /// A value of a type outside the language's numbers: no constant of its bounds.
+            #[reflect(range(1..=8), unit = "none")]
+            #[setting(default = Steps(2), machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            steps: Steps,
+            /// A rate: no range declared (the check of its set bounds it), no constant of its
+            /// bounds.
+            #[reflect(unit = "Hz")]
+            #[setting(default = Rate::new(60, 1), machine = none, origin = "reasoning: a test",
+                      sources = "project", writer = author)]
+            rate: Rate,
+            /// A list bounded by a length of two numbers.
+            #[reflect(range(0..=9), length(0..=4), unit = "none")]
+            #[setting(default = SettingList::of(&[1_u8]), machine = none,
+                      origin = "reasoning: a test", sources = "project", writer = author)]
+            marks: SettingList<u8>,
+        }
+    };
+    let code = written(&input)?;
+    syn::parse_str::<syn::File>(&code).map_err(|error| format!("{error}: {code}"))?;
+    for part in [
+        "const MARKS_LENGTH : :: core :: ops :: RangeInclusive < u32 > = :: core :: ops :: \
+         RangeInclusive :: new (0 , 4) ;",
+        "const MARKS_RANGE : :: core :: ops :: RangeInclusive < u8 > = :: core :: ops :: \
+         RangeInclusive :: new (0 , 9) ;",
+        "const SHARE_DEFAULT : f32 = 1.0 / 8.0 ;",
+        "const SHARE_RANGE : :: core :: ops :: RangeInclusive < f32 > = :: core :: ops :: \
+         RangeInclusive :: new (0.0 , 4.0) ;",
+        "const DEPTH_DEFAULT : Option < i32 > = Some (t3dd_kit :: MOST) ;",
+        "const DEPTH_RANGE : :: core :: ops :: RangeInclusive < i32 > = :: core :: ops :: \
+         RangeInclusive :: new (- 2 , (t3dd_kit :: MOST) as i32) ;",
+        "const STEPS_DEFAULT : Steps = Steps (2) ;",
+        "const LABEL_LENGTH : :: core :: ops :: RangeInclusive < u32 > = :: core :: ops :: \
+         RangeInclusive :: new (1 , MOST_BYTES) ;",
+        "default : & [\"1.0/8.0\"] , range : :: core :: option :: Option :: Some (:: \
+         t3dd_settings :: BoundTexts { least : \"0\" , greatest : \"4\" })",
+        "least : \"-2\" , greatest : \"t3dd_kit::MOST\"",
+        "default : & [\"String::from(\\\"kit\\\")\"] , range : :: core :: option :: Option :: \
+         None , length : :: core :: option :: Option :: Some (:: t3dd_settings :: BoundTexts { \
+         least : \"1\" , greatest : \"MOST_BYTES\" })",
+        "const DECL_TEXTS : & 'static [:: t3dd_settings :: SettingTexts]",
+        "fn texts (& self) -> & 'static [:: t3dd_settings :: SettingTexts] { Self :: DECL_TEXTS }",
+        "label : String :: from (\"kit\")",
+    ] {
+        holds(&code, part)?;
+    }
+    for absent in [
+        "LABEL_DEFAULT",
+        "LABEL_RANGE",
+        "STEPS_RANGE",
+        "SHARE_LENGTH",
+        "STEPS_LENGTH",
+        "RATE_RANGE",
+        "RATE_LENGTH",
+        "RATE_DEFAULT",
+    ] {
+        if count(&code, absent) != 0 {
+            return Err(format!("`{absent}` is written: {code}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn default_exists_once() -> Result<(), String> {
-    // Each default is a value no other part of the expansion writes: it is found once, in
-    // the starting value of the set, which `Default` and the registry's `new_default` call.
+    // Each default is a value no other part of the expansion writes as code: it is found
+    // once, in the constant of the default that the starting value reads (a fixed value), or
+    // in the starting value (a value by host), which `Default` and the registry's
+    // `new_default` call; and once as text, in the texts of the declaration.
     let input: DeriveInput = parse_quote! {
         #[settings(domain = "kit", group = none)]
         struct KitSettings {
@@ -146,8 +231,19 @@ fn default_exists_once() -> Result<(), String> {
     };
     let code = written(&input)?;
     for value in ["4321", "7001", "7002", "6543"] {
-        if count(&code, value) != 1 {
+        let as_text = format!("\"{value}\"");
+        if count(&code, value) != 2 || count(&code, &as_text) != 1 {
             return Err(format!("the default `{value}` is not written once: {code}"));
+        }
+    }
+    holds(&code, "const FIXED_DEFAULT : u32 = 4321 ;")?;
+    holds(&code, "fixed : KitSettings :: FIXED_DEFAULT")?;
+    holds(&code, "const LEVEL_DEFAULT : u32 = 6543 ;")?;
+    // A default by host holds two values, a derived one a rule on the machine: neither has a
+    // constant.
+    for absent in ["BY_HOST_DEFAULT", "DERIVED_DEFAULT"] {
+        if count(&code, absent) != 0 {
+            return Err(format!("`{absent}` is written: {code}"));
         }
     }
     // The rule is named once, in the declaration; the starting value runs it from there.
@@ -187,7 +283,7 @@ fn default_exists_once() -> Result<(), String> {
     // The setting per key starts every key at its default, and is read and written by key.
     holds(
         &code,
-        "level : :: t3dd_settings :: KeyedSetting :: new (6543)",
+        "level : :: t3dd_settings :: KeyedSetting :: new (KitSettings :: LEVEL_DEFAULT)",
     )?;
     holds(&code, "name : \"kit.level.*\"")?;
     holds(
@@ -796,6 +892,36 @@ fn set_shapes_refused() -> Result<(), String> {
             },
             "the field `Decl` would make the constant `DECL`, which holds the declaration of \
              the set",
+        ),
+        (
+            parse_quote! {
+                #[settings(domain = "kit", group = none)]
+                struct KitSettings {
+                    /// A setting whose default has a constant.
+                    #[setting(default = true, machine = none, origin = "reasoning: a test",
+                              sources = "project", writer = author)]
+                    flag: bool,
+                    /// Named like the constant of the default of the other.
+                    #[setting(default = true, machine = none, origin = "reasoning: a test",
+                              sources = "project", writer = author)]
+                    flag_default: bool,
+                }
+            },
+            "`KitSettings::FLAG_DEFAULT` would hold both the default of `kit.flag` and the \
+             setting `kit.flag_default`: rename the field",
+        ),
+        (
+            parse_quote! {
+                #[settings(domain = "kit", group = none)]
+                struct KitSettings {
+                    /// Named like the texts of the declaration.
+                    #[setting(default = true, machine = none, origin = "reasoning: a test",
+                              sources = "project", writer = author)]
+                    decl_texts: bool,
+                }
+            },
+            "`KitSettings::DECL_TEXTS` would hold both the texts of its declaration and the \
+             setting `kit.decl_texts`",
         ),
     ] {
         holds(&refused(&input)?, refusal)?;

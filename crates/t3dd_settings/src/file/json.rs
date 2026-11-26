@@ -449,15 +449,16 @@ fn read_string(
                         let bad = || fail(escape, "a bad \\u escape");
                         let lone = || fail(escape, "a lone surrogate");
                         let high = read_hex4(bytes, cursor + 1).ok_or_else(bad)?;
-                        cursor += 4;
+                        cursor += HEX_DIGITS;
                         if (SURROGATE_HIGH..SURROGATE_LOW).contains(&high) {
-                            // A pair of surrogates: the low one must follow.
-                            let low = (bytes.get(cursor + 1..cursor + 3) == Some(b"\\u"))
-                                .then(|| read_hex4(bytes, cursor + 3))
+                            // A pair of surrogates: the low one must follow, a whole escape.
+                            let digits = cursor + 1 + UNICODE_ESCAPE.len();
+                            let low = (bytes.get(cursor + 1..digits) == Some(UNICODE_ESCAPE))
+                                .then(|| read_hex4(bytes, digits))
                                 .flatten()
                                 .filter(|low| (SURROGATE_LOW..SURROGATE_END).contains(low))
                                 .ok_or_else(lone)?;
-                            cursor += 6;
+                            cursor += UNICODE_ESCAPE.len() + HEX_DIGITS;
                             let code = SUPPLEMENTARY_START
                                 + ((high - SURROGATE_HIGH) << SURROGATE_BITS)
                                 + (low - SURROGATE_LOW);
@@ -478,16 +479,21 @@ fn read_string(
     }
 }
 
-/// The first high surrogate of UTF-16 (The Unicode Standard, §3.8).
+/// Fixed (standard): the first high surrogate of UTF-16 (The Unicode Standard, §3.8).
 const SURROGATE_HIGH: u32 = 0xD800;
-/// The first low surrogate, past the high ones.
+/// Fixed (standard): the first low surrogate, past the high ones (The Unicode Standard, §3.8).
 const SURROGATE_LOW: u32 = 0xDC00;
-/// Past the low surrogates.
+/// Fixed (standard): past the low surrogates (The Unicode Standard, §3.8).
 const SURROGATE_END: u32 = 0xE000;
-/// The bits each surrogate of a pair carries.
+/// Fixed (standard): the bits each surrogate of a pair carries (The Unicode Standard, §3.9).
 const SURROGATE_BITS: u32 = 10;
-/// The first code point past the basic plane, which a pair of surrogates starts from.
+/// Fixed (standard): the first code point past the basic plane, which a pair of surrogates
+/// starts from (The Unicode Standard, §3.9).
 const SUPPLEMENTARY_START: u32 = 0x1_0000;
+/// Fixed (standard): what opens the escape of a code unit in a JSON string (RFC 8259, §7).
+const UNICODE_ESCAPE: &[u8] = b"\\u";
+/// Fixed (standard): the hexadecimal digits of the escape of a code unit (RFC 8259, §7).
+const HEX_DIGITS: usize = 4;
 
 /// Copies the plain bytes `from..to` of a string: whole characters, since a run starts and
 /// ends at an ASCII quote or backslash, so nothing is checked again.
@@ -497,15 +503,18 @@ fn copy_run(text: &str, from: usize, to: usize, texts: &mut String) {
 
 /// The value of four hexadecimal digits at `at`.
 fn read_hex4(bytes: &[u8], at: usize) -> Option<u32> {
-    bytes.get(at..at + 4)?.iter().try_fold(0, |code, digit| {
-        Some((code << HEX_DIGIT_BITS) | char::from(*digit).to_digit(HEX_RADIX)?)
-    })
+    bytes
+        .get(at..at + HEX_DIGITS)?
+        .iter()
+        .try_fold(0, |code, digit| {
+            Some((code << HEX_DIGIT_BITS) | char::from(*digit).to_digit(HEX_RADIX)?)
+        })
 }
 
-/// The base of the digits of a `\u` escape.
+/// Fixed (math): the base of the digits of a `\u` escape, hexadecimal.
 const HEX_RADIX: u32 = 16;
-/// The bits one hexadecimal digit carries.
-const HEX_DIGIT_BITS: u32 = 4;
+/// Fixed (math): the bits one hexadecimal digit carries, the logarithm of its base.
+const HEX_DIGIT_BITS: u32 = HEX_RADIX.trailing_zeros();
 
 /// Marks each key written a second time in the same object, at its own place: sorted by
 /// text, then by place, the later of two equal keys is the duplicate.

@@ -11,15 +11,15 @@ use toml_edit::{ArrayOfTables, Document, DocumentMut, Item, Key, Table, TableLik
 use crate::codes;
 use crate::decl::Source;
 use crate::fact::FactValue;
-use crate::file::meaning::{AUTO, EventSink, ValueReader, ValueSyntax};
+use crate::file::meaning::{EventSink, ValueReader, ValueSyntax};
 use crate::file::merge::MergeConflict;
 use crate::file::migrate::{MigrationReport, RenamedEntry};
 use crate::file::player::{TOO_NEW, source_of, source_refusal};
 use crate::file::text::FLOAT_64_BITS;
 use crate::file::toml_text::{toml_float, toml_value};
 use crate::file::{
-    EXACT_FLOAT_INTEGER, FORMAT, FormatCheck, LineIndex, SettingsFileError, check_format,
-    exact_fact_integer, newer_format_in, unknown_name_message,
+    AUTO, EXACT_FLOAT_INTEGER, FORMAT, FormatCheck, LineIndex, SELECT, SettingsFileError, VALUES,
+    check_format, exact_fact_integer, newer_format_in, unknown_name_message,
 };
 use crate::index::{DeclIndex, Lookup, SettingKey};
 use crate::own::RegistrySettings;
@@ -31,10 +31,6 @@ use crate::value::SettingValue;
 
 /// The key of the identifier of the format.
 pub(crate) const FORMAT_KEY: &str = "format";
-/// The values.
-const VALUES: &str = "values";
-/// The choices of profiles.
-const SELECT: &str = "select";
 /// The order of the platforms, in the file of the project.
 const PLATFORMS: &str = "platforms";
 /// The key of the order, in `[platforms]`.

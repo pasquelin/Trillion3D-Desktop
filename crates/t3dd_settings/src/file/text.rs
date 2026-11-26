@@ -211,7 +211,7 @@ impl ValueVisitor for PlainVisitor {
         self.put(Plain::Text(value.to_string()));
     }
 
-    fn world_position(&mut self, value: [f64; 3]) {
+    fn world_position(&mut self, value: [f64; WORLD_AXES]) {
         self.put(Plain::List(
             value
                 .iter()
@@ -248,10 +248,15 @@ impl ValueVisitor for PlainVisitor {
     }
 }
 
-/// The width of a float of 64 bits: a world position, a number of a file of the author.
+/// Fixed (math): the axes of a position in the world, as the reflection visits it.
+const WORLD_AXES: usize = 3;
+
+/// Fixed (standard): the width of a float of 64 bits, IEEE 754 binary64: a world position, a
+/// number of a file of the author.
 pub(crate) const FLOAT_64_BITS: u8 = 64;
 
-/// The width of a float field of 32 bits: its shortest text is that of a 32-bit float.
+/// Fixed (standard): the width of a float field of 32 bits, IEEE 754 binary32: its shortest
+/// text is that of a 32-bit float.
 const FLOAT_32_BITS: u8 = 32;
 
 /// The shortest text of a finite float that reads back to the same value of its width, always

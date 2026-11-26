@@ -20,7 +20,7 @@ fn save_delay_ms(host: &mut Host) -> Result<u32, Box<dyn std::error::Error>> {
         .lent
         .service()
         .registry()
-        .current(&t3dd_settings::commands::FILE_SET, None)
+        .current(t3dd_settings::commands::FileSettings::DECL, None)
         .ok_or("the settings of the files")?;
     Ok(
         t3dd_reflect::value_as::<t3dd_settings::commands::FileSettings>(set)
@@ -471,6 +471,8 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     let delay = u64::from(save_delay_ms(&mut host)?) * NS_PER_MS;
     let set = host.run("setting.user.set", r#"{"name":"calls.count","value":"5"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
+    t3dd_journal::drain();
+    let before = t3dd_journal::newest_sequence();
     host.now = Nanos(host.now.0 + delay);
     host.settle();
     let [save] = *host.lent.service().user_saves() else {
@@ -479,7 +481,38 @@ fn the_service_stops_its_writes_without_a_place() -> Outcome {
     assert!(!save.writing);
     assert_eq!(save.due, Nanos(u64::MAX));
     assert!(host.lent.service().next_due().is_none());
+    // The journal says the stop, and why.
+    t3dd_journal::drain();
+    let mut said = Said(Vec::new());
+    t3dd_journal::read_after(
+        before,
+        &t3dd_journal::JournalFilter {
+            channel: Some("setting"),
+            ..t3dd_journal::JournalFilter::ALL
+        },
+        &mut said,
+    );
+    assert!(
+        said.0.iter().any(|message| message
+            == "the file of the player is not written, and not tried again until it changes: \
+                the place of the files of the player is not published"),
+        "{:?}",
+        said.0
+    );
     Ok(())
+}
+
+/// The messages of the records a read of the journal gives.
+struct Said(Vec<String>);
+
+impl t3dd_journal::JournalSink for Said {
+    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
+        let mut message = String::new();
+        if entry.write_message(&mut message).is_ok() {
+            self.0.push(message);
+        }
+    }
+    fn gap(&mut self, _gap: &t3dd_journal::JournalGap) {}
 }
 
 #[test]
