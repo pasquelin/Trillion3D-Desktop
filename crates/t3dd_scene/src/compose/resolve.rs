@@ -1780,9 +1780,7 @@ mod tests {
         let context = DocumentRead {
             types,
             migrations,
-            limits: DocumentLimits {
-                source_key_max_bytes: 256,
-            },
+            limits: DocumentLimits::default(),
         };
         let mut document = Document::new();
         document.read(
@@ -1875,10 +1873,7 @@ mod tests {
             sources: &shelf,
             types: &types,
             migrations: &migrations,
-            limits: ResolveLimits {
-                max_depth: 32,
-                decoded_keep_ratio: 1,
-            },
+            limits: ResolveLimits::default(),
             expanded: &[],
         };
         let mut out = Resolution::new();

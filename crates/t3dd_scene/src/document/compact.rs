@@ -6,8 +6,8 @@
 //! dead room passes its live room (the rule of a growing array, the other way round) —, the
 //! others left as they are; and, before each saving, each one that has dead room. A pass walks
 //! the entries of its buffer — the rare buffers through the auxiliary records, each knowing its
-//! object — never every object for a buffer a few objects use. The memory follows the size of the document, not the count of
-//! its edits.
+//! object — never every object for a buffer a few objects use. The memory follows the size of
+//! the document, not the count of its edits.
 //! Texts are shared between a copy and its source, so a buffer is rebuilt, never rewritten in
 //! place; the old one is kept for the next compaction.
 

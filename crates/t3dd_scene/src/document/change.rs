@@ -1649,9 +1649,7 @@ pub(crate) mod tests {
         let context = DocumentRead {
             types: &types,
             migrations: &migrations,
-            limits: DocumentLimits {
-                source_key_max_bytes: 256,
-            },
+            limits: DocumentLimits::default(),
         };
         let mut document = Document::new();
         let mut report = ReadReport::new();
@@ -1783,9 +1781,7 @@ pub(crate) mod tests {
         let context = DocumentRead {
             types: &types,
             migrations: &migrations,
-            limits: DocumentLimits {
-                source_key_max_bytes: 256,
-            },
+            limits: DocumentLimits::default(),
         };
         let mut document = Document::new();
         let mut report = ReadReport::new();

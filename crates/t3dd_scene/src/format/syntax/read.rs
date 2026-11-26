@@ -16,8 +16,8 @@ use crate::format::syntax::tree::{LoadMode, Section, SourceTree, Span32, TableKi
 use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
 use crate::format::syntax::write::is_shard_count;
 
-/// Fixed (format): the keys of the header the format reserves for a later use: kept and written again by
-/// this version, which says so (docs/design/scene.md §3.20, §3.22.2, §3.22.7).
+/// Fixed (format): the keys of the header the format reserves for a later use: kept and
+/// written again by this version, which says so (docs/design/scene.md §3.20, §3.22.2, §3.22.7).
 pub const RESERVED_HEAD_KEYS: [&str; 6] = [
     "sublayers",
     "up_axis",
