@@ -394,7 +394,7 @@ enum Shape {
     /// The three coordinates of a world position, written once all are read: at the path,
     /// or added at the end of the list at `append`.
     Position {
-        values: [f64; 3],
+        values: [f64; t3dd_math::AXES],
         count: usize,
         ranges: Ranges,
         peel: u32,
@@ -1396,7 +1396,7 @@ impl<'a> ReflectReader<'a> {
             }
             ValueKind::WorldPosition if event == ValueEvent::ListStart => {
                 Ok(Some(Shape::Position {
-                    values: [0.0; 3],
+                    values: [0.0; t3dd_math::AXES],
                     count: 0,
                     ranges: slot.ranges(),
                     peel: slot.peel,

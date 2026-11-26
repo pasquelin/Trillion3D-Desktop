@@ -450,7 +450,7 @@ impl ValueVisitor for ScalarCheck<'_> {
     }
     fn stable_id(&mut self, _value: StableId) {}
     fn entity(&mut self, _value: RawHandle) {}
-    fn world_position(&mut self, value: [f64; 3]) {
+    fn world_position(&mut self, value: [f64; t3dd_math::AXES]) {
         // A position in the world stays finite, whatever its field may hold.
         for coordinate in value {
             let checked = self.bounds.ranges.check_float(BITS_64, coordinate);
