@@ -95,6 +95,80 @@ fn every_refused_case_is_found_with_its_reason() -> Result<()> {
     Ok(())
 }
 
+/// The constants of a default or a bound of a setting are listed, each with its key and its
+/// path, for the coverage of the settings to join them to the declarations (reglages.md,
+/// amendment 19, points 7 and 16); one that is not public is not listed.
+#[test]
+fn the_setting_constants_are_listed_with_their_path() -> Result<()> {
+    let report = checked(&samples(), &["admitted.rs", "refused.rs"])?;
+    let listed: Vec<(&str, &str, &str)> = report
+        .setting_constants
+        .iter()
+        .map(|constant| {
+            (
+                constant.constant.kind.word(),
+                constant.constant.key.as_str(),
+                constant.path.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                "default",
+                "memory.budget_bytes",
+                "admitted::BUDGET_BYTES_DEFAULT"
+            ),
+            (
+                "bound",
+                "memory.budget_bytes",
+                "admitted::BUDGET_BYTES_MOST"
+            ),
+            ("default", "memory.pool_count", "admitted::Budget::POOLS"),
+        ]
+    );
+    assert!(
+        report
+            .setting_constants
+            .iter()
+            .all(|constant| constant.file == "admitted.rs" && constant.constant.line > 1)
+    );
+    Ok(())
+}
+
+/// The path of a constant in its crate, from the place of its file.
+#[test]
+fn the_path_of_a_constant_follows_its_module() {
+    let root = Path::new("/r");
+    let path = |file: &str, within: &[&str], owner: Option<&str>| {
+        super::constant_path(
+            root,
+            &root.join(file),
+            &reader::SettingConstant {
+                kind: reader::SettingConstantKind::Default,
+                key: "a.b".to_owned(),
+                name: "NAME".to_owned(),
+                line: 1,
+                within: within.iter().map(|part| (*part).to_owned()).collect(),
+                owner: owner.map(str::to_owned),
+            },
+        )
+    };
+    assert_eq!(
+        path("crates/t3dd_alloc/src/lib.rs", &[], None),
+        "t3dd_alloc::NAME"
+    );
+    assert_eq!(
+        path("crates/t3dd_alloc/src/budget/mod.rs", &["inner"], None),
+        "t3dd_alloc::budget::inner::NAME"
+    );
+    assert_eq!(
+        path("crates/t3dd_alloc/src/budget/rules.rs", &[], Some("Budget")),
+        "t3dd_alloc::budget::rules::Budget::NAME"
+    );
+}
+
 #[test]
 fn the_modules_of_tests_in_their_own_files_are_left_out() -> Result<()> {
     let root = samples().join("layout");

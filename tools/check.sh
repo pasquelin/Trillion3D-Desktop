@@ -146,12 +146,15 @@ profiling_full() {
 }
 
 # Lints, then tests, the settings as a shipped game builds them: without their default
-# features, so without the files of the author. The other steps build every crate with its
+# features, so without the files of the author; then their graph without options holds neither
+# toml_edit nor toml_parser (reglages.md, amendment 19, point 25). The other steps build every crate with its
 # default features or with all of them: the code and the tests written for that build
 # (`#[cfg(not(feature = "author-files"))]`) would never be checked.
 settings_no_default() {
     cargo clippy --package t3dd_settings --no-default-features --all-targets \
-        && cargo test --package t3dd_settings --no-default-features
+        && cargo test --package t3dd_settings --no-default-features \
+        && cargo xtask call dev.bare_graph.check --arg package t3dd_settings \
+            --arg refused toml_edit --arg refused toml_parser
 }
 
 # Runs the ignored test of the package `$1` whose whole path is `$2`, alone, and fails
@@ -263,7 +266,7 @@ step() {
             set -- with_permitted_features cargo test --workspace --exclude xtask ;;
         settings-no-default)
             description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author)"
-            shown="cargo clippy --all-targets, then cargo test, --package t3dd_settings --no-default-features"
+            shown="cargo clippy --all-targets, then cargo test, --package t3dd_settings --no-default-features; then cargo xtask call dev.bare_graph.check (t3dd_settings; toml_edit, toml_parser refused)"
             set -- settings_no_default ;;
         doc)
             description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"

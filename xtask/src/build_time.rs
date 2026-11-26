@@ -108,13 +108,6 @@ pub const CARGO_COLOR_ARGUMENT: &str = "cargo_color";
 /// The argument that carries more arguments for the measured `cargo build`.
 pub const CARGO_ARGS_ARGUMENT: &str = "cargo_args";
 
-/// Number of timed builds of a measure, unless the argument `trials` says otherwise. The build-time
-/// criterion of the project is defined on the median of five trials.
-pub const DEFAULT_TRIALS: NonZeroUsize = match NonZeroUsize::new(5) {
-    Some(trials) => trials,
-    None => panic!("the default number of trials must be at least 1"),
-};
-
 /// Cargo profile of the measured build, unless the argument `profile` says otherwise. The build-time
 /// criterion of the project is defined on the development profile.
 pub const DEFAULT_PROFILE: &str = "dev";
@@ -127,17 +120,6 @@ pub const DEFAULT_MODIFIED_CRATE: &str = "t3dd_engine";
 /// Where a measure works, under the target directory of the workspace, unless
 /// the argument `build_dir` says otherwise.
 pub const DEFAULT_BUILD_SUBDIRECTORY: &str = "xtask/build-time";
-
-/// The color Cargo writes the timed builds in, unless the argument `cargo_color`
-/// says otherwise:
-/// `never`, what a build without a terminal sees. The color of the environment (the CI sets
-/// `CARGO_TERM_COLOR=always`) then never changes what is timed.
-pub const DEFAULT_CARGO_COLOR: CargoColor = CargoColor::Never;
-
-/// The longest time a timed build may take, in seconds, unless the argument
-/// `trial_timeout_seconds` says otherwise: 0, none. A build stopped gives no figure, and the CI has the limits of its
-/// own jobs.
-pub const DEFAULT_TRIAL_TIMEOUT_SECONDS: u64 = 0;
 
 /// What names a timed build: its log is `trial-<number>`, its messages say `trial
 /// <number>`.
@@ -238,6 +220,11 @@ pub struct Options {
     pub seed: Seed,
     /// More arguments for the measured `cargo build`.
     pub cargo_arguments: Vec<String>,
+    /// The lines of its log the error of a failed build shows (`dev.build_time.failed_log_lines`).
+    pub failed_log_lines: usize,
+    /// The size of the pieces in which the end of a log is read
+    /// (`dev.build_time.log_read_chunk_bytes`).
+    pub log_read_chunk_bytes: NonZeroU64,
 }
 
 /// The arguments of `dev.build_time.measure` that ask for the measure `options` describe, every
@@ -581,7 +568,7 @@ fn measure(
     let thermal_after = provenance::thermal_state();
     Ok(Outcome {
         trials,
-        thermal_state: [thermal_before, thermal_after],
+        thermal_state: (thermal_before, thermal_after),
         units: units.len(),
         members_built: built.len(),
         dependents_built,
@@ -1246,7 +1233,7 @@ mod tests {
             cargo: &cargo,
         };
         let outcome = Outcome {
-            thermal_state: [None, None],
+            thermal_state: (None, None),
             trials: Trials::run(NonZeroUsize::MIN, |_| {
                 Ok(Trial {
                     duration: std::time::Duration::ZERO,

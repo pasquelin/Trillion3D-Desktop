@@ -31,8 +31,9 @@ const PASSED_MARK: &str = ": passed";
 /// What ends the line of a step that failed.
 const FAILED_MARK: &str = ": FAILED";
 
-/// The exit status of the script for a command line it does not understand (an unknown step).
-const SCRIPT_USAGE_STATUS: i32 = 2;
+/// The exit status of the script for a command line it does not understand (an unknown step):
+/// the status of the terminal of the commands for a call not understood, the tool's own.
+const SCRIPT_USAGE_STATUS: u8 = crate::error::EXIT_USAGE;
 
 /// The value of the setting `dev.check.shell` that asks the tool to find the shell itself: the
 /// first [`SHELL_PROGRAM`] of the `PATH`. Its default (docs/design/workspace.md, amendment 14,
@@ -48,7 +49,7 @@ const SHELL_PROGRAM: &str = "bash";
 /// it runs the script in another system, never the bash of Git. The system folder, the view of
 /// it a program of 32 bits has, and the folder of the aliases of applications. Compared without
 /// case, as the name of the launcher is, without its extension.
-const SUBSYSTEM_LAUNCHER_FOLDERS: [&str; 3] = ["system32", "sysnative", "windowsapps"];
+const SUBSYSTEM_LAUNCHER_FOLDERS: &[&str] = &["system32", "sysnative", "windowsapps"];
 
 /// What starts the line of the script that lists its default steps, between quotes.
 const DEFAULT_STEPS_LINE: &str = "default_steps=\"";
@@ -59,9 +60,6 @@ const SCRIPT_OPTION_MARK: char = '-';
 /// The word of the script that writes its help in the place of a step.
 const SCRIPT_HELP_WORD: &str = "help";
 
-/// The lines of a step kept for its entry, unless the argument `tail_lines` says otherwise.
-pub const DEFAULT_TAIL_LINES: u32 = 20;
-
 /// What `cargo test` writes when exactly one test passed: the proof that the test asked for
 /// ran.
 const ONE_PASSED: &str = "test result: ok. 1 passed";
@@ -69,12 +67,14 @@ const ONE_PASSED: &str = "test result: ok. 1 passed";
 /// The arguments of `dev.check.run`.
 #[command_args]
 #[reflect(name = "dev.check_run_args", default)]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CheckRunArgs {
     /// The steps, in their order; the default steps of `tools/check.sh` when empty.
     pub steps: Vec<String>,
-    /// The last lines of each step kept in its entry.
-    pub tail_lines: u32,
+    /// The last lines of each step kept in its entry (the setting `dev.check.tail_lines`): the
+    /// value of the project, or 20, when absent.
+    #[reflect(unit = "count(lines)")]
+    pub tail_lines: Option<u32>,
     /// The bash that runs the script (the setting `dev.check.shell`): `auto`, the first `bash`
     /// of the `PATH`, found by the tool and run by its whole path; a name without a folder,
     /// looked for the same way; or the path of a program. The value of the project, or `auto`,
@@ -83,22 +83,16 @@ pub struct CheckRunArgs {
 }
 
 impl CheckRunArgs {
-    /// The bash these arguments and the settings of the repository at `root` name.
-    fn shell(&self, root: &Path) -> std::result::Result<String, CommandError> {
+    /// The settings of the run these arguments and the project of the repository at `root`
+    /// give: the bash, and the lines kept of each step.
+    fn settings(
+        &self,
+        root: &Path,
+    ) -> std::result::Result<crate::settings::CheckSettings, CommandError> {
         let mut session = crate::settings::Session::new();
         session.give(crate::settings::CheckSettings::SHELL, self.shell.clone());
-        let held: crate::settings::CheckSettings = crate::settings::resolve(root, &session)?.set();
-        Ok(held.shell)
-    }
-}
-
-impl Default for CheckRunArgs {
-    fn default() -> Self {
-        Self {
-            steps: Vec::new(),
-            tail_lines: DEFAULT_TAIL_LINES,
-            shell: None,
-        }
+        session.give(crate::settings::CheckSettings::TAIL_LINES, self.tail_lines);
+        Ok(crate::settings::resolve(root, &session)?.set())
     }
 }
 
@@ -413,7 +407,7 @@ pub fn run_steps(
         Error::Spawn { program, source } => Error::ShellNotStarted { program, source },
         other => other,
     })?;
-    if status.code() == Some(SCRIPT_USAGE_STATUS) {
+    if status.code() == Some(i32::from(SCRIPT_USAGE_STATUS)) {
         return Err(Error::Usage(format!(
             "`{CHECK_SCRIPT}` does not understand the steps {}: `{CHECK_SCRIPT} --help` lists them",
             steps.join(", ")
@@ -505,11 +499,12 @@ pub mod commands {
         let registry = ctx.registry();
         let root = start_root()?;
         let steps = planned_steps(&root, &args.steps)?;
-        let shell = script_shell(&args.shell(&root)?, std::env::var_os("PATH").as_deref())
+        let settings = args.settings(&root)?;
+        let shell = script_shell(&settings.shell, std::env::var_os("PATH").as_deref())
             .map_err(|error| command_error(&error, STEP_FAILED))?;
         let total = events::word(steps.len());
         let mut rank = 0;
-        let tail = usize::try_from(args.tail_lines).unwrap_or(usize::MAX);
+        let tail = usize::try_from(settings.tail_lines).unwrap_or(usize::MAX);
         let run = run_steps(
             &root,
             &shell,
@@ -554,7 +549,8 @@ pub mod commands {
         // not a step refused, an unreadable script `internal`.
         let root = start_root()?;
         let steps = planned_steps(&root, &args.steps)?;
-        shell_setting(&args.shell(&root)?).map_err(|error| command_error(&error, STEP_FAILED))?;
+        shell_setting(&args.settings(&root)?.shell)
+            .map_err(|error| command_error(&error, STEP_FAILED))?;
         Ok(Plan {
             summary: format!("runs the steps {} of tools/check.sh", steps.join(", ")),
             ..Plan::default()

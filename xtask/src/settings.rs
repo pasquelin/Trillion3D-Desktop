@@ -90,7 +90,7 @@ pub struct CrateGraphSettings {
     /// The games of the workspace whose resolved graph is checked, relative to its root. A
     /// merge never takes a value typed for one call: the project alone gives one.
     #[reflect(length(0..=64), path)]
-    #[setting(default = SettingList::of(&crate::crate_graph::DEFAULT_GAME_WORKSPACES.map(String::from)),
+    #[setting(default = SettingList::of(&[String::from("examples/p1-simulation")]),
               machine = none,
               origin = "reasoning: the one game of the workspace in P1 (docs/design/workspace.md §15.12)",
               sources = "project", writer = author)]
@@ -103,7 +103,7 @@ pub struct CrateGraphSettings {
 #[settings(domain = "dev.build_time", group = none)]
 pub struct BuildTimeSettings {
     /// The color of the timed builds: `never`, what a build without a terminal sees.
-    #[setting(default = ColorChoice::of(crate::build_time::DEFAULT_CARGO_COLOR), machine = none,
+    #[setting(default = ColorChoice::Never, machine = none,
               origin = "reasoning: a measured build writes for no terminal (docs/design/workspace.md §15.5)",
               sources = "project, session", writer = author)]
     pub cargo_color: ColorChoice,
@@ -119,11 +119,33 @@ pub struct BuildTimeSettings {
 
     /// The longest time of a timed build, 0 for none.
     #[reflect(range(0..=u32::MAX), unit = "s")]
-    #[setting(default = u32::try_from(crate::build_time::DEFAULT_TRIAL_TIMEOUT_SECONDS).unwrap_or(u32::MAX),
-              machine = none,
+    #[setting(default = 0, machine = none,
               origin = "reasoning: a measure is never cut short unless asked (docs/design/workspace.md §15.5)",
               sources = "project, session", writer = author)]
     pub trial_timeout_seconds: u32,
+
+    /// The timed builds of a measure, at least 1.
+    #[reflect(range(1..=u32::MAX), unit = "count(trials)")]
+    #[setting(default = 5, machine = none,
+              origin = "reasoning: five trials give a median and its spread for the price of five builds (docs/design/workspace.md §3.4)",
+              sources = "project, session", writer = author)]
+    pub trials: u32,
+
+    /// The lines of its log that the error of a failed build shows; the whole log stays on
+    /// disk, and the error names it.
+    #[reflect(range(0..=u32::MAX), unit = "count(lines)")]
+    #[setting(default = 20, machine = none,
+              origin = "reasoning: the end of a failed build, where the compiler says why, within one screen",
+              sources = "project, session", writer = author)]
+    pub failed_log_lines: u32,
+
+    /// The size of the pieces in which the end of a log is read, from its end, until it holds
+    /// enough lines: a cost, never a result.
+    #[reflect(range(1..=u32::MAX), unit = "bytes")]
+    #[setting(default = 8_192, machine = none,
+              origin = "reasoning: a few pages of memory read once for the lines a failed build shows",
+              sources = "project, session", writer = author)]
+    pub log_read_chunk_bytes: u32,
 }
 
 /// The rule of the load the other programs may take while a bench or a series runs: one core
@@ -257,20 +279,25 @@ pub struct CheckSettings {
               origin = "reasoning: the bash the system gives, as the continuous integration runs it (docs/design/workspace.md, amendment 14, points 10 and 11)",
               sources = "project, session", writer = author)]
     pub shell: String,
+
+    /// The last lines of each step that `dev.check.run` keeps in its entry.
+    #[reflect(range(0..=u32::MAX), unit = "count(lines)")]
+    #[setting(default = 20, machine = none,
+              origin = "reasoning: the end of a step, where it says why it failed, within one screen (docs/design/workspace.md, amendment 14, point 3)",
+              sources = "project, session", writer = author)]
+    pub tail_lines: u32,
 }
 
 /// Every set of the settings of the tooling.
-pub fn sets() -> [&'static SettingSetDecl; 7] {
-    [
-        HardcodedSettings::DECL,
-        SettingsCoverageSettings::DECL,
-        CrateGraphSettings::DECL,
-        BuildTimeSettings::DECL,
-        BenchSettings::DECL,
-        ConformitySettings::DECL,
-        CheckSettings::DECL,
-    ]
-}
+pub static SETS: &[&SettingSetDecl] = &[
+    HardcodedSettings::DECL,
+    SettingsCoverageSettings::DECL,
+    CrateGraphSettings::DECL,
+    BuildTimeSettings::DECL,
+    BenchSettings::DECL,
+    ConformitySettings::DECL,
+    CheckSettings::DECL,
+];
 
 /// The values a command gives its settings: the session, in the order given.
 #[derive(Debug, Default)]
@@ -366,7 +393,7 @@ fn declaration_of<S: SettingSetValue + Reflected + Default>() -> &'static Settin
 /// does not read, or an entry of it refused, [`PROJECT_FILE_INVALID`].
 pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError> {
     let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
-    for set in sets() {
+    for set in SETS {
         builder
             .add_set(MODULE, set)
             .map_err(|error| internal(&format!("the settings of the tooling: {error}")))?;
@@ -477,8 +504,8 @@ mod tests {
     use t3dd_settings::{SettingKey, synthetic_machines};
 
     use super::{
-        BenchSettings, CheckSettings, CrateGraphSettings, HardcodedSettings, PROJECT_FILE, Session,
-        resolve, sets,
+        BenchSettings, CheckSettings, CrateGraphSettings, HardcodedSettings, PROJECT_FILE, SETS,
+        Session, resolve,
     };
     use crate::test_support::TemporaryDirectory;
 
@@ -516,6 +543,24 @@ mod tests {
         );
         assert!(resolved.is_rule(BenchSettings::LOAD_LIMIT_PERCENT));
         assert!(resolved.is_default(CheckSettings::SHELL));
+        // The values the code wrote as constants before they were settings: the same, read from
+        // the declarations (docs/design/reglages.md, amendment 19, point 2).
+        assert_eq!(check.tail_lines, 20);
+        let build_time: super::BuildTimeSettings = resolved.set();
+        assert_eq!(
+            (
+                build_time.trials,
+                build_time.failed_log_lines,
+                build_time.log_read_chunk_bytes,
+                build_time.trial_timeout_seconds
+            ),
+            (5, 20, 8_192, 0)
+        );
+        let graph: CrateGraphSettings = resolved.set();
+        assert_eq!(
+            super::texts(&graph.game_workspaces),
+            ["examples/p1-simulation"]
+        );
         Ok(())
     }
 
@@ -600,7 +645,7 @@ mod tests {
             let lacks = declaration_lacks(registry, key);
             assert!(lacks.is_empty(), "{name} lacks {lacks:?}");
         }
-        let declared: usize = sets().iter().map(|set| set.settings.len()).sum();
+        let declared: usize = SETS.iter().map(|set| set.settings.len()).sum();
         assert_eq!(ours, declared);
         for machine in synthetic_machines() {
             let mut builder = t3dd_settings::SettingsBuilder::new(
@@ -608,7 +653,7 @@ mod tests {
                 t3dd_base::HostKind::Tool,
                 t3dd_base::HostProfile::Development,
             );
-            for set in sets() {
+            for set in SETS {
                 builder.add_set(super::MODULE, set).map_err(|error| {
                     crate::error::Error::Failed {
                         message: error.to_string(),

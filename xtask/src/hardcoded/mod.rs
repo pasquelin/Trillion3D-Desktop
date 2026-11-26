@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::error::{Error, Result};
 
-pub use reader::{Refused, TestModule};
+pub use reader::{Refused, SettingConstant, TestModule};
 
 /// The extension of a file of Rust.
 const RUST_EXTENSION: &str = "rs";
@@ -33,7 +33,13 @@ const WILDCARD: char = '*';
 
 /// The names of the files whose modules lie in their own folder, as a `mod.rs` does: the root
 /// of a library and of a program.
-const MODULE_FOLDER_FILES: [&str; 3] = ["mod.rs", "lib.rs", "main.rs"];
+const MODULE_FOLDER_FILES: &[&str] = &["mod.rs", "lib.rs", "main.rs"];
+
+/// The folder of the source of a package, under which the path of a module starts.
+const SOURCE_FOLDER: &str = "src";
+
+/// What separates the parts of the path of an item of Rust.
+const PATH_SEPARATOR: &str = "::";
 
 /// The folder of the programs of a package, whose every file is the root of one.
 const PROGRAMS_FOLDER: &str = "bin";
@@ -66,6 +72,61 @@ pub struct Report {
     pub test_files: usize,
     /// The literals refused, by file, then in their order in the file.
     pub findings: Vec<Finding>,
+    /// The public constants of a default or a bound of a setting, by file, then in their order
+    /// in the file (reglages.md, amendment 19, points 7, 10 and 16).
+    pub setting_constants: Vec<ListedConstant>,
+}
+
+/// A public constant of a setting, in its file and its crate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedConstant {
+    /// The file, relative to the root, its parts separated by `/`.
+    pub file: String,
+    /// Its path in its crate: `t3dd_alloc::budget::DEFAULT_BUDGET_BYTES`.
+    pub path: String,
+    /// What the file holds there.
+    pub constant: SettingConstant,
+}
+
+/// The path of the constant `constant` of the file `file`, under `root`: the crate is the
+/// folder that holds `src`, its modules the files and folders below it (the root of a library
+/// or a program, and a `mod.rs`, add no part), then the inline modules, the type of its `impl`
+/// and its name. A file outside a `src` starts its path with its own name.
+pub fn constant_path(root: &Path, file: &Path, constant: &SettingConstant) -> String {
+    let relative: Vec<String> = file
+        .strip_prefix(root)
+        .unwrap_or(file)
+        .with_extension("")
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    let mut parts: Vec<String> = match relative.iter().position(|part| part == SOURCE_FOLDER) {
+        Some(at) => {
+            let crate_name = at
+                .checked_sub(1)
+                .and_then(|before| relative.get(before))
+                .map(|name| name.replace('-', "_"))
+                .unwrap_or_default();
+            std::iter::once(crate_name)
+                .chain(relative.iter().skip(at + 1).cloned())
+                .collect()
+        }
+        None => relative,
+    };
+    // The root of a library or a program, and a `mod.rs`, are their folder's module.
+    if parts.len() > 1
+        && parts.last().is_some_and(|last| {
+            MODULE_FOLDER_FILES
+                .iter()
+                .any(|name| name.strip_suffix(".rs") == Some(last.as_str()))
+        })
+    {
+        parts.pop();
+    }
+    parts.extend(constant.within.iter().cloned());
+    parts.extend(constant.owner.iter().cloned());
+    parts.push(constant.name.clone());
+    parts.join(PATH_SEPARATOR)
 }
 
 /// Checks the files of the repository at `root` that `options` name.
@@ -91,6 +152,18 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
         }
         report.files += 1;
         let shown = shown(root, file);
+        report
+            .setting_constants
+            .extend(
+                outcome
+                    .setting_constants
+                    .into_iter()
+                    .map(|constant| ListedConstant {
+                        file: shown.clone(),
+                        path: constant_path(root, file, &constant),
+                        constant,
+                    }),
+            );
         report
             .findings
             .extend(outcome.refused.into_iter().map(|refused| Finding {

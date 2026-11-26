@@ -249,6 +249,7 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
     assert_eq!(names, declared);
     // The commands of the design, and the one that runs an ignored test alone.
     for name in [
+        "dev.bare_graph.check",
         "dev.bench.check",
         "dev.build_time.measure",
         "dev.build_time.run_series",
@@ -540,6 +541,37 @@ fn the_hardcoded_check_answers_its_report() -> Result<()> {
     Ok(())
 }
 
+/// The graph of the settings without options holds neither `toml_edit` nor `toml_parser`, as
+/// the step `settings-no-default` checks; a package it holds, named refused, fails the call
+/// with status 1; a call without a package is refused with status 2.
+#[test]
+fn the_bare_graph_refuses_what_it_holds() -> Result<()> {
+    let tool = tool()?;
+    let clean = call(
+        &tool,
+        "dev.bare_graph.check",
+        r#"{"package": "t3dd_settings", "refused": ["toml_edit", "toml_parser"]}"#,
+    )?;
+    let answer = json(&clean.to_json(&tool.registry))?;
+    assert_eq!(exit_status(&clean), 0, "{answer}");
+    assert!(
+        answer["result"]["packages"]
+            .as_u64()
+            .is_some_and(|count| count > 1)
+    );
+    let held = call(
+        &tool,
+        "dev.bare_graph.check",
+        r#"{"package": "t3dd_settings", "refused": ["t3dd_base"]}"#,
+    )?;
+    let answer = json(&held.to_json(&tool.registry))?;
+    assert_eq!(exit_status(&held), EXIT_FAILURE, "{answer}");
+    assert_eq!(answer["result"]["found"][0], "t3dd_base");
+    let unnamed = call(&tool, "dev.bare_graph.check", r#"{"refused": ["x"]}"#)?;
+    assert_eq!(exit_status(&unnamed), EXIT_USAGE);
+    Ok(())
+}
+
 /// The dry run of `dev.check.run` refuses the words the call refuses, by the same function.
 #[test]
 fn the_dry_run_refuses_what_the_call_refuses() -> Result<()> {
@@ -821,6 +853,14 @@ fn the_replay_of_a_measure_is_a_call_the_tool_accepts() -> Result<()> {
         trial_timeout: std::num::NonZeroU64::new(30),
         seed: Seed::None,
         cargo_arguments: vec!["--package".to_owned(), "leaf".to_owned()],
+        failed_log_lines: usize::try_from(
+            crate::settings::BuildTimeSettings::default().failed_log_lines,
+        )
+        .unwrap_or(usize::MAX),
+        log_read_chunk_bytes: std::num::NonZeroU64::new(u64::from(
+            crate::settings::BuildTimeSettings::default().log_read_chunk_bytes,
+        ))
+        .unwrap_or(std::num::NonZeroU64::MIN),
     };
     let arguments = replay_arguments(&options, "target/b", None);
     assert_eq!(arguments["mode"], "incremental");

@@ -63,6 +63,11 @@ pub struct CoverageReport {
     /// exist in the workspace.
     #[reflect(untrusted)]
     pub game_said: String,
+    /// The public constants of a default or a bound of a setting, not joined to the
+    /// declarations of the game while it does not exist: `<key> (<kind>) <- <path>
+    /// (<file>:<line>)`.
+    #[reflect(untrusted)]
+    pub unverified_setting_constants: Vec<String>,
     /// The file of the dated report written, relative to the root of the repository.
     #[reflect(untrusted)]
     pub report: String,
@@ -81,7 +86,7 @@ pub mod commands {
     use crate::error::Error;
     use crate::settings::{self, PROJECT_FILE_INVALID, SettingsCoverageSettings};
     use crate::settings_coverage::{
-        self as coverage, GAME_POINT, REPORT_POINT, TEST_POINT, game_point,
+        self as coverage, CONSTANTS_POINT, GAME_POINT, REPORT_POINT, TEST_POINT, game_point,
     };
 
     t3dd_base::error_code!(
@@ -133,7 +138,23 @@ pub mod commands {
         let point = game_point(&root, &args.game).map_err(|error| incomplete(&error));
         done(GAME_POINT, point.is_ok());
         let point = point?;
-        let report = coverage::report_of(&stamp, &args.game, test_passed, &test_printed, &point);
+        let constants =
+            crate::hardcoded::check(&root, &crate::commands::hardcoded::options(&resolved))
+                .map_err(|error| incomplete(&error))
+                .and_then(|found| {
+                    coverage::constants_point(&root, &args.game, &found.setting_constants)
+                        .map_err(|error| incomplete(&error))
+                });
+        done(CONSTANTS_POINT, constants.is_ok());
+        let unverified = constants?;
+        let report = coverage::report_of(
+            &stamp,
+            &args.game,
+            test_passed,
+            &test_printed,
+            &point,
+            &unverified,
+        );
         let folder = root.join(settings::dated(&held.report_dir, &stamp));
         let written =
             coverage::write_report(&root, &folder, &report).map_err(|error| incomplete(&error));
@@ -145,6 +166,7 @@ pub mod commands {
             test_printed,
             game: args.game.clone(),
             game_said: point.said(),
+            unverified_setting_constants: unverified,
             report: crate::build_time::series::shown_result(&written, &root),
         };
         if result.passed {

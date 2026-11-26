@@ -19,7 +19,7 @@ use super::manifest::Package;
 use super::violation::Violation;
 
 /// The names of a file that pins a compiler.
-const TOOLCHAIN_FILE_NAMES: [&str; 2] = ["rust-toolchain.toml", "rust-toolchain"];
+const TOOLCHAIN_FILE_NAMES: &[&str] = &["rust-toolchain.toml", "rust-toolchain"];
 
 /// Extension of a Rust source.
 const RUST_EXTENSION: &str = "rs";

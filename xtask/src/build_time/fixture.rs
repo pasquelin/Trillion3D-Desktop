@@ -3,7 +3,7 @@
 
 use std::num::NonZeroUsize;
 
-use super::{DEFAULT_CARGO_COLOR, DEFAULT_PROFILE, Measure, Options, Seed};
+use super::{DEFAULT_PROFILE, Measure, Options, Seed};
 use crate::error::Result;
 use crate::test_support::{TemporaryDirectory, commit, package_manifest};
 use crate::workspace::Workspace;
@@ -64,8 +64,9 @@ pub(super) fn described(directory: &TemporaryDirectory) -> Result<Workspace> {
 }
 
 /// The options of a measure of the fixture: one trial, the leaf crate `leaf`, the
-/// defaults for the rest.
+/// defaults for the rest, those of the settings read from their declarations.
 pub(super) fn options(measure: Measure) -> Options {
+    let settings = crate::settings::BuildTimeSettings::default();
     Options {
         measure,
         trials: NonZeroUsize::MIN,
@@ -74,9 +75,12 @@ pub(super) fn options(measure: Measure) -> Options {
         allow_dependents: false,
         build_directory: None,
         keep_build_directory: false,
-        cargo_color: DEFAULT_CARGO_COLOR,
+        cargo_color: settings.cargo_color.color(),
         trial_timeout: None,
         seed: Seed::None,
         cargo_arguments: Vec::new(),
+        failed_log_lines: usize::try_from(settings.failed_log_lines).unwrap_or(usize::MAX),
+        log_read_chunk_bytes: std::num::NonZeroU64::new(u64::from(settings.log_read_chunk_bytes))
+            .unwrap_or(std::num::NonZeroU64::MIN),
     }
 }

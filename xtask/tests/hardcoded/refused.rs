@@ -33,7 +33,9 @@ fn filled() -> [u8; 8] { // refused: literal-array-length
 }
 
 fn shifted(value: u32) -> u32 {
-    value >> 3 // refused: literal-in-expression
+    // A width written in decimal is structure (reglages.md, amendment 19, point 1); the value
+    // shifted is not.
+    (value >> 3) + (5 << value) // refused: literal-in-expression
 }
 
 fn negative() -> i32 {
@@ -88,3 +90,31 @@ fn generic<const N: usize = 3>() {} // refused: literal-in-expression
 fn hexadecimal_without_bits(value: u32) -> u32 {
     value + 0xFF // refused: literal-in-expression
 }
+
+/// The body of a macro is read: a limit written in a macro is a number like another.
+macro_rules! doubled {
+    ($value:expr) => {
+        $value * 2 // refused: literal-in-expression
+    };
+}
+
+/// A body that does not read as Rust is read token by token: every number in it is refused.
+macro_rules! odd {
+    ($($name:ident)+) => {
+        $( $name = 40 ; )+ => => // refused: literal-in-expression
+    };
+}
+
+fn not_only_structure(bytes: &[u8], value: u32, step: usize) -> u32 {
+    let strided = bytes[step * 3]; // refused: literal-in-expression
+    let masked = value & 255; // refused: literal-in-expression
+    let shifted = 3 << value; // refused: literal-in-expression
+    let digit = 'a'.to_digit(16 + 1); // refused: literal-in-expression
+    u32::from(strided) + masked + shifted + digit.unwrap_or(0)
+}
+
+/// Setting default (memory.private): a constant of a default that no other crate can read.
+const PRIVATE_DEFAULT: u32 = 12; // refused: setting-constant-not-public
+
+/// Setting default (): a constant of a default that names no setting.
+pub const NAMELESS_DEFAULT: u32 = 13; // refused: fixed-constant-without-kind

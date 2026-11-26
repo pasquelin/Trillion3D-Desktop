@@ -37,11 +37,6 @@ use self::manifest::Package;
 use self::read::Declarations;
 pub use self::violation::Violation;
 
-/// The games of the workspace whose graph is checked, relative to the workspace root: the
-/// default of the setting `dev.crate_graph.game_workspaces` (`crate::settings`), the only game
-/// of the workspace in P1.
-pub const DEFAULT_GAME_WORKSPACES: [&str; 1] = ["examples/p1-simulation"];
-
 /// What the check is given beyond the workspace: the values of its settings, resolved by the
 /// registry of the settings of the tooling (`docs/design/workspace.md`, §15.12), or, for a
 /// test, their defaults.
@@ -52,9 +47,16 @@ pub struct Settings {
 }
 
 impl Default for Settings {
+    /// The defaults of the settings, read from their declaration
+    /// (`crate::settings::CrateGraphSettings`).
     fn default() -> Self {
         Self {
-            game_workspaces: DEFAULT_GAME_WORKSPACES.map(PathBuf::from).to_vec(),
+            game_workspaces: crate::settings::texts(
+                &crate::settings::CrateGraphSettings::default().game_workspaces,
+            )
+            .into_iter()
+            .map(PathBuf::from)
+            .collect(),
         }
     }
 }

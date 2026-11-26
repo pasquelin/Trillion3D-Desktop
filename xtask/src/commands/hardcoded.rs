@@ -26,7 +26,7 @@ pub struct HardcodedArgs {
 
 impl HardcodedArgs {
     /// The values these arguments give the settings.
-    fn session(&self) -> Session {
+    pub fn session(&self) -> Session {
         let mut session = Session::new();
         session.give(
             HardcodedSettings::ALLOWED_LITERALS,
@@ -43,7 +43,7 @@ impl HardcodedArgs {
 }
 
 /// The options of the check, from its settings.
-fn options(resolved: &Resolved) -> Options {
+pub fn options(resolved: &Resolved) -> Options {
     let held: HardcodedSettings = resolved.set();
     Options {
         paths: settings::texts(&held.paths),
@@ -72,6 +72,28 @@ pub struct LiteralEntry {
     pub reason: String,
 }
 
+/// A public constant of the default or a bound of a setting (reglages.md, amendment 19, points
+/// 7, 10 and 16).
+#[command_result]
+#[reflect(name = "dev.hardcoded_setting_constant", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SettingConstantEntry {
+    /// The file, relative to the root of the repository.
+    #[reflect(untrusted)]
+    pub file: String,
+    /// The line of its name, from 1.
+    pub line: u32,
+    /// `default` or `bound`.
+    #[reflect(trusted)]
+    pub kind: String,
+    /// The setting its documentation names.
+    #[reflect(untrusted)]
+    pub key: String,
+    /// Its path in its crate.
+    #[reflect(untrusted)]
+    pub path: String,
+}
+
 /// What `dev.hardcoded.check` found.
 #[command_result]
 #[reflect(name = "dev.hardcoded_report", default)]
@@ -85,6 +107,9 @@ pub struct HardcodedReport {
     pub test_files: u32,
     /// The literals refused, by file, then in their order in the file.
     pub refused: Vec<LiteralEntry>,
+    /// The public constants of a default or a bound of a setting, which the coverage of the
+    /// settings joins to the declarations.
+    pub setting_constants: Vec<SettingConstantEntry>,
 }
 
 impl HardcodedReport {
@@ -95,6 +120,11 @@ impl HardcodedReport {
             passed: report.findings.is_empty(),
             files: count(report.files),
             test_files: count(report.test_files),
+            setting_constants: report
+                .setting_constants
+                .iter()
+                .map(SettingConstantEntry::of)
+                .collect(),
             refused: report
                 .findings
                 .into_iter()
@@ -106,6 +136,19 @@ impl HardcodedReport {
                     reason: finding.refused.reason.to_owned(),
                 })
                 .collect(),
+        }
+    }
+}
+
+impl SettingConstantEntry {
+    /// The entry of `listed`.
+    pub fn of(listed: &crate::hardcoded::ListedConstant) -> Self {
+        Self {
+            file: listed.file.clone(),
+            line: u32::try_from(listed.constant.line).unwrap_or(u32::MAX),
+            kind: listed.constant.kind.word().to_owned(),
+            key: listed.constant.key.clone(),
+            path: listed.path.clone(),
         }
     }
 }
@@ -131,14 +174,16 @@ pub mod commands {
     /// Check that the code of the engine holds no value of behaviour written as a literal.
     ///
     /// Reads, with `syn`, every file of Rust under `dev.hardcoded.paths` (by default
-    /// `crates/*/src`), the code of tests left out, and refuses every numeric literal in the
-    /// position of an expression that the rule does not admit: outside the attributes, the
-    /// constants whose documentation starts with `Fixed (<kind>):` and a reason (`math`,
-    /// `format`, `standard`, `structure`), the list `dev.hardcoded.allowed_literals` (by
-    /// default 0 and 1), and a literal in binary or hexadecimal that is an operand of an
-    /// operation on bits. Fails with `dev.hardcoded.literals_refused`, each literal in the
-    /// result with its file, line, column and reason; with `dev.hardcoded.read_failed` when a
-    /// file does not read as Rust.
+    /// `crates/*/src`), the code of tests left out and the bodies of `macro_rules!` read, and
+    /// refuses every numeric literal in the position of an expression that the rule does not
+    /// admit: outside the attributes, the constants whose documentation starts with
+    /// `Fixed (<kind>):` and a reason (`math`, `format`, `standard`, `structure`), the public
+    /// constants `Setting default (<key>):` and `Setting bound (<key>):` (listed in the
+    /// result), the list `dev.hardcoded.allowed_literals` (by default 0 and 1), what is only
+    /// structure (an index, the shift of an operation on bits, the base of a conversion), and a
+    /// literal in binary or hexadecimal that is an operand of an operation on bits. Fails with
+    /// `dev.hardcoded.literals_refused`, each literal in the result with its file, line, column
+    /// and reason; with `dev.hardcoded.read_failed` when a file does not read as Rust.
     #[command(name = "dev.hardcoded.check", effect = observe, phase = immediate,
               scope = global, idempotent, errors(LITERALS_REFUSED, READ_FAILED, PROJECT_FILE_INVALID),
               example(args = r#"{"paths": ["crates/t3dd_base/src"]}"#))]

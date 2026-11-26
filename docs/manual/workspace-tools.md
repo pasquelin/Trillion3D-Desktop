@@ -18,6 +18,7 @@ of the workspace in one go.
 | `dev.math_usage.measure` | read which public elements of the maths crate each crate of the engine names |
 | `dev.hardcoded.check` | check that the code of the engine holds no value of behaviour written as a literal |
 | `dev.settings_coverage.check` | check the coverage of the settings, and write its dated report |
+| `dev.bare_graph.check` | check that a package built without its default features links none of the packages refused |
 | `dev.check.run` | run steps of `tools/check.sh` and answer one entry per step |
 | `dev.ignored_test.run` | run one ignored test alone, and fail unless it ran |
 | `dev.crate_skeleton.create` | make the crates of `tools/crates.tsv` that do not exist yet, empty |
@@ -77,7 +78,7 @@ each, `<topic> <field>=<value>…`:
 | `dev.bench.waiting` | `waited_seconds`, `load_percent`, `limit_percent` | a series waits for a quiet machine |
 | `dev.bench.project_done` | `project`, `projects`, `verdict` (0 verified, 1 not verified, 2 failed) | a project of `bench/` was checked |
 | `dev.check.step_done` | `step`, `steps` (the steps of the run, the default ones counted when none is named), `passed` (1 or 0), `milliseconds` | a step of `tools/check.sh` ended |
-| `dev.settings_coverage.step_done` | `point` (1 the test, 2 the game, 3 the report), `passed` (1 or 0) | a point of the coverage of the settings ended |
+| `dev.settings_coverage.step_done` | `point` (1 the test, 2 the game, 3 the constants of settings, 4 the report), `passed` (1 or 0) | a point of the coverage of the settings ended |
 
 ## The settings of the tooling
 
@@ -114,9 +115,13 @@ format = "t3dd.settings.v1"
 | `dev.build_time.cargo_color` | the color of the timed builds | `never` | project, session |
 | `dev.build_time.results_dir` | the folder of the files of a series | `bench/resultats/brut/temps-de-build/<date>/` | project, session |
 | `dev.build_time.trial_timeout_seconds` | the longest time of a timed build, `0` for none | `0` | project, session |
+| `dev.build_time.trials` | the timed builds of a measure, at least 1 | `5` | project, session |
+| `dev.build_time.failed_log_lines` | the lines of its log the error of a failed build shows | `20` | project, session |
+| `dev.build_time.log_read_chunk_bytes` | the pieces in which the end of a log is read: a cost, never a result | `8192` | project, session |
 | `dev.bench.*` | the machine side of a series and of the benches (see [Run a series](#run-a-series-devbuild_timerun_series)) | those of the benches | project, session |
 | `dev.conformity.threads` | the threads of `dev.conformity.check`, `0` for one per core | `0` | project, session |
 | `dev.check.shell` | the bash that runs `tools/check.sh` | `auto` | project, session |
+| `dev.check.tail_lines` | the last lines of each step `dev.check.run` keeps | `20` | project, session |
 
 `<date>` in a folder stands for the date of the call, in UTC, so that each call writes a folder
 of its own. `dev.bench.load_limit_percent` takes `auto`, in any source, for its rule. The
@@ -155,7 +160,7 @@ envelope in a file, redirect standard output.
 | Argument | Meaning | Default |
 |----------|---------|---------|
 | `mode` | the measure: `cold`, `incremental`, `no_change` or `fresh_tree` | required |
-| `trials` | number of timed builds, a whole number, at least 1 | `5` |
+| `trials` | number of timed builds, a whole number, at least 1 (the setting `dev.build_time.trials`) | `5` |
 | `profile` | Cargo profile of the measured build | `dev` |
 | `modified_crate` | crate changed before each trial; `incremental` only | `t3dd_engine` |
 | `allow_dependents` | accept a modified crate that other crates depend on; `incremental` only | `false` |
@@ -169,7 +174,7 @@ envelope in a file, redirect standard output.
 Notes on the arguments:
 
 - An argument the command does not take is refused, and so is a value of the wrong type.
-- `cargo_color` and `trial_timeout_seconds` are settings: left out, each takes the value of
+- `trials`, `cargo_color` and `trial_timeout_seconds` are settings: left out, each takes the value of
   the project file, or its default (see
   [The settings of the tooling](#the-settings-of-the-tooling)).
 - A text may not be empty.
@@ -910,10 +915,28 @@ in the position of an expression, but:
   const FORMAT_VERSION: u32 = 3;
   ```
 
+- in a public constant whose documentation starts with `Setting default (<key>):` or
+  `Setting bound (<key>):`, `<key>` the name of the setting: the default or a bound of a setting
+  of a crate the settings registry cannot reach (the foundation under `t3dd_settings`), or of a
+  setting of the build, which the declaration of the setting reads. The check lists these
+  constants, with their key and their path in their crate (`setting_constants` in the result),
+  for the coverage of the settings to join them to the declarations; one that is not public is
+  refused (`setting-constant-not-public`). A constant `Fixed (<kind>):` of a limit of the
+  structure, a format or a standard may be named in the attributes of a setting
+  (`#[reflect(range(2..=MOST_GRAPHS))]`, `#[setting(default = MOST_GRAPHS)]`): its value is
+  written once, in the constant. A default or a bound of any other setting is written only in
+  its declaration, never in a constant;
 - a literal of `dev.hardcoded.allowed_literals` (`0` and `1` by default), whatever its suffix,
   `0.0` and `1.0` with them; `-1` is the value `-1`;
-- a literal written in binary or hexadecimal (`0xFF00`, `0b100`) that is an operand of an
-  operation on bits (`&`, `|`, `^`, `<<`, `>>`, `!`, and their assignments), through
+- what is only structure, even written in decimal: the index between brackets (`b[8]`), a bound
+  of the range given there (`&b[4..12]`), the field of a tuple (`t.0`); the shift of an
+  operation on bits (`x >> 32`, `1 << 8`, `x <<= 4`); the base of a conversion of a number
+  (`u64::from_str_radix(s, 16)`, `char::from_digit(d, 10)`, `c.to_digit(10)`,
+  `c.is_digit(16)`). A number inside a computation there is not structure (`b[i * 3]`: the `3`
+  is refused). The number of bits or bytes of a type is written by its constant (`u64::BITS`,
+  `size_of::<u64>()`);
+- a literal written in binary or hexadecimal (`0xFF00`, `0b100`) that is an operand of another
+  operation on bits (`&`, `|`, `^`, `!`, their assignments, and the value shifted), through
   parentheses and a cast;
 - the code of tests: an item marked `#[test]`, or `#[cfg(test)]` (and a `cfg` that holds only
   in tests, `all(test, …)`), and the files of a module of tests declared `#[cfg(test)] mod
@@ -922,17 +945,22 @@ in the position of an expression, but:
 A literal in a pattern (`3 =>`, `10..=20`) is not in the position of an expression and is not
 read. The arguments of a macro are read when they read as expressions separated by commas
 (`assert!`, `format!`, `vec!`), or as the `[value; count]` of `vec!`; of `matches!`, the first
-argument only, the second being a pattern. Any other macro, `macro_rules!` included, is not
-read.
+argument only, the second being a pattern. Any other invocation is not read. The body of each
+rule of a `macro_rules!` is read: its fragments named as identifiers and its repetitions
+unrolled once, as statements, or as an expression; a body that reads as neither is read token
+by token, and every number in it is refused unless the list admits it.
 
 | Reason | What it refuses |
 |--------|-----------------|
 | `literal-in-expression` | a literal in an expression, outside a constant |
 | `literal-array-length` | the length of an array written as a literal: in a type (`[u8; 32]`) or in `[value; 32]`; name it with a constant |
-| `fixed-constant-without-kind` | a literal in a `const` or a `static` whose documentation does not start with `Fixed (<kind>):`, one of the four kinds, and a reason |
+| `fixed-constant-without-kind` | a literal in a `const` or a `static` whose documentation does not start with `Fixed (<kind>):`, one of the four kinds, and a reason, nor with `Setting default (<key>):` or `Setting bound (<key>):` |
+| `setting-constant-not-public` | a literal in a constant of a setting that is not public: the declaration, in another crate, cannot read it |
 
 The result says, for each literal refused, its `file`, its `line`, its `column`, the `literal`
-as written and its `reason`; and the `files` read and the `test_files` left out. It is
+as written and its `reason`; the `files` read and the `test_files` left out; and the
+`setting_constants`, each with its `file`, its `line`, its `kind` (`default` or `bound`), its
+`key` and its `path`. It is
 blocking: one literal refused fails the command (`dev.hardcoded.literals_refused`, status `1`),
 and with it the step `hardcoded` and the CI. A file that does not read as Rust fails it too
 (`dev.hardcoded.read_failed`): it is never read as « nothing found ». So is a path that names no
@@ -954,7 +982,7 @@ The coverage of the settings is whole when every setting the engine declares has
 its default, bounds and a unit for a number, a description, a group or `group = none`, a source
 besides its default, the reason of a moment of effect that waits, and says whether it depends on
 the machine; and when its default lies within its bounds on every profile of host and every
-synthetic machine. The command, in three points, each the event
+synthetic machine. The command, in four points, each the event
 `dev.settings_coverage.step_done`:
 
 1. it runs the test `settings_coverage` of `t3dd_settings` alone (`cargo test --package
@@ -968,17 +996,40 @@ synthetic machine. The command, in three points, each the event
    through the tool `t3dd`, without a window. Until the game and the tool exist in the
    workspace, the point says it was not run, and why (`game_said`); once both exist, the point
    fails until the call is written, so that the check never passes over a game it did not read;
-3. it writes the dated report, `settings-coverage.json` (format `t3dd.settings-coverage.v1`: the
-   date, the verdict of the test and what it printed, what the point of the game said), in the
+3. it joins the constants of settings that `dev.hardcoded.check` lists (`Setting default
+   (<key>):`, `Setting bound (<key>):`, under `dev.hardcoded.paths`) to the declarations of the
+   game: each must be read by the declaration of the setting it names, and the setting must
+   exist. Until the game exists, the constants are said unverified
+   (`unverified_setting_constants`, `<key> (<kind>) <- <path> (<file>:<line>)`), without a
+   failure; once the game exists, the point fails until the join is written;
+4. it writes the dated report, `settings-coverage.json` (format `t3dd.settings-coverage.v1`: the
+   date, the verdict of the test and what it printed, what the point of the game said, the
+   constants unverified), in the
    folder of `dev.settings_coverage.report_dir`, never over a report that exists (status `3`,
    `result_exists`), never in a folder git sees (status `3`, `results_dir_seen_by_git`). The
    report of a work package copies it.
 
 The result says whether the coverage is whole (`passed`), whether the test passed, what it
-printed, what the point of the game said, and the file of the report. A coverage that is not
+printed, what the point of the game said, the constants unverified, and the file of the
+report. A coverage that is not
 whole fails the command (`dev.settings_coverage.incomplete`, status `1`), and the step
 `settings-coverage` with it. Each run of the step writes a report of its own: remove the old
 folders under `bench/resultats/brut/settings-coverage/` once copied.
+
+## Check a graph without options: `dev.bare_graph.check`
+
+```
+cargo xtask call dev.bare_graph.check --arg package t3dd_settings --arg refused toml_edit --arg refused toml_parser
+```
+
+It reads the graph of the normal dependencies of `package` built without its default features
+(`cargo tree --locked --no-default-features --edges normal --package <package>`), and fails
+(`dev.bare_graph.refused_found`, status `1`) when it holds one of the packages `refused`, each
+named in `found`; `dev.bare_graph.read_failed` when Cargo cannot read it; a call without a
+package or without a package to refuse is refused (status `2`). The step `settings-no-default`
+calls it: a shipped game links neither `toml_edit` nor `toml_parser`, and the step would pass
+in silence if one of them stopped being optional. The package and the packages refused are the
+step's to name: the command holds none.
 
 ## Run steps of the checks: `dev.check.run`
 
@@ -991,7 +1042,7 @@ It runs `tools/check.sh` through `bash`, on every system, with its default steps
 the script, so that each event says how many there are) or the `steps` named. It writes what
 they say on standard error as it comes, and answers one entry per step: its `name`, whether it
 `passed`, how long it took (`milliseconds`), and the last `tail_lines` lines it wrote
-(`log_tail`, 20 by default). Each step that ends is the event `dev.check.step_done`. The
+(`log_tail`; the setting `dev.check.tail_lines`, 20 by default). Each step that ends is the event `dev.check.step_done`. The
 command fails (`dev.check.step_failed`, status `1`) when a step fails, or when the script
 itself ends badly, stopped in the middle of a step. A step the script does not know is
 refused (status `2`), and so is a word it would take for an option or for its help (one that
@@ -1247,7 +1298,7 @@ Without an argument, the script runs these steps in this order:
 | `clippy-all-features` | lints, every feature permitted on this system on | `cargo clippy --workspace --all-targets $(cargo xtask call dev.features.list --result-text argument)` |
 | `test` | tests, default features | `cargo test --workspace` |
 | `test-all-features` | tests, every feature permitted on this system on, without `xtask` | `cargo test --workspace --exclude xtask $(cargo xtask call dev.features.list --result-text argument)` |
-| `settings-no-default` | lints and tests of the settings as a shipped game builds them, without the files of the author: no other step builds them so | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_settings --no-default-features` |
+| `settings-no-default` | lints and tests of the settings as a shipped game builds them, without the files of the author: no other step builds them so; then their graph without options holds neither `toml_edit` nor `toml_parser` | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_settings --no-default-features`; then `cargo xtask call dev.bare_graph.check` |
 | `doc` | documentation of the workspace's crates, every feature permitted on this system on | `cargo doc --workspace --no-deps $(cargo xtask call dev.features.list --result-text argument)` |
 | `profiling-full` | lints and tests of the profiler recording from the start: with every feature on, it records on demand | `cargo clippy --all-targets`, then `cargo test`, `--package t3dd_profiling --package p0-profilage --features p0-profilage/instrumentation`: the feature of the example turns on the profiler's, and runs the example's test of the exchange with a profiler |
 | `command-parity` | the catalogue of the tooling follows the schema of the catalogue, and each command of the tooling is in it, in its help and in its gate; the parity tests of the surfaces of the tool `t3dd` join this step with their lots | `cargo xtask call dev.ignored_test.run` on the test `commands::tests::parity_dev_commands_reach_every_surface_of_the_tool` of `xtask` |

@@ -19,6 +19,7 @@
 //! (docs/design/commandes.md §3.4.1); the tool has no scheduler, so the job comes back to the
 //! call that started it, which runs it to its end before it answers.
 
+mod bare_graph;
 mod bench;
 pub mod build_time;
 pub mod check;
@@ -74,10 +75,11 @@ pub const ARG_OPTION: &str = "--arg";
 pub const RESULT_TEXT_OPTION: &str = "--result-text";
 
 /// The options that ask for the help, in the place of an entry point.
-const HELP_OPTIONS: [&str; 2] = ["--help", "-h"];
+const HELP_OPTIONS: &[&str] = &["--help", "-h"];
 
 /// The sets of commands of the tool, each the list of one module of this folder.
-pub static SETS: [&CommandSet; 11] = [
+pub static SETS: &[&CommandSet] = &[
+    &bare_graph::commands::SET,
     &bench::commands::SET,
     &build_time::commands::SET,
     &check::commands::SET,

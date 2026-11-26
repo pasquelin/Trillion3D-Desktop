@@ -21,8 +21,12 @@ const SYSTEM: &str = "system";
 
 /// The variables of the flags of the compiler, the one Cargo reads first first, with what
 /// separates two flags in each.
-const FLAG_VARIABLES: [(&str, char); 2] =
-    [("CARGO_ENCODED_RUSTFLAGS", '\u{1f}'), ("RUSTFLAGS", ' ')];
+const FLAG_VARIABLES: &[(&str, char)] =
+    &[("CARGO_ENCODED_RUSTFLAGS", '\u{1f}'), ("RUSTFLAGS", ' ')];
+
+/// Fixed (standard): the backslashes of a command line of Windows that stand for one, before a
+/// quote: two make one, and one left over escapes the quote (the rules of `CommandLineToArgvW`).
+const BACKSLASHES_PER_ESCAPE: usize = 2;
 
 /// What a result says of a linker named by a `--config` of the measured build.
 const GIVEN_CONFIGURATION: &str = CONFIG_OPTION;
@@ -99,8 +103,11 @@ fn windows_words(line: &str) -> Vec<String> {
                 }
                 in_word = true;
                 if characters.peek() == Some(&'"') {
-                    word.extend(std::iter::repeat_n('\\', backslashes / 2));
-                    if backslashes % 2 == 1 {
+                    word.extend(std::iter::repeat_n(
+                        '\\',
+                        backslashes / BACKSLASHES_PER_ESCAPE,
+                    ));
+                    if backslashes % BACKSLASHES_PER_ESCAPE == 1 {
                         characters.next();
                         word.push('"');
                     }

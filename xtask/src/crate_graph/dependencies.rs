@@ -304,11 +304,15 @@ fn table_cells(line: &str) -> Option<Vec<&str>> {
     Some(inner.split(TABLE_BAR).map(str::trim).collect())
 }
 
+/// Fixed (structure): a text split at its backquotes alternates a piece outside and a piece
+/// inside them, one in two of the pieces being quoted.
+const QUOTE_ALTERNATION: usize = 2;
+
 /// The texts enclosed in backquotes in `text`.
 fn quoted_names(text: &str) -> Vec<String> {
     text.split(CODE_QUOTE)
         .skip(1)
-        .step_by(2)
+        .step_by(QUOTE_ALTERNATION)
         .map(|quoted| quoted.trim().to_owned())
         .filter(|quoted| !quoted.is_empty())
         .collect()

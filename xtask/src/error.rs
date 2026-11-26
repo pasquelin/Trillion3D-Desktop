@@ -170,7 +170,7 @@ pub enum Error {
         /// The target.
         target: String,
         /// The variables that name its C compiler and its archiver.
-        variables: [String; 2],
+        variables: Vec<String>,
     },
     /// No bash to run `tools/check.sh` on the `PATH`, but, when `launcher_seen`, the launcher
     /// of the Linux subsystem of Windows, which is never taken for one.
@@ -483,17 +483,15 @@ impl fmt::Display for Error {
                  ({TARGET_MISSING}): it is not installed by the tooling; only the CI installs it, \
                  with `rustup target add {target}`"
             ),
-            Self::KitCompilerMissing {
-                target,
-                variables: [compiler, archiver],
-            } => write!(
+            Self::KitCompilerMissing { target, variables } => write!(
                 formatter,
                 "the C compiler or the archiver of the target `{target}` is not named \
                  ({C_COMPILER_MISSING}): a build script of the foundation compiles C for it, with \
-                 the compiler and the archiver of the target's kit. Set {compiler} and \
-                 {archiver} to the clang and the llvm-ar of the Android kit \
+                 the compiler and the archiver of the target's kit. Set {} \
+                 to the clang and the llvm-ar of the Android kit \
                  (toolchains/llvm/prebuilt/<host>/bin/, the clang named \
-                 {target}<API level>-clang); the CI sets them from the kit of its runner"
+                 {target}<API level>-clang); the CI sets them from the kit of its runner",
+                variables.join(" and ")
             ),
             Self::ShellMissing {
                 file_name,

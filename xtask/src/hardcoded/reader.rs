@@ -1,27 +1,40 @@
 //! The reading of one file of Rust: every numeric literal in the position of an expression that
-//! the rule of the hard-coded values refuses (docs/design/reglages.md §3.15), and the modules
-//! of tests the file declares in other files, which the check leaves out.
+//! the rule of the hard-coded values refuses (docs/design/reglages.md §3.15, amendment 19), the
+//! constants of a default or a bound of a setting it holds, and the modules of tests the file
+//! declares in other files, which the check leaves out.
 //!
-//! What is admitted, in the order of §3.15: the attributes (a declaration of a setting, of a
-//! range, of a length), never read; the initializer of a `const` or a `static` whose
-//! documentation starts with `Fixed (<kind>):`, one of the four kinds of rule n°4, and a
-//! reason; the literals of the list admitted (the setting `dev.hardcoded.allowed_literals`);
-//! a literal written in binary or in hexadecimal that is an operand of an operation on bits;
-//! the code of tests (`#[cfg(test)]`, `#[test]`).
+//! What is admitted, in the order of §3.15 and of amendment 19: the attributes (a declaration
+//! of a setting, of a range, of a length, and the name of a constant they read, point 9), never
+//! read; the item of a `const` or a `static` whose documentation starts with `Fixed (<kind>):`,
+//! one of the four kinds of rule n°4, and a reason; the item of a public constant whose
+//! documentation starts with `Setting default (<key>):` or `Setting bound (<key>):` (points 7
+//! and 10), listed; the literals of the list admitted (the setting
+//! `dev.hardcoded.allowed_literals`); what is only structure (point 1): an index between
+//! brackets, a bound of a range given as an index, the shift of an operation on bits in any
+//! base, a literal written in binary or in hexadecimal that is an operand of another operation
+//! on bits, the base of a conversion of a number; the code of tests (`#[cfg(test)]`,
+//! `#[test]`). The body of a `macro_rules!` is read (point 5).
 //!
 //! What this reading adds where the rule is silent: a literal in a pattern (`3 =>`, `0..=9`)
 //! is not in the position of an expression, and is not read; `-n` is read as the value `-n`;
 //! a float literal whose value is a whole number of the list (`0.0`, `1.0`) is admitted as
 //! that number; the justification of a constant covers its whole item, the length of an
-//! array in its type with it; the arguments of a macro are read when they read as
-//! expressions separated by commas (`assert!`, `format!`, `vec!`), or as `vec!`'s
-//! `[value; count]`, or, for `matches!`, its first argument; any other macro is not read.
+//! array in its type with it; an index is the literal between the brackets, or a bound of the
+//! range between them, never a number inside a computation there (`b[i * 3]`); the arguments
+//! of a macro are read when they read as expressions separated by commas (`assert!`,
+//! `format!`, `vec!`), or as `vec!`'s `[value; count]`, or, for `matches!`, its first
+//! argument; any other invocation is not read. The body of a `macro_rules!` is read with its
+//! fragments named as identifiers and its repetitions unrolled once, as statements, or as an
+//! expression; a body that reads as neither is read token by token, every number in it
+//! refused unless the list admits it.
 
+use proc_macro2::{Delimiter, Group, Ident, Spacing, TokenStream, TokenTree};
+use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
-    Attribute, BinOp, Expr, ExprLit, ImplItem, Item, Lit, Macro, Meta, Pat, Token, TraitItem,
-    TypeArray, UnOp,
+    Attribute, BinOp, Expr, ExprLit, ImplItem, Item, Lit, Macro, Meta, Pat, Token, TraitItem, Type,
+    TypeArray, UnOp, Visibility,
 };
 
 /// A literal in the position of an expression, not admitted.
@@ -31,32 +44,60 @@ pub const LITERAL_IN_EXPRESSION: &str = "literal-in-expression";
 pub const LITERAL_ARRAY_LENGTH: &str = "literal-array-length";
 
 /// A literal in the initializer of a `const` or a `static` whose documentation does not start
-/// with `Fixed (<kind>):`, one of the four kinds, and a reason.
+/// with `Fixed (<kind>):`, one of the four kinds, and a reason, nor with the phrase of a
+/// constant of a setting.
 pub const FIXED_CONSTANT_WITHOUT_KIND: &str = "fixed-constant-without-kind";
+
+/// A literal in a constant of a default or a bound of a setting that is not public: the
+/// declaration of the setting, in another crate, cannot read it (reglages.md, amendment 19,
+/// point 7).
+pub const SETTING_CONSTANT_NOT_PUBLIC: &str = "setting-constant-not-public";
 
 /// Every reason of a refusal, the stable identifiers of the check: each has its case in the
 /// samples.
 #[cfg(test)]
-pub const REASONS: [&str; 3] = [
+pub const REASONS: &[&str] = &[
     LITERAL_IN_EXPRESSION,
     LITERAL_ARRAY_LENGTH,
     FIXED_CONSTANT_WITHOUT_KIND,
+    SETTING_CONSTANT_NOT_PUBLIC,
 ];
 
 /// The kinds of a constant that rule n°4 keeps a constant (docs/regles/10-tout-reglable.md,
 /// « Ce qui reste une constante »): a mathematical or physical constant, the identifier or the
 /// version of a format, a value a standard, an interface or the hardware imposes, an invariant
-/// of structure.
-pub const FIXED_KINDS: [&str; 4] = ["math", "format", "standard", "structure"];
+/// of structure. No fifth kind (reglages.md, amendment 19, point 3).
+pub const FIXED_KINDS: &[&str] = &["math", "format", "standard", "structure"];
 
 /// What starts the documentation of a constant kept a constant, before its kind.
 const FIXED_OPENING: &str = "Fixed (";
 
-/// What closes the kind, before the reason.
-const FIXED_CLOSING: &str = "):";
+/// What closes the kind, or the key of a constant of a setting, before the reason.
+const PHRASE_CLOSING: &str = "):";
+
+/// What starts the documentation of the constant of the default of a setting, before its key.
+const SETTING_DEFAULT_OPENING: &str = "Setting default (";
+
+/// What starts the documentation of the constant of a bound of a setting, before its key.
+const SETTING_BOUND_OPENING: &str = "Setting bound (";
 
 /// The macros whose first argument alone is an expression: the second is a pattern.
-const PATTERN_MACROS: [&str; 2] = ["matches", "assert_matches"];
+const PATTERN_MACROS: &[&str] = &["matches", "assert_matches"];
+
+/// The macro that defines macros, whose bodies are read.
+const MACRO_RULES: &str = "macro_rules";
+
+/// What a fragment of a body of a macro is named as, before its name, so that the body reads as
+/// Rust.
+const FRAGMENT_PREFIX: &str = "__fragment_";
+
+/// The functions whose argument, at the place given, is the base of a conversion of a number,
+/// and the place: `u64::from_str_radix(text, 16)`, `char::from_digit(digit, 10)`.
+const RADIX_FUNCTIONS: &[(&str, usize)] = &[("from_str_radix", 1), ("from_digit", 1)];
+
+/// The methods whose argument, at the place given, is the base of a conversion of a number:
+/// `c.to_digit(10)`, `c.is_digit(16)`.
+const RADIX_METHODS: &[(&str, usize)] = &[("to_digit", 0), ("is_digit", 0)];
 
 /// One literal refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,8 +108,8 @@ pub struct Refused {
     pub column: usize,
     /// The literal as written, its sign with it.
     pub literal: String,
-    /// The reason: [`LITERAL_IN_EXPRESSION`], [`LITERAL_ARRAY_LENGTH`] or
-    /// [`FIXED_CONSTANT_WITHOUT_KIND`].
+    /// The reason: [`LITERAL_IN_EXPRESSION`], [`LITERAL_ARRAY_LENGTH`],
+    /// [`FIXED_CONSTANT_WITHOUT_KIND`] or [`SETTING_CONSTANT_NOT_PUBLIC`].
     pub reason: &'static str,
 }
 
@@ -83,6 +124,43 @@ pub struct TestModule {
     pub path: Option<String>,
 }
 
+/// What a constant of a setting holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingConstantKind {
+    /// The default: `Setting default (<key>):`.
+    Default,
+    /// A bound: `Setting bound (<key>):`.
+    Bound,
+}
+
+impl SettingConstantKind {
+    /// The kind, as a result writes it.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Bound => "bound",
+        }
+    }
+}
+
+/// A public constant of the default or a bound of a setting (reglages.md, amendment 19, points 7
+/// and 10).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SettingConstant {
+    /// What it holds.
+    pub kind: SettingConstantKind,
+    /// The setting its documentation names.
+    pub key: String,
+    /// Its name.
+    pub name: String,
+    /// The line of its name, from 1.
+    pub line: usize,
+    /// The inline modules around it, outermost first.
+    pub within: Vec<String>,
+    /// The type it is a constant of, for a constant of an `impl`.
+    pub owner: Option<String>,
+}
+
 /// What a file holds for the check.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Read {
@@ -90,6 +168,8 @@ pub struct Read {
     pub refused: Vec<Refused>,
     /// The modules of tests declared in other files.
     pub test_modules: Vec<TestModule>,
+    /// The public constants of settings, in their order in the file.
+    pub setting_constants: Vec<SettingConstant>,
 }
 
 /// Reads the tree `file` against the list admitted `allowed`.
@@ -98,6 +178,7 @@ pub fn read(file: &syn::File, allowed: &[i64]) -> Read {
         allowed,
         constant: Constant::Outside,
         within: Vec::new(),
+        owner: None,
         read: Read::default(),
     };
     reader.visit_file(file);
@@ -109,10 +190,20 @@ pub fn read(file: &syn::File, allowed: &[i64]) -> Read {
 enum Constant {
     /// Outside any constant.
     Outside,
-    /// In a constant kept a constant, of a kind and with a reason: every literal is admitted.
+    /// In a constant kept a constant, of a kind and with a reason, or in a public constant of a
+    /// setting: every literal is admitted.
     Fixed,
     /// In a constant whose documentation does not justify it.
     Unjustified,
+    /// In a constant of a setting that is not public.
+    NotPublic,
+}
+
+/// What a constant item is, for [`Reader::in_constant`].
+struct ConstantItem<'a> {
+    attrs: &'a [Attribute],
+    public: bool,
+    name: &'a Ident,
 }
 
 /// The visitor of one file.
@@ -120,6 +211,7 @@ struct Reader<'a> {
     allowed: &'a [i64],
     constant: Constant,
     within: Vec<String>,
+    owner: Option<String>,
     read: Read,
 }
 
@@ -163,20 +255,24 @@ fn literal_under(expr: &Expr) -> Option<&Lit> {
     }
 }
 
-/// Whether `op` operates on bits.
-fn on_bits(op: &BinOp) -> bool {
+/// Whether `op` shifts bits: its right operand is a width, structure in any base.
+fn shifts(op: &BinOp) -> bool {
+    matches!(
+        op,
+        BinOp::Shl(_) | BinOp::Shr(_) | BinOp::ShlAssign(_) | BinOp::ShrAssign(_)
+    )
+}
+
+/// Whether `op` operates on bits without shifting them.
+fn masks(op: &BinOp) -> bool {
     matches!(
         op,
         BinOp::BitAnd(_)
             | BinOp::BitOr(_)
             | BinOp::BitXor(_)
-            | BinOp::Shl(_)
-            | BinOp::Shr(_)
             | BinOp::BitAndAssign(_)
             | BinOp::BitOrAssign(_)
             | BinOp::BitXorAssign(_)
-            | BinOp::ShlAssign(_)
-            | BinOp::ShrAssign(_)
     )
 }
 
@@ -232,10 +328,36 @@ pub fn justified(attrs: &[Attribute]) -> bool {
     let Some(rest) = text.trim_start().strip_prefix(FIXED_OPENING) else {
         return false;
     };
-    let Some((kind, reason)) = rest.split_once(FIXED_CLOSING) else {
+    let Some((kind, reason)) = rest.split_once(PHRASE_CLOSING) else {
         return false;
     };
     FIXED_KINDS.contains(&kind) && !reason.trim().is_empty()
+}
+
+/// What the documentation of `attrs` says of a constant of a setting: its kind and its key,
+/// when it starts with `Setting default (<key>):` or `Setting bound (<key>):` and the key is a
+/// name of a setting (lower-case words separated by dots, a `*` for a setting per key).
+pub fn setting_constant(attrs: &[Attribute]) -> Option<(SettingConstantKind, String)> {
+    let text = documentation(attrs);
+    let text = text.trim_start();
+    let (kind, rest) = [
+        (SettingConstantKind::Default, SETTING_DEFAULT_OPENING),
+        (SettingConstantKind::Bound, SETTING_BOUND_OPENING),
+    ]
+    .into_iter()
+    .find_map(|(kind, opening)| text.strip_prefix(opening).map(|rest| (kind, rest)))?;
+    let (key, _) = rest.split_once(PHRASE_CLOSING)?;
+    let named = !key.is_empty()
+        && key.split('.').all(|part| {
+            !part.is_empty()
+                && part.chars().all(|character| {
+                    character.is_ascii_lowercase()
+                        || character.is_ascii_digit()
+                        || character == '_'
+                        || character == '*'
+                })
+        });
+    named.then(|| (kind, key.to_owned()))
 }
 
 /// The value `-n` of a literal of value `n`, for a negation.
@@ -257,6 +379,123 @@ fn path_attribute(attrs: &[Attribute]) -> Option<String> {
     })
 }
 
+/// Whether `visibility` makes an item public to other crates.
+fn public(visibility: &Visibility) -> bool {
+    matches!(visibility, Visibility::Public(_))
+}
+
+/// The name of the type `ty`, for the path of a constant of its `impl`.
+fn type_name(ty: &Type) -> Option<String> {
+    match ty {
+        Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string()),
+        _ => None,
+    }
+}
+
+/// The name of the last segment of the function an expression calls.
+fn called_name(func: &Expr) -> Option<String> {
+    match func {
+        Expr::Path(path) => path
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string()),
+        _ => None,
+    }
+}
+
+/// The place of the base among the arguments of the function or method `name`, in `table`.
+fn radix_place(table: &[(&str, usize)], name: &str) -> Option<usize> {
+    table
+        .iter()
+        .find(|(held, _)| *held == name)
+        .map(|(_, place)| *place)
+}
+
+/// Whether `token` is the operator of a repetition of a macro: `*`, `+` or `?`.
+fn repetition_operator(token: &TokenTree) -> bool {
+    matches!(token, TokenTree::Punct(punct) if ['*', '+', '?'].contains(&punct.as_char()))
+}
+
+/// The body of a `macro_rules!`, its fragments named as identifiers (`$name` becomes
+/// `__fragment_name`, `$crate` becomes `crate`) and its repetitions unrolled once
+/// (`$( … ),*` becomes `…`), each token keeping its place in the file.
+fn unrolled(stream: TokenStream) -> TokenStream {
+    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+    let mut out: Vec<TokenTree> = Vec::with_capacity(tokens.len());
+    let mut rest: &[TokenTree] = &tokens;
+    while let [token, after @ ..] = rest {
+        rest = after;
+        match (token, rest) {
+            (TokenTree::Punct(punct), [TokenTree::Ident(name), after @ ..])
+                if punct.as_char() == '$' =>
+            {
+                rest = after;
+                let text = name.to_string();
+                let text = text.strip_prefix("r#").unwrap_or(&text);
+                let renamed = if text == "crate" {
+                    Ident::new("crate", name.span())
+                } else {
+                    Ident::new(&format!("{FRAGMENT_PREFIX}{text}"), name.span())
+                };
+                out.push(TokenTree::Ident(renamed));
+            }
+            (TokenTree::Punct(punct), [TokenTree::Group(group), after @ ..])
+                if punct.as_char() == '$' && group.delimiter() == Delimiter::Parenthesis =>
+            {
+                out.extend(unrolled(group.stream()));
+                // The operator of the repetition, alone or after its separator.
+                rest = match after {
+                    [operator, after @ ..] if repetition_operator(operator) => after,
+                    [_, operator, after @ ..] if repetition_operator(operator) => after,
+                    _ => after,
+                };
+            }
+            (TokenTree::Group(group), _) => {
+                let mut inner = Group::new(group.delimiter(), unrolled(group.stream()));
+                inner.set_span(group.span());
+                out.push(TokenTree::Group(inner));
+            }
+            (other, _) => out.push(other.clone()),
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// The bodies of the rules of a `macro_rules!` whose definition is `tokens`, each the stream
+/// between the delimiters of its transcriber; `None` when the definition does not read as
+/// rules.
+fn rule_bodies(tokens: TokenStream) -> Option<Vec<TokenStream>> {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut bodies = Vec::new();
+    let mut rest: &[TokenTree] = &tokens;
+    while !rest.is_empty() {
+        let [
+            TokenTree::Group(_),
+            TokenTree::Punct(arrow),
+            TokenTree::Punct(head),
+            TokenTree::Group(body),
+            after @ ..,
+        ] = rest
+        else {
+            return None;
+        };
+        if arrow.as_char() != '=' || arrow.spacing() != Spacing::Joint || head.as_char() != '>' {
+            return None;
+        }
+        bodies.push(body.stream());
+        rest = match after {
+            [TokenTree::Punct(punct), after @ ..] if punct.as_char() == ';' => after,
+            _ => after,
+        };
+    }
+    Some(bodies)
+}
+
 impl Reader<'_> {
     /// Notes the literal `lit`, of value `value` and written `text`, in the position `reason`
     /// says, unless the list admits it or a justified constant holds it.
@@ -270,6 +509,7 @@ impl Reader<'_> {
             _ if admitted => return,
             Constant::Fixed => return,
             Constant::Unjustified => FIXED_CONSTANT_WITHOUT_KIND,
+            Constant::NotPublic => SETTING_CONSTANT_NOT_PUBLIC,
             Constant::Outside => reason,
         };
         let start = lit.span().start();
@@ -298,13 +538,55 @@ impl Reader<'_> {
         }
     }
 
-    /// Reads the item of a constant, documented by `attrs`, with `read`.
-    fn in_constant(&mut self, attrs: &[Attribute], read: impl FnOnce(&mut Self)) {
+    /// Reads the index between brackets: a literal, or a literal bound of a range, is
+    /// structure; any other expression is read.
+    fn index(&mut self, index: &Expr) {
+        if literal_under(index).is_some() {
+            return;
+        }
+        if let Expr::Range(range) = index {
+            for bound in [&range.start, &range.end].into_iter().flatten() {
+                if literal_under(bound).is_none() {
+                    self.visit_expr(bound);
+                }
+            }
+            return;
+        }
+        self.visit_expr(index);
+    }
+
+    /// Reads the arguments `args` of a call whose base of a conversion is at `radix`: a literal
+    /// there is structure.
+    fn arguments<'e>(&mut self, args: impl Iterator<Item = &'e Expr>, radix: Option<usize>) {
+        for (place, argument) in args.enumerate() {
+            if Some(place) == radix && literal_under(argument).is_some() {
+                continue;
+            }
+            self.visit_expr(argument);
+        }
+    }
+
+    /// Reads the item of a constant `item` with `read`.
+    fn in_constant(&mut self, item: &ConstantItem<'_>, read: impl FnOnce(&mut Self)) {
         let former = self.constant;
         // A constant inside a justified one stays justified.
         if former != Constant::Fixed {
-            self.constant = if justified(attrs) {
+            self.constant = if justified(item.attrs) {
                 Constant::Fixed
+            } else if let Some((kind, key)) = setting_constant(item.attrs) {
+                if item.public {
+                    self.read.setting_constants.push(SettingConstant {
+                        kind,
+                        key,
+                        name: item.name.to_string(),
+                        line: item.name.span().start().line,
+                        within: self.within.clone(),
+                        owner: self.owner.clone(),
+                    });
+                    Constant::Fixed
+                } else {
+                    Constant::NotPublic
+                }
             } else {
                 Constant::Unjustified
             };
@@ -322,8 +604,52 @@ impl Reader<'_> {
         self.visit_expr(operand);
     }
 
-    /// Reads the expressions a macro takes, when its arguments read as some.
+    /// Reads the body `body` of a rule of a `macro_rules!`: as statements, or as an expression;
+    /// token by token when it reads as neither.
+    fn macro_body(&mut self, body: TokenStream) {
+        let body = unrolled(body);
+        if let Ok(statements) = syn::Block::parse_within.parse2(body.clone()) {
+            for statement in &statements {
+                self.visit_stmt(statement);
+            }
+            return;
+        }
+        if let Ok(expr) = syn::parse2::<Expr>(body.clone()) {
+            self.visit_expr(&expr);
+            return;
+        }
+        self.tokens(body);
+    }
+
+    /// Reads every numeric literal of `tokens`, whatever its place: what does not read as Rust
+    /// is never read as « nothing found ».
+    fn tokens(&mut self, tokens: TokenStream) {
+        for token in tokens {
+            match token {
+                TokenTree::Group(group) => self.tokens(group.stream()),
+                TokenTree::Literal(literal) => {
+                    let lit = Lit::new(literal);
+                    self.literal(&lit, LITERAL_IN_EXPRESSION);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Reads the expressions a macro takes, when its arguments read as some, and the bodies of
+    /// the rules of a `macro_rules!`.
     fn macro_arguments(&mut self, mac: &Macro) {
+        if mac.path.is_ident(MACRO_RULES) {
+            match rule_bodies(mac.tokens.clone()) {
+                Some(bodies) => {
+                    for body in bodies {
+                        self.macro_body(body);
+                    }
+                }
+                None => self.tokens(mac.tokens.clone()),
+            }
+            return;
+        }
         let name = mac
             .path
             .segments
@@ -334,7 +660,7 @@ impl Reader<'_> {
             let first = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
                 let expr: Expr = input.parse()?;
                 // The pattern and its guard that follow are not expressions.
-                input.parse::<proc_macro2::TokenStream>()?;
+                input.parse::<TokenStream>()?;
                 Ok(expr)
             });
             if let Ok(expr) = first {
@@ -373,7 +699,7 @@ fn written(lit: &Lit) -> String {
 
 impl<'ast> Visit<'ast> for Reader<'_> {
     // The attributes are declarations, never expressions: a range, a length, a default of a
-    // setting are read by their own checks.
+    // setting, and the constant of a limit they name, are read by their own checks.
     fn visit_attribute(&mut self, _attr: &'ast Attribute) {}
 
     fn visit_item(&mut self, item: &'ast Item) {
@@ -393,10 +719,27 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 self.within.pop();
             }
             Item::Const(constant) if !test_only(&constant.attrs) => {
-                self.in_constant(&constant.attrs, |reader| visit::visit_item(reader, item));
+                let described = ConstantItem {
+                    attrs: &constant.attrs,
+                    public: public(&constant.vis),
+                    name: &constant.ident,
+                };
+                self.in_constant(&described, |reader| visit::visit_item(reader, item));
             }
             Item::Static(constant) if !test_only(&constant.attrs) => {
-                self.in_constant(&constant.attrs, |reader| visit::visit_item(reader, item));
+                let described = ConstantItem {
+                    attrs: &constant.attrs,
+                    public: public(&constant.vis),
+                    name: &constant.ident,
+                };
+                self.in_constant(&described, |reader| visit::visit_item(reader, item));
+            }
+            Item::Impl(block) if !test_only(&block.attrs) => {
+                let former = self
+                    .owner
+                    .replace(type_name(&block.self_ty).unwrap_or_default());
+                visit::visit_item(self, item);
+                self.owner = former;
             }
             _ if test_only(item_attrs(item)) => {}
             _ => visit::visit_item(self, item),
@@ -407,7 +750,12 @@ impl<'ast> Visit<'ast> for Reader<'_> {
         match item {
             ImplItem::Const(constant) if test_only(&constant.attrs) => {}
             ImplItem::Const(constant) => {
-                self.in_constant(&constant.attrs, |reader| {
+                let described = ConstantItem {
+                    attrs: &constant.attrs,
+                    public: public(&constant.vis),
+                    name: &constant.ident,
+                };
+                self.in_constant(&described, |reader| {
                     visit::visit_impl_item(reader, item);
                 });
             }
@@ -420,7 +768,13 @@ impl<'ast> Visit<'ast> for Reader<'_> {
         match item {
             TraitItem::Const(constant) if test_only(&constant.attrs) => {}
             TraitItem::Const(constant) => {
-                self.in_constant(&constant.attrs, |reader| {
+                // The constant of a trait is as public as its trait.
+                let described = ConstantItem {
+                    attrs: &constant.attrs,
+                    public: true,
+                    name: &constant.ident,
+                };
+                self.in_constant(&described, |reader| {
                     visit::visit_trait_item(reader, item);
                 });
             }
@@ -448,9 +802,31 @@ impl<'ast> Visit<'ast> for Reader<'_> {
             Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => {
                 self.bits_operand(&unary.expr);
             }
-            Expr::Binary(binary) if on_bits(&binary.op) => {
+            Expr::Binary(binary) if shifts(&binary.op) => {
+                self.bits_operand(&binary.left);
+                // The shift is a width: structure, in any base.
+                if literal_under(&binary.right).is_none() {
+                    self.visit_expr(&binary.right);
+                }
+            }
+            Expr::Binary(binary) if masks(&binary.op) => {
                 self.bits_operand(&binary.left);
                 self.bits_operand(&binary.right);
+            }
+            Expr::Index(index) => {
+                self.visit_expr(&index.expr);
+                self.index(&index.index);
+            }
+            Expr::Call(call) => {
+                self.visit_expr(&call.func);
+                let radix =
+                    called_name(&call.func).and_then(|name| radix_place(RADIX_FUNCTIONS, &name));
+                self.arguments(call.args.iter(), radix);
+            }
+            Expr::MethodCall(call) => {
+                self.visit_expr(&call.receiver);
+                let radix = radix_place(RADIX_METHODS, &call.method.to_string());
+                self.arguments(call.args.iter(), radix);
             }
             Expr::Repeat(repeat) => {
                 self.visit_expr(&repeat.expr);

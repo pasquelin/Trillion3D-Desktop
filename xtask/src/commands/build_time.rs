@@ -8,8 +8,8 @@ use t3dd_command::{InvocationId, Registry, command_args, command_result, command
 use crate::build_time::series::{NAME_ARGUMENT, SeriesOptions, series_machine_settings};
 use crate::build_time::{
     ALLOW_DEPENDENTS_ARGUMENT, CARGO_ARGS_ARGUMENT, CargoColor, DEFAULT_MODIFIED_CRATE,
-    DEFAULT_PROFILE, DEFAULT_TRIALS, MODE_ARGUMENT, MODIFIED_CRATE_ARGUMENT, Measure, Options,
-    PROFILE_ARGUMENT, ProgressEvent, SEED_ARGUMENT, Seed, TRIALS_ARGUMENT, silences_cargo,
+    DEFAULT_PROFILE, MODE_ARGUMENT, MODIFIED_CRATE_ARGUMENT, Measure, Options, PROFILE_ARGUMENT,
+    ProgressEvent, SEED_ARGUMENT, Seed, TRIALS_ARGUMENT, silences_cargo,
 };
 use crate::commands::events::{self, topics};
 use crate::error::{Error, Result};
@@ -61,20 +61,11 @@ pub enum ColorChoice {
 
 impl ColorChoice {
     /// The color.
-    fn color(self) -> CargoColor {
+    pub fn color(self) -> CargoColor {
         match self {
             Self::Never => CargoColor::Never,
             Self::Always => CargoColor::Always,
             Self::Auto => CargoColor::Auto,
-        }
-    }
-
-    /// The choice of `color`.
-    pub fn of(color: CargoColor) -> Self {
-        match color {
-            CargoColor::Never => Self::Never,
-            CargoColor::Always => Self::Always,
-            CargoColor::Auto => Self::Auto,
         }
     }
 }
@@ -86,8 +77,10 @@ impl ColorChoice {
 pub struct MeasureArgs {
     /// The measure: `cold`, `incremental`, `no_change` or `fresh_tree`; required.
     pub mode: Option<MeasureMode>,
-    /// The number of timed builds, at least 1.
-    pub trials: u32,
+    /// The number of timed builds, at least 1 (the setting `dev.build_time.trials`): the value
+    /// of the project, or 5, when absent.
+    #[reflect(unit = "count(trials)")]
+    pub trials: Option<u32>,
     /// The Cargo profile of the measured build.
     pub profile: String,
     /// The crate changed before each incremental trial (incremental only); `t3dd_engine` when
@@ -120,7 +113,7 @@ impl Default for MeasureArgs {
     fn default() -> Self {
         Self {
             mode: None,
-            trials: u32::try_from(DEFAULT_TRIALS.get()).unwrap_or(u32::MAX),
+            trials: None,
             profile: DEFAULT_PROFILE.to_owned(),
             modified_crate: None,
             allow_dependents: false,
@@ -166,6 +159,7 @@ fn path_of(argument: &str, value: &str) -> Result<PathBuf> {
 impl MeasureArgs {
     /// The values these arguments give the settings of the measure.
     pub fn give(&self, session: &mut Session) {
+        session.give(BuildTimeSettings::TRIALS, self.trials);
         session.give(BuildTimeSettings::CARGO_COLOR, self.cargo_color);
         session.give(
             BuildTimeSettings::TRIAL_TIMEOUT_SECONDS,
@@ -203,14 +197,20 @@ impl MeasureArgs {
             Measure::Incremental,
         )?;
         only_for(self.seed.is_some(), SEED_ARGUMENT, Measure::FreshTree)?;
-        let trials = usize::try_from(self.trials)
+        let trials = usize::try_from(settings.trials)
             .ok()
             .and_then(NonZeroUsize::new)
             .ok_or_else(|| {
                 Error::Usage(format!(
                     "`{TRIALS_ARGUMENT}` must be a whole number, at least 1: {} is not",
-                    self.trials
+                    settings.trials
                 ))
+            })?;
+        let log_read_chunk_bytes = NonZeroU64::new(u64::from(settings.log_read_chunk_bytes))
+            .ok_or_else(|| {
+                Error::Usage(
+                    "`dev.build_time.log_read_chunk_bytes` must be at least 1 byte".to_owned(),
+                )
             })?;
         refuse_empty_or_home(PROFILE_ARGUMENT, &self.profile)?;
         let modified_crate = match &self.modified_crate {
@@ -271,6 +271,8 @@ impl MeasureArgs {
             trial_timeout: NonZeroU64::new(u64::from(settings.trial_timeout_seconds)),
             seed,
             cargo_arguments: self.cargo_args.clone(),
+            failed_log_lines: usize::try_from(settings.failed_log_lines).unwrap_or(usize::MAX),
+            log_read_chunk_bytes,
         })
     }
 }
@@ -286,8 +288,10 @@ pub struct SeriesArgs {
     pub name: String,
     /// The measure: `cold`, `incremental`, `no_change` or `fresh_tree`; required.
     pub mode: Option<MeasureMode>,
-    /// The number of timed builds, at least 1.
-    pub trials: u32,
+    /// The number of timed builds, at least 1 (the setting `dev.build_time.trials`): the value
+    /// of the project, or 5, when absent.
+    #[reflect(unit = "count(trials)")]
+    pub trials: Option<u32>,
     /// The Cargo profile of the measured build.
     pub profile: String,
     /// The crate changed before each incremental trial (incremental only).

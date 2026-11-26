@@ -13,7 +13,12 @@
 //!    until the game and the tool exist in the workspace, the point says it was not run and
 //!    why; once both exist and the call is not written, the point fails, so that the check
 //!    never passes in silence over a game it did not read;
-//! 3. the dated report, written in the folder of `dev.settings_coverage.report_dir` (ignored by
+//! 3. the join of the public constants of a default or a bound of a setting
+//!    (`Setting default (<key>):`, `Setting bound (<key>):`, listed by `dev.hardcoded.check`)
+//!    to the declarations of the game (reglages.md, amendment 19, point 16): until the game
+//!    exists, the constants are said `unverified_setting_constants`, without a failure; once it
+//!    exists, the join fails until it is written;
+//! 4. the dated report, written in the folder of `dev.settings_coverage.report_dir` (ignored by
 //!    git), never over one that exists, for the report of the work package to copy.
 //!
 //! The coverage is 100 % when the test passed and no point failed.
@@ -56,12 +61,16 @@ pub const REPORT_FORMAT: &str = "t3dd.settings-coverage.v1";
 /// What `cargo test` writes when exactly one test passed: the proof that the test ran.
 const ONE_PASSED: &str = "test result: ok. 1 passed";
 
-/// The number of each point of the check, in the payload of its event.
+/// Fixed (format): the number of the point of the test, in the payload of the event
+/// `dev.settings_coverage.step_done`, as the manual writes it.
 pub const TEST_POINT: u64 = 1;
-/// The point of the game.
+/// Fixed (format): the number of the point of the game, in the payload of the event.
 pub const GAME_POINT: u64 = 2;
-/// The point of the report.
-pub const REPORT_POINT: u64 = 3;
+/// Fixed (format): the number of the point of the constants of settings, in the payload of the
+/// event.
+pub const CONSTANTS_POINT: u64 = 3;
+/// Fixed (format): the number of the point of the report, in the payload of the event.
+pub const REPORT_POINT: u64 = 4;
 
 /// What the game point found.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +107,41 @@ pub fn game_point(root: &Path, game: &str) -> Result<GamePoint> {
              read"
         ),
     })
+}
+
+/// The point of the constants of settings `constants` and the game `game`, in the repository at
+/// `root`: each constant as `<key> (<kind>) <- <path> (<file>:<line>)`, unverified, while the
+/// game does not exist; a failure once it exists and a constant is there to join, since the join
+/// to the texts of the declarations is not written yet (reglages.md, amendment 19, points 15 and
+/// 16).
+pub fn constants_point(
+    root: &Path,
+    game: &str,
+    constants: &[crate::hardcoded::ListedConstant],
+) -> Result<Vec<String>> {
+    let unverified: Vec<String> = constants
+        .iter()
+        .map(|listed| {
+            format!(
+                "{} ({}) <- {} ({}:{})",
+                listed.constant.key,
+                listed.constant.kind.word(),
+                listed.path,
+                listed.file,
+                listed.constant.line
+            )
+        })
+        .collect();
+    if root.join(game).join(GAME_MANIFEST).is_file() && !unverified.is_empty() {
+        return Err(Error::Failed {
+            message: format!(
+                "the game `{game}` exists, and the join of {} constants of settings to its \
+                 declarations is not written in this check yet: they are not verified",
+                unverified.len()
+            ),
+        });
+    }
+    Ok(unverified)
 }
 
 /// The lines the test printed, from what `cargo test --show-output` wrote: those between its
@@ -151,6 +195,7 @@ pub fn report_of(
     test_passed: bool,
     test_lines: &[String],
     point: &GamePoint,
+    unverified: &[String],
 ) -> Value {
     json!({
         "format": REPORT_FORMAT,
@@ -167,6 +212,7 @@ pub fn report_of(
             "checked": false,
             "said": point.said(),
         },
+        "unverified_setting_constants": unverified,
         "passed": test_passed,
     })
 }
@@ -218,7 +264,9 @@ fn ignored_by_git(root: &Path, file: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{GamePoint, REPORT_FILE, game_point, printed_lines, report_of, write_report};
+    use super::{
+        GamePoint, REPORT_FILE, constants_point, game_point, printed_lines, report_of, write_report,
+    };
     use crate::error::{Error, Result};
     use crate::test_support::{TemporaryDirectory, commit};
 
@@ -251,6 +299,38 @@ mod tests {
         assert!(printed_lines(&output, "other").is_empty());
     }
 
+    /// The constants of settings are unverified while the game does not exist; once it
+    /// exists, the join that is not written fails rather than pass them in silence.
+    #[test]
+    fn the_constants_of_settings_are_unverified_until_the_game_exists() -> Result<()> {
+        let root = TemporaryDirectory::create("coverage-constants")?;
+        let listed = crate::hardcoded::ListedConstant {
+            file: "crates/t3dd_alloc/src/lib.rs".to_owned(),
+            path: "t3dd_alloc::BUDGET".to_owned(),
+            constant: crate::hardcoded::SettingConstant {
+                kind: crate::hardcoded::reader::SettingConstantKind::Bound,
+                key: "memory.budget_bytes".to_owned(),
+                name: "BUDGET".to_owned(),
+                line: 3,
+                within: Vec::new(),
+                owner: None,
+            },
+        };
+        assert_eq!(
+            constants_point(root.path(), "examples/game", std::slice::from_ref(&listed))?,
+            ["memory.budget_bytes (bound) <- t3dd_alloc::BUDGET (crates/t3dd_alloc/src/lib.rs:3)"]
+        );
+        root.write("examples/game/Cargo.toml", "")?;
+        assert!(
+            constants_point(root.path(), "examples/game", &[]).is_ok_and(|said| said.is_empty())
+        );
+        assert!(matches!(
+            constants_point(root.path(), "examples/game", &[listed]),
+            Err(Error::Failed { .. })
+        ));
+        Ok(())
+    }
+
     #[test]
     fn the_game_point_says_what_is_missing() -> Result<()> {
         let root = TemporaryDirectory::create("coverage-game")?;
@@ -279,6 +359,7 @@ mod tests {
             true,
             &["settings checked: 1".to_owned()],
             &GamePoint::NotRun("absent".to_owned()),
+            &["memory.budget_bytes (default) <- t3dd_alloc::BUDGET (a.rs:3)".to_owned()],
         );
         let folder = root
             .path()
@@ -296,6 +377,10 @@ mod tests {
         assert_eq!(read["format"], super::REPORT_FORMAT);
         assert_eq!(read["test"]["passed"], true);
         assert_eq!(read["game"]["said"], "not run: absent");
+        assert_eq!(
+            read["unverified_setting_constants"][0],
+            "memory.budget_bytes (default) <- t3dd_alloc::BUDGET (a.rs:3)"
+        );
         // Never over a report that exists.
         assert!(matches!(
             write_report(root.path(), &folder, &report),
