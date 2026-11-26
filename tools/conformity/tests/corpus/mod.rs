@@ -30,10 +30,10 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use conformity_check::vocabulary_patterns::pattern;
-use conformity_check::{Section, check};
+
+use crate::common::{git, write};
 
 /// The folder of the corpus.
 pub const CORPUS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/corpus");
@@ -225,7 +225,7 @@ fn sections(value: &str) -> Result<BTreeSet<u8>, String> {
 }
 
 /// `text` with its markers filled.
-pub fn expand(text: &str) -> Result<String, String> {
+fn expand(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find('{') {
@@ -249,7 +249,7 @@ pub fn expand(text: &str) -> Result<String, String> {
         rest = after.get(end + 1..).unwrap_or_default();
     }
     out.push_str(rest);
-    Ok(out)
+    out
 }
 
 /// What a marker stands for; `None` when it is no marker.
@@ -316,40 +316,13 @@ fn filled(marker: &str) -> Option<String> {
     }
 }
 
-/// A folder that lasts as long as the value, under the temporary folder of the system.
-pub struct Scratch(pub PathBuf);
-
-impl Scratch {
-    pub fn new(label: &str) -> Result<Self, String> {
-        let path =
-            std::env::temp_dir().join(format!("t3dd-conformity-{label}-{}", std::process::id()));
-        let _cleared = fs::remove_dir_all(&path).is_ok();
-        fs::create_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0).is_ok();
-    }
-}
-
-/// Writes `content` at `path`, its folders made.
-fn write(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
-    fs::write(path, content).map_err(|error| format!("{}: {error}", path.display()))
-}
-
 /// Makes `case` in the empty folder `root`, a repository of git listing its files.
 pub fn make(case: &Case, root: &Path) -> Result<(), String> {
     write(&root.join(TABLE), BASE_TABLE)?;
     let mut untracked = Vec::new();
     for action in &case.actions {
         match action {
-            Action::File { path, content } => write(&root.join(expand(path)?), &expand(content)?)?,
+            Action::File { path, content } => write(&root.join(expand(path)), &expand(content))?,
             Action::Link { path, target } => link(&root.join(path), target)?,
             Action::UntrackedLink { path, target } => untracked.push((path, target)),
             Action::Delete { path } => {
@@ -421,49 +394,4 @@ fn link(path: &Path, _target: &str) -> Result<(), String> {
         "{}: no symbolic link on this system",
         path.display()
     ))
-}
-
-/// Runs git in `root`, with none of the configuration or hooks of whoever runs the test.
-fn git(root: &Path, arguments: &[&str]) -> Result<(), String> {
-    let absent = root.join(".git-absent-configuration");
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .env("GIT_CONFIG_GLOBAL", &absent)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["-c", "init.defaultBranch=main", "-c", "core.hooksPath="])
-        .args(arguments)
-        .output()
-        .map_err(|error| format!("git: {error}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "git {}: {}",
-            arguments.join(" "),
-            String::from_utf8_lossy(&output.stderr)
-        ))
-    }
-}
-
-/// The sections the tool refuses the repository at `root` in.
-pub fn tool_verdict(root: &Path) -> Result<BTreeSet<u8>, String> {
-    let report = check(root, &[]).map_err(|error| error.to_string())?;
-    Ok(report
-        .errors()
-        .map(|finding| finding.section.number())
-        .collect())
-}
-
-/// What the tool found in the repository at `root`, for a message.
-pub fn tool_findings(root: &Path) -> String {
-    match check(root, &Section::ALL) {
-        Ok(report) => report
-            .findings
-            .iter()
-            .map(|finding| format!("  {}. {finding}", finding.section.number()))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        Err(error) => error.to_string(),
-    }
 }

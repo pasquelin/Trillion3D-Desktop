@@ -1,11 +1,15 @@
 //! Every case of the corpus gets its verdict from the tool, each section on a repository made
 //! for it; and each report the port of the check answers is covered by a case.
 
+mod common;
 mod corpus;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use corpus::{Action, Case, Scratch, cases, make, tool_findings, tool_verdict};
+use common::Scratch;
+use conformity_check::{Section, check};
+use corpus::{Action, Case, cases, make};
 
 /// The reports the port answers (`docs/design/workspace.md`, §15.7; `docs/plan/ETAT.md`): each
 /// is covered by at least one case. The lints of the manifests of the benches
@@ -55,21 +59,33 @@ fn tool_fault(case: &Case, root: &Path) -> Option<String> {
             case.file, case.name
         ));
     }
-    match tool_verdict(root) {
-        Ok(verdict) if verdict == case.tool => None,
-        Ok(verdict) => Some(format!(
-            "{}: {}: the tool refuses {verdict:?}, the case says {:?}{}\n{}",
-            case.file,
-            case.name,
-            case.tool,
-            case.change
-                .as_deref()
-                .map(|change| format!(" ({change})"))
-                .unwrap_or_default(),
-            tool_findings(root)
-        )),
-        Err(error) => Some(format!("{}: {}: {error}", case.file, case.name)),
+    let report = match check(root, &[]) {
+        Ok(report) => report,
+        Err(error) => return Some(format!("{}: {}: {error}", case.file, case.name)),
+    };
+    let verdict: BTreeSet<u8> = report
+        .errors()
+        .map(|finding| finding.section.number())
+        .collect();
+    if verdict == case.tool {
+        return None;
     }
+    let findings: Vec<String> = report
+        .findings
+        .iter()
+        .map(|finding| format!("  {}. {finding}", finding.section.number()))
+        .collect();
+    Some(format!(
+        "{}: {}: the tool refuses {verdict:?}, the case says {:?}{}\n{}",
+        case.file,
+        case.name,
+        case.tool,
+        case.change
+            .as_deref()
+            .map(|change| format!(" ({change})"))
+            .unwrap_or_default(),
+        findings.join("\n")
+    ))
 }
 
 #[test]
@@ -138,7 +154,7 @@ fn every_report_is_covered_by_a_case() -> Result<(), String> {
 fn errors_of(
     label: &str,
     files: &[(&str, &str)],
-    section: conformity_check::Section,
+    section: Section,
 ) -> Result<Vec<(&'static str, String, u32)>, String> {
     let scratch = Scratch::new(label)?;
     let case = Case {
@@ -157,7 +173,7 @@ fn errors_of(
     };
     let root = scratch.0.join("case");
     make(&case, &root)?;
-    let report = conformity_check::check(&root, &[section]).map_err(|error| error.to_string())?;
+    let report = check(&root, &[section]).map_err(|error| error.to_string())?;
     Ok(report
         .errors()
         .map(|finding| (finding.kind, finding.file.clone(), finding.line))
@@ -174,7 +190,7 @@ fn a_refusal_of_rust_says_its_line() -> Result<(), String> {
             "tools/a.rs",
             "//! A file.\n\nfn f() {}\n\nstatic mut COUNT: u32 = 0;\n",
         )],
-        conformity_check::Section::CleanCode,
+        Section::CleanCode,
     )?;
     assert_eq!(found, [("static-mut", "tools/a.rs".to_owned(), 5)]);
     Ok(())
@@ -197,7 +213,7 @@ fn the_refusals_of_the_gate_say_their_lines() -> Result<(), String> {
             ("tools/crates.tsv", table),
             ("crates/t3dd_b/Cargo.toml", manifest),
         ],
-        conformity_check::Section::Gate,
+        Section::Gate,
     )?;
     found.sort();
     assert_eq!(
@@ -221,7 +237,7 @@ fn a_code_block_of_a_spec_is_refused_once() -> Result<(), String> {
     let found = errors_of(
         "spec-block",
         &[("docs/specs/more/a.md", "# Notes\n\n```\nx\n```\n")],
-        conformity_check::Section::Documentation,
+        Section::Documentation,
     )?;
     assert_eq!(
         found,

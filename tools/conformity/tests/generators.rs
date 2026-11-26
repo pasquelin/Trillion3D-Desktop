@@ -2,33 +2,19 @@
 //! the bash generators still lived, a test gave the same files from both, to the byte, on the
 //! files of the repository.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+mod common;
 
+use std::fs;
+use std::path::Path;
+
+use common::{Scratch, git, write};
 use conformity_check::crate_map::{self, CRATE_MAP, CRATE_TABLE, MAP_LAYER_HEADING};
 use conformity_check::spec_index::{self, SPEC_HEAD, SPEC_INDEX};
 
-/// A folder that lasts as long as the value.
-struct Scratch(PathBuf);
-
 impl Scratch {
-    fn new(label: &str) -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!(
-            "t3dd-conformity-generators-{label}-{}",
-            std::process::id()
-        ));
-        let _cleared = fs::remove_dir_all(&path).is_ok();
-        fs::create_dir_all(&path).map_err(|error| error.to_string())?;
-        Ok(Self(path))
-    }
-
+    /// Writes `text` at `path`, relative to the folder.
     fn write(&self, path: &str, text: &str) -> Result<(), String> {
-        let file = self.0.join(path);
-        if let Some(parent) = file.parent() {
-            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        }
-        fs::write(file, text).map_err(|error| error.to_string())
+        write(&self.0.join(path), text)
     }
 
     /// Writes a brief of the plan, `docs/plan/<name>`, that git follows: the folder is made a
@@ -37,42 +23,15 @@ impl Scratch {
         let path = format!("docs/plan/{name}");
         self.write(&path, "# Brief\n")?;
         if !self.0.join(".git").is_dir() {
-            self.git(&["init", "-q"])?;
+            git(&self.0, &["init", "-q"])?;
         }
-        self.git(&["add", &path])
-    }
-
-    /// Runs git in the folder, with none of the configuration or hooks of whoever runs the test.
-    fn git(&self, arguments: &[&str]) -> Result<(), String> {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(&self.0)
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                self.0.join(".git-absent-configuration"),
-            )
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args(["-c", "init.defaultBranch=main", "-c", "core.hooksPath="])
-            .args(arguments)
-            .status()
-            .map_err(|error| error.to_string())?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("git {} failed", arguments.join(" ")))
-        }
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _removed = fs::remove_dir_all(&self.0).is_ok();
+        git(&self.0, &["add", &path])
     }
 }
 
 #[test]
 fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String> {
-    let scratch = Scratch::new("map")?;
+    let scratch = Scratch::new("generators-map")?;
     for brief in ["P1-coeur.md", "P2-gpu.md"] {
         scratch.brief(brief)?;
     }
@@ -110,7 +69,7 @@ fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String
 /// a work package added to the plan needs no change of the tool (review of LT4, zone B, F4).
 #[test]
 fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
-    let scratch = Scratch::new("plan")?;
+    let scratch = Scratch::new("generators-plan")?;
     for brief in [
         "P1-coeur.md",
         "P1-lots.md",
@@ -173,7 +132,7 @@ fn ordered_specs() -> Result<Vec<(String, bool)>, String> {
 
 #[test]
 fn the_index_counts_the_defects_and_the_head_gathers_the_serious_ones() -> Result<(), String> {
-    let scratch = Scratch::new("index")?;
+    let scratch = Scratch::new("generators-index")?;
     let specs = ordered_specs()?;
     for (name, of_p1) in &specs {
         let work_package = if *of_p1 { "P1" } else { "P5 (transverse)" };
