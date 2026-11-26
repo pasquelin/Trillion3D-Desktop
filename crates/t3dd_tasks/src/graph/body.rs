@@ -408,7 +408,7 @@ const BLOCKS_SHIFT: u32 = HALF_WORD + QUARTER;
 /// The word of plan `plan` and of its batch of `batch` blocks: its blocks in the high
 /// quarter, the batch in the next, its rows in the low half. The planning refuses what does
 /// not fit (`MOST_BLOCKS`, `MOST_ROWS`); a batch never holds more than the blocks.
-pub(crate) fn plan_word(plan: WorkPlan, batch: u32) -> u64 {
+fn plan_word(plan: WorkPlan, batch: u32) -> u64 {
     let quarter = |value: u32| u64::from(value).min((1 << QUARTER) - 1);
     (quarter(plan.blocks) << BLOCKS_SHIFT)
         | (quarter(batch) << HALF_WORD)
@@ -416,7 +416,7 @@ pub(crate) fn plan_word(plan: WorkPlan, batch: u32) -> u64 {
 }
 
 /// The plan of word `word`, and the blocks of its batch.
-pub(crate) fn plan_of_word(word: u64) -> (WorkPlan, u32) {
+fn plan_of_word(word: u64) -> (WorkPlan, u32) {
     let quarter = |shift: u32| u32::try_from((word >> shift) & ((1 << QUARTER) - 1)).unwrap_or(0);
     let rows = u32::try_from(word & ((1 << HALF_WORD) - 1)).unwrap_or(NO_ROWS);
     (
