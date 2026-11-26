@@ -22,8 +22,11 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     let refused = |span| {
         syn::Error::new(
             span,
-            "a grouping of parameters is a structure of named fields with two lifetimes at most \
-             (the task's, then the world's), and no other parameter",
+            format!(
+                "a grouping of parameters is a structure of named fields with \
+                 {GROUPING_LIFETIMES} lifetimes at most (the task's, then the world's), and no \
+                 other parameter"
+            ),
         )
     };
     let mut lifetimes = 0_usize;

@@ -11,8 +11,8 @@ use core::mem;
 use core::num::NonZeroU32;
 
 use t3dd_base::{
-    AssetId, ColorSpace, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate, RawHandle, StableId,
-    TickIndex, Timecode, TimecodeFormat,
+    AssetId, ColorSpace, NAME_KEY_MAX_BYTES, NameKey, NanoDuration, Nanos, PhotometricUnit, Rate,
+    RawHandle, StableId, TickIndex, Timecode, TimecodeFormat,
 };
 use t3dd_collections::NameId;
 use t3dd_math::{Mat3, Mat4, Quat, Vec3, Vec4, WorldPosition};
@@ -72,8 +72,10 @@ same_bits_by_equality!(
 
 /// The types of the socle compared by their parts, every part compared and joined by `&`,
 /// never `&&`: `wrapping` for the types of one unnamed field, `fields` by their public
-/// fields, `accessors` by the methods that read their parts. Used too by the components of
-/// the socle written by hand (`identity`).
+/// fields, `accessors` by the methods that read their parts, each giving its part by value.
+/// Each part is compared by the path of the trait, never as a method: a module that calls the
+/// macro needs no import. Used too by the components of the socle written by hand
+/// (`identity`).
 macro_rules! same_bits_by_parts {
     (wrapping $($ty:ty),+ $(,)?) => {
         $(
@@ -98,8 +100,8 @@ macro_rules! same_bits_by_parts {
         impl $crate::query::SameBits for $ty {
             #[inline]
             fn same_bits(&self, other: &Self) -> bool {
-                self.$first().same_bits(&other.$first())
-                    $(& self.$method().same_bits(&other.$method()))*
+                $crate::query::SameBits::same_bits(&self.$first(), &other.$first())
+                    $(& $crate::query::SameBits::same_bits(&self.$method(), &other.$method()))*
             }
         }
     };
@@ -111,7 +113,7 @@ same_bits_by_parts!(wrapping Nanos, NanoDuration, TickIndex, MachineId, AssetRef
 same_bits_by_parts!(accessors StableId { to_bits });
 same_bits_by_parts!(accessors AssetId { to_bits });
 same_bits_by_parts!(accessors NameId { raw });
-same_bits_by_parts!(accessors NameKey { as_str });
+same_bits_by_parts!(accessors NameKey { padded_bytes });
 same_bits_by_parts!(accessors RawHandle { index, generation });
 same_bits_by_parts!(accessors EntityHandle { raw });
 same_bits_by_parts!(accessors AssetHandle { raw });
@@ -123,15 +125,31 @@ same_bits_by_parts!(fields CellCoords { level, x, y, z });
 same_bits_by_parts!(fields ObjectLink { document, object });
 
 /// The labels of one case each, and the case that names a space: the same case, then the same
-/// name, both compared.
+/// bytes of the name, both compared.
 impl SameBits for ColorSpace {
     #[inline]
     fn same_bits(&self, other: &Self) -> bool {
-        let names = match (self, other) {
-            (ColorSpace::Named(left), ColorSpace::Named(right)) => left.same_bits(right),
-            _ => true,
-        };
-        (mem::discriminant(self) == mem::discriminant(other)) & names
+        (mem::discriminant(self) == mem::discriminant(other))
+            & name_bytes(self).same_bits(&name_bytes(other))
+    }
+}
+
+/// The bytes of the name a space carries, zeros for a space of one case. Every case written:
+/// a case that would carry a value does not compile until it is compared.
+#[inline]
+fn name_bytes(space: &ColorSpace) -> [u8; NAME_KEY_MAX_BYTES] {
+    match space {
+        ColorSpace::Srgb
+        | ColorSpace::LinearSrgb
+        | ColorSpace::DisplayP3
+        | ColorSpace::LinearDisplayP3
+        | ColorSpace::Rec2020Linear
+        | ColorSpace::Rec2100Pq
+        | ColorSpace::Rec2100Hlg
+        | ColorSpace::AcesCg
+        | ColorSpace::Aces20651
+        | ColorSpace::CieXyzD65 => [0; NAME_KEY_MAX_BYTES],
+        ColorSpace::Named(name) => name.padded_bytes(),
     }
 }
 
@@ -328,14 +346,102 @@ mod tests {
         Ok(())
     }
 
+    /// `one` is the same as itself and differs from `other`.
+    fn differs<T: SameBits>(one: T, other: T) {
+        assert!(one.same_bits(&one));
+        assert!(!one.same_bits(&other));
+    }
+
+    #[test]
+    fn every_type_of_one_part_compares_its_part() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::identity::{
+            Authority, CellKey64, CellKey128, Name, Predicted, ReplicationGroup, StableIdentity,
+        };
+        let handle = |index| RawHandle::new(index, NonZeroU32::MIN);
+        differs(Nanos(1), Nanos(2));
+        differs(NanoDuration(1), NanoDuration(2));
+        differs(TickIndex(1), TickIndex(2));
+        differs(MachineId(1), MachineId(2));
+        differs(
+            AssetRef(AssetId::from_bits(1)),
+            AssetRef(AssetId::from_bits(2)),
+        );
+        differs(StableId::from_bits(1), StableId::from_bits(2));
+        differs(AssetId::from_bits(1), AssetId::from_bits(2));
+        let (first, second) = (
+            t3dd_collections::intern("first")?,
+            t3dd_collections::intern("second")?,
+        );
+        differs(first, second);
+        differs(
+            EntityHandle::from_raw(handle(1)),
+            EntityHandle::from_raw(handle(2)),
+        );
+        differs(
+            AssetHandle::from_raw(handle(1)),
+            AssetHandle::from_raw(handle(2)),
+        );
+        differs(CellKey64::new(1, 2, 3, 4)?, CellKey64::new(1, 2, 3, 5)?);
+        differs(CellKey128::new(1, 2, 3, 4)?, CellKey128::new(1, 2, 3, 5)?);
+        differs(
+            StableIdentity(StableId::from_bits(1)),
+            StableIdentity(StableId::from_bits(2)),
+        );
+        differs(Name(first), Name(second));
+        differs(ReplicationGroup(1), ReplicationGroup(2));
+        differs(
+            Authority {
+                owner: MachineId(1),
+            },
+            Authority {
+                owner: MachineId(2),
+            },
+        );
+        assert!(Predicted.same_bits(&Predicted));
+        Ok(())
+    }
+
+    #[test]
+    fn name_keys_compare_their_whole_text() -> Result<(), t3dd_base::BaseError> {
+        let key = NameKey::new("studio")?;
+        assert!(key.same_bits(&NameKey::new("studio")?));
+        // Another text of the same length, and the same prefix at other lengths.
+        for other in ["stadio", "studi", "studio_log"] {
+            differs(key, NameKey::new(other)?);
+            differs(
+                ColorSpace::Named(key),
+                ColorSpace::Named(NameKey::new(other)?),
+            );
+        }
+        Ok(())
+    }
+
+    /// Checks the tuple of the elements `$at`: the same as itself, and different as soon as
+    /// any one of its elements is.
+    macro_rules! each_element_compared {
+        ($($at:tt)+) => {{
+            let base = ($({
+                let _ = $at;
+                0_u8
+            },)+);
+            assert!(base.same_bits(&base));
+            $(
+                let mut changed = base;
+                changed.$at = 1;
+                assert!(!base.same_bits(&changed), "element {} of {:?}", $at, base);
+            )+
+        }};
+    }
+
     #[test]
     fn every_element_of_a_tuple_is_compared() {
-        let one = (1_u8,);
-        assert!(one.same_bits(&(1,)));
-        assert!(!one.same_bits(&(2,)));
-        let eight = (1_u8, 2_u8, 3_u8, 4_u8, 5_u8, 6_u8, 7_u8, 8_u8);
-        assert!(eight.same_bits(&eight));
-        assert!(!eight.same_bits(&(0, 2, 3, 4, 5, 6, 7, 8)));
-        assert!(!eight.same_bits(&(1, 2, 3, 4, 5, 6, 7, 0)));
+        each_element_compared!(0);
+        each_element_compared!(0 1);
+        each_element_compared!(0 1 2);
+        each_element_compared!(0 1 2 3);
+        each_element_compared!(0 1 2 3 4);
+        each_element_compared!(0 1 2 3 4 5);
+        each_element_compared!(0 1 2 3 4 5 6);
+        each_element_compared!(0 1 2 3 4 5 6 7);
     }
 }

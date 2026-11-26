@@ -156,13 +156,13 @@ fn chunks_are_refused_on_authored_and_replicated() {
 fn a_tracking_written_is_written_in_the_declaration() {
     // Written, the tracking by block is said in the declaration: a default the build changes
     // never changes it (amendment 25 point 6). Not written, the default of the build holds.
-    let declared = |attrs: TokenStream| {
-        component(quote! {
-            #attrs
-            struct Health(u32);
-        })
-        .unwrap_or_default()
-        .to_string()
+    // A derivation refused fails the test: an empty text would pass the case not written.
+    let declared = |attrs: TokenStream| match component(quote! {
+        #attrs
+        struct Health(u32);
+    }) {
+        Ok(tokens) => tokens.to_string(),
+        Err(error) => panic!("refused: {error}"),
     };
     let chunks = declared(quote!(#[component(tracking = "chunks")]));
     assert!(
@@ -221,5 +221,5 @@ fn a_grouping_takes_two_lifetimes() {
         Err(error) => panic!("{error}"),
     };
     let message = refused(crate::needs::derive(&three));
-    assert!(message.contains("two lifetimes at most"), "{message}");
+    assert!(message.contains("2 lifetimes at most"), "{message}");
 }
