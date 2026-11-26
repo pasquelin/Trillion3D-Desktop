@@ -1124,7 +1124,10 @@ impl Document {
         out: &mut Vec<ObjectSlot>,
     ) -> Result<(), DocumentError> {
         // The sources marked; a source with a source above it is copied with it.
+        /// The mark of a source.
         const SOURCE: u8 = 1;
+        /// Fixed (structure): the mark of a source without a source above it, the second of
+        /// the two marks.
         const TOP: u8 = 2;
         // Only the sources have a mark: the other records of the document are not touched.
         work.marks.clear();
@@ -1417,6 +1420,10 @@ impl Document {
     }
 }
 
+/// Fixed (structure): the bounds a list of keys spread between them holds besides its keys,
+/// the one below and the one above.
+const SPREAD_BOUNDS: usize = 2;
+
 /// Writes `count` keys strictly between `lower` (empty: no bound) and `upper` (`None`: no
 /// bound), in increasing order, into `keys` (their ranges in `text`, the bounds first and
 /// last): the middle one first, then each half the same way. `false` when a key does not fit.
@@ -1433,7 +1440,7 @@ fn spread(
     spans.clear();
     text.push_str(lower);
     keys.push((0, to_u32(text.len())));
-    keys.resize(count + 2, (0, 0));
+    keys.resize(count + SPREAD_BOUNDS, (0, 0));
     let top = to_u32(count + 1);
     if let Some(upper) = upper {
         let start = to_u32(text.len());
@@ -1464,10 +1471,11 @@ fn spread(
     }
     spans.push((first, top));
     while let Some((low, high)) = spans.pop() {
-        if high - low < 2 {
+        // No key lies strictly between two neighbours.
+        if high - low <= 1 {
             continue;
         }
-        let middle = low + (high - low) / 2;
+        let middle = low.midpoint(high);
         let below = key_of(keys, low).unwrap_or_default();
         let above = key_of(keys, high);
         let slice = |(start, end): (u32, u32)| text.get(start as usize..end as usize);
@@ -1684,6 +1692,30 @@ pub(crate) mod tests {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let slot =
             document.insert_object(StableId::from_parts(1, 2), None, None, Some("Start"), "a0")?;
+        renamed_a_thousand_times(&mut document, slot)
+    }
+
+    #[test]
+    fn the_factor_of_compaction_follows_its_setting() -> Result<(), DocumentError> {
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let slot =
+            document.insert_object(StableId::from_parts(1, 2), None, None, Some("Start"), "a0")?;
+        // At 1, a buffer is never built again after a change: every name stays.
+        document.set_compact_dead_factor(1);
+        let mut name = String::new();
+        let mut written = 0;
+        for rank in 0..1000_u32 {
+            name.clear();
+            name.push_str("Name ");
+            name.push_str(&rank.to_string());
+            written += name.len();
+            document.set_name(slot, Some(&name))?;
+        }
+        assert!(document.texts.len() >= written, "{}", document.texts.len());
+        // Back at the default, the next change compacts them.
+        document.set_compact_dead_factor(
+            crate::settings::SceneDocumentsSettings::default().compact_dead_factor,
+        );
         renamed_a_thousand_times(&mut document, slot)
     }
 

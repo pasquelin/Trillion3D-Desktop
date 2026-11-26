@@ -12,10 +12,15 @@ use crate::document::store::{Document, NONE, ObjectSlot, flag, id_text};
 use crate::identity::{
     LookupError, ObjectRef, PathSegments, path_segments, segment_is, write_segment,
 };
+use crate::settings::QUERY_ANCESTOR_WINDOW;
 
 /// The ancestors a path is written from at a time, held on the stack: a deeper object takes
-/// a walk up per window.
-const PATH_WINDOW: usize = 64;
+/// a walk up per window (`scene.query.ancestor_window`, a build setting).
+const PATH_WINDOW: usize = QUERY_ANCESTOR_WINDOW as usize;
+
+/// Fixed (format): the first number a free name takes after its base (`Crate 2`): the base
+/// alone is the first of its siblings, the form of the names written in the document (§3.8).
+const FIRST_FREE_NUMBER: usize = 2;
 
 impl Document {
     /// Writes the readable path of `slot` into `out`: `/<name>/<name>…` from its root; an
@@ -97,7 +102,7 @@ impl Document {
             _ => base,
         };
         let siblings = self.children(parent).count();
-        let highest = siblings.saturating_add(2);
+        let highest = siblings.saturating_add(FIRST_FREE_NUMBER);
         let mut taken = core::mem::take(&mut self.work.taken);
         taken.clear();
         taken.resize(highest.saturating_add(1), false);
@@ -123,7 +128,7 @@ impl Document {
             }
         }
         if base_taken {
-            let number = (2..=highest)
+            let number = (FIRST_FREE_NUMBER..=highest)
                 .find(|&number| !taken.get(number).copied().unwrap_or(false))
                 .unwrap_or(highest);
             // Writing to a `String` never fails.
@@ -246,6 +251,7 @@ impl Document {
     }
 }
 
-/// The most digits of a number of a name that is read: past them, it cannot be the lowest
-/// free number of any list of siblings the document can hold.
+/// Fixed (math): the most digits of a number of a name that is read, those of the greatest
+/// `u64`: past them, it cannot be the lowest free number of any list of siblings the document
+/// can hold.
 const MAX_NUMBER_DIGITS: usize = 20;

@@ -14,14 +14,37 @@ use t3dd_command::DocumentId;
 use crate::compose::ComposeError;
 use crate::document::DocumentKey;
 use crate::format::syntax::value::to_u32;
+use crate::settings::SceneDocumentSettings;
 
-/// The bounds of the catalog, from the settings of the scene.
+/// Fixed (structure): what the room of the catalog is multiplied by when it is full, the
+/// doubling of §3.10: the growth costs a constant per opening, amortized.
+const CATALOG_GROWTH_FACTOR: u32 = 2;
+
+/// The bounds of the catalog, from the settings of the scene: made by `from_settings` from
+/// the values the registry resolved and checked, or by `Default` from their declared defaults.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CatalogLimits {
     /// The documents room is reserved for (`scene.documents.capacity`).
     pub capacity: u32,
     /// The most documents open at once (`scene.documents.limit`).
     pub limit: u32,
+}
+
+impl CatalogLimits {
+    /// The bounds `settings` give.
+    pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
+        Self {
+            capacity: settings.documents.capacity,
+            limit: settings.documents.limit,
+        }
+    }
+}
+
+impl Default for CatalogLimits {
+    /// The bounds of the declared defaults.
+    fn default() -> Self {
+        Self::from_settings(&SceneDocumentSettings::default())
+    }
 }
 
 /// What an opening gave.
@@ -59,6 +82,7 @@ pub struct DocumentCatalog {
 impl DocumentCatalog {
     /// A catalog with room for `limits.capacity` documents, reserved now.
     pub fn new(limits: CatalogLimits) -> Self {
+        // Not a bound of the setting (its least is 16): a room of none would never double.
         let capacity = limits.capacity.max(1);
         let room = capacity as usize;
         let mut by_key = FastMap::default();
@@ -145,7 +169,7 @@ impl DocumentCatalog {
 
     /// Doubles the room of every table, once: the new capacity.
     fn grow(&mut self) -> u32 {
-        let capacity = self.capacity.saturating_mul(2);
+        let capacity = self.capacity.saturating_mul(CATALOG_GROWTH_FACTOR);
         let room = capacity as usize;
         self.entries
             .reserve_exact(room.saturating_sub(self.entries.len()));

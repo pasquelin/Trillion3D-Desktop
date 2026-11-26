@@ -748,7 +748,7 @@ impl SourceTree {
         let keys = TableKeys { text, entries };
         // The key of each table, its group read from the tables before it.
         let mut group = 0_u32;
-        let mut track: ([Span32; 3], u32) = ([Span32::EMPTY; 3], 0);
+        let mut track: ([Span32; ADDRESS_TEXTS], u32) = ([Span32::EMPTY; ADDRESS_TEXTS], 0);
         let order = sort_scratch;
         order.clear();
         for (index, table) in range.iter().enumerate() {
@@ -756,7 +756,7 @@ impl SourceTree {
                 rank: table_rank(table.kind),
                 group: 0,
                 major: 0,
-                texts: [Span32::EMPTY; 3],
+                texts: [Span32::EMPTY; ADDRESS_TEXTS],
                 owner: 0,
                 minor: 0,
                 version: 0,
@@ -820,47 +820,107 @@ struct ObjectKeys {
     load: Option<LoadMode>,
 }
 
+/// The keys of the header in the canonical order: the order of the variants is the order of
+/// the file.
+#[derive(Clone, Copy)]
+enum HeadKey {
+    Format,
+    Id,
+    Layout,
+    Shards,
+    /// The keys of a cell delta.
+    Cell,
+    Base,
+    /// The others, after, in their order.
+    Other,
+}
+
 /// The rank of a key of the header: `format`, `id`, `layout`, `shards`, then those of a
 /// cell delta, then the others in their order.
 fn head_key_rank(key: &str) -> u8 {
-    match key {
-        "format" => 0,
-        "id" => 1,
-        "layout" => 2,
-        "shards" => 3,
-        "cell" => 4,
-        "base" => 5,
-        _ => u8::MAX,
-    }
+    (match key {
+        "format" => HeadKey::Format,
+        "id" => HeadKey::Id,
+        "layout" => HeadKey::Layout,
+        "shards" => HeadKey::Shards,
+        "cell" => HeadKey::Cell,
+        "base" => HeadKey::Base,
+        _ => HeadKey::Other,
+    }) as u8
+}
+
+/// The keys of an object in the canonical order (docs/design/scene.md §3.4): the order of the
+/// variants is the order of the file.
+#[derive(Clone, Copy)]
+enum ObjectKey {
+    Id,
+    Name,
+    Parent,
+    Order,
+    InstanceOf,
+    Variant,
+    Load,
+    SourceKey,
+    /// The others, after, in their order.
+    Other,
 }
 
 /// The rank of a key of an object (docs/design/scene.md §3.4).
 fn object_key_rank(key: &str) -> u8 {
-    match key {
-        "id" => 0,
-        "name" => 1,
-        "parent" => 2,
-        "order" => 3,
-        "instance_of" => 4,
-        "variant" => 5,
-        "load" => 6,
-        "source_key" => 7,
-        _ => u8::MAX,
-    }
+    (match key {
+        "id" => ObjectKey::Id,
+        "name" => ObjectKey::Name,
+        "parent" => ObjectKey::Parent,
+        "order" => ObjectKey::Order,
+        "instance_of" => ObjectKey::InstanceOf,
+        "variant" => ObjectKey::Variant,
+        "load" => ObjectKey::Load,
+        "source_key" => ObjectKey::SourceKey,
+        _ => ObjectKey::Other,
+    }) as u8
+}
+
+/// The groups of tables in the canonical order: the order of the variants is the order of
+/// the file.
+#[derive(Clone, Copy)]
+enum TableRank {
+    /// The header and the keys of an object.
+    Head,
+    /// The settings, the components and the blocks kept.
+    Values,
+    /// The inclusions and the overrides of an object.
+    Inclusions,
+    /// The variants and the tracks, with their children.
+    Groups,
+    /// The overrides of an instance and the metadata.
+    Overrides,
+    /// The objects removed.
+    Removed,
+    /// Any other table.
+    Other,
 }
 
 /// The rank of a kind of table in the canonical order.
 fn table_rank(kind: TableKind) -> u8 {
-    match kind {
-        TableKind::Head | TableKind::ObjectKeys => 0,
-        TableKind::Settings | TableKind::Component | TableKind::Kept => 1,
-        TableKind::Include | TableKind::ObjectOverride => 2,
-        TableKind::Variant | TableKind::VariantOverride | TableKind::Track | TableKind::Curve => 3,
-        TableKind::Override | TableKind::Meta => 4,
-        TableKind::Removed => 5,
-        TableKind::Other { .. } => 6,
-    }
+    (match kind {
+        TableKind::Head | TableKind::ObjectKeys => TableRank::Head,
+        TableKind::Settings | TableKind::Component | TableKind::Kept => TableRank::Values,
+        TableKind::Include | TableKind::ObjectOverride => TableRank::Inclusions,
+        TableKind::Variant | TableKind::VariantOverride | TableKind::Track | TableKind::Curve => {
+            TableRank::Groups
+        }
+        TableKind::Override | TableKind::Meta => TableRank::Overrides,
+        TableKind::Removed => TableRank::Removed,
+        TableKind::Other { .. } => TableRank::Other,
+    }) as u8
 }
+
+/// Fixed (format): the texts by which an override, a track or a removed object is ordered and
+/// merged: its target, its component and its field.
+const ADDRESS_TEXTS: usize = 3;
+
+/// The keys of those texts, in their order.
+const ADDRESS_ORDER: [&str; ADDRESS_TEXTS] = ["target", "component", "field"];
 
 /// What the order of the tables compares.
 #[derive(Clone, Copy, Debug)]
@@ -868,7 +928,7 @@ struct TableSortKey {
     rank: u8,
     group: u32,
     major: u8,
-    texts: [Span32; 3],
+    texts: [Span32; ADDRESS_TEXTS],
     /// The original rank of the track a curve belongs to, and of a track itself.
     owner: u32,
     minor: u8,
@@ -907,20 +967,21 @@ struct TableKeys<'a> {
 impl TableKeys<'_> {
     /// The values of `target`, `component` and `field`, by which overrides and tracks are
     /// ordered and merged.
-    fn target_component_field(&self, table: &Table) -> [Span32; 3] {
-        let mut found = [Span32::EMPTY; 3];
+    fn target_component_field(&self, table: &Table) -> [Span32; ADDRESS_TEXTS] {
+        let mut found = [Span32::EMPTY; ADDRESS_TEXTS];
         let entries = self
             .entries
             .get(table.entries.0 as usize..table.entries.1 as usize)
             .unwrap_or_default();
         for entry in entries {
-            let slot = match entry.key.of(self.text) {
-                "target" => 0,
-                "component" => 1,
-                "field" => 2,
-                _ => continue,
-            };
-            found[slot] = entry.value;
+            let key = entry.key.of(self.text);
+            if let Some(slot) = found
+                .iter_mut()
+                .zip(ADDRESS_ORDER)
+                .find_map(|(slot, known)| (known == key).then_some(slot))
+            {
+                *slot = entry.value;
+            }
         }
         found
     }

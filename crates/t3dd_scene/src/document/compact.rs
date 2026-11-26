@@ -1,9 +1,10 @@
 //! The compaction of the buffers of a document (docs/design/scene.md §6, amendment 11 point
 //! 3, amendment 13 point 7): a change never writes a text, a list of components or a kept
 //! block in place — it appends — so the room of what it replaced is dead. Each buffer is built
-//! again from the live objects as soon as its own dead room passes its live room (the rule of
-//! a growing array, the other way round), the others left as they are; and, before each
-//! saving, each one that has dead room. A pass walks the entries of its buffer — the rare
+//! again from the live objects as soon as its own dead room times the factor
+//! `scene.documents.compact_dead_factor` passes its whole length — by default, when its dead
+//! room passes its live room (the rule of a growing array, the other way round) —, the others
+//! left as they are; and, before each saving, each one that has dead room. A pass walks the entries of its buffer — the rare
 //! buffers through the auxiliary records, each knowing its object — never every object for a
 //! buffer a few objects use. The memory follows the size of the document, not the count of
 //! its edits.
@@ -17,12 +18,6 @@ use crate::document::store::{
 };
 use crate::document::syntax_copy::copy_object;
 use crate::format::syntax::value::to_u32;
-
-/// How much the dead room of a buffer must outweigh: compacted when the dead room times this
-/// factor passes the whole length, that is, when the dead room passes the live room. A rule of
-/// the design (§9), not a setting: with it the memory of a document stays at most twice its
-/// content, and a compaction costs at most what it gives back.
-pub(crate) const COMPACT_DEAD_FACTOR: usize = 2;
 
 /// Copies the text `range` of `from` to the end of `to`; its range there.
 pub(crate) fn moved(from: &str, range: TextRange, to: &mut String) -> TextRange {
@@ -112,22 +107,38 @@ fn compact_ranges<T: Copy>(
     turns
 }
 
-/// Whether `dead` of `length` is enough to compact after a change: the dead room passes the
-/// live room.
-fn over(dead: usize, length: usize) -> bool {
-    dead > 0 && dead.saturating_mul(COMPACT_DEAD_FACTOR) > length
+/// When a buffer is built again.
+#[derive(Clone, Copy)]
+enum Due {
+    /// After a change: when its dead room times this factor passes its whole length
+    /// (`scene.documents.compact_dead_factor`; at 2, when the dead room passes the live room).
+    Wasteful(usize),
+    /// Before a saving: as soon as it has dead room.
+    Any,
 }
 
-/// Whether `dead` is enough to compact before a saving: any.
-fn any(dead: usize, _length: usize) -> bool {
-    dead > 0
+impl Due {
+    /// Whether `dead` of `length` is enough.
+    fn holds(self, dead: usize, length: usize) -> bool {
+        match self {
+            Self::Wasteful(factor) => dead > 0 && dead.saturating_mul(factor) > length,
+            Self::Any => dead > 0,
+        }
+    }
 }
 
 impl Document {
-    /// Builds again each buffer whose dead room passes its live room: called after each
-    /// change. A buffer mostly alive is not touched.
+    /// Builds again each buffer whose dead room times the factor of compaction passes its
+    /// whole length: called after each change. A buffer mostly alive is not touched.
     pub(crate) fn compact_if_wasteful(&mut self) {
-        self.compact_due(over, false);
+        let factor = usize::try_from(self.compact_dead_factor).unwrap_or(usize::MAX);
+        self.compact_due(Due::Wasteful(factor), false);
+    }
+
+    /// Sets the factor of compaction after a change (`scene.documents.compact_dead_factor`),
+    /// taken by the next change.
+    pub fn set_compact_dead_factor(&mut self, factor: u32) {
+        self.compact_dead_factor = factor;
     }
 
     /// Builds again every buffer of the document that has dead room: texts (and those a copy
@@ -136,12 +147,12 @@ impl Document {
     /// dead room is left as it is. The saving calls it before taking its snapshot. A reference
     /// given by `reference_to` is valid until the next change of the document.
     pub fn compact(&mut self) {
-        self.compact_due(any, self.waste.shared);
+        self.compact_due(Due::Any, self.waste.shared);
     }
 
     /// Builds again each buffer whose dead room `due` finds enough of its length; the texts
     /// also when `texts` says so.
-    fn compact_due(&mut self, due: fn(usize, usize) -> bool, texts: bool) {
+    fn compact_due(&mut self, due: Due, texts: bool) {
         let Waste {
             texts: dead_texts,
             links,
@@ -152,30 +163,30 @@ impl Document {
             syntax,
             ..
         } = self.waste;
-        if due(links, self.links.len()) {
+        if due.holds(links, self.links.len()) {
             self.compact_links();
         }
-        if due(aux, self.aux.len()) {
+        if due.holds(aux, self.aux.len()) {
             self.compact_aux();
         }
-        if due(kept, self.kept.len()) {
+        if due.holds(kept, self.kept.len()) {
             self.compact_kept();
         }
-        if due(unknown, self.unknown.len()) {
+        if due.holds(unknown, self.unknown.len()) {
             self.compact_unknown();
         }
-        if due(comments, self.comments.len()) {
+        if due.holds(comments, self.comments.len()) {
             self.compact_comments();
         }
-        if due(syntax, self.syntax.objects().len()) {
+        if due.holds(syntax, self.syntax.objects().len()) {
             self.compact_syntax();
         }
-        if texts || due(dead_texts, self.texts.len()) {
+        if texts || due.holds(dead_texts, self.texts.len()) {
             self.compact_texts();
         }
         // The identities no value names any more: the index of the references knows them.
         let numbered = self.references.ids.len();
-        if due(numbered.saturating_sub(self.referrers.named()), numbered) {
+        if due.holds(numbered.saturating_sub(self.referrers.named()), numbered) {
             self.compact_references();
         }
     }

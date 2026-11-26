@@ -18,6 +18,7 @@ use crate::document::walk::{holds_entities, map_handles};
 use crate::format::syntax::SourceTree;
 use crate::format::syntax::value::to_u32;
 use crate::format::{EntityIds, KeptReason, SourceSpot};
+use crate::settings::SceneDocumentsSettings;
 
 /// No index: the end of a list, an absent parent, an object without auxiliary record.
 pub(crate) const NONE: u32 = u32::MAX;
@@ -253,7 +254,7 @@ impl Work {
 pub(crate) const UNKNOWN: u8 = 0;
 /// Yes, for a mark per type.
 pub(crate) const YES: u8 = 1;
-/// No, for a mark per type.
+/// Fixed (structure): no, for a mark per type, the third of its three states.
 pub(crate) const NO: u8 = 2;
 
 /// A field a type does not know, kept with its text.
@@ -368,6 +369,9 @@ pub struct Document {
     pub(crate) waste: Waste,
     /// The buffers of the changes and the lookups.
     pub(crate) work: Work,
+    /// A buffer is built again after a change when its dead room times this factor passes its
+    /// whole length (`scene.documents.compact_dead_factor`).
+    pub(crate) compact_dead_factor: u32,
     /// The steps of the walks that the tests count: siblings walked, entries of a buffer
     /// compacted, values walked for the references of a removal.
     #[cfg(test)]
@@ -404,6 +408,7 @@ impl Document {
             revision: 0,
             waste: Waste::default(),
             work: Work::default(),
+            compact_dead_factor: SceneDocumentsSettings::default().compact_dead_factor,
             #[cfg(test)]
             steps: core::cell::Cell::new(0),
         }

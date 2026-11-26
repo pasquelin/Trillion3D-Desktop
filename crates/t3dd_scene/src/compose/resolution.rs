@@ -8,7 +8,7 @@
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use t3dd_base::{RawHandle, StableId};
+use t3dd_base::{DECIMAL_64_BYTES, RawHandle, StableId, write_unsigned_decimal};
 use t3dd_collections::{ContentHash, ContentHasher, FastMap};
 use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
 use t3dd_reflect::{Reflect, ReflectError, TypeDesc, copy_value, resolve, resolve_mut};
@@ -1312,6 +1312,10 @@ pub(crate) struct Decoded {
     pub(crate) epoch: u32,
 }
 
+/// Fixed (structure): the texts the key of a decoded override is made of: its component, its
+/// field and its value.
+const OVERRIDE_TEXTS: usize = 3;
+
 /// The texts of the overrides decoded, each once: by its kind and its texts, what it decoded
 /// to. Kept by the resolution from one to the next; a text that changes is a new one, and
 /// those no resolution uses any more go when they outnumber those used.
@@ -1351,7 +1355,7 @@ impl DecodedTexts {
     pub(crate) fn key_of(
         &mut self,
         (kind, waiting): (OverrideKind, bool),
-        [component, field, value]: [&str; 3],
+        [component, field, value]: [&str; OVERRIDE_TEXTS],
     ) {
         self.key.clear();
         self.key.push(match (kind, waiting) {
@@ -1402,26 +1406,11 @@ impl DecodedTexts {
     }
 }
 
-/// The decimal digits of the largest `u64`, the widest `usize`.
-const U64_DIGITS: usize = 20;
-
 /// Pushes the decimal digits of `length` onto `out`: no machinery of formatting.
 pub(crate) fn push_decimal(length: usize, out: &mut String) {
-    let mut digits = [0_u8; U64_DIGITS];
-    let mut at = digits.len();
-    let mut rest = length;
-    loop {
-        at -= 1;
-        if let Some(digit) = digits.get_mut(at) {
-            // `rest % 10` is under 10: a digit.
-            *digit = b'0' + u8::try_from(rest % 10).unwrap_or(0);
-        }
-        rest /= 10;
-        if rest == 0 || at == 0 {
-            break;
-        }
-    }
-    for &digit in digits.get(at..).unwrap_or_default() {
+    let mut digits = [0_u8; DECIMAL_64_BYTES];
+    let written = write_unsigned_decimal(u64::try_from(length).unwrap_or(u64::MAX), &mut digits);
+    for &digit in digits.get(..written).unwrap_or_default() {
         out.push(char::from(digit));
     }
 }

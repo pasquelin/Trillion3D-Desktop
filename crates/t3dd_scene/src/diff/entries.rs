@@ -28,6 +28,7 @@ use crate::document::{Document, DocumentWriter};
 use crate::format::SceneError;
 use crate::format::syntax::SyntaxReader;
 use crate::format::syntax::tree::{Entry, ObjectNode, SourceTree, Table, TableKind};
+use crate::settings::SceneDocumentSettings;
 
 /// What a difference is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -76,7 +77,8 @@ pub enum DiffEntryKind {
 }
 
 impl DiffEntryKind {
-    /// Every kind, in the order of the enumeration.
+    /// Fixed (structure): every kind, in the order of the enumeration, the twenty sorts of
+    /// entries of the comparison (amendment 17 point 1).
     pub const ALL: [Self; 20] = [
         Self::ObjectAdded,
         Self::ObjectRemoved,
@@ -183,24 +185,42 @@ impl DiffEntry<'_> {
 }
 
 /// The page of entries a comparison gives: past the first `skip`, at most `limit` of them.
+/// `ALL` gives every entry, without limit; the first page bounded by `scene.diff.max_entries`
+/// is made by `from_settings`, and a cursor moves it on (`skip`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct DiffWindow {
     /// The entries passed over first: the cursor of a page.
     pub skip: u64,
-    /// The most entries given (`scene.diff.max_entries` by default): at least one, so that
-    /// a cursor that follows the pages always moves on.
+    /// The most entries given: at least one, so that a cursor that follows the pages always
+    /// moves on.
     pub limit: NonZeroU64,
 }
 
 impl DiffWindow {
-    /// Every entry.
+    /// Every entry: no limit, no cursor.
     pub const ALL: Self = Self {
         skip: 0,
         limit: NonZeroU64::MAX,
     };
 
+    /// The first page that `settings` bound (`scene.diff.max_entries`).
+    pub fn from_settings(settings: &SceneDocumentSettings) -> Self {
+        Self {
+            skip: 0,
+            // The registry admits no zero; a set made by hand with one gets the least page.
+            limit: NonZeroU64::new(settings.diff.max_entries).unwrap_or(NonZeroU64::MIN),
+        }
+    }
+
     fn holds(self, index: u64) -> bool {
         index >= self.skip && index - self.skip < self.limit.get()
+    }
+}
+
+impl Default for DiffWindow {
+    /// The first page of the declared default of `scene.diff.max_entries`.
+    fn default() -> Self {
+        Self::from_settings(&SceneDocumentSettings::default())
     }
 }
 
@@ -326,7 +346,7 @@ const SCHEMA: &str = "#:schema";
 
 /// The keys of an object an entry of its own reports: its identity pairs it; its name, its
 /// parent and its order are a renaming or a move.
-const OBJECT_OWN_KEYS: [&str; 4] = ["id", NAME, PARENT, ORDER];
+const OBJECT_OWN_KEYS: &[&str] = &["id", NAME, PARENT, ORDER];
 
 /// The key of a curve that says its kind.
 const CURVE_KIND: &str = "kind";

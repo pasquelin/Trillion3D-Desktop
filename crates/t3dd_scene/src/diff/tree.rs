@@ -27,12 +27,15 @@ use t3dd_collections::FastMap;
 use crate::format::syntax::tree::{Entry, ObjectNode, SourceTree, Span32, Table, TableKind};
 use crate::format::syntax::value::{NONE, to_u32};
 
-/// The most trees one walk aligns: the two of a comparison, the three of a merge (the base,
-/// ours, theirs).
+/// Fixed (structure): the most trees one walk aligns: the two of a comparison, the three of a
+/// merge (the base, ours, theirs).
 pub const MAX_SIDES: usize = 3;
 
-/// The most texts that name a table: the path, kind, object, component and field of a
-/// conflict of a merge.
+/// Fixed (structure): the trees a comparison aligns, the first and the second.
+pub const COMPARED_SIDES: usize = 2;
+
+/// Fixed (structure): the most texts that name a table: the path, kind, object, component and
+/// field of a conflict of a merge.
 pub const NAME_PARTS: usize = 5;
 
 /// The path of the tables that keep the conflicts of a merge in a document.
@@ -53,8 +56,8 @@ pub(crate) const COMPONENT: &str = "component";
 /// The key of an override or a track that names the field it changes.
 pub(crate) const FIELD: &str = "field";
 
-/// The keys that name an override, a track, a removed object: the object aimed at, the
-/// component, the field.
+/// Fixed (format): the keys that name an override, a track, a removed object: the object aimed
+/// at, the component, the field.
 pub(crate) const ADDRESS_KEYS: [&str; 3] = [TARGET, COMPONENT, FIELD];
 
 /// The key of a conflict of a merge that names its sort.
@@ -63,7 +66,7 @@ pub(crate) const CONFLICT_KIND: &str = "kind";
 /// The key of a conflict of a merge that names its object.
 pub(crate) const CONFLICT_OBJECT: &str = "object";
 
-/// The keys that name a conflict of a merge, after its path.
+/// Fixed (format): the keys that name a conflict of a merge, after its path.
 const CONFLICT_KEYS: [&str; 4] = [CONFLICT_KIND, CONFLICT_OBJECT, COMPONENT, FIELD];
 
 /// Whether `table` of `tree` keeps a conflict of a merge: written as a list of tables or, by
@@ -172,30 +175,57 @@ pub trait TreeVisitor<'t> {
     }
 }
 
-/// The group of the variants and their overrides: a variant owns its rank.
-const GROUP_VARIANT: u8 = 6;
+/// The group of a kind of table, in the order of the walk, close to the canonical order of
+/// the writer (a table and its child together): the order of the variants is that order.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Group {
+    /// The header and the keys of an object.
+    Head,
+    /// The settings.
+    Settings,
+    /// The components.
+    Component,
+    /// The blocks kept.
+    Kept,
+    /// The inclusions.
+    Include,
+    /// The overrides of an object.
+    ObjectOverride,
+    /// The variants and their overrides: a variant owns its rank.
+    Variant,
+    /// The tracks and their curves: a track owns its rank.
+    Track,
+    /// The overrides of an instance.
+    Override,
+    /// The metadata.
+    Meta,
+    /// The objects removed.
+    Removed,
+    /// Another table.
+    OtherTable,
+    /// Another list of tables.
+    OtherArray,
+    /// The conflicts of a merge kept in the file.
+    MergeConflict,
+}
 
-/// The group of the tracks and their curves: a track owns its rank.
-const GROUP_TRACK: u8 = 7;
-
-/// The group of a kind of table: the order of the walk, close to the canonical order of the
-/// writer (a table and its child together).
-fn group_of(kind: TableKind, merge_conflict: bool) -> u8 {
+/// The group of a kind of table.
+fn group_of(kind: TableKind, merge_conflict: bool) -> Group {
     match kind {
-        TableKind::Head | TableKind::ObjectKeys => 0,
-        TableKind::Settings => 1,
-        TableKind::Component => 2,
-        TableKind::Kept => 3,
-        TableKind::Include => 4,
-        TableKind::ObjectOverride => 5,
-        TableKind::Variant | TableKind::VariantOverride => GROUP_VARIANT,
-        TableKind::Track | TableKind::Curve => GROUP_TRACK,
-        TableKind::Override => 8,
-        TableKind::Meta => 9,
-        TableKind::Removed => 10,
-        TableKind::Other { .. } if merge_conflict => 13,
-        TableKind::Other { array: false } => 11,
-        TableKind::Other { array: true } => 12,
+        TableKind::Head | TableKind::ObjectKeys => Group::Head,
+        TableKind::Settings => Group::Settings,
+        TableKind::Component => Group::Component,
+        TableKind::Kept => Group::Kept,
+        TableKind::Include => Group::Include,
+        TableKind::ObjectOverride => Group::ObjectOverride,
+        TableKind::Variant | TableKind::VariantOverride => Group::Variant,
+        TableKind::Track | TableKind::Curve => Group::Track,
+        TableKind::Override => Group::Override,
+        TableKind::Meta => Group::Meta,
+        TableKind::Removed => Group::Removed,
+        TableKind::Other { .. } if merge_conflict => Group::MergeConflict,
+        TableKind::Other { array: false } => Group::OtherTable,
+        TableKind::Other { array: true } => Group::OtherArray,
     }
 }
 
@@ -217,7 +247,7 @@ fn is_child(kind: TableKind) -> bool {
 /// A table of one tree, with what pairs it.
 #[derive(Clone, Copy, Debug)]
 struct Keyed {
-    group: u8,
+    group: Group,
     /// 0 for a table, 1 for the child of its group (a curve, an override of a variant).
     sub: u8,
     prefix: u8,
@@ -648,7 +678,7 @@ impl Side {
             // Without a child, the rank of a track or a variant is its owner, and the order
             // by kind and names is already the order of the walk.
             for keyed in &mut self.tables {
-                keyed.owner = if matches!(keyed.group, GROUP_VARIANT | GROUP_TRACK) {
+                keyed.owner = if matches!(keyed.group, Group::Variant | Group::Track) {
                     keyed.occurrence
                 } else {
                     0
@@ -666,7 +696,7 @@ impl Side {
         }
         for keyed in &mut self.tables {
             keyed.owner = match keyed.sub {
-                0 if matches!(keyed.group, GROUP_VARIANT | GROUP_TRACK) => keyed.occurrence,
+                0 if matches!(keyed.group, Group::Variant | Group::Track) => keyed.occurrence,
                 0 => 0,
                 _ => self
                     .occurrences

@@ -19,17 +19,21 @@ use t3dd_base::write_unsigned_decimal;
 use t3dd_base::{DECIMAL_64_BYTES, write_signed_decimal};
 use toml_writer::{TomlKeyBuilder, TomlStringBuilder, TomlWrite as _};
 
-/// The smallest decimal exponent of the first digit of a float written in plain digits:
-/// `0.00001` is plain, `1e-6` is not. Part of the canonical form: a change rewrites files.
+/// Fixed (math): the base of the decimal exponent of a float.
+const DECIMAL_BASE: i32 = 10;
+
+/// Fixed (format): the smallest decimal exponent of the first digit of a float written in plain
+/// digits: `0.00001` is plain, `1e-6` is not. Part of the canonical form: a change rewrites
+/// files.
 const PLAIN_EXPONENT_MIN: i32 = -5;
 
-/// The first decimal exponent of the first digit of a float written with an exponent: plain
-/// digits below `1e16`, where the 16 significant digits of an `f64` end. Part of the
-/// canonical form: a change rewrites files.
+/// Fixed (format): the first decimal exponent of the first digit of a float written with an
+/// exponent: plain digits below `1e16`, where the 16 significant digits of an `f64` end. Part
+/// of the canonical form: a change rewrites files.
 const PLAIN_EXPONENT_END: i32 = 16;
 
-/// The room for the digits of a formatted float: 17 significant digits at most, and the
-/// zeros a formatter may write before them.
+/// Fixed (structure): the room for the digits of a formatted float: 17 significant digits at
+/// most, and the zeros a formatter may write before them.
 const DIGITS_ROOM: usize = 64;
 
 /// What a float written is.
@@ -177,7 +181,7 @@ fn read_exponent(text: &[u8]) -> i32 {
             .filter(|byte| byte.is_ascii_digit())
             .fold(0_i32, |value, digit| {
                 value
-                    .saturating_mul(10)
+                    .saturating_mul(DECIMAL_BASE)
                     .saturating_add(i32::from(digit - b'0'))
             });
     if negative { -magnitude } else { magnitude }
@@ -246,14 +250,34 @@ pub(crate) fn write_key(key: &str, out: &mut String) {
     let _ = out.key(TomlKeyBuilder::new(key).as_default());
 }
 
+/// Fixed (standard): the bytes of a full date of RFC 3339, `YYYY-MM-DD`, which TOML 1.0 reads.
+const DATE_BYTES: usize = 10;
+
+/// Fixed (standard): the bytes of the hour and the minutes of a time of RFC 3339, `HH:MM`.
+const HOUR_MINUTE_BYTES: usize = 5;
+
+/// Whether `text` starts as a date of RFC 3339: the four bytes of a year, then a dash.
+fn starts_as_date(text: &str) -> bool {
+    matches!(text.as_bytes(), [_, _, _, _, b'-', ..])
+}
+
+/// Whether `text` starts as a time of RFC 3339: the two bytes of an hour, then a colon.
+pub(crate) fn starts_as_time(text: &str) -> bool {
+    matches!(text.as_bytes(), [_, _, b':', ..])
+}
+
 /// Writes a date or a time as read, in the canonical form TOML 1.0 reads: `T` between the
 /// date and the time, `Z` for universal time, and the seconds a time without them lacks
 /// (`07:32` is written `07:32:00`).
 pub(crate) fn write_date_time(raw: &str, out: &mut String) {
-    let bytes = raw.as_bytes();
-    let time_at = if bytes.get(4) == Some(&b'-') {
-        if bytes.len() > 10 { Some(11) } else { None }
-    } else if bytes.get(2) == Some(&b':') {
+    let time_at = if starts_as_date(raw) {
+        // The date, its separator, then the time.
+        if raw.len() > DATE_BYTES {
+            Some(DATE_BYTES + 1)
+        } else {
+            None
+        }
+    } else if starts_as_time(raw) {
         Some(0)
     } else {
         None
@@ -263,13 +287,13 @@ pub(crate) fn write_date_time(raw: &str, out: &mut String) {
         return;
     };
     if time_at > 0 {
-        out.push_str(raw.get(..10).unwrap_or_default());
+        out.push_str(raw.get(..DATE_BYTES).unwrap_or_default());
         out.push('T');
     }
     let time = raw.get(time_at..).unwrap_or_default();
     // `HH:MM`, then the seconds when the time has them.
-    out.push_str(time.get(..5).unwrap_or(time));
-    let rest = time.get(5..).unwrap_or_default();
+    out.push_str(time.get(..HOUR_MINUTE_BYTES).unwrap_or(time));
+    let rest = time.get(HOUR_MINUTE_BYTES..).unwrap_or_default();
     if !rest.starts_with(':') {
         out.push_str(":00");
     }
