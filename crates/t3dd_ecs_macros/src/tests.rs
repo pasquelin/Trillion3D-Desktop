@@ -221,5 +221,6 @@ fn a_grouping_takes_two_lifetimes() {
         Err(error) => panic!("{error}"),
     };
     let message = refused(crate::needs::derive(&three));
-    assert!(message.contains("2 lifetimes at most"), "{message}");
+    let bound = format!("{} lifetimes at most", crate::needs::GROUPING_LIFETIMES);
+    assert!(message.contains(&bound), "{message}");
 }

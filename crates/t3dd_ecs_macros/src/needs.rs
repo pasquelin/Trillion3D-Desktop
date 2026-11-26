@@ -15,7 +15,7 @@ use crate::names::canonical;
 
 /// Fixed (structure): the lifetimes a grouping takes at most: the task's, then the world's. A
 /// parameter has no other lifetime to give its fields.
-const GROUPING_LIFETIMES: usize = 2;
+pub(crate) const GROUPING_LIFETIMES: usize = 2;
 
 /// `#[derive(SystemNeeds)]`.
 pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {

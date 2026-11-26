@@ -91,8 +91,10 @@ macro_rules! same_bits_by_parts {
         impl $crate::query::SameBits for $ty {
             #[inline]
             fn same_bits(&self, other: &Self) -> bool {
-                $crate::query::SameBits::same_bits(&self.$first, &other.$first)
-                    $(& $crate::query::SameBits::same_bits(&self.$field, &other.$field))*
+                // Opened whole: a field added to the type and not listed does not compile.
+                let Self { $first, $($field),* } = self;
+                $crate::query::SameBits::same_bits($first, &other.$first)
+                    $(& $crate::query::SameBits::same_bits($field, &other.$field))*
             }
         }
     };
@@ -113,7 +115,6 @@ same_bits_by_parts!(wrapping Nanos, NanoDuration, TickIndex, MachineId, AssetRef
 same_bits_by_parts!(accessors StableId { to_bits });
 same_bits_by_parts!(accessors AssetId { to_bits });
 same_bits_by_parts!(accessors NameId { raw });
-same_bits_by_parts!(accessors NameKey { padded_bytes });
 same_bits_by_parts!(accessors RawHandle { index, generation });
 same_bits_by_parts!(accessors EntityHandle { raw });
 same_bits_by_parts!(accessors AssetHandle { raw });
@@ -124,13 +125,22 @@ same_bits_by_parts!(fields CellCoords { level, x, y, z });
 // The types of the socle a component may hold (amendment 24 point 13).
 same_bits_by_parts!(fields ObjectLink { document, object });
 
+// A key is a block of bytes, not fields: one comparison of its memory, no float in it.
+impl SameBits for NameKey {
+    #[inline]
+    fn same_bits(&self, other: &Self) -> bool {
+        self.padded_bytes() == other.padded_bytes()
+    }
+}
+
 /// The labels of one case each, and the case that names a space: the same case, then the same
 /// bytes of the name, both compared.
 impl SameBits for ColorSpace {
     #[inline]
     fn same_bits(&self, other: &Self) -> bool {
+        // The name is a block of bytes, not fields: one comparison of its memory.
         (mem::discriminant(self) == mem::discriminant(other))
-            & name_bytes(self).same_bits(&name_bytes(other))
+            & (name_bytes(self) == name_bytes(other))
     }
 }
 
@@ -413,7 +423,97 @@ mod tests {
                 ColorSpace::Named(NameKey::new(other)?),
             );
         }
+        // The longest keys, apart by their last byte alone: the whole block is compared.
+        let longest = "a".repeat(NAME_KEY_MAX_BYTES);
+        let last_apart = "a".repeat(NAME_KEY_MAX_BYTES - 1) + "b";
+        differs(NameKey::new(&longest)?, NameKey::new(&last_apart)?);
+        differs(
+            ColorSpace::Named(NameKey::new(&longest)?),
+            ColorSpace::Named(NameKey::new(&last_apart)?),
+        );
         Ok(())
+    }
+
+    #[test]
+    fn every_part_of_a_vector_a_rotation_and_a_matrix_is_compared() {
+        let vector = Vec4 {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            w: 4.0,
+        };
+        for other in [
+            Vec4 { x: 0.0, ..vector },
+            Vec4 { y: 0.0, ..vector },
+            Vec4 { z: 0.0, ..vector },
+            Vec4 { w: 0.0, ..vector },
+        ] {
+            differs(vector, other);
+        }
+        let rotation = Quat {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 1.0,
+        };
+        for other in [
+            Quat { x: 1.0, ..rotation },
+            Quat { y: 1.0, ..rotation },
+            Quat { z: 1.0, ..rotation },
+            Quat { w: 0.0, ..rotation },
+        ] {
+            differs(rotation, other);
+        }
+        let axis = Vec3::new(1.0, 2.0, 3.0);
+        let apart = Vec3::new(1.0, 2.0, -3.0);
+        let three = Mat3 {
+            x_axis: axis,
+            y_axis: axis,
+            z_axis: axis,
+        };
+        for other in [
+            Mat3 {
+                x_axis: apart,
+                ..three
+            },
+            Mat3 {
+                y_axis: apart,
+                ..three
+            },
+            Mat3 {
+                z_axis: apart,
+                ..three
+            },
+        ] {
+            differs(three, other);
+        }
+        let four = Mat4 {
+            x_axis: vector,
+            y_axis: vector,
+            z_axis: vector,
+            w_axis: vector,
+        };
+        let far = Vec4 { w: -4.0, ..vector };
+        for other in [
+            Mat4 {
+                x_axis: far,
+                ..four
+            },
+            Mat4 {
+                y_axis: far,
+                ..four
+            },
+            Mat4 {
+                z_axis: far,
+                ..four
+            },
+            Mat4 {
+                w_axis: far,
+                ..four
+            },
+        ] {
+            differs(four, other);
+        }
     }
 
     /// Checks the tuple of the elements `$at`: the same as itself, and different as soon as

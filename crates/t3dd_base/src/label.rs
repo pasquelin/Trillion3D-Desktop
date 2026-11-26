@@ -66,9 +66,8 @@ impl NameKey {
         }
     }
 
-    /// The bytes of the key in place, zeros after its text: two keys are equal exactly when
-    /// their bytes are, a name never holding a zero byte. Compared in one block, without a
-    /// check of the text nor a branch.
+    /// The `NAME_KEY_MAX_BYTES` bytes of the key in place, zeros after its text: two keys are
+    /// equal exactly when their bytes are, a name never holding a zero byte.
     pub const fn padded_bytes(&self) -> [u8; NAME_KEY_MAX_BYTES] {
         self.bytes
     }
