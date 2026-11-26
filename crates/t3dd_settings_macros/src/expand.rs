@@ -739,12 +739,7 @@ fn holds_in_a_constant(expr: &Expr) -> bool {
         Expr::Call(call) => {
             let constructor = match call.func.as_ref() {
                 Expr::Path(path) => path.path.segments.last().is_some_and(|segment| {
-                    segment
-                        .ident
-                        .to_string()
-                        .chars()
-                        .next()
-                        .is_some_and(char::is_uppercase)
+                    segment.ident.to_string().starts_with(char::is_uppercase)
                 }),
                 _ => false,
             };

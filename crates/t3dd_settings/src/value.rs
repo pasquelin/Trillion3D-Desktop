@@ -640,8 +640,9 @@ macro_rules! vector_setting {
 vector_setting!(Vec3);
 vector_setting!(Vec4);
 
-/// The value of a closed choice of `rank`, for the choices the derivation `SettingChoice`
-/// writes, and for a choice written by hand.
+/// The value of the closed choice of `rank`, the one the derivation `SettingChoice` writes
+/// (`SettingValue::Choice`), for a choice written by hand and for a test; `Empty` past a rank
+/// of 16 bits.
 pub fn choice_value(rank: usize) -> SettingValue {
     u16::try_from(rank).map_or(SettingValue::Empty, SettingValue::Choice)
 }
