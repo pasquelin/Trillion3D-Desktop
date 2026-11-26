@@ -2947,7 +2947,7 @@ Esquisse d'un système, pour fixer l'usage (signatures seulement) :
 type Movers<'w> = Query<'w, (&'w mut Placement, &'w Velocity), Enabled<Moving>>;   // an alias works
 
 #[system(module = "physics")]
-fn integrate(mut movers: Movers<'_>, step: ResourceRead<SimStep>, _clock: ResourceRead<SimClock>) {   // reads SimClock: every step
+fn integrate(mut movers: Movers<'_>, step: ResourceRead<'_, SimStep>, _clock: ResourceRead<'_, SimClock>) {   // reads SimClock: every step
     let dt = step.seconds;
     movers.for_each_run(|mut run| {                        // one contiguous run of enabled rows at a time
         let (placements, velocities) = run.split();
