@@ -10,7 +10,7 @@
 //! crate of derivation reads its build settings with it too.
 
 use crate::label::{DOTTED_NAME_MIN_SEGMENTS, NAME_MAX_BYTES, is_dotted_name};
-use crate::text::{DECIMAL_64_BYTES, DECIMAL_BASE, write_unsigned_decimal};
+use crate::text::{DECIMAL_64_BYTES, DECIMAL_BASE, decimal_digits, write_unsigned_decimal};
 
 /// Fixed (format): what the variable of a build setting starts with, before its key in
 /// capitals, each dot an underscore: the form of the variables of the build that the
@@ -29,15 +29,17 @@ const REFUSAL_RANGE: &str = "`) takes a whole number from ";
 /// Fixed (format): the text of a refusal between the two bounds.
 const REFUSAL_RANGE_END: &str = " to ";
 
-/// Fixed (format): the refusal of a key that is not a name of the engine, before the fewest
-/// segments.
-const REFUSAL_KEY: &str = ": its key is not a name of the engine: at least ";
+/// Fixed (format): the refusal of a key that is not a name of the engine, before the most
+/// bytes. The numbers come first, before the rule of a segment: each keeps the room
+/// `number` asks for.
+const REFUSAL_KEY: &str = ": its key is not a name of the engine: at most ";
 
-/// Fixed (format): the refusal of a key, between the fewest segments and the most bytes.
-const REFUSAL_KEY_LENGTH: &str = " lowercase segments joined by dots, at most ";
+/// Fixed (format): the refusal of a key, between the most bytes and the fewest segments.
+const REFUSAL_KEY_SEGMENTS: &str = " bytes, at least ";
 
-/// Fixed (format): the end of the refusal of a key, after the most bytes.
-const REFUSAL_KEY_END: &str = " bytes";
+/// Fixed (format): the end of the refusal of a key, after the fewest segments: the rule of
+/// a segment, as `is_dotted_name` reads it.
+const REFUSAL_KEY_END: &str = " segments joined by single dots, each a lowercase letter, then any lowercase letters, digits or `_`";
 
 /// Fixed (format): the refusal of a variable that is not the one of its key, before the
 /// prefix of a variable.
@@ -77,7 +79,7 @@ const fn longest(lengths: &[usize]) -> usize {
 
 /// Fixed (format): the most bytes of the message of a refusal: a key of the longest name of
 /// the engine, its variable, two bounds and the longest of the ends, each number at its
-/// widest.
+/// widest, the two numbers of the rule of a key at their own digits.
 const BUILD_SETTING_MESSAGE_BYTES: usize = REFUSAL_OPENING.len()
     + NAME_MAX_BYTES
     + REFUSAL_VARIABLE.len()
@@ -88,10 +90,11 @@ const BUILD_SETTING_MESSAGE_BYTES: usize = REFUSAL_OPENING.len()
     + REFUSAL_RANGE_END.len()
     + DECIMAL_64_BYTES
     + longest(&[
+        // Widening casts: exact.
         REFUSAL_KEY.len()
-            + DECIMAL_64_BYTES
-            + REFUSAL_KEY_LENGTH.len()
-            + DECIMAL_64_BYTES
+            + decimal_digits(NAME_MAX_BYTES as u64)
+            + REFUSAL_KEY_SEGMENTS.len()
+            + decimal_digits(DOTTED_NAME_MIN_SEGMENTS as u64)
             + REFUSAL_KEY_END.len(),
         REFUSAL_NAME.len() + BUILD_VARIABLE_PREFIX.len() + REFUSAL_NAME_END.len(),
         REFUSAL_DEFAULT_OPENING.len() + DECIMAL_64_BYTES + REFUSAL_DEFAULT_CLOSING.len(),
@@ -324,9 +327,9 @@ impl BuildSettingRefusal {
             // Widening casts: exact.
             BuildSettingFault::KeyNotAName => message
                 .text(REFUSAL_KEY)
-                .number(DOTTED_NAME_MIN_SEGMENTS as u64)
-                .text(REFUSAL_KEY_LENGTH)
                 .number(NAME_MAX_BYTES as u64)
+                .text(REFUSAL_KEY_SEGMENTS)
+                .number(DOTTED_NAME_MIN_SEGMENTS as u64)
                 .text(REFUSAL_KEY_END),
             BuildSettingFault::VariableNotOfKey => message
                 .text(REFUSAL_NAME)
@@ -496,7 +499,7 @@ mod tests {
     const RANGE: &str = "the build setting `scene.test.window` (`T3DD_SCENE_TEST_WINDOW`) takes a whole number from 1 to 4096";
 
     /// The end of the refusal of a key that is not a name of the engine: the whole rule.
-    const KEY_RULE: &str = ": its key is not a name of the engine: at least 2 lowercase segments joined by dots, at most 64 bytes";
+    const KEY_RULE: &str = ": its key is not a name of the engine: at most 64 bytes, at least 2 segments joined by single dots, each a lowercase letter, then any lowercase letters, digits or `_`";
 
     /// The end of the refusal of a variable that is not the one of its key.
     const VARIABLE_RULE: &str =
@@ -657,6 +660,13 @@ mod tests {
                 "the build setting `scene` (`T3DD_SCENE`) takes a whole number from 1 to 4096{KEY_RULE}"
             )
         );
+        // A segment that starts with a digit is told the rule of a segment.
+        assert_eq!(
+            read_refused("scene.9lives", "T3DD_SCENE_9LIVES"),
+            format!(
+                "the build setting `scene.9lives` (`T3DD_SCENE_9LIVES`) takes a whole number from 1 to 4096{KEY_RULE}"
+            )
+        );
         assert_eq!(declared(LONGEST_KEY, LONGEST_VARIABLE, None, 64), Ok(64));
     }
 
@@ -696,7 +706,10 @@ mod tests {
             ),
             (BuildSettingFault::NotWhole, REFUSAL_NOT_WHOLE.to_owned()),
             (BuildSettingFault::KeyNotAName, KEY_RULE.to_owned()),
-            (BuildSettingFault::VariableNotOfKey, VARIABLE_RULE.to_owned()),
+            (
+                BuildSettingFault::VariableNotOfKey,
+                VARIABLE_RULE.to_owned(),
+            ),
         ] {
             let message = refusal(fault).message();
             let text = message.as_str();

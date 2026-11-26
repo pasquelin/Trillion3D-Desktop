@@ -286,8 +286,6 @@ fn decimal_hint(whole: &str, fraction: &str) -> Option<Rate> {
     if scaled.is_multiple_of(scale) {
         return Rate::new(u32::try_from(scaled / scale).ok()?, 1).ok();
     }
-    // Each try fails alone: a video rate past what 128 bits compute leaves the exact
-    // fraction its chance.
     if let Some(rate) = video_hint(scaled, scale) {
         return Some(rate);
     }

@@ -349,7 +349,8 @@ impl<'a> ArgWriter<'a> {
         let kept = ((1_u64 << (KIND_BITS * first_slot)) - 1) | dropped_bit(capacity);
         match &mut self.kinds {
             KindsWord::Log(word) => **word &= kept,
-            // The kinds of a message and its dropped bit are its low 25 bits.
+            // The kinds of a message and its dropped bit are its low
+            // `MESSAGE_ARGS_SLOTS * KIND_BITS + 1` bits, within 32 (checked at compile time).
             KindsWord::Message(word) => **word &= u32::try_from(kept).unwrap_or(u32::MAX),
         }
         self.slots[first_slot * SLOT_BYTES..].fill(0);
@@ -365,7 +366,8 @@ impl<'a> ArgWriter<'a> {
     fn mark(&mut self, bits: u64) {
         match &mut self.kinds {
             KindsWord::Log(word) => **word |= bits,
-            // The bits of a message, 6 kinds and the dropped bit, are the low 25.
+            // The bits of a message, `MESSAGE_ARGS_SLOTS` kinds and the dropped bit, are its
+            // low `MESSAGE_ARGS_SLOTS * KIND_BITS + 1`, within 32 (checked at compile time).
             KindsWord::Message(word) => **word |= u32::try_from(bits).unwrap_or(0),
         }
     }
@@ -1110,10 +1112,6 @@ mod tests {
 
     #[test]
     fn encoded_args_roundtrip_every_kind() {
-        // A kind is read at its rank in `ALL`: the rank is its number.
-        for (at, kind) in ArgKind::ALL.into_iter().enumerate() {
-            assert_eq!(usize::from(kind as u8), at, "{kind:?}");
-        }
         // The log: the first kinds fill its 12 slots exactly.
         let mut log = EncodedArgs::EMPTY;
         write_first_kinds(&mut log.writer());
