@@ -54,9 +54,9 @@ pub struct NodeReading {
     /// The blocks of the plan the node last kept: 0 with no plan, or for a node that is not
     /// parallel. See `task.graph.get` for when a plan is kept.
     pub plan_blocks: u32,
-    /// See `plan_blocks`.
+    /// Absent with no plan. See `plan_blocks`.
     pub plan_rows: Option<u32>,
-    /// See `plan_blocks`.
+    /// 0 with no plan. See `plan_blocks`.
     pub batch_blocks: u32,
     /// The batches it ran in the last run ended.
     pub last_batches: u32,
