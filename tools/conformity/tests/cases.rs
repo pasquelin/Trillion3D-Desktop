@@ -105,10 +105,10 @@ fn every_case_gets_its_verdict_from_the_tool() -> Result<(), String> {
     // As many runs of cases as the machine has cores, read where it runs; one when the system
     // does not say.
     let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let per_thread = cases.len().div_ceil(cores);
+    let per_thread = cases.len().div_ceil(cores).max(1);
     let faults: Vec<String> = std::thread::scope(|scope| {
         let running: Vec<_> = cases
-            .chunks(per_thread.max(1))
+            .chunks(per_thread)
             .enumerate()
             .map(|(chunk_number, chunk)| {
                 let scratch = &scratch;

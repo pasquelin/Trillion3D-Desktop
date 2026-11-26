@@ -114,6 +114,12 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
     scratch.write("docs/plan/P12-brouillon.md", "# Draft\n")?;
     scratch.write(CRATE_TABLE, "t3dd_x\tP12\t0\t-\tlib\tX.\n")?;
     assert_refused(crate_map::generate(&scratch.0), "unknown work package");
+    // So is one whose brief git follows but that is gone from the disk, its removal not yet
+    // given to git (third review of LT4, D-2).
+    fs::remove_file(scratch.0.join("docs/plan/P11-jumeaux.md"))
+        .map_err(|error| error.to_string())?;
+    scratch.write(CRATE_TABLE, "t3dd_x\tP11\t0\t-\tlib\tX.\n")?;
+    assert_refused(crate_map::generate(&scratch.0), "unknown work package");
     Ok(())
 }
 

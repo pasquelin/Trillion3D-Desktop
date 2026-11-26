@@ -261,28 +261,15 @@ fn expand(text: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// The kinds of the markers filled from the patterns, besides `cut` and `split`.
-const PATTERN_KINDS: [&str; 9] = [
-    "root",
-    "unit",
-    "unit-word",
-    "extension",
-    "build-ending",
-    "marker",
-    "folder",
-    "source-extension",
-    "identifier-allowed",
-];
-
 /// Whether `marker` is of a kind of marker, whatever its index: `{kind:…}`, the kind in any
-/// case, with or without `-lower`.
+/// case, with or without `-lower`; `cut` and `split`, or a kind the patterns hold.
 fn names_a_known_kind(marker: &str) -> bool {
     let Some((kind, _)) = marker.split_once(':') else {
         return false;
     };
     let lower = kind.to_ascii_lowercase();
     let base = lower.strip_suffix("-lower").unwrap_or(&lower);
-    base == "cut" || base == "split" || PATTERN_KINDS.contains(&base)
+    base == "cut" || base == "split" || pattern(base, 0).is_some()
 }
 
 /// What a marker stands for; `None` when it is no marker, or names nothing in the patterns.
