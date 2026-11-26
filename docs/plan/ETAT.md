@@ -23,7 +23,7 @@ disparaître). **`commandes-L10` est fusionné** (`a20ce17b`) : 366 paires, la t
 
 | Lot | Où il en est | Suite |
 |-----|--------------|-------|
-| `ecs-L6` | arrêté avant le code par son implémenteur (branche `lot/P1-ecs-L6` à `8977b634`, sans commit) : emprunt par nœud impossible sans `unsafe`, quatre trous du design, une dizaine de fichiers hors du lot ; amendement 24 d'`ecs.md` en cours (emprunt par tâche seul, rang du nœud à la liaison, un nœud par passage, API du rechargement, place de `SameBits`, découpage en `ecs-L6a`, `L6b`, `L6c`) | relire l'amendement, relancer l'implémenteur sur `ecs-L6a` |
+| `ecs-L6a`, `ecs-L6b`, `ecs-L6c` | `ecs-L6` coupé en trois par `ecs.md` amendement 24 (emprunt par tâche seul, `World::prepare_systems` avant la liaison, un nœud par passage, `World::rekey`, `SameBits`, tables par graphe) et `frame.md` amendement 10 ; `ecs-L6b` débloque `frame-L3` et `ecs-L7` ; `ecs-L6a` en écriture | `ecs-L6a`, relecture, conformité, fusion ; puis `ecs-L6b` |
 | `ordonnanceur-L5` | huit tours de relecture (amendement 25 points 1 à 19) ; corrections du tour 8 faites (`c9e4d97d`) | tour 9, jusqu'à un tour propre, conformité, fusion |
 | `core-LT4` | la conformité en Rust écrite (`tools/conformity`, 0,3 s au lieu de 12 à 14 s, 233 cas ; `workspace.md` amendement 15) ; relecture complète en quatre zones : zone A relue (un trou du vocabulaire, corrigé en cours), zone B en cours, C et D à suivre ; cinq fichiers de `.claude/` nomment encore l'ancien script : accord du mainteneur à demander | zones C et D, tours, conformité, fusion |
 
