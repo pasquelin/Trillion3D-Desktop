@@ -8,8 +8,9 @@ use core::fmt;
 use crate::error::BaseError;
 use crate::text::read_keyword;
 
-/// The forms named by `base.text_invalid`.
+/// Fixed (format): the form named by `base.text_invalid` when a host cannot be read.
 const HOST_KIND_TEXT_FORM: &str = "a host: `game`, `editor`, `tool` or `server`";
+/// Fixed (format): the form named when a launch profile cannot be read.
 const HOST_PROFILE_TEXT_FORM: &str =
     "a launch profile: `development`, `shipped_game` or `headless`";
 
@@ -37,7 +38,7 @@ pub enum HostKind {
 }
 
 impl HostKind {
-    /// Every host.
+    /// Fixed (structure): every host.
     pub const ALL: [HostKind; 4] = [Self::Game, Self::Editor, Self::Tool, Self::Server];
 
     /// The bit of the host in a `HostSet`.
@@ -85,7 +86,7 @@ pub enum HostProfile {
 }
 
 impl HostProfile {
-    /// Every profile.
+    /// Fixed (structure): every profile.
     pub const ALL: [HostProfile; 3] = [Self::Development, Self::ShippedGame, Self::Headless];
 
     /// The text form.
@@ -114,7 +115,7 @@ impl fmt::Display for HostProfile {
 pub struct HostSet(u8);
 
 impl HostSet {
-    /// No host.
+    /// Fixed (structure): no host.
     pub const EMPTY: Self = Self(0);
 
     /// The set of `hosts`.

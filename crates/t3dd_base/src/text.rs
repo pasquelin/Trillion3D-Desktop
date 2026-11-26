@@ -5,37 +5,64 @@ use core::fmt;
 
 use crate::error::BaseError;
 
-/// The lowercase hexadecimal digits, by value.
+/// Fixed (math): the base of the decimal text forms of the engine, and of the decimals every
+/// crate reads or writes.
+pub const DECIMAL_BASE: u8 = 10;
+
+/// Fixed (math): the value of the hexadecimal digit `a`, the first letter, which follows
+/// the digits `0` to `9`.
+const HEX_LETTER_A_VALUE: u8 = 10;
+
+/// Fixed (math): the sixteen lowercase digits of base 16, by value.
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 
-/// The ASCII digit of `value % 10`.
-fn last_digit(value: u64) -> u8 {
-    // `value % 10` is below ten: it fits a byte, and the cast is exact.
-    b'0' + (value % 10) as u8
+/// Fixed (math): the hexadecimal digits of a byte, four bits each.
+const HEX_DIGITS_PER_BYTE: usize = 2;
+
+/// Fixed (math): the hexadecimal digits of 64 bits.
+pub(crate) const HEX_DIGITS_64: usize = HEX_DIGITS_PER_BYTE * size_of::<u64>();
+
+/// Fixed (math): the hexadecimal digits of 128 bits, the most `parse_hex_lower` reads.
+pub(crate) const HEX_DIGITS_128: usize = HEX_DIGITS_PER_BYTE * size_of::<u128>();
+
+/// The ASCII digit of `value` modulo the decimal base.
+const fn last_digit(value: u64) -> u8 {
+    // Widening cast: exact. The rest is below ten: it fits a byte, and the cast is exact.
+    b'0' + (value % DECIMAL_BASE as u64) as u8
 }
 
 /// Writes `value` in canonical decimal at the start of `out`, no leading zero, and returns
 /// the number of bytes written: the one writer of the decimals of the engine's text forms,
 /// which a caller writes straight into its own buffer (`DECIMAL_64_BYTES` hold any `u64`).
+/// Constant: the refusal of a build setting is written by it at compile time too.
 ///
 /// # Panics
 ///
-/// When `out` is shorter than the decimal form of `value`.
-pub fn write_unsigned_decimal(value: u64, out: &mut [u8]) -> usize {
+/// When `out` is shorter than the decimal form of `value`, before any byte is written.
+pub const fn write_unsigned_decimal(value: u64, out: &mut [u8]) -> usize {
     // Its digits written in place, from the last: no buffer copied.
     let len = decimal_digits(value);
+    // One check of the room, before any byte is written.
+    let (digits, _) = out.split_at_mut(len);
     let mut rest = value;
-    for digit in out[..len].iter_mut().rev() {
-        *digit = last_digit(rest);
-        rest /= 10;
+    let mut at = len;
+    while at > 0 {
+        at -= 1;
+        digits[at] = last_digit(rest);
+        // Widening cast: exact.
+        rest /= DECIMAL_BASE as u64;
     }
     len
 }
 
-/// The count of the decimal digits of `value`: one for zero.
-fn decimal_digits(value: u64) -> usize {
+/// The count of the decimal digits of `value`: one for zero. The one place of that rule,
+/// for the writers and for the longest texts of the text forms (the digits of `u32::MAX`).
+pub(crate) const fn decimal_digits(value: u64) -> usize {
     // At most 20 digits: the count fits any `usize`, the cast is exact.
-    value.checked_ilog10().map_or(1, |log| log as usize + 1)
+    match value.checked_ilog10() {
+        Some(log) => log as usize + 1,
+        None => 1,
+    }
 }
 
 /// Writes `value` in decimal, padded on the left with zeros to at least `width` digits;
@@ -62,7 +89,9 @@ macro_rules! digits_reader {
                 if !byte.is_ascii_digit() {
                     return None;
                 }
-                value = value.checked_mul(10)?.checked_add(<$ty>::from(byte - b'0'))?;
+                value = value
+                    .checked_mul(<$ty>::from(DECIMAL_BASE))?
+                    .checked_add(<$ty>::from(byte - b'0'))?;
             }
             Some(value)
         }
@@ -114,7 +143,7 @@ pub(crate) fn read_keyword<T: Copy>(
 
 /// Writes two lowercase hexadecimal digits per byte of `bytes` at the start of `out`.
 pub(crate) fn write_hex(bytes: &[u8], out: &mut [u8]) {
-    let (pairs, _) = out.as_chunks_mut::<2>();
+    let (pairs, _) = out.as_chunks_mut::<HEX_DIGITS_PER_BYTE>();
     for (pair, byte) in pairs.iter_mut().zip(bytes) {
         *pair = [
             HEX_DIGITS[usize::from(byte >> 4)],
@@ -123,17 +152,17 @@ pub(crate) fn write_hex(bytes: &[u8], out: &mut [u8]) {
     }
 }
 
-/// Reads 1 to 32 lowercase hexadecimal digits. Upper case is refused: each value has one
-/// text.
+/// Reads 1 to 32 lowercase hexadecimal digits (`HEX_DIGITS_128`). Upper case is refused:
+/// each value has one text.
 pub(crate) fn parse_hex_lower(text: &[u8]) -> Option<u128> {
-    if text.is_empty() || text.len() > 32 {
+    if text.is_empty() || text.len() > HEX_DIGITS_128 {
         return None;
     }
     let mut value: u128 = 0;
     for &byte in text {
         let digit = match byte {
             b'0'..=b'9' => byte - b'0',
-            b'a'..=b'f' => byte - b'a' + 10,
+            b'a'..=b'f' => byte - b'a' + HEX_LETTER_A_VALUE,
             _ => return None,
         };
         value = (value << 4) | u128::from(digit);
@@ -150,9 +179,11 @@ pub(crate) const fn halves(value: u128) -> (u64, u64) {
     )
 }
 
-/// The most bytes of the canonical decimal form of a 64-bit integer, signed or not, its
-/// sign included: `-9223372036854775808` and `18446744073709551615`.
-pub const DECIMAL_64_BYTES: usize = 20;
+/// Fixed (format): the most bytes of the canonical decimal form of a 64-bit integer, signed
+/// or not, its sign included: `-9223372036854775808` and `18446744073709551615`.
+pub const DECIMAL_64_BYTES: usize = decimal_digits(u64::MAX);
+// The lowest signed value is no longer: its digits leave room for its sign.
+const _: () = assert!(decimal_digits(i64::MIN.unsigned_abs()) < DECIMAL_64_BYTES);
 
 /// Writes `value` in canonical decimal at the start of `out` (`-` before a value below zero,
 /// no leading zero); returns its length in bytes. `DECIMAL_64_BYTES` hold any `i64`.
@@ -269,6 +300,9 @@ mod tests {
 
     #[test]
     fn hexadecimal_written_and_read_back() {
+        assert_eq!((HEX_DIGITS_64, HEX_DIGITS_128, DECIMAL_BASE), (16, 32, 10));
+        assert_eq!(parse_hex_lower(&[b'f'; 33]), None);
+        assert_eq!(parse_hex_lower(&[b'f'; 32]), Some(u128::MAX));
         let mut out = [0u8; 32];
         let value = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210_u128;
         write_hex(&value.to_be_bytes(), &mut out);

@@ -5,7 +5,7 @@ use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::{
     BundleValue, BundleVisitor, Component, ComponentBundle, ComponentDecl, ComponentKey,
     ComponentSet, EcsError, EcsRules, FrozenTypes, GroupKey, OnTargetDestroyed, RelationDecl,
-    RelationTargets, Role, Storage, StorageShare, Tracking, TypeRegistry, World,
+    RelationTargets, Role, SameBits, Storage, StorageShare, Tracking, TypeRegistry, World,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -14,7 +14,7 @@ use t3dd_tasks::NodeRank;
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// A place.
-#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, SameBits)]
 #[reflect(name = "move.position")]
 pub struct Position {
     pub x: f32,
@@ -23,7 +23,7 @@ pub struct Position {
 }
 
 /// A speed.
-#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect)]
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, SameBits)]
 #[reflect(name = "move.velocity")]
 pub struct Velocity {
     pub x: f32,

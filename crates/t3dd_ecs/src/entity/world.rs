@@ -223,6 +223,9 @@ pub struct World {
     pub(crate) step: Option<VersionRange>,
     /// The current version: what a change made at once is marked at.
     pub(crate) version: u64,
+    /// The steps dropped in a row (abandoned, or runs alone that failed): past
+    /// `ecs.events.retention_steps`, the queues of the events turn all the same.
+    pub(crate) dropped_in_row: u32,
     /// The types each node of the graph of a step writes, for `written_in`.
     pub(crate) node_writes: NodeWrites,
     identities_refused: u64,
@@ -446,7 +449,11 @@ impl World {
             link_order: AtomicRefCell::new(Vec::new()),
             component_hashers: AtomicRefCell::new(Vec::new()),
             hasher_slots: AtomicRefCell::new(Vec::new()),
-            log: AtomicRefCell::new(StructureLog::new(log_account)),
+            log: AtomicRefCell::new(StructureLog::new(
+                log_account,
+                rules.log_retained_ticks,
+                rules.log_max_bytes,
+            )),
             log_gaps: AtomicU64::new(0),
             log_unwritten_until: AtomicU64::new(0),
             run_versions: RunVersions::new(),
@@ -465,6 +472,7 @@ impl World {
             observers: Vec::new(),
             step: None,
             version: 0,
+            dropped_in_row: 0,
             node_writes: NodeWrites::default(),
             identities_refused: 0,
             trim_kept_bytes: 0,

@@ -161,6 +161,11 @@ pub(crate) struct Stores {
     room: AtomicRefCell<Vec<Held<'static>>>,
     /// The memory account of the lists of entities of the layouts.
     account: MemoryAccount,
+    /// The writes of the versions of the types, counted for the tests only: one per node and
+    /// per type, the version read before it is written (docs/design/ecs.md amendment 24
+    /// point 1).
+    #[cfg(test)]
+    pub(crate) type_version_writes: AtomicU64,
 }
 
 /// A slot or an offset of a row as an index.
@@ -198,6 +203,8 @@ impl Stores {
             changing: CacheAligned(AtomicBool::new(false)),
             room: AtomicRefCell::new(Vec::new()),
             account,
+            #[cfg(test)]
+            type_version_writes: AtomicU64::new(0),
         })
     }
 
@@ -267,8 +274,11 @@ impl Stores {
     /// lower, so that the tasks of one node, which all write the same version, take the line
     /// once (docs/design/ecs.md §3.6).
     pub(crate) fn raise_type_version(&self, key: ComponentKey, version: u64) {
-        if let Some(slot) = self.stores.get(key.index()) {
-            raise_shared(&slot.0.version, version);
+        if let Some(slot) = self.stores.get(key.index())
+            && raise_shared(&slot.0.version, version)
+        {
+            #[cfg(test)]
+            self.type_version_writes.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -1172,11 +1182,12 @@ impl<'s> StoreGuard<'s> {
     }
 }
 
-/// Raises a version shared by the tasks of a node: read first, written only when lower.
-fn raise_shared(version: &AtomicU64, to: u64) {
-    if version.load(Ordering::Relaxed) < to {
-        version.fetch_max(to, Ordering::AcqRel);
-    }
+/// Raises a version shared by the tasks of a node: read first, written only when lower;
+/// whether it was written.
+fn raise_shared(version: &AtomicU64, to: u64) -> bool {
+    // Read first; written only when lower, and said written only by the task whose write
+    // raised it (two tasks at once: one of them).
+    version.load(Ordering::Relaxed) < to && version.fetch_max(to, Ordering::AcqRel) < to
 }
 
 /// A chunk borrowed in shared mode: its rows and what it holds beside them.
