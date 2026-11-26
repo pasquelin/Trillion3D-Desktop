@@ -10,7 +10,7 @@
 //! domain, gathered in `SceneDocumentSettings`.
 
 use t3dd_reflect::Reflect;
-use t3dd_settings::{SettingList, SettingSetDecl, Settings};
+use t3dd_settings::{SettingList, SettingSetDecl, SettingValue, Settings};
 
 use crate::settings::build::{build_count, refusal_bytes};
 
@@ -131,7 +131,7 @@ impl SceneIndexSettings {
             .values()
             .iter()
             .filter_map(|value| match value {
-                t3dd_settings::SettingValue::Text(text) => Some(&**text),
+                SettingValue::Text(text) => Some(&**text),
                 _ => None,
             })
             .collect()
