@@ -16,6 +16,7 @@ use core::fmt;
 use wide::{f32x4, f64x2, f64x4};
 
 use crate::aligned::Affine;
+use crate::fixed::{AXES, FRUSTUM_PLANES, QUAT_PARTS, SPHERE_TERMS};
 use crate::packed::{self, Columns, PlaneRow};
 use crate::stored::{Quat, Vec3};
 use crate::volume::{Aabb, Frustum, Ray, Sphere};
@@ -51,22 +52,22 @@ fn same_lengths(expected: usize, others: &[usize]) -> Result<(), SeriesLengthErr
     }
 }
 
-/// The number of `f32` in a pack.
-const F32_LANES: usize = 4;
-/// The number of `f64` in a pack of most `f64` series.
-const F64_LANES: usize = 2;
+/// Fixed (structure): the number of `f32` in a pack, an `f32x4`.
+const F32_LANES: usize = size_of::<f32x4>() / size_of::<f32>();
+/// Fixed (structure): the number of `f64` in a pack of most `f64` series, an `f64x2`.
+const F64_LANES: usize = size_of::<f64x2>() / size_of::<f64>();
 
 /// The pack of the `f64` series measured fastest at four: normalising `f64` vectors and
 /// positions relative to a camera. Both work lane by lane, so their bits do not depend on the
 /// width: they keep four under `deterministic` too, where only results that depend on the
 /// width (the sums) need a width fixed for every target.
 type WideF64 = f64x4;
-/// The number of `f64` in a [`WideF64`].
+/// Fixed (structure): the number of `f64` in a [`WideF64`].
 const WIDE_F64_LANES: usize = size_of::<WideF64>() / size_of::<f64>();
 
 /// Four vectors as three packs, one per axis.
 #[inline(always)]
-fn load_vec3(v: &[Vec3; F32_LANES]) -> [f32x4; 3] {
+fn load_vec3(v: &[Vec3; F32_LANES]) -> [f32x4; AXES] {
     [
         f32x4::new([v[0].x, v[1].x, v[2].x, v[3].x]),
         f32x4::new([v[0].y, v[1].y, v[2].y, v[3].y]),
@@ -76,7 +77,7 @@ fn load_vec3(v: &[Vec3; F32_LANES]) -> [f32x4; 3] {
 
 /// Three packs, one per axis, back to four vectors.
 #[inline(always)]
-fn store_vec3(packs: [f32x4; 3], out: &mut [Vec3; F32_LANES]) {
+fn store_vec3(packs: [f32x4; AXES], out: &mut [Vec3; F32_LANES]) {
     let (x, y, z) = (
         packs[0].to_array(),
         packs[1].to_array(),
@@ -89,7 +90,7 @@ fn store_vec3(packs: [f32x4; 3], out: &mut [Vec3; F32_LANES]) {
 
 /// Four quaternions as four packs, one per part.
 #[inline(always)]
-fn load_quat(q: &[Quat; F32_LANES]) -> [f32x4; 4] {
+fn load_quat(q: &[Quat; F32_LANES]) -> [f32x4; QUAT_PARTS] {
     [
         f32x4::new([q[0].x, q[1].x, q[2].x, q[3].x]),
         f32x4::new([q[0].y, q[1].y, q[2].y, q[3].y]),
@@ -100,14 +101,14 @@ fn load_quat(q: &[Quat; F32_LANES]) -> [f32x4; 4] {
 
 /// Two positions as three packs, one per axis.
 #[inline(always)]
-fn load_world(p: &[WorldPosition; F64_LANES]) -> [f64x2; 3] {
+fn load_world(p: &[WorldPosition; F64_LANES]) -> [f64x2; AXES] {
     let (a, b) = (p[0].to_array(), p[1].to_array());
     core::array::from_fn(|i| f64x2::new([a[i], b[i]]))
 }
 
 /// Three packs, one per axis, back to two positions.
 #[inline(always)]
-fn store_world(packs: [f64x2; 3], out: &mut [WorldPosition; F64_LANES]) {
+fn store_world(packs: [f64x2; AXES], out: &mut [WorldPosition; F64_LANES]) {
     let (x, y, z) = (
         packs[0].to_array(),
         packs[1].to_array(),
@@ -226,9 +227,9 @@ pub fn offset_rotated(
     {
         let (qa, qb) = (q[0].to_array(), q[1].to_array());
         let (la, lb) = (l[0].to_array(), l[1].to_array());
-        let quaternion: [f64x2; 4] =
+        let quaternion: [f64x2; QUAT_PARTS] =
             core::array::from_fn(|i| f64x2::new([f64::from(qa[i]), f64::from(qb[i])]));
-        let local: [f64x2; 3] =
+        let local: [f64x2; AXES] =
             core::array::from_fn(|i| f64x2::new([f64::from(la[i]), f64::from(lb[i])]));
         store_world(
             packed::sum(load_world(p), packed::rotate(quaternion, local)),
@@ -275,7 +276,7 @@ pub fn transform_boxes(
         // The boxes with a low bound above the high one on some axis: empty, kept as they are.
         let empty = low[0].simd_gt(high[0]) | low[1].simd_gt(high[1]) | low[2].simd_gt(high[2]);
         let (new_low, new_high) = packed::box_through(&columns, low, high);
-        let kept = |moved: [f32x4; 3], given: [f32x4; 3]| {
+        let kept = |moved: [f32x4; AXES], given: [f32x4; AXES]| {
             core::array::from_fn(|a| empty.select(given[a], moved[a]))
         };
         let mut mins = [Vec3::ZERO; F32_LANES];
@@ -314,7 +315,7 @@ pub fn ray_hits_boxes(
     }
     let origin = ray.origin().to_array();
     let inverse = ray.inverse_direction().to_array();
-    let slabs: [Slab; 3] = core::array::from_fn(|axis| {
+    let slabs: [Slab; AXES] = core::array::from_fn(|axis| {
         let start = f32x4::splat(origin[axis]);
         if inverse[axis].is_infinite() {
             Slab::Parallel { start }
@@ -370,13 +371,13 @@ pub fn spheres_in_frustum(
 ) -> Result<(), SeriesLengthError> {
     same_lengths(spheres.len(), &[visible.len()])?;
     let rows = frustum.rows();
-    let packed_rows: [PlaneRow<f32x4>; 6] = rows.map(|row| row.map(f32x4::splat));
+    let packed_rows: [PlaneRow<f32x4>; FRUSTUM_PLANES] = rows.map(|row| row.map(f32x4::splat));
     let zero = f32x4::splat(0.0);
     let (packs, tail) = spheres.as_chunks::<F32_LANES>();
     let (out_packs, out_tail) = visible.as_chunks_mut::<F32_LANES>();
     for (s, o) in packs.iter().zip(out_packs) {
         let each = s.each_ref().map(Sphere::row);
-        let sphere: [f32x4; 4] =
+        let sphere: [f32x4; SPHERE_TERMS] =
             core::array::from_fn(|i| f32x4::new([each[0][i], each[1][i], each[2][i], each[3][i]]));
         let margin = packed::sphere_margin(&packed_rows, sphere);
         store_mask(margin.simd_ge(zero).to_bitmask(), o);
@@ -415,13 +416,16 @@ pub fn normalize(vectors: &[Vec3], out: &mut [Vec3]) -> Result<(), SeriesLengthE
 /// # Errors
 ///
 /// [`SeriesLengthError`] when `out` is not as long as `vectors`.
-pub fn normalize_f64(vectors: &[[f64; 3]], out: &mut [[f64; 3]]) -> Result<(), SeriesLengthError> {
+pub fn normalize_f64(
+    vectors: &[[f64; AXES]],
+    out: &mut [[f64; AXES]],
+) -> Result<(), SeriesLengthError> {
     same_lengths(vectors.len(), &[out.len()])?;
     let (packs, tail) = vectors.as_chunks::<WIDE_F64_LANES>();
     let (out_packs, out_tail) = out.as_chunks_mut::<WIDE_F64_LANES>();
     for (v, o) in packs.iter().zip(out_packs) {
         let axis = |a: usize| WideF64::new(core::array::from_fn(|i| v[i][a]));
-        let unit = packed::unit_by_reciprocal([axis(0), axis(1), axis(2)]);
+        let unit = packed::unit_by_reciprocal(core::array::from_fn(axis));
         let (x, y, z) = (unit[0].to_array(), unit[1].to_array(), unit[2].to_array());
         for (i, slot) in o.iter_mut().enumerate() {
             *slot = [x[i], y[i], z[i]];
@@ -453,7 +457,7 @@ pub fn relative_to_camera(
     for (p, o) in packs.iter().zip(out_packs) {
         let each = p.each_ref().map(|w| w.to_array());
         let axis = |a: usize| WideF64::new(core::array::from_fn(|i| each[i][a]));
-        let d = packed::difference([axis(0), axis(1), axis(2)], packed_eye);
+        let d = packed::difference(core::array::from_fn(axis), packed_eye);
         let (x, y, z) = (d[0].to_array(), d[1].to_array(), d[2].to_array());
         for (i, slot) in o.iter_mut().enumerate() {
             // The one rounding to `f32` of a position relative to the camera.
@@ -466,13 +470,17 @@ pub fn relative_to_camera(
     Ok(())
 }
 
-/// The packs of `f32` a sum keeps apart before adding them together.
+/// Fixed (structure): the packs of `f32` a sum keeps apart before adding them together. The
+/// order of the sum, which gives its bits on every machine, is written for four: the packs
+/// are added two by two below.
 const F32_SUM_PACKS: usize = 4;
-/// The `f32` a sum takes at each step: four packs of four.
+/// Fixed (structure): the `f32` a sum takes at each step: four packs of four.
 const F32_SUM_STEP: usize = F32_SUM_PACKS * F32_LANES;
-/// The packs of `f64` a sum keeps apart before adding them together.
+/// Fixed (structure): the packs of `f64` a sum keeps apart before adding them together. The
+/// order of the sum, which gives its bits on every machine, is written for four: the packs
+/// are added two by two below.
 const F64_SUM_PACKS: usize = 4;
-/// The `f64` a sum takes at each step: four packs of two.
+/// Fixed (structure): the `f64` a sum takes at each step: four packs of two.
 const F64_SUM_STEP: usize = F64_SUM_PACKS * F64_LANES;
 
 /// The sum of `values`, in a fixed order whatever the machine: sixteen running sums, value
@@ -489,7 +497,10 @@ pub fn sum_f32(values: &[f32]) -> f32 {
             *sum += f32x4::new(*pack);
         }
     }
-    let packed_total = (running[0] + running[1]) + (running[2] + running[3]);
+    // The pattern holds only four packs: another number of packs stops the build instead of
+    // giving a wrong sum.
+    let [s0, s1, s2, s3] = running;
+    let packed_total = (s0 + s1) + (s2 + s3);
     let lanes = packed_total.to_array();
     let mut total = (lanes[0] + lanes[1]) + (lanes[2] + lanes[3]);
     for v in tail {
@@ -512,7 +523,10 @@ pub fn sum_f64(values: &[f64]) -> f64 {
             *sum += f64x2::new(*pack);
         }
     }
-    let packed_total = (running[0] + running[1]) + (running[2] + running[3]);
+    // The pattern holds only four packs: another number of packs stops the build instead of
+    // giving a wrong sum.
+    let [s0, s1, s2, s3] = running;
+    let packed_total = (s0 + s1) + (s2 + s3);
     let lanes = packed_total.to_array();
     let mut total = lanes[0] + lanes[1];
     for v in tail {
