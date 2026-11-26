@@ -16,7 +16,7 @@
 
 use std::str::FromStr;
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use syn::Meta;
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
@@ -62,12 +62,9 @@ const UNCHECKED_SUFFIX: &str = "_unchecked";
 /// Reads `text`, a file of Rust; `Err` with the line and why when it does not cut into tokens
 /// (a delimiter left open, a literal left unterminated).
 pub fn read(text: &str) -> Result<Reading, Unreadable> {
-    let tokens = TokenStream::from_str(text).map_err(|error| {
-        let line = u32::try_from(error.span().start().line).unwrap_or(u32::MAX);
-        Unreadable {
-            line,
-            why: error.to_string(),
-        }
+    let tokens = TokenStream::from_str(text).map_err(|error| Unreadable {
+        line: line_of(error.span()),
+        why: error.to_string(),
     });
     let reading = tokens.map(|tokens| {
         let mut reading = Reading::default();
@@ -80,23 +77,21 @@ pub fn read(text: &str) -> Result<Reading, Unreadable> {
     reading
 }
 
-/// The line, from 1, a token starts on.
-fn line_of(token: &TokenTree) -> u32 {
-    u32::try_from(token.span().start().line).unwrap_or(u32::MAX)
+/// The line, from 1, a span starts on.
+fn line_of(span: Span) -> u32 {
+    u32::try_from(span.start().line).unwrap_or(u32::MAX)
 }
 
 /// Reads the tokens of `stream`, and of every group in it.
 fn walk(stream: TokenStream, reading: &mut Reading) {
     let tokens: Vec<TokenTree> = stream.into_iter().collect();
     for (at, token) in tokens.iter().enumerate() {
-        reading.line = line_of(token);
+        reading.line = line_of(token.span());
         let next = tokens.get(at + 1);
         let after_next = tokens.get(at + 2);
         match token {
             TokenTree::Ident(ident) => {
-                let name = ident.unraw().to_string();
-                let before = at.checked_sub(1).and_then(|before| tokens.get(before));
-                ident_hatches(&name, before, next, after_next, &tokens, at, reading);
+                ident_hatches(&ident.unraw().to_string(), &tokens, at, reading);
             }
             TokenTree::Punct(punct) if punct.as_char() == '*' => {
                 if let Some(TokenTree::Ident(ident)) = next
@@ -127,16 +122,11 @@ fn walk(stream: TokenStream, reading: &mut Reading) {
     }
 }
 
-/// What an identifier, with its neighbours, gets around.
-fn ident_hatches(
-    name: &str,
-    before: Option<&TokenTree>,
-    next: Option<&TokenTree>,
-    after_next: Option<&TokenTree>,
-    tokens: &[TokenTree],
-    at: usize,
-    reading: &mut Reading,
-) {
+/// What the identifier `name`, the token `at` of `tokens`, gets around with its neighbours.
+fn ident_hatches(name: &str, tokens: &[TokenTree], at: usize, reading: &mut Reading) {
+    let before = at.checked_sub(1).and_then(|before| tokens.get(before));
+    let next = tokens.get(at + 1);
+    let after_next = tokens.get(at + 2);
     let next_ident =
         |wanted: &str| matches!(next, Some(TokenTree::Ident(ident)) if *ident == wanted);
     match name {

@@ -23,8 +23,9 @@ const SUBMODULE_MODE: &str = "160000";
 pub struct File {
     /// Its path, relative to the root, `/` between its parts.
     pub path: String,
-    /// Its content, read the first time it is asked for; `None` when it cannot be read.
-    content: OnceLock<Option<Vec<u8>>>,
+    /// Its content as text, what is not UTF-8 replaced, read the first time it is asked for;
+    /// `None` when it cannot be read.
+    content: OnceLock<Option<String>>,
 }
 
 impl File {
@@ -105,17 +106,18 @@ impl Repository {
         })
     }
 
-    /// The content of `file`, read once; `None` when it cannot be read.
-    pub fn bytes<'r>(&'r self, file: &'r File) -> Option<&'r [u8]> {
+    /// The content of `file` as text, read and decoded once, with what is not UTF-8 replaced;
+    /// `None` when it cannot be read.
+    pub fn text<'r>(&'r self, file: &'r File) -> Option<&'r str> {
         file.content
-            .get_or_init(|| fs::read(self.root.join(&file.path)).ok())
+            .get_or_init(|| {
+                fs::read(self.root.join(&file.path)).ok().map(|bytes| {
+                    String::from_utf8(bytes).unwrap_or_else(|error| {
+                        String::from_utf8_lossy(error.as_bytes()).into_owned()
+                    })
+                })
+            })
             .as_deref()
-    }
-
-    /// The content of `file` as text, with what is not UTF-8 replaced; `None` when it cannot
-    /// be read.
-    pub fn text<'r>(&'r self, file: &'r File) -> Option<std::borrow::Cow<'r, str>> {
-        self.bytes(file).map(String::from_utf8_lossy)
     }
 
     /// The file at `path`, relative to the root, if the repository lists it.

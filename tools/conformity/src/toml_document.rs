@@ -323,11 +323,11 @@ impl Builder<'_, '_> {
                 path: Some(path),
                 keys,
                 ..
-            }) => (path.clone(), keys.clone()),
+            }) => (path, keys),
             Some(Frame::Inline { path: None, .. } | Frame::List { .. }) => return,
-            None => (self.current.clone(), self.keys.clone()),
+            None => (&self.current, &self.keys),
         };
-        let mut table = base;
+        let mut table = base.clone();
         for key in keys.iter().take(keys.len().saturating_sub(1)) {
             table.push(key.clone());
             self.document.tables.push(table.clone());

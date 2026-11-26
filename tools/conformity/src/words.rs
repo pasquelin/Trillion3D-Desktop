@@ -40,11 +40,12 @@ pub fn identifiers(text: &str) -> impl Iterator<Item = (usize, &str)> {
 pub fn words(identifier: &str) -> Vec<Word> {
     let mut found = Vec::new();
     for part in identifier.split(['_', '-']) {
-        let characters: Vec<char> = part.chars().collect();
+        // Read by bytes: every cut lies next to an ASCII byte, so on a character boundary.
+        let bytes = part.as_bytes();
         let mut start = 0;
         let mut joined = false;
-        for at in 1..=characters.len() {
-            let cut = match (characters.get(at - 1), characters.get(at)) {
+        for at in 1..=bytes.len() {
+            let cut = match (bytes.get(at - 1), bytes.get(at)) {
                 (Some(before), Some(after)) => {
                     let digits_change = before.is_ascii_digit() != after.is_ascii_digit();
                     // `fooBar`: a capital after a small letter.
@@ -53,7 +54,7 @@ pub fn words(identifier: &str) -> Vec<Word> {
                     // letter follows it.
                     let run_ends = before.is_ascii_uppercase()
                         && after.is_ascii_uppercase()
-                        && characters.get(at + 1).is_some_and(char::is_ascii_lowercase);
+                        && bytes.get(at + 1).is_some_and(u8::is_ascii_lowercase);
                     if digits_change {
                         Some(false)
                     } else if lower_to_upper || run_ends {
@@ -66,14 +67,8 @@ pub fn words(identifier: &str) -> Vec<Word> {
                 _ => None,
             };
             if let Some(by_case) = cut {
-                let text: String = characters
-                    .get(start..at)
-                    .unwrap_or_default()
-                    .iter()
-                    .collect::<String>()
-                    .to_ascii_lowercase();
                 found.push(Word {
-                    text,
+                    text: part.get(start..at).unwrap_or_default().to_ascii_lowercase(),
                     joined_by_case: joined,
                 });
                 start = at;

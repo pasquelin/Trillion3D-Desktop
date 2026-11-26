@@ -106,7 +106,8 @@ pub fn generate(root: &Path) -> Result<String, GenerateError> {
         .map(|(_, line)| line)
         .filter(|line| !line.starts_with(TABLE_COMMENT) && !line.trim().is_empty())
         .map(|line| {
-            let field = |index: usize| line.split('\t').nth(index).unwrap_or_default();
+            let fields: Vec<&str> = line.split('\t').collect();
+            let field = |index: usize| fields.get(index).copied().unwrap_or_default();
             Row {
                 name: field(0),
                 work_package: field(1),

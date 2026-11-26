@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::crate_map::{GenerateError, fill, read};
+use crate::sections::SPECS;
 use crate::text::numbered_lines;
 
 /// The index, relative to the root of the repository.
@@ -16,9 +17,6 @@ pub const SPEC_INDEX: &str = "docs/specs/README.md";
 
 /// The head of the specs of P1, relative to the root of the repository.
 pub const SPEC_HEAD: &str = "docs/specs/core.md";
-
-/// The folder of the specs.
-const SPECS: &str = "docs/specs";
 
 /// The fixed texts, with a line `@@<name>@@` where each generated part goes.
 const INDEX_TEMPLATE: &str = include_str!("../templates/spec-index.md");
@@ -68,10 +66,10 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); 2], GenerateErro
         }
         specs.push((*name, *of_p1, read(root, &path)?));
     }
+    let read_specs: Vec<Spec<'_>> = specs.iter().map(|(_, _, text)| Spec::read(text)).collect();
     let mut rows = String::new();
     let (mut defects, mut serious, mut words) = (0usize, 0usize, 0usize);
-    for (name, _, text) in &specs {
-        let spec = Spec::read(text);
+    for ((name, _, text), spec) in specs.iter().zip(&read_specs) {
         defects += spec.defects.len();
         serious += spec.serious();
         let word_count = word_count(text);
@@ -79,7 +77,7 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); 2], GenerateErro
         rows.push_str(&format!(
             "| [`{name}`]({name}.md) | {} | `{}-F#` | {} | {} | {} | {} | {} | {word_count} |\n",
             work_package(text),
-            prefix(&spec),
+            prefix(spec),
             spec.defects.len(),
             spec.serious(),
             distinct(text, REQUIREMENT),
@@ -91,7 +89,6 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); 2], GenerateErro
         "| **Total : {} specs** | | | **{defects}** | **{serious}** | | | | **{words}** |\n",
         specs.len()
     ));
-    let read_specs: Vec<Spec<'_>> = specs.iter().map(|(_, _, text)| Spec::read(text)).collect();
     let mut default_rows = String::new();
     for number in 1..=DEFAULTS {
         let citing: Vec<usize> = read_specs
@@ -124,13 +121,13 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); 2], GenerateErro
         })
         .sum();
     default_rows.push_str(&format!("| hors liste | {outside} | |\n"));
+    let trim = |field: &str| field.trim_matches(' ').to_owned();
     let mut serious_defects = String::new();
     for ((name, of_p1, _), spec) in specs.iter().zip(&read_specs) {
         if !of_p1 {
             continue;
         }
         for defect in spec.defects.iter().filter(|defect| defect.is_serious()) {
-            let trim = |field: &str| field.trim_matches(' ').to_owned();
             let id = trim(defect.field(2)).replace('`', "");
             serious_defects.push_str(&format!(
                 "| `{id}` | {} | {} | `{name}` |\n",
