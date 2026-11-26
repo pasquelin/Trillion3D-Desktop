@@ -353,7 +353,7 @@ mod tests {
     use std::sync::Arc;
 
     use core::ops::Range;
-    use core::sync::atomic::{AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use crate::graph::{
         ExclusiveOutcome, ExclusiveTask, FrameTask, GraphError, GraphSlot, GraphSpec, NodeKind,
@@ -1033,19 +1033,9 @@ mod tests {
     #[test]
     fn a_wait_not_yet_lowers_the_flag_without_reading_its_queues() {
         let (scheduler, mut me) = started(0);
-        let Some(place) = me.id().map(|id| id.0) else {
-            panic!("a participant");
-        };
         let held = Arc::new(AtomicU64::new(0));
         let released = Arc::new(AtomicU64::new(0));
-        let (runs, waits) = (Arc::clone(&held), Arc::clone(&released));
-        let Ok(handle) = scheduler.spawn_boxed(
-            Band::Service,
-            crate::fixed::TaskTraits::default(),
-            Box::new(move |_: &TaskContext<'_>| hold_until(&runs, &waits)),
-        ) else {
-            panic!("posted");
-        };
+        let handle = held_task(&scheduler, &held, &released);
         std::thread::scope(|scope| {
             // It falls before the scope joins the other thread, the test failing or not.
             let release = Release(&released);
@@ -1068,16 +1058,26 @@ mod tests {
             assert!(me.bits_left(), "a task left in its own queue, the flag up");
             let reads = frame_bits_reads();
             assert_eq!(me.wait_task(handle), Ok(WaitReport::NotYet));
-            assert_eq!(
-                frame_bits_reads(),
-                reads,
-                "no read of its queues at the end of the wait"
-            );
-            assert!(!me.bits_left(), "the flag falls");
-            assert!(!posed(&scheduler, Band::Frame, place), "no bit of a frame");
-            assert!(!posed(&scheduler, Band::Urgent, place), "no urgent bit");
+            left_without_reading(&scheduler, &me, reads);
             drop(release);
         });
+    }
+
+    /// A task of service that holds the thread that runs it until `released` rises.
+    fn held_task(
+        scheduler: &Scheduler,
+        held: &Arc<AtomicU64>,
+        released: &Arc<AtomicU64>,
+    ) -> TaskHandle {
+        let (held, released) = (Arc::clone(held), Arc::clone(released));
+        let Ok(handle) = scheduler.spawn_boxed(
+            Band::Service,
+            crate::fixed::TaskTraits::default(),
+            Box::new(move |_: &TaskContext<'_>| hold_until(&held, &released)),
+        ) else {
+            panic!("posted");
+        };
+        handle
     }
 
     /// Whether the calling thread left its wait without reading its queues, without a flag up
@@ -1108,23 +1108,12 @@ mod tests {
         let Some(place) = me.id().map(|id| id.0) else {
             panic!("a participant");
         };
-        // A task of service held by a worker until the test lets it go.
-        let held_task = |held: &Arc<AtomicU64>, released: &Arc<AtomicU64>| {
-            let (held, released) = (Arc::clone(held), Arc::clone(released));
-            let Ok(handle) = scheduler.spawn_boxed(
-                Band::Service,
-                crate::fixed::TaskTraits::default(),
-                Box::new(move |_: &TaskContext<'_>| hold_until(&held, &released)),
-            ) else {
-                panic!("posted");
-            };
-            handle
-        };
         // Refused: another attached thread waits for the task first, asleep in its wait.
         let held = Arc::new(AtomicU64::new(0));
         let released = Arc::new(AtomicU64::new(0));
-        let first = held_task(&held, &released);
-        let other_place = AtomicU64::new(u64::MAX);
+        let first = held_task(&scheduler, &held, &released);
+        // No place until the other thread is attached: `asleep` finds none at `usize::MAX`.
+        let other_place = AtomicUsize::new(usize::MAX);
         std::thread::scope(|scope| {
             // It falls before the scope joins the other thread, the test failing or not.
             let release = Release(&released);
@@ -1138,7 +1127,7 @@ mod tests {
                 let Some(at) = other.id().map(|id| id.0) else {
                     panic!("a participant");
                 };
-                other_place.store(u64::try_from(at).unwrap_or(u64::MAX), Ordering::Release);
+                other_place.store(at, Ordering::Release);
                 assert_eq!(other.wait_task(first), Ok(WaitReport::Done));
             });
             wait_until(
@@ -1146,10 +1135,7 @@ mod tests {
                 "a worker holds the task",
             );
             wait_until(
-                &|| {
-                    usize::try_from(other_place.load(Ordering::Acquire))
-                        .is_ok_and(|at| asleep(&scheduler, at))
-                },
+                &|| asleep(&scheduler, other_place.load(Ordering::Acquire)),
                 "the other thread waits for the task",
             );
             let reads = frame_bits_reads();
@@ -1163,7 +1149,7 @@ mod tests {
         // Seen finished at the top of its loop: the task ends while this thread sleeps.
         let held = Arc::new(AtomicU64::new(0));
         let released = Arc::new(AtomicU64::new(0));
-        let second = held_task(&held, &released);
+        let second = held_task(&scheduler, &held, &released);
         std::thread::scope(|scope| {
             let release = Release(&released);
             scope.spawn(|| {

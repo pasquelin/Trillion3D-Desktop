@@ -315,7 +315,7 @@ pub fn step_end(name: &'static str) -> NodeSpec {
 }
 
 /// The places of the counters of the fillers: one per test that fills the queues.
-pub const FILL_PLACES: usize = 5;
+const FILL_PLACES: usize = 5;
 
 /// The tasks that filled the queues of a test, by the first word of the payload: one place per
 /// test that fills them.
