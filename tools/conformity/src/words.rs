@@ -89,15 +89,16 @@ pub fn joined_from(words: &[Word], from: usize) -> String {
         .collect()
 }
 
-/// The word of `words` at `from` and the words glued to it by a change of case that follow it
-/// (`G` and `Bar` in `GBar_x`), joined.
-pub fn glued_from(words: &[Word], from: usize) -> String {
+/// The length, in bytes, of the word of `words` at `from` and of the words glued to it by a
+/// change of case that follow it (`G` and `Bar` in `GBar_x`): the start of `joined_from` they
+/// make, read without a text of their own.
+pub fn glued_length(words: &[Word], from: usize) -> usize {
     let rest = words.get(from..).unwrap_or_default();
     rest.iter()
         .enumerate()
         .take_while(|(at, word)| *at == 0 || word.joined_by_case)
-        .map(|(_, word)| word.text.as_str())
-        .collect()
+        .map(|(_, word)| word.text.len())
+        .sum()
 }
 
 #[cfg(test)]
@@ -125,8 +126,15 @@ mod tests {
             .collect();
         assert_eq!(joined, [false, true, false]);
         let found = words("xFooBar_baz");
-        assert_eq!(glued_from(&found, 0), "xfoobar");
-        assert_eq!(glued_from(&found, 2), "bar");
+        let glued = |from: usize| {
+            let joined = joined_from(&found, from);
+            joined
+                .get(..glued_length(&found, from))
+                .map(str::to_owned)
+                .unwrap_or_default()
+        };
+        assert_eq!(glued(0), "xfoobar");
+        assert_eq!(glued(2), "bar");
         assert_eq!(joined_from(&found, 2), "barbaz");
     }
 

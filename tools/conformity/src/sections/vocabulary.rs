@@ -22,7 +22,7 @@ use crate::vocabulary_patterns::{
     CONTAINED_ROOTS, LEADING_ROOTS, PATTERNS_FILE, REFUSED_NAME, SHARED_UNIT, SHARED_UNIT_PLURAL,
     SHARED_UNIT_SYSTEM_WORDS,
 };
-use crate::words::{Word, glued_from, identifiers, joined_from, words};
+use crate::words::{Word, glued_length, identifiers, joined_from, words};
 
 /// The extensions of the code the section reads, written in lower case: Rust, Slang, TOML,
 /// and the languages the section of the languages refuses.
@@ -189,7 +189,7 @@ fn refused_identifier(identifier: &str, reading: Reading) -> bool {
         // words); and where it starts the word, the words after it joined across anything (a
         // root cut by `_`). Its first place in the glued words suffices: if it starts past the
         // word, none starts within it.
-        let glued = glued_from(&found, at);
+        let glued = joined.get(..glued_length(&found, at)).unwrap_or_default();
         let contained = CONTAINED_ROOTS.iter().any(|root| {
             glued.find(root).is_some_and(|start| start < word.len()) || joined.starts_with(root)
         });
