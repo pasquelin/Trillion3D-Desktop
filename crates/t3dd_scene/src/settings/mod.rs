@@ -5,12 +5,10 @@
 //! declaration is born with its reader, and no file is shared between two lots.
 //!
 //! - `document`: the settings the merged lots read (lot levee-scene), `SceneDocumentSettings`;
-//! - `build`: the reading of a numeric build setting at compile time (lot levee-scene);
 //! - `load`, `edit`, `save`, `merge`: those of the lots scene-L4, L5, L6 and L10;
 //! - `commands`: those of the commands and of the module (lot scene-L7), which inscribes them
 //!   all.
 
-mod build;
 mod commands;
 mod document;
 mod edit;

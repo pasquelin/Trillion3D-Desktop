@@ -16,7 +16,7 @@ use crate::settings::QUERY_ANCESTOR_WINDOW;
 
 /// The ancestors a path is written from at a time, held on the stack: a deeper object takes
 /// a walk up per window (`scene.query.ancestor_window`, a build setting).
-const PATH_WINDOW: usize = QUERY_ANCESTOR_WINDOW as usize;
+const PATH_WINDOW: usize = QUERY_ANCESTOR_WINDOW;
 
 /// Fixed (format): the first number a free name takes after its base (`Crate 2`): the base
 /// alone is the first of its siblings, the form of the names written in the document (§3.8).

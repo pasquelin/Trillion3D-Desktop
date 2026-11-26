@@ -16,11 +16,8 @@
 
 #[cfg(any(feature = "engine", test))]
 use t3dd_base::write_unsigned_decimal;
-use t3dd_base::{DECIMAL_64_BYTES, write_signed_decimal};
+use t3dd_base::{DECIMAL_64_BYTES, DECIMAL_BASE, write_signed_decimal};
 use toml_writer::{TomlKeyBuilder, TomlStringBuilder, TomlWrite as _};
-
-/// Fixed (math): the base of the decimal exponent of a float.
-const DECIMAL_BASE: i32 = 10;
 
 /// Fixed (format): the smallest decimal exponent of the first digit of a float written in plain
 /// digits: `0.00001` is plain, `1e-6` is not. Part of the canonical form: a change rewrites
@@ -181,7 +178,7 @@ fn read_exponent(text: &[u8]) -> i32 {
             .filter(|byte| byte.is_ascii_digit())
             .fold(0_i32, |value, digit| {
                 value
-                    .saturating_mul(DECIMAL_BASE)
+                    .saturating_mul(i32::from(DECIMAL_BASE))
                     .saturating_add(i32::from(digit - b'0'))
             });
     if negative { -magnitude } else { magnitude }

@@ -704,7 +704,7 @@ impl SourceTree {
         for entry in entries {
             let key = self.slice(entry.key);
             match key {
-                "parent" => found.parent = entry.decoded,
+                PARENT => found.parent = entry.decoded,
                 "order" => found.order = entry.decoded,
                 "name" => found.name = entry.decoded,
                 "variant" => found.variant = entry.decoded,
@@ -870,7 +870,7 @@ fn object_key_rank(key: &str) -> u8 {
     (match key {
         "id" => ObjectKey::Id,
         "name" => ObjectKey::Name,
-        "parent" => ObjectKey::Parent,
+        PARENT => ObjectKey::Parent,
         "order" => ObjectKey::Order,
         "instance_of" => ObjectKey::InstanceOf,
         "variant" => ObjectKey::Variant,
@@ -937,8 +937,8 @@ pub(crate) const ADD: &str = "add";
 #[cfg(feature = "engine")]
 pub(crate) const REMOVE: &str = "remove";
 
-/// Fixed (format): the key of an override that gives its object a new parent.
-#[cfg(feature = "engine")]
+/// Fixed (format): the key that names the parent of an object, in its record and in an
+/// override that gives it a new one.
 pub(crate) const PARENT: &str = "parent";
 
 /// The keys by which an override, a track or a removed object is ordered and merged, in

@@ -28,7 +28,7 @@ use crate::document::{Document, DocumentWriter};
 use crate::format::SceneError;
 use crate::format::syntax::SyntaxReader;
 use crate::format::syntax::tree::{
-    ADDRESS_KEYS, COMPONENT, Entry, FIELD, ObjectNode, SourceTree, TARGET, Table, TableKind,
+    ADDRESS_KEYS, COMPONENT, Entry, FIELD, ObjectNode, PARENT, SourceTree, TARGET, Table, TableKind,
 };
 use crate::settings::{SceneDiffSettings, SceneDocumentSettings};
 
@@ -338,9 +338,6 @@ enum Written {
 
 /// The prefix of the key of an entry of the curve of a track.
 const CURVE_KEY_PREFIX: &str = "curve.";
-
-/// The field of a move of parent.
-const PARENT: &str = "parent";
 
 /// The field of a move among siblings.
 const ORDER: &str = "order";

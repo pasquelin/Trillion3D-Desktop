@@ -9,36 +9,34 @@
 //! A name of setting is the domain of its set followed by the name of its field: one set per
 //! domain, gathered in `SceneDocumentSettings`.
 
+use t3dd_base::{BuildSetting, build_setting};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingList, SettingSetDecl, SettingValue, Settings};
 
-use crate::settings::build::{build_count, refusal_bytes};
-
-/// The key of the build setting of the window of ancestors, as its error names it.
-const ANCESTOR_WINDOW_KEY: &str = "scene.query.ancestor_window";
-
 /// Setting bound (scene.query.ancestor_window): the fewest ancestors a window holds; below,
 /// it would spare a few tens of bytes of stack, and a deep path would cost its depth squared.
-pub const QUERY_ANCESTOR_WINDOW_LEAST: u32 = 16;
+pub const QUERY_ANCESTOR_WINDOW_LEAST: u64 = 16;
 
 /// Setting bound (scene.query.ancestor_window): the most ancestors a window holds, the length
 /// of an array on the stack of a lookup.
-pub const QUERY_ANCESTOR_WINDOW_MOST: u32 = 4_096;
+pub const QUERY_ANCESTOR_WINDOW_MOST: u64 = 4_096;
 
 /// Setting default (scene.query.ancestor_window): the ancestors a window holds when the build
 /// says nothing.
-pub const QUERY_ANCESTOR_WINDOW_DEFAULT: u32 = 64;
+pub const QUERY_ANCESTOR_WINDOW_DEFAULT: u64 = 64;
 
-/// The window this build was compiled with: `QUERY_ANCESTOR_WINDOW_DEFAULT`, unless the
-/// configuration of Cargo of the project gives `T3DD_SCENE_QUERY_ANCESTOR_WINDOW`; a value that
-/// is not a whole number from `QUERY_ANCESTOR_WINDOW_LEAST` to `QUERY_ANCESTOR_WINDOW_MOST`
-/// stops the build, with its bounds.
-pub const QUERY_ANCESTOR_WINDOW: u32 = build_count::<{ refusal_bytes(ANCESTOR_WINDOW_KEY) }>(
-    ANCESTOR_WINDOW_KEY,
-    option_env!("T3DD_SCENE_QUERY_ANCESTOR_WINDOW"),
+/// The build setting `scene.query.ancestor_window`, read once, at compile time.
+const QUERY_ANCESTOR_WINDOW_SETTING: BuildSetting = build_setting!(
+    "scene.query.ancestor_window",
+    "T3DD_SCENE_QUERY_ANCESTOR_WINDOW",
     QUERY_ANCESTOR_WINDOW_DEFAULT,
-    (QUERY_ANCESTOR_WINDOW_LEAST, QUERY_ANCESTOR_WINDOW_MOST),
+    QUERY_ANCESTOR_WINDOW_LEAST,
+    QUERY_ANCESTOR_WINDOW_MOST
 );
+
+/// The window this build was compiled with: the build setting `scene.query.ancestor_window`,
+/// a length, read as a `usize` (a most value past it would stop the compilation).
+pub const QUERY_ANCESTOR_WINDOW: usize = QUERY_ANCESTOR_WINDOW_SETTING.value_usize();
 
 /// The settings of the domain `scene.documents`: the catalog of the open documents and the
 /// compaction of their buffers.
@@ -161,14 +159,14 @@ pub struct SceneQuerySettings {
     /// The ancestors a readable path is written from at a time, held on the stack. A path that
     /// fits the window takes one walk up from its object; past it, each further window takes
     /// one more, so the cost grows as the depth squared over twice the window. The path is the
-    /// same whatever the window. The window takes four bytes of stack per ancestor, the index
-    /// of a record: four times the window this build was compiled with.
+    /// same whatever the window. The window takes on the stack the size of one ancestor, the
+    /// index of a record, times the window this build was compiled with.
     #[reflect(range(QUERY_ANCESTOR_WINDOW_LEAST..=QUERY_ANCESTOR_WINDOW_MOST), unit = "count(ancestors)")]
     #[setting(default = QUERY_ANCESTOR_WINDOW_DEFAULT, machine = none,
               origin = "reasoning: the hierarchy of a scene nearly always holds in 64 levels, so one walk up per path written, for four bytes of stack per ancestor",
               writer = author,
               takes_effect = build(reason = "the window is the length of an array on the stack of a lookup"))]
-    pub ancestor_window: u32,
+    pub ancestor_window: u64,
 }
 
 /// Every setting of the documents that the merged lots read: one set per domain. The module
@@ -287,7 +285,10 @@ mod tests {
             QUERY_ANCESTOR_WINDOW_DEFAULT
         );
         if option_env!("T3DD_SCENE_QUERY_ANCESTOR_WINDOW").is_none() {
-            assert_eq!(QUERY_ANCESTOR_WINDOW, QUERY_ANCESTOR_WINDOW_DEFAULT);
+            assert_eq!(
+                QUERY_ANCESTOR_WINDOW_SETTING.value(),
+                QUERY_ANCESTOR_WINDOW_DEFAULT
+            );
         }
     }
 
@@ -311,7 +312,6 @@ mod tests {
                 defaults.composition.decoded_keep_ratio,
             ),
             ("scene.source_key.max_bytes", defaults.source_key.max_bytes),
-            ("scene.query.ancestor_window", QUERY_ANCESTOR_WINDOW_DEFAULT),
         ];
         for (name, default) in expected {
             assert_eq!(
@@ -324,13 +324,17 @@ mod tests {
             value(&registry, "scene.diff.max_entries"),
             Some(SettingValue::Unsigned(defaults.diff.max_entries))
         );
+        assert_eq!(
+            value(&registry, "scene.query.ancestor_window"),
+            Some(SettingValue::Unsigned(QUERY_ANCESTOR_WINDOW_DEFAULT))
+        );
         assert!(value(&registry, "scene.index.roots").is_some());
         // The key the build names in its refusal is the name the derivation gives.
         assert_eq!(
             SceneQuerySettings::ANCESTOR_WINDOW
                 .decl()
                 .map(|setting| setting.name),
-            Some(ANCESTOR_WINDOW_KEY)
+            Some(QUERY_ANCESTOR_WINDOW_SETTING.key())
         );
         Ok(())
     }
