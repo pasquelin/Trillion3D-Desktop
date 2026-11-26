@@ -6,7 +6,7 @@
 
 use core::fmt::Write as _;
 
-use t3dd_base::{BaseError, STABLE_ID_TEXT_BYTES};
+use t3dd_base::{BaseError, DECIMAL_64_BYTES, STABLE_ID_TEXT_BYTES};
 
 use crate::document::store::{Document, NONE, ObjectSlot, flag, id_text};
 use crate::identity::{
@@ -204,6 +204,8 @@ impl Document {
         let mut window = [NONE; PATH_WINDOW];
         let mut written = 0_usize;
         while written < depth {
+            // One walk up per window: what the tests count.
+            self.step();
             let take = PATH_WINDOW.min(depth - written);
             // The nearest of this window lies `near` steps above the leaf.
             let near = depth - written - take;
@@ -251,7 +253,42 @@ impl Document {
     }
 }
 
-/// Fixed (math): the most digits of a number of a name that is read, those of the greatest
-/// `u64`: past them, it cannot be the lowest free number of any list of siblings the document
-/// can hold.
-const MAX_NUMBER_DIGITS: usize = 20;
+/// The most digits of a number of a name that is read, those of a decimal number of 64 bits:
+/// past them, it cannot be the lowest free number of any list of siblings the document can
+/// hold.
+const MAX_NUMBER_DIGITS: usize = DECIMAL_64_BYTES;
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::StableId;
+
+    use super::PATH_WINDOW;
+    use crate::document::{Document, DocumentError, DocumentKey};
+
+    #[test]
+    fn a_deep_path_takes_one_walk_up_per_window() -> Result<(), DocumentError> {
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        // A chain deeper than two windows: three windows, whatever the window compiled.
+        let depth = 2 * PATH_WINDOW + 1;
+        let mut parent = None;
+        let mut expected = String::new();
+        for rank in 0..depth {
+            let name = format!("n{rank}");
+            expected.push('/');
+            expected.push_str(&name);
+            let id = StableId::from_parts(1, u64::try_from(rank).unwrap_or(u64::MAX) + 2);
+            parent = Some(document.insert_object(id, parent, None, Some(&name), "a0")?);
+        }
+        let leaf = parent.ok_or(DocumentError::Stale)?;
+        let mut out = String::new();
+        document.steps.set(0);
+        document.write_path(leaf, &mut out);
+        assert_eq!(out, expected, "the path does not depend on the window");
+        let walks = depth.div_ceil(PATH_WINDOW);
+        assert_eq!(
+            document.steps.get(),
+            u64::try_from(walks).unwrap_or(u64::MAX)
+        );
+        Ok(())
+    }
+}

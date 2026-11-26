@@ -1,12 +1,12 @@
 //! The compaction of the buffers of a document (docs/design/scene.md §6, amendment 11 point
 //! 3, amendment 13 point 7): a change never writes a text, a list of components or a kept
 //! block in place — it appends — so the room of what it replaced is dead. Each buffer is built
-//! again from the live objects as soon as its own dead room times the factor
-//! `scene.documents.compact_dead_factor` passes its whole length — by default, when its dead
-//! room passes its live room (the rule of a growing array, the other way round) —, the others
-//! left as they are; and, before each saving, each one that has dead room. A pass walks the entries of its buffer — the rare
-//! buffers through the auxiliary records, each knowing its object — never every object for a
-//! buffer a few objects use. The memory follows the size of the document, not the count of
+//! again from the live objects as soon as it has dead room and its whole length passes the
+//! factor `scene.documents.compact_dead_factor` times its live room — by default, when its
+//! dead room passes its live room (the rule of a growing array, the other way round) —, the
+//! others left as they are; and, before each saving, each one that has dead room. A pass walks
+//! the entries of its buffer — the rare buffers through the auxiliary records, each knowing its
+//! object — never every object for a buffer a few objects use. The memory follows the size of the document, not the count of
 //! its edits.
 //! Texts are shared between a copy and its source, so a buffer is rebuilt, never rewritten in
 //! place; the old one is kept for the next compaction.
@@ -110,8 +110,9 @@ fn compact_ranges<T: Copy>(
 /// When a buffer is built again.
 #[derive(Clone, Copy)]
 enum Due {
-    /// After a change: when its dead room times this factor passes its whole length
-    /// (`scene.documents.compact_dead_factor`; at 2, when the dead room passes the live room).
+    /// After a change: when it has dead room and its whole length passes this factor times
+    /// its live room (`scene.documents.compact_dead_factor`; at 2, when the dead room passes
+    /// the live room). A buffer stays at most this factor times its content.
     Wasteful(usize),
     /// Before a saving: as soon as it has dead room.
     Any,
@@ -121,15 +122,18 @@ impl Due {
     /// Whether `dead` of `length` is enough.
     fn holds(self, dead: usize, length: usize) -> bool {
         match self {
-            Self::Wasteful(factor) => dead > 0 && dead.saturating_mul(factor) > length,
+            Self::Wasteful(factor) => {
+                dead > 0 && length > length.saturating_sub(dead).saturating_mul(factor)
+            }
             Self::Any => dead > 0,
         }
     }
 }
 
 impl Document {
-    /// Builds again each buffer whose dead room times the factor of compaction passes its
-    /// whole length: called after each change. A buffer mostly alive is not touched.
+    /// Builds again each buffer that has dead room and whose whole length passes the factor of
+    /// compaction times its live room: called after each change. A buffer mostly alive is not
+    /// touched.
     pub(crate) fn compact_if_wasteful(&mut self) {
         let factor = usize::try_from(self.compact_dead_factor).unwrap_or(usize::MAX);
         self.compact_due(Due::Wasteful(factor), false);

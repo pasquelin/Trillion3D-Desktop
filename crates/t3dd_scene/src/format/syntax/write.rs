@@ -29,8 +29,8 @@ const SHARD_FOLD_TURN: u32 = u64::BITS / 2;
 
 /// Fixed (format): the fewest shards of a document laid out in shards, which the reading of
 /// the key `shards` and the writing both admit; the declaration of
-/// `scene.file.default_shard_count` reads it as its lower bound (docs/design/scene.md §9,
-/// amendment 19 point 2).
+/// `scene.file.default_shard_count` (lot scene-L6) reads it as its lower bound
+/// (docs/design/scene.md §9, amendment 19 points 2 and 8).
 pub(crate) const SHARD_COUNT_MIN: u32 = 2;
 
 /// Fixed (format): the most shards of a document laid out in shards, read and written; the

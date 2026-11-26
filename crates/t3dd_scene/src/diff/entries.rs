@@ -21,13 +21,15 @@ use t3dd_base::StableId;
 
 use crate::diff::paths::TreePaths;
 use crate::diff::tree::{
-    ADDRESS_KEYS, COMPONENT, EntrySides, FIELD, INCLUDE_DOCUMENT, ObjectSides, Place, TARGET,
-    TableSides, TreeVisitor, TreeWalk, VARIANT_NAME,
+    EntrySides, INCLUDE_DOCUMENT, ObjectSides, Place, TableSides, TreeVisitor, TreeWalk,
+    VARIANT_NAME,
 };
 use crate::document::{Document, DocumentWriter};
 use crate::format::SceneError;
 use crate::format::syntax::SyntaxReader;
-use crate::format::syntax::tree::{Entry, ObjectNode, SourceTree, Table, TableKind};
+use crate::format::syntax::tree::{
+    ADDRESS_KEYS, COMPONENT, Entry, FIELD, ObjectNode, SourceTree, TARGET, Table, TableKind,
+};
 use crate::settings::SceneDocumentSettings;
 
 /// What a difference is.

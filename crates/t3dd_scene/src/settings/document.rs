@@ -1,17 +1,17 @@
 //! The settings of the documents that the merged lots read (docs/design/scene.md §9,
-//! amendment 19 points 1 to 4): the catalog, the composition, the keys of source, the index,
-//! the comparison, the layout in shards, the compaction, and the window of ancestors of a
-//! lookup, a build setting. Each is declared once, here, its default and its bounds in its
-//! attributes: `CatalogLimits`, `ResolveLimits`, `DocumentLimits` and `DiffWindow` are made
-//! from these sets, never from a number of their own.
+//! amendment 19 points 1 to 4 and 8): the catalog, the composition, the keys of source, the
+//! index, the comparison, the compaction, and the window of ancestors of a lookup, a build
+//! setting. Each is declared once, here, its default and its bounds in its attributes:
+//! `CatalogLimits`, `ResolveLimits`, `DocumentLimits` and `DiffWindow` are made from these
+//! sets, never from a number of their own. The count of shards of a layout is declared with
+//! its reader, by the lot scene-L6.
 //!
 //! A name of setting is the domain of its set followed by the name of its field: one set per
 //! domain, gathered in `SceneDocumentSettings`.
 
 use t3dd_reflect::Reflect;
-use t3dd_settings::{CombinationError, SettingList, SettingSetDecl, SettingSetValue, Settings};
+use t3dd_settings::{SettingList, SettingSetDecl, Settings};
 
-use crate::format::syntax::write::{SHARD_COUNT_MAX, SHARD_COUNT_MIN, is_shard_count};
 use crate::settings::build::{build_count, refusal_bytes};
 
 /// The key of the build setting of the window of ancestors, as its error names it.
@@ -24,14 +24,18 @@ pub const QUERY_ANCESTOR_WINDOW_LEAST: u32 = 1;
 /// of an array on the stack of a lookup.
 pub const QUERY_ANCESTOR_WINDOW_MOST: u32 = 4_096;
 
-/// Setting default (scene.query.ancestor_window): 64 ancestors, unless the configuration of
-/// Cargo of the project gives `T3DD_SCENE_QUERY_ANCESTOR_WINDOW`; a value that is not a whole
-/// number from `QUERY_ANCESTOR_WINDOW_LEAST` to `QUERY_ANCESTOR_WINDOW_MOST` stops the build,
-/// with its bounds. The value this build was compiled with.
+/// Setting default (scene.query.ancestor_window): the ancestors a window holds when the build
+/// says nothing.
+pub const QUERY_ANCESTOR_WINDOW_DEFAULT: u32 = 64;
+
+/// The window this build was compiled with: `QUERY_ANCESTOR_WINDOW_DEFAULT`, unless the
+/// configuration of Cargo of the project gives `T3DD_SCENE_QUERY_ANCESTOR_WINDOW`; a value that
+/// is not a whole number from `QUERY_ANCESTOR_WINDOW_LEAST` to `QUERY_ANCESTOR_WINDOW_MOST`
+/// stops the build, with its bounds.
 pub const QUERY_ANCESTOR_WINDOW: u32 = build_count::<{ refusal_bytes(ANCESTOR_WINDOW_KEY) }>(
     ANCESTOR_WINDOW_KEY,
     option_env!("T3DD_SCENE_QUERY_ANCESTOR_WINDOW"),
-    64,
+    QUERY_ANCESTOR_WINDOW_DEFAULT,
     (QUERY_ANCESTOR_WINDOW_LEAST, QUERY_ANCESTOR_WINDOW_MOST),
 );
 
@@ -59,10 +63,10 @@ pub struct SceneDocumentsSettings {
               sources = "project", writer = author)]
     pub limit: u32,
 
-    /// When a buffer of a document is built again after a change: when its dead room times
-    /// this factor passes its whole length. At 2, when the dead room passes the live room, so
-    /// that the memory of a document stays at most twice its content and a compaction costs
-    /// at most what it gives back; at 1, never after a change, only before a saving.
+    /// When a buffer of a document is built again after a change: when it has dead room and its
+    /// whole room passes this factor times its live room, so that a document stays at most this
+    /// factor times its content. At 2, when the dead room passes the live room, and a compaction
+    /// costs at most what it gives back; at 1, as soon as a buffer has dead room.
     #[reflect(range(1..=64), unit = "ratio")]
     #[setting(default = 2, machine = none,
               origin = "reasoning: the rule of a growing array, the other way round (amendment 13 point 7)",
@@ -79,7 +83,7 @@ pub struct SceneCompositionSettings {
     /// chain that grows without being a cycle), not a capacity.
     #[reflect(range(1..=1_024), unit = "count(levels)")]
     #[setting(default = 32, machine = none,
-              origin = "to_measure: bench/scene-document B3, the depth of the scenes of the example",
+              origin = "reasoning: each level costs one entry of the stack of a resolution; the depth of the scenes of the example is read by bench/scene-document B3, and the bound revised if they come within a factor of four",
               sources = "project", writer = author,
               takes_effect = reload(scene, reason = "the depth of the compositions is checked when a document is opened"))]
     pub max_depth: u32,
@@ -148,35 +152,6 @@ pub struct SceneDiffSettings {
     pub max_entries: u64,
 }
 
-/// The settings of the domain `scene.file`: the layout of a document in files.
-#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
-#[reflect(name = "scene.file_settings", version = 1, default)]
-#[settings(domain = "scene.file", group = none, check = file_settings_valid)]
-pub struct SceneFileSettings {
-    /// The shards a document laid out in shards is written into, a power of two; its bounds
-    /// are those the format admits. Taken by the command that lays a document out.
-    #[reflect(range(SHARD_COUNT_MIN..=SHARD_COUNT_MAX), unit = "count(shards)")]
-    #[setting(default = 256, machine = none,
-              origin = "measure: bench/resultats/P1/prep-scene-formats.json (Q-SC7: 602.6 MB for a million objects, so about 2.4 MB a shard)",
-              sources = "project", writer = author)]
-    pub default_shard_count: u32,
-}
-
-/// A count of shards is a power of two: the format reads no other.
-fn file_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let count = set
-        .read(SceneFileSettings::DEFAULT_SHARD_COUNT.field)
-        .as_unsigned()
-        .and_then(|count| u32::try_from(count).ok());
-    if count.is_some_and(|count| !is_shard_count(count)) {
-        return Err(CombinationError {
-            settings: &["scene.file.default_shard_count"],
-            reason: "a document is laid out in a power of two of shards",
-        });
-    }
-    Ok(())
-}
-
 /// The settings of the domain `scene.query`: the lookups of a document.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "scene.query_settings", version = 1, default)]
@@ -186,7 +161,7 @@ pub struct SceneQuerySettings {
     /// object takes one walk up per window. The path is the same whatever the window; only
     /// the count of walks changes.
     #[reflect(range(QUERY_ANCESTOR_WINDOW_LEAST..=QUERY_ANCESTOR_WINDOW_MOST), unit = "count(ancestors)")]
-    #[setting(default = QUERY_ANCESTOR_WINDOW, machine = none,
+    #[setting(default = QUERY_ANCESTOR_WINDOW_DEFAULT, machine = none,
               origin = "reasoning: a path deeper than 64 objects is rare; the window costs 256 bytes of stack",
               writer = author,
               takes_effect = build(reason = "the window is the length of an array on the stack of a lookup"))]
@@ -207,8 +182,6 @@ pub struct SceneDocumentSettings {
     pub index: SceneIndexSettings,
     /// `scene.diff.*`.
     pub diff: SceneDiffSettings,
-    /// `scene.file.*`.
-    pub file: SceneFileSettings,
     /// `scene.query.*`.
     pub query: SceneQuerySettings,
 }
@@ -221,7 +194,6 @@ impl SceneDocumentSettings {
         SceneSourceKeySettings::DECL,
         SceneIndexSettings::DECL,
         SceneDiffSettings::DECL,
-        SceneFileSettings::DECL,
         SceneQuerySettings::DECL,
     ];
 }
@@ -239,7 +211,7 @@ mod tests {
     use crate::compose::{CatalogLimits, ComposeError, DocumentCatalog, ResolveLimits};
     use crate::diff::{DiffWindow, SceneDiff};
     use crate::document::{DocumentKey, DocumentLimits};
-    use crate::format::syntax::{SourceTree, SyntaxReader, TreeWriter};
+    use crate::format::syntax::{SourceTree, SyntaxReader};
     use crate::index::{DocumentFiles, DocumentIndex};
 
     type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -303,12 +275,15 @@ mod tests {
         assert_eq!(DiffWindow::default().limit.get(), 10_000);
         let settings = SceneDocumentSettings::default();
         assert_eq!(settings.documents.compact_dead_factor, 2);
-        assert_eq!(settings.file.default_shard_count, 256);
         assert_eq!(settings.index.root_paths(), ["scenes"]);
+        assert_eq!(QUERY_ANCESTOR_WINDOW_DEFAULT, 64);
+        assert_eq!(
+            settings.query.ancestor_window,
+            QUERY_ANCESTOR_WINDOW_DEFAULT
+        );
         if option_env!("T3DD_SCENE_QUERY_ANCESTOR_WINDOW").is_none() {
-            assert_eq!(QUERY_ANCESTOR_WINDOW, 64);
+            assert_eq!(QUERY_ANCESTOR_WINDOW, QUERY_ANCESTOR_WINDOW_DEFAULT);
         }
-        assert_eq!(settings.query.ancestor_window, QUERY_ANCESTOR_WINDOW);
     }
 
     #[test]
@@ -331,11 +306,7 @@ mod tests {
                 defaults.composition.decoded_keep_ratio,
             ),
             ("scene.source_key.max_bytes", defaults.source_key.max_bytes),
-            (
-                "scene.file.default_shard_count",
-                defaults.file.default_shard_count,
-            ),
-            ("scene.query.ancestor_window", QUERY_ANCESTOR_WINDOW),
+            ("scene.query.ancestor_window", QUERY_ANCESTOR_WINDOW_DEFAULT),
         ];
         for (name, default) in expected {
             assert_eq!(
@@ -357,28 +328,6 @@ mod tests {
             Some(ANCESTOR_WINDOW_KEY)
         );
         Ok(())
-    }
-
-    #[test]
-    fn shard_counts_admitted_are_those_the_format_writes() {
-        let tree = SourceTree::new();
-        let mut writer = TreeWriter::default();
-        for count in [1_u32, 2, 3, 4, 48, 64, 256, 65_536, 131_072] {
-            // Its bounds, which a file meets at the freeze; then the check of the set, which a
-            // write meets.
-            let given = SettingValue::Unsigned(u64::from(count));
-            let within = registry(&[("scene.file.default_shard_count", given.clone())])
-                .ok()
-                .and_then(|registry| value(&registry, "scene.file.default_shard_count"))
-                == Some(given);
-            let set = SceneFileSettings {
-                default_shard_count: count,
-            };
-            let admitted = within && file_settings_valid(&set).is_ok();
-            let mut outs = vec![String::new(); count as usize];
-            let written = writer.write_shards(&tree, &mut outs).is_ok();
-            assert_eq!(admitted, written, "{count} shards");
-        }
     }
 
     #[test]

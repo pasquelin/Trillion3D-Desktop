@@ -19,7 +19,7 @@ mod merge;
 mod save;
 
 pub use document::{
-    QUERY_ANCESTOR_WINDOW, QUERY_ANCESTOR_WINDOW_LEAST, QUERY_ANCESTOR_WINDOW_MOST,
-    SceneCompositionSettings, SceneDiffSettings, SceneDocumentSettings, SceneDocumentsSettings,
-    SceneFileSettings, SceneIndexSettings, SceneQuerySettings, SceneSourceKeySettings,
+    QUERY_ANCESTOR_WINDOW, QUERY_ANCESTOR_WINDOW_DEFAULT, QUERY_ANCESTOR_WINDOW_LEAST,
+    QUERY_ANCESTOR_WINDOW_MOST, SceneCompositionSettings, SceneDiffSettings, SceneDocumentSettings,
+    SceneDocumentsSettings, SceneIndexSettings, SceneQuerySettings, SceneSourceKeySettings,
 };

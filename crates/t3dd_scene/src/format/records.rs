@@ -33,7 +33,7 @@ use crate::format::remarks::Remarks;
 use crate::format::syntax::events::{DriveMode, KeyPath, Piece, PieceSink};
 use crate::format::syntax::position::spot_at;
 use crate::format::syntax::read::{
-    Flush, Part, SyntaxReader, component_key, copy_comment_list, parse_failure,
+    COMPONENT_PATH_KEYS, Flush, Part, SyntaxReader, component_key, copy_comment_list, parse_failure,
 };
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
@@ -2439,10 +2439,6 @@ const LONG_STRING_EXTRA_QUOTES: usize = 2;
 /// Fixed (standard): the bytes of an escape of a basic string of TOML: the backslash and the
 /// letter after it.
 const ESCAPE_BYTES: usize = 2;
-
-/// Fixed (format): the keys of the table of a component, `object` and its type
-/// (`[object.<type>]`).
-const COMPONENT_PATH_KEYS: usize = 2;
 
 /// Whether the TOML text `text` holds a comment: a `#` outside any string.
 fn holds_comment(text: &str) -> bool {

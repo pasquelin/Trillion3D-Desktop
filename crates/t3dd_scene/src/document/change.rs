@@ -1696,27 +1696,42 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_factor_of_compaction_follows_its_setting() -> Result<(), DocumentError> {
+    fn at_one_any_dead_room_compacts() -> Result<(), DocumentError> {
         let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
         let slot =
             document.insert_object(StableId::from_parts(1, 2), None, None, Some("Start"), "a0")?;
-        // At 1, a buffer is never built again after a change: every name stays.
+        // At the default, a first rename leaves its former name dead: less than the live room.
+        document.set_name(slot, Some("Name 0"))?;
+        assert!(document.waste.texts > 0);
+        // At 1, the total room may not pass the live room: any dead room is compacted.
         document.set_compact_dead_factor(1);
+        document.set_name(slot, Some("Name 1"))?;
+        assert_eq!(document.waste.texts, 0);
+        assert_eq!(document.name(slot), Some("Name 1"));
+        Ok(())
+    }
+
+    #[test]
+    fn at_four_a_document_keeps_up_to_four_times_its_content() -> Result<(), DocumentError> {
+        let mut document = Document::create(DocumentKey(StableId::from_parts(1, 1)));
+        let slot =
+            document.insert_object(StableId::from_parts(1, 2), None, None, Some("Start"), "a0")?;
+        document.set_compact_dead_factor(4);
         let mut name = String::new();
-        let mut written = 0;
+        let mut kept_past_twice = false;
         for rank in 0..1000_u32 {
             name.clear();
             name.push_str("Name ");
             name.push_str(&rank.to_string());
-            written += name.len();
             document.set_name(slot, Some(&name))?;
+            let total = document.texts.len();
+            let live = total - document.waste.texts;
+            // Never more than four times the content after a change; past twice, kept.
+            assert!(total <= 4 * live, "{total} for {live} live");
+            kept_past_twice |= total > 2 * live;
         }
-        assert!(document.texts.len() >= written, "{}", document.texts.len());
-        // Back at the default, the next change compacts them.
-        document.set_compact_dead_factor(
-            crate::settings::SceneDocumentsSettings::default().compact_dead_factor,
-        );
-        renamed_a_thousand_times(&mut document, slot)
+        assert!(kept_past_twice, "the dead room is kept up to the factor");
+        Ok(())
     }
 
     #[test]

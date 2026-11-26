@@ -915,12 +915,22 @@ fn table_rank(kind: TableKind) -> u8 {
     }) as u8
 }
 
+/// The key of an override, a track, a removed object that names the object aimed at.
+pub(crate) const TARGET: &str = "target";
+
+/// The key of an override or a track that names the component it changes.
+pub(crate) const COMPONENT: &str = "component";
+
+/// The key of an override or a track that names the field it changes.
+pub(crate) const FIELD: &str = "field";
+
 /// Fixed (format): the texts by which an override, a track or a removed object is ordered and
 /// merged: its target, its component and its field.
 const ADDRESS_TEXTS: usize = 3;
 
-/// The keys of those texts, in their order.
-const ADDRESS_ORDER: [&str; ADDRESS_TEXTS] = ["target", "component", "field"];
+/// The keys of those texts, in their order: the one list of them, which the comparison reads
+/// too.
+pub(crate) const ADDRESS_KEYS: [&str; ADDRESS_TEXTS] = [TARGET, COMPONENT, FIELD];
 
 /// What the order of the tables compares.
 #[derive(Clone, Copy, Debug)]
@@ -977,7 +987,7 @@ impl TableKeys<'_> {
             let key = entry.key.of(self.text);
             if let Some(slot) = found
                 .iter_mut()
-                .zip(ADDRESS_ORDER)
+                .zip(ADDRESS_KEYS)
                 .find_map(|(slot, known)| (known == key).then_some(slot))
             {
                 *slot = entry.value;

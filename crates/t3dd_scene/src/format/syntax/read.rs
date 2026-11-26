@@ -43,6 +43,10 @@ const EVENT_CURVE: &str = "event";
 /// What a stable type name and its version are separated by, in the key of a block.
 pub(crate) const VERSION_SEPARATOR: char = '@';
 
+/// Fixed (format): the keys of the table of a component, `object` and its type
+/// (`[object.<type>]`).
+pub(crate) const COMPONENT_PATH_KEYS: usize = 2;
+
 /// Fixed (format): the tables of the format at the root of a file: whatever the form they are
 /// written in, they are read as tables, or refused.
 const FORMAT_TABLES: [&str; 6] = [

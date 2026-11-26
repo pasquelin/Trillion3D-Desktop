@@ -15,7 +15,7 @@ pub(crate) mod scalars;
 mod scan;
 pub(crate) mod tree;
 pub(crate) mod value;
-pub(crate) mod write;
+mod write;
 
 pub use cell::{CellBase, CellFingerprint};
 pub use class::{DocumentClass, DocumentFormat};

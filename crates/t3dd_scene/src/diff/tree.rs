@@ -24,7 +24,9 @@ use core::cmp::Ordering;
 use t3dd_base::StableId;
 use t3dd_collections::FastMap;
 
-use crate::format::syntax::tree::{Entry, ObjectNode, SourceTree, Span32, Table, TableKind};
+use crate::format::syntax::tree::{
+    ADDRESS_KEYS, COMPONENT, Entry, FIELD, ObjectNode, SourceTree, Span32, Table, TableKind,
+};
 use crate::format::syntax::value::{NONE, to_u32};
 
 /// Fixed (structure): the most trees one walk aligns: the two of a comparison, the three of a
@@ -46,19 +48,6 @@ pub(crate) const INCLUDE_DOCUMENT: &str = "document";
 
 /// The key of a variant that names it.
 pub(crate) const VARIANT_NAME: &str = "name";
-
-/// The key of an override, a track, a removed object that names the object aimed at.
-pub(crate) const TARGET: &str = "target";
-
-/// The key of an override or a track that names the component it changes.
-pub(crate) const COMPONENT: &str = "component";
-
-/// The key of an override or a track that names the field it changes.
-pub(crate) const FIELD: &str = "field";
-
-/// Fixed (format): the keys that name an override, a track, a removed object: the object aimed
-/// at, the component, the field.
-pub(crate) const ADDRESS_KEYS: [&str; 3] = [TARGET, COMPONENT, FIELD];
 
 /// The key of a conflict of a merge that names its sort.
 pub(crate) const CONFLICT_KIND: &str = "kind";
