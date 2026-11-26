@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use t3dd_base::{ErrorCode, HasErrorCode};
 
 use crate::codes;
-use crate::machine::{FactOrigin, PressureProbe, ProbeReading};
+use crate::machine::{FactOrigin, PressureProbe, ProbeReading, allowance_origin};
 use crate::settings::{
     MemorySettingsValues, PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST,
     PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST, PRESSURE_IDLE_POLL_MAX_MS_HIGHEST,
@@ -230,10 +230,12 @@ pub struct PressureWatcher {
     idle_poll_max_ms: u32,
     idle_backoff_factor: f64,
     interval_ms: u32,
-    /// The physical memory the allowed memory is read against: the fact, or
-    /// `memory.unread_total_bytes` when it is absent, fixed at creation (the setting takes
-    /// effect at the next start of the host).
-    total_bytes: u64,
+    /// The physical memory the allowed memory is read against: the fact, `None` when it is
+    /// absent.
+    total_bytes: Option<u64>,
+    /// `memory.unread_total_bytes`, read against in its place when it is absent; fixed at
+    /// creation (the setting takes effect at the next start of the host).
+    unread_total_bytes: u64,
     /// The allowed memory last known: at start, the one read with the facts.
     allowed_bytes: u64,
     /// The pressure in force last seen: at start, the one published.
@@ -260,7 +262,8 @@ impl PressureWatcher {
             idle_poll_max_ms: values.pressure_idle_poll_max_ms,
             idle_backoff_factor: values.pressure_idle_backoff_factor,
             interval_ms: values.pressure_poll_interval_ms,
-            total_bytes: total_bytes.unwrap_or(values.unread_total_bytes),
+            total_bytes,
+            unread_total_bytes: values.unread_total_bytes,
             allowed_bytes,
             in_force: pressure(),
         })
@@ -291,7 +294,16 @@ impl PressureWatcher {
             pressure: reading,
             allowed_bytes,
             allowed_origin,
-        } = self.probe.read(&self.thresholds, self.total_bytes);
+        } = self.probe.read(
+            &self.thresholds,
+            self.total_bytes.unwrap_or(self.unread_total_bytes),
+        );
+        let allowed_origin = allowance_origin(
+            self.total_bytes,
+            self.unread_total_bytes,
+            allowed_bytes,
+            allowed_origin,
+        );
         publish_read(reading.level);
         let in_force = pressure();
         let changed = self.in_force != in_force;
@@ -661,6 +673,13 @@ mod tests {
             );
             #[cfg(not(any(target_os = "linux", target_os = "android")))]
             assert_eq!(poll.allowed_bytes, unread, "{poll:?}");
+            // The setting's value is said not read, never read on the machine.
+            if poll.allowed_bytes >= unread {
+                assert!(
+                    matches!(poll.allowed_origin, FactOrigin::Fallback { reason } if !reason.is_empty()),
+                    "{poll:?}"
+                );
+            }
         }
         Ok(())
     }

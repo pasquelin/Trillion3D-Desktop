@@ -74,9 +74,11 @@ impl AllocatorChoice {
     }
 }
 
-/// The systems on which `memory.allocator = auto` takes the system's allocator, as
+/// Setting default (memory.allocator): the part of the rule of `auto` that names systems,
+/// those on which `memory.allocator = auto` takes the system's allocator, as
 /// `cfg(target_os)` names them: its hardware tagging of memory on phones and tablets, which
-/// a replacement allocator would bypass (DEC-153). WebAssembly takes it too, by its family.
+/// a replacement allocator would bypass (DEC-153). WebAssembly takes it too, by its family;
+/// everywhere else, `auto` takes mimalloc.
 pub const SYSTEM_ALLOCATOR_SYSTEMS: &[&str] = &["ios", "android"];
 
 /// The allocator a program runs on.

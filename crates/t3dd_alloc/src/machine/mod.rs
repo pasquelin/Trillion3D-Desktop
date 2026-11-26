@@ -188,9 +188,38 @@ pub fn read_memory_allowance(unread_total_bytes: u64) -> u64 {
 }
 
 /// The allowed memory read against the physical memory `total_bytes`, or against
-/// `unread_total_bytes` (`memory.unread_total_bytes`) when the physical memory is absent.
+/// `unread_total_bytes` (`memory.unread_total_bytes`) when the physical memory is absent,
+/// and how it is known (`allowance_origin`).
 fn allowed_against(total_bytes: Option<u64>, unread_total_bytes: u64) -> (u64, FactOrigin) {
-    system::read_allowed_bytes(total_bytes.unwrap_or(unread_total_bytes))
+    let (allowed_bytes, origin) =
+        system::read_allowed_bytes(total_bytes.unwrap_or(unread_total_bytes));
+    (
+        allowed_bytes,
+        allowance_origin(total_bytes, unread_total_bytes, allowed_bytes, origin),
+    )
+}
+
+/// Why the allowed memory is not read when the physical memory is absent and no limit under
+/// `memory.unread_total_bytes` was read: the setting stands for it.
+const UNREAD_TOTAL_TAKEN: &str =
+    "the physical memory is absent: the setting `memory.unread_total_bytes` is taken";
+
+/// How the allowed memory `allowed_bytes` is known, read against the physical memory
+/// `total_bytes` or, when it is absent, against `unread_total_bytes`: not read, with its
+/// reason, when the physical memory is absent and the limit read is not under the setting
+/// (the value is then the setting's, never a reading); else `origin`, as the system gave it.
+pub(crate) fn allowance_origin(
+    total_bytes: Option<u64>,
+    unread_total_bytes: u64,
+    allowed_bytes: u64,
+    origin: FactOrigin,
+) -> FactOrigin {
+    match total_bytes {
+        None if allowed_bytes >= unread_total_bytes => FactOrigin::Fallback {
+            reason: UNREAD_TOTAL_TAKEN,
+        },
+        _ => origin,
+    }
 }
 
 /// A page or a line that is not a power of two (zero included) is no reading: every one
@@ -325,13 +354,31 @@ mod tests {
         );
         assert_eq!(fact_or_absent(Ok(GIB)), (Some(GIB), FactOrigin::Read));
         // The fact absent, the allowed memory is read against `memory.unread_total_bytes`:
-        // never above it, and, without a limit on the process, the value set.
+        // never above it, and, without a limit on the process, the value set, which is then
+        // said not read, never read on the machine.
         for unread in [3 * GIB, 5 * GIB] {
-            let (allowed, _) = allowed_against(None, unread);
+            let (allowed, origin) = allowed_against(None, unread);
             assert!(allowed > 0 && allowed <= unread, "{unread} {allowed}");
             #[cfg(not(any(target_os = "linux", target_os = "android")))]
             assert_eq!(allowed, unread);
+            if allowed >= unread {
+                assert_eq!(
+                    origin,
+                    FactOrigin::Fallback {
+                        reason: UNREAD_TOTAL_TAKEN
+                    },
+                    "{unread}"
+                );
+            }
         }
+        // A limit read under the setting stays as the system says it; a physical memory
+        // read keeps the system's origin too.
+        let read = FactOrigin::Read;
+        assert_eq!(allowance_origin(None, 5 * GIB, GIB, read), read);
+        assert_eq!(
+            allowance_origin(Some(5 * GIB), 5 * GIB, 5 * GIB, read),
+            read
+        );
         // A physical memory read is never replaced by the setting.
         let (read_against, _) = allowed_against(Some(GIB), 5 * GIB);
         assert!(read_against <= GIB);
