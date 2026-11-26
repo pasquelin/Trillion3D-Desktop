@@ -5,9 +5,9 @@
 //! lifetime of the task, each field made from its parameter at that lifetime.
 
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
+use quote::quote;
 use syn::spanned::Spanned;
-use syn::{Data, DeriveInput, Fields, GenericParam, Lifetime};
+use syn::{Data, DeriveInput, Fields, GenericParam};
 
 use crate::names::canonical;
 
@@ -20,14 +20,14 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
              and no other parameter",
         )
     };
-    let mut lifetimes = Vec::new();
+    let mut lifetimes = 0_usize;
     for param in &input.generics.params {
         match param {
-            GenericParam::Lifetime(lifetime) => lifetimes.push(lifetime.lifetime.clone()),
+            GenericParam::Lifetime(_) => lifetimes += 1,
             other => return Err(refused(other.span())),
         }
     }
-    if lifetimes.len() > 1 {
+    if lifetimes > 1 {
         return Err(refused(input.generics.span()));
     }
     let Data::Struct(data) = &input.data else {
@@ -37,11 +37,10 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         return Err(refused(data.fields.span()));
     };
     let ty = &input.ident;
-    let at = Lifetime::new("'a", proc_macro2::Span::call_site());
-    let (named, item) = if lifetimes.is_empty() {
+    let (named, item) = if lifetimes == 0 {
         (quote!(#ty), quote!(#ty))
     } else {
-        (quote!(#ty<'static>), quote!(#ty<#at>))
+        (quote!(#ty<'static>), quote!(#ty<'a>))
     };
     let types: Vec<_> = fields
         .named
@@ -56,7 +55,6 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     let ranks: Vec<_> = (0..types.len()).map(syn::Index::from).collect();
     let need = quote!(::t3dd_ecs::SystemNeed);
     let support = quote!(::t3dd_ecs::__support);
-    let state = format_ident!("state");
     Ok(quote! {
         impl #need for #named {
             type State = (#(<#types as #need>::State,)*);
@@ -69,21 +67,21 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             }
 
             fn plan(
-                #state: &mut Self::State,
+                state: &mut Self::State,
                 plan: &mut #support::NeedPlan<'_>,
             ) -> ::core::result::Result<(), ::t3dd_ecs::EcsError> {
-                #(<#types as #need>::plan(&mut #state.#ranks, plan)?;)*
-                let _ = (#state, plan);
+                #(<#types as #need>::plan(&mut state.#ranks, plan)?;)*
+                let _ = (state, plan);
                 ::core::result::Result::Ok(())
             }
 
             fn fetch<'a, 'c: 'a, 'b: 'c>(
-                #state: &'a Self::State,
+                state: &'a Self::State,
                 ctx: &'a #support::RunCtx<'c, 'b>,
             ) -> ::core::result::Result<Self::Item<'a, 'b>, ::t3dd_ecs::EcsError> {
-                let _ = (#state, ctx);
+                let _ = (state, ctx);
                 ::core::result::Result::Ok(#ty {
-                    #(#names: <#types as #need>::fetch(&#state.#ranks, ctx)?,)*
+                    #(#names: <#types as #need>::fetch(&state.#ranks, ctx)?,)*
                 })
             }
         }

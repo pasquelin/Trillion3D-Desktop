@@ -11,7 +11,7 @@ use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{FnArg, ItemFn, LitStr, ReturnType, Type};
 
-use crate::names::{canonical, is_segment, is_stable_name};
+use crate::names::{canonical, check_module, flag, is_segment, is_stable_name, refuse_twice};
 
 /// What `#[system(…)]` says.
 #[derive(Default)]
@@ -30,20 +30,9 @@ fn text(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
     meta.value()?.parse()
 }
 
-/// Reads a flag, refused twice.
-fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if *slot {
-        return Err(meta.error("this key is given twice"));
-    }
-    *slot = true;
-    Ok(())
-}
-
 /// Reads a text, refused twice.
 fn once(slot: &mut Option<LitStr>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if slot.is_some() {
-        return Err(meta.error("this key is given twice"));
-    }
+    refuse_twice(slot, meta)?;
     *slot = Some(text(meta)?);
     Ok(())
 }
@@ -122,12 +111,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
         )
     })?;
     let module_text = module.value();
-    if !is_segment(&module_text) {
-        return Err(syn::Error::new(
-            module.span(),
-            "the name of a module is one segment `[a-z][a-z0-9_]*`",
-        ));
-    }
+    check_module(&module_text, module.span())?;
     let name = match &attrs.name {
         Some(name) => {
             let value = name.value();
@@ -170,10 +154,7 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
             "a system has no parameter of type nor of lifetime: its lifetimes are elided",
         ));
     }
-    let fallible = match &function.sig.output {
-        ReturnType::Default => false,
-        ReturnType::Type(_, _) => true,
-    };
+    let fallible = !matches!(function.sig.output, ReturnType::Default);
     let vis = &function.vis;
     let decl = format_ident!("{}", ident.to_string().to_uppercase());
     let body = format_ident!("{}System", camel(&ident.to_string()));
@@ -212,6 +193,19 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     })
 }
 
+/// The call of the function on `arguments`: its result when it returns one, `Ok(())` after it
+/// otherwise.
+fn call_function(ident: &syn::Ident, arguments: &TokenStream, fallible: bool) -> TokenStream {
+    if fallible {
+        quote!(#ident(#arguments))
+    } else {
+        quote!({
+            #ident(#arguments);
+            ::core::result::Result::Ok(())
+        })
+    }
+}
+
 /// The build and the body of a parallel system: a hidden type whose states are those of its
 /// parameters.
 fn parallel_parts(
@@ -245,14 +239,7 @@ fn parallel_parts(
     let builds = types.iter().map(|ty| {
         quote_spanned! {ty.span()=> <#ty as #need>::build(need)? }
     });
-    let call = if fallible {
-        quote!(#ident(#(#takes),*))
-    } else {
-        quote!({
-            #ident(#(#takes),*);
-            ::core::result::Result::Ok(())
-        })
-    };
+    let call = call_function(ident, &quote!(#(#takes),*), fallible);
     let build = quote!(#support::build_system::<#body>);
     let extra = quote! {
         #[doc(hidden)]
@@ -311,14 +298,7 @@ fn exclusive_parts(
     let support = quote!(::t3dd_ecs::__support);
     let run = format_ident!("{}_exclusive_run", ident);
     let build_fn = format_ident!("{}_exclusive_build", ident);
-    let call = if fallible {
-        quote!(#ident(world))
-    } else {
-        quote!({
-            #ident(world);
-            ::core::result::Result::Ok(())
-        })
-    };
+    let call = call_function(ident, &quote!(world), fallible);
     let build = quote!(#build_fn);
     let extra = quote! {
         #[doc(hidden)]

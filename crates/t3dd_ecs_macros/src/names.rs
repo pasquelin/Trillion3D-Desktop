@@ -1,8 +1,9 @@
-//! What the macros share: the grammar of the names, the refusal of a type with parameters, and
-//! the canonical form of a type, every lifetime made `'static`, by which the expansion names
-//! the implementation of a parameter.
+//! What the macros share: the grammar of the names, the keys of an attribute given once, the
+//! refusal of a type with parameters, and the canonical form of a type, every lifetime made
+//! `'static`, by which the expansion names the implementation of a parameter.
 
 use proc_macro2::Span;
+use syn::meta::ParseNestedMeta;
 use syn::spanned::Spanned;
 use syn::{DeriveInput, GenericArgument, Lifetime, PathArguments, Type, TypeParamBound};
 
@@ -11,6 +12,36 @@ pub(crate) fn is_segment(text: &str) -> bool {
     let mut bytes = text.bytes();
     bytes.next().is_some_and(|first| first.is_ascii_lowercase())
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+/// Refuses a name of module that is not one segment, at `span`.
+pub(crate) fn check_module(text: &str, span: Span) -> syn::Result<()> {
+    if is_segment(text) {
+        Ok(())
+    } else {
+        Err(syn::Error::new(
+            span,
+            "the name of a module is one segment `[a-z][a-z0-9_]*`",
+        ))
+    }
+}
+
+/// Refuses a key whose value is already read.
+pub(crate) fn refuse_twice<T>(slot: &Option<T>, meta: &ParseNestedMeta) -> syn::Result<()> {
+    if slot.is_some() {
+        Err(meta.error("this key is given twice"))
+    } else {
+        Ok(())
+    }
+}
+
+/// Reads a key without value, refused twice.
+pub(crate) fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
+    if *slot {
+        return Err(meta.error("this key is given twice"));
+    }
+    *slot = true;
+    Ok(())
 }
 
 /// Whether `text` is a stable name: segments joined by dots, two at least.

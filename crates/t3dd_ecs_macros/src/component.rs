@@ -7,7 +7,7 @@ use quote::{quote, quote_spanned};
 use syn::meta::ParseNestedMeta;
 use syn::{DeriveInput, LitStr};
 
-use crate::names::refuse_generics;
+use crate::names::{flag, refuse_generics, refuse_twice};
 use crate::same_bits;
 
 /// The name of the attribute the derivation reads.
@@ -42,7 +42,7 @@ struct Attrs {
     tracking: Option<(TrackingKind, Span)>,
     toggle: bool,
     role: Option<RoleKind>,
-    replicated: Option<Span>,
+    replicated: bool,
     no_same_bits: bool,
 }
 
@@ -63,15 +63,6 @@ fn word<T: Copy>(meta: &ParseNestedMeta, words: &[(&str, T)]) -> syn::Result<T> 
         })
 }
 
-/// Refuses a key given twice.
-fn once<T>(slot: &Option<T>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    if slot.is_some() {
-        Err(meta.error("this key is given twice"))
-    } else {
-        Ok(())
-    }
-}
-
 impl Attrs {
     /// The attributes of the type.
     fn read(input: &DeriveInput) -> syn::Result<Self> {
@@ -82,13 +73,13 @@ impl Attrs {
             }
             attr.parse_nested_meta(|meta| {
                 if meta.path.is_ident("storage") {
-                    once(&attrs.storage, &meta)?;
+                    refuse_twice(&attrs.storage, &meta)?;
                     attrs.storage = Some(word(
                         &meta,
                         &[("dense", StorageKind::Dense), ("keyed", StorageKind::Keyed)],
                     )?);
                 } else if meta.path.is_ident("tracking") {
-                    once(&attrs.tracking, &meta)?;
+                    refuse_twice(&attrs.tracking, &meta)?;
                     let span = meta.path.require_ident()?.span();
                     let kind = word(
                         &meta,
@@ -99,7 +90,7 @@ impl Attrs {
                     )?;
                     attrs.tracking = Some((kind, span));
                 } else if meta.path.is_ident("role") {
-                    once(&attrs.role, &meta)?;
+                    refuse_twice(&attrs.role, &meta)?;
                     attrs.role = Some(word(
                         &meta,
                         &[
@@ -109,18 +100,11 @@ impl Attrs {
                         ],
                     )?);
                 } else if meta.path.is_ident("toggle") {
-                    if attrs.toggle {
-                        return Err(meta.error("this key is given twice"));
-                    }
-                    attrs.toggle = true;
+                    flag(&mut attrs.toggle, &meta)?;
                 } else if meta.path.is_ident("replicated") {
-                    once(&attrs.replicated, &meta)?;
-                    attrs.replicated = Some(meta.path.require_ident()?.span());
+                    flag(&mut attrs.replicated, &meta)?;
                 } else if meta.path.is_ident("no_same_bits") {
-                    if attrs.no_same_bits {
-                        return Err(meta.error("this key is given twice"));
-                    }
-                    attrs.no_same_bits = true;
+                    flag(&mut attrs.no_same_bits, &meta)?;
                 } else {
                     return Err(meta.error(
                         "a component takes `storage`, `tracking`, `toggle`, `role`, `replicated` \
@@ -146,7 +130,7 @@ impl Attrs {
                  it writes row by row, so such a type is marked by row in every build",
             ));
         }
-        if self.replicated.is_some() {
+        if self.replicated {
             return Err(syn::Error::new(
                 span,
                 "`tracking = \"chunks\"` is refused on a type `replicated`: the network compares \
@@ -187,7 +171,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
         Some(RoleKind::Runtime) | None => quote!(),
     };
     let toggle = attrs.toggle.then(|| quote!(.toggled()));
-    let replicated = attrs.replicated.map(|_| quote!(.replicated()));
+    let replicated = attrs.replicated.then(|| quote!(.replicated()));
     let same_bits = if attrs.no_same_bits {
         quote!()
     } else {

@@ -7,7 +7,7 @@ use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::{Ident, Token, Type};
 
-use crate::names::is_segment;
+use crate::names::check_module;
 
 /// What the macro reads: the module, a colon, the types.
 struct SetInput {
@@ -28,12 +28,7 @@ impl Parse for SetInput {
 pub(crate) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
     let set: SetInput = syn::parse2(input)?;
     let module = set.module.to_string();
-    if !is_segment(&module) {
-        return Err(syn::Error::new(
-            set.module.span(),
-            "the name of a module is one segment `[a-z][a-z0-9_]*`",
-        ));
-    }
+    check_module(&module, set.module.span())?;
     let types = set.types.iter();
     Ok(quote! {
         ::t3dd_ecs::ComponentSet {

@@ -6,7 +6,7 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use syn::DeriveInput;
 
-use crate::names::refuse_generics;
+use crate::names::{flag, refuse_generics};
 
 /// `#[derive(Resource)]`: `#[resource(changes_every_step)]` declares a resource that changes
 /// at each step (the clock of the step).
@@ -19,11 +19,7 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
         }
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("changes_every_step") {
-                if every_step {
-                    return Err(meta.error("this key is given twice"));
-                }
-                every_step = true;
-                Ok(())
+                flag(&mut every_step, &meta)
             } else {
                 Err(meta.error("a resource takes `changes_every_step`"))
             }

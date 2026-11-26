@@ -22,13 +22,10 @@ pub(crate) fn implementation(input: &DeriveInput) -> syn::Result<TokenStream> {
     let body = match &input.data {
         Data::Struct(data) => {
             let fields = compared(&data.fields, |at, field| {
-                let member = field.ident.as_ref().map_or_else(
-                    || {
-                        let index = syn::Index::from(at);
-                        quote!(#index)
-                    },
-                    |name| quote!(#name),
-                );
+                let member = field
+                    .ident
+                    .clone()
+                    .map_or_else(|| syn::Member::from(at), syn::Member::Named);
                 (quote!(self.#member), quote!(other.#member))
             });
             joined(&fields)
