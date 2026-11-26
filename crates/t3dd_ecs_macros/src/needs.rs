@@ -13,6 +13,10 @@ use syn::{Data, DeriveInput, Fields, GenericParam};
 
 use crate::names::canonical;
 
+/// Fixed (structure): the lifetimes a grouping takes at most: the task's, then the world's. A
+/// parameter has no other lifetime to give its fields.
+const GROUPING_LIFETIMES: usize = 2;
+
 /// `#[derive(SystemNeeds)]`.
 pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     let refused = |span| {
@@ -29,7 +33,7 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
             other => return Err(refused(other.span())),
         }
     }
-    if lifetimes > 2 {
+    if lifetimes > GROUPING_LIFETIMES {
         return Err(refused(input.generics.span()));
     }
     let Data::Struct(data) = &input.data else {

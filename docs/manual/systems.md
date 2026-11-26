@@ -145,15 +145,16 @@ struct Spawning<'w, 'x> {
 
 A parameter that is none of these is refused when your code compiles; so is a query of a type
 that is not a component. A system is a plain function: `async`, `extern` and a qualifier of
-safety are refused. A `#[cfg(…)]` on the function takes its declaration away with it.
+safety are refused, and so are parameters of type and of lifetime (its lifetimes are elided).
+A `#[cfg(…)]` on the function takes its declaration away with it.
 
 ### The attributes of `#[system]`
 
 | Key | Effect |
 |-----|--------|
 | `module = "flock"` (required) | the module that owns the system |
-| `name = "flock.advance"` | its stable name; by default the module, a dot, then the function's name |
-| `after = "…"`, `before = "…"` | runs after or before another system, named by its stable name |
+| `name = "flock.advance"` | its stable name, which starts with the module and a dot (refused otherwise); by default the module, a dot, then the function's name |
+| `after = "…"`, `before = "…"` | runs after or before another system, named by its stable name, or after or before a set of systems, named by its one segment (`[a-z][a-z0-9_]*`) |
 | `phase = "…"` | the phase of the frame it runs in |
 | `always` | runs at every step, whatever changed |
 | `exclusive` | takes `&mut World` as its only parameter and runs alone: nothing else runs at the same time |
@@ -282,8 +283,8 @@ A tool that builds its own graph follows the same order:
    the writers and readers the graph no longer names are removed, so a graph compiled again and
    again leaves none behind (an old node that still reads through a removed reader gets
    `ecs.stale`). Everything is checked before anything changes: a preparation refused leaves
-   the world as it was. It is refused during a step (`StepOpen`) or while a binding is open
-   (`BindingOpen`). The two last slots, `GraphSlot::ALONE` and `GraphSlot::TESTS`, are the
+   the world as it was. It is refused during a step (`ecs.step_open`) or while a binding is
+   open (`ecs.binding_open`). The two last slots, `GraphSlot::ALONE` and `GraphSlot::TESTS`, are the
    engine's own.
 3. **Bind** the compiled graph to `world.storage_binding()`: each system takes its share of
    the world's storage, given back when the graph is released.

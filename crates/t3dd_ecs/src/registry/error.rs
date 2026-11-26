@@ -16,7 +16,9 @@ pub mod codes {
 
     t3dd_base::error_code!(
         /// A handle whose entity was destroyed, or that never named one
-        /// (`EntityHandle::DANGLING`): never another entity.
+        /// (`EntityHandle::DANGLING`): never another entity. The same for a reader of events
+        /// and a writer of deferred changes retired with their node, when the graph was
+        /// prepared again without it: never another's.
         pub STALE = "ecs.stale"
     );
     t3dd_base::error_code!(
@@ -409,7 +411,9 @@ impl HasErrorCode for EcsError {
 impl fmt::Display for EcsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Stale => f.write_str("the entity of this handle no longer exists"),
+            Self::Stale => f.write_str(
+                "what this handle names no longer exists: its entity was destroyed, or its reader of events or its writer of deferred changes was retired with its node, the graph prepared again without it",
+            ),
             Self::Reserved => f.write_str("this handle is reserved; its entity is not created yet"),
             Self::ShareInStep => f.write_str(
                 "a share of the storage is taken when a graph is bound, in the service batch, never inside a step",
@@ -513,6 +517,16 @@ impl std::error::Error for EcsError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_handle_names_the_three_things_that_go_stale() {
+        // `ecs.stale` comes back for an entity destroyed, a reader of events and a writer of
+        // deferred changes retired (amendment 24 point 13): the message names each.
+        let message = EcsError::Stale.to_string();
+        for named in ["entity", "reader of events", "writer of deferred changes"] {
+            assert!(message.contains(named), "{named}: {message}");
+        }
+    }
 
     #[test]
     fn codes_are_listed_and_distinct() -> Result<(), t3dd_base::BaseError> {

@@ -171,15 +171,13 @@ fn deaf(mut pings: EventInbox<'_, Ping>) -> Result<(), EcsError> {
     Ok(())
 }
 
-/// Records deferred changes, at each pass: the test of the allocations runs it step after step.
+/// Records one creation at each pass of each block, the movers walked beside: the test of the
+/// allocations runs it step after step, and applies what it recorded out of the measure.
 #[crate::system(module = "unit", always)]
 fn spawner(movers: Query<'_, &Speed>, deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     let mut movers = movers;
-    movers.for_each(|speed| {
-        if speed.x > 1.0e9 {
-            deferred.create(&mut ReflectedValues(&[]));
-        }
-    })
+    deferred.create(&mut ReflectedValues(&[]));
+    movers.for_each(|_| ())
 }
 
 /// The rows `react` walked at its last run.
@@ -489,7 +487,8 @@ fn system_node_allocates_nothing() -> Result<(), EcsError> {
         assert_eq!(reacted, 1);
         assert_eq!(REACTED_ROWS.load(Ordering::Relaxed), 8 * 512);
         close(world, step);
-        world.write_queued_now()?;
+        // Each block of the spawner recorded one creation, applied here, out of the measure.
+        assert_eq!(world.write_queued_now()?.created, spawned);
         Ok(allocations)
     };
     // The first steps make the room of the lanes and of the cases.

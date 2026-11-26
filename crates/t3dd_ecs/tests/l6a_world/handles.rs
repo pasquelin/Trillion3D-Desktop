@@ -208,6 +208,54 @@ fn a_keyed_type_alone_is_read_by_handle_or_as_an_option() -> Outcome {
 }
 
 #[test]
+fn rows_by_handle_and_keyed_reads_allocate_nothing() -> Outcome {
+    // The three paths of a frame, in steady state: a row written by its handle
+    // (`Query::get_mut`), a keyed type read by handle, and as `Option<&T>` in `for_each`.
+    let mut world = flock(64)?;
+    let seen = entities(&mut world)?;
+    let marked: Vec<_> = seen.iter().copied().step_by(2).collect();
+    for (at, &entity) in marked.iter().enumerate() {
+        world.insert_now(entity, Mark(u32::try_from(at)?))?;
+    }
+    let mut writer = QueryState::<(&mut Position, &Speed)>::new(world.types())?;
+    let mut by_handle = QueryState::<(&Position, &Mark)>::new(world.types())?;
+    let mut optional = QueryState::<(&Position, Option<&Mark>)>::new(world.types())?;
+    let mut frame = |world: &mut World| -> Result<u64, EcsError> {
+        let mut seen_rows = 0_u64;
+        {
+            let mut query = world.query(&mut writer, WorldVersion(0))?;
+            for &entity in &seen {
+                query.get_mut(entity, |(mut position, speed)| position.x += speed.x)?;
+                seen_rows += 1;
+            }
+        }
+        {
+            let query = world.query(&mut by_handle, WorldVersion(0))?;
+            for &entity in &marked {
+                seen_rows += u64::from(query.get(entity)?.1.0);
+            }
+        }
+        world
+            .query(&mut optional, WorldVersion(0))?
+            .for_each(|(_, mark)| seen_rows += u64::from(mark.is_some()))?;
+        Ok(seen_rows)
+    };
+    for _ in 0..4 {
+        let step = open_step(&mut world)?;
+        frame(&mut world)?;
+        close_step(&mut world, step);
+    }
+    let step = open_step(&mut world)?;
+    let mut outcome = Ok(0);
+    let allocations = allocation_counter::measure(|| outcome = frame(&mut world)).count_total;
+    close_step(&mut world, step);
+    // 64 rows written, the marks 0 to 31 read by handle, 32 rows marked walked.
+    assert_eq!(outcome?, 64 + (0..32).sum::<u64>() + 32);
+    assert_eq!(allocations, 0);
+    Ok(())
+}
+
+#[test]
 fn changes_of_a_keyed_type_are_refused() -> Outcome {
     let mut world = flock(2)?;
     let mut optional = QueryState::<(&Position, Option<&Mark>)>::new(world.types())?;

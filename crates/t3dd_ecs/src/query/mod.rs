@@ -64,7 +64,7 @@ mod write;
 pub use access::{AccessMode, RowAccess};
 pub use filter::{AnyRowsChanged, Enabled, RowFilter, RowsChanged, With, Without};
 pub use same_bits::SameBits;
-pub(crate) use same_bits::same_bits_by_equality;
+pub(crate) use same_bits::same_bits_by_parts;
 pub use state::QueryState;
 pub use walk::{ChunkView, GroupInfo, GroupIter, GroupView, Query, QueryRun};
 pub use write::{ChunkWrite, RowRef, TrackedMut};

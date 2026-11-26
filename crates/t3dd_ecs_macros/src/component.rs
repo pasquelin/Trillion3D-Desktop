@@ -10,7 +10,7 @@ use syn::{DeriveInput, LitStr};
 use crate::names::{flag, refuse_generics, refuse_twice};
 use crate::same_bits;
 
-/// The name of the attribute the derivation reads.
+/// Fixed (format): the name of the attribute the derivation reads, which an author writes.
 const ATTRIBUTE: &str = "component";
 
 /// Where the rows of the type live.
@@ -169,7 +169,9 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
     };
     let tracking = match attrs.tracking {
         Some((TrackingKind::Rows, _)) => quote!(.with_tracking(::t3dd_ecs::Tracking::Rows)),
-        Some((TrackingKind::Chunks, _)) | None => quote!(),
+        // Written, it is kept whatever default the build gives (amendment 25 point 6).
+        Some((TrackingKind::Chunks, _)) => quote!(.with_tracking(::t3dd_ecs::Tracking::Chunks)),
+        None => quote!(),
     };
     let role = match attrs.role {
         Some(RoleKind::Authored) => quote!(.with_role(::t3dd_ecs::Role::Authored)),

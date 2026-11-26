@@ -32,8 +32,8 @@ use crate::storage::StoreOp;
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct WriterId(pub(crate) u32, pub(crate) u32);
 
-/// The system of a writer retired (`World::retire_writers`): a rank no graph gives, its place
-/// free for the next writer.
+/// Fixed (structure): the system of a writer retired (`World::retire_writers`): a rank no graph
+/// gives, its place free for the next writer.
 const RETIRED: SystemId = SystemId(t3dd_tasks::NodeRank(u32::MAX));
 
 /// The generation a pending entity is written with in a field of a value, past that of

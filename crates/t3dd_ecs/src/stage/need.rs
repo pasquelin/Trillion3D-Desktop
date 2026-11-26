@@ -516,7 +516,8 @@ impl WakeAt<'_> {
     }
 }
 
-/// No deadline: the cell of a system that asked nothing.
+/// Fixed (structure): no deadline, the cell of a system that asked nothing: a step no world
+/// reaches.
 pub(crate) const NO_DEADLINE: u64 = u64::MAX;
 
 /// The step a cell of deadline holds, if a run asked one.

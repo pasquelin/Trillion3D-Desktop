@@ -58,7 +58,11 @@ pub(crate) fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
     Ok(())
 }
 
-/// Whether `text` is a stable name: segments joined by dots, two at least.
+/// Fixed (format): the segments a stable name has at least: its module, then its name. The
+/// engine reads its names by the same rule, which the expansion asserts (`engine_check`).
+const MODULE_AND_NAME: usize = 2;
+
+/// Whether `text` is a stable name: segments joined by dots, `MODULE_AND_NAME` at least.
 pub(crate) fn is_stable_name(text: &str) -> bool {
     let mut segments = 0_usize;
     for segment in text.split('.') {
@@ -67,7 +71,7 @@ pub(crate) fn is_stable_name(text: &str) -> bool {
         }
         segments += 1;
     }
-    segments >= 2
+    segments >= MODULE_AND_NAME
 }
 
 /// Refuses a type with parameters: its declaration is one static value.

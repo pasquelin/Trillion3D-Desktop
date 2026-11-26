@@ -153,6 +153,32 @@ fn chunks_are_refused_on_authored_and_replicated() {
 }
 
 #[test]
+fn a_tracking_written_is_written_in_the_declaration() {
+    // Written, the tracking by block is said in the declaration: a default the build changes
+    // never changes it (amendment 25 point 6). Not written, the default of the build holds.
+    let declared = |attrs: TokenStream| {
+        component(quote! {
+            #attrs
+            struct Health(u32);
+        })
+        .unwrap_or_default()
+        .to_string()
+    };
+    let chunks = declared(quote!(#[component(tracking = "chunks")]));
+    assert!(
+        chunks.contains("with_tracking (:: t3dd_ecs :: Tracking :: Chunks)"),
+        "{chunks}"
+    );
+    let rows = declared(quote!(#[component(tracking = "rows")]));
+    assert!(
+        rows.contains("with_tracking (:: t3dd_ecs :: Tracking :: Rows)"),
+        "{rows}"
+    );
+    let unsaid = declared(quote!());
+    assert!(!unsaid.contains("with_tracking"), "{unsaid}");
+}
+
+#[test]
 fn every_event_attribute_is_read() {
     let input: DeriveInput = match syn::parse2(quote! {
         #[event()]

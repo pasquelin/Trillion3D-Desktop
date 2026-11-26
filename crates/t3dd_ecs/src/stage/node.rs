@@ -291,8 +291,8 @@ impl<B: SystemBody> SystemNode<B> {
     }
 }
 
-/// One block: the plan of a system without a query, and of a node whose one task gives its
-/// fault.
+/// Fixed (structure): one block, the plan of a system without a query, and of a node whose one
+/// task gives its fault.
 const ONE_BLOCK: WorkPlan = WorkPlan {
     blocks: 1,
     rows: None,

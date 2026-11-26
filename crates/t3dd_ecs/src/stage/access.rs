@@ -51,8 +51,8 @@ pub struct AccessList {
     deadline: bool,
 }
 
-/// The first key of the access sets of the scheduler a resource takes: the keys of the
-/// components (`u16`) come first.
+/// Fixed (structure): the first key of the access sets of the scheduler a resource takes: the
+/// keys of the components (`u16`) come first, so the two never meet.
 const RESOURCE_KEYS_START: u32 = 1 << u16::BITS;
 
 /// Whether two accesses order each other: the same type of component or resource, written by

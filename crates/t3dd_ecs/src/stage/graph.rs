@@ -28,10 +28,11 @@ use crate::stage::node::{ReaderRequest, StageNode, WriterCell};
 pub struct GraphSlot(pub u8);
 
 impl GraphSlot {
-    /// The graph of the systems run alone (`World::run_system_alone`): each run adds its own
-    /// node, and retires nobody's.
+    /// Fixed (structure): the graph of the systems run alone (`World::run_system_alone`): each
+    /// run adds its own node, and retires nobody's. The last slot, the engine's own.
     pub const ALONE: GraphSlot = GraphSlot(u8::MAX);
-    /// The graph of the systems a `TestWorld` keeps.
+    /// Fixed (structure): the graph of the systems a `TestWorld` keeps. The slot before the
+    /// last, the engine's own.
     pub const TESTS: GraphSlot = GraphSlot(u8::MAX - 1);
 }
 
