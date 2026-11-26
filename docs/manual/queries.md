@@ -4,8 +4,8 @@ A query walks the entities of a world that have the components you name, and rea
 writes those components. The world remembers what changed, row by row or chunk by chunk, so
 that what reads after a write only looks at what moved.
 
-The engine's systems hold their queries for you. This page shows the queries themselves, as
-a tool, a test or an exclusive step of your game uses them.
+The engine's systems hold their queries for you (see [Systems](systems.md)). This page shows
+the queries themselves, as a tool, a test or an exclusive step of your game uses them.
 
 ## A query
 
@@ -50,9 +50,13 @@ Its filter, the second type, keeps fewer rows:
 | `Enabled<T>` | the rows whose switch `T` is on: `T` declared with `ComponentDecl::toggled()` |
 | a tuple of filters | the rows every filter keeps |
 
-A query reads and writes the types stored in the columns of the archetypes. A keyed type, a
-link between entities or a marker is filtered by `With` and `Without`. A query that writes a
-type cannot read it a second time: it is refused when it is built, with `ecs.query_refused`.
+A query reads and writes the types stored in the columns of the archetypes. A keyed type (a
+component kept by entity, outside the chunks) is read, never written: by handle as `&T`
+(`get`), or row by row as `Option<&T>` (`for_each`), each row finding its value by its entity.
+A query that reads it is never walked by runs (`for_each_chunk`), and one that reads it as
+`&T` is not walked at all: both are refused with `ecs.query_refused`, naming the type. Write a
+keyed type by deferred changes, or in an exclusive step. A link between entities or a marker
+is filtered by `With` and `Without`. A query that writes a type cannot read it a second time: it is refused when it is built, with `ecs.query_refused`.
 So is a query of more than 64 reads or writes (a type named twice counts twice), or whose
 filter tests more than eight types it does not read.
 
@@ -64,6 +68,7 @@ filter tests more than eight types it does not read.
 | `for_each` | each row kept, one at a time |
 | `for_each_changed(since, …)` | each row where a type the query reads changed after `since` |
 | `get(entity)` | the row of one entity, by its handle: it checks that the entity's archetype matches the query (every type it requires, none of the types its filter excludes (`Without<T>`), and a type of each test of its filter, so `AnyRowsChanged<(A, B)>` refuses an entity with neither), but it does not read the values the filter tests: a row switched off or unchanged is still given. It borrows nothing more for each call |
+| `get_mut(entity, f)` | the row of one entity, given to `f` to read and write; what `f` writes is marked at the version of the run, like a row taken by `for_each`. The same checks as `get` |
 | `groups()` | the groups of the archetypes walked that group their rows by a key (declared with `ComponentDecl::with_group_key::<K>()`), each key once with its rows in all of them, in the order of the keys |
 | `group(key)` | the rows of one group only |
 
@@ -75,7 +80,10 @@ number of threads.
 
 - **A tracked slice** (`write_tracked`, `write_tracked_with`), the default way to write a run:
   each row gets its new value, and only the rows whose value really changed are marked. A run
-  written with its own values marks nothing.
+  written with its own values marks nothing. "Changed" compares the bits, not the values
+  (`SameBits`): a NaN written back with its own bits marks nothing, `-0.0` written over `0.0`
+  marks. A component derives `SameBits` with `#[derive(Component)]`, field by field; a type of
+  your own used as a field derives it with `#[derive(SameBits)]`.
 - **A row** (`for_each`, `row_mut`): the row is marked only when you take it to write, and
   `set_if_changed` compares before it writes. Reading through it marks nothing.
 - **The raw slice** (`write_all`): every row of the run is marked. Use it when you know every

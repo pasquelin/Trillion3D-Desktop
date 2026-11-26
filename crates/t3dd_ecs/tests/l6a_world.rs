@@ -1,0 +1,28 @@
+//! The tests of the lot L6a of `docs/design/ecs.md` (§14, amendment 24): the systems, their
+//! parameters and their nodes; the derivations; the world prepared for the systems of a graph,
+//! then bound; the systems run alone and on the workers of the scheduler; the tracked writes
+//! compared by their bits; the queries by handle and of the keyed types.
+
+#[path = "common/machine.rs"]
+mod machine;
+
+#[path = "l6a_world/support.rs"]
+mod support;
+
+#[path = "l6a_world/runner.rs"]
+mod runner;
+
+#[path = "l6a_world/params.rs"]
+mod params;
+
+#[path = "l6a_world/bits.rs"]
+mod bits;
+
+#[path = "l6a_world/handles.rs"]
+mod handles;
+
+#[path = "l6a_world/binding.rs"]
+mod binding;
+
+#[path = "l6a_world/graph.rs"]
+mod graph;

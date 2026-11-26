@@ -19,7 +19,9 @@
 //!   or none; the scheduler alone cuts them; each task borrows its stores without waiting and
 //!   calls the function on its range. A system that records deferred changes is called once
 //!   per block, with the writer of that block: the order of application depends neither on the
-//!   workers nor on the cutting.
+//!   workers nor on the cutting. A system whose parameter is taken whole (a resource written,
+//!   an inbox, the rows added) is one task over all its blocks: two of its tasks at once
+//!   would refuse each other the borrow, or read the same rows twice.
 //! - **Alone**: `World::run_system_alone` plays the same plan and run on the calling thread;
 //!   `TestWorld` makes a world of the types of a test.
 //!
@@ -121,10 +123,14 @@ mod need;
 mod node;
 #[doc(hidden)]
 pub mod support;
+#[cfg(test)]
+mod tests;
 
 pub use access::{Access, AccessKey, AccessList, conflicts};
 pub use alone::{AloneReport, TestWorld};
 pub use decl::{Activation, BuiltSystem, PhaseName, SystemDecl, SystemOrder, SystemSetup};
 pub use graph::{GraphSlot, GraphSystems};
-pub use need::{InboxNeed, NeedBuild, NeedPlan, QueryNeed, RowsAdded, RunCtx, SystemNeed, WakeAt};
+pub use need::{
+    InboxNeed, NeedBuild, NeedPlan, QueryNeed, RowsAdded, RowsAddedNeed, RunCtx, SystemNeed, WakeAt,
+};
 pub use node::{ExclusiveRun, SystemBody};

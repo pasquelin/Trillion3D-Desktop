@@ -1,0 +1,217 @@
+# Systems
+
+A system is a Rust function that the engine runs at each step of a world. You annotate it
+with `#[system]`, and you name what it needs as its parameters: the components it reads and
+writes, the resources, the events, a writer of deferred changes. The engine reads those needs
+when the system is built, runs systems that do not touch the same data at the same time on
+every core, and runs a system only when something it reads has changed.
+
+## Declaring the types
+
+Components, resources and events are plain Rust types that derive a declaration. They also
+derive `Reflect`, which gives them a stable name.
+
+```rust
+use t3dd_ecs::{Component, Event, Resource, component_set};
+use t3dd_reflect::Reflect;
+
+#[derive(Clone, Copy, Default, Reflect, Component)]
+#[reflect(name = "flock.position")]
+struct Position {
+    x: f32,
+    y: f32,
+}
+
+#[derive(Clone, Copy, Default, Reflect, Component)]
+#[reflect(name = "flock.speed")]
+struct Speed {
+    x: f32,
+    y: f32,
+}
+
+#[derive(Clone, Copy, Default, Reflect, Resource)]
+#[reflect(name = "flock.tally")]
+struct Tally {
+    runs: u64,
+}
+
+#[derive(Clone, Copy, Default, Reflect, Event)]
+#[reflect(name = "flock.wrapped")]
+struct Wrapped {
+    x: f32,
+}
+
+// The components of the module, given to the world when it is made.
+static FLOCK: t3dd_ecs::ComponentSet = component_set!(flock: Position, Speed);
+```
+
+`#[component(…)]` tunes a component; every key is optional:
+
+| Key | Effect |
+|-----|--------|
+| `storage = "dense"` (default) or `"keyed"` | in the chunks of the archetypes, or kept by entity outside them (a type few entities have) |
+| `tracking = "rows"` or `"chunks"` (default) | what a change marks: the row, or the whole chunk |
+| `toggle` | the type is a switch, on or off per entity, filtered by `Enabled<T>` |
+| `role = "authored"`, `"runtime"` (default) or `"derived"` | an authored type is what a scene saves; it must be `Clone` |
+| `replicated` | the type is sent over the network, with the network options built in |
+| `no_same_bits` | you write the `SameBits` comparison yourself |
+
+An authored or replicated type is always marked row by row: `tracking = "chunks"` on one is
+refused when your code compiles.
+
+`#[resource(changes_every_step)]` declares a resource that changes at every step (a clock, the
+time of the step): a system that reads it runs at every step.
+
+### Comparing bit by bit: `SameBits`
+
+When a system writes a run of values with a tracked slice, only the rows whose value really
+changed are marked, so the systems that read them run only when needed. "Changed" compares
+the bits of the values: a NaN written back with its own bits marks nothing, and `-0.0` written
+over `0.0` marks the row. `#[derive(Component)]` writes this comparison for you, field by
+field. A field of a type of your own needs it too: derive it with `#[derive(SameBits)]`. A
+field that has none is refused when your code compiles, with a message that names it.
+
+## Writing a system
+
+```rust
+use t3dd_ecs::{EcsError, Query, ResourceWrite, system};
+
+#[system(module = "flock")]
+fn advance(
+    mut movers: Query<'_, (&mut Position, &Speed)>,
+    mut tally: ResourceWrite<'_, Tally>,
+) -> Result<(), EcsError> {
+    let mut runs = 0;
+    movers.for_each_chunk(|view| {
+        let (mut positions, speeds) = view.split();
+        positions.write_tracked_with(speeds, |position, speed| Position {
+            x: position.x + speed.x,
+            y: position.y + speed.y,
+        });
+        runs += 1;
+    })?;
+    tally.runs += runs;
+    Ok(())
+}
+```
+
+Beside the function, the attribute makes a `static` named after it in capitals (`ADVANCE`):
+its declaration, what you give to the engine. The function itself stays as you wrote it. It
+returns nothing, or a `Result<(), EcsError>`.
+
+The parameters a system can take:
+
+| Parameter | What it gives |
+|-----------|---------------|
+| `Query<'_, D, F>` | the rows of the entities that have the components `D`, kept by the filter `F` (see [Queries](queries.md)) |
+| `ResourceRead<'_, T>`, `ResourceWrite<'_, T>` | a resource, read or written |
+| `EventInbox<'_, E>` | the events `E` sent since the system last read them, each seen once |
+| `EventOutbox<'_, '_, E>` | sends events `E`; they arrive at the end of the step |
+| `&mut DeferredWriter<'_>` | creates and destroys entities, adds and removes components, sends events; the changes are applied at the end of the step, always in the same order |
+| `Random<'_>` | random draws that give the same results at every run of the same world |
+| `WakeAt<'_>` | asks to run again at a later step (`wake.after(4)`), even when nothing changed |
+| `RowsAdded<'_, T>` | the entities that received `T` since the system last ran (created with it, or given it), each once, in the order they received it |
+
+A type alias works as a parameter (`type Movers<'w> = Query<'w, (&'w mut Position, &'w Speed)>;`),
+and so does a function that receives a query (`fn push(movers: &mut Query<'_, …>)`). Several
+parameters can be grouped in a structure that derives `SystemNeeds`, then used as one:
+
+```rust
+#[derive(t3dd_ecs::SystemNeeds)]
+struct Steering<'w> {
+    movers: Query<'w, (&'w mut Position, &'w Speed)>,
+    tally: ResourceWrite<'w, Tally>,
+}
+```
+
+A parameter that is none of these is refused when your code compiles; so is a query of a type
+that is not a component.
+
+### The attributes of `#[system]`
+
+| Key | Effect |
+|-----|--------|
+| `module = "flock"` (required) | the module that owns the system |
+| `name = "flock.advance"` | its stable name; by default the module, a dot, then the function's name |
+| `after = "…"`, `before = "…"` | runs after or before another system, named by its stable name |
+| `phase = "…"` | the phase of the frame it runs in |
+| `always` | runs at every step, whatever changed |
+| `exclusive` | takes `&mut World` as its only parameter and runs alone: nothing else runs at the same time |
+
+### When a system runs
+
+Before running a system, the engine checks whether it has anything to do, with one read per
+type, resource or event it reads. It is the system's **activation**, which comes from what it
+declares:
+
+| Activation | When it runs | Comes from |
+|------------|--------------|------------|
+| on change (default) | something it reads changed since its last run | a system with none of the below |
+| every step | at every step | it reads a resource declared `changes_every_step` |
+| at a deadline | at the step it asked for with `WakeAt`, or earlier if something it reads changed | it takes a `WakeAt` |
+| always | at every step | it is declared `always` |
+
+A system runs at least once, the first time.
+
+### Running on every core
+
+The engine splits the rows of a system's first query into blocks, and runs the blocks on as
+many cores as are free. You write the function once; it receives only its share of the rows.
+Two systems run at the same time when neither writes what the other reads or writes. A system
+that writes a resource, reads an inbox or takes `RowsAdded` runs as one task over all its
+rows, since its parameter cannot be shared. A system that writes deferred changes is called once per block,
+so the order the changes are applied in never depends on the number of cores.
+
+The result of a step is the same on one core or on many, and the same as when each system runs
+alone, one after the other, in the order of the graph.
+
+### What is refused
+
+| Code | When |
+|------|------|
+| `ecs.access_contradiction` | a system names the same data twice with a write among them (a query that writes `Position` and one that reads it), or takes two deferred writers. Refused when the system is built, with the system and the type named |
+| `task.access_conflict` | at run time, a system finds the data it declared held by another one: a mistake in a declaration, never a wait. The message names the system and the type |
+| `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it |
+
+## Trying a system: `TestWorld`
+
+`TestWorld` makes a world of the types you give, and runs one system alone, on the calling
+thread, then applies its deferred changes:
+
+```rust
+use t3dd_ecs::{EcsRules, ReflectedValues, TestWorld};
+
+let mut world = TestWorld::new(&[&FLOCK], &[], &rules)?;
+let mover = world.create_now(&mut ReflectedValues(&[
+    (Position::DECL, &Position { x: 1.0, y: 0.0 }),
+    (Speed::DECL, &Speed { x: 2.0, y: 0.0 }),
+]))?;
+world.run(&ADVANCE)?;
+```
+
+The second argument lists the resources and events of your modules, the third the rules of
+the world (`EcsRules`). A test world keeps each system it ran, as the game does: a second run
+compares with the first, an inbox goes on from where it stopped, `RowsAdded` reads only what
+was added since. `world.run_alone_at(&ADVANCE, rank)` places the system at a rank of your
+choice, so that several systems record their deferred changes in the order of a graph; it
+does not apply them (`world.write_queued_now()` does). A step played this way is exactly what
+the engine plays, so a test of a system alone tells you what the system does in the game.
+
+`world.run_system_alone(&ADVANCE)` runs a system on any world, without applying its deferred
+changes, but builds it afresh at each call: every run is its first.
+
+## How the engine wires systems
+
+You do not do this yourself in a game: the engine does it when it builds the graph of a step.
+A tool that builds its own graph follows the same order:
+
+1. **Build** each system for its place in the graph: `SYSTEM.build_for(&SystemSetup::new(world_id, types, rank))`.
+   Its accesses, its activation and its node come out of it.
+2. **Gather** the built systems in a `GraphSystems`, and **prepare** the world with
+   `world.prepare_systems(slot, &systems)`: the world registers a writer of deferred changes
+   for each system that records them, the readers of events, and what each system writes, kept
+   per graph (`GraphSlot`), so that several graphs of one world each keep their own. A
+   preparation replaces the previous one of the same graph. It is refused during a step
+   (`StepOpen`) or while a binding is open (`BindingOpen`).
+3. **Bind** the compiled graph to `world.storage_binding()`: each system takes its share of
+   the world's storage, given back when the graph is released.

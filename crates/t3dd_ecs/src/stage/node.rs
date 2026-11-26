@@ -155,6 +155,9 @@ struct NodeState<S> {
     version: WorldVersion,
     since: WorldVersion,
     steps: u64,
+    /// The blocks of the first query at the last plan: what the one task of a node that is
+    /// never cut walks.
+    walk: u32,
     /// What the plan failed with: the run gives it as its fault.
     failure: Option<EcsError>,
 }
@@ -170,6 +173,9 @@ pub(crate) struct SystemNode<B: SystemBody> {
     /// Whether it reads events: one read of the version of the events ranged.
     watches_events: bool,
     structural: bool,
+    /// Whether a parameter is taken whole by one task: the node is one task over the blocks
+    /// of its first query.
+    single: bool,
     writer: Option<WriterId>,
     deadline: Option<Arc<AtomicU64>>,
     share: Option<StorageShare>,
@@ -269,10 +275,15 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             return unbound;
         }
         // A system without a query is one block.
-        let work = plan.work.unwrap_or(WorkPlan {
+        let mut work = plan.work.unwrap_or(WorkPlan {
             blocks: 1,
             rows: None,
         });
+        state.walk = work.blocks;
+        if self.single {
+            // One task walks every block: two at once would refuse each other the parameter.
+            work.blocks = work.blocks.min(1);
+        }
         state.since = WorldVersion(state.last.unwrap_or(0));
         state.last = Some(version.0);
         state.version = version;
@@ -295,11 +306,21 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
     }
 
     fn run_blocks(&self, participant: u32, blocks: Range<u32>) -> Result<(), EcsError> {
+        // No block planned, nothing to run: the scheduler never asks, a caller alone may.
+        if blocks.is_empty() {
+            return Ok(());
+        }
         let share = self.share.as_ref().ok_or(EcsError::NodeNotBound)?;
         let state = self.state.try_borrow().map_err(|_| EcsError::Busy)?;
         if let Some(failure) = state.failure {
             return Err(failure);
         }
+        // The one task of a node never cut walks every block of its first query.
+        let walked = if self.single {
+            0..state.walk
+        } else {
+            blocks.clone()
+        };
         let ran = if self.structural {
             let writer = self.writer.ok_or(EcsError::NodeNotBound)?;
             // One call of the body per block: the deferred writer is the block's, so that the
@@ -311,7 +332,11 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                         share,
                         version: state.version,
                         since: state.since,
-                        blocks: block..block.saturating_add(1),
+                        blocks: if self.single {
+                            walked.clone()
+                        } else {
+                            block..block.saturating_add(1)
+                        },
                         steps: state.steps,
                         writer: Cell::new(Some(deferred)),
                     };
@@ -324,7 +349,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
                 share,
                 version: state.version,
                 since: state.since,
-                blocks,
+                blocks: walked,
                 steps: state.steps,
                 writer: Cell::new(None),
             };
@@ -377,6 +402,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         accesses,
         readers,
         deadline,
+        single_task,
         ..
     } = need;
     accesses.check(B::NAME, setup.types)?;
@@ -411,6 +437,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         watched: watched.into_boxed_slice(),
         watches_events,
         structural,
+        single: single_task,
         writer: None,
         deadline,
         share: None,
@@ -420,6 +447,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
             version: WorldVersion(0),
             since: WorldVersion(0),
             steps: 0,
+            walk: 0,
             failure: None,
         }),
     };

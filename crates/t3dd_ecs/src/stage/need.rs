@@ -14,6 +14,7 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use atomic_refcell::AtomicRefCell;
 use t3dd_tasks::{NodeRank, WorkPlan};
 
 use crate::change::WorldVersion;
@@ -84,6 +85,8 @@ pub struct NeedBuild<'s> {
     pub(crate) driven: bool,
     pub(crate) readers: EventReaders,
     pub(crate) deadline: Option<Arc<AtomicU64>>,
+    /// Whether the node runs as one task over all its blocks.
+    pub(crate) single_task: bool,
 }
 
 impl<'s> NeedBuild<'s> {
@@ -96,6 +99,7 @@ impl<'s> NeedBuild<'s> {
             driven: false,
             readers: EventReaders::default(),
             deadline: None,
+            single_task: false,
         }
     }
 
@@ -122,6 +126,13 @@ impl<'s> NeedBuild<'s> {
     /// Where the parameter writes its accesses.
     pub fn accesses(&mut self) -> &mut AccessList {
         &mut self.accesses
+    }
+
+    /// The parameter is taken whole by one task (a resource written, the cursor of an inbox):
+    /// the node runs as one task over all the blocks of its first query, never cut, since two
+    /// of its tasks at once would refuse each other the borrow.
+    pub fn single_task(&mut self) {
+        self.single_task = true;
     }
 
     /// Whether the query asking it gives the blocks of the node: the first query of the
@@ -297,6 +308,7 @@ impl<'w, T: Resource> SystemNeed for ResourceWrite<'w, T> {
         let key = resource_key::<T>(need.types())?;
         need.accesses()
             .push(AccessKey::Resource(key), AccessMode::Write);
+        need.single_task();
         Ok(key)
     }
 
@@ -338,6 +350,7 @@ impl<'w, E: Event> SystemNeed for EventInbox<'w, E> {
         let key = event_key::<E>(need.types())?;
         need.accesses()
             .push(AccessKey::Event(key), AccessMode::Read);
+        need.single_task();
         let reader = Arc::new(OnceLock::new());
         need.readers.push(ReaderRequest {
             register: register_reader::<E>,
@@ -482,13 +495,23 @@ pub struct RowsAdded<'w, T> {
     share: &'w StorageShare,
     key: ComponentKey,
     since: WorldVersion,
+    found: &'w AtomicRefCell<Vec<(u32, EntityHandle)>>,
     _type: PhantomData<fn() -> T>,
 }
 
+/// The state of `RowsAdded`: the key of its type, and the room where a read gathers the
+/// entities found, kept from one run to the next so that a read allocates nothing once it has
+/// grown.
+pub struct RowsAddedNeed {
+    key: ComponentKey,
+    found: AtomicRefCell<Vec<(u32, EntityHandle)>>,
+}
+
 impl<T> RowsAdded<'_, T> {
-    /// Calls `f` with each entity that gained a row of `T` since the last run and still has
-    /// it, in the order of the log; returns the gap when the log lost records the system had
-    /// not read (it then walks its rows again).
+    /// Calls `f` once with each entity that gained a row of `T` since the last run and still
+    /// has it, in the order of its first record in the log (an entity created, then given `T`,
+    /// or given `T` twice, is given once); returns the gap when the log lost records the system
+    /// had not read (it then walks its rows again).
     ///
     /// # Errors
     ///
@@ -500,7 +523,10 @@ impl<T> RowsAdded<'_, T> {
         let cells = &self.share.cells;
         let entities = cells.entities()?;
         let archetypes = cells.archetypes.shared()?;
+        let mut found = self.found.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        found.clear();
         let key = self.key;
+        let mut at = 0_u32;
         let read = self.share.log_since(self.since, &mut |_, record| {
             let added = match record.kind() {
                 StructureKind::Add => record.key() == Some(key),
@@ -519,15 +545,23 @@ impl<T> RowsAdded<'_, T> {
                     crate::entity::world::has_type(cells, entity, archetype, key).unwrap_or(false)
                 });
             if has {
-                f(entity);
+                found.push((at, entity));
+                at = at.saturating_add(1);
             }
         })?;
+        // Each entity once, at its first record, in the order of the log.
+        found.sort_unstable_by_key(|&(at, entity)| (entity, at));
+        found.dedup_by_key(|&mut (_, entity)| entity);
+        found.sort_unstable_by_key(|&(at, _)| at);
+        for &(_, entity) in found.iter() {
+            f(entity);
+        }
         Ok(read.gap)
     }
 }
 
 impl<'w, T: Component> SystemNeed for RowsAdded<'w, T> {
-    type State = ComponentKey;
+    type State = RowsAddedNeed;
     type Item<'a, 'b>
         = RowsAdded<'a, T>
     where
@@ -537,7 +571,13 @@ impl<'w, T: Component> SystemNeed for RowsAdded<'w, T> {
         let key = need.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
         need.accesses()
             .push(AccessKey::Component(key), AccessMode::Read);
-        Ok(key)
+        // The log is read whole by each task that takes it: one task, so that each row added
+        // is given once.
+        need.single_task();
+        Ok(RowsAddedNeed {
+            key,
+            found: AtomicRefCell::new(Vec::new()),
+        })
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(
@@ -546,8 +586,9 @@ impl<'w, T: Component> SystemNeed for RowsAdded<'w, T> {
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
         Ok(RowsAdded {
             share: ctx.share,
-            key: *state,
+            key: state.key,
             since: ctx.since,
+            found: &state.found,
             _type: PhantomData,
         })
     }

@@ -1,0 +1,413 @@
+//! What only the crate sees of a node of a system: its plan and its tasks called one by one,
+//! without a scheduler, so that the borrows, the activations and the allocations of a task
+//! are read exactly.
+
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use t3dd_reflect::Reflect;
+use t3dd_tasks::NodeRank;
+
+use crate::change::{NodeSet, VersionRange, WorldVersion};
+use crate::entity::ReflectedValues;
+use crate::query::{Query, QueryRun, QueryState};
+use crate::registry::decl::{Component, ComponentSet};
+use crate::registry::error::EcsError;
+use crate::registry::frozen::TypeRegistry;
+use crate::registry::rules::{EcsFacts, EcsRules};
+use crate::resource::{ResourceRead, ResourceSet};
+use crate::stage::need::{RowsAdded, WakeAt};
+use crate::stage::node::{StageNode, StageTask};
+use crate::stage::{GraphSlot, GraphSystems, SystemDecl, SystemSetup};
+use crate::{DeferredWriter, World};
+
+/// A place.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+#[reflect(name = "unit.position")]
+struct Position {
+    x: f32,
+}
+
+/// A speed.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+#[reflect(name = "unit.speed")]
+struct Speed {
+    x: f32,
+}
+
+/// The clock of the tests: it changes at each step.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Resource)]
+#[reflect(name = "unit.clock")]
+#[resource(changes_every_step)]
+struct Clock {
+    step: u64,
+}
+
+static UNIT: ComponentSet = crate::component_set!(unit: Position, Speed);
+
+static UNIT_RESOURCES: ResourceSet = ResourceSet {
+    module: "unit",
+    resources: &[Clock::DECL_REF],
+    events: &[],
+};
+
+impl Clock {
+    /// The declaration, for the set.
+    const DECL_REF: &'static crate::ResourceDecl = <Clock as crate::Resource>::DECL;
+}
+
+#[crate::system(module = "unit")]
+fn advance(mut movers: Query<'_, (&mut Position, &Speed)>) -> Result<(), EcsError> {
+    movers.for_each_chunk(|view| {
+        let (mut positions, speeds) = view.split();
+        positions.write_tracked_with(speeds, |p, s| Position { x: p.x + s.x });
+    })
+}
+
+/// `advance`, run at each pass: the tests of the borrows run it step after step.
+#[crate::system(module = "unit", always)]
+fn drift(mut movers: Query<'_, (&mut Position, &Speed)>) -> Result<(), EcsError> {
+    movers.for_each_chunk(|view| {
+        let (mut positions, speeds) = view.split();
+        positions.write_tracked_with(speeds, |p, s| Position { x: p.x + s.x });
+    })
+}
+
+#[crate::system(module = "unit")]
+fn watch(movers: Query<'_, &Position>) -> Result<(), EcsError> {
+    let _ = movers;
+    Ok(())
+}
+
+#[crate::system(module = "unit")]
+fn tick(clock: ResourceRead<'_, Clock>) {
+    let _ = clock.step;
+}
+
+#[crate::system(module = "unit", always)]
+fn pulse() {}
+
+#[crate::system(module = "unit")]
+fn sleeper(mut wake: WakeAt<'_>) {
+    wake.after(2);
+}
+
+/// Records deferred changes, at each pass: the test of the allocations runs it step after step.
+#[crate::system(module = "unit", always)]
+fn spawner(movers: Query<'_, &Speed>, deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    let mut movers = movers;
+    movers.for_each(|speed| {
+        if speed.x > 1.0e9 {
+            deferred.create(&mut ReflectedValues(&[]));
+        }
+    })
+}
+
+/// The rows `react` walked at its last run.
+static REACTED_ROWS: AtomicU64 = AtomicU64::new(0);
+
+/// Walks every speed and reads the speeds added: the log, taken whole, makes it one task.
+#[crate::system(module = "unit", always)]
+fn react(movers: Query<'_, &Speed>, added: RowsAdded<'_, Speed>) -> Result<(), EcsError> {
+    let mut movers = movers;
+    let mut rows = 0_u64;
+    movers.for_each(|_| rows += 1)?;
+    added.for_each(|_| ())?;
+    REACTED_ROWS.store(rows, Ordering::Relaxed);
+    Ok(())
+}
+
+/// The facts of a machine of a cache of 32 KiB and pages of 4 KiB.
+fn facts() -> EcsFacts {
+    EcsFacts {
+        l1d_bytes: Some(32 * 1024),
+        page_bytes: 4 * 1024,
+        allowed_bytes: 1 << 30,
+        returns_to_system: true,
+        memory_budget_bytes: 1 << 29,
+        max_backlog_ticks: 16,
+        step_nanos: 8_333_333,
+    }
+}
+
+/// A world of the types of the tests, of chunks of one page, `movers` entities in it.
+fn world(movers: u32) -> Result<World, EcsError> {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&UNIT);
+    registry.declare_resources(&UNIT_RESOURCES);
+    let types = registry.freeze()?;
+    let mut rules = EcsRules::with_rules(facts());
+    rules.chunk_target_bytes = Some(1024);
+    rules.chunk_min_rows = 1;
+    let mut world = World::new(&types, &rules)?;
+    world.insert_resource(Clock::default())?;
+    for at in 0..movers {
+        let start = Position { x: at as f32 };
+        world.create_now(&mut ReflectedValues(&[
+            (Position::DECL, &start),
+            (Speed::DECL, &Speed { x: 1.0 }),
+        ]))?;
+    }
+    Ok(world)
+}
+
+/// The parallel node of `decl` for `world` at rank `rank`, the world prepared and the node
+/// bound.
+fn bound(
+    world: &mut World,
+    decl: &'static SystemDecl,
+    rank: u32,
+) -> Result<Box<dyn StageTask>, EcsError> {
+    let types = world.types().clone();
+    let setup = SystemSetup::new(world.id(), &types, NodeRank(rank));
+    let built = decl.build_for(&setup)?;
+    let mut systems = GraphSystems::new(world.id(), &types);
+    systems.add(NodeRank(rank), decl, &built)?;
+    world.prepare_systems(GraphSlot(0), &systems)?;
+    let StageNode::Parallel(mut task) = built.node else {
+        return Err(EcsError::WrongType);
+    };
+    let mut binding = world.storage_binding()?;
+    task.bind_to(&mut binding)?;
+    drop(binding);
+    Ok(task)
+}
+
+/// The writes of the versions of the types so far.
+fn world_writes(world: &World) -> u64 {
+    world
+        .cells
+        .stores
+        .type_version_writes
+        .load(Ordering::Relaxed)
+}
+
+/// Opens a step of one node after the boundary; its version.
+fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
+    let start = world.version().0 + 1;
+    let step = VersionRange {
+        start: WorldVersion(start),
+        end: WorldVersion(start + 1),
+    };
+    world.open_step(step)?;
+    Ok((step, WorldVersion(start)))
+}
+
+/// Closes the step `step`.
+fn close(world: &mut World, step: VersionRange) {
+    let mut ran = NodeSet::with_capacity(1);
+    ran.insert(NodeRank(0));
+    world.written_in(step, &ran);
+}
+
+#[test]
+fn node_borrow_released_at_finish() -> Result<(), EcsError> {
+    // 64 chunks of rows at least: a page of 4 KiB holds 512 rows of 8 bytes.
+    let mut world = world(64 * 512)?;
+    let any = world.create_now(&mut ReflectedValues(&[(
+        Position::DECL,
+        &Position { x: 0.0 },
+    )]))?;
+    let task = bound(&mut world, &DRIFT, 0)?;
+    let key = world
+        .types()
+        .key_of::<Position>()
+        .ok_or(EcsError::UnknownType)?;
+    // Tasks of one chunk each, one after the other: the version of the type is written once.
+    let (step, version) = open(&mut world)?;
+    let plan = task.plan_at(version);
+    assert!(plan.blocks >= 64, "{} chunks", plan.blocks);
+    let before = world_writes(&world);
+    for block in 0..plan.blocks {
+        task.run_blocks(0, block..block + 1)?;
+    }
+    assert_eq!(world_writes(&world) - before, 1);
+    close(&mut world, step);
+    // No borrow is left after the node: the store taken in exclusive mode at once.
+    drop(world.read_reflected(any, key)?);
+    // One task of every chunk: once again.
+    let (step, version) = open(&mut world)?;
+    let plan = task.plan_at(version);
+    let before = world_writes(&world);
+    task.run_blocks(0, 0..plan.blocks)?;
+    assert_eq!(world_writes(&world) - before, 1);
+    close(&mut world, step);
+    drop(world.read_reflected(any, key)?);
+    // Eight threads at once, a chunk per task: at most one write per thread that raced the
+    // first, never one per task.
+    let (step, version) = open(&mut world)?;
+    let plan = task.plan_at(version);
+    let before = world_writes(&world);
+    let threads = 8_u32;
+    std::thread::scope(|scope| {
+        let task = &task;
+        for thread in 0..threads {
+            scope.spawn(move || {
+                let mut block = thread;
+                while block < plan.blocks {
+                    assert!(task.run_blocks(thread, block..block + 1).is_ok());
+                    block += threads;
+                }
+            });
+        }
+    });
+    let written = world_writes(&world) - before;
+    assert!(
+        (1..=u64::from(threads)).contains(&written),
+        "{written} writes"
+    );
+    close(&mut world, step);
+    drop(world.read_reflected(any, key)?);
+    Ok(())
+}
+
+#[test]
+fn a_borrow_refused_is_an_access_conflict_with_the_type() -> Result<(), EcsError> {
+    let mut world = world(16)?;
+    let task = bound(&mut world, &ADVANCE, 0)?;
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    drop(binding);
+    let (step, version) = open(&mut world)?;
+    let plan = task.plan_at(version);
+    let mut holder = QueryState::<&mut Position>::new(world.types())?;
+    holder.plan(&share)?;
+    let mut refused = None;
+    share
+        .query(
+            &holder,
+            QueryRun {
+                version,
+                since: WorldVersion(0),
+                blocks: 0..1,
+            },
+        )?
+        .for_each_chunk(|_| refused = Some(task.run_blocks(0, 0..plan.blocks)))?;
+    assert_eq!(
+        refused,
+        Some(Err(EcsError::AccessConflict {
+            system: "unit.advance",
+            other: "unit.position",
+        }))
+    );
+    close(&mut world, step);
+    Ok(())
+}
+
+#[test]
+fn a_change_of_structure_during_a_walk_is_refused() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let mut binding = world.storage_binding()?;
+    let share = binding.share();
+    drop(binding);
+    let mut reader = QueryState::<&Position>::new(world.types())?;
+    reader.plan(&share)?;
+    let version = world.version();
+    let query = share.query(
+        &reader,
+        QueryRun {
+            version,
+            since: WorldVersion(0),
+            blocks: 0..1,
+        },
+    )?;
+    let created = world.create_now(&mut ReflectedValues(&[(
+        Position::DECL,
+        &Position { x: 0.0 },
+    )]));
+    assert_eq!(created.err(), Some(EcsError::Busy));
+    drop(query);
+    Ok(())
+}
+
+#[test]
+fn each_activation_plans_as_it_says() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let watch = bound(&mut world, &WATCH, 1)?;
+    let tick = bound(&mut world, &TICK, 2)?;
+    let pulse = bound(&mut world, &PULSE, 3)?;
+    let sleeper = bound(&mut world, &SLEEPER, 4)?;
+    let plan = |world: &mut World, task: &dyn StageTask| -> Result<u32, EcsError> {
+        let (step, version) = open(world)?;
+        let blocks = task.plan_at(version).blocks;
+        task.run_blocks(0, 0..blocks)?;
+        close(world, step);
+        Ok(blocks)
+    };
+    // On change: the first run, then nothing while nothing moves, then a run after a row.
+    assert!(plan(&mut world, &*watch)? > 0);
+    assert_eq!(plan(&mut world, &*watch)?, 0);
+    world.create_now(&mut ReflectedValues(&[(
+        Position::DECL,
+        &Position { x: 9.0 },
+    )]))?;
+    assert!(plan(&mut world, &*watch)? > 0);
+    assert_eq!(plan(&mut world, &*watch)?, 0);
+    // At each step: a resource that changes at each step.
+    for _ in 0..3 {
+        assert_eq!(plan(&mut world, &*tick)?, 1);
+    }
+    // Always.
+    for _ in 0..3 {
+        assert_eq!(plan(&mut world, &*pulse)?, 1);
+    }
+    // At a deadline: called back two steps after each run, not before.
+    assert_eq!(plan(&mut world, &*sleeper)?, 1);
+    let asked = sleeper.deadline().ok_or(EcsError::NoSuchRow)?;
+    assert_eq!(asked, world.steps_opened() + 2);
+    assert_eq!(plan(&mut world, &*sleeper)?, 0);
+    assert_eq!(plan(&mut world, &*sleeper)?, 1);
+    Ok(())
+}
+
+#[test]
+fn system_node_allocates_nothing() -> Result<(), EcsError> {
+    // Several blocks: the tasks of many blocks allocate nothing either.
+    let mut world = world(8 * 512)?;
+    // Two systems that run at each step, one of them recording deferred changes.
+    let drift = bound(&mut world, &DRIFT, 0)?;
+    let spawner = bound(&mut world, &SPAWNER, 1)?;
+    let frame = |world: &mut World| -> Result<u64, EcsError> {
+        let (step, version) = open(world)?;
+        let mut outcome: Result<(u32, u32), EcsError> = Ok((0, 0));
+        let allocations = allocation_counter::measure(|| {
+            outcome = (|| {
+                let moved = drift.plan_at(version).blocks;
+                drift.run_blocks(0, 0..moved)?;
+                let spawned = spawner.plan_at(version).blocks;
+                spawner.run_blocks(0, 0..spawned)?;
+                Ok((moved, spawned))
+            })();
+        })
+        .count_total;
+        let (moved, spawned) = outcome?;
+        // Both ran: an allocation-free step that runs nothing proves nothing.
+        assert!(moved > 1 && spawned > 1, "{moved} {spawned}");
+        close(world, step);
+        world.write_queued_now()?;
+        Ok(allocations)
+    };
+    // The first steps make the room of the lanes and of the cases.
+    for _ in 0..3 {
+        frame(&mut world)?;
+    }
+    for _ in 0..10 {
+        assert_eq!(frame(&mut world)?, 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_parameter_taken_whole_makes_one_task() -> Result<(), EcsError> {
+    let mut world = world(8 * 512)?;
+    let drift = bound(&mut world, &DRIFT, 0)?;
+    let react = bound(&mut world, &REACT, 1)?;
+    let (step, version) = open(&mut world)?;
+    // The same rows: cut in blocks for a system whose parameters are shared, one task over
+    // every block for one that reads the log whole.
+    assert!(drift.plan_at(version).blocks > 1);
+    assert_eq!(react.plan_at(version).blocks, 1);
+    react.run_blocks(0, 0..1)?;
+    assert_eq!(REACTED_ROWS.load(Ordering::Relaxed), 8 * 512);
+    close(&mut world, step);
+    Ok(())
+}

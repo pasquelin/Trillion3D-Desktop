@@ -1,0 +1,228 @@
+//! The types, the systems and the worlds the tests of the lot L6a share: declared by the
+//! derivations and the attribute of the systems, as a game declares its own.
+
+use t3dd_ecs::{
+    Component, ComponentSet, DeferredWriter, EcsError, EcsRules, Event, EventInbox, EventOutbox,
+    FingerprintForm, Query, ReflectedValues, Resource, ResourceSet, ResourceWrite, RowsAdded,
+    SystemNeeds, TestWorld, World, component_set, system,
+};
+use t3dd_reflect::Reflect;
+
+use crate::machine;
+
+/// The result of a test that may fail on an error of the world.
+pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+/// A place.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
+#[reflect(name = "flock.position")]
+pub struct Position {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// A speed.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
+#[reflect(name = "flock.speed")]
+pub struct Speed {
+    pub x: f32,
+    pub y: f32,
+}
+
+/// A mark kept by entity, outside the archetypes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "flock.mark")]
+#[component(storage = "keyed")]
+pub struct Mark(pub u32);
+
+/// What the author wrote: marked row by row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
+#[reflect(name = "flock.health")]
+#[component(role = "authored")]
+pub struct Health(pub u32);
+
+/// The clock of the tests: it changes at each step.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "flock.clock")]
+#[resource(changes_every_step)]
+pub struct Clock {
+    pub step: u64,
+}
+
+/// What the systems counted.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "flock.tally")]
+pub struct Tally {
+    pub moved: u64,
+    pub heard: u64,
+    pub greeted: u64,
+    /// The reads of the log that found records lost.
+    pub lost: u64,
+}
+
+/// An event: an entity went past the limit.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Event)]
+#[reflect(name = "flock.wrapped")]
+pub struct Wrapped {
+    pub x: f32,
+}
+
+/// The components of the tests.
+pub static FLOCK: ComponentSet = component_set!(flock: Position, Speed, Mark, Health);
+
+/// The resources and the events of the tests.
+pub static FLOCK_RESOURCES: ResourceSet = ResourceSet {
+    module: "flock",
+    resources: &[<Clock as Resource>::DECL, <Tally as Resource>::DECL],
+    events: &[<Wrapped as Event>::DECL],
+};
+
+/// Where an entity goes back to the start.
+pub const LIMIT: f32 = 8.0;
+
+/// A parameter written through an alias, as an author would.
+pub type Movers<'w> = Query<'w, (&'w mut Position, &'w Speed)>;
+
+/// A function that receives a query: a type that can be named.
+pub fn push(movers: &mut Query<'_, (&mut Position, &Speed)>) -> Result<(), EcsError> {
+    movers.for_each_chunk(|view| {
+        let (mut positions, speeds) = view.split();
+        positions.write_tracked_with(speeds, |position, speed| Position {
+            x: position.x + speed.x,
+            y: position.y + speed.y,
+        });
+    })
+}
+
+/// Moves every mover by its speed, at each pass.
+#[system(module = "flock", always)]
+pub fn advance(mut movers: Movers<'_>) -> Result<(), EcsError> {
+    push(&mut movers)
+}
+
+/// A grouping of parameters, used as one.
+#[derive(SystemNeeds)]
+pub struct Steering<'w> {
+    pub movers: Query<'w, (&'w mut Position, &'w Speed)>,
+    pub tally: ResourceWrite<'w, Tally>,
+}
+
+/// Moves every mover row by row, and counts them.
+#[system(module = "flock", always)]
+pub fn steer(mut steering: Steering<'_>) -> Result<(), EcsError> {
+    let mut moved = 0_u64;
+    steering.movers.for_each(|(mut position, speed)| {
+        position.x += speed.x;
+        moved += 1;
+    })?;
+    steering.tally.moved += moved;
+    Ok(())
+}
+
+/// Sends back to the start every mover past the limit: destroyed, and made again at 0 with its
+/// speed; and says so by an event.
+#[system(module = "flock", always)]
+pub fn wrap(
+    mut movers: Query<'_, (&Position, &Speed)>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    movers.for_each_chunk(|view| {
+        let entities = view.entities();
+        let (positions, speeds) = view.split();
+        for (row, ((entity, position), speed)) in
+            entities.iter().zip(positions).zip(speeds).enumerate()
+        {
+            if position.x >= LIMIT {
+                deferred.at_row(u32::try_from(row).unwrap_or(u32::MAX));
+                deferred.destroy(*entity);
+                deferred.create(&mut ReflectedValues(&[
+                    (
+                        Position::DECL,
+                        &Position {
+                            x: 0.0,
+                            y: position.y,
+                        },
+                    ),
+                    (Speed::DECL, speed),
+                ]));
+                deferred.emit(Wrapped { x: position.x });
+            }
+        }
+    })
+}
+
+/// Counts the events of the wraps.
+#[system(module = "flock")]
+pub fn listen(
+    mut wrapped: EventInbox<'_, Wrapped>,
+    mut tally: ResourceWrite<'_, Tally>,
+) -> Result<(), EcsError> {
+    let heard = wrapped.for_each(|_| {});
+    tally.heard += u64::from(heard);
+    Ok(())
+}
+
+/// Counts the movers that gained a speed since its last run, read in the log of the structure.
+#[system(module = "flock")]
+pub fn greet(
+    added: RowsAdded<'_, Speed>,
+    mut tally: ResourceWrite<'_, Tally>,
+) -> Result<(), EcsError> {
+    let mut greeted = 0_u64;
+    let gap = added.for_each(|_| greeted += 1)?;
+    tally.lost += u64::from(gap.is_some());
+    tally.greeted += greeted;
+    Ok(())
+}
+
+/// Emits one event for each mover at the start, through an outbox.
+#[system(module = "flock", always)]
+pub fn announce(
+    mut movers: Query<'_, &Position>,
+    mut outbox: EventOutbox<'_, '_, Wrapped>,
+) -> Result<(), EcsError> {
+    movers.for_each(|position| {
+        if position.x == 0.0 {
+            outbox.send(Wrapped { x: position.x });
+        }
+    })
+}
+
+/// The rules of the tests: chunks of one page, of one row at least.
+pub fn rules() -> EcsRules {
+    machine::rules_with_chunk(1024, 1)
+}
+
+/// A world of the types of the tests, of `movers` movers spread in place and in speed, the
+/// resources placed.
+pub fn flock(movers: u32) -> Result<TestWorld, EcsError> {
+    let mut world = TestWorld::new(&[&FLOCK], &[&FLOCK_RESOURCES], &rules())?;
+    world.insert_resource(Clock::default())?;
+    world.insert_resource(Tally::default())?;
+    populate(&mut world, movers)?;
+    Ok(world)
+}
+
+/// Adds `movers` movers to `world`, spread in place and in speed.
+pub fn populate(world: &mut World, movers: u32) -> Result<(), EcsError> {
+    for at in 0..movers {
+        let place = Position {
+            x: (at % 7) as f32,
+            y: at as f32,
+        };
+        let speed = Speed {
+            x: 1.0 + (at % 3) as f32 * 0.5,
+            y: 0.0,
+        };
+        world.create_now(&mut ReflectedValues(&[
+            (Position::DECL, &place),
+            (Speed::DECL, &speed),
+        ]))?;
+    }
+    Ok(())
+}
+
+/// The fingerprint of the layout of `world`.
+pub fn layout(world: &World) -> Result<t3dd_collections::ContentHash, EcsError> {
+    world.fingerprint(FingerprintForm::Layout)
+}

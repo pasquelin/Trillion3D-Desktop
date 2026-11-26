@@ -47,6 +47,10 @@
 //! type `predicted` or `replicated` is static data and gets no row mark. No mutable static in
 //! this crate: the only counter of the process is the one that numbers the worlds.
 
+// The derivations write `::t3dd_ecs`: the tests of this crate derive too.
+#[cfg(test)]
+extern crate self as t3dd_ecs;
+
 pub mod change;
 pub mod commands;
 pub mod deferred;

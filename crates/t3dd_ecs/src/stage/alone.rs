@@ -2,7 +2,8 @@
 //! its plan then its run over every block, one after the other, on the calling thread, in a
 //! step of one node; `World::write_queued_now` then applies the three nodes of application in
 //! series. The result is the same as in the graph (invariance, §3.8). `TestWorld` makes a world
-//! of the types a test declares, and nothing else.
+//! of the types a test declares, and nothing else, and keeps the systems it runs from one run to
+//! the next, as a graph keeps its nodes.
 
 use core::ops::{Deref, DerefMut};
 use std::sync::Arc;
@@ -17,7 +18,7 @@ use crate::registry::error::EcsError;
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::rules::EcsRules;
 use crate::resource::ResourceSet;
-use crate::stage::decl::SystemDecl;
+use crate::stage::decl::{SystemDecl, SystemSetup};
 use crate::stage::graph::{GraphSlot, GraphSystems};
 use crate::stage::node::StageNode;
 
@@ -36,6 +37,10 @@ impl World {
     /// prepared for it, its node bound, then a step of one node opened, its plan and its run
     /// over every block one after the other, and the step closed. Its deferred changes wait for
     /// `write_queued_now` (or the next point of application). Out of a step (`StepOpen`).
+    ///
+    /// The system is built afresh at each call: each run is its first, compared with version
+    /// 0, and an inbox reads only what is sent after it. `TestWorld` keeps its systems from one
+    /// run to the next, as a graph does.
     pub fn run_system_alone(
         &mut self,
         system: &'static SystemDecl,
@@ -55,11 +60,21 @@ impl World {
             return Err(EcsError::StepOpen);
         }
         let cells = Arc::clone(&self.cells);
-        let setup = crate::stage::decl::SystemSetup::new(self.id(), &cells.types, rank);
-        let built = system.build_for(&setup)?;
+        let built = system.build_for(&SystemSetup::new(self.id(), &cells.types, rank))?;
         let mut systems = GraphSystems::new(self.id(), &cells.types);
         systems.add(rank, system, &built)?;
         self.prepare_systems(GraphSlot::ALONE, &systems)?;
+        let mut node = built.node;
+        self.run_node_alone(&mut node, rank)
+    }
+
+    /// Binds `node`, prepared at `rank` of the graph of the systems run alone, then plays it in
+    /// a step of one node: its plan, then its run over every block, one after the other.
+    fn run_node_alone(
+        &mut self,
+        node: &mut StageNode,
+        rank: NodeRank,
+    ) -> Result<AloneReport, EcsError> {
         let start = self.version.saturating_add(1);
         let step = VersionRange {
             start: WorldVersion(start),
@@ -68,8 +83,8 @@ impl World {
         let version = WorldVersion(start);
         let mut ran = NodeSet::for_graph(GraphSlot::ALONE, rank.0.saturating_add(1));
         ran.insert(rank);
-        let blocks = match built.node {
-            StageNode::Parallel(mut task) => {
+        let blocks = match node {
+            StageNode::Parallel(task) => {
                 let mut binding = self.storage_binding()?;
                 let bound = task.bind_to(&mut binding);
                 drop(binding);
@@ -96,10 +111,22 @@ impl World {
     }
 }
 
+/// A system a test world keeps from one run to the next: its node, with the version its last
+/// run compared with, the cursors of its inboxes and its deadline.
+struct KeptSystem {
+    decl: &'static SystemDecl,
+    rank: NodeRank,
+    node: StageNode,
+}
+
 /// A world of the types a test declares, and those of the socle: what a system is tested on
-/// alone. It is a `World` (`Deref`), with `run` to play a system and apply its changes.
+/// alone. It is a `World` (`Deref`), with `run` to play a system and apply its changes. It
+/// keeps each system it ran, so that a run compares with the one before, as in a graph.
 pub struct TestWorld {
     world: World,
+    /// The systems kept, gathered for the preparation of the world.
+    systems: GraphSystems,
+    kept: Vec<KeptSystem>,
 }
 
 impl TestWorld {
@@ -118,19 +145,88 @@ impl TestWorld {
             registry.declare_resources(set);
         }
         let types = registry.freeze()?;
+        let world = World::new(&types, rules)?;
         Ok(Self {
-            world: World::new(&types, rules)?,
+            systems: GraphSystems::new(world.id(), &types),
+            world,
+            kept: Vec::new(),
         })
     }
 
-    /// Plays `system` alone (`World::run_system_alone`), then applies its deferred changes
+    /// Plays `system` alone (`run_alone_at`, at the rank it was first given, or else the rank
+    /// after those of the systems kept), then applies its deferred changes
     /// (`World::write_queued_now`).
     pub fn run(&mut self, system: &'static SystemDecl) -> Result<ApplyReport, EcsError> {
-        self.world.run_system_alone(system)?;
+        let rank = match self
+            .kept
+            .iter()
+            .find(|kept| core::ptr::eq(kept.decl, system))
+        {
+            Some(kept) => kept.rank,
+            None => self.free_rank()?,
+        };
+        self.run_alone_at(system, rank)?;
         self.world.write_queued_now()
     }
 
-    /// The world.
+    /// Plays `system` alone at the rank `rank` of the graph of the systems run alone, as
+    /// `World::run_system_alone_at` does, its node kept: built at its first run, the world
+    /// prepared again for every system kept and the node bound at each. Its deferred changes
+    /// wait for `write_queued_now`. `ecs.bind_wrong_value` when another system holds the rank.
+    pub fn run_alone_at(
+        &mut self,
+        system: &'static SystemDecl,
+        rank: NodeRank,
+    ) -> Result<AloneReport, EcsError> {
+        if self.world.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        let at = match self.kept.iter().position(|kept| kept.rank == rank) {
+            Some(at) => {
+                let same = self
+                    .kept
+                    .get(at)
+                    .is_some_and(|kept| core::ptr::eq(kept.decl, system));
+                if !same {
+                    return Err(EcsError::BindWrongValue);
+                }
+                at
+            }
+            None => {
+                let cells = Arc::clone(&self.world.cells);
+                let setup = SystemSetup::new(self.world.id(), &cells.types, rank);
+                let built = system.build_for(&setup)?;
+                self.systems.add(rank, system, &built)?;
+                self.kept.push(KeptSystem {
+                    decl: system,
+                    rank,
+                    node: built.node,
+                });
+                self.kept.len() - 1
+            }
+        };
+        // Every system kept named: none of their writers is retired.
+        self.world
+            .prepare_systems(GraphSlot::ALONE, &self.systems)?;
+        let kept = self.kept.get_mut(at).ok_or(EcsError::NodeNotBound)?;
+        self.world.run_node_alone(&mut kept.node, rank)
+    }
+
+    /// The rank after those of the systems kept.
+    fn free_rank(&self) -> Result<NodeRank, EcsError> {
+        let next = self
+            .kept
+            .iter()
+            .map(|kept| kept.rank.0.saturating_add(1))
+            .max()
+            .unwrap_or(0);
+        if next == u32::MAX {
+            return Err(EcsError::Full);
+        }
+        Ok(NodeRank(next))
+    }
+
+    /// The world, the systems kept given back.
     pub fn into_world(self) -> World {
         self.world
     }
@@ -140,6 +236,7 @@ impl core::fmt::Debug for TestWorld {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("TestWorld")
             .field("world", &self.world.id())
+            .field("systems", &self.kept.len())
             .finish()
     }
 }
