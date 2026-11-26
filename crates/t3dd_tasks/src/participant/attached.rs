@@ -365,8 +365,8 @@ impl AttachedThread {
 
     /// Starts a run of the graph of `slot` (§3.8): `input` is moved in, without allocation, and
     /// comes back through the port `port` with the report, whatever happens. One task of start
-    /// posted; no plan evaluated, nothing run — unless the queues it may use are full and this thread
-    /// takes the bands of a frame, then it runs the start here.
+    /// posted; no plan evaluated, nothing run — unless the queues it may use are full and this
+    /// thread takes the bands of a frame, then it runs the start here.
     ///
     /// After the move, the input is no longer the caller's: the compiler says so.
     ///

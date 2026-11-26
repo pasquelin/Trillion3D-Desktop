@@ -735,13 +735,6 @@ mod tests {
         install_in(&scheduler, slot, halves(Band::Frame));
         // A run open beside the images: a bit posed would be taken for work.
         scheduler.open_frame_run();
-        let idle = |scheduler: &Scheduler| {
-            scheduler
-                .shared
-                .slots
-                .iter()
-                .all(|slot| slot.state.running.load(Ordering::Acquire) == 0)
-        };
         for _ in 0..5 {
             let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
                 panic!("refused");
@@ -757,17 +750,10 @@ mod tests {
                 assert!(tries < 60_000, "the run ends and no bit stays");
                 std::thread::sleep(core::time::Duration::from_millis(1));
             }
-            let mut posed = false;
-            scheduler.shared.band_masks[Band::Frame.index()].each_from(
-                0,
-                usize::MAX,
-                crate::queue::Within::All,
-                |at| {
-                    posed |= at == place;
-                    !posed
-                },
+            assert!(
+                !posed(&scheduler, Band::Frame, place),
+                "no bit of the queue of the thread"
             );
-            assert!(!posed, "no bit of the queue of the thread");
             assert!(!scheduler.shared.frame_queued(), "no task of a frame waits");
         }
         // A task of the background between two images: it is not told to give the hand back.
@@ -787,6 +773,15 @@ mod tests {
         }
         assert_eq!(YIELDED.load(Ordering::Acquire), 0, "not told to yield");
         scheduler.close_frame_run();
+    }
+
+    /// Whether no place runs a task now.
+    fn idle(scheduler: &Scheduler) -> bool {
+        scheduler
+            .shared
+            .slots
+            .iter()
+            .all(|slot| slot.state.running.load(Ordering::Acquire) == 0)
     }
 
     /// Whether the bit of `place` is posed in the mask of `band`.
@@ -910,15 +905,8 @@ mod tests {
         assert!(posed(&scheduler, Band::Frame, place), "its halves posted");
         // The worker released empties the shelf, then steals the halves.
         RELEASED.store(1, Ordering::Release);
-        let idle = || {
-            scheduler
-                .shared
-                .slots
-                .iter()
-                .all(|slot| slot.state.running.load(Ordering::Acquire) == 0)
-        };
         wait(
-            &|| me.is_done(first).is_some() && idle(),
+            &|| me.is_done(first).is_some() && idle(&scheduler),
             "the first run ends",
         );
         // The next launch: the bit of its queue, emptied by the worker, leaves the mask.
@@ -926,7 +914,7 @@ mod tests {
             panic!("refused");
         };
         wait(
-            &|| me.is_done(second).is_some() && idle(),
+            &|| me.is_done(second).is_some() && idle(&scheduler),
             "the second run ends",
         );
         assert!(
