@@ -340,8 +340,24 @@ impl<T: Reflected> PairColumn for PairStore<T> {
     ) -> Result<Linked, EcsError> {
         let payload = value_from_source::<T>(payload)?;
         if let Some(rank) = self.find(source, target) {
+            // An ordered link whose key of order changes moves among the siblings of its
+            // target (lot L5, `ordered_relation_keeps_sibling_order`).
+            let moved = match order_of {
+                Some(order_of) if target != EntityHandle::DANGLING => {
+                    let key = order_of(&payload);
+                    let old = self.payloads.get(rank).and_then(|old| order_of(old));
+                    key.filter(|key| Some(*key) != old)
+                        .map(|key| (key, order_of))
+                }
+                _ => None,
+            };
             if let Some(slot) = self.payloads.get_mut(rank) {
                 *slot = payload;
+            }
+            if let Some((key, order_of)) = moved {
+                self.remove_from(Ring::Target, target, rank);
+                let before = self.ordered_place(target, key, order_of);
+                self.insert(Ring::Target, target, rank, before);
             }
             return Ok(Linked::Replaced);
         }

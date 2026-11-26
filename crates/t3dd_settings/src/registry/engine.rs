@@ -1098,7 +1098,9 @@ impl SettingsRegistry {
         let mut snapshot = core::mem::take(&mut prepared.snapshot);
         let mut errors = core::mem::take(&mut prepared.errors);
         let shape = prepared.shape.take();
+        let read_errors = errors.len();
         self.validate_snapshot(layer, &mut snapshot, &mut errors);
+        let mut posed = 0_u32;
         let count = u32::try_from(prepared.changed.len()).unwrap_or(u32::MAX);
         // What depends on the shape of the files is rebuilt only when that shape changed, or
         // when a file of platform or of profiles comes in.
@@ -1131,6 +1133,9 @@ impl SettingsRegistry {
                 Ctx::Common
             }
             FileLayer::User => {
+                // The origin moves in, the former one out with the snapshot, freed off the
+                // frame: nothing allocated.
+                core::mem::swap(&mut self.user_origin, &mut snapshot.origin);
                 // The entries the user wrote and did not save go with the former file: they
                 // are resolved again too.
                 // Each entry taken out leaves on its own to be freed off the frame: no list
@@ -1153,8 +1158,13 @@ impl SettingsRegistry {
                 Ctx::Common
             }
             FileLayer::Session => {
+                // Posed, what an import says: each entry whose value changes the session (one
+                // it did not hold, or held with another value), counted in the same pass.
                 for (key, entry) in snapshot.values.drain(..) {
                     if let Some(slot) = self.session.get_mut(key.index()) {
+                        if slot.as_ref().is_none_or(|held| held.value != entry.value) {
+                            posed = posed.saturating_add(1);
+                        }
                         release_entry(slot.replace(entry), out);
                     }
                 }
@@ -1171,7 +1181,12 @@ impl SettingsRegistry {
                 let Some(ctx) = live else {
                     out.released_sources.push(snapshot);
                     out.released_prepared.push(prepared);
-                    return SwapOutcome { changed: 0, errors };
+                    return SwapOutcome {
+                        changed: 0,
+                        posed,
+                        errors,
+                        read_errors,
+                    };
                 };
                 if let Some(context) = self.context_mut(ctx) {
                     let former = core::mem::replace(&mut context.own, snapshot);
@@ -1206,6 +1221,7 @@ impl SettingsRegistry {
                     code: codes::SHAPE_NOT_COMPILED,
                     at: Default::default(),
                     message: Box::from(SHAPE_NOT_COMPILED_MESSAGE),
+                    key: None,
                 });
             }
             None => {}
@@ -1217,7 +1233,9 @@ impl SettingsRegistry {
         self.drain(Cause::File, invocation, subscribed, out);
         SwapOutcome {
             changed: count,
+            posed,
             errors,
+            read_errors,
         }
     }
 
@@ -1273,6 +1291,7 @@ impl SettingsRegistry {
                     code,
                     at: place,
                     message: Box::from(self.name(key)),
+                    key: Some(key),
                 }),
                 None => {
                     snapshot.values.swap(kept, at);

@@ -1,0 +1,796 @@
+//! The surface of the commands `setting.*`: every one reachable by every surface (C-8), none
+//! sent by a system, the texts of their results marked, their order kept among the global
+//! commands, a write read back.
+
+use std::collections::BTreeSet;
+
+use t3dd_command::{
+    CallTicket, CommandId, Registry, SentCommandSink, Status, StepSink, WorldAccess,
+    catalog_to_openapi, not_sendable, run_sent_erased, unclassified_text_fields,
+};
+use t3dd_command::{StoragePath, StorageRoot};
+use t3dd_reflect::{FieldFlags, Reflected};
+use t3dd_settings::codes;
+use t3dd_settings::commands::SETTING_COMMANDS;
+use t3dd_settings::commands::forms::{
+    CandidateRow, Description, DiffArgs, Exported, GetResult, PendingRow, RefusedEntry,
+    SearchResult, SelectorRow, SetArgs, SettingRow, SettingState, Written,
+};
+
+use crate::host::{Host, Outcome, Start, queued};
+
+/// The project file the surface starts from.
+const PROJECT: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n";
+
+/// The value of `calls.count` the project gives; its default in a build without the files of
+/// the author, which reads no project file.
+const PROJECT_COUNT: &str = if cfg!(feature = "author-files") {
+    "7"
+} else {
+    "4"
+};
+
+/// The commands of `docs/design/reglages.md` §9, `setting.user.save` included, in the order of
+/// their names.
+const SECTION_9_COMMANDS: [&str; 50] = [
+    "setting.clear",
+    "setting.coverage.check",
+    "setting.describe",
+    "setting.diff",
+    "setting.export",
+    "setting.fact.clear",
+    "setting.fact.list",
+    "setting.fact.simulate",
+    "setting.file.check",
+    "setting.file.list",
+    "setting.file.merge",
+    "setting.file.migrate",
+    "setting.file.reload",
+    "setting.get",
+    "setting.get_fingerprint",
+    "setting.get_schema",
+    "setting.import",
+    "setting.list",
+    "setting.machine.check",
+    "setting.pending.list",
+    "setting.platform.clear",
+    "setting.platform.create",
+    "setting.platform.list",
+    "setting.platform.match.clear",
+    "setting.platform.match.set",
+    "setting.platform.order.set",
+    "setting.platform.remove",
+    "setting.platform.set",
+    "setting.profile.check",
+    "setting.profile.clear",
+    "setting.profile.create",
+    "setting.profile.describe",
+    "setting.profile.diff",
+    "setting.profile.list",
+    "setting.profile.remove",
+    "setting.profile.set",
+    "setting.project.clear",
+    "setting.project.set",
+    "setting.save",
+    "setting.schema.generate",
+    "setting.search",
+    "setting.selector.list",
+    "setting.set",
+    "setting.source.list",
+    "setting.user.clear",
+    "setting.user.create",
+    "setting.user.list",
+    "setting.user.remove",
+    "setting.user.save",
+    "setting.user.set",
+];
+
+#[test]
+fn setting_commands_reachable() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(PROJECT),
+        user_place: true,
+        ..Start::default()
+    });
+    let catalog = String::from_utf8(host.commands.catalog().full.clone())?;
+    let openapi = String::from_utf8(catalog_to_openapi(&host.commands.catalog().full)?)?;
+    let mut names = Vec::new();
+    for decl in SETTING_COMMANDS.commands {
+        // The terminal and MCP read the catalogue; UTCP and OpenAPI are drawn from it.
+        assert!(
+            host.commands.find(decl.name).is_some(),
+            "{} registered",
+            decl.name
+        );
+        assert!(
+            catalog.contains(&format!("\"{}\"", decl.name)),
+            "{} in the catalogue",
+            decl.name
+        );
+        assert!(
+            openapi.contains(&format!("/v1/commands/{}", decl.name)),
+            "{} in the OpenAPI form",
+            decl.name
+        );
+        names.push(decl.name);
+    }
+    // Every command of §9, none more, none less.
+    names.sort_unstable();
+    assert_eq!(names, SECTION_9_COMMANDS, "the commands of §9");
+    // Each called with its first example, as the terminal calls it: an answer of the command,
+    // never an unknown command, a refused argument or a fault of the engine.
+    for decl in SETTING_COMMANDS.commands {
+        let Some(example) = decl.examples.first() else {
+            panic!("{} has an example", decl.name);
+        };
+        let envelope = host.run(decl.name, example.args);
+        let code = envelope.error_code();
+        for wrong in [
+            t3dd_command::codes::UNKNOWN_COMMAND,
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            t3dd_command::codes::INTERNAL,
+            t3dd_command::codes::UNAVAILABLE,
+        ] {
+            assert_ne!(code, Some(wrong), "{}: {envelope:?}", decl.name);
+        }
+    }
+    Ok(())
+}
+
+/// A sink of the commands a system sends, that keeps their outcome.
+struct Sink<'r> {
+    registry: &'r Registry,
+    history: t3dd_command::HistoryStore,
+    ids: t3dd_base::IdSource,
+    outcomes: Vec<Status>,
+}
+
+impl SentCommandSink for Sink<'_> {
+    fn registry(&self) -> &Registry {
+        self.registry
+    }
+    fn tick(&self) -> t3dd_base::TickIndex {
+        t3dd_base::TickIndex(0)
+    }
+    fn track(&self) -> t3dd_base::TrackId {
+        t3dd_command::MAIN_TRACK
+    }
+    fn steps(&mut self) -> &mut dyn StepSink {
+        &mut self.history
+    }
+    fn ids(&mut self) -> &mut t3dd_base::IdSource {
+        &mut self.ids
+    }
+    fn next_rank(&mut self) -> u32 {
+        0
+    }
+    fn record(&mut self, _command: CommandId, status: Status) {
+        self.outcomes.push(status);
+    }
+}
+
+#[test]
+fn system_cannot_send_setting_command() -> Outcome {
+    // Every command `setting.*` sent by a system, by the path the commands of a system take
+    // when their type is not known (`run_sent_erased`): the rule of `t3dd_command` refuses each
+    // (the compilation refused for a typed one is proven by the documentation of
+    // `t3dd_settings::commands::commands`).
+    let mut host = Host::new(Start::default());
+    let mut sink = Sink {
+        registry: &host.commands,
+        history: t3dd_command::HistoryStore::new(t3dd_command::HistoryBounds {
+            max_steps: 10,
+            max_bytes: 1 << 16,
+        }),
+        ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(4), 1)?,
+        outcomes: Vec::new(),
+    };
+    for decl in SETTING_COMMANDS.commands {
+        let (Some(args), Some(result)) = (decl.args.default_value, decl.result.default_value)
+        else {
+            return Err(format!("{}: its forms have a starting value", decl.name).into());
+        };
+        let (args, mut result) = (args(), result());
+        let world: &mut dyn WorldAccess = &mut host.lent;
+        sink.outcomes.clear();
+        run_sent_erased(decl, args.as_ref(), result.as_mut(), world, &mut sink);
+        assert_eq!(
+            sink.outcomes,
+            [Status::Failed],
+            "{} sent by a system",
+            decl.name
+        );
+        // What the rule reads: a system sends only a game action or a command of control of
+        // its track, which no command of the settings is. (The sink of a system is told a
+        // status, no error: the code of the refusal cannot be read here.)
+        assert!(
+            decl.scope != t3dd_command::Scope::Track
+                || !matches!(
+                    decl.entry,
+                    t3dd_command::Entry::Play(_) | t3dd_command::Entry::Control(_)
+                ),
+            "{} is sendable by a system",
+            decl.name
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn untyped_setting_command_from_system_refused() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let set = SETTING_COMMANDS
+        .commands
+        .iter()
+        .find(|decl| decl.name == "setting.set")
+        .ok_or("setting.set is declared")?;
+    // A system reaching it by a name read in its data: refused by name.
+    assert_eq!(
+        not_sendable(set).code(),
+        t3dd_command::codes::NOT_SENDABLE_FROM_SYSTEM
+    );
+    let mut sink = Sink {
+        registry: &host.commands,
+        history: t3dd_command::HistoryStore::new(t3dd_command::HistoryBounds {
+            max_steps: 10,
+            max_bytes: 1 << 16,
+        }),
+        ids: t3dd_base::IdSource::new(t3dd_base::SessionSeed(3), 1)?,
+        outcomes: Vec::new(),
+    };
+    let args = SetArgs {
+        name: String::from("calls.count"),
+        value: String::from("9"),
+    };
+    let mut result = Written::default();
+    let world: &mut dyn WorldAccess = &mut host.lent;
+    run_sent_erased(set, &args, &mut result, world, &mut sink);
+    assert_eq!(sink.outcomes, [Status::Failed]);
+    // Nothing was written.
+    let envelope = host.run("setting.get", r#"{"names":["calls.count"]}"#);
+    let states = envelope.result_as::<GetResult>().ok_or("a state")?;
+    assert_eq!(states.states[0].value, "4");
+    Ok(())
+}
+
+/// Whether the field `name` of `T` is marked as coming from data.
+fn untrusted<T: Reflected>(name: &str) -> bool {
+    T::TYPE_DESC
+        .fields
+        .iter()
+        .find(|field| field.name == name)
+        .is_some_and(|field| field.flags.contains(FieldFlags::UNTRUSTED))
+}
+
+/// Every text field of the results of the commands `setting.*`, by the name of the type that
+/// holds it and its own, with whether it is marked untrusted: the marks of every field, read
+/// as the schema reads them (an item of a list or an optional value takes the mark of its
+/// field).
+fn text_marks() -> BTreeSet<(&'static str, &'static str, bool)> {
+    fn visit_type(
+        desc: &'static t3dd_reflect::TypeDesc,
+        out: &mut BTreeSet<(&'static str, &'static str, bool)>,
+        depth: usize,
+    ) {
+        if depth > 32 {
+            return;
+        }
+        let fields: Vec<&'static t3dd_reflect::FieldDesc> = match desc.kind {
+            t3dd_reflect::TypeKind::Struct => desc.fields.iter().collect(),
+            t3dd_reflect::TypeKind::Enum => desc
+                .variants
+                .iter()
+                .flat_map(|variant| variant.fields)
+                .collect(),
+            t3dd_reflect::TypeKind::Tuple | t3dd_reflect::TypeKind::Opaque => {
+                if let Some(item) = desc.item() {
+                    visit_type(item.type_desc(), out, depth + 1);
+                } else if desc.is_wrapper()
+                    && let Some(field) = desc.fields.first()
+                {
+                    visit_type(field.type_desc(), out, depth + 1);
+                }
+                return;
+            }
+        };
+        for field in fields {
+            if matches!(
+                field.item_kind,
+                t3dd_reflect::ValueKind::Text | t3dd_reflect::ValueKind::Name
+            ) {
+                out.insert((
+                    desc.stable_name,
+                    field.name,
+                    field.flags.contains(FieldFlags::UNTRUSTED),
+                ));
+            } else {
+                visit_type(field.type_desc(), out, depth + 1);
+            }
+        }
+    }
+    let mut marks = BTreeSet::new();
+    for decl in SETTING_COMMANDS.commands {
+        visit_type(decl.result, &mut marks, 0);
+    }
+    marks
+}
+
+/// The mark each text field of the results must carry: `true` for what a person or a file
+/// wrote (a value, a path, an entry or a name read from a file, a platform, a user profile),
+/// `false` for what the code of the engine wrote (a name declared, a code, a kind, a moment).
+/// A field added to a result is added here, its mark chosen (`docs/design/reglages.md`,
+/// amendment 18, points 9 and 15).
+const TEXT_MARKS: &[(&str, &str, bool)] = &[
+    ("setting.candidate", "origin", false),
+    ("setting.candidate", "position", true),
+    ("setting.candidate", "value", true),
+    ("setting.conflict", "base", true),
+    ("setting.conflict", "name", true),
+    ("setting.conflict", "ours", true),
+    ("setting.conflict", "section", true),
+    ("setting.conflict", "theirs", true),
+    ("setting.coverage_result", "to_measure", false),
+    ("setting.coverage_row", "lacks", false),
+    ("setting.coverage_row", "name", false),
+    ("setting.description", "default", false),
+    ("setting.description", "default_origin", false),
+    ("setting.description", "default_reads", false),
+    ("setting.description", "description", false),
+    ("setting.description", "group", false),
+    ("setting.description", "kind", false),
+    ("setting.description", "limit_max", true),
+    ("setting.description", "limit_min", true),
+    ("setting.description", "module", false),
+    ("setting.description", "name", false),
+    ("setting.description", "reason", false),
+    ("setting.description", "rebuilds", false),
+    ("setting.description", "renamed_from", false),
+    ("setting.description", "schema", false),
+    ("setting.description", "scope", false),
+    ("setting.description", "since", false),
+    ("setting.description", "sources", false),
+    ("setting.description", "takes_effect", false),
+    ("setting.description", "unit", false),
+    ("setting.description", "writer", false),
+    ("setting.difference", "a", true),
+    ("setting.difference", "b", true),
+    ("setting.difference", "name", true),
+    ("setting.export_result", "written", true),
+    ("setting.exported", "name", false),
+    ("setting.exported", "position", true),
+    ("setting.exported", "value", true),
+    ("setting.fact_row", "name", false),
+    ("setting.fact_row", "provider", false),
+    ("setting.fact_row", "value", true),
+    ("setting.facts_result", "unknown", true),
+    ("setting.file_row", "fingerprint", false),
+    ("setting.file_row", "format", false),
+    ("setting.file_row", "path", true),
+    ("setting.file_row", "source", false),
+    ("setting.file_written", "files", true),
+    ("setting.finding", "code", false),
+    ("setting.finding", "file", true),
+    ("setting.finding", "message", true),
+    ("setting.fingerprint_result", "fingerprint", false),
+    ("setting.fingerprint_result", "names", false),
+    ("setting.get_result", "next", false),
+    ("setting.list_result", "next", false),
+    ("setting.machine_row", "clamped", false),
+    ("setting.machine_row", "machine", false),
+    ("setting.machine_row", "platforms", true),
+    ("setting.merge_result", "written", true),
+    ("setting.migrate_result", "path", true),
+    ("setting.migrated_entry", "from", true),
+    ("setting.migrated_entry", "to", true),
+    ("setting.migrated_entry", "value", true),
+    ("setting.pending_row", "name", false),
+    ("setting.pending_row", "running", true),
+    ("setting.pending_row", "target", true),
+    ("setting.pending_row", "waiting", true),
+    ("setting.pending_row", "waits_for", false),
+    ("setting.platform_row", "file", true),
+    ("setting.platform_row", "limits", true),
+    ("setting.platform_row", "platform", true),
+    ("setting.platform_row", "reasons", true),
+    ("setting.profile_row", "after", true),
+    ("setting.profile_row", "extends", true),
+    ("setting.profile_row", "file", true),
+    ("setting.profile_row", "profile", true),
+    ("setting.profile_row", "selector", false),
+    ("setting.profile_value", "name", false),
+    ("setting.profile_value", "origin", true),
+    ("setting.profile_value", "value", true),
+    ("setting.refused_entry", "code", false),
+    ("setting.refused_entry", "message", true),
+    ("setting.refused_entry", "name", true),
+    ("setting.row", "kind", false),
+    ("setting.row", "name", false),
+    ("setting.row", "source", true),
+    ("setting.row", "unit", false),
+    ("setting.row", "value", true),
+    ("setting.schema_result", "fingerprint", false),
+    ("setting.schema_result", "schema", false),
+    ("setting.schema_written", "fingerprint", false),
+    ("setting.schema_written", "path", true),
+    ("setting.search_hit", "name", false),
+    ("setting.search_hit", "summary", false),
+    ("setting.selector_row", "chooses", false),
+    ("setting.selector_row", "chosen", true),
+    ("setting.selector_row", "departing", true),
+    ("setting.selector_row", "name", false),
+    ("setting.selector_row", "profiles", true),
+    ("setting.selector_row", "source", true),
+    ("setting.state", "derived_reads", false),
+    ("setting.state", "limit", true),
+    ("setting.state", "name", false),
+    ("setting.state", "position", true),
+    ("setting.state", "running", true),
+    ("setting.state", "target", true),
+    ("setting.state", "value", true),
+    ("setting.state", "waits_for", false),
+    ("setting.user_created", "profile", true),
+    ("setting.user_row", "file", true),
+    ("setting.user_row", "profile", true),
+    ("setting.user_saved", "path", true),
+    ("setting.written", "masked_by", true),
+];
+
+#[test]
+fn export_marks_file_texts_untrusted() {
+    for decl in SETTING_COMMANDS.commands {
+        let unclassified = unclassified_text_fields(decl.result);
+        assert!(
+            unclassified.is_empty(),
+            "{}: texts neither trusted nor untrusted: {unclassified:?}",
+            decl.name
+        );
+    }
+    // What a file or a person wrote is never taken for an instruction: a value, an entry of a
+    // file, a name of a user profile or of a platform, what masks a value, where a value comes
+    // from (a platform names it).
+    assert!(untrusted::<Exported>("value"));
+    assert!(untrusted::<Exported>("position"));
+    assert!(untrusted::<SettingRow>("value"));
+    assert!(untrusted::<SettingRow>("source"));
+    assert!(untrusted::<RefusedEntry>("message"));
+    assert!(untrusted::<RefusedEntry>("name"));
+    assert!(untrusted::<Written>("masked_by"));
+    assert!(untrusted::<SettingState>("target"));
+    assert!(untrusted::<t3dd_settings::commands::forms::ProfileValue>(
+        "origin"
+    ));
+    assert!(untrusted::<SettingState>("position"));
+    assert!(untrusted::<CandidateRow>("position"));
+    assert!(untrusted::<PendingRow>("target"));
+    assert!(untrusted::<SelectorRow>("departing"));
+    assert!(untrusted::<SelectorRow>("source"));
+    // Every text field, its mark: not only that it has one.
+    let expected: BTreeSet<(&str, &str, bool)> = TEXT_MARKS.iter().copied().collect();
+    let marks = text_marks();
+    let wrong: Vec<_> = marks.symmetric_difference(&expected).collect();
+    assert!(wrong.is_empty(), "marks not as expected: {wrong:?}");
+}
+
+#[test]
+fn an_optional_name_too_long_is_refused_as_an_argument() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    let set = host.run("setting.set", r#"{"name":"calls.count","value":"6"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    // A name of platform one byte longer than a name holds, given where nothing reads it.
+    let long = "p".repeat(t3dd_base::NAME_KEY_MAX_BYTES + 1);
+    let save = host.run(
+        "setting.save",
+        &format!(r#"{{"names":["calls.count"],"to":"user","platform":"{long}"}}"#),
+    );
+    assert_eq!(
+        save.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{save:?}"
+    );
+    // Nothing done: the value stays in the session.
+    let get = host.run("setting.get", r#"{"names":["calls.count"]}"#);
+    let get = get.result_as::<GetResult>().ok_or("a state")?;
+    assert_eq!(get.states.first().ok_or("one state")?.position, "session");
+    Ok(())
+}
+
+#[test]
+fn a_path_too_long_is_refused_as_an_argument() {
+    let mut host = Host::new(Start::default());
+    let refused = |envelope: &t3dd_command::Envelope| {
+        envelope.error_code() == Some(t3dd_command::codes::INVALID_ARGUMENTS)
+    };
+    // A path as long as a path holds is taken; one character more is refused.
+    let relative = 4096 - "project:".len() - ".json".len();
+    let full = format!("project:{}.json", "a".repeat(relative));
+    assert_eq!(full.len(), 4096);
+    let export = host.run("setting.export", &format!(r#"{{"path":"{full}"}}"#));
+    assert_eq!(export.status, Status::Done, "{export:?}");
+    let long = format!("project:{}.json", "a".repeat(relative + 1));
+    let export = host.run("setting.export", &format!(r#"{{"path":"{long}"}}"#));
+    assert!(refused(&export), "{export:?}");
+    // Within the bound in characters, beyond it in bytes: four bytes a character.
+    let wide = format!("project:{}.json", "\u{1F600}".repeat(1100));
+    assert!(wide.chars().count() < 4096 && wide.len() > 4096);
+    let export = host.run("setting.export", &format!(r#"{{"path":"{wide}"}}"#));
+    assert!(refused(&export), "{export:?}");
+}
+
+#[test]
+fn a_schema_path_too_long_is_refused() {
+    let mut host = Host::new(Start::default());
+    // Within the bound in characters, beyond it in bytes: four bytes a character.
+    let relative = format!("{}.json", "\u{1F600}".repeat(1100));
+    // Not prepared: the job starts, and refuses the path in its first step.
+    let started = host.run(
+        "setting.schema.generate",
+        &format!(r#"{{"path":"{relative}"}}"#),
+    );
+    assert_eq!(started.status, Status::Pending, "{started:?}");
+    host.settle();
+    let generate = host.answer(started.invocation);
+    assert_eq!(
+        generate.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{generate:?}"
+    );
+    // Nothing written where the path, relative to the project, names a file.
+    let path = StoragePath::new(StorageRoot::Project, &relative);
+    assert!(
+        path.is_some_and(|path| host.file(&path).is_none()),
+        "written"
+    );
+}
+
+#[test]
+fn a_source_too_long_is_refused_as_an_argument() {
+    let mut host = Host::new(Start::default());
+    // The field an error names, by its names in the arguments; empty when it names none.
+    let field_of = |diff: &t3dd_command::Envelope| {
+        let mut names = String::new();
+        if let Some(error) = &diff.error
+            && !error.0.field.is_empty()
+            && t3dd_reflect::write_path_names(DiffArgs::TYPE_DESC, &error.0.field, &mut names)
+                .is_err()
+        {
+            names.clear();
+        }
+        names
+    };
+    let diff_of = |host: &mut Host, source: &str| {
+        host.run(
+            "setting.diff",
+            &format!(r#"{{"a":{{"source":"{source}"}},"b":{{"source":"default"}}}}"#),
+        )
+    };
+    // As long as `platform:<name>` holds: past the check of the arguments, refused by the
+    // reading of the source (no platform of that name), which names no field.
+    let full = format!("platform:{}", "p".repeat(t3dd_base::NAME_KEY_MAX_BYTES));
+    assert_eq!(full.len(), 40);
+    let diff = diff_of(&mut host, &full);
+    assert_eq!(
+        diff.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{diff:?}"
+    );
+    assert_eq!(field_of(&diff), "", "{diff:?}");
+    // One character more: refused by the check of the arguments, which names the field.
+    let long = format!("{full}p");
+    let diff = diff_of(&mut host, &long);
+    assert_eq!(
+        diff.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{diff:?}"
+    );
+    assert_eq!(field_of(&diff), "/a/source", "{diff:?}");
+}
+
+#[test]
+fn a_prefix_too_long_is_refused_as_an_argument() {
+    let mut host = Host::new(Start::default());
+    let prefix = "a".repeat(257);
+    let get = host.run("setting.get", &format!(r#"{{"prefix":"{prefix}"}}"#));
+    assert_eq!(
+        get.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{get:?}"
+    );
+}
+
+#[test]
+fn every_error_a_command_answers_is_declared() -> Outcome {
+    let mut host = Host::new(Start {
+        user_place: true,
+        ..Start::default()
+    });
+    // Calls that fail, each for a cause of its own: a name, a value, an address, a source, a
+    // profile, a file.
+    let path = StoragePath::new(StorageRoot::User, "player/broken.json").ok_or("a path")?;
+    if host.storage.write(&path, &[0xff]).is_err() {
+        return Err("the file is written".into());
+    }
+    let failing = [
+        ("setting.describe", r#"{"name":"calls.nope"}"#),
+        ("setting.get", r#"{"names":["calls.count@output:none"]}"#),
+        ("setting.source.list", r#"{"name":"calls.count@99"}"#),
+        ("setting.set", r#"{"name":"calls.count","value":"900"}"#),
+        ("setting.set", r#"{"name":"calls.title","value":""}"#),
+        ("setting.set", r#"{"name":"calls.steps@99","value":"3"}"#),
+        ("setting.user.set", r#"{"name":"calls.title","value":"x"}"#),
+        ("setting.clear", r#"{"names":["calls.steps@99"]}"#),
+        (
+            "setting.profile.diff",
+            r#"{"selector":"calls.tier","a":"x","b":"y"}"#,
+        ),
+        (
+            "setting.fact.simulate",
+            r#"{"facts":[{"name":"cpu.allowed_units","value":"99999999999999999999999"}]}"#,
+        ),
+        ("setting.user.remove", r#"{"profile":"nobody"}"#),
+        ("setting.save", r#"{"names":["calls.count@1"],"to":"user"}"#),
+        (
+            "setting.import",
+            r#"{"values":[],"path":"user:player/broken.json"}"#,
+        ),
+        ("setting.import", r#"{"path":"user:player/broken.json"}"#),
+        (
+            "setting.file.migrate",
+            r#"{"path":"user:player/broken.json"}"#,
+        ),
+        ("setting.export", r#"{"path":"user:player/export.txt"}"#),
+        ("setting.get_fingerprint", r#"{"track":99}"#),
+    ];
+    for (name, args) in failing {
+        let envelope = host.run(name, args);
+        let code = envelope
+            .error_code()
+            .ok_or_else(|| format!("{name} {args}: fails"))?;
+        let decl = SETTING_COMMANDS
+            .commands
+            .iter()
+            .find(|decl| decl.name == name)
+            .ok_or(name)?;
+        let mut declared = decl.errors.iter().chain(t3dd_command::codes::GENERAL);
+        assert!(
+            declared.any(|held| **held == code),
+            "{name} {args}: answers {code}, which it does not declare"
+        );
+    }
+    // A command that writes or removes files may meet an interrupted write that can neither
+    // complete nor roll back: each declares the refusal the storage then gives. Every command
+    // of class `persist` writes in a job, but those answered at their preparation, whose
+    // handler never runs.
+    let answered_at_preparation = [
+        "setting.user.set",
+        "setting.user.clear",
+        "setting.user.create",
+    ];
+    for decl in SETTING_COMMANDS.commands {
+        let writes = decl.entry.effect() == t3dd_command::Effect::Persist
+            && !answered_at_preparation.contains(&decl.name);
+        if writes {
+            assert!(
+                decl.errors
+                    .iter()
+                    .any(|held| **held == t3dd_command::codes::WRITE_TORN),
+                "{}: writes files, does not declare {}",
+                decl.name,
+                t3dd_command::codes::WRITE_TORN
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn setting_order_kept_among_global_commands() -> Outcome {
+    let mut host = Host::new(Start::default());
+    // A write, then a command of another module that turns the module of the setting off,
+    // then a write again: S2 runs them in the order of the main track.
+    let before = queued(host.call("setting.set", r#"{"name":"calls.count","value":"5"}"#));
+    let off = queued(host.call("order.module.disable", "{}"));
+    let after = queued(host.call("setting.set", r#"{"name":"calls.count","value":"6"}"#));
+    host.settle();
+    let before = host.answer(before);
+    let off = host.answer(off);
+    let after = host.answer(after);
+    assert_eq!(before.status, Status::Done, "{before:?}");
+    assert_eq!(off.status, Status::Done, "{off:?}");
+    assert!(
+        !before
+            .warnings
+            .codes()
+            .contains(&codes::warnings::MODULE_OFF)
+    );
+    assert!(
+        after
+            .warnings
+            .codes()
+            .contains(&codes::warnings::MODULE_OFF),
+        "{after:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn set_is_read_back_and_listed() -> Outcome {
+    let mut host = Host::new(Start {
+        project: Some(PROJECT),
+        ..Start::default()
+    });
+    let envelope = host.run("setting.set", r#"{"name":"calls.count","value":"12"}"#);
+    assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+    let written = envelope
+        .result_as::<Written>()
+        .ok_or("the state read back")?;
+    assert_eq!(written.state.value, "12");
+    assert!(written.version.is_some());
+    // Unchanged the second time: no version.
+    let again = host.run("setting.set", r#"{"name":"calls.count","value":"12"}"#);
+    assert_eq!(again.status, Status::Unchanged);
+    // Refused without conversion, with its code.
+    let refused = host.run("setting.set", r#"{"name":"calls.count","value":"\"12\""}"#);
+    assert_eq!(refused.error_code(), Some(codes::WRONG_TYPE), "{refused:?}");
+    let unknown = host.run("setting.set", r#"{"name":"calls.cont","value":"1"}"#);
+    assert_eq!(unknown.error_code(), Some(codes::UNKNOWN));
+    // The provenance says the session wins over the project.
+    let get = host.run("setting.get", r#"{"names":["calls.count"]}"#);
+    let states = get.result_as::<GetResult>().ok_or("states")?;
+    assert_eq!(states.states[0].value, "12");
+    assert_eq!(states.states[0].position, "session");
+    // A dry run plans at S2 and poses nothing.
+    let plan = host.run_dry("setting.set", r#"{"name":"calls.count","value":"30"}"#);
+    assert!(plan.dry_run);
+    let get = host.run("setting.get", r#"{"names":["calls.count"]}"#);
+    assert_eq!(
+        get.result_as::<GetResult>().ok_or("states")?.states[0].value,
+        "12"
+    );
+    // Cleared, the project shows again.
+    let cleared = host.run("setting.clear", r#"{"names":["calls.count"]}"#);
+    assert_eq!(cleared.status, Status::Done);
+    let get = host.run("setting.get", r#"{"names":["calls.count"]}"#);
+    assert_eq!(
+        get.result_as::<GetResult>().ok_or("states")?.states[0].value,
+        PROJECT_COUNT
+    );
+    // The search finds it by its words, at once.
+    let ticket = host.call("setting.search", r#"{"query":"count"}"#);
+    let CallTicket::Ready(found) = ticket else {
+        panic!("a search answers at once");
+    };
+    let hits = found.result_as::<SearchResult>().ok_or("hits")?;
+    assert!(
+        hits.hits.iter().any(|hit| hit.name == "calls.count"),
+        "{hits:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn describe_reads_the_schema_of_each_setting() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let catalog = t3dd_settings::commands::SettingsCatalog::freeze(host.lent.service().registry());
+    let full: serde_json::Value = serde_json::from_slice(&catalog.schema().full)?;
+    for name in [
+        "calls.count",
+        "calls.title",
+        "calls.tier",
+        "setting.list_page_size",
+    ] {
+        let envelope = host.run("setting.describe", &format!(r#"{{"name":"{name}"}}"#));
+        assert_eq!(envelope.status, Status::Done, "{envelope:?}");
+        let description = envelope.result_as::<Description>().ok_or("a description")?;
+        let schema: serde_json::Value = serde_json::from_str(&description.schema)?;
+        assert_eq!(schema, full["$defs"][name], "{name}");
+        assert!(!description.default.is_empty(), "{name}: {description:?}");
+        assert!(
+            !description.default_origin.is_empty(),
+            "{name}: {description:?}"
+        );
+    }
+    Ok(())
+}

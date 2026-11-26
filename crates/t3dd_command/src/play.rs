@@ -312,9 +312,9 @@ pub struct PlayerRow {
     pub late: u64,
 }
 
-/// The players of one world (a resource of the world, `PlayersResource` of the ECS): fixed
-/// capacity, windows of duplicates per (player, source), counters per step. Reserved when the
-/// world is born; copied without allocation.
+/// The players of one world (a resource of the world by itself): fixed capacity, windows of
+/// duplicates per (player, source), counters per step. Reserved when the world is born; copied
+/// without allocation.
 #[derive(Clone, Debug)]
 pub struct PlayerTable {
     rows: Vec<PlayerRow>,

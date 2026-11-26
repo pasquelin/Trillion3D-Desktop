@@ -15,10 +15,10 @@ use std::collections::BTreeSet;
 
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_reflect::NumericRange;
-use t3dd_settings::commands::declare_sets;
+use t3dd_settings::commands::{declaration_lacks, declare_sets};
 use t3dd_settings::{
-    DefaultOrigin, DefaultRule, GroupName, MachineRule, ScalarKind, SettingKey, SettingKind,
-    SettingValue, SettingsBuilder, SettingsRegistry, Shape, TakesEffect, codes, synthetic_machines,
+    DefaultOrigin, MachineRule, ScalarKind, SettingKey, SettingKind, SettingValue, SettingsBuilder,
+    SettingsRegistry, Shape, codes, synthetic_machines,
 };
 
 /// Whether `value`, of `kind`, lies within `range`, as the registry bounds it: a float of 32
@@ -62,74 +62,6 @@ fn within(value: &SettingValue, kind: SettingKind, range: NumericRange) -> Optio
     }
 }
 
-/// The text of an origin.
-fn origin_text(origin: DefaultOrigin) -> &'static str {
-    match origin {
-        DefaultOrigin::Measure(text)
-        | DefaultOrigin::Trillion3d(text)
-        | DefaultOrigin::Standard(text)
-        | DefaultOrigin::Fact(text)
-        | DefaultOrigin::Reasoning(text)
-        | DefaultOrigin::ToMeasure(text) => text,
-    }
-}
-
-/// What the declaration of `key` lacks, the same on every machine.
-fn declaration_lacks(registry: &SettingsRegistry, key: SettingKey) -> Vec<&'static str> {
-    let mut lacks = Vec::new();
-    let index = registry.decl_index();
-    let (Some(decl), Some((set, field)), Some(kind), Some(leaf)) = (
-        index.decl(key),
-        index.location(key),
-        registry.kind(key),
-        registry.field_desc(key),
-    ) else {
-        return vec!["a declaration the registry knows"];
-    };
-    let numeric = matches!(
-        kind.scalar,
-        ScalarKind::Int { .. } | ScalarKind::Float { .. } | ScalarKind::Vector { .. }
-    );
-    if origin_text(decl.origin).trim().is_empty() {
-        lacks.push("the origin of its default");
-    }
-    if numeric && leaf.range.is_none() {
-        lacks.push("bounds");
-    }
-    if (numeric || kind.scalar == ScalarKind::Rate) && leaf.unit.is_none() {
-        lacks.push("a unit");
-    }
-    if leaf.texts.doc().is_none_or(|doc| doc.trim().is_empty()) {
-        lacks.push("a description");
-    }
-    if let GroupName::Named(group) = set.group_of(field)
-        && (group.is_empty() || group.contains('.'))
-    {
-        lacks.push("a group of one segment, or `group = none`");
-    }
-    // A setting fixed by the build is in no file: it has no source to write, and must say
-    // none; any other has one at least.
-    let built = matches!(decl.takes_effect, TakesEffect::Build { .. });
-    if built && decl.sources.has_writable_source() {
-        lacks.push("no source: it is fixed by the build");
-    }
-    if !built && !decl.sources.has_writable_source() {
-        lacks.push("a source besides its default");
-    }
-    let reason = match decl.takes_effect {
-        TakesEffect::NextBoundary => "immediate",
-        TakesEffect::Reload { reason, .. } | TakesEffect::Build { reason } => reason,
-    };
-    if reason.trim().is_empty() {
-        lacks.push("the reason of its moment of effect");
-    }
-    let derived = matches!(decl.default, DefaultRule::Derived { .. });
-    if !derived && decl.machine != MachineRule::None {
-        lacks.push("`machine = none` or a derived default");
-    }
-    lacks
-}
-
 /// What the default of `key` on this machine lacks: to lie within its bounds and its length.
 fn default_lacks(registry: &SettingsRegistry, key: SettingKey) -> Vec<&'static str> {
     let mut lacks = Vec::new();
@@ -163,6 +95,12 @@ fn default_lacks(registry: &SettingsRegistry, key: SettingKey) -> Vec<&'static s
 #[test]
 #[ignore = "run by the settings-coverage step"]
 fn settings_coverage() {
+    // The one rule asks a description only where the texts of the reflection are built in:
+    // this check is built with them, or C-9 would weaken without a word.
+    assert!(
+        t3dd_command::texts_present(),
+        "the coverage of the settings runs with the texts of the reflection (feature `descriptions`)"
+    );
     let mut incomplete = BTreeSet::new();
     let mut checked = BTreeSet::new();
     let mut to_measure = BTreeSet::new();

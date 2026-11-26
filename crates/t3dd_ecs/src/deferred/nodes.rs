@@ -1,0 +1,379 @@
+//! The nodes this design gives to the graph of a step (docs/design/ecs.md §3.8, form R1):
+//! for each point of application, the node of plan (exclusive: a barrier), one node per store
+//! of columns (parallel: each takes its own store), and the node "entities and log"
+//! (exclusive). And the nodes of the step `trim` of the service batch (S5), one per store.
+//! They are compiled without the world, for its identity, and bound like any node: a node of
+//! store takes its share of the storage at the binding. An exclusive node receives the world
+//! as the owned input of its run.
+//!
+//! Without a scheduler (a test, a tool), `World::write_queued_now` plays the same nodes, one
+//! after the other, on the calling thread: the result is the same as in the graph.
+
+use core::any::Any;
+use core::ops::Range;
+use core::sync::atomic::Ordering;
+
+use t3dd_base::{HasErrorCode, ModuleName};
+use t3dd_tasks::{
+    AccessKey, AccessSet, BindError, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec,
+    NodeKind, NodeOrigin, NodeSpec, PlanInput, RunInput, TaskContext, TaskFault, WorkPlan,
+};
+
+use crate::change::WorldVersion;
+use crate::deferred::plan::ApplyReport;
+use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
+use crate::registry::ComponentKey;
+use crate::registry::error::{EcsError, codes};
+use crate::registry::frozen::FrozenTypes;
+
+/// The module the nodes of the world belong to.
+const MODULE: ModuleName = ModuleName("ecs");
+
+/// A point of application in the graph of a step: after the systems of `simulate`, or after
+/// the reactions of `react` (`frame.md` §3.7).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ApplyPoint {
+    /// After the systems of the phase `simulate`.
+    AfterSimulate,
+    /// After the reactions of the phase `react`.
+    AfterReact,
+}
+
+impl ApplyPoint {
+    /// The names of the nodes of this point: plan, store, entities and log.
+    const fn names(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::AfterSimulate => (
+                "ecs.apply.simulate.plan",
+                "ecs.apply.simulate.store",
+                "ecs.apply.simulate.entities",
+            ),
+            Self::AfterReact => (
+                "ecs.apply.react.plan",
+                "ecs.apply.react.store",
+                "ecs.apply.react.entities",
+            ),
+        }
+    }
+}
+
+/// The nodes of one point of application, in their order: the plan, one node per store of
+/// columns, then the entities and the log.
+pub struct ApplyNodes {
+    /// The node of plan (exclusive).
+    pub plan: NodeSpec,
+    /// The nodes of the stores (parallel), one per type with a column.
+    pub stores: Vec<NodeSpec>,
+    /// The node "entities and log" (exclusive).
+    pub entities: NodeSpec,
+}
+
+impl ApplyNodes {
+    /// Appends the nodes to `spec` in their order: the two exclusive nodes are barriers, so
+    /// that every node of store runs after the plan and before the entities and the log.
+    /// Returns the places of the nodes in `spec`.
+    pub fn append_to(self, spec: &mut GraphSpec) -> Range<usize> {
+        let start = spec.nodes.len();
+        spec.nodes.push(self.plan);
+        spec.nodes.extend(self.stores);
+        spec.nodes.push(self.entities);
+        start..spec.nodes.len()
+    }
+}
+
+/// The access key of the store of `key` for the scheduler: the number of the key of type.
+fn store_access(key: ComponentKey) -> AccessKey {
+    AccessKey(u32::from(key.raw()))
+}
+
+/// The nodes of the point of application `point` of the world `world`, of the types `types`:
+/// compiled without the world.
+pub fn apply_nodes(world: WorldId, types: &FrozenTypes, point: ApplyPoint) -> ApplyNodes {
+    let (plan, store, entities) = point.names();
+    let mut plan_node = NodeSpec::new(
+        plan,
+        MODULE,
+        NodeKind::Exclusive(Box::new(PlanNode { world })),
+    );
+    plan_node.origin = NodeOrigin::Template;
+    let stores = store_nodes(types, store, |key| {
+        NodeKind::Parallel(Box::new(StoreNode {
+            world,
+            key,
+            share: None,
+        }))
+    });
+    let mut entities_node = NodeSpec::new(
+        entities,
+        MODULE,
+        NodeKind::Exclusive(Box::new(EntitiesNode { world })),
+    );
+    entities_node.origin = NodeOrigin::Template;
+    ApplyNodes {
+        plan: plan_node,
+        stores,
+        entities: entities_node,
+    }
+}
+
+/// The nodes of the step `trim` (S5) of the service batch of the world `world`: one parallel
+/// node per store of columns, which gives back the emptied chunks of its store past the
+/// reserve (`ecs.chunk.spare_per_column`), by its share. The bytes they give back are summed
+/// in the world, read after the run by `World::take_trimmed_by_nodes`.
+pub struct TrimNodes {
+    /// The nodes, one per store.
+    pub stores: Vec<NodeSpec>,
+}
+
+impl TrimNodes {
+    /// Takes the nodes, to append them to a graph.
+    pub fn take_nodes(&mut self) -> Vec<NodeSpec> {
+        core::mem::take(&mut self.stores)
+    }
+}
+
+/// The nodes of the step `trim` of the world `world`, of the types `types`: compiled without
+/// the world.
+pub fn trim_nodes(world: WorldId, types: &FrozenTypes) -> TrimNodes {
+    let stores = store_nodes(types, "ecs.trim.store", |key| {
+        NodeKind::Parallel(Box::new(TrimNode {
+            world,
+            key,
+            share: None,
+        }))
+    });
+    TrimNodes { stores }
+}
+
+/// One node named `name` per store of columns of `types`, each writing its own store only:
+/// the task `make` gives for its key.
+fn store_nodes(
+    types: &FrozenTypes,
+    name: &'static str,
+    make: impl Fn(ComponentKey) -> NodeKind,
+) -> Vec<NodeSpec> {
+    types
+        .keys()
+        .filter(|key| types.decl(*key).is_ok_and(|decl| decl.has_column()))
+        .map(|key| {
+            let mut node = NodeSpec::new(name, MODULE, make(key));
+            node.access = AccessSet::new().write(store_access(key));
+            node.origin = NodeOrigin::Template;
+            node
+        })
+        .collect()
+}
+
+/// The fault of an error of the world.
+fn fault(error: EcsError) -> TaskFault {
+    TaskFault { code: error.code() }
+}
+
+/// The world of the owned input of a run, checked against the world the node was compiled
+/// for.
+fn world_of(input: &mut dyn RunInput, world: WorldId) -> Result<&mut World, TaskFault> {
+    let found = input
+        .as_any_mut()
+        .downcast_mut::<World>()
+        .ok_or(TaskFault {
+            code: codes::NODE_INPUT_NOT_WORLD,
+        })?;
+    if found.id() != world {
+        return Err(TaskFault {
+            code: codes::RUN_WRONG_WORLD,
+        });
+    }
+    Ok(found)
+}
+
+/// The share of a node of store, taken from the binding of its world.
+fn bind_share(binding: &mut dyn Any, world: WorldId) -> Result<StorageShare, BindError> {
+    let wrong = BindError {
+        code: codes::BIND_WRONG_VALUE,
+    };
+    let binding = binding.downcast_mut::<StorageBinding>().ok_or(wrong)?;
+    if binding.world() != world {
+        return Err(wrong);
+    }
+    Ok(binding.share())
+}
+
+/// The version an exclusive node of a step changes the world at: its own (the base of the
+/// step plus its rank) inside a step.
+fn enter(world: &mut World, ctx: &TaskContext<'_>) -> Result<(), TaskFault> {
+    if world.step().is_some() {
+        world
+            .enter_node(WorldVersion(ctx.version()))
+            .map_err(fault)?;
+    }
+    Ok(())
+}
+
+/// The node of plan.
+struct PlanNode {
+    world: WorldId,
+}
+
+impl ExclusiveTask for PlanNode {
+    fn run(
+        &self,
+        ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let world = world_of(input, self.world)?;
+        enter(world, ctx)?;
+        world.plan_application().map_err(fault)?;
+        Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// The node "entities and log".
+struct EntitiesNode {
+    world: WorldId,
+}
+
+impl ExclusiveTask for EntitiesNode {
+    fn run(
+        &self,
+        ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let world = world_of(input, self.world)?;
+        enter(world, ctx)?;
+        world.finish_application().map_err(fault)?;
+        Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// The node of one store: replays the steps the plan left it, in exclusive mode on its
+/// store, in parallel with the other stores. A plan of one block whose cost is its count of
+/// steps; none when it has none.
+struct StoreNode {
+    world: WorldId,
+    key: ComponentKey,
+    share: Option<StorageShare>,
+}
+
+impl FrameTask for StoreNode {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        let steps = self
+            .share
+            .as_ref()
+            .map_or(0, |share| share.cells.store_steps(self.key));
+        WorkPlan {
+            blocks: u32::from(steps > 0),
+            rows: Some(steps),
+        }
+    }
+
+    fn run(&self, _ctx: &TaskContext<'_>, _blocks: Range<u32>) -> Result<(), TaskFault> {
+        let share = self.share.as_ref().ok_or(TaskFault {
+            code: codes::NODE_NOT_BOUND,
+        })?;
+        share.cells.replay_store(self.key).map_err(fault)
+    }
+
+    fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
+        self.share = Some(bind_share(binding, self.world)?);
+        Ok(())
+    }
+}
+
+/// The node of the step `trim` of one store.
+struct TrimNode {
+    world: WorldId,
+    key: ComponentKey,
+    share: Option<StorageShare>,
+}
+
+impl TrimNode {
+    /// Whether the store has anything to give back. Where memory never returns to the
+    /// system, nothing: a chunk given back would be made again by a later step, and
+    /// `World::trim`, after these nodes, gives back what passes the budget of the memory.
+    fn has_work(&self) -> bool {
+        self.share.as_ref().is_some_and(|share| {
+            let rules = share.cells.rules;
+            rules.facts.returns_to_system
+                && share
+                    .cells
+                    .stores
+                    .has_spare(self.key, rules.chunk_spare_per_column)
+                    // A store that cannot be read now is planned: its run says why.
+                    .unwrap_or(true)
+        })
+    }
+}
+
+impl FrameTask for TrimNode {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: u32::from(self.has_work()),
+            rows: None,
+        }
+    }
+
+    fn run(&self, _ctx: &TaskContext<'_>, _blocks: Range<u32>) -> Result<(), TaskFault> {
+        let share = self.share.as_ref().ok_or(TaskFault {
+            code: codes::NODE_NOT_BOUND,
+        })?;
+        let keep = share.cells.rules.chunk_spare_per_column;
+        let given = share
+            .cells
+            .stores
+            .trim_store(self.key, keep)
+            .map_err(fault)?;
+        share
+            .cells
+            .trimmed_by_nodes
+            .fetch_add(given, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
+        self.share = Some(bind_share(binding, self.world)?);
+        Ok(())
+    }
+}
+
+/// A world is the owned input of the runs of its graphs: an exclusive node receives it.
+impl RunInput for World {
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn step_mark(&self) -> u64 {
+        self.version().0
+    }
+}
+
+impl World {
+    /// What the nodes of the step `trim` gave back since the last call, in bytes: read after
+    /// their run, set back to zero.
+    pub fn take_trimmed_by_nodes(&mut self) -> u64 {
+        self.cells.trimmed_by_nodes.swap(0, Ordering::AcqRel)
+    }
+
+    /// The three nodes of a point of application, one after the other, on this thread: what a
+    /// system run alone and a tool call, with the same result as in the graph.
+    ///
+    /// An application a failed call left unfinished (a store read elsewhere) is ended first.
+    /// Its report and the new one are added; when the call ends in an error, what it applied
+    /// all the same is read by `last_apply_report`.
+    pub fn write_queued_now(&mut self) -> Result<ApplyReport, EcsError> {
+        self.apply.last = ApplyReport::default();
+        let left = self.end_application(false)?;
+        let planned = self.plan_application();
+        let ended = self.end_application(false);
+        let done = left.merged(ended.as_ref().copied().unwrap_or_default());
+        self.apply.last = done;
+        planned?;
+        ended.map(|_| done)
+    }
+
+    /// What the last call of `write_queued_now` applied, the applications it ended included:
+    /// also after a call that ended in an error (a plan stopped on its way), whose report is
+    /// otherwise lost.
+    pub fn last_apply_report(&self) -> &ApplyReport {
+        &self.apply.last
+    }
+}

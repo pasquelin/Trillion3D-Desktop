@@ -10,16 +10,20 @@ use t3dd_base::{NameKey, is_name_segment};
 use t3dd_collections::FastMap;
 use t3dd_reflect::{Reflect, TypeKind, check_bounds_keeping_infinities};
 
+use crate::event::FrozenEvents;
 use crate::identity::IDENTITY_TYPES;
 use crate::registry::decl::{Component, ComponentDecl, ComponentSet, Role, Storage, Tracking};
 use crate::registry::error::EcsError;
 use crate::registry::{ComponentKey, REPLICATION_BUILT, ROLLBACK_BUILT};
+use crate::resource::{FOUNDATION_RESOURCES, FrozenResources, ResourceSet};
 
 /// The types declared so far, set after set, in the order the modules start: the socle's
 /// first.
 #[derive(Clone, Debug)]
 pub struct TypeRegistry {
     sets: Vec<&'static ComponentSet>,
+    /// The resources and events of each module, the foundation's first (lot L5).
+    resource_sets: Vec<&'static ResourceSet>,
 }
 
 impl Default for TypeRegistry {
@@ -33,12 +37,53 @@ impl TypeRegistry {
     pub fn new() -> Self {
         Self {
             sets: vec![&IDENTITY_TYPES],
+            resource_sets: vec![&FOUNDATION_RESOURCES],
         }
     }
 
     /// Declares the types of a module, after those already declared.
     pub fn declare(&mut self, set: &'static ComponentSet) {
         self.sets.push(set);
+    }
+
+    /// Declares the resources and the events of a module, after those already declared.
+    pub fn declare_resources(&mut self, set: &'static ResourceSet) {
+        self.resource_sets.push(set);
+    }
+
+    /// The resources and the events, frozen: each stable name in its module, keys in the
+    /// order of the declarations.
+    fn freeze_resources(&self) -> Result<(FrozenResources, FrozenEvents), EcsError> {
+        let mut resources = Vec::new();
+        let mut events = Vec::new();
+        for set in &self.resource_sets {
+            if !is_name_segment(set.module) {
+                return Err(EcsError::DeclarationRefused {
+                    ty: set.module,
+                    reason: "the name of a module is one segment `[a-z][a-z0-9_]*`",
+                });
+            }
+            let names = set
+                .resources
+                .iter()
+                .map(|decl| decl.desc.stable_name)
+                .chain(set.events.iter().map(|decl| decl.desc.stable_name));
+            for name in names {
+                let in_module = name
+                    .strip_prefix(set.module)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_some_and(|rest| !rest.is_empty());
+                if !in_module {
+                    return Err(EcsError::DeclarationRefused {
+                        ty: name,
+                        reason: "its stable name does not start with the name of its module and a dot",
+                    });
+                }
+            }
+            resources.extend(set.resources.iter().map(|decl| (*decl, set.module)));
+            events.extend(set.events.iter().map(|decl| (*decl, set.module)));
+        }
+        Ok((FrozenResources::new(resources)?, FrozenEvents::new(events)?))
     }
 
     /// Freezes the registry: checks every declaration and gives each type its key, in the
@@ -100,12 +145,15 @@ impl TypeRegistry {
                     .map(|raw| ((entry.decl.ops().type_id)(), ComponentKey(raw)))
             })
             .collect();
+        let (resources, events) = self.freeze_resources()?;
         Ok(FrozenTypes {
             entries,
             by_name,
             names,
             by_type,
             modules,
+            resources,
+            events,
             stamp: NEXT_FREEZE.fetch_add(1, Ordering::Relaxed),
         })
     }
@@ -171,6 +219,28 @@ fn check_declaration(module: &'static str, decl: &'static ComponentDecl) -> Resu
     if decl.predicted && !dense {
         return refused("a predicted type is photographed by columns: it must be dense");
     }
+    // An ordered link keeps its sources by a key of order its payload gives: a link said
+    // ordered without that key would lose its order in silence (amendment 23 point 13).
+    if let Some(relation) = decl.relation {
+        let keyed = decl.ops().order_of.is_some();
+        if relation.ordered && !keyed {
+            return refused(
+                "an ordered link needs a key of order of its payload: declare it with `with_ordered_relation`",
+            );
+        }
+        if !relation.ordered && keyed {
+            return refused("a link with a key of order is ordered: its declaration must say so");
+        }
+        // A key read in a value of another type is never found in the payload: the sources
+        // would keep the order of their links, in silence.
+        let own_type = decl
+            .ops()
+            .order_type
+            .is_none_or(|order_type| order_type() == (decl.ops().type_id)());
+        if !own_type {
+            return refused("the key of order must be the type of the component itself");
+        }
+    }
     if decl.group_key {
         if !dense {
             return refused("a group key orders the rows of an archetype: it must be dense");
@@ -232,6 +302,10 @@ pub struct FrozenTypes {
     names: FastMap<&'static str, ComponentKey>,
     by_type: FastMap<TypeId, ComponentKey>,
     modules: Vec<&'static str>,
+    /// The resources, by key.
+    resources: FrozenResources,
+    /// The events, by key.
+    events: FrozenEvents,
     /// The number of this freeze.
     stamp: u64,
 }
@@ -296,6 +370,16 @@ impl FrozenTypes {
     /// The modules that declared types, in their order.
     pub fn modules(&self) -> &[&'static str] {
         &self.modules
+    }
+
+    /// The resources of the build.
+    pub fn resources(&self) -> &FrozenResources {
+        &self.resources
+    }
+
+    /// The events of the build.
+    pub fn events(&self) -> &FrozenEvents {
+        &self.events
     }
 
     /// The key of the type named `stable_name`, by its stable name or a former name, in one
@@ -389,6 +473,7 @@ mod tests {
             returns_to_system: true,
             memory_budget_bytes: 8 << 30,
             max_backlog_ticks: 16,
+            step_nanos: 8_333_333,
         };
         World::new(&registry.freeze()?, &EcsRules::with_rules(facts))
     }

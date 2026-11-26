@@ -167,7 +167,7 @@ pub(crate) struct CommandAttrs {
     pub(crate) undo: Option<At<UndoWord>>,
     pub(crate) play: Option<At<PlayWord>>,
     pub(crate) rate: Option<At<u32>>,
-    pub(crate) errors: Option<Vec<Path>>,
+    pub(crate) errors: Option<ErrorsAttr>,
     pub(crate) examples: Vec<ExampleAttr>,
     pub(crate) requires: Option<Vec<Ident>>,
     pub(crate) when_module_off: Option<ModuleOffWord>,
@@ -306,6 +306,14 @@ fn paths_list(meta: &ParseNestedMeta) -> syn::Result<Vec<Path>> {
     Ok(paths.into_iter().collect())
 }
 
+/// The codes a command declares it may answer with.
+pub(crate) enum ErrorsAttr {
+    /// `errors(code, …)`: the statics of the codes, one by one.
+    Codes(Vec<Path>),
+    /// `errors = FAMILY`: the path of a constant `&[&ErrorCode]`.
+    Family(Path),
+}
+
 /// Reads `(<word>, …)`: the capabilities a command requires.
 fn words_list(meta: &ParseNestedMeta) -> syn::Result<Vec<Ident>> {
     let mut words = Vec::new();
@@ -430,7 +438,21 @@ impl CommandAttrs {
         } else if path.is_ident("rate") {
             set_once(&mut self.rate, rate_value(meta)?, meta)
         } else if path.is_ident("errors") {
-            set_once(&mut self.errors, paths_list(meta)?, meta)
+            // `errors = FAMILY`: a constant `&[&ErrorCode]` written once for the commands that
+            // share it; `errors(code, …)`: the codes one by one.
+            let errors = if meta.input.peek(Token![=]) {
+                let family = meta.value()?.call(Path::parse_mod_style).map_err(|error| {
+                    syn::Error::new(
+                        error.span(),
+                        "a family of codes is the path of a constant `&[&ErrorCode]`: \
+                         `errors = FAMILY`",
+                    )
+                })?;
+                ErrorsAttr::Family(family)
+            } else {
+                ErrorsAttr::Codes(paths_list(meta)?)
+            };
+            set_once(&mut self.errors, errors, meta)
         } else if path.is_ident("example") {
             self.examples.push(example_value(meta)?);
             Ok(())

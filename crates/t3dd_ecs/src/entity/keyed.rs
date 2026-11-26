@@ -12,7 +12,7 @@ use t3dd_reflect::{Reflect, Reflected};
 use crate::entity::EntityHandle;
 use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
 use crate::registry::decl::BundleValue;
-use crate::registry::detached::value_from_source;
+use crate::registry::detached::{DetachedColumn, DetachedVec, value_from_source};
 use crate::registry::error::EcsError;
 
 /// What the world calls on a keyed store, without knowing its type.
@@ -34,6 +34,21 @@ pub(crate) trait KeyedColumn: Any + Send + Sync {
     fn value_mut(&mut self, entity: EntityHandle) -> Option<&mut dyn Reflect>;
     /// The count of values.
     fn len(&self) -> usize;
+    /// Gives `entity` the row `source` of the detached column `from` (of `T`), the last row
+    /// of `from` taking its place there; returns whether it replaced one.
+    fn insert_detached(
+        &mut self,
+        entity: EntityHandle,
+        from: &mut dyn DetachedColumn,
+        source: u32,
+    ) -> Result<bool, EcsError>;
+    /// Takes the value of `entity` out into the detached column `out` (of `T`), last; returns
+    /// whether it had one.
+    fn take_into(
+        &mut self,
+        entity: EntityHandle,
+        out: &mut dyn DetachedColumn,
+    ) -> Result<bool, EcsError>;
     /// Gives back the index pages left empty and the spare room of the dense array; returns
     /// the bytes given back.
     fn trim(&mut self) -> u64;
@@ -82,6 +97,17 @@ impl<T: Reflected> KeyedStore<T> {
         self.dense.push((entity, value));
         Ok(false)
     }
+
+    /// Takes the value of `entity` out, the last value taking its place in the dense array.
+    fn take(&mut self, entity: EntityHandle) -> Option<T> {
+        let rank = self.rank(entity)?;
+        let (_, value) = self.dense.swap_remove(rank);
+        self.index.set(entity.raw().index(), 0);
+        if let (Some(&(moved, _)), Some(entry)) = (self.dense.get(rank), entry_of_rank(rank)) {
+            self.index.set(moved.raw().index(), entry);
+        }
+        Some(value)
+    }
 }
 
 impl<T: Reflected> KeyedColumn for KeyedStore<T> {
@@ -107,15 +133,20 @@ impl<T: Reflected> KeyedColumn for KeyedStore<T> {
     }
 
     fn remove(&mut self, entity: EntityHandle) -> bool {
-        let Some(rank) = self.rank(entity) else {
-            return false;
+        self.take(entity).is_some()
+    }
+
+    fn take_into(
+        &mut self,
+        entity: EntityHandle,
+        out: &mut dyn DetachedColumn,
+    ) -> Result<bool, EcsError> {
+        let out = DetachedVec::<T>::of(out)?;
+        let Some(value) = self.take(entity) else {
+            return Ok(false);
         };
-        drop(self.dense.swap_remove(rank));
-        self.index.set(entity.raw().index(), 0);
-        if let (Some(&(moved, _)), Some(entry)) = (self.dense.get(rank), entry_of_rank(rank)) {
-            self.index.set(moved.raw().index(), entry);
-        }
-        true
+        out.push_row(value)?;
+        Ok(true)
     }
 
     fn value(&self, entity: EntityHandle) -> Option<&dyn Reflect> {
@@ -132,6 +163,16 @@ impl<T: Reflected> KeyedColumn for KeyedStore<T> {
 
     fn len(&self) -> usize {
         self.dense.len()
+    }
+
+    fn insert_detached(
+        &mut self,
+        entity: EntityHandle,
+        from: &mut dyn DetachedColumn,
+        source: u32,
+    ) -> Result<bool, EcsError> {
+        let value = DetachedVec::<T>::of(from)?.take_row(source)?;
+        self.put(entity, value)
     }
 
     fn trim(&mut self) -> u64 {

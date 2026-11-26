@@ -98,7 +98,7 @@
 //! | `scope = track` or `global` | `track` when not said; only a `track` command is sent by a system |
 //! | `title = "key"` | the key of text of its label; its name when not said |
 //! | `example(args = "…", result = "…")` | one call at least, repeated for more; `result` when it is deterministic |
-//! | `errors(path, …)` | the codes it may answer with besides the general ones: statics declared by `error_code!` |
+//! | `errors(path, …)`, `errors = FAMILY` | the codes it may answer with besides the general ones: statics declared by `error_code!`, one by one, or a constant `&[&ErrorCode]` several commands share |
 //! | `undo = none`, `step` or `recoverable` | `none` when not said |
 //! | `requires(gpu, window, editor, document_open, audio_device)` | the capabilities of the host it needs |
 //! | `when_module_off = refuse` or `allow` | `refuse` when not said |

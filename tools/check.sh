@@ -50,7 +50,7 @@ export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit.
-default_steps="fmt clippy clippy-all-features test test-all-features doc profiling-full command-parity conformity deny crate-graph math-api release"
+default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity conformity deny crate-graph math-api release"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target` and
 # `mobile-targets` each in a job of its own in the CI, `bench` never in the CI (see the
@@ -143,6 +143,15 @@ profiling_full() {
         --features p0-profilage/instrumentation \
         && cargo test --package t3dd_profiling --package p0-profilage \
             --features p0-profilage/instrumentation
+}
+
+# Lints, then tests, the settings as a shipped game builds them: without their default
+# features, so without the files of the author. The other steps build every crate with its
+# default features or with all of them: the code and the tests written for that build
+# (`#[cfg(not(feature = "author-files"))]`) would never be checked.
+settings_no_default() {
+    cargo clippy --package t3dd_settings --no-default-features --all-targets \
+        && cargo test --package t3dd_settings --no-default-features
 }
 
 # Runs the ignored test of the package `$1` whose whole path is `$2`, alone, and fails
@@ -252,6 +261,10 @@ step() {
             description="tests, every feature permitted on this system on, without xtask"
             shown="cargo test --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument)"
             set -- with_permitted_features cargo test --workspace --exclude xtask ;;
+        settings-no-default)
+            description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author)"
+            shown="cargo clippy --all-targets, then cargo test, --package t3dd_settings --no-default-features"
+            set -- settings_no_default ;;
         doc)
             description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"
             shown="cargo doc --workspace --no-deps \$(cargo xtask call dev.features.list --result-text argument)"

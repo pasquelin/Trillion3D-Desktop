@@ -249,6 +249,18 @@ impl AuthorReading<'_, '_> {
         self.errors.push(error);
     }
 
+    /// An error of the entry of `key`.
+    fn entry_error(
+        &mut self,
+        key: SettingKey,
+        code: t3dd_base::ErrorCode,
+        span: TextSpan,
+        message: impl Into<Box<str>>,
+    ) {
+        let error = self.lines.entry_error(key, code, span, message);
+        self.errors.push(error);
+    }
+
     /// The place of the key `name` of `table`, or of `fallback`.
     fn key_place(&self, table: &dyn TableLike, name: &str, fallback: TextSpan) -> TextSpan {
         match table.key(name).and_then(Key::span) {
@@ -260,7 +272,7 @@ impl AuthorReading<'_, '_> {
     /// Reads the value of `key` from `node`.
     fn value(&mut self, key: SettingKey, node: Node<'_>) -> Option<EntryValue> {
         if let Err((span, message)) = node.check(self.max_depth) {
-            self.error(codes::WRONG_TYPE, span, message);
+            self.entry_error(key, codes::WRONG_TYPE, span, message);
             return None;
         }
         let emit = |out: &mut EventSink<'_>| node.emit(out);
@@ -273,7 +285,7 @@ impl AuthorReading<'_, '_> {
         let mut errors = Vec::new();
         let read = self.values.read(key, &syntax, &mut errors);
         for error in errors {
-            self.error(error.code, error.span, error.message);
+            self.entry_error(key, error.code, error.span, error.message);
         }
         read
     }
@@ -329,7 +341,7 @@ impl AuthorReading<'_, '_> {
             if let Some(decl) = self.values.index().decl(key)
                 && let Some((code, message)) = source_refusal(name, decl, self.source)
             {
-                self.error(code, span, message);
+                self.entry_error(key, code, span, message);
                 continue;
             }
             if let Some(selectors) = selectors
@@ -340,7 +352,7 @@ impl AuthorReading<'_, '_> {
                 } else {
                     format!("`{name}` is a selector: its choice goes in [select]")
                 };
-                self.error(codes::FILE_INVALID, span, message);
+                self.entry_error(key, codes::FILE_INVALID, span, message);
                 continue;
             }
             if let Some(value) = self.value(key, node) {
@@ -560,16 +572,23 @@ impl AuthorReading<'_, '_> {
     }
 
     /// Refuses every key of a table of bounds but `min` and `max`; whether all were.
-    fn only_bounds(&mut self, bounds: &dyn TableLike, fallback: TextSpan) -> bool {
+    fn only_bounds(
+        &mut self,
+        bounds: &dyn TableLike,
+        fallback: TextSpan,
+        setting: Option<SettingKey>,
+    ) -> bool {
         let mut clean = true;
         for (key, _) in bounds.iter() {
             if key != MIN && key != MAX {
                 let span = self.key_place(bounds, key, fallback);
-                self.error(
-                    codes::FILE_INVALID,
-                    span,
-                    format!("`{key}` is no bound: a bound is `min` or `max`"),
-                );
+                let message = format!("`{key}` is no bound: a bound is `min` or `max`");
+                match setting {
+                    Some(setting) => {
+                        self.entry_error(setting, codes::FILE_INVALID, span, message);
+                    }
+                    None => self.error(codes::FILE_INVALID, span, message),
+                }
                 clean = false;
             }
         }
@@ -590,7 +609,7 @@ impl AuthorReading<'_, '_> {
             let test = match table_like(child) {
                 Some(bounds) => {
                     // A condition with a bound refused is refused whole: never half applied.
-                    let mut whole = self.only_bounds(bounds, child.span());
+                    let mut whole = self.only_bounds(bounds, child.span(), None);
                     let mut bound = |which: &str| match bounds.get(which).and_then(Node::of) {
                         Some(node) => {
                             let read = self.bound(node);
@@ -642,7 +661,8 @@ impl AuthorReading<'_, '_> {
                     )
             });
             if !numeric {
-                self.error(
+                self.entry_error(
+                    key,
                     codes::WRONG_TYPE,
                     span,
                     format!("`{name}` is not one number: a limit of the device bounds a number"),
@@ -650,7 +670,8 @@ impl AuthorReading<'_, '_> {
                 continue;
             }
             let Some(bounds) = table_like(child) else {
-                self.error(
+                self.entry_error(
+                    key,
                     codes::FILE_INVALID,
                     span,
                     "a limit is `{ min = …, max = … }`",
@@ -658,11 +679,12 @@ impl AuthorReading<'_, '_> {
                 continue;
             };
             // A limit with a bound refused is refused whole: never half applied.
-            let mut whole = self.only_bounds(bounds, child.span());
+            let mut whole = self.only_bounds(bounds, child.span(), Some(key));
             let mut bound = |which: &str| {
                 let node = bounds.get(which).and_then(Node::of)?;
                 if node.as_str() == Some(AUTO) {
-                    self.error(
+                    self.entry_error(
+                        key,
                         codes::FILE_INVALID,
                         node.span(),
                         "a limit is a value: `auto` is the rule of a default, no bound",
@@ -1011,6 +1033,7 @@ fn section_table<'d>(
                         "the section `{section}` is written inline (`{part} = {{ … }}`): write it as a table [{section}] to edit it"
                     )
                     .into_boxed_str(),
+                    key: None,
                 }));
             }
         }

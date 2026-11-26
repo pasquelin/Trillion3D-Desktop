@@ -6,6 +6,7 @@ use core::any::{Any, TypeId};
 use t3dd_alloc::MemoryAccount;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
+use crate::deferred::values::{ValueQueue, value_queue_cloned_for, value_queue_for};
 use crate::entity::keyed::{KeyedColumn, keyed_column_for};
 use crate::entity::pairs::{PairColumn, pair_column_for};
 use crate::registry::detached::{DetachedColumn, detached_cloned_for, detached_moved_for};
@@ -71,7 +72,8 @@ pub struct RelationDecl {
     /// The rule when the target is destroyed.
     pub on_target_destroyed: OnTargetDestroyed,
     /// Whether the sources of a target are kept in the order of the key of their payload,
-    /// then in the order they were linked.
+    /// then in the order they were linked. Only `with_ordered_relation` gives that key: a
+    /// link said ordered through `with_relation` is refused when the types are frozen.
     pub ordered: bool,
 }
 
@@ -131,6 +133,9 @@ pub(crate) struct ComponentOps {
     pub(crate) keyed: fn(u32, MemoryAccount) -> Box<dyn KeyedColumn>,
     /// A store of pairs, for a type of link.
     pub(crate) pairs: fn(u32, MemoryAccount) -> Box<dyn PairColumn>,
+    /// The queue of the values of the type a deferred writer records (docs/design/ecs.md
+    /// §3.8), made in its lane at its first use.
+    pub(crate) queue: fn() -> Box<dyn ValueQueue>,
     /// A column outside any archetype.
     pub(crate) detached: fn() -> Box<dyn DetachedColumn>,
     /// The value of the group key, from a value of the type behind `Any`.
@@ -139,6 +144,8 @@ pub(crate) struct ComponentOps {
     pub(crate) group_type: Option<fn() -> TypeId>,
     /// The key of order of a payload, for an ordered link.
     pub(crate) order_of: Option<fn(&dyn Any) -> Option<u32>>,
+    /// The type the key of order is read in, to check it is the type itself.
+    pub(crate) order_type: Option<fn() -> TypeId>,
 }
 
 /// The declaration of a type of component (docs/design/ecs.md §3.4): its reflection, where
@@ -175,13 +182,20 @@ impl ComponentDecl {
     /// them (`EcsError::NotCopyable`): a type of role `authored` is declared by
     /// `of_cloneable`.
     pub const fn of<T: Reflected>() -> Self {
-        Self::with_ops(T::TYPE_DESC, ops_of::<T>(detached_moved_for::<T>))
+        Self::with_ops(
+            T::TYPE_DESC,
+            ops_of::<T>(detached_moved_for::<T>, value_queue_for::<T>),
+        )
     }
 
     /// The declaration of `T`, whose detached column copies rows (`Clone`): what the
-    /// derivation writes for a type of role `authored`.
+    /// derivation writes for a type of role `authored`. Its values recorded by a deferred
+    /// writer copy too (a creation of many entities from one model).
     pub const fn of_cloneable<T: Reflected + Clone>() -> Self {
-        Self::with_ops(T::TYPE_DESC, ops_of::<T>(detached_cloned_for::<T>))
+        Self::with_ops(
+            T::TYPE_DESC,
+            ops_of::<T>(detached_cloned_for::<T>, value_queue_cloned_for::<T>),
+        )
     }
 
     /// The parts every declaration starts from.
@@ -267,6 +281,7 @@ impl ComponentDecl {
     ) -> Self {
         let mut ops = self.ops;
         ops.order_of = Some(order_key_of::<T>);
+        ops.order_type = Some(TypeId::of::<T>);
         Self {
             relation: Some(RelationDecl {
                 targets,
@@ -330,18 +345,23 @@ impl core::fmt::Debug for ComponentDecl {
     }
 }
 
-/// The functions of `T`, with the detached column given.
-const fn ops_of<T: Reflected>(detached: fn() -> Box<dyn DetachedColumn>) -> ComponentOps {
+/// The functions of `T`, with the detached column and the queue of values given.
+const fn ops_of<T: Reflected>(
+    detached: fn() -> Box<dyn DetachedColumn>,
+    queue: fn() -> Box<dyn ValueQueue>,
+) -> ComponentOps {
     ComponentOps {
         type_id: TypeId::of::<T>,
         size: size_of::<T>(),
         column: column_for::<T>,
         keyed: keyed_column_for::<T>,
         pairs: pair_column_for::<T>,
+        queue,
         detached,
         group_of: None,
         group_type: None,
         order_of: None,
+        order_type: None,
     }
 }
 
