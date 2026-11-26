@@ -55,7 +55,7 @@ uns sur le code en cours des autres.
 - Tu **committes sur ta branche**, par petits commits cohérents, avec le format de message
   des conventions (`P1(ecs): add archetype storage`). Tu ne committes que là : sur la
   branche de ton lot.
-- Tu ne committes jamais sur `develop` ni sur `main`. Tu ne fusionnes rien. Tu ne pousses
+- Tu ne committes jamais sur `develop` ni sur `main`. Tu ne fusionnes rien vers `develop` ni vers `main`. Fusionner `develop` dans ta branche de lot, quand l'agent qui t'a lancé te le demande (pour prendre un amendement), est permis. Tu ne pousses
   rien. Tu ne réécris pas l'historique. La fusion vers `develop` attend la relecture
   complète et la relecture de conformité ; c'est l'agent qui t'a lancé qui la fait
   (DEC-079, DEC-089).
