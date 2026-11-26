@@ -585,13 +585,10 @@ impl Shared {
     #[inline]
     pub(crate) fn frame_queued(&self) -> bool {
         let urgent = !self.band_masks[Band::Urgent.index()].is_empty(Ordering::Acquire);
-        // The mask of `Frame` is read only when that of `Urgent` is empty: `None`, not read.
-        let frame = if urgent {
-            None
-        } else {
-            Some(!self.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire))
-        };
-        if (urgent || frame == Some(true)) && self.runs_open.load(Ordering::Acquire) > 0 {
+        // The mask of `Frame` is read only when that of `Urgent` is empty; unread, it counts
+        // as marked, and is walked between runs.
+        let marked = urgent || !self.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire);
+        if marked && self.runs_open.load(Ordering::Acquire) > 0 {
             return true;
         }
         let shelves = [Band::Urgent, Band::Frame]
@@ -599,7 +596,7 @@ impl Shared {
             .any(|band| !self.globals.is_empty(crate::queue::Shelf::Band(*band)));
         shelves
             || (urgent && take::queues_hold(self, Band::Urgent, 1))
-            || (frame != Some(false) && take::queues_hold(self, Band::Frame, 1))
+            || (marked && take::queues_hold(self, Band::Frame, 1))
     }
 
     /// Whether a task of a frame waits, the queue behind each bit of the masks read: what a
