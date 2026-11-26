@@ -227,15 +227,14 @@ impl Scheduler {
             .enumerate()
             .map(|(rank, (node, state))| {
                 let rank = u32::try_from(rank).unwrap_or(u32::MAX);
-                // The plan of a parallel node, its blocks and rows read at once, as its last
-                // planning posed them; none otherwise, nor when it planned nothing: its batch
-                // is then of a plan gone.
-                let plan = match node.task {
+                // The plan of a parallel node and its batch, read at once, as its last
+                // planning posed them; none otherwise, nor when it planned nothing.
+                let (plan, batch) = match node.task {
                     NodeTask::Parallel(_) => state.plan(),
-                    NodeTask::Exclusive(_) | NodeTask::Milestone => super::body::NO_PLAN,
+                    NodeTask::Exclusive(_) | NodeTask::Milestone => (super::body::NO_PLAN, 0),
                 };
                 let (plan_blocks, plan_rows, batch_blocks) = if plan.blocks > 0 {
-                    (plan.blocks, plan.rows, state.batch.load(Ordering::Relaxed))
+                    (plan.blocks, plan.rows, batch)
                 } else {
                     (0, None, 0)
                 };

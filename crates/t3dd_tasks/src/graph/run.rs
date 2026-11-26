@@ -41,6 +41,10 @@ use crate::queue::{Band, HALF_WORD, Shelf, TaskRef};
 /// The most blocks of a node in one run: the 16 bits of a range of a reference of a task.
 pub const MOST_BLOCKS: u32 = (1 << 16) - 1;
 
+/// The most rows a plan gives: one value of 32 bits is kept to say rows not given. A plan
+/// past it, as one past `MOST_BLOCKS`, fails the run (`task.graph_too_large`).
+pub const MOST_ROWS: u32 = u32::MAX - 1;
+
 /// The base of versions of a track (§3.7): the version of a node is the base plus its rank;
 /// each step adds the number of nodes of the graph.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord, Default)]
@@ -1123,9 +1127,8 @@ impl<'a> Exec<'a> {
             .as_ref()
             .is_some_and(|presence| !presence.is_present());
         if self.failed() || absent || state.suspended.load(Ordering::Relaxed) {
-            // No plan in this run, as `task.graph.get` reads it: the one of a run gone is not
-            // shown as this one's.
-            state.set_plan(NO_PLAN);
+            // No plan in this run (the rule: `NO_PLAN`).
+            state.set_plan(NO_PLAN, 0);
             self.end_node(node, false);
             return;
         }
@@ -1156,7 +1159,11 @@ impl<'a> Exec<'a> {
                 // the spot, the run goes on or fails by the origin of the node.
                 let planned = match std::panic::catch_unwind(AssertUnwindSafe(|| task.plan(&input)))
                 {
-                    Ok(plan) if plan.blocks > MOST_BLOCKS => {
+                    // Past the bounds of the word of a plan: refused, the run fails.
+                    Ok(plan)
+                        if plan.blocks > MOST_BLOCKS
+                            || plan.rows.is_some_and(|rows| rows > MOST_ROWS) =>
+                    {
                         self.fail(node, codes::GRAPH_TOO_LARGE);
                         None
                     }
@@ -1167,18 +1174,14 @@ impl<'a> Exec<'a> {
                     }
                 };
                 let Some(plan) = planned else {
-                    // A plan of nothing, refused or panicked is no plan of this run, as
-                    // `task.graph.get` reads it.
-                    state.set_plan(NO_PLAN);
+                    // No plan in this run (the rule: `NO_PLAN`).
+                    state.set_plan(NO_PLAN, 0);
                     self.end_node(node, false);
                     return;
                 };
-                // Its blocks and rows in one word, so that a reading never mixes two plans;
-                // the batch from the same plan, given rather than read again.
-                state.set_plan(plan);
-                state
-                    .batch
-                    .store(self.batch_size(node, plan, participants), Ordering::Relaxed);
+                // The plan and its batch in one word, written once: a reading never mixes a
+                // plan with another, nor with the batch of another.
+                state.set_plan(plan, self.batch_size(node, plan, participants));
                 state.unclaimed.store(plan.blocks, Ordering::Relaxed);
                 state.units_left.store(plan.blocks, Ordering::Release);
                 (
@@ -1269,11 +1272,13 @@ impl<'a> Exec<'a> {
             return None;
         };
         if spec.affinity.is_none() {
-            let batch = state.batch.load(Ordering::Relaxed).max(1);
+            // The plan of this run and its batch, one read of their word.
+            let (plan, batch) = state.plan();
+            let batch = batch.max(1);
             let seed = self.tunables.shuffle();
             // Each half given away decides its wake alone: a fresh gather per half, its
-            // threshold and the plan of this run read once, and only when the range is cut.
-            let mut fresh: Option<(Gather, WorkPlan)> = None;
+            // threshold read once, and only when the range is cut.
+            let mut fresh: Option<Gather> = None;
             while end - start > batch {
                 let mid = start + (end - start).div_ceil(2);
                 let upper_kept = seed.is_some_and(|seed| mix(seed ^ u64::from(start)) & 1 == 1);
@@ -1282,8 +1287,8 @@ impl<'a> Exec<'a> {
                 } else {
                     ((start, mid), (mid, end))
                 };
-                let (mut gather, plan) = *fresh
-                    .get_or_insert_with(|| (Gather::new(self.shared, self.tunables), state.plan()));
+                let mut gather =
+                    *fresh.get_or_insert_with(|| Gather::new(self.shared, self.tunables));
                 let wake = gather.wake_for(self.estimate(node, given.1 - given.0, plan));
                 self.post_or_spill(
                     GraphWork::Node {
@@ -1430,10 +1435,13 @@ impl<'a> Exec<'a> {
                 );
             }
         }
-        let WorkPlan {
-            blocks: total,
-            rows: Some(rows),
-        } = state.plan()
+        let (
+            WorkPlan {
+                blocks: total,
+                rows: Some(rows),
+            },
+            _,
+        ) = state.plan()
         else {
             return;
         };
@@ -1680,16 +1688,14 @@ impl<'a> Exec<'a> {
         // here, once per node and per run, read off the frame.
         // Timed or not as the run read `task.node_timing` at its start, for all of it.
         let timed = run.timed.load(Ordering::Relaxed);
-        run.last_timed.store(timed, Ordering::Relaxed);
         for state in body.state.iter() {
             let ran = state.batches.swap(0, Ordering::Relaxed);
             batches = batches.saturating_add(ran);
             overruns = overruns.saturating_add(state.overruns_run.swap(0, Ordering::Relaxed));
             state.last_batches.store(ran, Ordering::Relaxed);
             if ran == 0 {
-                // No batch in this run — a node past the barrier of an `EndRun`, which never
-                // came to plan — so no plan of a run gone is shown as this one's.
-                state.set_plan(NO_PLAN);
+                // No batch in this run: no plan of it (the rule: `NO_PLAN`).
+                state.set_plan(NO_PLAN, 0);
             }
             // Only a timed run adds to the sum, and its end takes it back to zero: a run not
             // timed finds it at zero and leaves it there.

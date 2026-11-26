@@ -133,9 +133,11 @@ impl ModulePresence {
 /// The work of a parallel node in a run (§3.7, §3.20).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct WorkPlan {
-    /// The blocks of this run; 0: nothing to do, the node ends on the spot.
+    /// The blocks of this run; 0: nothing to do, the node ends on the spot. Past
+    /// `MOST_BLOCKS`, the run fails (`task.graph_too_large`).
     pub blocks: u32,
-    /// The rows occupied, when known: what the cost learnt per row is multiplied by.
+    /// The rows occupied, when known: what the cost learnt per row is multiplied by. Past
+    /// `MOST_ROWS`, the run fails (`task.graph_too_large`).
     pub rows: Option<u32>,
 }
 

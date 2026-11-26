@@ -323,10 +323,9 @@ pub(crate) struct NodeState {
     /// The units of work left: blocks and children of a parallel node, 1 for an exclusive
     /// node; none for a milestone, whose units are in its word.
     pub(crate) units_left: AtomicU32,
-    /// The blocks of a batch of this run.
-    pub(crate) batch: AtomicU32,
-    /// The blocks and rows of this run, as its plan gave them, in one word written and read
-    /// at once (`plan_word`), so that a reading never mixes two plans.
+    /// The plan of this run — its blocks and rows, as the node gave them — and the blocks
+    /// of a batch drawn from it, in one word written and read at once (`plan_word`), so
+    /// that a reading never mixes two plans, nor a plan and the batch of another.
     plan: AtomicU64,
     /// A batch panicked in this step: the batches not begun are not taken.
     pub(crate) panicked: AtomicBool,
@@ -382,27 +381,51 @@ pub(crate) struct NodeState {
 /// The time of a node in a run not timed: `task.node_timing` off.
 pub(crate) const NOT_TIMED: u64 = u64::MAX;
 
-/// The rows of a plan that did not give them, in the word of a plan.
+/// The rows of a plan that did not give them, in the word of a plan: past `MOST_ROWS`,
+/// which the planning refuses.
 const NO_ROWS: u32 = u32::MAX;
 
-/// No plan of a parallel node in a run: no blocks, no rows.
+/// No plan of a parallel node in a run: no blocks, no rows (`WorkPlan::default()`).
+///
+/// The rule it serves, said here once: `task.graph.get` never shows the plan of a run gone
+/// as the plan of this one. The end of a run poses it on every node that ran no batch in it
+/// (one past the barrier of an `EndRun` included): that is the rule for a reading after the
+/// run. The starts without plan (`ready`: failed, absent, suspended; a plan of nothing,
+/// refused or panicked) pose it too, for a reading during the run, and for the steps after
+/// the first.
 pub(crate) const NO_PLAN: WorkPlan = WorkPlan {
     blocks: 0,
     rows: None,
 };
 
-/// The word of plan `plan`: its blocks in the high half, its rows in the low.
-fn plan_word(plan: WorkPlan) -> u64 {
-    (u64::from(plan.blocks) << HALF_WORD) | u64::from(plan.rows.unwrap_or(NO_ROWS))
+/// The bits of the blocks and of the batch in the word of a plan, each: `MOST_BLOCKS` fits,
+/// and a batch holds at most the blocks of its plan.
+const QUARTER: u32 = 16;
+
+/// Where the blocks sit in the word of a plan, above the batch, itself above the rows.
+const BLOCKS_SHIFT: u32 = HALF_WORD + QUARTER;
+
+/// The word of plan `plan` and of its batch of `batch` blocks: its blocks in the high
+/// quarter, the batch in the next, its rows in the low half. The planning refuses what does
+/// not fit (`MOST_BLOCKS`, `MOST_ROWS`); a batch never holds more than the blocks.
+pub(crate) fn plan_word(plan: WorkPlan, batch: u32) -> u64 {
+    let quarter = |value: u32| u64::from(value).min((1 << QUARTER) - 1);
+    (quarter(plan.blocks) << BLOCKS_SHIFT)
+        | (quarter(batch) << HALF_WORD)
+        | u64::from(plan.rows.unwrap_or(NO_ROWS))
 }
 
-/// The plan of word `word`.
-fn plan_of_word(word: u64) -> WorkPlan {
-    let low = word & ((1 << HALF_WORD) - 1);
-    WorkPlan {
-        blocks: u32::try_from(word >> HALF_WORD).unwrap_or(0),
-        rows: u32::try_from(low).ok().filter(|rows| *rows != NO_ROWS),
-    }
+/// The plan of word `word`, and the blocks of its batch.
+pub(crate) fn plan_of_word(word: u64) -> (WorkPlan, u32) {
+    let quarter = |shift: u32| u32::try_from((word >> shift) & ((1 << QUARTER) - 1)).unwrap_or(0);
+    let rows = u32::try_from(word & ((1 << HALF_WORD) - 1)).unwrap_or(NO_ROWS);
+    (
+        WorkPlan {
+            blocks: quarter(BLOCKS_SHIFT),
+            rows: (rows != NO_ROWS).then_some(rows),
+        },
+        quarter(HALF_WORD),
+    )
 }
 
 /// What an exclusive node gave (`ExclusiveOutcome`), kept in its state.
@@ -419,8 +442,7 @@ impl NodeState {
         Self {
             preds_left: AtomicU32::new(preds),
             units_left: AtomicU32::new(units),
-            batch: AtomicU32::new(1),
-            plan: AtomicU64::new(plan_word(NO_PLAN)),
+            plan: AtomicU64::new(plan_word(NO_PLAN, 0)),
             panicked: AtomicBool::new(false),
             suspended: AtomicBool::new(false),
             suspended_step: AtomicU64::new(0),
@@ -442,16 +464,16 @@ impl NodeState {
         }
     }
 
-    /// The plan of this run, read at once.
+    /// The plan of this run and the blocks of its batch, read at once.
     #[inline]
-    pub(crate) fn plan(&self) -> WorkPlan {
+    pub(crate) fn plan(&self) -> (WorkPlan, u32) {
         plan_of_word(self.plan.load(Ordering::Relaxed))
     }
 
-    /// Poses the plan of this run, written at once.
+    /// Poses the plan of this run and the blocks of its batch, written at once.
     #[inline]
-    pub(crate) fn set_plan(&self, plan: WorkPlan) {
-        self.plan.store(plan_word(plan), Ordering::Relaxed);
+    pub(crate) fn set_plan(&self, plan: WorkPlan, batch: u32) {
+        self.plan.store(plan_word(plan, batch), Ordering::Relaxed);
     }
 }
 
@@ -567,18 +589,27 @@ pub(crate) fn starting_units(task: &NodeTask) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::{NO_PLAN, WorkPlan, mark_as_range, mark_of_range, plan_of_word, plan_word};
+    use crate::graph::run::{MOST_BLOCKS, MOST_ROWS};
 
-    /// A plan comes back whole from its word: its blocks and its rows, given or not, at
-    /// every width.
+    /// A plan and its batch come back whole from their word, at every bound the planning
+    /// lets through: blocks and batch up to `MOST_BLOCKS`, rows up to `MOST_ROWS` or not
+    /// given.
     #[test]
     fn a_plan_comes_back_from_its_word() {
-        for blocks in [0, 1, 4, 0xFFFF, u32::MAX] {
-            for rows in [None, Some(0), Some(400), Some(u32::MAX - 1)] {
-                let plan = WorkPlan { blocks, rows };
-                assert_eq!(plan_of_word(plan_word(plan)), plan, "{plan:?}");
+        for blocks in [0, 1, 4, 0xFFFE, MOST_BLOCKS] {
+            for batch in [0, 1, blocks / 2, blocks] {
+                for rows in [None, Some(0), Some(1), Some(400), Some(MOST_ROWS)] {
+                    let plan = WorkPlan { blocks, rows };
+                    assert_eq!(
+                        plan_of_word(plan_word(plan, batch)),
+                        (plan, batch),
+                        "{plan:?}, a batch of {batch}"
+                    );
+                }
             }
         }
-        assert_eq!(plan_of_word(plan_word(NO_PLAN)), NO_PLAN);
+        assert_eq!(plan_of_word(plan_word(NO_PLAN, 0)), (NO_PLAN, 0));
+        assert_eq!(NO_PLAN, WorkPlan::default());
     }
 
     /// The mark of a step crosses the range of a task of a node and comes back whole, at every

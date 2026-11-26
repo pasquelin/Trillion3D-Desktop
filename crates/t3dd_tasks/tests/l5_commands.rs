@@ -20,12 +20,13 @@ use t3dd_command::{
     CallRequest, Plan, Registry, SourceId, Status, TopicId, codes as command_codes,
 };
 use t3dd_tasks::{
-    AccessKey, AccessSet, AttachedRole, AttachedThread, Band, CoreOccupancy, Count, DedicatedRole,
-    DedicatedSpec, ExclusiveOutcome, ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec,
-    LaneList, LaneSpec, NodeKind, NodeSpec, PlanInput, ProbeValue, RunInput, RunOutcome, RunWait,
-    Scheduler, StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind, TaskPayload,
-    TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading, TimerList, TimerSpec,
-    TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes, task_codes,
+    AccessKey, AccessSet, AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec,
+    ExclusiveOutcome, ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec, LaneList,
+    LaneSpec, MOST_BLOCKS, MOST_ROWS, NodeKind, NodeSpec, PlanInput, ProbeValue, RunInput,
+    RunOutcome, RunWait, Scheduler, StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind,
+    TaskPayload, TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading, TimerList,
+    TimerSpec, TopologyReport, VersionBase, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes,
+    task_codes,
 };
 use t3dd_topology::{
     AbsentFact, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel, ThreadClass,
@@ -34,7 +35,7 @@ use t3dd_topology::{
 
 use l5_calls::{call, call_from, result, source};
 use l5_common::{LIMIT, given, one_level, quiet, registry, start, within};
-use l5_graphs::{install, participant, run_once, slot};
+use l5_graphs::{install, participant, run_once, run_to_end, slot};
 use l5_topics::topics;
 
 /// Makes `request` as a person granted the scope `admin` too, what `task.system.resume`
@@ -1014,10 +1015,7 @@ struct Timed;
 
 impl t3dd_tasks::FrameTask for Timed {
     fn plan(&self, _input: &PlanInput) -> WorkPlan {
-        WorkPlan {
-            blocks: 4,
-            rows: Some(400),
-        }
+        FOUR_BLOCKS
     }
 
     fn run(&self, _ctx: &TaskContext<'_>, _blocks: core::ops::Range<u32>) -> Result<(), TaskFault> {
@@ -1284,9 +1282,10 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
 const PLANS_FOUR: u8 = 0;
 const PANICS_IN_PLAN: u8 = 1;
 const PLANS_TOO_MANY: u8 = 2;
+const PLANS_TOO_MANY_ROWS: u8 = 3;
 
-/// A system that plans four blocks, panics in its plan, or plans too many blocks, as its
-/// switch says; its batches do nothing.
+/// A system that plans four blocks, panics in its plan, or plans too many blocks or rows,
+/// as its switch says; its batches do nothing.
 struct Switched(Arc<AtomicU8>);
 
 impl t3dd_tasks::FrameTask for Switched {
@@ -1294,8 +1293,12 @@ impl t3dd_tasks::FrameTask for Switched {
         match self.0.load(Ordering::Acquire) {
             PANICS_IN_PLAN => panic!("the plan of the test panics"),
             PLANS_TOO_MANY => WorkPlan {
-                blocks: u32::MAX,
+                blocks: MOST_BLOCKS + 1,
                 rows: Some(400),
+            },
+            PLANS_TOO_MANY_ROWS => WorkPlan {
+                blocks: 4,
+                rows: Some(MOST_ROWS + 1),
             },
             _ => FOUR_BLOCKS,
         }
@@ -1323,18 +1326,6 @@ impl ExclusiveTask for EndsWhenArmed {
     }
 }
 
-/// Runs the graph of `slot` once on `me`, to its end, whatever it is.
-fn run_to_end(me: &mut AttachedThread, slot: GraphSlot) -> RunOutcome {
-    let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
-        Ok(ticket) => ticket,
-        Err(error) => panic!("the run starts: {error}"),
-    };
-    match me.wait(ticket) {
-        Ok(RunWait::Finished(outcome)) => outcome,
-        other => panic!("the run ends: {other:?}"),
-    }
-}
-
 /// The plan `task.graph.get` gives for the node of rank `rank`: blocks, rows, batch.
 fn plan_of(registry: &Registry, args: &str, rank: usize) -> (u32, Option<u32>, u32) {
     let graph: GraphReport = result(registry, "task.graph.get", args);
@@ -1346,7 +1337,7 @@ fn plan_of(registry: &Registry, args: &str, rank: usize) -> (u32, Option<u32>, u
 
 #[test]
 fn a_plan_that_panics_or_is_too_large_shows_no_plan_of_a_run_gone() {
-    for mode in [PANICS_IN_PLAN, PLANS_TOO_MANY] {
+    for mode in [PANICS_IN_PLAN, PLANS_TOO_MANY, PLANS_TOO_MANY_ROWS] {
         within(move || {
             let scheduler = start(&quiet(), &one_level(4));
             let registry = registry(Some(&scheduler));
@@ -1372,9 +1363,22 @@ fn a_plan_that_panics_or_is_too_large_shows_no_plan_of_a_run_gone() {
             run_once(&mut me, slot);
             let (blocks, rows, _) = plan_of(&registry, &args, 0);
             assert_eq!((blocks, rows), (4, Some(400)));
-            // Its plan panics, or plans past the most blocks: no plan of this run.
+            // Its plan panics, or plans past the most blocks or rows: no plan of this run.
+            // A plan past the bounds fails the run, said by its code; a panic suspends the
+            // system, the run goes on.
             switch.store(mode, Ordering::Release);
-            let _ = run_to_end(&mut me, slot);
+            let outcome = run_to_end(&mut me, slot);
+            if mode == PANICS_IN_PLAN {
+                assert_eq!(outcome, RunOutcome::Done);
+            } else {
+                assert!(
+                    matches!(
+                        outcome,
+                        RunOutcome::Failed { code, .. } if code == graph_codes::GRAPH_TOO_LARGE
+                    ),
+                    "mode {mode}: {outcome:?}"
+                );
+            }
             assert_eq!(plan_of(&registry, &args, 0), (0, None, 0), "mode {mode}");
             drop(me);
         });
@@ -1418,6 +1422,117 @@ fn a_run_ended_early_shows_no_plan_for_the_nodes_it_never_reached() {
             RunOutcome::Ended { .. }
         ));
         assert_eq!(plan_of(&registry, &args, 1), (0, None, 0));
+        drop(me);
+    });
+}
+
+/// The final node of a run of two steps: at the first, it turns the system's plan to a
+/// panic and plays the step again; at the second, it finishes.
+struct RepeatsOnce {
+    switch: Arc<AtomicU8>,
+    repeated: AtomicBool,
+}
+
+impl ExclusiveTask for RepeatsOnce {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        Ok(if self.repeated.swap(true, Ordering::AcqRel) {
+            ExclusiveOutcome::Finish
+        } else {
+            self.switch.store(PANICS_IN_PLAN, Ordering::Release);
+            ExclusiveOutcome::RepeatStep
+        })
+    }
+}
+
+#[test]
+fn a_plan_of_a_step_gone_is_not_shown_after_a_panic_in_the_next() {
+    within(|| {
+        let scheduler = start(&quiet(), &one_level(4));
+        let registry = registry(Some(&scheduler));
+        let mut me = participant(&scheduler);
+        let slot = slot(&scheduler);
+        let switch = Arc::new(AtomicU8::new(PLANS_FOUR));
+        // The system, then the final node after it: it reads what the system writes.
+        let mut system = NodeSpec::new(
+            "test.planned_then_panics",
+            MODULE,
+            NodeKind::Parallel(Box::new(Switched(Arc::clone(&switch)))),
+        );
+        system.access = AccessSet::new().write(AccessKey(2));
+        let mut last = NodeSpec::new(
+            "test.repeats_once",
+            MODULE,
+            NodeKind::Exclusive(Box::new(RepeatsOnce {
+                switch: Arc::clone(&switch),
+                repeated: AtomicBool::new(false),
+            })),
+        );
+        last.access = AccessSet::new().read(AccessKey(2));
+        install(
+            &scheduler,
+            slot,
+            GraphSpec::new("test.two_steps", vec![system, last]),
+        );
+        let args = format!(
+            "{{\"slot\":\"{}\"}}",
+            listed_slot(&registry, "test.two_steps")
+        );
+        // The first step plans four blocks and runs them; the second panics in its plan.
+        run_once(&mut me, slot);
+        let graph: GraphReport = result(&registry, "task.graph.get", &args);
+        let node = &graph.nodes[0];
+        assert!(node.suspended, "{node:?}");
+        assert!(node.last_batches >= 1, "the first step ran: {node:?}");
+        assert_eq!(
+            (node.plan_blocks, node.plan_rows, node.batch_blocks),
+            (0, None, 0),
+            "no plan of the first step: {node:?}"
+        );
+        drop(me);
+    });
+}
+
+#[test]
+fn a_graph_installed_again_is_not_said_timed_before_it_runs() {
+    within(|| {
+        let mut config = quiet();
+        config.graph.node_timing = true;
+        let scheduler = start(&config, &one_level(4));
+        let registry = registry(Some(&scheduler));
+        let mut me = participant(&scheduler);
+        let slot = slot(&scheduler);
+        let timed = || {
+            GraphSpec::new(
+                "test.reinstalled",
+                vec![NodeSpec::new(
+                    "test.blocks",
+                    MODULE,
+                    NodeKind::Parallel(Box::new(Timed)),
+                )],
+            )
+        };
+        install(&scheduler, slot, timed());
+        run_once(&mut me, slot);
+        let args = format!(
+            "{{\"slot\":\"{}\"}}",
+            listed_slot(&registry, "test.reinstalled")
+        );
+        let graph: GraphReport = result(&registry, "task.graph.get", &args);
+        assert!(graph.last_run_timed);
+        // Installed again in the same slot, not run yet: its nodes have no time, and the
+        // answer does not say the last run timed.
+        install(&scheduler, slot, timed());
+        let graph: GraphReport = result(&registry, "task.graph.get", &args);
+        assert!(
+            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            "{:?}",
+            graph.nodes
+        );
+        assert!(!graph.last_run_timed);
         drop(me);
     });
 }

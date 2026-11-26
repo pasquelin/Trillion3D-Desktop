@@ -39,14 +39,19 @@ pub fn install(scheduler: &Scheduler, slot: GraphSlot, spec: GraphSpec) {
     }
 }
 
-/// Runs the graph of `slot` once on `me`, to its end in `Done`.
-pub fn run_once(me: &mut AttachedThread, slot: GraphSlot) {
+/// Runs the graph of `slot` once on `me`, to its end, whatever it is.
+pub fn run_to_end(me: &mut AttachedThread, slot: GraphSlot) -> RunOutcome {
     let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
         Ok(ticket) => ticket,
         Err(error) => panic!("the run starts: {error}"),
     };
-    assert!(matches!(
-        me.wait(ticket),
-        Ok(RunWait::Finished(RunOutcome::Done))
-    ));
+    match me.wait(ticket) {
+        Ok(RunWait::Finished(outcome)) => outcome,
+        other => panic!("the run ends: {other:?}"),
+    }
+}
+
+/// Runs the graph of `slot` once on `me`, to its end in `Done`.
+pub fn run_once(me: &mut AttachedThread, slot: GraphSlot) {
+    assert_eq!(run_to_end(me, slot), RunOutcome::Done);
 }

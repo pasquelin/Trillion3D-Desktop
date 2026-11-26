@@ -1502,8 +1502,9 @@ pub struct GraphReport {
     /// node. When off, the overruns and the learnt cost come from one batch in
     /// `task.cost_sample_period`.
     pub node_timing: bool,
-    /// Whether the last run ended was timed (`task.node_timing` as it read it at its start):
-    /// what the time of each node follows, given only then. It may differ from
+    /// Whether the last run ended of the graph installed was timed (`task.node_timing` as it
+    /// read it at its start), read from the times of its nodes: given only then. False for a
+    /// graph that has not ended a run since its installation. It may differ from
     /// `node_timing`, changed since.
     pub last_run_timed: bool,
     /// The nodes, by rank.
@@ -1566,11 +1567,10 @@ pub(crate) fn graph_of(scheduler: &Scheduler, slot: GraphSlot) -> Result<GraphRe
     Ok(GraphReport {
         slot: slot_text(slot),
         node_timing: node_timing_on(scheduler),
-        last_run_timed: scheduler
-            .shared
-            .graphs
-            .slot(slot.index)
-            .is_some_and(|state| state.run.last_timed.load(Ordering::Relaxed)),
+        // Read from the times of the nodes, in the same reading: a timed run gives every
+        // node a time (0 for one that did not run), one not timed none, a body just
+        // installed none either.
+        last_run_timed: nodes.iter().any(|node| node.last_run_ns.is_some()),
         nodes: nodes.iter().map(NodeEntry::of).collect(),
     })
 }
