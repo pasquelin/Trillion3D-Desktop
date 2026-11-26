@@ -89,6 +89,17 @@ pub fn joined_from(words: &[Word], from: usize) -> String {
         .collect()
 }
 
+/// The word of `words` at `from` and the words glued to it by a change of case that follow it
+/// (`G` and `Bar` in `GBar_x`), joined.
+pub fn glued_from(words: &[Word], from: usize) -> String {
+    let rest = words.get(from..).unwrap_or_default();
+    rest.iter()
+        .enumerate()
+        .take_while(|(at, word)| *at == 0 || word.joined_by_case)
+        .map(|(_, word)| word.text.as_str())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,6 +124,10 @@ mod tests {
             .map(|word| word.joined_by_case)
             .collect();
         assert_eq!(joined, [false, true, false]);
+        let found = words("xFooBar_baz");
+        assert_eq!(glued_from(&found, 0), "xfoobar");
+        assert_eq!(glued_from(&found, 2), "bar");
+        assert_eq!(joined_from(&found, 2), "barbaz");
     }
 
     #[test]

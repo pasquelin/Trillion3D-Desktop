@@ -24,91 +24,44 @@ const RUST_EXTENSION: &str = ".rs";
 const TEMPLATE_FOLDER: &str = "templates/";
 const TEMPLATE_EXTENSIONS: [&str; 2] = [".md", ".txt"];
 
+/// The source at `$path`, relative to the package, with the fingerprint of the bytes of
+/// `$file` when the binary was built: a constant of its own each, so that no evaluation at
+/// compile time grows with the package.
+macro_rules! source {
+    ($path:literal, $file:literal) => {{
+        const FINGERPRINT: u64 = fingerprint(include_bytes!($file));
+        ($path, FINGERPRINT)
+    }};
+}
+
 /// Each source, relative to the package, with the fingerprint of the bytes it had when the
 /// binary was built.
 const SOURCES: [(&str, u64); 25] = [
-    ("Cargo.toml", fingerprint(include_bytes!("../Cargo.toml"))),
-    (
-        "src/crate_map.rs",
-        fingerprint(include_bytes!("crate_map.rs")),
-    ),
-    ("src/lib.rs", fingerprint(include_bytes!("lib.rs"))),
-    ("src/main.rs", fingerprint(include_bytes!("main.rs"))),
-    (
-        "src/maintainer_rules.rs",
-        fingerprint(include_bytes!("maintainer_rules.rs")),
-    ),
-    (
-        "src/repository.rs",
-        fingerprint(include_bytes!("repository.rs")),
-    ),
-    (
-        "src/rust_source.rs",
-        fingerprint(include_bytes!("rust_source.rs")),
-    ),
-    (
-        "src/sections/clean_code.rs",
-        fingerprint(include_bytes!("sections/clean_code.rs")),
-    ),
-    (
-        "src/sections/documentation.rs",
-        fingerprint(include_bytes!("sections/documentation.rs")),
-    ),
-    (
-        "src/sections/gate.rs",
-        fingerprint(include_bytes!("sections/gate.rs")),
-    ),
-    (
-        "src/sections/languages.rs",
-        fingerprint(include_bytes!("sections/languages.rs")),
-    ),
-    (
-        "src/sections/mod.rs",
-        fingerprint(include_bytes!("sections/mod.rs")),
-    ),
-    (
-        "src/sections/provenance.rs",
-        fingerprint(include_bytes!("sections/provenance.rs")),
-    ),
-    (
-        "src/sections/structure.rs",
-        fingerprint(include_bytes!("sections/structure.rs")),
-    ),
-    (
-        "src/sections/vocabulary.rs",
-        fingerprint(include_bytes!("sections/vocabulary.rs")),
-    ),
-    ("src/sources.rs", fingerprint(include_bytes!("sources.rs"))),
-    (
-        "src/spec_index.rs",
-        fingerprint(include_bytes!("spec_index.rs")),
-    ),
-    ("src/text.rs", fingerprint(include_bytes!("text.rs"))),
-    (
-        "src/toml_document.rs",
-        fingerprint(include_bytes!("toml_document.rs")),
-    ),
-    (
-        "src/vocabulary_patterns.rs",
-        fingerprint(include_bytes!("vocabulary_patterns.rs")),
-    ),
-    ("src/words.rs", fingerprint(include_bytes!("words.rs"))),
-    (
-        "templates/crate-map.md",
-        fingerprint(include_bytes!("../templates/crate-map.md")),
-    ),
-    (
-        "templates/spec-head.md",
-        fingerprint(include_bytes!("../templates/spec-head.md")),
-    ),
-    (
-        "templates/spec-index.md",
-        fingerprint(include_bytes!("../templates/spec-index.md")),
-    ),
-    (
-        "templates/spec-order.txt",
-        fingerprint(include_bytes!("../templates/spec-order.txt")),
-    ),
+    source!("Cargo.toml", "../Cargo.toml"),
+    source!("src/crate_map.rs", "crate_map.rs"),
+    source!("src/lib.rs", "lib.rs"),
+    source!("src/main.rs", "main.rs"),
+    source!("src/maintainer_rules.rs", "maintainer_rules.rs"),
+    source!("src/repository.rs", "repository.rs"),
+    source!("src/rust_source.rs", "rust_source.rs"),
+    source!("src/sections/clean_code.rs", "sections/clean_code.rs"),
+    source!("src/sections/documentation.rs", "sections/documentation.rs"),
+    source!("src/sections/gate.rs", "sections/gate.rs"),
+    source!("src/sections/languages.rs", "sections/languages.rs"),
+    source!("src/sections/mod.rs", "sections/mod.rs"),
+    source!("src/sections/provenance.rs", "sections/provenance.rs"),
+    source!("src/sections/structure.rs", "sections/structure.rs"),
+    source!("src/sections/vocabulary.rs", "sections/vocabulary.rs"),
+    source!("src/sources.rs", "sources.rs"),
+    source!("src/spec_index.rs", "spec_index.rs"),
+    source!("src/text.rs", "text.rs"),
+    source!("src/toml_document.rs", "toml_document.rs"),
+    source!("src/vocabulary_patterns.rs", "vocabulary_patterns.rs"),
+    source!("src/words.rs", "words.rs"),
+    source!("templates/crate-map.md", "../templates/crate-map.md"),
+    source!("templates/spec-head.md", "../templates/spec-head.md"),
+    source!("templates/spec-index.md", "../templates/spec-index.md"),
+    source!("templates/spec-order.txt", "../templates/spec-order.txt"),
 ];
 
 /// Whether the file at `path`, relative to the root of the repository, is a source of the

@@ -14,11 +14,12 @@ mod provenance;
 mod structure;
 mod vocabulary;
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::crate_map::CRATE_TABLE;
 use crate::repository::{Content, Repository};
-use crate::{FileFingerprint, Finding, Section, Severity};
+use crate::{CHECK_DEFECT, FileFingerprint, Finding, Section, Severity};
 
 /// How many files a thread takes from the list at a time: few enough that the threads end
 /// together, whatever the sizes of the files, enough that taking them costs nothing.
@@ -43,6 +44,9 @@ struct Setup {
     clean_code: Option<clean_code::Setup>,
     /// The files read before the pass, by their place in the list: served from here.
     prepared: Vec<(usize, Option<Content>)>,
+    /// The file on which a test makes the sections stop on a defect.
+    #[cfg(test)]
+    panics_on: Option<String>,
 }
 
 /// What one batch of files gave.
@@ -54,8 +58,8 @@ struct Gathered {
     fingerprints: Vec<FileFingerprint>,
 }
 
-/// Runs the sections `chosen`, given in their order and each once, over `repository`, and takes the
-/// fingerprint of each file `fingerprinted` chooses.
+/// Runs the sections `chosen`, given in their order and each once, over `repository`, and
+/// takes the fingerprint of each file `fingerprinted` chooses.
 pub fn run(
     repository: &Repository,
     chosen: &[Section],
@@ -63,7 +67,13 @@ pub fn run(
 ) -> Outcome {
     let mut found = Found::new();
     let setup = set_up(repository, chosen, fingerprinted, &mut found);
-    let mut gathered = pass(repository, &setup, &mut found);
+    finish(repository, &setup, found)
+}
+
+/// The pass and the conclusions of the sections set up as `setup`, after the findings of their
+/// setup, `found`.
+fn finish(repository: &Repository, setup: &Setup, mut found: Found) -> Outcome {
+    let mut gathered = pass(repository, setup, &mut found);
     found.list.append(&mut gathered.found);
     for section in &setup.chosen {
         found.section = *section;
@@ -143,6 +153,8 @@ fn set_up(
         gate: gate.flatten(),
         clean_code,
         prepared,
+        #[cfg(test)]
+        panics_on: None,
     }
 }
 
@@ -190,13 +202,14 @@ fn pass(repository: &Repository, setup: &Setup, found: &mut Found) -> Gathered {
     for done in finished {
         match done {
             Some(done) => batches.extend(done),
-            // A thread that panicked is a defect of the tool: said as an error of each section,
-            // the files it read left unchecked.
+            // A thread that stopped outside a section (each section is kept from stopping the
+            // pass) is a defect of the tool: said as an error of each section, the files it
+            // read left unchecked.
             None => {
                 for section in &setup.chosen {
                     found.section = *section;
                     found.error(
-                        "check-defect",
+                        CHECK_DEFECT,
                         "",
                         0,
                         "the check stopped on a defect of the tool: files are left unchecked"
@@ -267,22 +280,42 @@ fn one_file(
         let text = content
             .filter(|_| reads(*section))
             .map(|content| content.text.as_str());
-        match section {
-            Section::Provenance => provenance::file(file, found),
-            Section::Languages => languages::file(file, text, found),
-            Section::Documentation => documentation::file(file, text, found),
-            Section::Structure => structure::file(file, text, found),
-            Section::Gate => {
-                if let Some(gate) = &setup.gate {
-                    gate.file(file, text, &mut gathered.gate);
+        // A section that stops on a defect of the tool, on this file, leaves it unchecked by
+        // itself and says so; the other sections and the other files go on. What it had found
+        // in the file stays: a defect is an error all the same.
+        let checked = catch_unwind(AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if setup.panics_on.as_deref() == Some(file.path.as_str()) {
+                panic!("a defect a test makes, on {}", file.path);
+            }
+            match section {
+                Section::Provenance => provenance::file(file, found),
+                Section::Languages => languages::file(file, text, found),
+                Section::Documentation => documentation::file(file, text, found),
+                Section::Structure => structure::file(file, text, found),
+                Section::Gate => {
+                    if let Some(gate) = &setup.gate {
+                        gate.file(file, text, &mut gathered.gate);
+                    }
+                }
+                Section::Vocabulary => vocabulary::file(file, text, found),
+                Section::CleanCode => {
+                    if let Some(clean_code) = &setup.clean_code {
+                        clean_code.file(repository, file, text, found, &mut gathered.clean_code);
+                    }
                 }
             }
-            Section::Vocabulary => vocabulary::file(file, text, found),
-            Section::CleanCode => {
-                if let Some(clean_code) = &setup.clean_code {
-                    clean_code.file(repository, file, text, found, &mut gathered.clean_code);
-                }
-            }
+        }));
+        if checked.is_err() {
+            found.section = *section;
+            found.error(
+                CHECK_DEFECT,
+                &file.path,
+                0,
+                "the section stopped on a defect of the tool on this file: it leaves the file \
+                 unchecked"
+                    .to_owned(),
+            );
         }
     }
 }
@@ -392,6 +425,37 @@ mod tests {
         // The documentation reads every file: each is read, and no file twice.
         assert_eq!(repository.readings(), repository.files.len());
         assert!(!outcome.fingerprints.is_empty());
+        Ok(())
+    }
+
+    /// A section that stops on a defect of the tool, on one file, leaves that file unchecked by
+    /// it and says so, naming it; the pass goes on, and the other files and their fingerprints
+    /// are all there (second review of LT4, M1).
+    #[test]
+    fn a_defect_on_one_file_is_said_and_the_pass_goes_on() -> Result<(), String> {
+        let root = crate::root_of(Path::new(env!("CARGO_MANIFEST_DIR")))
+            .map_err(|error| error.to_string())?;
+        let repository = Repository::open(&root).map_err(|error| error.to_string())?;
+        let fingerprinted = |path: &str| path.ends_with(".rs");
+        let whole = run(&repository, &[Section::Provenance], fingerprinted);
+        let broken = "tools/conformity/src/lib.rs";
+        let mut found = Found::new();
+        let mut setup = set_up(
+            &repository,
+            &[Section::Provenance],
+            fingerprinted,
+            &mut found,
+        );
+        setup.panics_on = Some(broken.to_owned());
+        let outcome = finish(&repository, &setup, found);
+        let defects: Vec<(&str, &str)> = outcome
+            .findings
+            .iter()
+            .filter(|finding| finding.kind == CHECK_DEFECT)
+            .map(|finding| (finding.kind, finding.file.as_str()))
+            .collect();
+        assert_eq!(defects, [("check-defect", broken)]);
+        assert_eq!(outcome.fingerprints, whole.fingerprints);
         Ok(())
     }
 }

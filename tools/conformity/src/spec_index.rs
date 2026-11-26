@@ -91,30 +91,11 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); 2], GenerateErro
         "| **Total : {} specs** | | | **{defects}** | **{serious}** | | | | **{words}** |\n",
         specs.len()
     ));
-    // Each cell of the defaults is read once: the defaults it cites, and whether it says it is
-    // outside the list.
-    let mut cited = [0usize; DEFAULTS + 1];
-    let mut citing_specs = [0usize; DEFAULTS + 1];
-    let mut outside = 0usize;
-    for spec in &read_specs {
-        let mut in_spec = [false; DEFAULTS + 1];
-        for defect in &spec.defects {
-            let cell = defect.field_from_end(2);
-            for number in cited_defaults(cell) {
-                if let (Some(count), Some(seen)) = (cited.get_mut(number), in_spec.get_mut(number))
-                {
-                    *count += 1;
-                    *seen = true;
-                }
-            }
-            if contains_ignoring_case(cell, OUTSIDE_THE_LIST) {
-                outside += 1;
-            }
-        }
-        for (count, seen) in citing_specs.iter_mut().zip(in_spec) {
-            *count += usize::from(seen);
-        }
-    }
+    let DefaultCounts {
+        cited,
+        citing_specs,
+        outside,
+    } = default_counts(&read_specs);
     let mut default_rows = String::new();
     for number in 1..=DEFAULTS {
         default_rows.push_str(&format!(
@@ -159,6 +140,51 @@ pub fn generate(root: &Path) -> Result<[(&'static str, String); 2], GenerateErro
             fill(HEAD_TEMPLATE, &[("serious-defects", serious_defects)])?,
         ),
     ])
+}
+
+/// How the defects of the specs cite the defaults of the brief, by the number of the default
+/// (0 unused).
+struct DefaultCounts {
+    /// How many defects cite each default.
+    cited: [usize; DEFAULTS + 1],
+    /// How many specs have a defect that cites it.
+    citing_specs: [usize; DEFAULTS + 1],
+    /// How many defects say they are outside the list.
+    outside: usize,
+}
+
+/// How the defects of `specs` cite the defaults. Each cell of the defaults is read once: the
+/// defaults it cites, and whether it says it is outside the list.
+fn default_counts(specs: &[Spec<'_>]) -> DefaultCounts {
+    let mut counts = DefaultCounts {
+        cited: [0; DEFAULTS + 1],
+        citing_specs: [0; DEFAULTS + 1],
+        outside: 0,
+    };
+    for spec in specs {
+        let mut in_spec = [false; DEFAULTS + 1];
+        for defect in &spec.defects {
+            let cell = defect.field_from_end(2);
+            // A default the cell cites twice counts once for the defect.
+            let mut in_cell = [false; DEFAULTS + 1];
+            for number in cited_defaults(cell) {
+                if let Some(seen) = in_cell.get_mut(number) {
+                    *seen = true;
+                }
+            }
+            for ((count, seen), cites) in counts.cited.iter_mut().zip(&mut in_spec).zip(in_cell) {
+                *count += usize::from(cites);
+                *seen |= cites;
+            }
+            if contains_ignoring_case(cell, OUTSIDE_THE_LIST) {
+                counts.outside += 1;
+            }
+        }
+        for (count, seen) in counts.citing_specs.iter_mut().zip(in_spec) {
+            *count += usize::from(seen);
+        }
+    }
+    counts
 }
 
 /// A spec read for its defects.
@@ -331,5 +357,17 @@ mod tests {
         assert_eq!(cited("D01 D0 D17 D123 D"), Vec::<usize>::new());
         assert!(contains_ignoring_case("Hors Liste", OUTSIDE_THE_LIST));
         assert!(!contains_ignoring_case("hors", OUTSIDE_THE_LIST));
+    }
+
+    /// A defect that cites a default twice counts once, as the index always counted it (second
+    /// review of LT4, F1).
+    #[test]
+    fn a_defect_counts_once_for_each_default_it_cites() {
+        let first = "| `ABC-F1` | x | D3, voir D3 | haute |\n| ABC-F2 | y | D3 | basse |\n";
+        let second = "| `ABD-F1` | z | D3 (D3) | basse |\n";
+        let specs = [Spec::read(first), Spec::read(second)];
+        let counts = default_counts(&specs);
+        assert_eq!(counts.cited.get(3), Some(&3));
+        assert_eq!(counts.citing_specs.get(3), Some(&2));
     }
 }

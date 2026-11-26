@@ -191,10 +191,21 @@ const fn fingerprint_more(mut hash: u64, mut rest: &[u8]) -> u64 {
     hash
 }
 
+/// The identifier of a finding that says the check stopped on a defect of the tool.
+pub const CHECK_DEFECT: &str = "check-defect";
+
 impl Report {
     /// Whether the repository conforms: no error (warnings allowed).
     pub fn passed(&self) -> bool {
         self.errors().next().is_none()
+    }
+
+    /// Whether the check stopped on a defect of the tool somewhere: a file was left unchecked,
+    /// and what the pass gathered, the fingerprints included, may lack it.
+    pub fn defective(&self) -> bool {
+        self.findings
+            .iter()
+            .any(|finding| finding.kind == CHECK_DEFECT)
     }
 
     /// The errors.

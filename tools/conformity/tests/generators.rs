@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use conformity_check::crate_map::{self, CRATE_MAP, CRATE_TABLE, MAP_LAYER_HEADING};
 use conformity_check::spec_index::{self, SPEC_HEAD, SPEC_INDEX};
@@ -29,6 +30,38 @@ impl Scratch {
         }
         fs::write(file, text).map_err(|error| error.to_string())
     }
+
+    /// Writes a brief of the plan, `docs/plan/<name>`, that git follows: the folder is made a
+    /// repository of git the first time.
+    fn brief(&self, name: &str) -> Result<(), String> {
+        let path = format!("docs/plan/{name}");
+        self.write(&path, "# Brief\n")?;
+        if !self.0.join(".git").is_dir() {
+            self.git(&["init", "-q"])?;
+        }
+        self.git(&["add", &path])
+    }
+
+    /// Runs git in the folder, with none of the configuration or hooks of whoever runs the test.
+    fn git(&self, arguments: &[&str]) -> Result<(), String> {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(&self.0)
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                self.0.join(".git-absent-configuration"),
+            )
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "init.defaultBranch=main", "-c", "core.hooksPath="])
+            .args(arguments)
+            .status()
+            .map_err(|error| error.to_string())?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("git {} failed", arguments.join(" ")))
+        }
+    }
 }
 
 impl Drop for Scratch {
@@ -41,7 +74,7 @@ impl Drop for Scratch {
 fn the_map_lists_the_crates_by_layer_then_by_work_package() -> Result<(), String> {
     let scratch = Scratch::new("map")?;
     for brief in ["P1-coeur.md", "P2-gpu.md"] {
-        scratch.write(&format!("docs/plan/{brief}"), "# Brief\n")?;
+        scratch.brief(brief)?;
     }
     scratch.write(
         CRATE_TABLE,
@@ -88,7 +121,7 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
         "P9c-production.md",
         "plan-action.md",
     ] {
-        scratch.write(&format!("docs/plan/{brief}"), "# Brief\n")?;
+        scratch.brief(brief)?;
     }
     scratch.write(
         CRATE_TABLE,
@@ -115,6 +148,11 @@ fn the_work_packages_are_those_of_the_plan() -> Result<(), String> {
     assert!(order.is_sorted(), "{map}");
     // A work package without a brief in the plan is refused.
     scratch.write(CRATE_TABLE, "t3dd_x\tP6c\t0\t-\tlib\tX.\n")?;
+    assert!(crate_map::generate(&scratch.0).is_err());
+    // So is one whose brief git does not follow: a draft on one machine names no work package
+    // (second review of LT4, F5).
+    scratch.write("docs/plan/P12-brouillon.md", "# Draft\n")?;
+    scratch.write(CRATE_TABLE, "t3dd_x\tP12\t0\t-\tlib\tX.\n")?;
     assert!(crate_map::generate(&scratch.0).is_err());
     Ok(())
 }

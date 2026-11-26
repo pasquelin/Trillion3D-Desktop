@@ -952,9 +952,11 @@ the files that changed, and gives the command that builds it again, to run once 
 over.
 
 **How it reads.** The names are compared as words: an identifier is cut at `_`, `-`, digits
-and changes of case, and a refused root is refused where it starts inside a word, the words
-that follow joined to it: a word that holds one, or words cut inside one, the root starting in
-the first of them. The name that is also a unit of light
+and changes of case. A refused root is refused where it starts inside a word, with the words
+glued to it by a capital: a word that holds one, or words cut inside one by a change of case,
+the root starting in the first of them; never across `_` or `-`, so two ordinary words joined
+by `_` are not read as one. A root that starts a word is refused with the words after it,
+across anything. The name that is also a unit of light
 passes as the unit, and is refused as the name of a system. A manifest or a configuration of
 Cargo is read as TOML: every form of a key is the same key (`[lints] workspace = true`,
 `lints.workspace = true`, `lints = { workspace = true }`), what lies in a text is never a
@@ -987,7 +989,7 @@ this check.
 | `lowered-lint`, `cargo-configuration-unreadable` | 7 | a lint level lowered in a configuration of Cargo; a configuration that is not TOML |
 | `lints-not-inherited`, `own-lints`, `own-workspace-lints`, `bom-in-manifest`, `manifest-unreadable` | 7 | a member without the workspace's lints, or with lints of its own; a project outside the workspace whose lints let `unsafe` through; a byte order mark; a manifest that is not TOML |
 | `unknown-boundary-crate` | 7 | a boundary crate listed that does not exist |
-| `check-defect` | any | the check stopped on a defect of the tool: files are left unchecked |
+| `check-defect` | any | a section stopped on a defect of the tool on the file named, which it leaves unchecked; the other files are checked. The check fails, and the program does not then judge whether it is older than its sources |
 
 **Limits.**
 
@@ -1013,7 +1015,7 @@ text is the template `tools/conformity/templates/crate-map.md`: change the templ
 map. The file is written only when it differs, through a file beside it renamed over it, so it
 is never left half written; the version it replaces stays in the history of git. The command
 answers `unchanged` when the map was already up to date. The work packages are those of the
-briefs of the plan, `docs/plan/P<number><letters>-….md`, in the order of their numbers, then
+briefs of the plan that git follows, `docs/plan/P<number><letters>-….md`, in the order of their numbers, then
 of their letters: a work package added to the plan needs no change of the generator. A work
 package without a brief, or a layer outside the six, is refused. The heading of each layer is one constant,
 which the check of the crate graph reads too.

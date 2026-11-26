@@ -12,6 +12,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[cfg(test)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::CheckError;
@@ -80,6 +81,7 @@ pub struct Repository {
     pub tracked_links: Vec<String>,
     /// How many times a file was read from the disk: each file at most once, which a test
     /// checks.
+    #[cfg(test)]
     readings: AtomicUsize,
 }
 
@@ -130,6 +132,7 @@ impl Repository {
             root: root.to_path_buf(),
             files,
             tracked_links,
+            #[cfg(test)]
             readings: AtomicUsize::new(0),
         })
     }
@@ -137,6 +140,7 @@ impl Repository {
     /// Reads `file` from the disk: its text, and the fingerprint of its bytes when
     /// `fingerprinted`; `None` when it cannot be read.
     pub fn read(&self, file: &File, fingerprinted: bool) -> Option<Content> {
+        #[cfg(test)]
         self.readings.fetch_add(1, Ordering::Relaxed);
         let bytes = fs::read(self.root.join(&file.path)).ok()?;
         let fingerprint = fingerprinted.then(|| crate::fingerprint(&bytes));
@@ -157,6 +161,17 @@ impl Repository {
             .binary_search_by(|file| file.path.as_str().cmp(path))
             .ok()
     }
+}
+
+/// The paths git follows under `folder` of the repository at `root`, relative to the root: what
+/// `git ls-files` lists there, a file not added left out.
+pub fn followed_under(root: &Path, folder: &str) -> Result<Vec<String>, CheckError> {
+    let listed = git(root, &["ls-files", "-z", "--", folder])?;
+    Ok(listed
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The root of the repository that holds `start`: what `git rev-parse --show-toplevel` says.

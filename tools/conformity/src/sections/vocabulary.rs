@@ -5,14 +5,15 @@
 //! name of a package nor in the table of the crates.
 //!
 //! The check compares words (`crate::words`): a root is refused where it starts inside a word,
-//! the words that follow joined to it (a plural, a word glued in front, words cut by `_`, a
-//! change of case inside the root), and a leading root where a word starts; the roots, and
+//! the words glued to it by a capital joined (a plural, a word glued in front, a change of case
+//! inside the root), never across `_` or `-`; where it starts a word, the words after it joined
+//! across anything (words cut by `_`); and a leading root where a word starts. The roots, and
 //! the rule of the one name that is also a unit, are in `vocabulary_patterns.rs`, the one file
 //! this section does not read. What is refused wrongly is let through by the list of admitted
 //! words, which only the maintainer extends.
 
 use super::{DOCS, Found, MANIFEST, in_bench_results, is_manifest};
-use crate::crate_map::CRATE_TABLE;
+use crate::crate_map::{CRATE_TABLE, table_rows};
 use crate::maintainer_rules::{ADMITTED_WORDS, OTHER_LANGUAGE_EXTENSIONS};
 use crate::repository::File;
 use crate::text::numbered_lines;
@@ -21,7 +22,7 @@ use crate::vocabulary_patterns::{
     CONTAINED_ROOTS, LEADING_ROOTS, PATTERNS_FILE, REFUSED_NAME, SHARED_UNIT, SHARED_UNIT_PLURAL,
     SHARED_UNIT_SYSTEM_WORDS,
 };
-use crate::words::{Word, identifiers, joined_from, words};
+use crate::words::{Word, glued_from, identifiers, joined_from, words};
 
 /// The extensions of the code the section reads, written in lower case: Rust, Slang, TOML,
 /// and the languages the section of the languages refuses.
@@ -151,13 +152,12 @@ fn package_name(file: &File, text: &str, found: &mut Found) {
 
 /// Refuses the name of each crate of the table, `text`, its first column, read as a name.
 fn crate_names(file: &File, text: &str, found: &mut Found) {
-    for (number, line) in numbered_lines(text) {
-        let name = line.split('\t').next().unwrap_or_default();
-        if let Some(word) = refused(name, Reading::Name) {
+    for row in table_rows(text) {
+        if let Some(word) = refused(row.name, Reading::Name) {
             found.error(
                 "refused-name-in-crate-table",
                 &file.path,
-                number,
+                row.line,
                 format!("{REFUSED_NAME}: `{word}` in the name of a crate"),
             );
         }
@@ -184,13 +184,15 @@ fn refused_identifier(identifier: &str, reading: Reading) -> bool {
     (0..found.len()).any(|at| {
         let joined = joined_from(&found, at);
         let word = found.get(at).map_or("", |word| word.text.as_str());
-        // A contained root is refused where it starts inside the word, whatever follows it: the
-        // words joined from this one hold it from a place within the word (`gu` + `object`
-        // holds one that starts in `gu`). Its first place suffices: if it starts past the word,
-        // none starts within it.
-        let contained = CONTAINED_ROOTS
-            .iter()
-            .any(|root| joined.find(root).is_some_and(|start| start < word.len()));
+        // A contained root is refused where it starts inside the word, the words glued to it by
+        // a capital joined (`GU` + `Object`), never across `_` or `-` (`menu_class` is two
+        // words); and where it starts the word, the words after it joined across anything (a
+        // root cut by `_`). Its first place in the glued words suffices: if it starts past the
+        // word, none starts within it.
+        let glued = glued_from(&found, at);
+        let contained = CONTAINED_ROOTS.iter().any(|root| {
+            glued.find(root).is_some_and(|start| start < word.len()) || joined.starts_with(root)
+        });
         let leading = LEADING_ROOTS.iter().any(|root| joined.starts_with(root));
         let refused =
             contained || leading || (reading == Reading::Text && system_of_unit(&found, at));

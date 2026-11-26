@@ -6,6 +6,7 @@
 use std::fs;
 use std::path::Path;
 
+use crate::repository::followed_under;
 use crate::text::numbered_lines;
 
 /// The table of the crates, relative to the root of the repository.
@@ -49,16 +50,20 @@ const DESIGN_FOLDER: &str = "docs/design/";
 const TABLE_COMMENT: &str = "#";
 
 /// The work packages of the repository at `root`, in the order of the plan: those its briefs
-/// name, in `docs/plan/` (`P3d-personnages.md` names `P3d`), by their number, then their
-/// letters. A work package the table names outside them is an error.
+/// name, right in `docs/plan/` (`P3d-personnages.md` names `P3d`), by their number, then their
+/// letters. The briefs are those git follows, as for the rest of the check: a draft not added
+/// names no work package. A work package the table names outside them is an error.
 fn work_packages(root: &Path) -> Result<Vec<String>, GenerateError> {
-    let entries = fs::read_dir(root.join(PLAN)).map_err(|error| GenerateError {
-        message: format!("cannot read {PLAN}: {error}"),
+    let followed = followed_under(root, PLAN).map_err(|error| GenerateError {
+        message: format!("cannot list {PLAN}: {error}"),
     })?;
     let mut found: Vec<(u32, String)> = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        if let Some((number, work_package)) = name.to_str().and_then(brief_work_package) {
+    for path in &followed {
+        let name = path
+            .strip_prefix(PLAN)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .filter(|name| !name.contains('/'));
+        if let Some((number, work_package)) = name.and_then(brief_work_package) {
             found.push((number, work_package.to_owned()));
         }
     }

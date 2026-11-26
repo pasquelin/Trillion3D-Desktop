@@ -224,7 +224,8 @@ fn is_cargo_configuration(path: &str) -> bool {
 }
 
 /// Refuses each text of a configuration of Cargo that lowers a lint level: `-A`, `--allow` or
-/// `--cap-lints`, at the start of the text or after a character that cannot stand in an option.
+/// `--cap-lints` or `--force-warn`, at the start of the text or after a character that cannot
+/// stand in an option.
 fn cargo_configuration(file: &File, text: &str, found: &mut Found) {
     let document = match Document::read(text) {
         Ok(document) => document,
@@ -244,7 +245,8 @@ fn cargo_configuration(file: &File, text: &str, found: &mut Found) {
                 "lowered-lint",
                 &file.path,
                 entry.line,
-                "a lint level lowered in a configuration of Cargo (-A, --allow or --cap-lints)"
+                "a lint level lowered in a configuration of Cargo (-A, --allow, --cap-lints or \
+                 --force-warn)"
                     .to_owned(),
             );
         }

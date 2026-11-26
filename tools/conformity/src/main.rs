@@ -18,7 +18,7 @@
 mod sources;
 
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use conformity_check::{Report, Section, Severity, check_and_fingerprint, root_of};
@@ -54,13 +54,18 @@ fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let mut out = io::stdout().lock();
     let mut errors = io::stderr().lock();
-    let start = std::env::current_dir().unwrap_or_default();
+    let start = std::env::current_dir();
     ExitCode::from(run(&arguments, &start, &mut out, &mut errors))
 }
 
-/// Runs the binary with `arguments`, its name left out, on the repository that holds `start`;
-/// gives its exit status.
-fn run(arguments: &[String], start: &Path, out: &mut dyn Write, errors: &mut dyn Write) -> u8 {
+/// Runs the binary with `arguments`, its name left out, on the repository that holds `start`,
+/// the current folder as the system gives it; gives its exit status.
+fn run(
+    arguments: &[String],
+    start: &io::Result<PathBuf>,
+    out: &mut dyn Write,
+    errors: &mut dyn Write,
+) -> u8 {
     let asked = match asked(arguments) {
         Ok(asked) => asked,
         Err(message) => {
@@ -75,20 +80,38 @@ fn run(arguments: &[String], start: &Path, out: &mut dyn Write, errors: &mut dyn
             EXIT_FAILED
         };
     }
+    let start = match start {
+        Ok(start) => start,
+        Err(error) => {
+            let message = format!("cannot read the current folder: {error}");
+            return failed(&message, asked.json, out, errors);
+        }
+    };
     let report = match root_of(start)
         .and_then(|root| check_and_fingerprint(&root, &asked.sections, sources::is_source))
     {
         Ok(report) => report,
         Err(error) => return failed(&error.to_string(), asked.json, out, errors),
     };
-    let changed = sources::changed(&report.fingerprints);
+    answer(&report, asked.json, out, errors)
+}
+
+/// Answers `report`, in JSON when `json`: refused when the binary is older than its sources;
+/// gives the exit status. A check that stopped on a defect of the tool is not judged against
+/// its sources, whose fingerprints it may lack: it answers its findings, and fails.
+fn answer(report: &Report, json: bool, out: &mut dyn Write, errors: &mut dyn Write) -> u8 {
+    let changed = if report.defective() {
+        Vec::new()
+    } else {
+        sources::changed(&report.fingerprints)
+    };
     if !changed.is_empty() {
         let message = format!(
             "the binary is older than its sources ({}): it gives no verdict. Build it again, \
              outside a measure: {REBUILD}",
             changed.join(", ")
         );
-        let answer = asked.json.then(|| {
+        let answer = json.then(|| {
             json!({
                 "format": FORMAT,
                 "refused": { "reason": SOURCES_CHANGED, "message": message, "rebuild": REBUILD },
@@ -97,10 +120,10 @@ fn run(arguments: &[String], start: &Path, out: &mut dyn Write, errors: &mut dyn
         tell(answer, &format!("refused: {message}"), out, errors);
         return EXIT_REFUSED;
     }
-    let written = if asked.json {
-        writeln!(out, "{}", as_json(&report))
+    let written = if json {
+        writeln!(out, "{}", as_json(report))
     } else {
-        out.write_all(as_text(&report).as_bytes())
+        out.write_all(as_text(report).as_bytes())
     };
     match (written, report.passed()) {
         (Err(error), _) => {
@@ -259,12 +282,12 @@ mod tests {
         assert!(asked(&words("--licences")).is_err());
         let mut out = Vec::new();
         let mut errors = Vec::new();
-        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let here = Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR")));
         assert_eq!(
-            run(&words("--nope"), here, &mut out, &mut errors),
+            run(&words("--nope"), &here, &mut out, &mut errors),
             EXIT_USAGE
         );
-        assert_eq!(run(&words("--help"), here, &mut out, &mut errors), 0);
+        assert_eq!(run(&words("--help"), &here, &mut out, &mut errors), 0);
         assert!(String::from_utf8_lossy(&out).contains("clean-code"));
     }
 
@@ -277,7 +300,12 @@ mod tests {
         std::fs::create_dir_all(&outside).map_err(|error| error.to_string())?;
         let mut out = Vec::new();
         let mut errors = Vec::new();
-        let status = run(&words("--json"), &outside, &mut out, &mut errors);
+        let status = run(
+            &words("--json"),
+            &Ok(outside.clone()),
+            &mut out,
+            &mut errors,
+        );
         let _removed = std::fs::remove_dir_all(&outside).is_ok();
         assert_eq!(status, EXIT_FAILED);
         let answer: Value = serde_json::from_slice(&out).map_err(|error| error.to_string())?;
@@ -285,5 +313,44 @@ mod tests {
         assert!(answer["failed"]["message"].is_string(), "{answer}");
         assert!(!errors.is_empty());
         Ok(())
+    }
+
+    /// A current folder that cannot be read is said with the error of the system (second
+    /// review of LT4, F3).
+    #[test]
+    fn a_current_folder_that_cannot_be_read_is_said() -> Result<(), String> {
+        let mut out = Vec::new();
+        let mut errors = Vec::new();
+        let gone = Err(io::Error::other("the folder is gone"));
+        let status = run(&words("--json"), &gone, &mut out, &mut errors);
+        assert_eq!(status, EXIT_FAILED);
+        let answer: Value = serde_json::from_slice(&out).map_err(|error| error.to_string())?;
+        let message = answer["failed"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("the folder is gone"), "{message}");
+        Ok(())
+    }
+
+    /// A check that stopped on a defect of the tool is not judged against its sources: its
+    /// fingerprints may lack some. It answers its findings, the defect among them, and fails
+    /// (second review of LT4, M1).
+    #[test]
+    fn a_defective_check_is_not_refused_as_older_than_its_sources() {
+        let report = Report {
+            sections: vec![Section::Provenance],
+            files: 1,
+            findings: vec![conformity_check::Finding {
+                section: Section::Provenance,
+                severity: Severity::Error,
+                kind: conformity_check::CHECK_DEFECT,
+                file: "a.rs".to_owned(),
+                line: 0,
+                message: "stopped".to_owned(),
+            }],
+            fingerprints: Vec::new(),
+        };
+        let mut out = Vec::new();
+        let mut errors = Vec::new();
+        assert_eq!(answer(&report, false, &mut out, &mut errors), EXIT_FAILED);
+        assert!(String::from_utf8_lossy(&out).contains(conformity_check::CHECK_DEFECT));
     }
 }
