@@ -254,7 +254,7 @@ impl World {
                 request.rank.0,
             )?;
             // Checked above: unset, or set to this very reader, kept.
-            let _ = request.cell.get_or_init(|| (graph, reader));
+            let _ = request.kept.reader.get_or_init(|| (graph, reader));
         }
         Ok(())
     }
@@ -271,7 +271,7 @@ impl World {
                 }
             }
             for request in &entry.readers {
-                if let Some(&(made_for, reader)) = request.cell.get()
+                if let Some(&(made_for, reader)) = request.kept.reader.get()
                     && (made_for != graph || !self.cells.events.reader_lives(reader)?)
                 {
                     return Err(EcsError::BindWrongValue);

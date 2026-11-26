@@ -27,14 +27,14 @@ use crate::change::WorldVersion;
 use crate::change::step::{NodeRewind, one_version};
 use crate::deferred::{SystemId, WriterId};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
-use crate::event::{EventKey, EventReaderId};
+use crate::event::EventKey;
 use crate::query::AccessMode;
 use crate::registry::ComponentKey;
 use crate::registry::error::{EcsError, codes};
 use crate::stage::access::{AccessKey, AccessList};
 use crate::stage::decl::{Activation, BuiltSystem, SystemSetup};
 use crate::stage::graph::GraphSlot;
-use crate::stage::need::{NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, deadline_of};
+use crate::stage::need::{KeptReader, NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, deadline_of};
 
 /// The body of a system, written by `#[system]`: the states of its parameters, built, planned,
 /// and taken by a task to call the function.
@@ -77,8 +77,9 @@ pub(crate) struct ReaderRequest {
     pub(crate) event: EventKey,
     pub(crate) rank: NodeRank,
     pub(crate) name: &'static str,
-    /// The reader, with the graph it was made for: set by the first preparation.
-    pub(crate) cell: Arc<OnceLock<(GraphSlot, EventReaderId)>>,
+    /// The reader, with the graph it was made for (set by the first preparation), and what a
+    /// run keeps of it: one case, shared by the inbox and the node.
+    pub(crate) kept: Arc<KeptReader>,
 }
 
 /// The writer of the deferred changes of a node, with the graph it was registered for: set by
@@ -479,7 +480,6 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
     let NeedBuild {
         accesses,
         readers,
-        kept_readers,
         deadline,
         single_task,
         ..
@@ -516,10 +516,12 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         })
         .collect();
     let writer = structural.then(|| Arc::new(OnceLock::new()));
-    let rewind = Arc::new(NodeRewind::new(
-        deadline.clone(),
-        kept_readers.into_boxed_slice(),
-    ));
+    let kept = readers
+        .0
+        .iter()
+        .map(|request| Arc::clone(&request.kept))
+        .collect();
+    let rewind = Arc::new(NodeRewind::new(deadline.clone(), kept));
     let node = SystemNode::<B> {
         world: setup.world,
         rank: setup.rank,

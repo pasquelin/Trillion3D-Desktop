@@ -175,14 +175,20 @@ A system runs at least once, the first time.
 
 A run that fails does not count. When a system run alone returns an error, its deferred
 changes are dropped and it takes back what it had before: the version it compares with, its
-last run, its deadline, the cursor of each inbox and the losses it counted. When a step is
-abandoned, every system that ran in it does the same, not only the one that failed; the
-deadlines and the inboxes are given back at once, so a graph built again before the next step
-reads the same events. Run again, each sees the same changes and the same events, and makes
-its deferred changes again, even if nothing else moved. A step abandoned, or a run alone that
-failed, does not use up the time events are kept: an event sent the step before is still read
-at the next step, and a loss is counted once. What a system wrote directly before the error
-(a component through a query) stays written: a `+=` on a row already written is made again.
+last run, its deadline, the cursor of each inbox. When a step is abandoned, every system that
+ran in it after the last point of application already applied in the step does the same, not
+only the one that failed; the deadlines and the inboxes are given back at once, so a graph
+built again before the next step reads the same events. A system that ran before that point
+keeps its run: its deferred changes are applied and its events sent, and it never makes them
+twice. Run again, each system taken back sees the same changes and the same events, and makes
+its deferred changes again, even if nothing else moved. The events a system lost are never
+given back: its inbox comes back no further than the oldest event still kept, so a loss is
+counted once and the total never goes down. A step abandoned, or a run alone that failed, does
+not use up the time events are kept: an event sent the step before is still read at the next
+step. Past `ecs.events.retention_steps` such steps in a row, the queues turn all the same and
+the oldest events are lost, and counted: a queue never grows without a bound, even when a
+system fails at every step. What a system wrote directly before the error (a component through
+a query) stays written: a `+=` on a row already written is made again.
 
 ### Running on every core
 

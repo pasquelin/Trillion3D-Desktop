@@ -223,6 +223,9 @@ pub struct World {
     pub(crate) step: Option<VersionRange>,
     /// The current version: what a change made at once is marked at.
     pub(crate) version: u64,
+    /// The steps dropped in a row (abandoned, or runs alone that failed): past
+    /// `ecs.events.retention_steps`, the queues of the events turn all the same.
+    pub(crate) dropped_in_row: u32,
     /// The types each node of the graph of a step writes, for `written_in`.
     pub(crate) node_writes: NodeWrites,
     identities_refused: u64,
@@ -465,6 +468,7 @@ impl World {
             observers: Vec::new(),
             step: None,
             version: 0,
+            dropped_in_row: 0,
             node_writes: NodeWrites::default(),
             identities_refused: 0,
             trim_kept_bytes: 0,

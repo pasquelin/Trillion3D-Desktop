@@ -531,7 +531,8 @@ fn two_steps_abandoned_in_a_row_give_back_the_state_before_the_first() -> Result
     assert!(blocks > 0);
     watch.run_blocks(0, 0..blocks)?;
     world.abandon_step();
-    // A second step abandoned, the node not planned in it (another graph of the world).
+    // A second step abandoned, the node not planned in it, as when another graph of the world
+    // plays the step.
     open(&mut world)?;
     world.abandon_step();
     // Its next plan takes back the state before the first: the place made is seen again.

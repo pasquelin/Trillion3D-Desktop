@@ -260,21 +260,50 @@ pub fn compile(
     types: &t3dd_ecs::FrozenTypes,
     decls: &[&'static SystemDecl],
 ) -> Result<Compiled, EcsError> {
-    let apply = apply_nodes(world, types, ApplyPoint::AfterSimulate);
-    let systems_count = u32::try_from(decls.len()).map_err(|_| EcsError::Full)?;
-    let stores = u32::try_from(apply.stores.len()).map_err(|_| EcsError::Full)?;
-    let last = 1 + systems_count + 1 + stores + 1;
+    compile_phases(world, types, decls, &[])
+}
+
+/// `compile`, with the systems of `react` after the point of application of `simulate`, and
+/// their own point of application after them, when there are some.
+pub fn compile_phases(
+    world: t3dd_ecs::WorldId,
+    types: &t3dd_ecs::FrozenTypes,
+    simulate: &[&'static SystemDecl],
+    react: &[&'static SystemDecl],
+) -> Result<Compiled, EcsError> {
+    let count = |decls: &[&'static SystemDecl]| u32::try_from(decls.len());
+    let stores = apply_nodes(world, types, ApplyPoint::AfterSimulate)
+        .stores
+        .len();
+    let point = 2 + u32::try_from(stores).map_err(|_| EcsError::Full)?;
+    let reacts = count(react).map_err(|_| EcsError::Full)?;
+    let last = 1
+        + count(simulate).map_err(|_| EcsError::Full)?
+        + point
+        + if reacts > 0 { reacts + point } else { 0 };
     let mut spec = GraphSpec {
         nodes: vec![open_node(last)],
     };
     let mut systems = GraphSystems::new(world, types);
-    for (at, decl) in decls.iter().enumerate() {
-        let rank = NodeRank(1 + u32::try_from(at).map_err(|_| EcsError::Full)?);
-        let built = decl.build_for(&SystemSetup::new(world, types, rank))?;
-        systems.add(rank, decl, &built)?;
-        spec.nodes.push(built.into_node_spec());
+    let points: &[(&[&'static SystemDecl], ApplyPoint)] = if reacts > 0 {
+        &[
+            (simulate, ApplyPoint::AfterSimulate),
+            (react, ApplyPoint::AfterReact),
+        ]
+    } else {
+        &[(simulate, ApplyPoint::AfterSimulate)]
+    };
+    for &(decls, at) in points {
+        for decl in decls {
+            // Each node's rank is its place in the graph.
+            let rank = NodeRank(u32::try_from(spec.nodes.len()).map_err(|_| EcsError::Full)?);
+            let built = decl.build_for(&SystemSetup::new(world, types, rank))?;
+            systems.add(rank, decl, &built)?;
+            spec.nodes.push(built.into_node_spec());
+        }
+        apply_nodes(world, types, at).append_to(&mut spec);
     }
-    apply.append_to(&mut spec);
+    debug_assert_eq!(u32::try_from(spec.nodes.len()).ok(), Some(last));
     let played = Arc::new(AtomicU64::new(0));
     let until = Arc::new(AtomicU64::new(0));
     let mut ran = NodeSet::for_graph(GraphSlot(0), last + 1);
@@ -312,16 +341,17 @@ pub fn compile(
     })
 }
 
-/// Compiles the graph of `decls` for `world`, prepares the world for it, binds it and installs
-/// it in `slot`; the counts of the steps it plays.
+/// Compiles the graph of `simulate` and `react` for `world` (`compile_phases`), prepares the
+/// world for it, binds it and installs it in `slot`; the counts of the steps it plays.
 fn install(
     runner: &Runner,
     slot: t3dd_tasks::GraphSlot,
     world: &mut World,
-    decls: &[&'static SystemDecl],
+    simulate: &[&'static SystemDecl],
+    react: &[&'static SystemDecl],
 ) -> Result<(Arc<AtomicU64>, Arc<AtomicU64>), Box<dyn std::error::Error>> {
     let types = world.types().clone();
-    let compiled = compile(world.id(), &types, decls)?;
+    let compiled = compile_phases(world.id(), &types, simulate, react)?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
     let bound = bound_to(world, runner.scheduler.compile_graph(compiled.spec)?)?;
     runner
@@ -346,12 +376,23 @@ impl<'r> Machine<'r> {
     /// then bound and installed in `runner`.
     pub fn new(
         runner: &'r mut Runner,
-        mut world: World,
+        world: World,
         decls: &[&'static SystemDecl],
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_phases(runner, world, decls, &[])
+    }
+
+    /// `new`, the systems of `react` after the point of application of `simulate`, with their
+    /// own point after them (`compile_phases`).
+    pub fn with_phases(
+        runner: &'r mut Runner,
+        mut world: World,
+        simulate: &[&'static SystemDecl],
+        react: &[&'static SystemDecl],
     ) -> Result<Self, Box<dyn std::error::Error>> {
         world.set_lanes(runner.lanes()?)?;
         let slot = runner.scheduler.reserve_graph_slot()?;
-        let (played, until) = install(runner, slot, &mut world, decls)?;
+        let (played, until) = install(runner, slot, &mut world, simulate, react)?;
         // The base of the first step after the boundary of the world.
         let base = world.version().0 + 1;
         Ok(Self {
@@ -373,7 +414,7 @@ impl<'r> Machine<'r> {
     ) -> Result<(), Box<dyn std::error::Error>> {
         let input = self.world.as_mut().ok_or("the world is in a lot")?;
         let world = world_back(&mut **input)?;
-        let (played, until) = install(self.runner, self.slot, world, decls)?;
+        let (played, until) = install(self.runner, self.slot, world, decls, &[])?;
         self.played = played;
         self.until = until;
         Ok(())

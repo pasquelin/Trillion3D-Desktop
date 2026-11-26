@@ -85,8 +85,6 @@ pub struct NeedBuild<'s> {
     /// Whether the first query, which gives the blocks of the node, is taken.
     pub(crate) driven: bool,
     pub(crate) readers: EventReaders,
-    /// What each inbox keeps of its reader at a run, given back when the run is dropped.
-    pub(crate) kept_readers: Vec<Arc<KeptReader>>,
     pub(crate) deadline: Option<Arc<AtomicU64>>,
     /// Whether the node runs as one task over all its blocks.
     pub(crate) single_task: bool,
@@ -101,7 +99,6 @@ impl<'s> NeedBuild<'s> {
             accesses: AccessList::new(),
             driven: false,
             readers: EventReaders::default(),
-            kept_readers: Vec::new(),
             deadline: None,
             single_task: false,
         }
@@ -342,54 +339,46 @@ pub struct InboxNeed {
     kept: Arc<KeptReader>,
 }
 
-/// What an inbox keeps of its reader when a run takes it: its cursor and its losses, with the
-/// version of that run, so that a run dropped (alone, or in a step abandoned) gives them back
-/// at once (amendment 24 points 15 and 16). Written by the one task of the run, read out of a
-/// run: at an abandon, or when a run alone failed.
+/// What an inbox keeps of its reader when a run takes it: its cursor, with the version of
+/// that run, so that a run dropped (alone, or in a step abandoned) gives it back at once
+/// (amendment 24 points 15 to 17); its losses are never given back. Written by the one task
+/// of the run, read out of a run: at an abandon, or when a run alone failed.
 #[derive(Debug)]
 pub(crate) struct KeptReader {
     /// The reader of the inbox, set by the first preparation of its graph.
-    reader: Arc<OnceLock<(GraphSlot, EventReaderId)>>,
+    pub(crate) reader: OnceLock<(GraphSlot, EventReaderId)>,
     /// The version of the run that took the reader; `u64::MAX` when there is nothing to give
     /// back.
     version: AtomicU64,
     /// The cursor of the reader before that run.
     cursor: AtomicU64,
-    /// The losses of the reader before that run.
-    lost: AtomicU64,
 }
 
 impl KeptReader {
-    /// What the inbox of `reader` keeps: nothing yet.
-    fn new(reader: Arc<OnceLock<(GraphSlot, EventReaderId)>>) -> Self {
+    /// What an inbox keeps: no reader, nothing yet.
+    fn new() -> Self {
         Self {
-            reader,
+            reader: OnceLock::new(),
             version: AtomicU64::new(u64::MAX),
             cursor: AtomicU64::new(0),
-            lost: AtomicU64::new(0),
         }
     }
 
-    /// The run of version `version` takes the reader, at `cursor`, having lost `lost`.
-    fn keep(&self, version: u64, cursor: u64, lost: u64) {
+    /// The run of version `version` takes the reader, at `cursor`.
+    fn keep(&self, version: u64, cursor: u64) {
         self.cursor.store(cursor, Ordering::Relaxed);
-        self.lost.store(lost, Ordering::Relaxed);
         self.version.store(version, Ordering::Release);
     }
 
-    /// Gives the reader back its cursor and its losses, if the run that took it is in `step`:
-    /// once, out of a run.
+    /// Gives the reader back its cursor, if the run that took it is in `step`: once, out of a
+    /// run.
     pub(crate) fn give_back(&self, step: VersionRange, events: &EventCells) {
         if !step.contains(WorldVersion(self.version.load(Ordering::Acquire))) {
             return;
         }
         self.version.store(u64::MAX, Ordering::Release);
         if let Some(&(_, reader)) = self.reader.get() {
-            let given = events.give_back_reader(
-                reader,
-                self.cursor.load(Ordering::Relaxed),
-                self.lost.load(Ordering::Relaxed),
-            );
+            let given = events.give_back_reader(reader, self.cursor.load(Ordering::Relaxed));
             // Out of a run, no one holds the ring to write it.
             debug_assert!(given.is_ok(), "a ring of events held at an abandon");
         }
@@ -413,15 +402,13 @@ impl<'w, E: Event> SystemNeed for EventInbox<'w, E> {
         need.accesses()
             .push(AccessKey::Event(key), AccessMode::Read);
         need.single_task();
-        let reader = Arc::new(OnceLock::new());
+        let kept = Arc::new(KeptReader::new());
         need.readers.push(ReaderRequest {
             event: key,
             rank: need.rank(),
             name: need.system(),
-            cell: Arc::clone(&reader),
+            kept: Arc::clone(&kept),
         });
-        let kept = Arc::new(KeptReader::new(reader));
-        need.kept_readers.push(Arc::clone(&kept));
         Ok(InboxNeed { kept })
     }
 
@@ -432,8 +419,8 @@ impl<'w, E: Event> SystemNeed for EventInbox<'w, E> {
         let &(_, reader) = state.kept.reader.get().ok_or(EcsError::NodeNotBound)?;
         let inbox = ctx.share.event_inbox::<E>(reader)?;
         // Read with the borrow the inbox already holds: nothing more borrowed per run.
-        if let Some((cursor, lost)) = inbox.position() {
-            state.kept.keep(ctx.version.0, cursor, lost);
+        if let Some(cursor) = inbox.cursor() {
+            state.kept.keep(ctx.version.0, cursor);
         }
         Ok(inbox)
     }

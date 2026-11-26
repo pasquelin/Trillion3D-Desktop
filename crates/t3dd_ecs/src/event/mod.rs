@@ -223,10 +223,10 @@ pub(crate) trait EventRing: Any + Send + Sync {
     fn retire_graph_readers(&mut self, graph: u8, keep: &dyn Fn(u32, &'static str) -> bool);
     /// Whether the reader of rank `rank` lives with the generation `generation`.
     fn reader_lives(&self, rank: u32, generation: u32) -> bool;
-    /// Puts the cursor and the losses of the reader of rank `rank` back to `cursor` and
-    /// `lost`, while it lives with the generation `generation`: a run dropped reads again what
-    /// it had read, and its losses are counted once.
-    fn give_back(&self, rank: u32, generation: u32, cursor: u64, lost: u64);
+    /// Puts the cursor of the reader of rank `rank` back to `cursor`, but no further than the
+    /// oldest event kept, while it lives with the generation `generation`: a run dropped
+    /// reads again what it had read, and a loss it counted is never counted again.
+    fn give_back(&self, rank: u32, generation: u32, cursor: u64);
     /// Calls `f` with each event kept from `cursor` on, with its number; returns the number
     /// after the last and the events lost before the first kept.
     fn read(&self, cursor: u64, f: &mut dyn FnMut(u64, &dyn Reflect)) -> (u64, u64);
@@ -457,10 +457,11 @@ impl<E: Reflected> EventRing for Ring<E> {
         self.read_typed(cursor, &mut |number, value| f(number, value))
     }
 
-    fn give_back(&self, rank: u32, generation: u32, cursor: u64, lost: u64) {
+    fn give_back(&self, rank: u32, generation: u32, cursor: u64) {
         if let Some(reader) = self.live_reader(rank, generation) {
-            reader.cursor.store(cursor, Ordering::Release);
-            reader.lost.store(lost, Ordering::Relaxed);
+            reader
+                .cursor
+                .store(cursor.max(self.oldest()), Ordering::Release);
         }
     }
 
@@ -600,17 +601,16 @@ impl EventCells {
         })
     }
 
-    /// Puts the cursor and the losses of `reader` back to `cursor` and `lost`, while it lives:
-    /// what a run dropped had read is read again, its losses counted once (amendment 24
-    /// points 15 and 16).
+    /// Puts the cursor of `reader` back to `cursor`, no further than the oldest event kept,
+    /// while it lives: what a run dropped had read is read again, and its losses, never given
+    /// back, are counted once (amendment 24 points 15 to 17).
     pub(crate) fn give_back_reader(
         &self,
         reader: EventReaderId,
         cursor: u64,
-        lost: u64,
     ) -> Result<(), EcsError> {
         self.ring(reader.event)?
-            .give_back(reader.rank, reader.generation, cursor, lost);
+            .give_back(reader.rank, reader.generation, cursor);
         Ok(())
     }
 
@@ -682,14 +682,11 @@ impl<E: Event> EventInbox<'_, E> {
         seen
     }
 
-    /// The cursor and the losses of the reader, before any read: what a run that took the
-    /// inbox gives back if it is dropped. Two reads, the ring already borrowed.
-    pub(crate) fn position(&self) -> Option<(u64, u64)> {
+    /// The cursor of the reader, before any read: what a run that took the inbox gives back
+    /// if it is dropped. One read, the ring already borrowed.
+    pub(crate) fn cursor(&self) -> Option<u64> {
         let reader = self.ring.readers.get(self.rank)?;
-        Some((
-            reader.cursor.load(Ordering::Acquire),
-            reader.lost.load(Ordering::Relaxed),
-        ))
+        Some(reader.cursor.load(Ordering::Acquire))
     }
 
     /// The events this reader lost so far.

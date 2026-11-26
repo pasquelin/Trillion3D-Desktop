@@ -276,8 +276,8 @@ impl NodeRewind {
     }
 
     /// Gives back, out of a run, what a run of the node in `step` changed outside it: the
-    /// deadline it had before, and the cursor and the losses of each reader it took. Once:
-    /// what is given back is forgotten.
+    /// deadline it had before, and the cursor of each reader it took (its losses stay
+    /// counted). Once: what is given back is forgotten.
     pub(crate) fn give_back(&self, step: VersionRange, events: &EventCells) {
         if let Some(cell) = &self.deadline
             && step.contains(WorldVersion(self.planned.load(Ordering::Acquire)))
@@ -494,7 +494,7 @@ impl World {
     /// its end, the version of the boundary.
     pub fn written_in(&mut self, step: VersionRange, executed: &NodeSet) -> bool {
         let written = self.wrote(step, executed);
-        self.close_step(true);
+        self.close_played_step();
         written
     }
 
@@ -531,25 +531,56 @@ impl World {
     /// Leaves the step open without its write summary, after a fault of its run (the port of
     /// end of the run, on the worker): the world is out of a step, a binding can be taken; the
     /// deferred changes and the commands the systems of the step recorded are dropped, their
-    /// lanes keep their capacity (lot L5). Each node of a system planned in the step takes
-    /// back, at its next plan, the state it had before; its deadline, and the cursor and the
-    /// losses of each reader of its inboxes, are given back at once (amendment 24 points 14
-    /// to 16): a system run again sees the changes and the events again, and counts a loss
-    /// once. The queues of the events do not turn: an event of the step before is still read
-    /// at the next. Out of a step, nothing changes.
+    /// lanes keep their capacity (lot L5). Each node of a system planned in the step after
+    /// its last point of application applied takes back, at its next plan, the state it had
+    /// before; its deadline, and the cursor of each reader of its inboxes, are given back at
+    /// once (amendment 24 points 14 to 17): a system run again sees the changes and the events
+    /// again. A node planned before that point keeps its run: its changes are applied and its
+    /// events ranged, never made twice. The losses of a reader are never given back: its
+    /// cursor comes back no further than the oldest event kept. The queues of the events do
+    /// not turn (`close_dropped_step`). Out of a step, nothing changes.
     pub fn abandon_step(&mut self) {
         if let Some(step) = self.step {
-            self.cells.run_versions.rewind_in(step, &self.cells.events);
+            let dropped = VersionRange {
+                start: WorldVersion(
+                    self.apply
+                        .point_in_step
+                        .map_or(step.start.0, |point| point.max(step.start.0)),
+                ),
+                end: step.end,
+            };
+            self.cells
+                .run_versions
+                .rewind_in(dropped, &self.cells.events);
             self.drop_deferred();
         }
-        self.close_step(false);
+        self.close_dropped_step();
+    }
+
+    /// The step played ends: the queues of the events turn, the next step ranges in its own
+    /// (lot L5).
+    fn close_played_step(&mut self) {
+        self.dropped_in_row = 0;
+        self.end_step(true);
+    }
+
+    /// The step dropped ends (abandoned, or a run alone that failed): the queues of the events
+    /// keep what the readers have to read again, but past `ecs.events.retention_steps` steps
+    /// dropped in a row they turn all the same, the oldest lost and counted: a queue never
+    /// grows without a bound (amendment 24 point 17).
+    pub(crate) fn close_dropped_step(&mut self) {
+        if self.step.is_none() {
+            return;
+        }
+        self.dropped_in_row = self.dropped_in_row.saturating_add(1);
+        let turn = self.dropped_in_row > self.cells.rules.events_retention_steps;
+        self.end_step(turn);
     }
 
     /// The step open ends: the current version is its end, the version of the boundary.
     /// A step that alone passed `ecs.log.max_bytes` is counted here, once (`log_oversized_steps`).
-    /// The queues of the events turn only for a step played (`turn_events`): a step abandoned,
-    /// or a run alone that failed, keeps what the readers have to read again.
-    pub(crate) fn close_step(&mut self, turn_events: bool) {
+    fn end_step(&mut self, turn_events: bool) {
+        self.apply.point_in_step = None;
         if let Some(step) = self.step.take() {
             self.version = self.version.max(step.end.0);
             self.cells.run_versions.set(one_version(self.version));
@@ -558,7 +589,6 @@ impl World {
                 log.end_step(self.cells.rules.log_max_bytes);
             }
             if turn_events {
-                // The queues of the events turn: the next step ranges in its own (lot L5).
                 self.cells.events.next_step();
             }
         }

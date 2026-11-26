@@ -3,7 +3,7 @@
 //! a run alone that fails drops only its own deferred changes; a system run alone never shares
 //! the writer of a node of a graph bound. A run that fails, alone or in a step abandoned, is
 //! made again from the state before it, its events read again, those of the step before
-//! included, its losses counted once, even by a graph built again (points 14 to 16); a run
+//! included, its losses counted once, even by a graph built again (points 14 to 17); a run
 //! refused never takes back the one before it.
 
 use core::sync::atomic::Ordering;
@@ -211,7 +211,8 @@ fn failed_run_counts_its_losses_once() -> Outcome {
     // Two steps of another system: the queue of the event is gone, the reader behind it.
     world.run_system_alone(&ADVANCE)?;
     world.run_system_alone(&ADVANCE)?;
-    // It finds the event lost, then fails: its losses are given back with its cursor.
+    // It finds the event lost, then fails: its cursor comes back no further than the oldest
+    // event kept, so its run played again does not count the loss twice.
     HEAR_BEHIND_FAILS.store(true, Ordering::Release);
     assert_eq!(world.run(&HEAR_BEHIND).err(), Some(EcsError::Full));
     // Run again, it finds the same loss, counted once.

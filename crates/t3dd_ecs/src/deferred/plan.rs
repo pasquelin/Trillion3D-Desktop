@@ -129,6 +129,11 @@ pub(crate) struct ApplyState {
     pub(crate) applied: Vec<u32>,
     /// Whether a plan waits for its node "entities and log".
     pub(crate) planned: bool,
+    /// The version of the last plan of application of the step open: the changes of the
+    /// nodes before it are applied, even if the step is abandoned, and its events ranged; an
+    /// abandon keeps those nodes (amendment 24 point 17). `None` out of a step, or before the
+    /// first plan of the step.
+    pub(crate) point_in_step: Option<u64>,
     pub(crate) counters: ApplyCounters,
     pub(crate) report: ApplyReport,
     /// What the last call of `write_queued_now` applied, an error or not.
@@ -340,6 +345,7 @@ impl World {
             u32::try_from(self.version.saturating_sub(step.start.0)).unwrap_or(u32::MAX)
         });
         let version = self.version;
+        let in_step = self.step.is_some();
         let World {
             cells,
             apply,
@@ -390,6 +396,10 @@ impl World {
         // the layouts are moved in the columns too, by the nodes of the stores or by the end
         // of the application (amendment 23 point 1).
         let finished = planner.finish();
+        if in_step && apply.planned {
+            // Planned, even on its way: an abandon ends it, and keeps the nodes before it.
+            apply.point_in_step = Some(version);
+        }
         planned.and(finished)
     }
 

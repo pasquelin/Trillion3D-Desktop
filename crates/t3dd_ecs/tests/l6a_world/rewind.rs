@@ -1,16 +1,19 @@
-//! What a run dropped leaves (docs/design/ecs.md amendment 24 points 14 to 16): a run alone
-//! that fails keeps the queues of the events as they were; a plan that was not due keeps
-//! nothing to take back; giving back, at an abandon and at the step after it, allocates
-//! nothing.
+//! What a run dropped leaves (docs/design/ecs.md amendment 24 points 14 to 17): a run alone
+//! that fails keeps the queues of the events as they were, up to `retention_steps` in a row;
+//! a plan that was not due keeps nothing to take back; an abandon keeps the nodes before the
+//! last point of application of its step; the losses of a reader are never given back;
+//! giving back, at an abandon and at the step after it, allocates nothing.
 
 use core::sync::atomic::Ordering;
 use t3dd_ecs::{EcsError, SystemDecl, codes};
 
 use crate::runner::{Machine, Runner};
 use crate::support::{
-    ADVANCE, COLLAPSE, CRUMBLE, HEAR_MEASURED, HEAR_MEASURED_FAILS, LISTEN, Outcome, SNAG,
-    SNAG_FAILS, SPROUT, Wrapped, flock, healths, heard, wrapped,
+    ADVANCE, COLLAPSE, CRUMBLE, HEAR_MEASURED, HEAR_MEASURED_FAILS, HEAR_RETIRED,
+    HEAR_RETIRED_FAILS, HERALD, LISTEN, Outcome, SNAG, SNAG_FAILS, SPROUT, STALL, STALL_FAILS,
+    Wrapped, flock, healths, heard, rules, wrapped,
 };
+use t3dd_ecs::{GraphSlot, GraphSystems};
 
 #[test]
 fn failed_run_alone_keeps_the_queues_of_the_events() -> Outcome {
@@ -90,5 +93,78 @@ fn giving_back_allocates_nothing() -> Outcome {
         assert_eq!(round(&mut machine)?, (0, 0));
     }
     machine.release()?;
+    Ok(())
+}
+
+#[test]
+fn abandon_keeps_the_nodes_before_the_point_applied() -> Outcome {
+    let mut runner = Runner::start(0)?;
+    let mut world = flock(1)?.into_world();
+    let reader = world.add_event_reader::<Wrapped>("test.direct")?;
+    // `simulate`: the herald sends an event and the sprout makes an entity, both at their
+    // first run; the point after them applies both. `react`: a system that fails after it.
+    let mut machine = Machine::with_phases(&mut runner, world, &[&HERALD, &SPROUT], &[&STALL])?;
+    STALL_FAILS.store(true, Ordering::Release);
+    machine.play_failing(1, codes::FULL)?;
+    machine.world()?.abandon_step();
+    // The next step: the nodes before the point applied keep their run, and make neither the
+    // entity nor the event again.
+    machine.play(1)?;
+    let world = machine.world()?;
+    assert_eq!(healths(world)?, 1);
+    let mut sent = 0_u32;
+    world
+        .event_inbox::<Wrapped>(reader)?
+        .for_each(|_| sent += 1);
+    assert_eq!(sent, 1);
+    assert_eq!(world.status()?.events_lost, 0);
+    machine.release()?;
+    Ok(())
+}
+
+#[test]
+fn failed_runs_in_a_row_turn_the_queues_past_their_bound() -> Outcome {
+    let mut world = flock(0)?;
+    let key = wrapped(&world)?;
+    world.run(&LISTEN)?;
+    let bound = usize::try_from(rules().events_retention_steps)? + 1;
+    let sent = 8_u64;
+    for _ in 0..sent {
+        world.add_event(key, &Wrapped { x: 1.0 })?;
+        assert_eq!(world.run_system_alone(&CRUMBLE).err(), Some(EcsError::Full));
+        // No queue ever holds more than the events of its bound of steps.
+        let mut longest = 0_usize;
+        world.event_readers(key, &mut |_, _| {}, &mut |length| {
+            longest = longest.max(length);
+        })?;
+        assert!(longest <= bound, "{longest} events in one queue");
+    }
+    // The oldest were lost, and counted: what is read and what is lost make what was sent.
+    world.run(&LISTEN)?;
+    let lost = world.status()?.events_lost;
+    assert!(lost > 0);
+    assert_eq!(heard(&world)? + lost, sent);
+    Ok(())
+}
+
+#[test]
+fn losses_are_never_given_back() -> Outcome {
+    let mut world = flock(0)?;
+    let key = wrapped(&world)?;
+    world.run(&HEAR_RETIRED)?;
+    world.add_event(key, &Wrapped { x: 1.0 })?;
+    // Two steps of another system: the queue of the event is gone, the reader behind it.
+    world.run_system_alone(&ADVANCE)?;
+    world.run_system_alone(&ADVANCE)?;
+    // It finds the event lost, then fails: the loss stays counted.
+    HEAR_RETIRED_FAILS.store(true, Ordering::Release);
+    assert_eq!(world.run(&HEAR_RETIRED).err(), Some(EcsError::Full));
+    assert_eq!(world.status()?.events_lost, 1);
+    // Its reader retired before its run is played again: the total never goes down.
+    let mut world = world.into_world();
+    let types = world.types().clone();
+    let none = GraphSystems::new(world.id(), &types);
+    world.prepare_systems(GraphSlot::TESTS, &none)?;
+    assert_eq!(world.status()?.events_lost, 1);
     Ok(())
 }

@@ -98,7 +98,7 @@ impl World {
                 if let Err(error) = task.run_blocks(0, 0..plan.blocks) {
                     let dropped = task.abandon_writes();
                     // A run that failed: the queues of the events keep what it read.
-                    self.close_step(false);
+                    self.close_dropped_step();
                     dropped?;
                     return Err(error);
                 }
@@ -109,7 +109,7 @@ impl World {
                 if let Err(error) = exclusive.run_on(self, version) {
                     // It records no deferred change of its own: nothing to drop. The queues of
                     // the events do not turn.
-                    self.close_step(false);
+                    self.close_dropped_step();
                     return Err(error);
                 }
                 1

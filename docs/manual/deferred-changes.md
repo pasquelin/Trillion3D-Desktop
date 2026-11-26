@@ -282,8 +282,8 @@ world.event_inbox::<Hit>(reader)?.for_each(|hit| total += hit.damage);
 Events are kept for `ecs.events.retention_steps` steps (2: the step of the event and the
 next). A reader that waits longer loses the older ones; `inbox.lost()` says how many, and so
 does `world.status().events_lost`. A step abandoned, or a run alone that failed, does not
-count toward these steps: the events stay for the next step
-([When a system runs](systems.md#when-a-system-runs)).
+count toward these steps: the events stay for the next step, up to as many such steps in a
+row ([When a system runs](systems.md#when-a-system-runs)).
 
 A step that only emits events still counts as a step that wrote something (`written_in`):
 its readers have something to read.

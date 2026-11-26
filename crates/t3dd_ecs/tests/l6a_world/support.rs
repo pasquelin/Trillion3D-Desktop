@@ -284,6 +284,19 @@ pub fn snag() -> Result<(), EcsError> {
     Ok(())
 }
 
+/// Whether `stall` fails at its next run.
+pub static STALL_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// `snag`, for the phase `react`: what makes a step be abandoned after its first point of
+/// application.
+#[system(module = "flock", always)]
+pub fn stall() -> Result<(), EcsError> {
+    if STALL_FAILS.swap(false, Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    Ok(())
+}
+
 /// Creates one entity with a health for each speed added since its last run, by deferred
 /// changes.
 #[system(module = "flock", always)]
@@ -330,6 +343,18 @@ pub fn hear_measured(
     mut tally: ResourceWrite<'_, Tally>,
 ) -> Result<(), EcsError> {
     hear_then_fail(&mut wrapped, &mut tally, &HEAR_MEASURED_FAILS)
+}
+
+/// Whether `hear_retired` fails at its next run (a reader retired after it lost events).
+pub static HEAR_RETIRED_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// `hear`, for a reader that loses events, fails, then is retired.
+#[system(module = "flock")]
+pub fn hear_retired(
+    mut wrapped: EventInbox<'_, Wrapped>,
+    mut tally: ResourceWrite<'_, Tally>,
+) -> Result<(), EcsError> {
+    hear_then_fail(&mut wrapped, &mut tally, &HEAR_RETIRED_FAILS)
 }
 
 /// Whether `hear_late` fails at its next run (a step abandoned after the step of the events).
