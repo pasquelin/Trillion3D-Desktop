@@ -38,11 +38,13 @@ const fn last_digit(value: u64) -> u8 {
 pub const fn write_unsigned_decimal(value: u64, out: &mut [u8]) -> usize {
     // Its digits written in place, from the last: no buffer copied.
     let len = decimal_digits(value);
+    // One check of the room, before any byte: no check left in the loop.
+    let (digits, _) = out.split_at_mut(len);
     let mut rest = value;
     let mut at = len;
     while at > 0 {
         at -= 1;
-        out[at] = last_digit(rest);
+        digits[at] = last_digit(rest);
         // Widening cast: exact.
         rest /= DECIMAL_BASE as u64;
     }
