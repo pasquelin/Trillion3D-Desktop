@@ -387,12 +387,12 @@ const NO_ROWS: u32 = u32::MAX;
 
 /// No plan of a parallel node in a run: no blocks, no rows (`WorkPlan::default()`).
 ///
-/// The rule it serves, said here once: `task.graph.get` never shows the plan of a run gone
-/// as the plan of this one. The end of a run poses it on every node that ran no batch in it
-/// (one past the barrier of an `EndRun` included): that is the rule for a reading after the
-/// run. The starts without plan (`ready`: failed, absent, suspended; a plan of nothing,
-/// refused or panicked) pose it too, for a reading during the run, and for the steps after
-/// the first.
+/// The rule it serves, said here once: after a run, `task.graph.get` never shows the plan of
+/// a run gone for a node that planned nothing in it. The end of a run poses it on every node
+/// that ran no batch in it (one past the barrier of an `EndRun` included). The starts without
+/// plan (`ready`: failed, absent, suspended; a plan of nothing, refused or panicked) pose it
+/// too, for a reading during the run and for the steps after the first. During a run, a
+/// node not reached yet still shows its plan of the run before.
 pub(crate) const NO_PLAN: WorkPlan = WorkPlan {
     blocks: 0,
     rows: None,
@@ -409,9 +409,16 @@ const BLOCKS_SHIFT: u32 = HALF_WORD + QUARTER;
 /// quarter, the batch in the next, its rows in the low half. The planning refuses what does
 /// not fit (`MOST_BLOCKS`, `MOST_ROWS`); a batch never holds more than the blocks.
 fn plan_word(plan: WorkPlan, batch: u32) -> u64 {
-    let quarter = |value: u32| u64::from(value).min((1 << QUARTER) - 1);
-    (quarter(plan.blocks) << BLOCKS_SHIFT)
-        | (quarter(batch) << HALF_WORD)
+    // The planning refused what does not fit (`ready`), and a batch never holds more than
+    // its blocks: a rule broken shows in the tests, a shipped game pays nothing.
+    debug_assert!(
+        plan.blocks <= super::run::MOST_BLOCKS
+            && batch <= plan.blocks.max(1)
+            && plan.rows.is_none_or(|rows| rows <= super::run::MOST_ROWS),
+        "a plan past the bounds of its word: {plan:?}, a batch of {batch}"
+    );
+    (u64::from(plan.blocks) << BLOCKS_SHIFT)
+        | (u64::from(batch) << HALF_WORD)
         | u64::from(plan.rows.unwrap_or(NO_ROWS))
 }
 
@@ -596,8 +603,12 @@ mod tests {
     /// given.
     #[test]
     fn a_plan_comes_back_from_its_word() {
-        for blocks in [0, 1, 4, 0xFFFE, MOST_BLOCKS] {
-            for batch in [0, 1, blocks / 2, blocks] {
+        // Only the words the code writes: no plan with a batch of 0, or a plan of blocks with
+        // a batch of 1 to all its blocks — each case once.
+        for blocks in [1, 2, 4, 0xFFFE, MOST_BLOCKS] {
+            let mut batches = vec![1, (blocks / 2).max(1), blocks];
+            batches.dedup();
+            for batch in batches {
                 for rows in [None, Some(0), Some(1), Some(400), Some(MOST_ROWS)] {
                     let plan = WorkPlan { blocks, rows };
                     assert_eq!(
@@ -609,6 +620,19 @@ mod tests {
             }
         }
         assert_eq!(plan_of_word(plan_word(NO_PLAN, 0)), (NO_PLAN, 0));
+    }
+
+    /// A plan past the bounds of its word, which the planning refuses, breaks a rule the
+    /// tests see.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "past the bounds of its word")]
+    fn a_plan_past_its_word_is_seen() {
+        let plan = WorkPlan {
+            blocks: MOST_BLOCKS + 1,
+            rows: None,
+        };
+        let _ = plan_word(plan, 1);
         assert_eq!(NO_PLAN, WorkPlan::default());
     }
 

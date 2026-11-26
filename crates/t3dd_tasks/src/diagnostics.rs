@@ -1504,8 +1504,10 @@ pub struct GraphReport {
     pub node_timing: bool,
     /// Whether the last run ended of the graph installed was timed (`task.node_timing` as it
     /// read it at its start), read from the times of its nodes: given only then. False for a
-    /// graph that has not ended a run since its installation. It may differ from
-    /// `node_timing`, changed since.
+    /// graph that has not ended a run since its installation, and for a graph without nodes,
+    /// whose run timed nothing. It may differ from `node_timing`, changed since. A reading
+    /// made while a run ends may mix its nodes with those of the run before; the next reading
+    /// is whole.
     pub last_run_timed: bool,
     /// The nodes, by rank.
     pub nodes: Vec<NodeEntry>,
@@ -1567,9 +1569,10 @@ pub(crate) fn graph_of(scheduler: &Scheduler, slot: GraphSlot) -> Result<GraphRe
     Ok(GraphReport {
         slot: slot_text(slot),
         node_timing: node_timing_on(scheduler),
-        // Read from the times of the nodes, in the same reading: a timed run gives every
-        // node a time (0 for one that did not run), one not timed none, a body just
-        // installed none either.
+        // Read from the times of the nodes this reading gives: a timed run gives every node
+        // a time (0 for one that did not run), one not timed none, a body just installed none
+        // either. The end of a run writes them one by one: a reading that falls in it may
+        // mix two runs, with no promise of a whole one (amendment 25 point 21).
         last_run_timed: nodes.iter().any(|node| node.last_run_ns.is_some()),
         nodes: nodes.iter().map(NodeEntry::of).collect(),
     })

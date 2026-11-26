@@ -31,7 +31,8 @@ pub mod codes {
         pub GRAPH_UNKNOWN_NODE = "task.graph_unknown_node"
     );
     t3dd_base::error_code!(
-        /// Past what a reference of a task holds: 65 534 nodes, 65 535 blocks per run.
+        /// Past what a reference of a task or the word of a plan holds: 65 534 nodes, 65 535
+        /// blocks per run (`MOST_BLOCKS`), or 4 294 967 294 rows in a plan (`MOST_ROWS`).
         pub GRAPH_TOO_LARGE = "task.graph_too_large"
     );
     t3dd_base::error_code!(
