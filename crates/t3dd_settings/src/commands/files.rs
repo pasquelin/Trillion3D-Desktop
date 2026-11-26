@@ -640,7 +640,7 @@ fn source_values(
                     failure(
                         t3dd_command::codes::INVALID_ARGUMENTS,
                         format!(
-                            "{other}: a source is `effective`, `default`, `project`, `user`, `session` or `platform:<name>`"
+                            "{other}: a source is `effective`, `default`, `project`, `user`, `session` or `{PLATFORM_SOURCE}<name>`"
                         ),
                     )
                 })?;

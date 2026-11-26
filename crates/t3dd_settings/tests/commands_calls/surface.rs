@@ -13,8 +13,8 @@ use t3dd_reflect::{FieldFlags, Reflected};
 use t3dd_settings::codes;
 use t3dd_settings::commands::SETTING_COMMANDS;
 use t3dd_settings::commands::forms::{
-    CandidateRow, Description, Exported, GetResult, PendingRow, RefusedEntry, SearchResult,
-    SelectorRow, SetArgs, SettingRow, SettingState, Written,
+    CandidateRow, Description, DiffArgs, Exported, GetResult, PendingRow, RefusedEntry,
+    SearchResult, SelectorRow, SetArgs, SettingRow, SettingState, Written,
 };
 
 use crate::host::{Host, Outcome, Start, queued};
@@ -527,7 +527,7 @@ fn a_schema_path_too_long_is_refused() {
     // Not prepared: the job starts, and refuses the path in its first step.
     let started = host.run(
         "setting.schema.generate",
-        &format!(r#"{{"path":"project:{relative}"}}"#),
+        &format!(r#"{{"path":"{relative}"}}"#),
     );
     assert_eq!(started.status, Status::Pending, "{started:?}");
     host.settle();
@@ -537,30 +537,55 @@ fn a_schema_path_too_long_is_refused() {
         Some(t3dd_command::codes::INVALID_ARGUMENTS),
         "{generate:?}"
     );
-    // Nothing written.
+    // Nothing written where the path, relative to the project, names a file.
     let path = StoragePath::new(StorageRoot::Project, &relative);
-    assert!(path.is_some_and(|path| host.file(&path).is_none()));
+    assert!(
+        path.is_some_and(|path| host.file(&path).is_none()),
+        "written"
+    );
 }
 
 #[test]
 fn a_source_too_long_is_refused_as_an_argument() {
     let mut host = Host::new(Start::default());
-    // One character more than `platform:<name>` holds.
-    let source = format!("platform:{}", "p".repeat(t3dd_base::NAME_KEY_MAX_BYTES + 1));
-    assert_eq!(source.len(), 41);
-    let diff = host.run(
-        "setting.diff",
-        &format!(r#"{{"a":{{"source":"{source}"}},"b":{{"source":"default"}}}}"#),
-    );
+    // The field an error names, by its names in the arguments; empty when it names none.
+    let field_of = |diff: &t3dd_command::Envelope| {
+        let mut names = String::new();
+        if let Some(error) = &diff.error
+            && !error.0.field.is_empty()
+            && t3dd_reflect::write_path_names(DiffArgs::TYPE_DESC, &error.0.field, &mut names)
+                .is_err()
+        {
+            names.clear();
+        }
+        names
+    };
+    let diff_of = |host: &mut Host, source: &str| {
+        host.run(
+            "setting.diff",
+            &format!(r#"{{"a":{{"source":"{source}"}},"b":{{"source":"default"}}}}"#),
+        )
+    };
+    // As long as `platform:<name>` holds: past the check of the arguments, refused by the
+    // reading of the source (no platform of that name), which names no field.
+    let full = format!("platform:{}", "p".repeat(t3dd_base::NAME_KEY_MAX_BYTES));
+    assert_eq!(full.len(), 40);
+    let diff = diff_of(&mut host, &full);
     assert_eq!(
         diff.error_code(),
         Some(t3dd_command::codes::INVALID_ARGUMENTS),
         "{diff:?}"
     );
-    // Refused by the check of the arguments, which names the field, not by the reading of the
-    // source.
-    let field = diff.error.as_ref().map(|error| &error.0.field);
-    assert!(field.is_some_and(|field| !field.is_empty()), "{diff:?}");
+    assert_eq!(field_of(&diff), "", "{diff:?}");
+    // One character more: refused by the check of the arguments, which names the field.
+    let long = format!("{full}p");
+    let diff = diff_of(&mut host, &long);
+    assert_eq!(
+        diff.error_code(),
+        Some(t3dd_command::codes::INVALID_ARGUMENTS),
+        "{diff:?}"
+    );
+    assert_eq!(field_of(&diff), "/a/source", "{diff:?}");
 }
 
 #[test]
