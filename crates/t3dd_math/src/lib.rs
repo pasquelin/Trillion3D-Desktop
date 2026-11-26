@@ -52,6 +52,7 @@
 mod aligned;
 pub mod color;
 pub mod draw;
+mod fixed;
 pub mod lanes;
 mod packed;
 pub mod projection;

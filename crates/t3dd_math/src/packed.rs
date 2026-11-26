@@ -10,6 +10,8 @@ use core::ops::{Add, Div, Mul, Sub};
 
 use wide::{f32x4, f64x2, f64x4};
 
+use crate::fixed::{AFFINE_COLUMNS, AXES, FRUSTUM_PLANES, PLANE_TERMS, QUAT_PARTS, SPHERE_TERMS};
+
 /// A real number, alone or packed: the operations the kernels of this crate need.
 pub(crate) trait Lane:
     Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Div<Output = Self>
@@ -133,18 +135,18 @@ impl Lane for f64x4 {
 }
 
 /// An affine transform by its four columns: three of the linear part, then the translation.
-pub(crate) type Columns<R> = [[R; 3]; 4];
+pub(crate) type Columns<R> = [[R; AXES]; AFFINE_COLUMNS];
 
 /// A point through an affine transform: `((c₀·x + c₁·y) + c₂·z) + t`, row by row.
 #[inline(always)]
-pub(crate) fn affine_point<R: Lane>(m: &Columns<R>, p: [R; 3]) -> [R; 3] {
+pub(crate) fn affine_point<R: Lane>(m: &Columns<R>, p: [R; AXES]) -> [R; AXES] {
     let row = |r: usize| p[0] * m[0][r] + p[1] * m[1][r] + p[2] * m[2][r] + m[3][r];
-    [row(0), row(1), row(2)]
+    core::array::from_fn(row)
 }
 
 /// The cross product `a × b`.
 #[inline(always)]
-pub(crate) fn cross<R: Lane>(a: [R; 3], b: [R; 3]) -> [R; 3] {
+pub(crate) fn cross<R: Lane>(a: [R; AXES], b: [R; AXES]) -> [R; AXES] {
     [
         a[1] * b[2] - a[2] * b[1],
         a[2] * b[0] - a[0] * b[2],
@@ -156,7 +158,7 @@ pub(crate) fn cross<R: Lane>(a: [R; 3], b: [R; 3]) -> [R; 3] {
 /// part, crossed with `v` and doubled gives `t` (the doubling is an addition, exact); the
 /// result is `v` plus `t` scaled by `w`, plus `u` crossed with `t`.
 #[inline(always)]
-pub(crate) fn rotate<R: Lane>(q: [R; 4], v: [R; 3]) -> [R; 3] {
+pub(crate) fn rotate<R: Lane>(q: [R; QUAT_PARTS], v: [R; AXES]) -> [R; AXES] {
     let u = [q[0], q[1], q[2]];
     let c = cross(u, v);
     let t = [c[0] + c[0], c[1] + c[1], c[2] + c[2]];
@@ -179,10 +181,10 @@ pub(crate) fn rotate<R: Lane>(q: [R; 4], v: [R; 3]) -> [R; 3] {
 /// ([`box_through`]); the box alone calls it with the three axes of its result in the lanes.
 #[inline(always)]
 pub(crate) fn box_axis<R: Lane>(
-    columns: [R; 3],
+    columns: [R; AXES],
     translation: R,
-    low: [R; 3],
-    high: [R; 3],
+    low: [R; AXES],
+    high: [R; AXES],
 ) -> (R, R) {
     let reach = |a: usize| {
         let (from_low, from_high) = (low[a] * columns[a], high[a] * columns[a]);
@@ -191,29 +193,36 @@ pub(crate) fn box_axis<R: Lane>(
             from_low.max(from_high).positive_zero(),
         )
     };
-    let (x, y, z) = (reach(0), reach(1), reach(2));
+    let [x, y, z]: [(R, R); AXES] = core::array::from_fn(reach);
     (x.0 + y.0 + z.0 + translation, x.1 + y.1 + z.1 + translation)
 }
 
 /// A box through an affine transform, axis by axis ([`box_axis`]). Returns the new low and
 /// high corners.
 #[inline(always)]
-pub(crate) fn box_through<R: Lane>(m: &Columns<R>, low: [R; 3], high: [R; 3]) -> ([R; 3], [R; 3]) {
+pub(crate) fn box_through<R: Lane>(
+    m: &Columns<R>,
+    low: [R; AXES],
+    high: [R; AXES],
+) -> ([R; AXES], [R; AXES]) {
     let row = |r: usize| box_axis([m[0][r], m[1][r], m[2][r]], m[3][r], low, high);
-    let (a, b, c) = (row(0), row(1), row(2));
+    let [a, b, c]: [(R, R); AXES] = core::array::from_fn(row);
     ([a.0, b.0, c.0], [a.1, b.1, c.1])
 }
 
 /// A plane as its normal and its offset `(nx, ny, nz, d)`; a point `p` is on the inner side
 /// when `n · p + d` is not negative.
-pub(crate) type PlaneRow<R> = [R; 4];
+pub(crate) type PlaneRow<R> = [R; PLANE_TERMS];
 
 /// The least margin of a sphere `(cx, cy, cz, r)` over six planes: for each plane,
 /// `((nx·cx + ny·cy) + nz·cz) + d + r`, the products summed in order; the least of the six,
 /// from the first plane on, with no early exit. The sphere reaches the inner side of every
 /// plane when the margin is not negative.
 #[inline(always)]
-pub(crate) fn sphere_margin<R: Lane>(planes: &[PlaneRow<R>; 6], s: [R; 4]) -> R {
+pub(crate) fn sphere_margin<R: Lane>(
+    planes: &[PlaneRow<R>; FRUSTUM_PLANES],
+    s: [R; SPHERE_TERMS],
+) -> R {
     let margin = |p: &PlaneRow<R>| p[0] * s[0] + p[1] * s[1] + p[2] * s[2] + p[3] + s[3];
     let mut least = margin(&planes[0]);
     for plane in &planes[1..] {
@@ -225,19 +234,19 @@ pub(crate) fn sphere_margin<R: Lane>(planes: &[PlaneRow<R>; 6], s: [R; 4]) -> R 
 /// A vector scaled to unit length by the reciprocal of its length: one division, three
 /// products. A zero vector gives non-finite components.
 #[inline(always)]
-pub(crate) fn unit_by_reciprocal<R: Lane>(v: [R; 3]) -> [R; 3] {
+pub(crate) fn unit_by_reciprocal<R: Lane>(v: [R; AXES]) -> [R; AXES] {
     let inverse = R::constant(1.0) / (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     [v[0] * inverse, v[1] * inverse, v[2] * inverse]
 }
 
 /// `a − b`, axis by axis.
 #[inline(always)]
-pub(crate) fn difference<R: Lane>(a: [R; 3], b: [R; 3]) -> [R; 3] {
+pub(crate) fn difference<R: Lane>(a: [R; AXES], b: [R; AXES]) -> [R; AXES] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
 /// `a + b`, axis by axis.
 #[inline(always)]
-pub(crate) fn sum<R: Lane>(a: [R; 3], b: [R; 3]) -> [R; 3] {
+pub(crate) fn sum<R: Lane>(a: [R; AXES], b: [R; AXES]) -> [R; AXES] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }

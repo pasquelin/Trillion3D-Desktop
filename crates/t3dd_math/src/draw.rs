@@ -14,19 +14,27 @@
 //! The words of the key and of the counter are taken from the lowest up: word `i` of the
 //! counter is bits `32·i` to `32·i + 31`; word 0 of the key is its low half.
 
-/// The multipliers of the two products of a round.
+/// Fixed (standard): the four 32-bit words of a block of Philox 4×32, its counter and its
+/// output.
+const BLOCK_WORDS: usize = 4;
+/// Fixed (standard): the multiplier of the first product of a round of Philox 4×32, the
+/// published one.
 const MULTIPLIER_0: u32 = 0xD251_1F53;
+/// Fixed (standard): the multiplier of the second product of a round of Philox 4×32, the
+/// published one.
 const MULTIPLIER_1: u32 = 0xCD9E_8D57;
-/// The steps added to the two words of the key between two rounds: the fractional parts of
-/// the golden ratio and of √3, on 32 bits.
+/// Fixed (standard): the step added to the first word of the key between two rounds of
+/// Philox 4×32: the fractional part of the golden ratio, on 32 bits.
 const KEY_STEP_0: u32 = 0x9E37_79B9;
+/// Fixed (standard): the step added to the second word of the key between two rounds of
+/// Philox 4×32: the fractional part of √3, on 32 bits.
 const KEY_STEP_1: u32 = 0xBB67_AE85;
-/// The number of rounds: ten, the published variant.
+/// Fixed (standard): the number of rounds: ten, the published variant Philox 4×32-10.
 const ROUNDS: usize = 10;
 
-/// The scale of the 24 bits of an `f32` in [0, 1): 2⁻²⁴.
+/// Fixed (math): the scale of the 24 bits of an `f32` in [0, 1): 2⁻²⁴.
 const F32_UNIT: f32 = 1.0 / 16_777_216.0;
-/// The scale of the 53 bits of an `f64` in [0, 1): 2⁻⁵³.
+/// Fixed (math): the scale of the 53 bits of an `f64` in [0, 1): 2⁻⁵³.
 const F64_UNIT: f64 = 1.0 / 9_007_199_254_740_992.0;
 
 /// The low 32 bits of `v`, the high ones dropped on purpose.
@@ -50,12 +58,12 @@ const fn low_word_64(v: u128) -> u64 {
 /// Word `i` of a 128-bit counter, from the lowest up.
 #[inline(always)]
 const fn counter_word(counter: u128, i: u32) -> u32 {
-    low_word(low_word_64(counter >> (32 * i)))
+    low_word(low_word_64(counter >> (u32::BITS * i)))
 }
 
 /// The first two words of a block as one 64-bit value: word 0 low, word 1 high.
 #[inline(always)]
-fn first_two(words: [u32; 4]) -> u64 {
+fn first_two(words: [u32; BLOCK_WORDS]) -> u64 {
     u64::from(words[0]) | (u64::from(words[1]) << 32)
 }
 
@@ -65,13 +73,11 @@ fn first_two(words: [u32; 4]) -> u64 {
 /// children ([`child_key`]): a draw builds its counter elsewhere.
 #[inline]
 #[must_use]
-pub fn block(key: u64, counter: u128) -> [u32; 4] {
-    let mut c = [
-        counter_word(counter, 0),
-        counter_word(counter, 1),
-        counter_word(counter, 2),
-        counter_word(counter, 3),
-    ];
+pub fn block(key: u64, counter: u128) -> [u32; BLOCK_WORDS] {
+    let mut c = [0; BLOCK_WORDS];
+    for (i, word) in (0..).zip(&mut c) {
+        *word = counter_word(counter, i);
+    }
     let mut k = [low_word(key), high_word(key)];
     for round in 0..ROUNDS {
         if round > 0 {
@@ -126,8 +132,8 @@ pub fn unit_f64(bits: u64) -> f64 {
     (bits >> 11) as f64 * F64_UNIT
 }
 
-/// The stream reserved to the keys of children: the last one. No draw of a key on any other
-/// stream is a child key.
+/// Fixed (structure): the stream reserved to the keys of children, the last one. No draw of a
+/// key on any other stream is a child key.
 pub const CHILD_KEY_STREAM: u64 = u64::MAX;
 
 /// The key of a child drawn by a parent: the first two words of the block of `parent` on the
