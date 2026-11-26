@@ -538,11 +538,14 @@ impl World {
     /// lanes keep their capacity (lot L5). Each node of a system planned in the step after
     /// its last point of application applied takes back, at its next plan, the state it had
     /// before; its deadline, and the cursor of each reader of its inboxes, are given back at
-    /// once (amendment 24 points 14 to 17): a system run again sees the changes and the events
+    /// once (amendment 24 points 14 to 20): a system run again sees the changes and the events
     /// again. A node planned before that point keeps its run: its changes are applied and its
-    /// events ranged, never made twice. The losses of a reader are never given back: its
-    /// cursor comes back no further than the oldest event kept. The queues of the events do
-    /// not turn (`close_dropped_step`). Out of a step, nothing changes.
+    /// events ranged, never made twice. A point that stopped on its way ends at the first
+    /// writer it did not reach: the nodes of the writers left are taken back and play their
+    /// changes again, nothing refused. The losses of a reader are never given back: its cursor
+    /// comes back no further than the oldest event kept, and never past where it is. The
+    /// queues of the events do not turn (`close_dropped_step`). Out of a step, nothing
+    /// changes.
     pub fn abandon_step(&mut self) {
         if let Some(step) = self.step {
             // The point is a version of the step: never before its start.
@@ -632,7 +635,13 @@ impl World {
     /// `ecs.log.retained_ticks` and of the requests, each request at most the bound of that
     /// rule (65 536 steps), always under `ecs.log.max_bytes`. 0 withdraws the request.
     pub fn require_log_window(&mut self, reader: LogReaderId, ticks: u32) -> Result<(), EcsError> {
-        self.cells.log.exclusive()?.require_window(reader, ticks);
+        let rules = self.cells.rules;
+        self.cells.log.exclusive()?.require_window(
+            reader,
+            ticks,
+            rules.log_retained_ticks,
+            rules.log_max_bytes,
+        );
         Ok(())
     }
 

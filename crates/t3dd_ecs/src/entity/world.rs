@@ -449,7 +449,11 @@ impl World {
             link_order: AtomicRefCell::new(Vec::new()),
             component_hashers: AtomicRefCell::new(Vec::new()),
             hasher_slots: AtomicRefCell::new(Vec::new()),
-            log: AtomicRefCell::new(StructureLog::new(log_account, rules.log_retained_ticks)),
+            log: AtomicRefCell::new(StructureLog::new(
+                log_account,
+                rules.log_retained_ticks,
+                rules.log_max_bytes,
+            )),
             log_gaps: AtomicU64::new(0),
             log_unwritten_until: AtomicU64::new(0),
             run_versions: RunVersions::new(),

@@ -9,12 +9,11 @@ use t3dd_tasks::NodeRank;
 
 use crate::change::step::one_version;
 use crate::change::{NodeSet, VersionRange, WorldVersion};
-use crate::deferred::SystemId;
 use crate::entity::ReflectedValues;
 use crate::event::EventInbox;
 use crate::query::{Query, QueryRun, QueryState};
 use crate::registry::decl::{Component, ComponentSet};
-use crate::registry::error::EcsError;
+use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::TypeRegistry;
 use crate::registry::rules::{EcsFacts, EcsRules};
 use crate::resource::{ResourceRead, ResourceSet};
@@ -142,6 +141,23 @@ fn stumble(mut wake: WakeAt<'_>, deferred: &mut DeferredWriter<'_>) -> Result<()
     Ok(())
 }
 
+/// Sends one event at its first run.
+#[crate::system(module = "unit")]
+fn herald(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.emit(Ping { value: 1 });
+    Ok(())
+}
+
+/// Makes one entity at its first run.
+#[crate::system(module = "unit")]
+fn builder(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.create(&mut ReflectedValues(&[(
+        Position::DECL,
+        &Position { x: 1.0 },
+    )]));
+    Ok(())
+}
+
 /// Whether `deaf` fails at its next run.
 static DEAF_FAILS: AtomicBool = AtomicBool::new(false);
 
@@ -243,6 +259,34 @@ fn bound_in(
     task.bind_to(&mut binding)?;
     drop(binding);
     Ok((task, systems))
+}
+
+/// The parallel nodes of `decls` for `world`, each at its rank, prepared together for the
+/// graph 0 and bound.
+fn bound_all(
+    world: &mut World,
+    decls: &[(&'static SystemDecl, u32)],
+) -> Result<Vec<Box<dyn StageTask>>, EcsError> {
+    let types = world.types().clone();
+    let mut systems = GraphSystems::new(world.id(), &types);
+    let mut built = Vec::new();
+    for &(decl, rank) in decls {
+        let made = decl.build_for(&SystemSetup::new(world.id(), &types, NodeRank(rank)))?;
+        systems.add(NodeRank(rank), decl, &made)?;
+        built.push(made);
+    }
+    world.prepare_systems(GraphSlot(0), &systems)?;
+    let mut nodes = Vec::new();
+    for made in built {
+        let StageNode::Parallel(mut task) = made.node else {
+            return Err(EcsError::WrongType);
+        };
+        let mut binding = world.storage_binding()?;
+        task.bind_to(&mut binding)?;
+        drop(binding);
+        nodes.push(task);
+    }
+    Ok(nodes)
 }
 
 /// The writes of the versions of the types so far.
@@ -665,37 +709,112 @@ fn a_reader_behind_that_fails_before_reading_counts_its_losses() -> Result<(), E
     Ok(())
 }
 
+/// A step of four versions after the boundary: the senders at the ranks 1 and 2, the node
+/// of plan at the rank 3; the nodes `nodes` planned and run at their ranks.
+fn step_of_two(world: &mut World, nodes: &[Box<dyn StageTask>]) -> Result<VersionRange, EcsError> {
+    let start = world.version().0.saturating_add(1);
+    let step = VersionRange {
+        start: WorldVersion(start),
+        end: WorldVersion(start.saturating_add(4)),
+    };
+    world.open_step(step)?;
+    for (node, rank) in nodes.iter().zip(1_u64..) {
+        let blocks = node.plan_at(WorldVersion(start + rank)).blocks;
+        node.run_blocks(0, 0..blocks)?;
+    }
+    world.enter_node(WorldVersion(start + 3))?;
+    Ok(step)
+}
+
+/// The nodes of the step of two senders, every rank of it.
+fn ran_of_two() -> NodeSet {
+    let mut ran = NodeSet::with_capacity(4);
+    for rank in 0..4 {
+        ran.insert(NodeRank(rank));
+    }
+    ran
+}
+
 #[test]
-fn a_plan_stopped_in_a_step_counts_the_writers_left_as_refused() -> Result<(), EcsError> {
+fn a_plan_stopped_in_a_step_lets_the_writers_left_play_again() -> Result<(), EcsError> {
     let mut world = world(0)?;
-    let first = world.add_writer(SystemId(NodeRank(1)))?;
-    let second = world.add_writer(SystemId(NodeRank(2)))?;
     let reader = world.add_event_reader::<Ping>("unit.reader")?;
-    // The first writer sends an event, the second makes an entity.
-    world.begin_writes(first, 1)?;
-    world.write_deferred(first, 0, 0, &mut |deferred| {
-        deferred.emit(Ping { value: 1 });
-    })?;
-    world.begin_writes(second, 1)?;
-    world.write_deferred(second, 0, 0, &mut |deferred| {
-        deferred.create(&mut ReflectedValues(&[(
-            Position::DECL,
-            &Position { x: 1.0 },
-        )]));
-    })?;
+    let nodes = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
     let share = world.storage_binding()?.share();
-    open(&mut world)?;
+    // The herald sends an event, the builder makes an entity; the queue of the events read
+    // elsewhere, the plan stops at the herald, and the step is abandoned.
+    step_of_two(&mut world, &nodes)?;
     {
-        // The queue of the events read elsewhere: the plan stops at the first writer.
         let _reading = share.event_inbox::<Ping>(reader)?;
-        assert_eq!(world.write_queued_now().err(), Some(EcsError::Busy));
+        assert_eq!(world.plan_application().err(), Some(EcsError::Busy));
     }
     world.abandon_step();
     drop(share);
-    // The record of the second writer, never reached, is refused and counted with the first.
-    assert_eq!(world.last_apply_report().refused, 2);
-    assert_eq!(world.status()?.deferred_refused, 2);
-    assert_eq!(world.status()?.entities, 0);
+    // The next step: the builder, never reached, is taken back and makes its entity again;
+    // the herald keeps its run. Only the event the plan stopped on is refused.
+    let step = step_of_two(&mut world, &nodes)?;
+    world.written_in(step, &ran_of_two());
+    world.write_queued_now()?;
+    assert_eq!(world.status()?.entities, 1);
+    assert_eq!(world.status()?.deferred_refused, 1);
+    Ok(())
+}
+
+#[test]
+fn write_queued_now_in_a_step_leaves_the_writers_left_waiting() -> Result<(), EcsError> {
+    let mut world = world(0)?;
+    let reader = world.add_event_reader::<Ping>("unit.reader")?;
+    let nodes = bound_all(&mut world, &[(&HERALD, 1), (&BUILDER, 2)])?;
+    let share = world.storage_binding()?.share();
+    let step = step_of_two(&mut world, &nodes)?;
+    {
+        // Stopped at the herald, inside a step that goes on.
+        let _reading = share.event_inbox::<Ping>(reader)?;
+        assert_eq!(world.write_queued_now().err(), Some(EcsError::Busy));
+    }
+    // The builder waited, never refused: the next application makes its entity.
+    world.write_queued_now()?;
+    world.written_in(step, &ran_of_two());
+    drop(share);
+    assert_eq!(world.status()?.entities, 1);
+    assert_eq!(world.status()?.deferred_refused, 1);
+    Ok(())
+}
+
+/// The bytes the change log of `world` holds.
+fn log_held(world: &World) -> Result<u64, EcsError> {
+    Ok(world.cells.log.shared()?.held())
+}
+
+#[test]
+fn the_room_of_the_log_never_passes_its_bound() -> Result<(), EcsError> {
+    let mut world = world(0)?;
+    let rule = log_held(&world)?;
+    // A reader widens the window as far as it may: never past what `ecs.log.max_bytes`
+    // holds, beside the room of the window of the rule.
+    world.require_log_window(crate::change::LogReaderId("unit.widest"), u32::MAX)?;
+    let wide = log_held(&world)?;
+    assert!(wide > rule);
+    assert!(wide <= world.cells.rules.log_max_bytes.saturating_add(rule));
+    Ok(())
+}
+
+#[test]
+fn the_room_of_the_log_comes_back_with_its_window() -> Result<(), EcsError> {
+    let mut world = world(0)?;
+    let rule = log_held(&world)?;
+    let reader = crate::change::LogReaderId("unit.wide");
+    // A reader widens the window, within the bound, then withdraws: the next trim gives the
+    // room back to that of the rule.
+    world.require_log_window(
+        reader,
+        world.cells.rules.log_retained_ticks.saturating_mul(8),
+    )?;
+    assert!(log_held(&world)? > rule);
+    world.require_log_window(reader, 0)?;
+    let mut report = t3dd_alloc::TrimReport::new();
+    world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
+    assert_eq!(log_held(&world)?, rule);
     Ok(())
 }
 
@@ -703,15 +822,30 @@ fn a_plan_stopped_in_a_step_counts_the_writers_left_as_refused() -> Result<(), E
 fn the_first_steps_allocate_nothing() -> Result<(), EcsError> {
     let mut world = world(4)?;
     // Past the window of the change log, and a trim between: opening a step never allocates,
-    // even the first ones.
+    // even the first ones, nor the boundaries between them.
     let window = world.cells.rules.log_retained_ticks;
+    let rounds = window.saturating_mul(2);
+    // A row made at each boundary between two steps, its room and its record made first:
+    // the segments of the boundaries are measured with those of the steps.
+    let position = world
+        .types()
+        .key_of::<Position>()
+        .ok_or(EcsError::UnknownType)?;
+    let reserve = |world: &mut World| -> Result<(), EcsError> {
+        world.reserve_rows(&[position], rounds, None)?;
+        world.reserve_log(rounds)
+    };
     // The set of the nodes that ran, made once: the steps, not the test, are measured.
     let mut ran = NodeSet::with_capacity(1);
     ran.insert(NodeRank(0));
     let steps = |world: &mut World| -> Result<u64, EcsError> {
         let mut outcome: Result<(), EcsError> = Ok(());
         let allocations = allocation_counter::measure(|| {
-            outcome = (0..window.saturating_mul(2)).try_for_each(|_| {
+            outcome = (0..rounds).try_for_each(|_| {
+                world.create_now(&mut ReflectedValues(&[(
+                    Position::DECL,
+                    &Position { x: 1.0 },
+                )]))?;
                 let (step, _) = open(world)?;
                 world.written_in(step, &ran);
                 Ok(())
@@ -721,9 +855,13 @@ fn the_first_steps_allocate_nothing() -> Result<(), EcsError> {
         outcome?;
         Ok(allocations)
     };
+    reserve(&mut world)?;
     assert_eq!(steps(&mut world)?, 0);
+    // A trim gives back the room of the loader, not that of the window: reserved again for
+    // the rows, the steps after it allocate nothing either.
     let mut report = t3dd_alloc::TrimReport::new();
     world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
+    reserve(&mut world)?;
     assert_eq!(steps(&mut world)?, 0);
     Ok(())
 }

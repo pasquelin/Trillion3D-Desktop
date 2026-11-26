@@ -30,6 +30,21 @@ use crate::registry::rules::LOG_RETAINED_TICKS_MAX;
 /// The memory account of the structure log: the room of its ring of records.
 pub(crate) const LOG_ACCOUNT: &str = "ecs.log";
 
+/// Fixed (structure): the segments of steps the table holds past the window of steps
+/// finished: the one of the step under way, and the one that opens before the oldest goes.
+const STEPS_PAST_WINDOW: usize = 2;
+
+/// Fixed (structure): the segments the table holds for each step: its own, and one of the
+/// boundary before it (out of a step, the version moves only when a step ends).
+const SEGMENTS_PER_STEP: usize = 2;
+
+/// Fixed (structure): the segment of the boundary after the last step.
+const LAST_BOUNDARY: usize = 1;
+
+/// Fixed (structure): the segment of the step that opens, kept even past `ecs.log.max_bytes`:
+/// a step never drops its own.
+const SEGMENT_PAST_BOUND: usize = 1;
+
 /// The bytes of one record (§9: the format of the segments).
 const RECORD_BYTES: usize = 16;
 
@@ -98,9 +113,11 @@ pub(crate) struct StructureLog {
     oversized: AtomicU64,
     /// The records a loader made room for, not written yet.
     promised: usize,
-    /// The segments the table keeps room for: those of the window and of the boundaries
-    /// between its steps, reserved when the log is made or a reader widens it, kept by
-    /// `trim`, so that opening a step never allocates (amendment 24 point 19).
+    /// The segments the table keeps room for: those of the current window (the rule of the
+    /// world and the readers living) and of the boundaries between its steps, never past what
+    /// `ecs.log.max_bytes` holds; set when the log is made and when a reader widens or
+    /// narrows the window, kept by `trim`, so that opening a step never allocates (amendment
+    /// 24 points 19 and 20).
     segment_room: usize,
     /// The bytes of the room of the ring the account holds now: one block.
     counted: usize,
@@ -113,8 +130,9 @@ pub(crate) struct StructureLog {
 
 impl StructureLog {
     /// An empty log, its ring counted in `account` as one block, its table of segments made
-    /// room for the window of `retained_ticks` steps: when the world is made, out of a frame.
-    pub(crate) fn new(account: MemoryAccount, retained_ticks: u32) -> Self {
+    /// room for the window of `retained_ticks` steps, bounded by `max_bytes`: when the world is
+    /// made, out of a frame.
+    pub(crate) fn new(account: MemoryAccount, retained_ticks: u32, max_bytes: u64) -> Self {
         account.block_taken(0);
         let mut log = Self {
             records: VecDeque::new(),
@@ -130,24 +148,39 @@ impl StructureLog {
             #[cfg(test)]
             reads: AtomicU64::new(0),
         };
-        log.reserve_window(retained_ticks);
+        log.reserve_window(retained_ticks, max_bytes);
         log
     }
 
-    /// Makes room in the table of segments for the window of `retained_ticks` steps or the
-    /// longer one a reader asked for: the segments of its steps finished, of the step under
-    /// way and of the one that opens before the oldest go, and one of the boundary between
-    /// each two. Out of a frame; a room refused is only grown later, as before.
-    fn reserve_window(&mut self, retained_ticks: u32) {
-        let steps = self.window(retained_ticks).saturating_add(2);
-        let room = steps.saturating_mul(2).saturating_add(1);
+    /// Sets the room of the table of segments to the current window, that of the rule of the
+    /// world `retained_ticks` or the longer one a reader living asked for: the segments of its
+    /// steps finished, of the step under way and of the one that opens before the oldest goes,
+    /// one of the boundary before each and one after the last; never past the segments
+    /// `max_bytes` holds. A room that grows is reserved now (a room refused grows later, as
+    /// before); one that shrinks is given back by the next `trim`. Out of a frame.
+    fn reserve_window(&mut self, retained_ticks: u32, max_bytes: u64) {
+        let steps = self
+            .window(retained_ticks)
+            .saturating_add(STEPS_PAST_WINDOW);
+        let segment = u64::try_from(size_of::<Segment>()).unwrap_or(u64::MAX);
+        let most = max_bytes
+            .checked_div(segment)
+            .and_then(|segments| usize::try_from(segments).ok())
+            .unwrap_or(usize::MAX)
+            .saturating_add(SEGMENT_PAST_BOUND);
+        let room = steps
+            .saturating_mul(SEGMENTS_PER_STEP)
+            .saturating_add(LAST_BOUNDARY)
+            .min(most);
         if room > self.segment_room {
             let wanted = room.saturating_sub(self.segments.len());
             if self.segments.try_reserve_exact(wanted).is_ok() {
                 self.segment_room = room;
             }
-            self.count();
+        } else {
+            self.segment_room = room;
         }
+        self.count();
     }
 
     /// The bytes of the room of the ring and of the table of the segments.
@@ -190,15 +223,22 @@ impl StructureLog {
     }
 
     /// A reader asks for a window of `ticks` steps finished at least, at most the bound of
-    /// `ecs.log.retained_ticks`; 0 withdraws its request.
-    pub(crate) fn require_window(&mut self, reader: LogReaderId, ticks: u32) {
+    /// `ecs.log.retained_ticks`; 0 withdraws its request. The room of the table follows the
+    /// window then, the rule of the world `rule_ticks` and the readers living, up or down,
+    /// bounded by `max_bytes`: out of a frame.
+    pub(crate) fn require_window(
+        &mut self,
+        reader: LogReaderId,
+        ticks: u32,
+        rule_ticks: u32,
+        max_bytes: u64,
+    ) {
         self.windows.retain(|(asked, _)| *asked != reader);
         if ticks > 0 {
-            let ticks = ticks.min(LOG_RETAINED_TICKS_MAX);
-            self.windows.push((reader, ticks));
-            // Out of a frame: the steps that open later keep within the room.
-            self.reserve_window(ticks);
+            self.windows
+                .push((reader, ticks.min(LOG_RETAINED_TICKS_MAX)));
         }
+        self.reserve_window(rule_ticks, max_bytes);
     }
 
     /// Makes room for `records` records more than those already made room for, without an
@@ -491,13 +531,18 @@ mod tests {
     use super::*;
     use crate::entity::EntityHandle;
     use crate::entity::observer::StructureKind;
+    use crate::registry::rules::LOG_RETAINED_TICKS_MIN;
 
     fn record() -> StructureRecord {
         StructureRecord::new(EntityHandle::DANGLING, None, StructureKind::Create, 0)
     }
 
     fn log(name: &'static str) -> Result<StructureLog, t3dd_alloc::AccountsFull> {
-        Ok(StructureLog::new(t3dd_alloc::declare_account(name)?, 2))
+        Ok(StructureLog::new(
+            t3dd_alloc::declare_account(name)?,
+            LOG_RETAINED_TICKS_MIN,
+            u64::MAX,
+        ))
     }
 
     fn range(start: u64, end: u64) -> VersionRange {
@@ -600,10 +645,20 @@ mod tests {
     #[test]
     fn a_window_asked_is_bounded_by_the_rule() -> Result<(), t3dd_alloc::AccountsFull> {
         let mut log = log("test.ecs.log.window")?;
-        log.require_window(LogReaderId("test.reader"), u32::MAX);
+        log.require_window(
+            LogReaderId("test.reader"),
+            u32::MAX,
+            LOG_RETAINED_TICKS_MIN,
+            u64::MAX,
+        );
         let max = usize::try_from(LOG_RETAINED_TICKS_MAX).unwrap_or(usize::MAX);
         assert_eq!(log.window(2), max);
-        log.require_window(LogReaderId("test.reader"), 0);
+        log.require_window(
+            LogReaderId("test.reader"),
+            0,
+            LOG_RETAINED_TICKS_MIN,
+            u64::MAX,
+        );
         assert_eq!(log.window(2), 2);
         Ok(())
     }
