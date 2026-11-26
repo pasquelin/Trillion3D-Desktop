@@ -107,8 +107,7 @@ impl World {
             StageNode::Exclusive(exclusive) => {
                 self.open_step_counted(step, false)?;
                 if let Err(error) = exclusive.run_on(self, version) {
-                    // It records no deferred change of its own: nothing to drop. The queues of
-                    // the events do not turn.
+                    // It records no deferred change of its own: nothing to drop.
                     self.close_dropped_step();
                     return Err(error);
                 }

@@ -541,13 +541,10 @@ impl World {
     /// not turn (`close_dropped_step`). Out of a step, nothing changes.
     pub fn abandon_step(&mut self) {
         if let Some(step) = self.step {
+            // The point is a version of the step: never before its start.
             let dropped = VersionRange {
-                start: WorldVersion(
-                    self.apply
-                        .point_in_step
-                        .map_or(step.start.0, |point| point.max(step.start.0)),
-                ),
-                end: step.end,
+                start: WorldVersion(self.apply.point_in_step.unwrap_or(step.start.0)),
+                ..step
             };
             self.cells
                 .run_versions

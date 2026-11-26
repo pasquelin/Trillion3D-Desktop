@@ -451,7 +451,9 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             _ => Ok(()),
         };
         state.began = false;
-        if let (Some(share), Some(_)) = (&self.share, state.before) {
+        if let Some(share) = &self.share
+            && state.before.is_some()
+        {
             // The run of the last plan, alone: what it changed outside the node comes back now.
             self.rewind
                 .give_back(one_version(state.seen.version.0), &share.cells.events);
