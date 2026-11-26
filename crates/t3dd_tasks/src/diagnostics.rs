@@ -1467,8 +1467,9 @@ pub struct NodeEntry {
     pub writes: Vec<u32>,
     /// Its successors, by rank.
     pub successors: Vec<u32>,
-    /// The plan of its last run, a parallel node: its blocks (0 when it planned nothing,
-    /// never ran, or is not parallel).
+    /// The plan of the last step it planned, in the run under way or the last one, a parallel
+    /// node: its blocks (0 when it planned nothing, never ran, or is not parallel). A reading
+    /// made during a run may set it beside the batches of the run before.
     pub plan_blocks: u32,
     /// The rows its last plan gave, when it gave them.
     pub plan_rows: Option<u32>,

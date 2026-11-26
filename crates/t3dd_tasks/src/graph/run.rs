@@ -38,7 +38,7 @@ use crate::participant::{
 };
 use crate::queue::{Band, HALF_WORD, Shelf, TaskRef};
 
-/// The most blocks of a node in one run: the 16 bits of a range of a reference of a task.
+/// The most blocks of a node in a plan: the 16 bits of a range of a reference of a task.
 pub const MOST_BLOCKS: u32 = (1 << 16) - 1;
 
 /// The most rows a plan gives: one value of 32 bits is kept to say rows not given. A plan

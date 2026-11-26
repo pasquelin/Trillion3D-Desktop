@@ -407,12 +407,14 @@ const BLOCKS_SHIFT: u32 = HALF_WORD + QUARTER;
 
 /// The word of plan `plan` and of its batch of `batch` blocks: its blocks in the high
 /// quarter, the batch in the next, its rows in the low half. The planning (`ready`) refuses
-/// what does not fit (`MOST_BLOCKS`, `MOST_ROWS`); a batch never holds more than the blocks.
+/// what does not fit (`MOST_BLOCKS`, `MOST_ROWS`); a batch holds at least one block and never
+/// more than the blocks, and a batch of none goes only with no plan.
 fn plan_word(plan: WorkPlan, batch: u32) -> u64 {
     // A rule broken shows in the tests; a shipped game pays nothing.
     debug_assert!(
         plan.blocks <= super::run::MOST_BLOCKS
-            && batch <= plan.blocks.max(1)
+            && batch <= plan.blocks
+            && (batch == 0) == (plan.blocks == 0)
             && plan.rows.is_none_or(|rows| rows <= super::run::MOST_ROWS),
         "a plan past the bounds of its word: {plan:?}, a batch of {batch}"
     );
@@ -602,8 +604,8 @@ mod tests {
     /// given.
     #[test]
     fn a_plan_comes_back_from_its_word() {
-        // Only the words the code writes: no plan with a batch of 0, or a plan of blocks with
-        // a batch of 1 to all its blocks — each case once.
+        // Only the words the code writes, each once: a plan of blocks with a batch of 1 up to
+        // all its blocks; `NO_PLAN` with a batch of 0, below.
         for blocks in [1, 2, 4, 0xFFFE, MOST_BLOCKS] {
             let mut batches = vec![1, (blocks / 2).max(1), blocks];
             batches.dedup();
@@ -633,6 +635,27 @@ mod tests {
             rows: None,
         };
         let _ = plan_word(plan, 1);
+    }
+
+    /// A batch for no plan, which the code never writes, breaks a rule the tests see.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "past the bounds of its word")]
+    fn a_batch_without_a_plan_is_seen() {
+        let _ = plan_word(NO_PLAN, 1);
+    }
+
+    /// A plan of blocks with a batch of none, which the code never writes, breaks a rule the
+    /// tests see.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "past the bounds of its word")]
+    fn a_plan_without_a_batch_is_seen() {
+        let plan = WorkPlan {
+            blocks: 4,
+            rows: None,
+        };
+        let _ = plan_word(plan, 0);
     }
 
     /// The mark of a step crosses the range of a task of a node and comes back whole, at every
