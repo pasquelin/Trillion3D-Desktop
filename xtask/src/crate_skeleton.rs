@@ -85,8 +85,8 @@ pub fn manifest_text(line: &TableLine) -> String {
         text.push_str("\n[lib]\nproc-macro = true\n");
     }
     text.push_str(&format!(
-        "\n# Porte de validation : tools/check-conformite.sh refuse tout code dans cette\n\
-         # crate tant que son design ne porte pas « Statut : VALIDÉ ».\n\
+        "\n# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse\n\
+         # tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».\n\
          [package.metadata.t3dd]\nchantier = \"{}\"\ncouche = {}\ndesign = \"{}\"\n\
          \n[lints]\nworkspace = true\n",
         line.package, line.layer, line.design
@@ -178,8 +178,8 @@ mod tests {
             "[package]\nname = \"t3dd_new_macros\"\ndescription = \"Its macros.\"\n\
              version.workspace = true\nedition.workspace = true\nrust-version.workspace = true\n\
              publish.workspace = true\n\n[lib]\nproc-macro = true\n\n\
-             # Porte de validation : tools/check-conformite.sh refuse tout code dans cette\n\
-             # crate tant que son design ne porte pas « Statut : VALIDÉ ».\n\
+             # Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse\n\
+             # tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».\n\
              [package.metadata.t3dd]\nchantier = \"P2\"\ncouche = 3\n\
              design = \"docs/design/gpu.md\"\n\n[lints]\nworkspace = true\n"
         );

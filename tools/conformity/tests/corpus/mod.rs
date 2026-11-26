@@ -2,11 +2,15 @@
 //! `*.case` of this folder, one per section, each holding cases. A case is made at run time in
 //! a folder of its own, outside the repository, made a repository of git, and checked there.
 //!
+//! The corpus was rebuilt from the cases the lots of the former bash check replayed, plus one
+//! case per report the port answers; while the script still lived, a test ran the script and
+//! the tool on every case and gave the same verdicts, but on the changes each case names.
+//!
 //! The grammar of a file: comment lines (`#`) before the first case; then cases. A case starts
-//! with a line `### case <name> | script: <sections> | tool: <sections>`, optionally followed by
-//! `| change: <why the verdicts differ>` and `| report: <report it covers>`; `<sections>` are
-//! the numbers of the sections that refuse the case, separated by `,`, or `-` for none. Then its
-//! files:
+//! with a line `### case <name> | tool: <sections>`, optionally followed by
+//! `| change: <what the port changed that the case shows>` and `| report: <report it covers>`;
+//! `<sections>` are the numbers of the sections that refuse the case, separated by `,`, or `-`
+//! for none. Then its files:
 //!
 //! - `=== <path>`: a file, its lines up to the next `===` or `###` (blank lines at its end left
 //!   out);
@@ -72,10 +76,9 @@ pub struct Case {
     /// The file of the corpus it is in, and its name there.
     pub file: String,
     pub name: String,
-    /// The sections that refuse it: by the script the check was ported from, by the tool.
-    pub script: BTreeSet<u8>,
+    /// The sections that refuse it.
     pub tool: BTreeSet<u8>,
-    /// Why the two verdicts differ, when they do.
+    /// What the port changed that the case shows, when it shows a change.
     pub change: Option<String>,
     /// The report of `docs/plan/ETAT.md` the case covers.
     pub report: Option<String>,
@@ -176,36 +179,28 @@ fn head_of(file: &str, head: &str) -> Result<Case, String> {
     let mut case = Case {
         file: file.to_owned(),
         name: name.clone(),
-        script: BTreeSet::new(),
         tool: BTreeSet::new(),
         change: None,
         report: None,
         actions: Vec::new(),
     };
-    let mut seen = (false, false);
+    let mut verdict = false;
     for part in parts {
         let (key, value) = part
             .split_once(": ")
             .ok_or_else(|| format!("{file}: {name}: `{part}` is not `key: value`"))?;
         match key {
-            "script" => {
-                case.script =
-                    sections(value).map_err(|error| format!("{file}: {name}: {error}"))?;
-                seen.0 = true;
-            }
             "tool" => {
                 case.tool = sections(value).map_err(|error| format!("{file}: {name}: {error}"))?;
-                seen.1 = true;
+                verdict = true;
             }
             "change" => case.change = Some(value.to_owned()),
             "report" => case.report = Some(value.to_owned()),
             _ => return Err(format!("{file}: {name}: `{key}` is no key of a case")),
         }
     }
-    if seen != (true, true) {
-        return Err(format!(
-            "{file}: {name}: a case says the verdicts of the script and the tool"
-        ));
+    if !verdict {
+        return Err(format!("{file}: {name}: a case says its verdict"));
     }
     Ok(case)
 }

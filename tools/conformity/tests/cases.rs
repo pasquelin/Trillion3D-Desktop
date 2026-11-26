@@ -58,10 +58,14 @@ fn tool_fault(case: &Case, root: &Path) -> Option<String> {
     match tool_verdict(root) {
         Ok(verdict) if verdict == case.tool => None,
         Ok(verdict) => Some(format!(
-            "{}: {}: the tool refuses {verdict:?}, the case says {:?}\n{}",
+            "{}: {}: the tool refuses {verdict:?}, the case says {:?}{}\n{}",
             case.file,
             case.name,
             case.tool,
+            case.change
+                .as_deref()
+                .map(|change| format!(" ({change})"))
+                .unwrap_or_default(),
             tool_findings(root)
         )),
         Err(error) => Some(format!("{}: {}: {error}", case.file, case.name)),
@@ -125,13 +129,6 @@ fn every_report_is_covered_by_a_case() -> Result<(), String> {
                 case.name
             );
         }
-        // A case whose verdicts differ says why.
-        assert!(
-            case.script == case.tool || case.change.is_some(),
-            "{}: {}: the verdicts differ, and the case does not say why",
-            case.file,
-            case.name
-        );
     }
     Ok(())
 }

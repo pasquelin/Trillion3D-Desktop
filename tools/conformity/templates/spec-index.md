@@ -1,6 +1,6 @@
 # Specs — ce que fait Unreal
 
-<!-- Fichier produit par tools/gen-index-specs.sh : modifier le script, pas ce fichier. -->
+<!-- Fichier produit par la commande dev.spec_index.generate : modifier son gabarit, dans tools/conformity/templates/, pas ce fichier. -->
 
 > Une spec décrit, en mots propres, ce que fait un système d'Unreal Engine 5.8, ce qu'il
 > coûte et ce qu'il fait mal. Elle ne contient ni code, ni nom de fichier, ni nom de
@@ -29,7 +29,7 @@ source de trop près, et dire pour chaque valeur par défaut si elle vient du co
 configuration livrée.
 
 Toutes restent au statut **BROUILLON** : elles ont passé le contrôle automatique
-(`tools/check-conformite.sh`) et cette relecture par agents, mais aucune relecture
+(`tools/check.sh conformity`) et cette relecture par agents, mais aucune relecture
 humaine. Chaque chantier commence par relire les siennes.
 
 Les specs `interface-en-jeu` et `editeur` servent le chantier P3b (DEC-063) ; `editeur`

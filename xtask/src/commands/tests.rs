@@ -423,6 +423,38 @@ fn the_events_of_a_call_go_to_the_given_error_stream() -> Result<()> {
     Ok(())
 }
 
+/// The conformity check answers through the registry: the sections it was asked, the repository
+/// conforming, each error with its identifier when it does not; a section no check has is
+/// refused with status 2.
+#[test]
+fn the_conformity_check_answers_its_report() -> Result<()> {
+    let tool = tool()?;
+    let envelope = call(
+        &tool,
+        "dev.conformity.check",
+        r#"{"sections": ["structure", "5"]}"#,
+    )?;
+    assert_eq!(exit_status(&envelope), 0, "{envelope:?}");
+    let answer = json(&envelope.to_json(&tool.registry))?;
+    assert_eq!(
+        answer["result"]["sections"],
+        serde_json::json!(["structure", "gate"])
+    );
+    assert_eq!(answer["result"]["passed"], true);
+    assert!(
+        answer["result"]["files"]
+            .as_u64()
+            .is_some_and(|files| files > 0)
+    );
+    let refused = call(
+        &tool,
+        "dev.conformity.check",
+        r#"{"sections": ["licences"]}"#,
+    )?;
+    assert_eq!(exit_status(&refused), EXIT_USAGE);
+    Ok(())
+}
+
 /// The dry run of `dev.check.run` refuses the words the call refuses, by the same function.
 #[test]
 fn the_dry_run_refuses_what_the_call_refuses() -> Result<()> {

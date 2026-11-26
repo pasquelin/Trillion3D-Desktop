@@ -4,8 +4,8 @@
 > squelette existe. Chaque design peut l'amender : ajouter, fusionner, scinder ou
 > renommer une crate, dans sa section « Architecture ».
 >
-> Fichier produit par `tools/gen-carte-crates.sh` à partir de `tools/crates.tsv` :
-> ne pas le modifier à la main.
+> Fichier produit par la commande `dev.crate_map.generate` à partir de `tools/crates.tsv` :
+> ne pas le modifier à la main ; son texte vit dans `tools/conformity/templates/crate-map.md`.
 
 ## Principes
 
@@ -65,7 +65,7 @@ P0 crée en plus une crate d'outillage `xtask` (mesure du temps de build), hors 
 1. Le besoin est écrit dans un design, section « Architecture », avec la couche visée.
 2. Après validation du design : ajouter la ligne dans `tools/crates.tsv`, puis lancer
    `cargo xtask call dev.crate_skeleton.create`, qui crée la crate sans toucher aux existantes, et
-   `tools/gen-carte-crates.sh`, qui régénère ce fichier.
+   `cargo xtask call dev.crate_map.generate`, qui régénère ce fichier.
 
 Renommer ou supprimer une crate se fait à la main, dans le même commit que la mise à jour
 de `tools/crates.tsv`.

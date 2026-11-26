@@ -1,6 +1,6 @@
 # Spec — Cœur (chapeau de P1)
 
-<!-- Fichier produit par tools/gen-index-specs.sh : modifier le script, pas ce fichier. -->
+<!-- Fichier produit par la commande dev.spec_index.generate : modifier son gabarit, dans tools/conformity/templates/, pas ce fichier. -->
 
 | | |
 |---|---|

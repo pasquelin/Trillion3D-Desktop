@@ -1,7 +1,7 @@
 # Section 4, structure: the sections of the specs and of the designs, the rows D1 to D16 of a
 # design; the note and the references of the studies of Trillion3D.
 
-### case a-spec-with-its-sections | script: - | tool: -
+### case a-spec-with-its-sections | tool: -
 === docs/specs/a.md
 # Spec
 ## 4. Flux de bout en bout
@@ -10,7 +10,7 @@
 ## 14. Exigences et questions
 ## 16. Actions et états pilotables
 
-### case a-spec-without-a-section | script: 4 | tool: 4
+### case a-spec-without-a-section | tool: 4
 === docs/specs/a.md
 # Spec
 ## 4. Flux de bout en bout
@@ -18,17 +18,17 @@
 ## 14. Exigences et questions
 ## 16. Actions et états pilotables
 
-### case the-index-and-the-head-of-the-specs-are-no-specs | script: - | tool: -
+### case the-index-and-the-head-of-the-specs-are-no-specs | tool: -
 === docs/specs/README.md
 # Index
 === docs/specs/core.md
 # Head
 
-### case a-spec-in-a-folder-below | script: - | tool: -
+### case a-spec-in-a-folder-below | tool: -
 === docs/specs/more/a.md
 # Notes
 
-### case a-design-with-its-sections-and-rows | script: - | tool: -
+### case a-design-with-its-sections-and-rows | tool: -
 === docs/design/a.md
 # Design
 ## 7. Défauts évités
@@ -55,7 +55,7 @@
 ## 11. Alternatives rejetées
 ## 16. Validation
 
-### case a-design-without-a-row | script: 4 | tool: 4
+### case a-design-without-a-row | tool: 4
 === docs/design/a.md
 # Design
 ## 7. Défauts évités
@@ -81,7 +81,7 @@
 ## 11. Alternatives rejetées
 ## 16. Validation
 
-### case a-design-without-a-section | script: 4 | tool: 4
+### case a-design-without-a-section | tool: 4
 === docs/design/a.md
 # Design
 ## 7. Défauts évités
@@ -107,11 +107,11 @@
 ## 11. Alternatives rejetées
 ## 16. Validation
 
-### case the-index-of-the-designs-is-no-design | script: - | tool: -
+### case the-index-of-the-designs-is-no-design | tool: -
 === docs/design/README.md
 # Designs
 
-### case a-study-with-its-note | script: - | tool: - | report: studies
+### case a-study-with-its-note | tool: - | report: studies
 === docs/references/trillion3d-x.md
 # Study
 
@@ -119,13 +119,13 @@
 
 See docs/regles/11-trillion3d.md and T3D-11.
 
-### case a-study-without-its-note | script: - | tool: 4 | change: a study of Trillion3D carries its note | report: studies
+### case a-study-without-its-note | tool: 4 | change: a study of Trillion3D carries its note | report: studies
 === docs/references/trillion3d-x.md
 # Study
 
 See docs/regles/11-trillion3d.md.
 
-### case a-study-that-names-the-former-rule | script: - | tool: 4 | change: a study names the rule by its current name | report: studies
+### case a-study-that-names-the-former-rule | tool: 4 | change: a study names the rule by its current name | report: studies
 === docs/references/trillion3d-x.md
 # Study
 
@@ -133,13 +133,13 @@ See docs/regles/11-trillion3d.md.
 
 See docs/regles/11-heritage-trillion3d.md.
 
-### case a-study-whose-head-names-the-former-duty | script: - | tool: 4 | change: a study names the duty by its current number | report: studies
+### case a-study-whose-head-names-the-former-duty | tool: 4 | change: a study names the duty by its current number | report: studies
 === docs/references/trillion3d-x.md
 # Study
 
 > **Notions, pas plafond (DEC-057).** A note, then T3D-14.
 
-### case a-study-that-cites-the-former-duty-past-its-head | script: - | tool: - | report: studies
+### case a-study-that-cites-the-former-duty-past-its-head | tool: - | report: studies
 === docs/references/trillion3d-x.md
 # Study
 
@@ -159,6 +159,6 @@ See docs/regles/11-heritage-trillion3d.md.
 13
 The history: T3D-14 became T3D-11.
 
-### case another-study-is-no-study-of-trillion3d | script: - | tool: -
+### case another-study-is-no-study-of-trillion3d | tool: -
 === docs/references/etude-x.md
 # Study without the note
