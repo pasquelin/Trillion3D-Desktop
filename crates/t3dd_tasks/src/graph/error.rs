@@ -6,7 +6,7 @@ use core::fmt;
 
 use t3dd_base::{ErrorCode, HasErrorCode};
 
-use super::MOST_NODES;
+use super::{MOST_GRAPHS, MOST_NODES};
 use crate::participant::TaskError;
 
 /// The codes of the graphs.
@@ -230,8 +230,9 @@ impl fmt::Display for GraphError {
                 "more nodes than a reference of a task holds: at most {MOST_NODES} per graph"
             ),
             Self::UnknownGraph => f.write_str("the slot holds no graph, or no longer this one"),
-            Self::TooManyGraphs => f.write_str(
-                "every slot of graph is taken (`task.graphs.limit`, at most 16 384 living graphs)",
+            Self::TooManyGraphs => write!(
+                f,
+                "every slot of graph is taken (`task.graphs.limit`, at most {MOST_GRAPHS} living graphs)"
             ),
             Self::UnknownPort => f.write_str("this port of end is not registered"),
             Self::InboxTooSmall => f.write_str(
