@@ -42,7 +42,7 @@ use crate::codes;
 use crate::commands::answer::{
     ValueTexts, author_files_absent, catalog, failure, no_service, settings_file_error,
 };
-use crate::commands::forms::{FileWritten, SettingState};
+use crate::commands::forms::{FileWritten, PATH_BYTES, SettingState};
 use crate::commands::observe::states_of;
 use crate::commands::service::SettingsService;
 use crate::decl::Source;
@@ -300,14 +300,10 @@ pub(crate) fn storage_path(text: &str) -> Result<StoragePath, CommandError> {
 /// A path a call gives refused when it is longer than a path may be, in bytes (the argument
 /// is bounded in characters): read in place, nothing made.
 pub(crate) fn path_fits(text: &str) -> Result<(), CommandError> {
-    if text.len() > crate::commands::forms::PATH_BYTES {
+    if text.len() > PATH_BYTES {
         return Err(failure(
             t3dd_command::codes::INVALID_ARGUMENTS,
-            format!(
-                "a path of {} bytes: a path holds {} at most",
-                text.len(),
-                crate::commands::forms::PATH_BYTES
-            ),
+            format!("a path of {} bytes: a path holds {PATH_BYTES} at most", text.len()),
         ));
     }
     Ok(())

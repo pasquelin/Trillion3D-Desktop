@@ -498,7 +498,7 @@ fn an_optional_name_too_long_is_refused_as_an_argument() -> Outcome {
 }
 
 #[test]
-fn a_path_too_long_is_refused_as_an_argument() -> Outcome {
+fn a_path_too_long_is_refused_as_an_argument() {
     let mut host = Host::new(Start::default());
     let refused = |envelope: &t3dd_command::Envelope| {
         envelope.error_code() == Some(t3dd_command::codes::INVALID_ARGUMENTS)
@@ -512,11 +512,10 @@ fn a_path_too_long_is_refused_as_an_argument() -> Outcome {
     assert!(wide.chars().count() < 4096 && wide.len() > 4096);
     let export = host.run("setting.export", &format!(r#"{{"path":"{wide}"}}"#));
     assert!(refused(&export), "{export:?}");
-    Ok(())
 }
 
 #[test]
-fn a_prefix_too_long_is_refused_as_an_argument() -> Outcome {
+fn a_prefix_too_long_is_refused_as_an_argument() {
     let mut host = Host::new(Start::default());
     let prefix = "a".repeat(257);
     let get = host.run("setting.get", &format!(r#"{{"prefix":"{prefix}"}}"#));
@@ -525,7 +524,6 @@ fn a_prefix_too_long_is_refused_as_an_argument() -> Outcome {
         Some(t3dd_command::codes::INVALID_ARGUMENTS),
         "{get:?}"
     );
-    Ok(())
 }
 
 #[test]

@@ -20,7 +20,7 @@ use crate::codes;
 use crate::commands::answer::{
     ValueTexts, catalog, failure, no_service, position_text, read_value, settings_file_error,
 };
-use crate::commands::edit::{AuthorWork, FileChange, FileWork, storage_path};
+use crate::commands::edit::{AuthorWork, FileChange, FileWork, path_fits, storage_path};
 use crate::commands::forms::{
     CheckResult, ConflictRow, DiffArgs, DiffResult, DiffSide, ExportArgs, ExportInclude,
     ExportResult, Exported, FileWritten, Finding, GetArgs, GetResult, ImportArgs, ImportResult,
@@ -1645,7 +1645,7 @@ pub(crate) fn schema_generate(
 ) -> Result<JobStep, CommandError> {
     let catalog = catalog(ctx.registry())?;
     if let Some(path) = args.path.as_deref() {
-        crate::commands::edit::path_fits(path)?;
+        path_fits(path)?;
     }
     let file =
         schema_file(catalog, args.path.as_deref()).map_err(|error| settings_file_error(&error))?;

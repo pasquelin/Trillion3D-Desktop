@@ -38,8 +38,7 @@ pub(crate) const PATH_BYTES: usize = 4096;
 
 /// The same bound in characters, as `length` and the schema count them: never stricter than
 /// the bytes, a character being one byte at least.
-pub(crate) const PATH_CHARS: u32 = 4096;
-const _: () = assert!(PATH_CHARS as usize == PATH_BYTES);
+pub(crate) const PATH_CHARS: u32 = PATH_BYTES as u32;
 
 /// The greatest number of a world: that of its identity (`TrackId`, on 16 bits).
 pub(crate) const TRACK_MAX: u32 = u16::MAX as u32;
