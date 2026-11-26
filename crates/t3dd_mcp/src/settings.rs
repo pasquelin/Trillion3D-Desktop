@@ -5,9 +5,13 @@
 //! server; code without a registry sets them through the `with_*` methods, which refuse a value
 //! out of the bounds of the declaration, naming them.
 
+use t3dd_command::grammar::check_command_name;
 use t3dd_command::{Effect, Grants};
-use t3dd_reflect::{NumericRange, Reflect, Reflected};
-use t3dd_settings::{SettingChoice, SettingList, SettingRef, SettingValue, Settings};
+use t3dd_reflect::{Admitted, FieldDesc, LengthRange, NumericRange, Reflect, Reflected, value_as};
+use t3dd_settings::{
+    CombinationError, SettingChoice, SettingList, SettingRef, SettingSetValue, SettingValue,
+    Settings,
+};
 
 /// A scope a connection of MCP may be granted (`mcp.grants`): a class of effect, or `admin`;
 /// never `approve`, which a connection of MCP never holds (§3.9.2).
@@ -128,23 +132,27 @@ pub enum TextMirror {
     None,
 }
 
-/// A value of a setting out of the bounds its declaration gives.
+/// A value of a setting outside what its declaration admits: a number out of its range, a
+/// list longer than its length, a name outside its form.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OutOfBounds {
     /// The name of the setting.
     pub setting: &'static str,
-    /// Its bounds, as its declaration gives them.
-    pub bounds: Option<NumericRange>,
+    /// What the declaration admits.
+    pub admitted: Admitted,
 }
 
 impl std::fmt::Display for OutOfBounds {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} is out of its bounds", self.setting)?;
-        match self.bounds {
-            Some(NumericRange::Signed { min, max }) => write!(f, " {min}..={max}"),
-            Some(NumericRange::Unsigned { min, max }) => write!(f, " {min}..={max}"),
-            Some(NumericRange::Float { min, max }) => write!(f, " {min}..={max}"),
-            None => Ok(()),
+        match self.admitted {
+            Admitted::Range(NumericRange::Signed { min, max }) => write!(f, " {min}..={max}"),
+            Admitted::Range(NumericRange::Unsigned { min, max }) => write!(f, " {min}..={max}"),
+            Admitted::Range(NumericRange::Float { min, max }) => write!(f, " {min}..={max}"),
+            Admitted::Length(LengthRange { min, max }) => write!(f, ": {min}..={max} items"),
+            Admitted::Form(form) | Admitted::Pattern(form) => write!(f, ": {form}"),
+            Admitted::Kind(kind) => write!(f, ": {}", kind.label()),
+            Admitted::Nothing => Ok(()),
         }
     }
 }
@@ -158,17 +166,66 @@ impl std::error::Error for OutOfBounds {}
 /// (amendment 30, point 10).
 const FIXED_BLOCKING_THREADS: usize = 3;
 
+/// The most scopes `mcp.grants` holds: one of each of its choices, counted from the list of its
+/// choices.
+const GRANTED_SCOPE_CHOICES: u32 = GrantedScope::TYPE_DESC.variants.len() as u32;
+
+/// The most classes `mcp.confirm_classes` holds: one of each of its choices, counted from the
+/// list of its choices.
+const CONFIRMED_CLASS_CHOICES: u32 = ConfirmedClass::TYPE_DESC.variants.len() as u32;
+
+/// The form of a name of `mcp.pinned`, said by its refusals.
+const PINNED_FORM: &str = "the name of a command: `domain.verb`, segments of `[a-z][a-z0-9_]*` \
+joined by dots, as the grammar of the names says (docs/design/commandes.md §9.3)";
+
+/// The form of a name of `mcp.domains`, said by its refusals.
+const DOMAIN_FORM: &str = "a domain: the first segment of the name of a command, \
+`[a-z][a-z0-9_]*`";
+
+/// Whether `name` is a name of `mcp.pinned`: the name of a command.
+fn pinned_name(name: &str) -> bool {
+    check_command_name(name).is_ok()
+}
+
+/// Whether `name` is a name of `mcp.domains`: one segment of a name.
+fn domain_name(name: &str) -> bool {
+    t3dd_base::is_name_segment(name)
+}
+
+/// The check of the set (REG-6): each name of `mcp.pinned` and `mcp.domains` follows the
+/// grammar of the names.
+fn names_follow_the_grammar(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let Some(settings) = value_as::<McpSettings>(set) else {
+        return Ok(());
+    };
+    if !settings.pinned().all(pinned_name) {
+        return Err(CombinationError {
+            settings: &["mcp.pinned"],
+            reason: PINNED_FORM,
+        });
+    }
+    if !settings.domains().all(domain_name) {
+        return Err(CombinationError {
+            settings: &["mcp.domains"],
+            reason: DOMAIN_FORM,
+        });
+    }
+    Ok(())
+}
+
 /// The settings `mcp.*`: what a connection of MCP may do, which tools it sees, and the bounds of
 /// what the server reads and holds.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "mcp.settings", version = 1, default)]
-#[settings(domain = "mcp", group = none)]
+#[settings(domain = "mcp", group = none, check = names_follow_the_grammar)]
 pub struct McpSettings {
     /// The scopes granted to a connection of MCP: the classes of effect and `admin`, never
     /// `approve`.
     #[setting(default = SettingList::of(&[GrantedScope::Observe]), machine = none,
               origin = "reasoning: a connection of MCP is an agent of AI, read-only by default (DEC-210, DEC-216); what changes something goes through mcp.confirm_classes",
-              sources = "user, session", writer = author)]
+              sources = "user, session", writer = author,
+              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+    #[reflect(length(0..=GRANTED_SCOPE_CHOICES))]
     grants: SettingList<GrantedScope>,
 
     /// The classes of effect that wait for a person; a class both granted and confirmed is
@@ -178,14 +235,17 @@ pub struct McpSettings {
                                           ConfirmedClass::External]),
               machine = none,
               origin = "reasoning: each change an agent of AI asks is confirmed by a person (DEC-210); a person who wants an autonomous agent takes classes out here, or launches the host with --grant",
-              sources = "user, session", writer = author)]
+              sources = "user, session", writer = author,
+              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+    #[reflect(length(0..=CONFIRMED_CLASS_CHOICES))]
     confirm_classes: SettingList<ConfirmedClass>,
 
     /// Which tools `tools/list` gives: the meta-tools and the pinned list, the native tools of
     /// chosen domains too, or the whole catalogue.
     #[setting(default = Exposure::Search, machine = none,
               origin = "reasoning: an initial call bounded whatever the catalogue (§3.12.2)",
-              sources = "project, user", writer = author)]
+              sources = "project, user", writer = author,
+              takes_effect = reload(host, reason = "the server reads it when it starts"))]
     exposure: Exposure,
 
     /// The tools always listed, by their names in the catalogue.
@@ -193,35 +253,42 @@ pub struct McpSettings {
                                           "command.describe", "command.call", "event.read",
                                           "job.wait"].map(String::from)),
               machine = none,
-              origin = "reasoning: the meta-tools of the mode search and the reads that orient an agent (§3.12.2)",
-              sources = "project, user", writer = author)]
+              origin = "reasoning: the meta-tools of the mode search and the reads that orient an agent (§3.12.2); at most 256 names, since the list is sent whole with each tools/list, and past that the mode search loses its point",
+              sources = "project, user", writer = author,
+              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+    #[reflect(length(0..=256))]
     pinned: SettingList<String>,
 
     /// The domains of the catalogue whose commands are native tools in the mode `domains`.
     #[setting(default = SettingList::new(), machine = none,
-              origin = "reasoning: the default mode, search, needs none",
-              sources = "project, user", writer = author)]
+              origin = "reasoning: the default mode, search, needs none; at most 64 names, since a domain is the first segment of the name of a command and the catalogue holds about thirty",
+              sources = "project, user", writer = author,
+              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+    #[reflect(length(0..=64))]
     domains: SettingList<String>,
 
     /// The tools of a page of `tools/list`.
     #[reflect(range(1..=1000), unit = "count(tools)")]
     #[setting(default = 100, machine = none,
-              origin = "reasoning: the page of command.list_limit, about 160 KiB of schemas, an answer that does not hold the one thread of the tool; prep-commandes-mcp-liste served a page of 100 tools in 25 µs at the p99 over standard input and output",
-              sources = "project, user", writer = author)]
+              origin = "reasoning: the page of command.list_limit, about 160 KiB of schemas, an answer that does not hold the one thread of the tool",
+              sources = "project, user", writer = author,
+              takes_effect = reload(host, reason = "the server reads it when it starts"))]
     list_page_size: u32,
 
     /// How long a list stays fresh.
     #[reflect(range(0..=86400000), unit = "ms")]
     #[setting(default = 3_600_000, machine = none,
               origin = "reasoning: the catalogue only changes at a hot reload, which notifies",
-              sources = "user", writer = author)]
+              sources = "user", writer = author,
+              takes_effect = reload(host, reason = "the server reads it when it starts"))]
     list_ttl_ms: u64,
 
     /// What the text block of a result copies, for a client that does not read
     /// `structuredContent`.
     #[setting(default = TextMirror::Json, machine = none,
               origin = "standard: MCP 2026-07-28, Structured Content",
-              sources = "user", writer = author)]
+              sources = "user", writer = author,
+              takes_effect = reload(host, reason = "the server reads it when it starts"))]
     text_mirror: TextMirror,
 
     /// The jobs a connection follows: the calls that launched a job, which a
@@ -272,21 +339,58 @@ pub struct McpSettings {
     pending_lines: u32,
 }
 
-/// `value` when it is within the bounds the declaration of `setting` gives; refused with them
-/// otherwise.
-fn within(setting: SettingRef, value: u64) -> Result<u64, OutOfBounds> {
+/// The name of `setting` and the description of its field, as its declaration gives them.
+fn declared(setting: SettingRef) -> (&'static str, Option<&'static FieldDesc>) {
     let decl = setting.decl();
-    let bounds = decl
+    let field = decl
         .and_then(|decl| decl.path.first())
         .and_then(|rank| usize::try_from(*rank).ok())
-        .and_then(|rank| McpSettings::TYPE_DESC.fields.get(rank))
-        .and_then(|field| field.range);
-    match bounds {
+        .and_then(|rank| McpSettings::TYPE_DESC.fields.get(rank));
+    (
+        decl.map_or(McpSettings::DECL.domain, |decl| decl.name),
+        field,
+    )
+}
+
+/// `value` when it is within the range the declaration of `setting` gives; refused with it
+/// otherwise.
+fn within(setting: SettingRef, value: u64) -> Result<u64, OutOfBounds> {
+    let (name, field) = declared(setting);
+    match field.and_then(|field| field.range) {
         Some(range) if range.contains_unsigned(value) => Ok(value),
-        _ => Err(OutOfBounds {
-            setting: decl.map_or(McpSettings::DECL.domain, |decl| decl.name),
-            bounds,
+        range => Err(OutOfBounds {
+            setting: name,
+            admitted: range.map_or(Admitted::Nothing, Admitted::Range),
         }),
+    }
+}
+
+/// `names` as the list of `setting` when the declaration admits its length and each name has
+/// the form `fits` checks; refused with the length or with `form` otherwise.
+fn listed(
+    setting: SettingRef,
+    names: &[String],
+    fits: fn(&str) -> bool,
+    form: &'static str,
+) -> Result<SettingList<String>, OutOfBounds> {
+    let (name, field) = declared(setting);
+    let count = u32::try_from(names.len()).unwrap_or(u32::MAX);
+    match field.and_then(|field| field.length) {
+        Some(length) if (length.min..=length.max).contains(&count) => {}
+        length => {
+            return Err(OutOfBounds {
+                setting: name,
+                admitted: length.map_or(Admitted::Nothing, Admitted::Length),
+            });
+        }
+    }
+    if names.iter().all(|name| fits(name)) {
+        Ok(SettingList::of(names))
+    } else {
+        Err(OutOfBounds {
+            setting: name,
+            admitted: Admitted::Form(form),
+        })
     }
 }
 
@@ -319,16 +423,18 @@ impl McpSettings {
         self
     }
 
-    /// `mcp.pinned`.
-    pub fn with_pinned(mut self, pinned: &[String]) -> Self {
-        self.pinned = SettingList::of(pinned);
-        self
+    /// `mcp.pinned`, refused longer than its declaration admits or with a name that is not
+    /// the name of a command.
+    pub fn with_pinned(mut self, pinned: &[String]) -> Result<Self, OutOfBounds> {
+        self.pinned = listed(Self::PINNED, pinned, pinned_name, PINNED_FORM)?;
+        Ok(self)
     }
 
-    /// `mcp.domains`.
-    pub fn with_domains(mut self, domains: &[String]) -> Self {
-        self.domains = SettingList::of(domains);
-        self
+    /// `mcp.domains`, refused longer than its declaration admits or with a name that is not a
+    /// domain.
+    pub fn with_domains(mut self, domains: &[String]) -> Result<Self, OutOfBounds> {
+        self.domains = listed(Self::DOMAINS, domains, domain_name, DOMAIN_FORM)?;
+        Ok(self)
     }
 
     /// `mcp.list_page_size`, refused out of the bounds of its declaration.
@@ -471,9 +577,12 @@ impl McpSettings {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_base::{HostKind, HostProfile, ModuleName};
-    use t3dd_reflect::NumericRange;
-    use t3dd_settings::{SettingSetValue, SettingsBuilder};
+    use t3dd_base::{HostKind, HostProfile, ModuleName, Nanos};
+    use t3dd_settings::{
+        EntryValue, Refusal, ReloadTarget, ReplyOutcome, SettingTarget, SettingType, SettingsBatch,
+        SettingsBuilder, SettingsEntry, SettingsRegistry, Source, TakesEffect, VersionOut,
+        WriteRequest,
+    };
 
     use super::*;
 
@@ -481,10 +590,198 @@ mod tests {
     fn bounds_of(setting: SettingRef) -> (u64, u64) {
         match within(setting, u64::MAX) {
             Err(OutOfBounds {
-                bounds: Some(NumericRange::Unsigned { min, max }),
+                admitted: Admitted::Range(NumericRange::Unsigned { min, max }),
                 ..
             }) => (min, max),
             other => panic!("the setting has unsigned bounds: {other:?}"),
+        }
+    }
+
+    /// The bounds of the length of the list `setting`, as its declaration gives them.
+    fn length_of(setting: SettingRef) -> LengthRange {
+        match declared(setting).1.and_then(|field| field.length) {
+            Some(length) => length,
+            None => panic!("the list has a length"),
+        }
+    }
+
+    /// A registry of a tool with the set `mcp.*`, frozen.
+    fn registry() -> SettingsRegistry {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
+        if let Err(error) = builder.add_set(ModuleName("mcp"), McpSettings::DECL) {
+            panic!("the set is taken: {error}");
+        }
+        match builder.freeze() {
+            Ok((registry, _)) => registry,
+            Err(error) => panic!("the registry freezes with the set: {error}"),
+        }
+    }
+
+    /// Writes `value` into `name` of `registry`, in the file of the user (a source every
+    /// setting `mcp.*` admits): the refusal, if any.
+    fn written(
+        registry: &mut SettingsRegistry,
+        name: &str,
+        value: SettingValue,
+    ) -> Option<Refusal> {
+        let mut batch = SettingsBatch::new();
+        batch.now = Nanos(0);
+        batch.push(
+            1,
+            SettingsEntry::Write(WriteRequest {
+                target: SettingTarget::Name(Box::from(name)),
+                value: EntryValue::Value(value),
+                source: Source::User,
+                dry_run: false,
+            }),
+        );
+        let mut out = VersionOut::new();
+        registry.apply_batch(&mut batch, &mut out);
+        match out.replies.first().map(|reply| reply.outcome.clone()) {
+            Some(ReplyOutcome::Written(outcome)) => outcome.err(),
+            other => panic!("a write answers a write: {other:?}"),
+        }
+    }
+
+    /// A list of `count` texts `name`.
+    fn texts(name: &str, count: usize) -> SettingValue {
+        SettingValue::List(vec![SettingValue::Text(Box::from(name)); count].into_boxed_slice())
+    }
+
+    #[test]
+    fn each_setting_takes_effect_when_the_server_starts() {
+        for setting in McpSettings::DECL.settings {
+            assert!(
+                matches!(
+                    setting.takes_effect,
+                    TakesEffect::Reload {
+                        target: ReloadTarget::Host,
+                        ..
+                    }
+                ),
+                "{}: {:?}",
+                setting.name,
+                setting.takes_effect
+            );
+        }
+    }
+
+    #[test]
+    fn the_scopes_and_classes_follow_the_classes_of_effect() {
+        let name_of = |value: SettingValue, variants: &[t3dd_reflect::VariantDesc]| match value {
+            SettingValue::Choice(rank) => {
+                variants.get(usize::from(rank)).map(|variant| variant.name)
+            }
+            _ => None,
+        };
+        for effect in Effect::ALL {
+            let scope = GrantedScope::of(effect);
+            assert_eq!(scope.effect(), Some(effect));
+            assert_eq!(
+                name_of(scope.to_value(), GrantedScope::TYPE_DESC.variants),
+                Some(effect.as_str())
+            );
+            let class = ConfirmedClass::of(effect);
+            assert_eq!(class.effect(), effect);
+            assert_eq!(
+                name_of(class.to_value(), ConfirmedClass::TYPE_DESC.variants),
+                Some(effect.as_str())
+            );
+        }
+        assert_eq!(GrantedScope::Admin.effect(), None);
+        assert_eq!(
+            name_of(
+                GrantedScope::Admin.to_value(),
+                GrantedScope::TYPE_DESC.variants
+            ),
+            Some("admin")
+        );
+        // Every choice is a class of effect, `admin` the one more.
+        assert_eq!(
+            GrantedScope::TYPE_DESC.variants.len(),
+            Effect::ALL.len() + 1
+        );
+        assert_eq!(ConfirmedClass::TYPE_DESC.variants.len(), Effect::ALL.len());
+    }
+
+    #[test]
+    fn the_lists_are_bounded() {
+        let choices = |variants: &[t3dd_reflect::VariantDesc]| u32::try_from(variants.len()).ok();
+        assert_eq!(
+            Some(length_of(McpSettings::GRANTS).max),
+            choices(GrantedScope::TYPE_DESC.variants)
+        );
+        assert_eq!(
+            Some(length_of(McpSettings::CONFIRM_CLASSES).max),
+            choices(ConfirmedClass::TYPE_DESC.variants)
+        );
+        let mut registry = registry();
+        for setting in [McpSettings::PINNED, McpSettings::DOMAINS] {
+            let length = length_of(setting);
+            let most = usize::try_from(length.max).unwrap_or(usize::MAX);
+            let (name, _) = declared(setting);
+            let fitting = if setting.field == McpSettings::PINNED.field {
+                "session.info"
+            } else {
+                "session"
+            };
+            // Without a registry: refused with the length.
+            let long = vec![fitting.to_owned(); most + 1];
+            let refused = if setting.field == McpSettings::PINNED.field {
+                McpSettings::default().with_pinned(&long)
+            } else {
+                McpSettings::default().with_domains(&long)
+            };
+            let Err(refused) = refused else {
+                panic!("{name}: a list past its length is refused");
+            };
+            assert_eq!(refused.admitted, Admitted::Length(length), "{name}");
+            assert!(
+                refused
+                    .to_string()
+                    .contains(&format!("{}..={}", length.min, length.max)),
+                "{refused}"
+            );
+            // Through the registry: refused with the length, and the list as long as admitted
+            // is taken.
+            let through = written(&mut registry, name, texts(fitting, most + 1));
+            assert!(
+                matches!(through, Some(Refusal::ListTooLong { max }) if max == length.max),
+                "{name}: {through:?}"
+            );
+            assert_eq!(
+                written(&mut registry, name, texts(fitting, most)),
+                None,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_outside_the_grammar_is_refused_with_its_form() {
+        let mut registry = registry();
+        for (setting, wrong, form) in [
+            (McpSettings::PINNED, "session", PINNED_FORM),
+            (McpSettings::PINNED, "Session.info", PINNED_FORM),
+            (McpSettings::DOMAINS, "session.info", DOMAIN_FORM),
+            (McpSettings::DOMAINS, "Session", DOMAIN_FORM),
+        ] {
+            let (name, _) = declared(setting);
+            let names = [wrong.to_owned()];
+            let refused = if setting.field == McpSettings::PINNED.field {
+                McpSettings::default().with_pinned(&names)
+            } else {
+                McpSettings::default().with_domains(&names)
+            };
+            let Err(refused) = refused else {
+                panic!("{name}: `{wrong}` is refused");
+            };
+            assert_eq!(refused.admitted, Admitted::Form(form), "{name}: {wrong}");
+            let through = written(&mut registry, name, texts(wrong, 1));
+            let Some(Refusal::InvalidCombination { error }) = through else {
+                panic!("{name}: `{wrong}` is refused by the registry: {through:?}");
+            };
+            assert_eq!((error.settings, error.reason), (&[name][..], form));
         }
     }
 

@@ -26,7 +26,7 @@ use t3dd_mcp::{
     McpServer, McpSettings, OutOfBounds, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN,
     answer_http, finish_http, serve_lines,
 };
-use t3dd_reflect::NumericRange;
+use t3dd_reflect::{Admitted, NumericRange};
 
 const BOTH: [Served; 2] = [Served::PlanB, Served::Rmcp];
 
@@ -44,7 +44,7 @@ fn mcp_over(
 fn least_message_bytes() -> Result<u64, Box<dyn std::error::Error>> {
     match McpSettings::default().with_max_message_bytes(0) {
         Err(OutOfBounds {
-            bounds: Some(NumericRange::Unsigned { min, .. }),
+            admitted: Admitted::Range(NumericRange::Unsigned { min, .. }),
             ..
         }) => Ok(min),
         other => Err(format!("mcp.max_message_bytes has unsigned bounds: {other:?}").into()),
@@ -517,7 +517,7 @@ fn mcp_search_mode_under_8k() -> Outcome {
 fn the_mode_domains_lists_its_domains_and_the_pinned() -> Outcome {
     let settings = McpSettings::default()
         .with_exposure(Exposure::Domains)
-        .with_domains(&["weather".to_owned()]);
+        .with_domains(&["weather".to_owned()])?;
     for served in BOTH {
         let (server, _host) = mcp_over(&["garden", "weather"], settings.clone())?;
         let lines = session(served, server, &[request(1, "tools/list", json!({}))])?;
@@ -534,6 +534,42 @@ fn the_mode_domains_lists_its_domains_and_the_pinned() -> Outcome {
             names.iter().all(|name| !name.starts_with("garden.")),
             "{served:?}: {names:?}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_list_stays_fresh_for_mcp_list_ttl_ms() -> Outcome {
+    let default = McpSettings::default().list_ttl_ms();
+    for ttl in [default, default / 2] {
+        let settings = McpSettings::default().with_list_ttl_ms(ttl)?;
+        for served in BOTH {
+            let (server, _host) = mcp_over(&[], settings.clone())?;
+            let lines = session(served, server, &[request(1, "tools/list", json!({}))])?;
+            let answer = answer_of(&lines[0])?;
+            assert_eq!(
+                answer["result"]["ttlMs"].as_u64(),
+                Some(ttl),
+                "{served:?}: {answer}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_mode_search_lists_mcp_pinned() -> Outcome {
+    let pinned = ["job.wait".to_owned(), "session.info".to_owned()];
+    let settings = McpSettings::default().with_pinned(&pinned)?;
+    for served in BOTH {
+        let (server, _host) = mcp_over(&["garden"], settings.clone())?;
+        let lines = session(served, server, &[request(1, "tools/list", json!({}))])?;
+        let mut names: Vec<&str> = tools_of(answer_of(&lines[0])?)?
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, pinned, "{served:?}");
     }
     Ok(())
 }
