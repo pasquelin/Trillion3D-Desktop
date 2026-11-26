@@ -315,6 +315,11 @@ fn parallel_parts(
                 ::core::result::Result::Ok(())
             }
 
+            fn rewind(states: &mut Self::States, share: &::t3dd_ecs::StorageShare) {
+                #(<#types as #need>::rewind(&mut states.#ranks, share);)*
+                let _ = (states, share);
+            }
+
             fn run(
                 states: &Self::States,
                 ctx: &#support::RunCtx<'_, '_>,

@@ -319,6 +319,8 @@ impl<T: Component> RowAccess for &mut T {
         }
     }
 
+    // The row of a handle is the chunk of a walk: a type written is never keyed. Written out,
+    // for an associated type has no default in stable Rust.
     fn row_chunks<'s>(
         stores: &'s [TypedStore<'_>],
         at: ChunkAt,
@@ -410,6 +412,8 @@ impl<T: Component> RowAccess for Option<&T> {
 
     fn finish(_chunks: &Self::Chunks<'_>, _version: u64, _first: usize, _changed: &mut u64) {}
 
+    // The row of a handle is the chunk of a walk: a keyed type is found by the entity there
+    // too. Written out, for an associated type has no default in stable Rust.
     fn row_chunks<'s>(
         stores: &'s [TypedStore<'_>],
         at: ChunkAt,
@@ -443,6 +447,38 @@ impl<T: Component> RowAccess for Option<&T> {
     }
 }
 
+/// The stores of a tuple of accesses, split: each element in turn takes its own, after those
+/// of the elements before it, and makes its part by `$make`, which names them `$own`.
+macro_rules! split_stores {
+    ($stores:ident, $own:ident, $(($element:ident, $make:expr)),+) => {{
+        let mut rest = $stores;
+        let parts = ($({
+            let ($own, after) = rest
+                .split_at_checked($element::TYPES)
+                .ok_or(EcsError::UnknownType)?;
+            rest = after;
+            $make
+        },)+);
+        // Every store taken, each by its own element.
+        debug_assert!(rest.is_empty());
+        parts
+    }};
+}
+
+/// The end of a walk of a tuple of accesses: `$end` of each element in turn, its bits of
+/// change after those of the elements before it.
+macro_rules! finish_each {
+    ($end:ident, $chunks:ident, $version:ident, $first:ident, $changed:ident,
+        $(($element:ident, $at:tt)),+) => {{
+        let mut at = $first;
+        $(
+            $element::$end(&$chunks.$at, $version, at, $changed);
+            at += $element::TYPES;
+        )+
+        debug_assert_eq!(at - $first, Self::TYPES);
+    }};
+}
+
 /// The tuples of accesses, up to eight: each element in turn, its types after those of the
 /// elements before it.
 macro_rules! row_access_tuple {
@@ -464,17 +500,7 @@ macro_rules! row_access_tuple {
                 stores: &'s [TypedStore<'_>],
                 at: ChunkAt,
             ) -> Result<Self::Chunks<'s>, EcsError> {
-                let mut rest = stores;
-                let chunks = ($({
-                    let (own, after) = rest
-                        .split_at_checked($element::TYPES)
-                        .ok_or(EcsError::UnknownType)?;
-                    rest = after;
-                    $element::chunks(own, at)?
-                },)+);
-                // Every store taken, each by its own element.
-                debug_assert!(rest.is_empty());
-                Ok(chunks)
+                Ok(split_stores!(stores, own, $(($element, $element::chunks(own, at)?)),+))
             }
 
             fn meta<'g>(chunks: &'g Self::Chunks<'_>, index: usize) -> Option<MetaView<'g>> {
@@ -508,12 +534,7 @@ macro_rules! row_access_tuple {
             }
 
             fn finish(chunks: &Self::Chunks<'_>, version: u64, first: usize, changed: &mut u64) {
-                let mut at = first;
-                $(
-                    $element::finish(&chunks.$at, version, at, changed);
-                    at += $element::TYPES;
-                )+
-                debug_assert_eq!(at - first, Self::TYPES);
+                finish_each!(finish, chunks, version, first, changed, $(($element, $at)),+);
             }
 
             fn row_chunks<'s>(
@@ -521,17 +542,11 @@ macro_rules! row_access_tuple {
                 at: ChunkAt,
                 entity: EntityHandle,
             ) -> Result<Self::RowChunks<'s>, EcsError> {
-                let mut rest = stores;
-                let chunks = ($({
-                    let (own, after) = rest
-                        .split_at_checked($element::TYPES)
-                        .ok_or(EcsError::UnknownType)?;
-                    rest = after;
-                    $element::row_chunks(own, at, entity)?
-                },)+);
-                // Every store taken, each by its own element.
-                debug_assert!(rest.is_empty());
-                Ok(chunks)
+                Ok(split_stores!(
+                    stores,
+                    own,
+                    $(($element, $element::row_chunks(own, at, entity)?)),+
+                ))
             }
 
             fn row_item<'r>(
@@ -549,12 +564,7 @@ macro_rules! row_access_tuple {
                 first: usize,
                 changed: &mut u64,
             ) {
-                let mut at = first;
-                $(
-                    $element::row_finish(&chunks.$at, version, at, changed);
-                    at += $element::TYPES;
-                )+
-                debug_assert_eq!(at - first, Self::TYPES);
+                finish_each!(row_finish, chunks, version, first, changed, $(($element, $at)),+);
             }
 
             fn read<'q>(
@@ -563,17 +573,11 @@ macro_rules! row_access_tuple {
                 row: usize,
                 entity: EntityHandle,
             ) -> Result<Self::ReadItem<'q>, EcsError> {
-                let mut rest = stores;
-                let read = ($({
-                    let (own, after) = rest
-                        .split_at_checked($element::TYPES)
-                        .ok_or(EcsError::UnknownType)?;
-                    rest = after;
-                    $element::read(own, at, row, entity)?
-                },)+);
-                // Every store taken, each by its own element.
-                debug_assert!(rest.is_empty());
-                Ok(read)
+                Ok(split_stores!(
+                    stores,
+                    own,
+                    $(($element, $element::read(own, at, row, entity)?)),+
+                ))
             }
         }
     };

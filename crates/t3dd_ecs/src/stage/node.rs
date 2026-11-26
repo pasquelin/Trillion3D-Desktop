@@ -62,6 +62,9 @@ pub trait SystemBody: Send + Sync + 'static {
     /// A parameter cannot be planned.
     fn plan(states: &mut Self::States, plan: &mut NeedPlan<'_>) -> Result<(), EcsError>;
 
+    /// A run that failed: each parameter takes back what it was before the plan.
+    fn rewind(states: &mut Self::States, share: &StorageShare);
+
     /// Takes the parameters and calls the function, for one task.
     ///
     /// # Errors
@@ -195,18 +198,6 @@ struct Before {
     deadline: u64,
 }
 
-impl<S> NodeState<S> {
-    /// Takes back the state before the last plan, the deadline with it.
-    fn rewind(&mut self, deadline: Option<&AtomicU64>) {
-        if let Some(before) = self.before.take() {
-            self.seen = before.seen;
-            if let Some(cell) = deadline {
-                cell.store(before.deadline, Ordering::Release);
-            }
-        }
-    }
-}
-
 /// The node of a parallel system of body `B`.
 pub(crate) struct SystemNode<B: SystemBody> {
     world: WorldId,
@@ -287,6 +278,18 @@ impl<B: SystemBody> SystemNode<B> {
         }
     }
 
+    /// Takes back the state before the last plan that ran the node: what it compares with,
+    /// its deadline, the cursors of its inboxes. Nothing when that plan did not run it.
+    fn take_back(&self, state: &mut NodeState<B::States>, share: &StorageShare) {
+        if let Some(before) = state.before.take() {
+            state.seen = before.seen;
+            if let Some(cell) = &self.deadline {
+                cell.store(before.deadline, Ordering::Release);
+            }
+            B::rewind(&mut state.states, share);
+        }
+    }
+
     /// The error of a task: a borrow refused is `task.access_conflict`, with the type.
     fn task_error(&self, share: &StorageShare, error: EcsError) -> EcsError {
         if error == EcsError::Busy {
@@ -317,13 +320,14 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         };
         state.failure = None;
         state.began = false;
-        // The step of the last plan was abandoned: the state before it comes back. A plain
-        // read first: the exchange, which takes the line to write it, only when it is marked.
-        if self.rewind.pending.load(Ordering::Acquire)
-            && self.rewind.pending.swap(false, Ordering::AcqRel)
-        {
-            state.rewind(self.deadline.as_deref());
+        // The step of the last plan was abandoned: the state before it comes back. One plain
+        // read when no step was.
+        if self.rewind.abandoned(state.seen.last) {
+            self.take_back(&mut state, share);
         }
+        // What is kept is that of this plan, or nothing: a plan refused or not due never takes
+        // back a run before it, which succeeded.
+        state.before = None;
         if !self.due(share, state.seen.last) {
             return WorkPlan::default();
         }
@@ -357,14 +361,19 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             }
             state.began = true;
         }
+        let deadline = self
+            .deadline
+            .as_ref()
+            .map_or(NO_DEADLINE, |cell| cell.load(Ordering::Acquire));
         state.before = Some(Before {
             seen: state.seen,
-            deadline: self
-                .deadline
-                .as_ref()
-                .map_or(NO_DEADLINE, |cell| cell.load(Ordering::Acquire)),
+            deadline,
         });
-        self.rewind.planned.store(version.0, Ordering::Release);
+        if self.deadline.is_some() {
+            // Only a node that asks to be called back writes at its plan: the world takes its
+            // deadline back at once when the step is abandoned.
+            self.rewind.planned_with_deadline(version.0, deadline);
+        }
         state.seen = Seen {
             last: Some(version.0),
             version,
@@ -436,6 +445,8 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             return Err(EcsError::BindWrongValue);
         }
         let share = binding.share();
+        // Told when a step is abandoned; registered before any field changes.
+        share.cells.run_versions.register(&self.rewind)?;
         if let Some(cell) = &self.writer_cell {
             // The writer of a node that records changes is registered when the world is
             // prepared for its graph, by (graph, rank): a world not prepared, or prepared
@@ -446,8 +457,6 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             }
             self.writer = Some(writer);
         }
-        // Told when the step of its plan is abandoned.
-        share.cells.run_versions.register(&self.rewind)?;
         self.share = Some(share);
         Ok(())
     }
@@ -459,7 +468,9 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             _ => Ok(()),
         };
         state.began = false;
-        state.rewind(self.deadline.as_deref());
+        if let Some(share) = &self.share {
+            self.take_back(&mut state, share);
+        }
         dropped
     }
 
@@ -519,6 +530,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         })
         .collect();
     let writer = structural.then(|| Arc::new(OnceLock::new()));
+    let rewind = Arc::new(NodeRewind::new(deadline.clone()));
     let node = SystemNode::<B> {
         world: setup.world,
         rank: setup.rank,
@@ -532,7 +544,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         writer: None,
         deadline,
         share: None,
-        rewind: Arc::new(NodeRewind::new()),
+        rewind,
         state: AtomicRefCell::new(NodeState {
             states,
             seen: Seen {

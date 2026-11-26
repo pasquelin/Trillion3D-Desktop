@@ -65,6 +65,12 @@ pub trait SystemNeed {
         Ok(())
     }
 
+    /// A run that failed: the parameter takes back what it was before its last plan (the
+    /// cursor of an inbox), out of a run (amendment 24 point 15). Nothing by default.
+    fn rewind(state: &mut Self::State, share: &StorageShare) {
+        let _ = (state, share);
+    }
+
     /// What a task receives.
     ///
     /// # Errors
@@ -336,6 +342,8 @@ impl<'w, T: Resource> SystemNeed for ResourceWrite<'w, T> {
 /// prepared for the graph (`World::prepare_systems`), with the graph it was made for.
 pub struct InboxNeed {
     reader: Arc<OnceLock<(GraphSlot, EventReaderId)>>,
+    /// The cursor of the reader before the last plan: taken back when the run fails.
+    before: Option<u64>,
 }
 
 /// The key of the event `E`: `UnknownType` when no module declared it.
@@ -362,7 +370,26 @@ impl<'w, E: Event> SystemNeed for EventInbox<'w, E> {
             name: need.system(),
             cell: Arc::clone(&reader),
         });
-        Ok(InboxNeed { reader })
+        Ok(InboxNeed {
+            reader,
+            before: None,
+        })
+    }
+
+    fn plan(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
+        // One read of the cursor: what a failed run takes back.
+        state.before = match state.reader.get() {
+            Some(&(_, reader)) => plan.share.cells.events.reader_cursor(reader)?,
+            None => None,
+        };
+        Ok(())
+    }
+
+    fn rewind(state: &mut Self::State, share: &StorageShare) {
+        if let (Some(&(_, reader)), Some(cursor)) = (state.reader.get(), state.before.take()) {
+            // A reader gone since: nothing to take back.
+            let _ = share.cells.events.set_reader_cursor(reader, cursor);
+        }
     }
 
     fn fetch<'a, 'c: 'a, 'b: 'c>(

@@ -149,8 +149,10 @@ impl AccessList {
                     && access.mode == AccessMode::Read
                     && other.mode == AccessMode::Read
                     && both(access.key);
-                // A type or a resource written by one and read or written by the other.
-                let contradicts = two_writers || two_inboxes || orders(access, other);
+                let contradicts = two_writers
+                    || two_inboxes
+                    // A type or a resource written by one and read or written by the other.
+                    || orders(access, other);
                 if contradicts {
                     return Err(EcsError::AccessContradiction {
                         system,

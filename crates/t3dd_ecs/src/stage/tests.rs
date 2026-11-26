@@ -104,6 +104,19 @@ fn doze(mut wake: WakeAt<'_>) -> Result<(), EcsError> {
     Ok(())
 }
 
+/// Whether `nap` fails at its next run.
+static NAP_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// `doze`, for a step abandoned: its own flag, the tests run side by side.
+#[crate::system(module = "unit")]
+fn nap(mut wake: WakeAt<'_>) -> Result<(), EcsError> {
+    if NAP_FAILS.swap(false, Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    wake.after(1);
+    Ok(())
+}
+
 /// Records deferred changes, at each pass: the test of the allocations runs it step after step.
 #[crate::system(module = "unit", always)]
 fn spawner(movers: Query<'_, &Speed>, deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
@@ -170,6 +183,15 @@ fn bound(
     decl: &'static SystemDecl,
     rank: u32,
 ) -> Result<Box<dyn StageTask>, EcsError> {
+    Ok(bound_in(world, decl, rank)?.0)
+}
+
+/// `bound`, with the systems of its graph: what the end of a step reads.
+fn bound_in(
+    world: &mut World,
+    decl: &'static SystemDecl,
+    rank: u32,
+) -> Result<(Box<dyn StageTask>, GraphSystems), EcsError> {
     let types = world.types().clone();
     let setup = SystemSetup::new(world.id(), &types, NodeRank(rank));
     let built = decl.build_for(&setup)?;
@@ -182,7 +204,7 @@ fn bound(
     let mut binding = world.storage_binding()?;
     task.bind_to(&mut binding)?;
     drop(binding);
-    Ok(task)
+    Ok((task, systems))
 }
 
 /// The writes of the versions of the types so far.
@@ -471,5 +493,32 @@ fn failed_run_keeps_its_deadline() -> Result<(), EcsError> {
     // node, and the next step calls it again.
     assert_eq!(step_of(&mut world, true)?, 1);
     assert_eq!(step_of(&mut world, false)?, 1);
+    Ok(())
+}
+
+#[test]
+fn abandoned_step_gives_back_its_deadline_at_once() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let (nap, systems) = bound_in(&mut world, &NAP, 0)?;
+    // Its first run asks for the next step.
+    let (step, version) = open(&mut world)?;
+    assert_eq!(nap.plan_at(version).blocks, 1);
+    nap.run_blocks(0, 0..1)?;
+    close(&mut world, step);
+    let asked = systems.next_deadline();
+    assert_eq!(asked, Some(world.steps_opened() + 1));
+    // At that step it runs and fails, and the step is abandoned: the deadline it had is back
+    // at once, before any plan, for the end of the step to read.
+    NAP_FAILS.store(true, Ordering::Release);
+    let (_, version) = open(&mut world)?;
+    assert_eq!(nap.plan_at(version).blocks, 1);
+    assert!(nap.run_blocks(0, 0..1).is_err());
+    world.abandon_step();
+    assert_eq!(systems.next_deadline(), asked);
+    // The next step calls it again.
+    let (step, version) = open(&mut world)?;
+    assert_eq!(nap.plan_at(version).blocks, 1);
+    nap.run_blocks(0, 0..1)?;
+    close(&mut world, step);
     Ok(())
 }

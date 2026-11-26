@@ -244,6 +244,60 @@ pub fn falter_in_graph(
     create_then_fail(deferred, &FALTER_IN_GRAPH_FAILS)
 }
 
+/// Creates one entity with a health for each speed added since its last run, by deferred
+/// changes.
+#[system(module = "flock", always)]
+pub fn mirror(
+    added: RowsAdded<'_, Speed>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    let gap = added.for_each(|_| {
+        deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
+    })?;
+    if gap.is_some() {
+        return Err(EcsError::Stale);
+    }
+    Ok(())
+}
+
+/// Whether `hear` fails at its next run, after it read its events (a run alone).
+pub static HEAR_ALONE_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// Whether `hear_in_graph` fails at its next run, after it read its events (a step of a graph).
+pub static HEAR_IN_GRAPH_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// Reads the events of the wraps, then fails if `fails` says so; counts them only if not.
+fn hear_then_fail(
+    wrapped: &mut EventInbox<'_, Wrapped>,
+    tally: &mut Tally,
+    fails: &AtomicBool,
+) -> Result<(), EcsError> {
+    let heard = wrapped.for_each(|_| {});
+    if fails.swap(false, Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    tally.heard += u64::from(heard);
+    Ok(())
+}
+
+/// Counts the events of the wraps; fails once when asked, after it read them.
+#[system(module = "flock")]
+pub fn hear(
+    mut wrapped: EventInbox<'_, Wrapped>,
+    mut tally: ResourceWrite<'_, Tally>,
+) -> Result<(), EcsError> {
+    hear_then_fail(&mut wrapped, &mut tally, &HEAR_ALONE_FAILS)
+}
+
+/// `hear`, for a graph.
+#[system(module = "flock")]
+pub fn hear_in_graph(
+    mut wrapped: EventInbox<'_, Wrapped>,
+    mut tally: ResourceWrite<'_, Tally>,
+) -> Result<(), EcsError> {
+    hear_then_fail(&mut wrapped, &mut tally, &HEAR_IN_GRAPH_FAILS)
+}
+
 /// Emits one event for each mover at the start, through an outbox.
 #[system(module = "flock", always)]
 pub fn announce(

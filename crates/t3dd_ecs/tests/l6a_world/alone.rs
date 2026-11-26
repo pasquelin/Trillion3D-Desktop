@@ -1,7 +1,9 @@
 //! The systems run alone (docs/design/ecs.md §3.9, amendment 24 point 12): a run alone adds its
 //! readers and its writer without retiring those of the others; a `TestWorld` has its own graph;
 //! a run alone that fails drops only its own deferred changes; a system run alone never shares
-//! the writer of a node of a graph bound.
+//! the writer of a node of a graph bound. A run that fails, alone or in a step abandoned, is
+//! made again from the state before it, its events read again (points 14 and 15); a run
+//! refused never takes back the one before it.
 
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
@@ -12,8 +14,9 @@ use crate::runner::{Machine, Runner};
 use core::sync::atomic::Ordering;
 
 use crate::support::{
-    ADVANCE, FALTER, FALTER_ALONE_FAILS, FALTER_IN_GRAPH, FALTER_IN_GRAPH_FAILS, Health, LISTEN,
-    Outcome, SPAWN, STEER, Tally, WRAP, Wrapped, flock,
+    ADVANCE, FALTER, FALTER_ALONE_FAILS, FALTER_IN_GRAPH, FALTER_IN_GRAPH_FAILS, HEAR,
+    HEAR_ALONE_FAILS, HEAR_IN_GRAPH, HEAR_IN_GRAPH_FAILS, Health, LISTEN, MIRROR, Outcome, SPAWN,
+    STEER, Tally, WRAP, Wrapped, flock, populate,
 };
 
 /// The key of the events `Wrapped`.
@@ -106,6 +109,65 @@ fn failed_run_alone_runs_again() -> Outcome {
     // Once it ran, nothing changed: it does not run.
     world.run(&FALTER)?;
     assert_eq!(healths(&mut world)?, 1);
+    Ok(())
+}
+
+#[test]
+fn refused_run_keeps_the_run_before() -> Outcome {
+    let mut world = flock(0)?;
+    // Its first run starts the log where it is; two speeds added after.
+    world.run(&MIRROR)?;
+    populate(&mut world, 2)?;
+    // Its next run sees the two speeds added, and records two creations.
+    world.run_alone_at(&MIRROR, NodeRank(0))?;
+    // Run again before they are made: refused, and its node keeps what the run before saw.
+    assert_eq!(
+        world.run_alone_at(&MIRROR, NodeRank(0)).err(),
+        Some(EcsError::Busy)
+    );
+    world.write_queued_now()?;
+    assert_eq!(healths(&mut world)?, 2);
+    // No speed added since: nothing is made twice.
+    world.run(&MIRROR)?;
+    assert_eq!(healths(&mut world)?, 2);
+    Ok(())
+}
+
+#[test]
+fn failed_run_alone_reads_its_events_again() -> Outcome {
+    let mut world = flock(0)?;
+    let key = wrapped(&world)?;
+    // Its first run makes its reader, which hears what is sent after it.
+    world.run(&HEAR)?;
+    world.add_event(key, &Wrapped { x: 1.0 })?;
+    world.add_event(key, &Wrapped { x: 2.0 })?;
+    // It reads the two events, then fails: its inbox goes back before them.
+    HEAR_ALONE_FAILS.store(true, Ordering::Release);
+    assert_eq!(world.run(&HEAR).err(), Some(EcsError::Full));
+    assert_eq!(heard(&world)?, 0);
+    // Run again, it reads them again.
+    world.run(&HEAR)?;
+    assert_eq!(heard(&world)?, 2);
+    Ok(())
+}
+
+#[test]
+fn abandoned_step_reads_its_events_again() -> Outcome {
+    let mut runner = Runner::start(0)?;
+    let world = flock(0)?.into_world();
+    let mut machine = Machine::new(&mut runner, world, &[&HEAR_IN_GRAPH])?;
+    let key = wrapped(machine.world()?)?;
+    machine.world()?.add_event(key, &Wrapped { x: 1.0 })?;
+    machine.world()?.add_event(key, &Wrapped { x: 2.0 })?;
+    // The step reads the two events, then fails: abandoned, its inbox goes back before them.
+    HEAR_IN_GRAPH_FAILS.store(true, Ordering::Release);
+    assert!(machine.play(1).is_err());
+    machine.world()?.abandon_step();
+    assert_eq!(heard(machine.world()?)?, 0);
+    // The next step reads them again.
+    machine.play(1)?;
+    assert_eq!(heard(machine.world()?)?, 2);
+    machine.release()?;
     Ok(())
 }
 

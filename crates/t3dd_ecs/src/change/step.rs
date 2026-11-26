@@ -211,23 +211,74 @@ impl GraphWrites {
     }
 }
 
-/// What a node of a system shows the world of its last plan: the version it was planned at,
-/// and whether the step of that plan was abandoned, so that the node takes back, at its next
-/// plan, the state it had before (docs/design/ecs.md amendment 24 point 14).
+/// What the world tells a node of a system of the steps abandoned, so that the node takes
+/// back, at its next plan, the state it had before a plan made in one of them (docs/design/
+/// ecs.md amendment 24 points 14 and 15). Nothing is written in it at a plan, but for a node
+/// that asks to be called back: its deadline is taken back at once, by the world.
 #[derive(Debug)]
 pub(crate) struct NodeRewind {
-    /// The version of the last plan that ran the node; `u64::MAX` before the first.
-    pub(crate) planned: AtomicU64,
-    /// The step of that plan was abandoned: the node takes back its state before it.
-    pub(crate) pending: AtomicBool,
+    /// A step was abandoned since the node last read it.
+    pending: AtomicBool,
+    /// The versions of the steps abandoned since: from the first one's start to the last
+    /// one's end (no plan of the node between them, or it would have read the mark).
+    start: AtomicU64,
+    end: AtomicU64,
+    /// Registered with its world, once.
+    registered: AtomicBool,
+    /// For a node that asks to be called back: its cell, the version of its last plan and
+    /// the deadline before it.
+    deadline: Option<Arc<AtomicU64>>,
+    planned: AtomicU64,
+    deadline_before: AtomicU64,
 }
 
 impl NodeRewind {
-    /// A node not planned yet.
-    pub(crate) fn new() -> Self {
+    /// The rewind of a node, with the cell of its deadline if it has one.
+    pub(crate) fn new(deadline: Option<Arc<AtomicU64>>) -> Self {
         Self {
-            planned: AtomicU64::new(u64::MAX),
             pending: AtomicBool::new(false),
+            start: AtomicU64::new(0),
+            end: AtomicU64::new(0),
+            registered: AtomicBool::new(false),
+            deadline,
+            planned: AtomicU64::new(u64::MAX),
+            deadline_before: AtomicU64::new(0),
+        }
+    }
+
+    /// Whether a step was abandoned since the last call that holds the version `last`: one
+    /// plain read when none was (the exchange only when the mark is set).
+    pub(crate) fn abandoned(&self, last: Option<u64>) -> bool {
+        if !self.pending.load(Ordering::Acquire) || !self.pending.swap(false, Ordering::AcqRel) {
+            return false;
+        }
+        let start = self.start.load(Ordering::Acquire);
+        let end = self.end.load(Ordering::Acquire);
+        last.is_some_and(|last| start <= last && last < end)
+    }
+
+    /// A plan of a node with a deadline at `version`, the deadline before it `before`: what
+    /// the world takes back at once if the step is abandoned. Only for such a node.
+    pub(crate) fn planned_with_deadline(&self, version: u64, before: u64) {
+        self.deadline_before.store(before, Ordering::Release);
+        self.planned.store(version, Ordering::Release);
+    }
+
+    /// The step `step` is abandoned: marked, the versions widened to it, and the deadline of
+    /// a node planned in it taken back.
+    fn abandon(&self, step: VersionRange) {
+        if !self.pending.load(Ordering::Acquire) {
+            self.start.store(step.start.0, Ordering::Release);
+        }
+        self.end.store(step.end.0, Ordering::Release);
+        self.pending.store(true, Ordering::Release);
+        if let Some(cell) = &self.deadline
+            && step.contains(WorldVersion(self.planned.load(Ordering::Acquire)))
+        {
+            cell.store(
+                self.deadline_before.load(Ordering::Acquire),
+                Ordering::Release,
+            );
         }
     }
 }
@@ -258,30 +309,30 @@ impl RunVersions {
         }
     }
 
-    /// Registers the node of `rewind`, once: at its binding, out of a frame; the nodes gone
-    /// are forgotten then. `Busy` while the list is read.
+    /// Registers the node of `rewind`, once (a node binds to its world alone): at its
+    /// binding, out of a frame. The nodes gone are forgotten only when the list is full,
+    /// before it grows: one registration costs O(1), amortised. `Busy` while the list is read.
     pub(crate) fn register(&self, rewind: &Arc<NodeRewind>) -> Result<(), EcsError> {
-        let mut rewinds = self.rewinds.try_borrow_mut().map_err(|_| EcsError::Busy)?;
-        rewinds.retain(|kept| kept.strong_count() > 0);
-        let known = rewinds
-            .iter()
-            .any(|kept| core::ptr::eq(kept.as_ptr(), Arc::as_ptr(rewind)));
-        if !known {
-            rewinds.push(Arc::downgrade(rewind));
+        if rewind.registered.load(Ordering::Acquire) {
+            return Ok(());
         }
+        let mut rewinds = self.rewinds.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        if rewinds.len() == rewinds.capacity() {
+            rewinds.retain(|kept| kept.strong_count() > 0);
+        }
+        rewinds.push(Arc::downgrade(rewind));
+        rewind.registered.store(true, Ordering::Release);
         Ok(())
     }
 
-    /// Tells every node planned in `step` that the step is abandoned: one read per node,
-    /// nothing allocated.
+    /// Tells every node bound that `step` is abandoned: each compares its last plan with it at
+    /// its next one; nothing allocated.
     fn rewind_in(&self, step: VersionRange) {
         let Ok(rewinds) = self.rewinds.try_borrow() else {
             return;
         };
         for rewind in rewinds.iter().filter_map(Weak::upgrade) {
-            if step.contains(WorldVersion(rewind.planned.load(Ordering::Acquire))) {
-                rewind.pending.store(true, Ordering::Release);
-            }
+            rewind.abandon(step);
         }
     }
 
@@ -456,8 +507,9 @@ impl World {
     /// end of the run, on the worker): the world is out of a step, a binding can be taken; the
     /// deferred changes and the commands the systems of the step recorded are dropped, their
     /// lanes keep their capacity (lot L5). Each node of a system planned in the step takes
-    /// back, at its next plan, the state it had before (amendment 24 point 14): a system run
-    /// again sees the changes dropped. Out of a step, nothing changes.
+    /// back, at its next plan, the state it had before, the cursors of its inboxes with it
+    /// (amendment 24 points 14 and 15): a system run again sees the changes and the events
+    /// again. A deadline is taken back at once. Out of a step, nothing changes.
     pub fn abandon_step(&mut self) {
         if let Some(step) = self.step {
             self.cells.run_versions.rewind_in(step);
