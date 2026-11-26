@@ -803,8 +803,8 @@ mod tests {
         holds(&scheduler.shared.band_masks[band.index()], place)
     }
 
-    /// Whether `place` sleeps among the frame family: an attached thread asleep in its wait,
-    /// its wait registered.
+    /// Whether `place` sleeps among the frame family: an attached thread whose wait is
+    /// registered and whose sleeper bit is posed, about to park.
     fn asleep(scheduler: &Scheduler, place: usize) -> bool {
         holds(
             &scheduler.shared.sleep.sleepers[crate::participant::Family::Frame.index()],
@@ -1096,22 +1096,78 @@ mod tests {
         assert!(!posed(scheduler, Band::Urgent, place), "no urgent bit");
     }
 
+    /// A scheduler with one worker of service, which does not help the frame, and none of
+    /// frame, on a machine of two cores, the probe off, and the calling thread attached as a
+    /// participant: the thread alone takes the tasks of a frame, and never a task of service.
+    fn alone_on_the_frame() -> (Scheduler, AttachedThread) {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(1);
+        config.service_helps_frame = crate::participant::Choice::Off;
+        config.stack_bytes_service = 256 << 10;
+        let Ok(topology) = given_machine(&[("Performance", 2)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) = Scheduler::start(&config, &topology) else {
+            panic!("no scheduler");
+        };
+        let Ok(me) = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        else {
+            panic!("not attached");
+        };
+        (scheduler, me)
+    }
+
+    /// A task of a frame that posts another in the own queue of the thread that runs it.
+    fn leaves(ctx: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
+        if ctx
+            .spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
+            .is_err()
+        {
+            LEFT_REFUSED.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    static LEAVES: crate::fixed::TaskKind = crate::fixed::TaskKind {
+        name: "test.leaves",
+        run: leaves,
+    };
+
+    /// Raises the flag of a bit left of `me`, the only taker of the tasks of a frame: a pump of
+    /// no budget runs a task that leaves another in its own queue.
+    fn raise_the_flag(scheduler: &Scheduler, me: &mut AttachedThread) {
+        let Ok(()) =
+            scheduler.spawn_fixed(&LEAVES, crate::fixed::TaskPayload::default(), Band::Frame)
+        else {
+            panic!("posted");
+        };
+        let _ = me.pump(t3dd_base::NanoDuration(0));
+        left_posted();
+        assert!(me.bits_left(), "a task left in its own queue, the flag up");
+    }
+
     /// A wait where the caller may block leaves after its last search found nothing and no
     /// task ran since, whatever the exit (amendment 25 point 20): refused because another
     /// thread already waits for the task, or the task seen finished at the top of its loop
-    /// once a worker ended it while this thread slept. Neither reads its queues again. The
-    /// tasks waited for are of the band of service, which the attached thread does not take
-    /// while a worker of service exists.
+    /// once a worker ended it while this thread slept. Neither reads its queues again, and
+    /// both lower the flag of a bit left, raised before each. The tasks waited for are of the
+    /// band of service, which the attached thread does not take while a worker of service
+    /// exists.
     #[test]
     fn a_wait_that_ran_nothing_since_its_empty_search_reads_no_queue() {
-        let (scheduler, mut me) = started(1);
+        let (scheduler, mut me) = alone_on_the_frame();
         let Some(place) = me.id().map(|id| id.0) else {
             panic!("a participant");
         };
-        // Refused: another attached thread waits for the task first, asleep in its wait.
+        // Refused: another attached thread waits for the task first, asleep in its wait. The
+        // flag rises before that thread comes: it may take the task left, which changes
+        // nothing, the search of this thread finding its queue empty all the same.
         let held = Arc::new(AtomicU64::new(0));
         let released = Arc::new(AtomicU64::new(0));
         let first = held_task(&scheduler, &held, &released);
+        raise_the_flag(&scheduler, &mut me);
         // No place until the other thread is attached: `asleep` finds none at `usize::MAX`.
         let other_place = AtomicUsize::new(usize::MAX);
         std::thread::scope(|scope| {
@@ -1147,13 +1203,17 @@ mod tests {
             drop(release);
         });
         // Seen finished at the top of its loop: the task ends while this thread sleeps.
-        let held = Arc::new(AtomicU64::new(0));
         let released = Arc::new(AtomicU64::new(0));
         let second = held_task(&scheduler, &held, &released);
+        raise_the_flag(&scheduler, &mut me);
         std::thread::scope(|scope| {
             let release = Release(&released);
+            // It stops as soon as the guard let the task go, the test failing or not.
             scope.spawn(|| {
-                wait_until(&|| asleep(&scheduler, place), "the test thread sleeps");
+                wait_until(
+                    &|| asleep(&scheduler, place) || released.load(Ordering::Acquire) != 0,
+                    "the test thread sleeps",
+                );
                 released.store(1, Ordering::Release);
             });
             let reads = frame_bits_reads();
