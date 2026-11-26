@@ -62,7 +62,8 @@ macro_rules! build_setting {
         };
         assert!(
             setting.variable_follows_key(),
-            "the variable of a build setting is `T3DD_` and its key in capitals, each dot an underscore"
+            "the variable of a build setting is `T3DD_` and its key in capitals, \
+             each dot an underscore"
         );
         setting
     }};

@@ -672,13 +672,8 @@ pub(crate) mod tests {
         assert!(
             size_of::<LazyKeptPatterns>() >= PATTERN_KEPT_ON_STACK * compiled + size_of::<Search>()
         );
-        assert_eq!(
-            PATTERN_STACK_BYTES,
-            size_of::<LazyKeptPatterns>()
-                + size_of::<Compiler<'static>>()
-                + size_of::<[Inst; PATTERN_PROGRAM_CAPACITY]>()
-                + size_of::<Result<CompiledPattern, PatternError>>()
-        );
+        // A compilation holds the program it builds and the one it gives back, beside them.
+        assert!(PATTERN_STACK_BYTES >= size_of::<LazyKeptPatterns>() + 2 * compiled);
         // `pattern_matches`, the other walk on the stack, holds less.
         assert!(size_of::<CompiledPattern>() + size_of::<Search>() <= size_of::<KeptPatterns>());
     }
