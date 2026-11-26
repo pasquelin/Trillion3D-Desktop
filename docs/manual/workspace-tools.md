@@ -936,8 +936,7 @@ that read them; the text says both on its last line), the `sections` with
 their counts, and the `findings`, each with `section`, `severity`, `kind`, `file`, `line` (0
 when it has none) and `message`. The command `dev.conformity.check` answers the same
 findings in its envelope, `errors` and `warnings` apart, with `files` and `threads`, and fails
-with
-`dev.conformity.violations` when there is an error. It fails with `dev.conformity.read_failed`
+with `dev.conformity.violations` when there is an error. It fails with `dev.conformity.read_failed`
 when the check cannot list the files, or when it stopped on a defect of the tool (a
 `check-defect` in the result): the tool, not the repository, is then at fault. When the check
 cannot run (no repository of git holds the current folder, git is missing), `--json` writes an

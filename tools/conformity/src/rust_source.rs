@@ -46,9 +46,10 @@ pub struct Reading {
     /// The line of the token being read.
     line: u32,
     /// Whether the text holds a part of an identifier refused wherever it stands
-    /// ([`REFUSED_PARTS`]), or the ending of a function that skips a check: only then is an
-    /// identifier written out, to be searched.
+    /// ([`REFUSED_PARTS`]): only then is each identifier written out, to be searched.
     parts_in_text: bool,
+    /// Whether the text holds the ending of a function that skips a check
+    /// ([`UNCHECKED_SUFFIX`]): only then is the name after `fn` written out.
     unchecked_in_text: bool,
 }
 
