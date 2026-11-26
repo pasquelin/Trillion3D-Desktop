@@ -509,10 +509,8 @@ impl WorldCells {
             .writers
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
-        let writer = table
-            .writers
-            .get(writer.index())
-            .ok_or(EcsError::UnknownType)?;
+        // A writer retired, or its place given to another: `Stale`, never another's writer.
+        let writer = table.live(writer)?;
         let state = writer.state.load(Ordering::Acquire);
         if state == round::WRITTEN
             || (state == round::APPLIED && writer.sent.load(Ordering::Acquire))
@@ -546,10 +544,8 @@ impl WorldCells {
             .writers
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
-        let writer = table
-            .writers
-            .get(writer.index())
-            .ok_or(EcsError::UnknownType)?;
+        // A writer retired, or its place given to another: `Stale`, never another's writer.
+        let writer = table.live(writer)?;
         if writer.state.load(Ordering::Acquire) != round::WRITTEN {
             return Err(EcsError::Busy);
         }

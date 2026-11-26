@@ -144,6 +144,26 @@ impl Component for Predicted {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Predicted>().toggled();
 }
 
+// The comparison by bits of the components of the socle, written by hand as their
+// declarations (amendment 24 point 6): every part compared, joined by `&`. The keys of a cell
+// are compared here, where their word is seen.
+crate::query::same_bits_by_parts!(
+    wrapping StableIdentity,
+    Name,
+    ReplicationGroup,
+    CellKey64,
+    CellKey128,
+);
+crate::query::same_bits_by_parts!(fields Authority { owner });
+
+/// A switch holds nothing: two are always the same.
+impl crate::query::SameBits for Predicted {
+    #[inline]
+    fn same_bits(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// The types of components of the socle declared here: the registry holds them first.
 pub static IDENTITY_TYPES: ComponentSet = ComponentSet {
     module: IDENTITY_MODULE,

@@ -15,6 +15,7 @@ use core::cell::OnceCell;
 use core::ops::Range;
 
 use atomic_refcell::AtomicRef;
+use t3dd_collections::InlineVec;
 
 use crate::change::WorldVersion;
 use crate::change::marks::{WORD_ROWS, bit_rank, word_rows};
@@ -24,7 +25,9 @@ use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::query::access::RowAccess;
 use crate::query::fetch::{ChunkAt, MetaView, Source, TypedStore};
 use crate::query::filter::{RowFilter, TermKind};
-use crate::query::state::{FILTER_STORES_MAX, MetaSource, QueryState, Test, TestGroup};
+use crate::query::state::{
+    DATA_TYPES_MAX, FILTER_STORES_MAX, MetaSource, QueryState, Test, TestGroup,
+};
 use crate::registry::ArchetypeId;
 use crate::registry::error::EcsError;
 use crate::storage::{BlockIndex, LayoutsGuard, MetaShared};
@@ -56,7 +59,9 @@ pub struct Query<'w, D: RowAccess, F: RowFilter = ()> {
     /// reads by handle never touches its counter.
     entities: OnceCell<AtomicRef<'w, EntityTable>>,
     layouts: LayoutsGuard<'w>,
-    stores: D::Lent<'w>,
+    /// The stores of the data, one per type in order: erased guards, so that the query is
+    /// covariant in what it reads.
+    stores: InlineVec<TypedStore<'w>, DATA_TYPES_MAX>,
     own: [Option<TypedStore<'w>>; FILTER_STORES_MAX],
     version: u64,
     since: u64,
@@ -156,7 +161,13 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         cells.run_versions.check(run.version, run.since)?;
         let source = Source { cells };
         let layouts = cells.stores.read_layouts()?;
-        let stores = D::stores(source, &state.data)?;
+        // Only the stores of the query written: nothing to fill nor to empty past them.
+        let mut stores = InlineVec::default();
+        for wanted in &state.data {
+            stores
+                .push(TypedStore::borrow_data(source, wanted)?)
+                .map_err(|_| EcsError::Full)?;
+        }
         let mut own: [Option<TypedStore<'w>>; FILTER_STORES_MAX] = Default::default();
         for (slot, &key) in own.iter_mut().zip(&state.own) {
             *slot = Some(TypedStore::borrow(source, key)?);
@@ -195,12 +206,23 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     }
 
     /// Each row the query keeps where a type it reads changed after `since`: the types,
-    /// columns and chunks that did not change are skipped without reading their rows.
+    /// columns and chunks that did not change are skipped without reading their rows. For a
+    /// query that reads a keyed type, the call is refused before any walk
+    /// (`ecs.query_refused`): the change of a value kept by entity is not seen in the marks of
+    /// the chunks, and a change is never lost in silence. A query that reads it as
+    /// `Option<&T>` is built all the same, and `for_each` walks it; one that reads it as `&T`
+    /// is walked by neither (it is read by handle).
     pub fn for_each_changed(
         &mut self,
         since: WorldVersion,
         f: impl FnMut(D::Item<'_>),
     ) -> Result<(), EcsError> {
+        if self.state.keyed_data {
+            return Err(self.state.keyed_walk_refused(
+                "the changes of a keyed type are not in the marks of the chunks: walk its rows \
+                 with `for_each`, or keep the type in the columns to follow them row by row",
+            ));
+        }
         self.walk_rows(
             Walk {
                 data_since: Some(since.0),
@@ -210,12 +232,19 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         )
     }
 
-    /// The runs of rows `walk` keeps, given to `f` with their tracked writes.
+    /// The runs of rows `walk` keeps, given to `f` with their tracked writes. A query that
+    /// reads a keyed type is refused: its values are not in runs of the chunks.
     fn walk_runs(
         &mut self,
         walk: Walk,
         mut f: impl FnMut(ChunkView<'_, D>),
     ) -> Result<(), EcsError> {
+        if self.state.keyed_data {
+            return Err(self.state.keyed_walk_refused(
+                "a keyed type is read by handle (`get`), or row by row as `Option<&T>` \
+                 (`for_each`): its values are not in runs of the chunks",
+            ));
+        }
         let version = self.version;
         self.walk(walk, &mut |chunks, rows, whole, entities| {
             f(ChunkView {
@@ -225,24 +254,27 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         })
     }
 
-    /// The rows `walk` keeps, given to `f` one at a time.
+    /// The rows `walk` keeps, given to `f` one at a time. A query that reads a keyed type as
+    /// `&T` is refused: a row without its value could not be given.
     fn walk_rows(&mut self, walk: Walk, mut f: impl FnMut(D::Item<'_>)) -> Result<(), EcsError> {
+        if self.state.keyed_required {
+            return Err(self.state.keyed_walk_refused(
+                "a keyed type is walked row by row as `Option<&T>`, or read by handle as `&T` \
+                 (`get`)",
+            ));
+        }
         let version = self.version;
-        self.walk(walk, &mut |chunks, rows, _, _| {
-            for row in rows {
-                f(D::item(chunks, row, version));
+        self.walk(walk, &mut |chunks, rows, _, entities| {
+            // The entities of the run start at its first row.
+            for (row, &entity) in rows.zip(entities) {
+                f(D::item(chunks, row, entity, version));
             }
         })
     }
 
-    /// The row of `entity`, read by its handle: the table of the entities (borrowed at the
-    /// first call, then kept) and the layouts the query holds, then the chunk and the row; no
-    /// other borrow. `NoComponent` when its archetype does not match the query: it must have
-    /// every type required, none of the types excluded (`Without<T>`), and a type of each group
-    /// of tests of the filter, but the values of the tests are not read (a row switched off,
-    /// or not changed, is still given). `Stale`
-    /// for a handle whose entity is gone, `Busy` when its chunk is borrowed to write.
-    pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError> {
+    /// Where the row of `entity` is, when its archetype matches the query: the table of the
+    /// entities (borrowed at the first call, then kept) and the layouts the query holds.
+    fn place_of(&self, entity: EntityHandle) -> Result<(ChunkAt, usize), EcsError> {
         let entities = match self.entities.get() {
             Some(entities) => entities,
             None => {
@@ -260,14 +292,48 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             return Err(EcsError::NoComponent);
         }
         let (block, offset) = self.layouts.block_of(location.archetype, location.row)?;
-        D::read(
-            &self.stores,
+        Ok((
             ChunkAt {
                 archetype: location.archetype,
                 block,
             },
             usize::try_from(offset).unwrap_or(usize::MAX),
-        )
+        ))
+    }
+
+    /// The row of `entity`, read by its handle: the table of the entities (borrowed at the
+    /// first call, then kept) and the layouts the query holds, then the chunk and the row (or,
+    /// for a keyed type, its value by the entity); no other borrow. `NoComponent` when its
+    /// archetype does not match the query: it must have every type required, none of the
+    /// types excluded (`Without<T>`), and a type of each group of tests of the filter, but the
+    /// values of the tests are not read (a row switched off, or not changed, is still given);
+    /// `NoComponent` too for a keyed type read as `&T` the entity does not have. `Stale` for a
+    /// handle whose entity is gone, `Busy` when its chunk is borrowed to write.
+    pub fn get(&self, entity: EntityHandle) -> Result<D::ReadItem<'_>, EcsError> {
+        let (at, row) = self.place_of(entity)?;
+        D::read(&self.stores, at, row, entity)
+    }
+
+    /// Calls `f` with the row of `entity`, to write it by its handle: found as by `get`, its
+    /// chunks borrowed for the call alone, without waiting (`Busy` when another task holds
+    /// them). What `f` writes is marked as by a walk row by row (only a row taken to write),
+    /// and the version of each type changed is raised once at the end of the call. A query
+    /// that writes declares the write of its type: an access not declared is refused when the
+    /// system is built.
+    pub fn get_mut<R>(
+        &mut self,
+        entity: EntityHandle,
+        f: impl FnOnce(D::Item<'_>) -> R,
+    ) -> Result<R, EcsError> {
+        let (at, row) = self.place_of(entity)?;
+        let version = self.version;
+        // Its own path: a keyed type read as `&T` is found by the entity there.
+        let mut chunks = D::row_chunks(&self.stores, at, entity)?;
+        let result = f(D::row_item(&mut chunks, row, entity, version));
+        D::row_finish(&chunks, version, 0, &mut self.changed);
+        drop(chunks);
+        self.raise_changed();
+        Ok(result)
     }
 
     /// The groups of the archetypes the query walks that group their rows by a key, each key
@@ -318,6 +384,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     where
         V: for<'r, 'c> FnMut(&'r mut D::Chunks<'c>, Range<usize>, bool, &'r [EntityHandle]),
     {
+        let _zone = t3dd_profiling::cpu_zone!("query walk");
         let walked = self.walk_chunks(walk, visit);
         self.raise_changed();
         walked
@@ -362,7 +429,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         let blocks = blocks.clone();
         let walker = Walker {
             state,
-            stores,
+            stores: stores.as_slice(),
             own,
             version: *version,
             since: *since,
@@ -436,7 +503,7 @@ impl<D: RowAccess, F: RowFilter> Drop for Query<'_, D, F> {
 /// What the walk of one task reads, borrowed from its query.
 struct Walker<'a, 'w, D: RowAccess, F: RowFilter> {
     state: &'a QueryState<D, F>,
-    stores: &'a D::Lent<'w>,
+    stores: &'a [TypedStore<'w>],
     own: &'a [Option<TypedStore<'w>>; FILTER_STORES_MAX],
     version: u64,
     since: u64,
@@ -447,7 +514,7 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
     /// The store a test reads.
     fn store_of(&self, source: MetaSource) -> Option<&TypedStore<'_>> {
         match source {
-            MetaSource::Data(at) => D::store(self.stores, at),
+            MetaSource::Data(at) => self.stores.get(at),
             MetaSource::Own(at) => self.own.get(at).and_then(Option::as_ref),
         }
     }
@@ -465,7 +532,7 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
         self.state.changes_may_pass(
             self.walk.data_since,
             |test| Self::column_changed(self.store_of(test.source), archetype, self.since),
-            |at, since| Self::column_changed(D::store(self.stores, at), archetype, since),
+            |at, since| Self::column_changed(self.stores.get(at), archetype, since),
         )
     }
 

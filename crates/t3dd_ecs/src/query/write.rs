@@ -7,6 +7,7 @@ use core::ops::{Deref, DerefMut};
 use atomic_refcell::AtomicRef;
 
 use crate::change::marks::ChunkMarks;
+use crate::query::same_bits::SameBits;
 
 /// A row written through a query, one at a time: its row is marked only when it is taken to
 /// write (`DerefMut`), once; `set_if_changed` compares before it writes. Reading through it
@@ -29,11 +30,11 @@ impl<T> TrackedMut<'_, T> {
     }
 }
 
-impl<T: PartialEq> TrackedMut<'_, T> {
-    /// Writes `value` when it differs from the value held, and marks the row then; whether it
-    /// wrote.
+impl<T: SameBits> TrackedMut<'_, T> {
+    /// Writes `value` when its bits differ from those of the value held (`SameBits`), and
+    /// marks the row then; whether it wrote.
     pub fn set_if_changed(&mut self, value: T) -> bool {
-        if *self.value == value {
+        if self.value.same_bits(&value) {
             return false;
         }
         *self.value = value;
@@ -133,9 +134,10 @@ impl<T> ChunkWrite<'_, T> {
     }
 }
 
-impl<T: Copy + PartialEq> ChunkWrite<'_, T> {
-    /// The tracked slice: writes `f` of each row, and marks only the rows whose value changed,
-    /// by a selection without a branch (the loop vectorises); a run written with its own
+impl<T: Copy + SameBits> ChunkWrite<'_, T> {
+    /// The tracked slice: writes `f` of each row, and marks only the rows whose bits changed
+    /// (`SameBits`: every field compared, the floats by their bits), by a selection without a
+    /// branch (the loop vectorises); a run written with its own
     /// values marks nothing, and raises no version. A type marked by chunk has no offset to
     /// set: one pass, its chunk marked when a row changed.
     pub fn write_tracked(&mut self, f: impl Fn(&T) -> T) {
@@ -143,20 +145,20 @@ impl<T: Copy + PartialEq> ChunkWrite<'_, T> {
         if !self.marks.by_row() {
             for value in self.rows.iter_mut() {
                 let new = f(value);
-                any |= new != *value;
+                any |= !new.same_bits(value);
                 *value = new;
             }
             self.note(any);
             return;
         }
-        let Some(offset) = self.offset(|rows| rows.iter().any(|row| f(row) != *row)) else {
+        let Some(offset) = self.offset(|rows| rows.iter().any(|row| !f(row).same_bits(row))) else {
             return;
         };
         let end = self.start.saturating_add(self.rows.len());
         let marks = self.marks.offsets_mut(self.start, end);
         for (value, mark) in self.rows.iter_mut().zip(marks.iter_mut()) {
             let new = f(value);
-            let changed = new != *value;
+            let changed = !new.same_bits(value);
             *value = new;
             *mark = if changed { offset } else { *mark };
             any |= changed;
@@ -172,7 +174,7 @@ impl<T: Copy + PartialEq> ChunkWrite<'_, T> {
         if !self.marks.by_row() {
             for (value, other) in self.rows.iter_mut().zip(other) {
                 let new = f(value, other);
-                any |= new != *value;
+                any |= !new.same_bits(value);
                 *value = new;
             }
             self.note(any);
@@ -181,7 +183,7 @@ impl<T: Copy + PartialEq> ChunkWrite<'_, T> {
         let Some(offset) = self.offset(|rows| {
             rows.iter()
                 .zip(other)
-                .any(|(row, other)| f(row, other) != *row)
+                .any(|(row, other)| !f(row, other).same_bits(row))
         }) else {
             return;
         };
@@ -189,7 +191,7 @@ impl<T: Copy + PartialEq> ChunkWrite<'_, T> {
         let marks = self.marks.offsets_mut(self.start, end);
         for ((value, mark), other) in self.rows.iter_mut().zip(marks.iter_mut()).zip(other) {
             let new = f(value, other);
-            let changed = new != *value;
+            let changed = !new.same_bits(value);
             *value = new;
             *mark = if changed { offset } else { *mark };
             any |= changed;
@@ -198,13 +200,37 @@ impl<T: Copy + PartialEq> ChunkWrite<'_, T> {
     }
 }
 
-/// A row read by its handle (`Query::get`), borrowed with its chunk in shared mode.
-pub struct RowRef<'q, T>(pub(crate) AtomicRef<'q, T>);
+/// A row read by its handle (`Query::get`), borrowed with its chunk in shared mode, or the
+/// value of a keyed type, borrowed with its store by the query.
+pub struct RowRef<'q, T>(RowSource<'q, T>);
+
+/// Where a row read by its handle is.
+enum RowSource<'q, T> {
+    /// In its chunk, borrowed with it.
+    Column(AtomicRef<'q, T>),
+    /// In a keyed store the query holds.
+    Keyed(&'q T),
+}
+
+impl<'q, T> RowRef<'q, T> {
+    /// A row of a chunk.
+    pub(crate) fn column(row: AtomicRef<'q, T>) -> Self {
+        Self(RowSource::Column(row))
+    }
+
+    /// A value of a keyed store.
+    pub(crate) fn keyed(value: &'q T) -> Self {
+        Self(RowSource::Keyed(value))
+    }
+}
 
 impl<T> Deref for RowRef<'_, T> {
     type Target = T;
 
     fn deref(&self) -> &T {
-        &self.0
+        match &self.0 {
+            RowSource::Column(row) => row,
+            RowSource::Keyed(value) => value,
+        }
     }
 }

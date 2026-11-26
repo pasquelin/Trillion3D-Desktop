@@ -15,36 +15,50 @@ use crate::rate::{RATE_TEXT_BYTES, Rate};
 use crate::text::halves;
 use crate::time::{FrameIndex, NanoDuration, Nanos, TickIndex, TrackId};
 
-/// The bytes of a slot.
-const SLOT_BYTES: usize = 8;
+/// Fixed (structure): the bytes of a slot, one word of 64 bits.
+const SLOT_BYTES: usize = size_of::<u64>();
 
-/// The slots of a value of 128 bits.
-const WIDE_SLOTS: usize = 2;
+/// Fixed (structure): the slots of a value of 128 bits.
+const WIDE_SLOTS: usize = size_of::<u128>() / SLOT_BYTES;
 
-/// The bits of the kind of a slot, and their mask.
+/// Fixed (format): the bits of the kind of a slot, enough for the fifteen kinds, in the
+/// word of the kinds that the history of the journal keeps (`core.md` amendment 2 point 4).
 const KIND_BITS: usize = 4;
-const KIND_MASK: u64 = 0xf;
 
-/// The slots of a record of the journal.
+/// Fixed (structure): the mask of the bits of the kind of a slot.
+const KIND_MASK: u64 = (1 << KIND_BITS) - 1;
+
+/// Fixed (format): the slots of a record of the journal (`core.md` amendment 2 point 4).
 pub const ENCODED_ARGS_SLOTS: usize = 12;
 
-/// The words of `EncodedArgs` as stored in the history of the journal: the word of the
-/// kinds, then one word per slot.
+/// Fixed (format): the words of `EncodedArgs` as stored in the history of the journal: the
+/// word of the kinds, then one word per slot.
 pub const ENCODED_ARGS_WORDS: usize = ENCODED_ARGS_SLOTS + 1;
 
-/// The slots of an error message.
+/// Fixed (structure): the slots of an error message, which keep `EngineError` under 128
+/// bytes (`core.md` amendment 2 point 2).
 pub const MESSAGE_ARGS_SLOTS: usize = 6;
 
-/// The first byte of a text: its length on the low 7 bits, and a mark when it was cut.
+/// Fixed (format): the first byte of a text holds its length on its low 7 bits.
 const TEXT_LEN_MASK: u8 = 0x7f;
+
+/// Fixed (format): the high bit of the first byte of a text marks it cut.
 const TEXT_TRUNCATED: u8 = 0x80;
 
-/// What a cut text ends with, when written.
+/// Fixed (format): what a cut text ends with, when written.
 const TRUNCATION_MARK: &str = "…";
 
-/// The kind of a slot, on 4 bits. A value of 128 bits takes two slots, a text one slot
-/// for its length and first bytes and as many as its bytes need; the slots after the
-/// first are `Continuation`.
+/// Fixed (format): an opening brace written twice in a template, which writes one.
+pub(crate) const OPENING_BRACE_TWICE: &str = "{{";
+
+/// Fixed (format): a closing brace written twice in a template, which writes one.
+const CLOSING_BRACE_TWICE: &str = "}}";
+
+/// Fixed (format): the kind of a slot, on 4 bits, by its number, which the word of the
+/// kinds and the history of the journal keep: a number never changes, and a retired one is
+/// never reused. A value of 128 bits takes two slots, a text one slot for its length and
+/// first bytes and as many as its bytes need; the slots after the first are
+/// `Continuation`.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ArgKind {
@@ -80,8 +94,26 @@ pub enum ArgKind {
     Float32 = 14,
 }
 
+// Every kind fits the bits of a kind, and the kinds of every slot leave the bit that says
+// values were dropped within the word of the kinds: 64 bits for a record of the journal,
+// 32 for an error message.
+const _: () = assert!(
+    ArgKind::ALL.len() <= 1 << KIND_BITS
+        && ENCODED_ARGS_SLOTS * KIND_BITS < u64::BITS as usize
+        && MESSAGE_ARGS_SLOTS * KIND_BITS < u32::BITS as usize
+);
+
+// The rank of each kind in `ALL` is its number, which `from_nibble` reads.
+const _: () = {
+    let mut at = 0;
+    while at < ArgKind::ALL.len() {
+        assert!(ArgKind::ALL[at] as usize == at);
+        at += 1;
+    }
+};
+
 impl ArgKind {
-    /// Every kind, by its number.
+    /// Fixed (structure): every kind, by its number.
     const ALL: [ArgKind; 15] = [
         Self::Empty,
         Self::Unsigned,
@@ -140,7 +172,7 @@ pub struct EncodedArgs {
 }
 
 impl EncodedArgs {
-    /// No value.
+    /// Fixed (structure): no value.
     pub const EMPTY: Self = Self {
         kinds: 0,
         slots: [0; ENCODED_ARGS_SLOTS * SLOT_BYTES],
@@ -221,7 +253,7 @@ pub struct MessageArgs {
 }
 
 impl MessageArgs {
-    /// No value.
+    /// Fixed (structure): no value.
     pub const EMPTY: Self = Self {
         kinds: 0,
         slots: [0; MESSAGE_ARGS_SLOTS * SLOT_BYTES],
@@ -317,7 +349,8 @@ impl<'a> ArgWriter<'a> {
         let kept = ((1_u64 << (KIND_BITS * first_slot)) - 1) | dropped_bit(capacity);
         match &mut self.kinds {
             KindsWord::Log(word) => **word &= kept,
-            // The kinds of a message and its dropped bit are its low 25 bits.
+            // The kinds of a message and its dropped bit are its low
+            // `MESSAGE_ARGS_SLOTS * KIND_BITS + 1` bits, within 32 (checked at compile time).
             KindsWord::Message(word) => **word &= u32::try_from(kept).unwrap_or(u32::MAX),
         }
         self.slots[first_slot * SLOT_BYTES..].fill(0);
@@ -333,7 +366,8 @@ impl<'a> ArgWriter<'a> {
     fn mark(&mut self, bits: u64) {
         match &mut self.kinds {
             KindsWord::Log(word) => **word |= bits,
-            // The bits of a message, 6 kinds and the dropped bit, are the low 25.
+            // The bits of a message, `MESSAGE_ARGS_SLOTS` kinds and the dropped bit, are its
+            // low `MESSAGE_ARGS_SLOTS * KIND_BITS + 1`, within 32 (checked at compile time).
             KindsWord::Message(word) => **word |= u32::try_from(bits).unwrap_or(0),
         }
     }
@@ -912,9 +946,12 @@ pub(crate) fn write_marks(
     while let Some(brace) = rest.find(['{', '}']) {
         out.write_str(&rest[..brace])?;
         let from_brace = &rest[brace..];
-        if from_brace.starts_with("{{") || from_brace.starts_with("}}") {
+        if let Some(after) = from_brace
+            .strip_prefix(OPENING_BRACE_TWICE)
+            .or_else(|| from_brace.strip_prefix(CLOSING_BRACE_TWICE))
+        {
             out.write_str(&from_brace[..1])?;
-            rest = &from_brace[2..];
+            rest = after;
             continue;
         }
         if let Some(after) = from_brace.strip_prefix('}') {
@@ -1042,12 +1079,39 @@ mod tests {
         args
     }
 
+    /// The number of each kind is a format, kept in the history of the journal: it never
+    /// changes.
+    #[test]
+    fn every_kind_keeps_its_number() {
+        let numbers = [
+            (ArgKind::Empty, 0),
+            (ArgKind::Unsigned, 1),
+            (ArgKind::Signed, 2),
+            (ArgKind::Float, 3),
+            (ArgKind::Bool, 4),
+            (ArgKind::Handle, 5),
+            (ArgKind::Name, 6),
+            (ArgKind::Wide, 7),
+            (ArgKind::Duration, 8),
+            (ArgKind::Instant, 9),
+            (ArgKind::Tick, 10),
+            (ArgKind::Text, 11),
+            (ArgKind::Continuation, 12),
+            (ArgKind::StableId, 13),
+            (ArgKind::Float32, 14),
+        ];
+        assert_eq!(numbers.len(), ArgKind::ALL.len());
+        for (kind, number) in numbers {
+            assert_eq!(kind as u8, number, "{kind:?}");
+        }
+        assert_eq!(
+            (SLOT_BYTES, WIDE_SLOTS, KIND_BITS, KIND_MASK),
+            (8, 2, 4, 0xf)
+        );
+    }
+
     #[test]
     fn encoded_args_roundtrip_every_kind() {
-        // A kind is read at its rank in `ALL`: the rank is its number.
-        for (at, kind) in ArgKind::ALL.into_iter().enumerate() {
-            assert_eq!(usize::from(kind as u8), at, "{kind:?}");
-        }
         // The log: the first kinds fill its 12 slots exactly.
         let mut log = EncodedArgs::EMPTY;
         write_first_kinds(&mut log.writer());
