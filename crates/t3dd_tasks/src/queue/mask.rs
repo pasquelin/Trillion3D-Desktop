@@ -105,14 +105,12 @@ impl ParticipantMask {
     ) {
         let count = self.words.len();
         let first_word = (start / PER_WORD) % count;
-        // The first word is walked in two parts: from `start` on, then, at the last step, the
+        // The first word is walked in two parts: from `start` on, then, at a last step, the
         // bits before `start` — none when `start` begins a word, and the word is not read
         // again.
         let shift = start % PER_WORD;
-        for step in 0..=count {
-            if step == count && shift == 0 {
-                break;
-            }
+        let steps = count + usize::from(shift != 0);
+        for step in 0..steps {
             let at = (first_word + step) % count;
             let mut bits = self.words[at].load(Ordering::Acquire);
             match within {
