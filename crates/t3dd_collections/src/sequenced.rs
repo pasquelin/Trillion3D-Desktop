@@ -35,9 +35,9 @@ pub trait FixedRecord: Copy {
     fn from_words(words: &[u64]) -> Self;
 }
 
-/// The most words a record may have: what the writer and each reader copy through on their
-/// stack. A limit of the layout, checked when a ring of a record type is created; the log's
-/// records take 16.
+/// Fixed (structure): the most words a record may have, what the writer and each reader copy
+/// through on their stack. A limit of the layout, checked when a ring of a record type is
+/// created; the log's records take 16.
 pub const MAX_RECORD_WORDS: usize = 32;
 
 /// The writing end of the ring, held by its one writer; `reader` gives the reading ends.

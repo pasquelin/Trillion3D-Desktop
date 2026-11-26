@@ -1,18 +1,14 @@
-//! The values of the settings are brought within their bounds, and the history takes its size
-//! from them when it is made.
+//! The values of the settings are put in force as they are given, and the history takes its
+//! size from them when it is made.
 //!
 //! One test in its own process: it sets the size of the history before the first drain.
 
 use std::time::Duration;
 
 use t3dd_base::HostProfile;
-use t3dd_journal::settings::{
-    HISTORY_RECORDS_HIGHEST, HISTORY_RECORDS_LOWEST, MIN_RING_RECORDS_LOWEST,
-    OTHER_THREAD_RING_RECORDS_HIGHEST, RINGS_MAX_BYTES_HIGHEST, RINGS_MAX_BYTES_LOWEST,
-    THREAD_RING_RECORDS_LOWEST,
-};
+use t3dd_journal::settings::HISTORY_RECORDS_LOWEST;
 use t3dd_journal::{
-    JournalEntry, JournalFilter, JournalGap, JournalLevel, JournalSettingsValues, JournalSink,
+    JournalEntry, JournalFilter, JournalGap, JournalSettingsValues, JournalSink,
     apply_journal_settings, drain, journal, read_after, register_current_thread,
 };
 
@@ -31,45 +27,18 @@ impl JournalSink for Counted {
 }
 
 #[test]
-fn settings_are_bounded_and_the_history_takes_its_size() {
-    let low = JournalSettingsValues {
-        thread_ring_records: 0,
-        other_thread_ring_records: u32::MAX,
-        min_ring_records: 0,
-        rings_max_bytes: 0,
-        history_records: 0,
-        unlisted_level: JournalLevel::Debug,
-    };
-    let in_force = apply_journal_settings(&low);
-    assert_eq!(in_force.thread_ring_records, THREAD_RING_RECORDS_LOWEST);
-    assert_eq!(
-        in_force.other_thread_ring_records,
-        OTHER_THREAD_RING_RECORDS_HIGHEST
-    );
-    assert_eq!(in_force.min_ring_records, MIN_RING_RECORDS_LOWEST);
-    assert_eq!(in_force.rings_max_bytes, RINGS_MAX_BYTES_LOWEST);
-    assert_eq!(in_force.history_records, HISTORY_RECORDS_LOWEST);
-    assert_eq!(in_force.unlisted_level, JournalLevel::Debug);
-    // The least ring is never larger than the ring of a worker.
-    let tight = JournalSettingsValues {
-        thread_ring_records: 100,
-        min_ring_records: 500,
-        rings_max_bytes: u64::MAX,
-        history_records: u32::MAX,
-        ..in_force
-    };
-    let in_force = apply_journal_settings(&tight);
-    assert_eq!(in_force.min_ring_records, 100);
-    assert_eq!(in_force.rings_max_bytes, RINGS_MAX_BYTES_HIGHEST);
-    assert_eq!(in_force.history_records, HISTORY_RECORDS_HIGHEST);
-
-    // The history is made at the first drain, with the size in force then.
+fn values_are_put_in_force_as_given_and_the_history_takes_its_size() {
+    // The registry checks the values: the journal brings none back within its bounds. A
+    // history smaller than the lowest bound of its setting is made at the size given.
+    let history_records = HISTORY_RECORDS_LOWEST / 4;
     let mut values = JournalSettingsValues::with_rules(8 << 30, HostProfile::Development);
-    values.history_records = HISTORY_RECORDS_LOWEST;
+    values.history_records = history_records;
     values.thread_ring_records = 4 * HISTORY_RECORDS_LOWEST;
     apply_journal_settings(&values);
+
+    // The history is made at the first drain, with the size in force then.
     assert!(register_current_thread().is_ok());
-    let written = 2 * HISTORY_RECORDS_LOWEST;
+    let written = 2 * history_records;
     for record in 0..written {
         journal!(info, "test.settings", "{}", record);
     }
@@ -81,7 +50,7 @@ fn settings_are_bounded_and_the_history_takes_its_size() {
     }
     let mut counted = Counted::default();
     let report = read_after(0, &JournalFilter::ALL, &mut counted);
-    assert_eq!(counted.records, u64::from(HISTORY_RECORDS_LOWEST));
-    assert_eq!(report.missed, u64::from(written - HISTORY_RECORDS_LOWEST));
+    assert_eq!(counted.records, u64::from(history_records));
+    assert_eq!(report.missed, u64::from(written - history_records));
     assert_eq!(report.last, u64::from(written));
 }

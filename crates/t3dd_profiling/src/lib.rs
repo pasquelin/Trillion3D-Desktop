@@ -39,6 +39,11 @@
 //! The feature `sink-platform` is reserved for the tracer of each platform, beside the
 //! Tracy client. It compiles to nothing for now.
 //!
+//! Each feature is a build setting of the engine, read like any setting and changed only by
+//! the build: `profiling.instrumentation` ([`INSTRUMENTED`]),
+//! `profiling.instrumentation_on_demand` ([`INSTRUMENTATION_ON_DEMAND_BUILT`]) and
+//! `profiling.sink_platform` ([`SINK_PLATFORM_BUILT`]).
+//!
 //! # Which profiler to open
 //!
 //! An instrumented executable embeds the client of Tracy [`TRACY_RELEASE`] and speaks
@@ -128,7 +133,8 @@ pub use gpu::{GpuApi, GpuClock, GpuTimeline, GpuTimelineError, GpuTimestampSlot}
 #[doc(hidden)]
 pub use sink::macro_support;
 
-/// True when this crate was built with the `instrumentation` feature.
+/// True when this crate was built with the `instrumentation` feature: the build setting
+/// `profiling.instrumentation`.
 ///
 /// A constant: code guarded by it disappears from a build without instrumentation.
 pub const INSTRUMENTED: bool = cfg!(feature = "instrumentation");
@@ -162,11 +168,20 @@ impl InstrumentationMode {
     }
 }
 
+/// True when this crate was built with the `instrumentation-on-demand` feature: the build
+/// setting `profiling.instrumentation_on_demand`, as [`INSTRUMENTED`] is
+/// `profiling.instrumentation`.
+pub const INSTRUMENTATION_ON_DEMAND_BUILT: bool = cfg!(feature = "instrumentation-on-demand");
+
+/// True when this crate was built with the `sink-platform` feature, reserved for the tracer
+/// of each platform and compiled to nothing for now: the build setting
+/// `profiling.sink_platform`.
+pub const SINK_PLATFORM_BUILT: bool = cfg!(feature = "sink-platform");
+
 /// How this build records, fixed by its features.
-pub const INSTRUMENTATION_MODE: InstrumentationMode = if cfg!(feature = "instrumentation-on-demand")
-{
+pub const INSTRUMENTATION_MODE: InstrumentationMode = if INSTRUMENTATION_ON_DEMAND_BUILT {
     InstrumentationMode::OnDemand
-} else if cfg!(feature = "instrumentation") {
+} else if INSTRUMENTED {
     InstrumentationMode::Full
 } else {
     InstrumentationMode::Off
@@ -190,7 +205,8 @@ pub enum ProfileDomain {
 }
 
 impl ProfileDomain {
-    /// Every domain, in the order of the documentation.
+    /// Fixed (structure): every domain, the five variants, in the order of the
+    /// documentation.
     pub const ALL: [Self; 5] = [
         Self::Cpu,
         Self::Gpu,
@@ -220,7 +236,8 @@ impl ProfileDomain {
 /// [`TRACY_PROTOCOL_VERSION`]. No test can read it from the client.
 pub const TRACY_RELEASE: &str = "0.14.1";
 
-/// Version of the Tracy network protocol spoken by an instrumented executable.
+/// Fixed (format): version of the Tracy network protocol spoken by an instrumented
+/// executable.
 ///
 /// Fixed by the locked version of the client library, not a setting. A profiler that
 /// speaks another version is refused at the handshake. The tests of
@@ -235,14 +252,16 @@ pub const TRACY_PROTOCOL_VERSION: u32 = 82;
 /// setting: the capture protocol has no authentication.
 pub const TRACY_ADDRESS: Ipv4Addr = Ipv4Addr::LOCALHOST;
 
-/// First port the client of an instrumented executable tries to listen on.
+/// Fixed (standard): first port the client of an instrumented executable tries to listen
+/// on.
 ///
 /// Fixed by the client library, not a setting of this crate. The port of one program is
 /// set from outside, with the environment variable named by [`TRACY_PORT_VARIABLE`].
 pub const TRACY_FIRST_PORT: u16 = 8086;
 
-/// Number of ports the client tries, counting up from [`TRACY_FIRST_PORT`], before it
-/// gives up listening. Fixed by the client library, not a setting.
+/// Fixed (standard): number of ports the client tries, counting up from
+/// [`TRACY_FIRST_PORT`], before it gives up listening. Fixed by the client library, not a
+/// setting.
 pub const TRACY_PORT_ATTEMPTS: u16 = 20;
 
 /// Name of the environment variable that gives the client one port to listen on, instead
@@ -380,6 +399,32 @@ mod tests {
     #[test]
     fn with_instrumentation_on_demand_the_mode_is_on_demand() {
         assert_eq!(INSTRUMENTATION_MODE, InstrumentationMode::OnDemand);
+    }
+
+    /// Each feature reads as its build setting: on in the build that has it, off in the
+    /// others.
+    #[test]
+    fn each_feature_reads_as_its_build_setting() {
+        assert_eq!(
+            super::INSTRUMENTATION_ON_DEMAND_BUILT,
+            INSTRUMENTATION_MODE == InstrumentationMode::OnDemand
+        );
+        #[cfg(feature = "sink-platform")]
+        const {
+            assert!(super::SINK_PLATFORM_BUILT)
+        };
+        #[cfg(not(feature = "sink-platform"))]
+        const {
+            assert!(!super::SINK_PLATFORM_BUILT)
+        };
+        #[cfg(feature = "instrumentation-on-demand")]
+        const {
+            assert!(super::INSTRUMENTATION_ON_DEMAND_BUILT && super::INSTRUMENTED)
+        };
+        #[cfg(not(feature = "instrumentation-on-demand"))]
+        const {
+            assert!(!super::INSTRUMENTATION_ON_DEMAND_BUILT)
+        };
     }
 
     #[test]

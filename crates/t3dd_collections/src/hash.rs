@@ -45,9 +45,9 @@ static INSTALLED_SEED: OnceLock<InstalledSeed> = OnceLock::new();
 /// per-table seed.
 static SEEDED_TABLES: AtomicU64 = AtomicU64::new(0);
 
-/// The step between the per-table seeds of two tables created one after the other: the odd
-/// constant closest to 2^64 divided by the golden ratio, so that the steps never repeat
-/// before 2^64 tables. An invariant of the derivation, not a behaviour.
+/// Fixed (math): the step between the per-table seeds of two tables created one after the
+/// other: the odd constant closest to 2^64 divided by the golden ratio, so that the steps
+/// never repeat before 2^64 tables. An invariant of the derivation, not a behaviour.
 const TABLE_SEED_STEP: u64 = 0x9e37_79b9_7f4a_7c15;
 
 /// The seed drawn by the facade, in the two forms the hash takes.
@@ -70,9 +70,9 @@ pub fn install_hash_seed(seed: u64) {
     });
 }
 
-/// Rotation of the installed seed into the first per-table seed, so that the per-table and
-/// the shared parts are not the same word. Any rotation but zero would do: an invariant of
-/// the derivation.
+/// Fixed (structure): rotation of the installed seed into the first per-table seed, half
+/// the width of the word, so that the per-table and the shared parts are not the same word.
+/// Any rotation but zero would do: an invariant of the derivation, not a behaviour.
 const TABLE_SEED_ROTATION: u32 = 32;
 
 /// Whether `install_hash_seed` was called.

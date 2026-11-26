@@ -9,11 +9,12 @@
 
 use crate::gpu::GpuTimelineError;
 
-/// Number of distinct slots: the capture protocol identifies a pending GPU timestamp with
-/// a 16-bit number. Fixed by the protocol, not a setting.
+/// Fixed (format): number of distinct slots, the capture protocol identifying a pending GPU
+/// timestamp with a 16-bit number. Fixed by the protocol, not a setting.
 const SLOT_COUNT: u32 = 1 << u16::BITS;
 
-/// Slots one zone needs: one for its beginning, one for its end. Fixed by what a zone is.
+/// Fixed (structure): slots one zone needs, one for its beginning, one for its end. Fixed by
+/// what a zone is.
 const SLOTS_PER_ZONE: u32 = 2;
 
 /// Slot bookkeeping of one GPU timeline.

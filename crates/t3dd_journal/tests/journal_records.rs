@@ -413,15 +413,33 @@ fn a_limit_stops_the_read_where_it_says() {
 /// The file of the journal is one for the process: the tests that ask for it take turns.
 static FILE_TURN: Mutex<()> = Mutex::new(());
 
+/// Runs one drain of this thread's own, after any other at work: it starts after every call
+/// made before, so it follows every request for the file made before.
+fn drain_once() {
+    while drain().busy {
+        std::thread::yield_now();
+    }
+}
+
+/// The file receives each record a drain moves while it is open. The other tests of this
+/// process drain too, at any moment: a drain of theirs that took its request for the file
+/// before the file was asked, and its cut after the record, would move the record while no
+/// file is open. So the record is written only once a drain of this thread has opened the
+/// file, and the file is closed only once the record is in the history: whichever drain
+/// moved it had the file open. Nothing waits for a guessed delay.
 #[test]
 fn the_file_of_the_journal_receives_each_record() -> std::io::Result<()> {
     let _turn = FILE_TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let path = std::env::temp_dir().join(format!("t3dd-journal-test-{}.log", std::process::id()));
     set_journal_file(Some(&path));
+    drain_once();
     journal!(warn, "test.records.file", "into the file {}", 5_u32);
-    settle();
+    while read_channel("test.records.file").records.is_empty() {
+        drain_once();
+    }
+    // Closes the file: this drain runs after the one that moved the record, which flushed it.
     set_journal_file(None);
-    settle();
+    drain_once();
     let text = std::fs::read_to_string(&path);
     std::fs::remove_file(&path)?;
     let text = text?;

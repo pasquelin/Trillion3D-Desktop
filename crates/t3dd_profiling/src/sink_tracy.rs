@@ -26,14 +26,15 @@ const NO_CALL_STACK: u16 = 0;
 /// remains before it returns.
 const CLIENT_IS_NEVER_STOPPED: bool = cfg!(target_vendor = "apple");
 
-/// How long the sending thread of the client sleeps when it finds nothing to send, before
-/// it looks again. Fixed by the client library, as read in the release
+/// Fixed (standard): how long the sending thread of the client sleeps when it finds nothing
+/// to send, before it looks again. Fixed by the client library, as read in the release
 /// [`TRACY_RELEASE`](crate::TRACY_RELEASE) names: not a setting, and to be read again
 /// when that release changes.
 const CLIENT_POLL_PERIOD: Duration = Duration::from_millis(10);
 
-/// Polling periods the last events are given to leave: one for the sleep the sending
-/// thread may have just begun, one for the pass in which it collects and sends them.
+/// Fixed (structure): polling periods the last events are given to leave, one for the sleep
+/// the sending thread may have just begun, one for the pass in which it collects and sends
+/// them.
 ///
 /// Not a setting: the number follows from the loop of the sending thread, which sleeps
 /// once, then makes one pass that sends. It changes only if that loop does.
