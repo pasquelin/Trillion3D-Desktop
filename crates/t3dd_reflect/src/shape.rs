@@ -47,67 +47,48 @@ const FORMAT_FIXED: u8 = 0xfa;
 /// Fixed (format): the mark before the neighbor field that holds the format of a time code.
 const FORMAT_FIELD: u8 = 0xfb;
 
-/// The stable tag of each kind of a type.
-struct TypeKindTags {
-    structure: u8,
-    enumeration: u8,
-    tuple: u8,
-    opaque: u8,
+/// Fixed (format): the stable tag of each kind of a type in the fingerprint, its number
+/// written: a tag never changes, and a retired one is never reused.
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum TypeKindTag {
+    Structure = 1,
+    Enumeration = 2,
+    Tuple = 3,
+    Opaque = 4,
 }
 
-/// Fixed (format): the stable tag of each kind of a type in the fingerprint: a tag never
-/// changes, and a retired one is never reused.
-const TYPE_KIND_TAGS: TypeKindTags = TypeKindTags {
-    structure: 1,
-    enumeration: 2,
-    tuple: 3,
-    opaque: 4,
-};
-
-/// The stable tag of each kind of a value.
-struct ValueKindTags {
-    boolean: u8,
-    int: u8,
-    float: u8,
-    text: u8,
-    name: u8,
-    stable_id: u8,
-    entity_handle: u8,
-    world_position: u8,
-    composite: u8,
-    list: u8,
-    optional: u8,
-    relation: u8,
-    asset_ref: u8,
-    rate: u8,
-    timecode: u8,
-    timecode_format: u8,
-    cell_key: u8,
-    text_key: u8,
+/// Fixed (format): the stable tag of each kind of a value in the fingerprint, its number
+/// written: a tag never changes, and a retired one is never reused.
+#[repr(u8)]
+#[derive(Clone, Copy)]
+enum ValueKindTag {
+    Boolean = 1,
+    Int = 2,
+    Float = 3,
+    Text = 4,
+    Name = 5,
+    StableId = 6,
+    EntityHandle = 7,
+    WorldPosition = 8,
+    Composite = 9,
+    List = 10,
+    Optional = 11,
+    Relation = 12,
+    AssetRef = 13,
+    Rate = 14,
+    Timecode = 15,
+    TimecodeFormat = 16,
+    CellKey = 17,
+    TextKey = 18,
 }
 
-/// Fixed (format): the stable tag of each kind of a value in the fingerprint: a tag never
-/// changes, and a retired one is never reused.
-const VALUE_KIND_TAGS: ValueKindTags = ValueKindTags {
-    boolean: 1,
-    int: 2,
-    float: 3,
-    text: 4,
-    name: 5,
-    stable_id: 6,
-    entity_handle: 7,
-    world_position: 8,
-    composite: 9,
-    list: 10,
-    optional: 11,
-    relation: 12,
-    asset_ref: 13,
-    rate: 14,
-    timecode: 15,
-    timecode_format: 16,
-    cell_key: 17,
-    text_key: 18,
-};
+impl Fnv {
+    /// The hash with the tag of a kind of value mixed in.
+    const fn tag(self, tag: ValueKindTag) -> Self {
+        self.byte(tag as u8)
+    }
+}
 
 /// The running hash: FNV-1a over 64 bits, also the fingerprint of an exported catalog. The
 /// one FNV-1a of the engine: what needs a short, stable fingerprint of a name computed at
@@ -153,38 +134,44 @@ impl Fnv {
 /// The stable tag of a shape.
 const fn type_kind_tag(kind: TypeKind) -> u8 {
     match kind {
-        TypeKind::Struct => TYPE_KIND_TAGS.structure,
-        TypeKind::Enum => TYPE_KIND_TAGS.enumeration,
-        TypeKind::Tuple => TYPE_KIND_TAGS.tuple,
-        TypeKind::Opaque => TYPE_KIND_TAGS.opaque,
+        TypeKind::Struct => TypeKindTag::Structure as u8,
+        TypeKind::Enum => TypeKindTag::Enumeration as u8,
+        TypeKind::Tuple => TypeKindTag::Tuple as u8,
+        TypeKind::Opaque => TypeKindTag::Opaque as u8,
     }
 }
 
 /// Mixes the kind of a value: its stable tag and what it carries.
 const fn mix_value_kind(hash: Fnv, kind: ValueKind) -> Fnv {
-    let tags = VALUE_KIND_TAGS;
     match kind {
-        ValueKind::Bool => hash.byte(tags.boolean),
-        ValueKind::Int { bits, signed } => hash.byte(tags.int).byte(bits).byte(signed as u8),
-        ValueKind::Float { bits } => hash.byte(tags.float).byte(bits),
-        ValueKind::Text => hash.byte(tags.text),
-        ValueKind::Name => hash.byte(tags.name),
-        ValueKind::StableId => hash.byte(tags.stable_id),
-        ValueKind::EntityHandle => hash.byte(tags.entity_handle),
-        ValueKind::WorldPosition => hash.byte(tags.world_position),
-        ValueKind::Composite => hash.byte(tags.composite),
+        ValueKind::Bool => hash.tag(ValueKindTag::Boolean),
+        ValueKind::Int { bits, signed } => {
+            hash.tag(ValueKindTag::Int).byte(bits).byte(signed as u8)
+        }
+        ValueKind::Float { bits } => hash.tag(ValueKindTag::Float).byte(bits),
+        ValueKind::Text => hash.tag(ValueKindTag::Text),
+        ValueKind::Name => hash.tag(ValueKindTag::Name),
+        ValueKind::StableId => hash.tag(ValueKindTag::StableId),
+        ValueKind::EntityHandle => hash.tag(ValueKindTag::EntityHandle),
+        ValueKind::WorldPosition => hash.tag(ValueKindTag::WorldPosition),
+        ValueKind::Composite => hash.tag(ValueKindTag::Composite),
         ValueKind::List { fixed } => match fixed {
-            Some(count) => hash.byte(tags.list).byte(FIXED_COUNT_MARK).word(count),
-            None => hash.byte(tags.list),
+            Some(count) => hash
+                .tag(ValueKindTag::List)
+                .byte(FIXED_COUNT_MARK)
+                .word(count),
+            None => hash.tag(ValueKindTag::List),
         },
-        ValueKind::Optional => hash.byte(tags.optional),
-        ValueKind::Relation => hash.byte(tags.relation),
-        ValueKind::AssetRef => hash.byte(tags.asset_ref),
-        ValueKind::Rate => hash.byte(tags.rate),
-        ValueKind::Timecode { format } => mix_format_source(hash.byte(tags.timecode), format),
-        ValueKind::TimecodeFormat => hash.byte(tags.timecode_format),
-        ValueKind::CellKey => hash.byte(tags.cell_key),
-        ValueKind::TextKey => hash.byte(tags.text_key),
+        ValueKind::Optional => hash.tag(ValueKindTag::Optional),
+        ValueKind::Relation => hash.tag(ValueKindTag::Relation),
+        ValueKind::AssetRef => hash.tag(ValueKindTag::AssetRef),
+        ValueKind::Rate => hash.tag(ValueKindTag::Rate),
+        ValueKind::Timecode { format } => {
+            mix_format_source(hash.tag(ValueKindTag::Timecode), format)
+        }
+        ValueKind::TimecodeFormat => hash.tag(ValueKindTag::TimecodeFormat),
+        ValueKind::CellKey => hash.tag(ValueKindTag::CellKey),
+        ValueKind::TextKey => hash.tag(ValueKindTag::TextKey),
     }
 }
 

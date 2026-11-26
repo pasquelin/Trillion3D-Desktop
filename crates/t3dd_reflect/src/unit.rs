@@ -194,7 +194,7 @@ impl Unit {
     pub const fn count(text: &'static str) -> Option<Unit> {
         let bytes = text.as_bytes();
         // The opening, one byte of noun at least, the closing.
-        let shortest = COUNT_OPEN.len() + 1 + size_of_val(&COUNT_CLOSE);
+        let shortest = COUNT_OPEN.len() + 1 + [COUNT_CLOSE].len();
         if bytes.len() < shortest {
             return None;
         }

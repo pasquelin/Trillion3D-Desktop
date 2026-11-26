@@ -260,9 +260,9 @@ pub const PATTERN_KEPT_ON_STACK: usize =
     KEPT_ON_STACK_SETTING.read::<{ KEPT_ON_STACK_SETTING.refusal_bytes() }>();
 
 /// Setting default (reflect.pattern.stack_room_bytes): the bytes of stack a thread leaves to a
-/// check of patterns, 64 KiB (docs/design/ecs.md, amendment 25 point 14: the defaults of the
-/// three capacities hold about 26 KiB), when the variable of the build
-/// `T3DD_REFLECT_PATTERN_STACK_ROOM_BYTES` is not set.
+/// check of patterns, 64 KiB (docs/design/ecs.md, amendment 25 point 14), room for what the
+/// defaults of the three capacities hold ([`PATTERN_STACK_BYTES`]), when the variable of the
+/// build `T3DD_REFLECT_PATTERN_STACK_ROOM_BYTES` is not set.
 pub const DEFAULT_PATTERN_STACK_ROOM_BYTES: usize = 1 << 16;
 
 /// Setting bound (reflect.pattern.stack_room_bytes): the least room, 16 KiB
@@ -291,13 +291,18 @@ pub const PATTERN_STACK_ROOM_BYTES: usize =
 /// The most bytes a check of bounds holds on the stack for its patterns, as the compiler lays
 /// out the types: the kept patterns and the threads of their search, and one compilation (the
 /// compiler with the program it builds, the copy of a block a repetition makes, the compiled
-/// pattern it gives back). The other walks hold less: the reader keeps its patterns in a box,
-/// and `pattern_matches` holds one compiled pattern and one search, which the kept patterns
-/// already hold.
+/// pattern it gives back); and what a build without optimization copies on the way: the kept
+/// patterns built before they are put in place, and the compiled pattern put in its slot. Not
+/// counted: the frames of the descent of the compiler of patterns, as deep as the groups nested
+/// in a pattern written in the source code. The other walks hold less: the reader keeps its
+/// patterns in a box, and `pattern_matches` holds one compiled pattern and one search, which the
+/// kept patterns already hold.
 pub const PATTERN_STACK_BYTES: usize = size_of::<LazyKeptPatterns>()
     + size_of::<Compiler<'static>>()
     + size_of::<[Inst; PATTERN_PROGRAM_CAPACITY]>()
-    + size_of::<Result<CompiledPattern, PatternError>>();
+    + size_of::<Result<CompiledPattern, PatternError>>()
+    + size_of::<KeptPatterns>()
+    + size_of::<CompiledPattern>();
 
 // The patterns this build was compiled for fit the room a thread leaves them.
 const _: () =
@@ -377,10 +382,10 @@ pub(crate) struct KeptPatterns {
 
 impl Default for KeptPatterns {
     fn default() -> Self {
-        #[cfg(test)]
-        tests::PREPARED.with(|prepared| prepared.set(prepared.get() + 1));
         Self {
-            kept: [const { None }; PATTERN_KEPT_ON_STACK],
+            // Each slot by itself: only its tag is written, and the whole is built in place
+            // where it is kept (an array of one constant is copied whole, from a template).
+            kept: core::array::from_fn(|_| None),
             next: 0,
             search: Search::new(),
         }
@@ -412,6 +417,20 @@ impl LazyKeptPatterns {
     /// Nothing prepared yet.
     pub(crate) const fn new() -> Self {
         Self(None)
+    }
+
+    /// Whether the patterns are prepared: a pattern was met.
+    #[cfg(test)]
+    pub(crate) fn is_prepared(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// The patterns kept compiled, none when nothing is prepared.
+    #[cfg(test)]
+    pub(crate) fn kept_count(&self) -> usize {
+        self.0
+            .as_ref()
+            .map_or(0, |kept| kept.kept.iter().flatten().count())
     }
 }
 
@@ -532,16 +551,8 @@ impl Threads {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use core::cell::Cell;
-
+mod tests {
     use super::*;
-
-    std::thread_local! {
-        /// The kept patterns this thread has prepared, for the tests of a walk that has no
-        /// pattern to prepare.
-        pub(crate) static PREPARED: Cell<usize> = const { Cell::new(0) };
-    }
 
     fn found(pattern: &str, text: &str) -> bool {
         pattern_matches(pattern, text) == Ok(true)
@@ -568,12 +579,13 @@ pub(crate) mod tests {
         for bad in ["", "Menu", "menu.", ".menu", "menu..a", "a-b"] {
             assert!(!found(name, bad), "{bad}");
         }
-        let decimal = "^-?[0-9]{1,20}$";
-        assert!(found(decimal, "-12345"));
-        assert!(!found(decimal, "123456789012345678901"));
+        // Short enough for the least room the build settings admit.
+        let decimal = "^-?[0-9]{1,3}$";
+        assert!(found(decimal, "-123"));
+        assert!(!found(decimal, "1234"));
         assert!(found("^\\d{2,}$", "42") && !found("^\\d{2,}$", "4"));
         assert!(found("^a{3}$", "aaa") && !found("^a{3}$", "aa"));
-        assert!(found("^(ab|cd)+$", "abcdab") && !found("^(ab|cd)+$", "abc"));
+        assert!(found("^(a|cd)+$", "acda") && !found("^(a|cd)+$", "acdc"));
         assert!(found("^(?:x|y)?z$", "z") && found("^(?:x|y)?z$", "yz"));
         assert!(found("^[^0-9]+$", "abc") && !found("^[^0-9]+$", "a1"));
         assert!(found("^\\w+\\s\\w+$", "hello world"));
@@ -672,8 +684,9 @@ pub(crate) mod tests {
         assert!(
             size_of::<LazyKeptPatterns>() >= PATTERN_KEPT_ON_STACK * compiled + size_of::<Search>()
         );
-        // A compilation holds the program it builds and the one it gives back, beside them.
-        assert!(PATTERN_STACK_BYTES >= size_of::<LazyKeptPatterns>() + 2 * compiled);
+        // The kept patterns, and their copy before they are put in place; a compilation holds
+        // the program it builds and the one it gives back, and the slot takes a copy of it.
+        assert!(PATTERN_STACK_BYTES >= 2 * size_of::<KeptPatterns>() + 3 * compiled);
         // `pattern_matches`, the other walk on the stack, holds less.
         assert!(size_of::<CompiledPattern>() + size_of::<Search>() <= size_of::<KeptPatterns>());
     }
@@ -707,15 +720,19 @@ pub(crate) mod tests {
 
     #[test]
     fn more_patterns_than_kept_keep_their_verdict() {
-        // One pattern more than the walk keeps: the oldest goes, and is compiled again.
+        // One pattern more than the walk keeps: the oldest goes, and is compiled again. Each
+        // short, of a fixed size, within the least room the build settings admit.
         let patterns: Vec<&'static str> = (0..=PATTERN_KEPT_ON_STACK)
-            .map(|at| &*String::leak(format!("^x{{{}}}$", at + 1)))
+            .map(|at| &*String::leak(format!("^{at}$")))
             .collect();
         let mut kept = KeptPatterns::default();
         for _ in 0..2 {
             for (at, pattern) in patterns.iter().enumerate() {
-                let text = "x".repeat(at + 1);
-                assert_eq!(kept.matches(pattern, &text), Ok(true), "{pattern}");
+                assert_eq!(
+                    kept.matches(pattern, &at.to_string()),
+                    Ok(true),
+                    "{pattern}"
+                );
                 assert_eq!(kept.matches(pattern, "y"), Ok(false), "{pattern}");
             }
         }

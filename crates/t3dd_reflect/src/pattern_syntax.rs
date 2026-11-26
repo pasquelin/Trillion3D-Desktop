@@ -24,10 +24,9 @@ pub const DEFAULT_PATTERN_PROGRAM_CAPACITY: usize = 256;
 /// (docs/design/ecs.md, amendment 25 point 10).
 pub const PATTERN_PROGRAM_CAPACITY_MIN: usize = 16;
 
-/// Fixed (structure): the most instructions, and the most intervals, a compiled pattern can
-/// name: an instruction, and the first interval of a class, are reached by an index of 16 bits.
-/// A jump is relative, on 16 signed bits: a loop longer than `i16::MAX` (32 767) instructions is
-/// refused as too complex, whatever the room.
+/// Fixed (structure): the most instructions a compiled pattern can name: an instruction is
+/// reached by an index of 16 bits. A jump is relative, on 16 signed bits: a loop longer than
+/// `i16::MAX` (32 767) instructions is refused as too complex, whatever the room.
 pub const PATTERN_INDEX_LIMIT: usize = 1 << u16::BITS;
 
 /// Setting bound (reflect.pattern.program_capacity): the most room of a compiled pattern, the
@@ -44,8 +43,9 @@ pub const DEFAULT_PATTERN_INTERVAL_CAPACITY: usize = 256;
 pub const PATTERN_INTERVAL_CAPACITY_MIN: usize = 16;
 
 /// Setting bound (reflect.pattern.interval_capacity): the most room for the intervals of a
-/// compiled pattern, the most it can name.
-pub const PATTERN_INTERVAL_CAPACITY_MAX: usize = PATTERN_INDEX_LIMIT;
+/// compiled pattern: the count of the intervals of a class is kept on 16 bits
+/// (docs/design/ecs.md, amendment 25 point 16).
+pub const PATTERN_INTERVAL_CAPACITY_MAX: usize = u16::MAX as usize;
 
 /// A build setting, its key and the name of its variable each written once: the name goes to
 /// `option_env!`, which takes only a text written as such, and to the refusal; a check at
@@ -787,6 +787,10 @@ mod tests {
             ..setting
         };
         assert_eq!(wrong_default.value(None), None);
+        // The count of the intervals of a class is kept on 16 bits: one more is refused.
+        let intervals = INTERVAL_CAPACITY_SETTING;
+        assert_eq!(intervals.value(Some("65535")), Some(usize::from(u16::MAX)));
+        assert_eq!(intervals.value(Some("65536")), None);
     }
 
     #[test]
@@ -807,7 +811,7 @@ mod tests {
                 .as_str(),
             format!(
                 "the build setting reflect.pattern.interval_capacity ({}) takes a whole number \
-                 from 16 to 65536",
+                 from 16 to 65535",
                 INTERVAL_CAPACITY_SETTING.variable
             )
         );

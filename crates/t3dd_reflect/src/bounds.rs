@@ -611,28 +611,63 @@ mod tests {
         assert!(wrapped.check_unsigned(10).is_ok() && wrapped.check_unsigned(11).is_err());
     }
 
+    /// Two texts, each with its own pattern.
+    #[derive(Default, crate::Reflect)]
+    #[reflect(name = "test.two_patterns", crate = "crate")]
+    struct TwoPatterns {
+        #[reflect(pattern = "^a")]
+        first: String,
+        #[reflect(pattern = "^b")]
+        second: String,
+    }
+
+    /// Checks `value` as the whole value of `field`, with the patterns `patterns`.
+    fn checked(
+        field: &FieldDesc,
+        value: &dyn Reflect,
+        patterns: &mut LazyKeptPatterns,
+    ) -> Result<(), ReflectError> {
+        check_value(
+            Bounds::of_field(field, None, Infinities::Refused),
+            value,
+            patterns,
+        )
+        .map_err(|refusal| refusal.error)
+    }
+
     #[test]
     fn a_check_prepares_its_patterns_only_at_the_first_one() {
-        let prepared = || crate::pattern::tests::PREPARED.with(core::cell::Cell::get);
-        let before = prepared();
+        let mut patterns = LazyKeptPatterns::new();
         let plain = FieldDesc::of::<String>("plain");
-        assert_eq!(check_bounds(&plain, &String::from("any text")), Ok(()));
-        assert_eq!(check_bounds(&FieldDesc::of::<u32>("count"), &7_u32), Ok(()));
         assert_eq!(
-            prepared(),
-            before,
+            checked(&plain, &String::from("any text"), &mut patterns),
+            Ok(())
+        );
+        let count = FieldDesc::of::<u32>("count");
+        assert_eq!(checked(&count, &7_u32, &mut patterns), Ok(()));
+        assert!(
+            !patterns.is_prepared(),
             "a value without pattern prepares nothing"
         );
-        let patterned = FieldDesc::of::<String>("patterned").with_pattern("^a");
-        assert_eq!(check_bounds(&patterned, &String::from("abc")), Ok(()));
+        // One walk that meets two patterns prepares once, and keeps both.
+        let two = TwoPatterns {
+            first: String::from("a1"),
+            second: String::from("b2"),
+        };
+        let field = FieldDesc::of::<TwoPatterns>("two");
+        assert_eq!(checked(&field, &two, &mut patterns), Ok(()));
+        assert!(patterns.is_prepared());
+        // Both, unless the build keeps fewer.
+        let both = 2.min(crate::PATTERN_KEPT_ON_STACK);
+        assert_eq!(patterns.kept_count(), both);
+        let wrong = TwoPatterns {
+            first: String::from("a1"),
+            second: String::from("c2"),
+        };
         assert_eq!(
-            check_bounds(&patterned, &String::from("bc")),
+            checked(&field, &wrong, &mut patterns),
             Err(ReflectError::PatternMismatch)
         );
-        assert_eq!(
-            prepared(),
-            before + 2,
-            "one preparation per check that meets a pattern"
-        );
+        assert_eq!(patterns.kept_count(), both);
     }
 }
