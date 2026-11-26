@@ -8,10 +8,7 @@ use syn::parse::ParseStream;
 use syn::spanned::Spanned;
 use syn::{Attribute, Expr, Lit, LitBool, LitFloat, LitInt, LitStr, Token};
 
-use crate::pattern::{
-    INTERVAL_CAPACITY_SETTING, PATTERN_INTERVAL_CAPACITY, PATTERN_PROGRAM_CAPACITY,
-    PROGRAM_CAPACITY_SETTING, PatternError, pattern_is_supported,
-};
+use crate::pattern::{PATTERN_ROOM_TEXT, PatternError, pattern_is_supported};
 
 /// The name of the attribute the derivation reads.
 const ATTRIBUTE: &str = "reflect";
@@ -347,16 +344,7 @@ fn pattern_value(meta: &ParseNestedMeta) -> syn::Result<LitStr> {
             pattern.span(),
             format!(
                 "this pattern is too big for the checker once its repetitions are unrolled: \
-                 this build holds {PATTERN_PROGRAM_CAPACITY} instructions (the build setting \
-                 {program}, {program_variable}) and {PATTERN_INTERVAL_CAPACITY} intervals \
-                 ({interval}, {interval_variable}), which a project may raise; a loop of more \
-                 than {loop_most} instructions is refused whatever the room \
-                 (ecs.reflect_pattern_too_complex)",
-                program = PROGRAM_CAPACITY_SETTING.key,
-                program_variable = PROGRAM_CAPACITY_SETTING.variable,
-                interval = INTERVAL_CAPACITY_SETTING.key,
-                interval_variable = INTERVAL_CAPACITY_SETTING.variable,
-                loop_most = i16::MAX,
+                 {PATTERN_ROOM_TEXT} (ecs.reflect_pattern_too_complex)"
             ),
         )),
     }

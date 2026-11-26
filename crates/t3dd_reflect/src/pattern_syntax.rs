@@ -25,9 +25,13 @@ pub const DEFAULT_PATTERN_PROGRAM_CAPACITY: usize = 256;
 pub const PATTERN_PROGRAM_CAPACITY_MIN: usize = 16;
 
 /// Fixed (structure): the most instructions a compiled pattern can name: an instruction is
-/// reached by an index of 16 bits. A jump is relative, on 16 signed bits: a loop longer than
-/// `i16::MAX` (32 767) instructions is refused as too complex, whatever the room.
+/// reached by an index of 16 bits. A loop longer than [`PATTERN_LOOP_MOST`] instructions is
+/// refused as too complex, whatever the room.
 pub const PATTERN_INDEX_LIMIT: usize = 1 << u16::BITS;
+
+/// Fixed (structure): the most instructions a loop of a compiled pattern spans: a jump is
+/// relative, on 16 signed bits.
+pub(crate) const PATTERN_LOOP_MOST: usize = i16::MAX as usize;
 
 /// Setting bound (reflect.pattern.program_capacity): the most room of a compiled pattern, the
 /// most instructions it can name.
@@ -275,6 +279,56 @@ impl<const BYTES: usize> Refusal<BYTES> {
         }
     }
 }
+
+/// The texts of the room of a compiled pattern, in a sentence, around its two capacities, their
+/// build settings and the longest loop.
+const ROOM_OPENING: &str = "this build holds ";
+const ROOM_PROGRAM: &str = " instructions (the build setting ";
+const ROOM_BETWEEN: &str = ", ";
+const ROOM_INTERVALS_OPENING: &str = ") and ";
+const ROOM_INTERVALS: &str = " intervals (";
+const ROOM_LOOP: &str = "), which a project may raise; a loop of more than ";
+const ROOM_CLOSING: &str = " instructions is refused whatever the room";
+
+/// The bytes of the room of a compiled pattern, in a sentence, each number at its widest.
+const ROOM_BYTES: usize = ROOM_OPENING.len()
+    + USIZE_DIGITS
+    + ROOM_PROGRAM.len()
+    + PROGRAM_CAPACITY_SETTING.key.len()
+    + ROOM_BETWEEN.len()
+    + PROGRAM_CAPACITY_SETTING.variable.len()
+    + ROOM_INTERVALS_OPENING.len()
+    + USIZE_DIGITS
+    + ROOM_INTERVALS.len()
+    + INTERVAL_CAPACITY_SETTING.key.len()
+    + ROOM_BETWEEN.len()
+    + INTERVAL_CAPACITY_SETTING.variable.len()
+    + ROOM_LOOP.len()
+    + USIZE_DIGITS
+    + ROOM_CLOSING.len();
+
+/// The room of a compiled pattern, in a sentence, written at compile time.
+const ROOM: Refusal<ROOM_BYTES> = Refusal::new()
+    .text(ROOM_OPENING)
+    .number(PATTERN_PROGRAM_CAPACITY)
+    .text(ROOM_PROGRAM)
+    .text(PROGRAM_CAPACITY_SETTING.key)
+    .text(ROOM_BETWEEN)
+    .text(PROGRAM_CAPACITY_SETTING.variable)
+    .text(ROOM_INTERVALS_OPENING)
+    .number(PATTERN_INTERVAL_CAPACITY)
+    .text(ROOM_INTERVALS)
+    .text(INTERVAL_CAPACITY_SETTING.key)
+    .text(ROOM_BETWEEN)
+    .text(INTERVAL_CAPACITY_SETTING.variable)
+    .text(ROOM_LOOP)
+    .number(PATTERN_LOOP_MOST)
+    .text(ROOM_CLOSING);
+
+/// The room of a compiled pattern, in a sentence: the two capacities this build holds, the build
+/// settings that raise them, and the loop no room admits. The one text of the refusal of a
+/// pattern too big, by the derivation and by a check.
+pub(crate) const PATTERN_ROOM_TEXT: &str = ROOM.as_str();
 
 /// The characters of the syntax, which an escape may give literally anywhere: the strict
 /// mode admits no other identity escape.

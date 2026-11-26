@@ -50,7 +50,6 @@ const FORMAT_FIELD: u8 = 0xfb;
 /// Fixed (format): the stable tag of each kind of a type in the fingerprint, its number
 /// written: a tag never changes, and a retired one is never reused.
 #[repr(u8)]
-#[derive(Clone, Copy)]
 enum TypeKindTag {
     Structure = 1,
     Enumeration = 2,
@@ -61,7 +60,6 @@ enum TypeKindTag {
 /// Fixed (format): the stable tag of each kind of a value in the fingerprint, its number
 /// written: a tag never changes, and a retired one is never reused.
 #[repr(u8)]
-#[derive(Clone, Copy)]
 enum ValueKindTag {
     Boolean = 1,
     Int = 2,

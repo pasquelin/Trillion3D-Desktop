@@ -254,13 +254,18 @@ fn check_bounds_of(
     infinities: Infinities,
 ) -> Result<(), ReflectError> {
     // The patterns are prepared at the first one met, not for a value that has none.
-    let mut patterns = LazyKeptPatterns::new();
-    check_value(
-        Bounds::of_field(field, None, infinities),
-        value,
-        &mut patterns,
-    )
-    .map_err(|refusal| refusal.error)
+    check_bounds_with(field, value, infinities, &mut LazyKeptPatterns::new())
+}
+
+/// `check_bounds_of`, with the patterns `patterns`.
+fn check_bounds_with(
+    field: &FieldDesc,
+    value: &dyn Reflect,
+    infinities: Infinities,
+    patterns: &mut LazyKeptPatterns,
+) -> Result<(), ReflectError> {
+    check_value(Bounds::of_field(field, None, infinities), value, patterns)
+        .map_err(|refusal| refusal.error)
 }
 
 /// The bounds that apply to one value.
@@ -627,12 +632,7 @@ mod tests {
         value: &dyn Reflect,
         patterns: &mut LazyKeptPatterns,
     ) -> Result<(), ReflectError> {
-        check_value(
-            Bounds::of_field(field, None, Infinities::Refused),
-            value,
-            patterns,
-        )
-        .map_err(|refusal| refusal.error)
+        check_bounds_with(field, value, Infinities::Refused, patterns)
     }
 
     #[test]
@@ -669,5 +669,42 @@ mod tests {
             Err(ReflectError::PatternMismatch)
         );
         assert_eq!(patterns.kept_count(), both);
+    }
+
+    #[test]
+    fn a_check_at_its_worst_fits_the_stack_room_of_its_build() {
+        use crate::pattern::{
+            PATTERN_INTERVAL_CAPACITY, PATTERN_KEPT_ON_STACK, PATTERN_PROGRAM_CAPACITY,
+            PATTERN_STACK_ROOM_BYTES,
+        };
+        // The longest pattern the capacities admit: a class of every interval, then as many
+        // characters as the program holds beside the class and the end.
+        let longest = format!(
+            "[{}]a{{{}}}",
+            "a".repeat(PATTERN_INTERVAL_CAPACITY),
+            PATTERN_PROGRAM_CAPACITY - 2
+        );
+        assert_eq!(crate::pattern_is_supported(&longest), Ok(()));
+        // As many as the check keeps, and one more: the oldest goes, and is compiled again.
+        let fields: Vec<FieldDesc> = (0..=PATTERN_KEPT_ON_STACK)
+            .map(|_| FieldDesc::of::<String>("text").with_pattern(String::leak(longest.clone())))
+            .collect();
+        let text = String::from("b");
+        let checks = std::thread::Builder::new()
+            .stack_size(PATTERN_STACK_ROOM_BYTES)
+            .spawn(move || {
+                let mut patterns = LazyKeptPatterns::new();
+                for _ in 0..2 {
+                    for field in &fields {
+                        let checked = checked(field, &text, &mut patterns);
+                        if checked != Err(ReflectError::PatternMismatch) {
+                            return checked;
+                        }
+                    }
+                }
+                Ok(())
+            });
+        let joined = checks.map(|thread| thread.join());
+        assert!(matches!(joined, Ok(Ok(Ok(())))), "{joined:?}");
     }
 }

@@ -291,12 +291,14 @@ pub const PATTERN_STACK_ROOM_BYTES: usize =
 /// The most bytes a check of bounds holds on the stack for its patterns, as the compiler lays
 /// out the types: the kept patterns and the threads of their search, and one compilation (the
 /// compiler with the program it builds, the copy of a block a repetition makes, the compiled
-/// pattern it gives back); and what a build without optimization copies on the way: the kept
-/// patterns built before they are put in place, and the compiled pattern put in its slot. Not
-/// counted: the frames of the descent of the compiler of patterns, as deep as the groups nested
-/// in a pattern written in the source code. The other walks hold less: the reader keeps its
-/// patterns in a box, and `pattern_matches` holds one compiled pattern and one search, which the
-/// kept patterns already hold.
+/// pattern it gives back); and, for the copies a build may make on the way, one more set of kept
+/// patterns and one more compiled pattern. This holds at the levels of optimization the
+/// workspace builds with, the dev profile (level 1) and release, as the test of a check at its
+/// worst on a stack of exactly this room shows; a build at level 0 copies far more, and does not
+/// fit. Not counted: the frames of the descent of the compiler of patterns, as deep as the
+/// groups nested in a pattern written in the source code. The other walks hold less: the reader
+/// keeps its patterns in a box, and `pattern_matches` holds one compiled pattern and one search,
+/// which the kept patterns already hold.
 pub const PATTERN_STACK_BYTES: usize = size_of::<LazyKeptPatterns>()
     + size_of::<Compiler<'static>>()
     + size_of::<[Inst; PATTERN_PROGRAM_CAPACITY]>()
@@ -579,7 +581,7 @@ mod tests {
         for bad in ["", "Menu", "menu.", ".menu", "menu..a", "a-b"] {
             assert!(!found(name, bad), "{bad}");
         }
-        // Short enough for the least room the build settings admit.
+        // Short enough for the least program capacity the build settings admit.
         let decimal = "^-?[0-9]{1,3}$";
         assert!(found(decimal, "-123"));
         assert!(!found(decimal, "1234"));
@@ -720,8 +722,9 @@ mod tests {
 
     #[test]
     fn more_patterns_than_kept_keep_their_verdict() {
-        // One pattern more than the walk keeps: the oldest goes, and is compiled again. Each
-        // short, of a fixed size, within the least room the build settings admit.
+        // One pattern more than the walk keeps: the oldest goes, and is compiled again. Each is
+        // its rank between the anchors, at most two digits: within the least program capacity
+        // the build settings admit.
         let patterns: Vec<&'static str> = (0..=PATTERN_KEPT_ON_STACK)
             .map(|at| &*String::leak(format!("^{at}$")))
             .collect();
