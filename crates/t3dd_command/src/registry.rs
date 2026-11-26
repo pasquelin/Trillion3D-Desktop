@@ -109,8 +109,9 @@ pub(crate) struct TrackSlots<T> {
     segments: [OnceLock<Box<[OnceLock<T>]>>; TRACK_SEGMENTS],
 }
 
-/// The segments of the table of tracks: enough for every number of a `TrackId` (16 bits).
-const TRACK_SEGMENTS: usize = 17;
+/// Fixed (structure): the segments of the table of tracks, each twice the one before: one
+/// more than the bits of a `TrackId`, enough for every number of a track.
+const TRACK_SEGMENTS: usize = u16::BITS as usize + 1;
 
 impl<T> TrackSlots<T> {
     fn new() -> Self {
@@ -159,6 +160,10 @@ pub(crate) struct TrackInbound {
     /// The bytes of the histories the track holds, published by its node S5: the process
     /// total is their sum (`history.max_total_bytes`).
     pub(crate) history_bytes: AtomicU64,
+    /// The delay advised with `busy` for a call of the track, in milliseconds: published by
+    /// its node 1 from the budget of the version applied to its world when it changes, read
+    /// by the gate when its queue is full.
+    pub(crate) retry_after_ms: AtomicU64,
     /// The reader of the record of the track, set at each opening; read by the commands
     /// of the session, never by a frame.
     pub(crate) record:
@@ -236,7 +241,7 @@ pub struct Registry {
     /// starts held), how many of the elements at its head were counted already in
     /// `deferred_by_budget`: an element left over several passes is counted once. Read and
     /// written by node S2 only.
-    pub(crate) left_counted: [AtomicUsize; 3],
+    pub(crate) left_counted: [AtomicUsize; crate::boundary::LEFT_LISTS],
     /// What wakes the conductor when global work comes (`set_service_waker`): none by
     /// default.
     pub(crate) service_waker: OnceLock<Box<dyn ServiceWaker>>,
@@ -272,7 +277,7 @@ pub struct Registry {
     /// birth (§3.8.4).
     pub(crate) session_ids: std::sync::Mutex<t3dd_base::IdSource>,
     /// The reads node 1 plays, by number.
-    pub(crate) node1_reads: [Option<CommandId>; 2],
+    pub(crate) node1_reads: [Option<CommandId>; crate::commands::NODE1_READS.len()],
     /// The commands by the address of their declaration: a command sent by a system is
     /// found without hashing its name.
     pub(crate) by_decl: FastMap<usize, CommandId>,
@@ -543,7 +548,7 @@ impl RegistryBuilder {
             })
             .collect();
         let catalog = catalog::build(&catalog_entries, &module_names);
-        let documents: Vec<[&str; 4]> = commands
+        let documents: Vec<[&str; crate::search::FIELDS]> = commands
             .iter()
             .map(|command| {
                 let decl = command.decl;
@@ -581,6 +586,8 @@ impl RegistryBuilder {
         let storage: Box<dyn StorageBackend> = self
             .storage
             .unwrap_or_else(|| Box::new(MemoryStorage::new()));
+        // Before the lock of the folder of checkpoints, the first lock it takes.
+        storage.set_lock_attempts(self.settings.persist_lock_attempts);
         // The folder of its checkpoints, its lock created held now, before any job.
         let checkpoint_token = format!("{:032x}", crate::persist::fresh_token());
         let checkpoint_folders = std::sync::Mutex::new(crate::jobs::CheckpointFolders::at_freeze(
@@ -660,8 +667,8 @@ impl Drop for Registry {
     }
 }
 
-/// The ranks of identities each track takes from the source of the session at its birth:
-/// a bound of structure (a track does not create 2⁴⁰ objects), not of behaviour.
+/// Fixed (structure): the ranks of identities each track takes from the source of the
+/// session at its birth (a track does not create 2⁴⁰ objects).
 const TRACK_ID_RANGE: u64 = 1 << 40;
 
 /// The key of a declaration: its address, the same for its life.
@@ -922,7 +929,8 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     Ok(())
 }
 
-/// The deepest the search for a path goes into nested types: a recursive type stops there.
+/// Fixed (structure): the deepest the search for a path goes into nested types: a recursive
+/// type stops there.
 const PATH_SEARCH_DEPTH_MAX: usize = 32;
 
 /// Whether the arguments take a path: a field flagged `FieldFlags::PATH`, at any depth
@@ -1080,6 +1088,9 @@ impl Registry {
         values: &CommandSettingsValues,
         changed: &CommandSettingsChanged,
     ) -> CommandSettingsChanged {
+        if changed.has(crate::settings::SettingField::PersistLockAttempts) {
+            self.storage.set_lock_attempts(values.persist_lock_attempts);
+        }
         self.live.apply(values, *changed)
     }
 
@@ -1143,6 +1154,7 @@ impl Registry {
                 next_tick: AtomicU64::new(0),
                 record: std::sync::Mutex::new(None),
                 history_bytes: AtomicU64::new(0),
+                retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
             })?;
         inbound.open.store(true, Ordering::Release);
         Some(inbound)

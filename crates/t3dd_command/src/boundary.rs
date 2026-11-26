@@ -13,7 +13,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
-use t3dd_base::{IdSource, Nanos, PlayerId, TickIndex, TrackId};
+use t3dd_base::{IdSource, NS_PER_MS, Nanos, PlayerId, TickIndex, TrackId};
 use t3dd_collections::{BoundedQueue, SequencedRing};
 use t3dd_reflect::{Reflect, Reflected};
 
@@ -34,7 +34,7 @@ use crate::jobs::{HeldStart, ReadyPrepared};
 use crate::play::{Admission, DateKind, PlayLimits, PlayStamp, PlayerTable, StampTarget};
 use crate::record::CallRecordEntry;
 use crate::registry::{Registry, capacity};
-use crate::settings::{BoundaryBudget, LiveSettings, NS_PER_MS};
+use crate::settings::{BoundaryBudget, LiveSettings};
 
 /// The reads of a step, ranged by node 1 for node 2: a resource of the world of each track
 /// (wrapped by the ECS in a resource of the foundation).
@@ -89,8 +89,12 @@ pub(crate) struct GestureView {
 /// place of the table, written by node 1 only, read without a lock. A slot's number is
 /// written last and read around the rest: a slot that changed while read is passed over.
 pub(crate) struct PublishedGestures {
-    slots: Box<[[AtomicU64; 5]]>,
+    slots: Box<[[AtomicU64; GESTURE_SLOT_WORDS]]>,
 }
+
+/// Fixed (structure): the words of a slot of a published gesture: its number, its document,
+/// its source, its opening, its command.
+const GESTURE_SLOT_WORDS: usize = 5;
 
 /// The word of an absent document or command.
 const NO_WORD: u64 = u64::MAX;
@@ -100,7 +104,7 @@ impl PublishedGestures {
     /// setting never resizes what readers read without a lock.
     pub(crate) fn new() -> Self {
         Self {
-            slots: (0..crate::settings::bounds::GESTURE_MAX_OPEN.1.max(1))
+            slots: (0..crate::settings::bounds::GESTURE_MAX_OPEN_MOST)
                 .map(|_| core::array::from_fn(|_| AtomicU64::new(0)))
                 .collect(),
         }
@@ -257,6 +261,9 @@ pub struct TrackCommands {
     pub(crate) ids: IdSource,
     pub(crate) gestures: GestureTable,
     rank: u32,
+    /// The budget whose delay of `busy` the track published last: published again only when
+    /// it changes.
+    published_retry: Option<BoundaryBudget>,
 }
 
 impl TrackCommands {
@@ -340,6 +347,9 @@ impl Registry {
         inbound.next_tick.store(0, Ordering::Release);
         inbound.players.forget();
         inbound.history_bytes.store(0, Ordering::Release);
+        inbound
+            .retry_after_ms
+            .store(self.new_track_retry_after_ms(), Ordering::Relaxed);
         // A track opened again: the calls left in its queue answer that it closed.
         while let Some(mut left) = inbound.inbound.pop() {
             if left.kind == CallKind::SourceEnded {
@@ -369,8 +379,9 @@ impl Registry {
             capacity,
             record,
             ids: self.track_ids()?,
-            gestures: GestureTable::new(crate::settings::bounds::GESTURE_MAX_OPEN.1),
+            gestures: GestureTable::new(crate::settings::bounds::GESTURE_MAX_OPEN_MOST),
             rank: 0,
+            published_retry: None,
         })
     }
 
@@ -446,6 +457,14 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         return report;
     };
     inbound.next_tick.store(tick.0 + 1, Ordering::Release);
+    // The delay of `busy` the gate advises for this track: the budget of the version applied
+    // to its world, published when it changes.
+    if commands.published_retry != Some(budget) {
+        commands.published_retry = Some(budget);
+        inbound
+            .retry_after_ms
+            .store(budget.retry_after_ms(), Ordering::Relaxed);
+    }
     if !registry.sleepers.is_empty() {
         registry.wake_sleepers(track, tick);
     }
@@ -570,7 +589,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             match registry.global_queue.push(envelope) {
                 Ok(()) => report.global += 1,
                 Err(mut envelope) => {
-                    envelope.fail(registry.busy());
+                    envelope.fail(Registry::busy_at(budget));
                     envelope.release_prepared();
                     put_out(registry, &mut commands.waiting, envelope, &mut woke);
                 }
@@ -594,7 +613,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             match slot {
                 None => report.reads += 1,
                 Some(mut back) => {
-                    back.fail(registry.busy());
+                    back.fail(Registry::busy_at(budget));
                     put_out(registry, &mut commands.waiting, back, &mut woke);
                 }
             }
@@ -1537,12 +1556,16 @@ pub(crate) fn wait_for_room(registry: &Registry, waiting: bool) {
     }
 }
 
-/// The list of the global queue, among those node S2 serves from their head.
+/// Fixed (structure): the rank of the list of the global queue, among those node S2 serves
+/// from their head.
 const LEFT_GLOBAL: usize = 0;
-/// The list of the ends applied in several slices.
+/// Fixed (structure): the rank of the list of the ends applied in several slices.
 const LEFT_POSES: usize = 1;
-/// The list of the starts held for room.
+/// Fixed (structure): the rank of the list of the starts held for room.
 const LEFT_HELD: usize = 2;
+/// Fixed (structure): the lists node S2 serves from their head: the global queue, the ends
+/// applied in several slices, the starts held.
+pub(crate) const LEFT_LISTS: usize = 3;
 
 /// What node S2 leaves at the head of a list it serves, counted once per element in
 /// `deferred_by_budget`, over as many passes as it waits.
@@ -1584,7 +1607,7 @@ struct ServicePass<'w> {
     /// Whether an element began in this pass: the first always does, the budget spent or not.
     begun: bool,
     /// What it leaves at the head of each list it serves.
-    left: [LeftAtHead; 3],
+    left: [LeftAtHead; LEFT_LISTS],
 }
 
 impl ServicePass<'_> {
@@ -1687,7 +1710,7 @@ impl ServicePass<'_> {
         if ran == Ran::Again {
             // A place per job: full only when more ends go on than the table holds jobs.
             if let Err(mut envelope) = registry.poses.push(envelope) {
-                envelope.fail(registry.busy());
+                envelope.fail(registry.busy(crate::gate::MAIN_TRACK));
                 registry.job_applied(&envelope);
                 self.out(envelope);
             }
@@ -1760,7 +1783,7 @@ impl ServicePass<'_> {
                 return;
             };
             if let Err(mut back) = registry.later.push(envelope) {
-                back.fail(registry.busy());
+                back.fail(registry.busy(crate::gate::MAIN_TRACK));
                 self.out(back);
             }
         }
@@ -1771,7 +1794,7 @@ impl ServicePass<'_> {
     fn hold_at_head(&mut self, envelope: Box<Envelope>) {
         // One place, for the one held back: filled only when empty, never full.
         if let Err(mut back) = self.registry.global_front.push(envelope) {
-            back.fail(self.registry.busy());
+            back.fail(self.registry.busy(crate::gate::MAIN_TRACK));
             self.out(back);
         }
     }
@@ -1821,7 +1844,7 @@ impl ServicePass<'_> {
             let HeldStart { mut pending, ready } = held;
             let decl = ready.decl();
             self.registry.unready_prepared(&mut pending, ready);
-            pending.fail(self.registry.busy());
+            pending.fail(self.registry.busy(crate::gate::MAIN_TRACK));
             self.not_started(pending, decl);
         }
     }
@@ -1902,7 +1925,7 @@ impl ServicePass<'_> {
             // Waits for an end applied that gives back what it waits for: no lot made to run.
             Ok(crate::decl::Prepared::Later) => {
                 if let Err(mut back) = registry.later.push(envelope) {
-                    back.fail(registry.busy());
+                    back.fail(registry.busy(crate::gate::MAIN_TRACK));
                     self.out(back);
                 }
             }

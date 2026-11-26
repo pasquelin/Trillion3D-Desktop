@@ -148,6 +148,88 @@ fn full_inbound_queue_answers_busy() -> Outcome {
     Ok(())
 }
 
+/// The value of `key` anywhere in `value`.
+fn find_key<'a>(value: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    match value {
+        serde_json::Value::Object(map) => map
+            .get(key)
+            .or_else(|| map.values().find_map(|inner| find_key(inner, key))),
+        serde_json::Value::Array(items) => items.iter().find_map(|inner| find_key(inner, key)),
+        _ => None,
+    }
+}
+
+/// Fills the queue of the main track past its capacity: the delay the call refused with
+/// `busy` advises, in milliseconds.
+fn busy_delay(
+    registry: &Registry,
+    source: &mut CallSource,
+    capacity: u32,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    let mut busy = None;
+    for value in 0..=capacity {
+        if let CallTicket::Ready(envelope) = registry.call(
+            source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        ) {
+            busy = Some(envelope);
+        }
+    }
+    let busy = busy.ok_or("the call past the capacity is refused")?;
+    assert_eq!(busy.error_code(), Some(codes::BUSY));
+    let json: serde_json::Value = serde_json::from_str(&busy.to_json(registry))?;
+    find_key(&json, "retry_after_ms")
+        .and_then(|delay| {
+            delay
+                .as_u64()
+                .or_else(|| delay.as_str().and_then(|text| text.parse().ok()))
+        })
+        .ok_or_else(|| format!("a delay in {json}").into())
+}
+
+#[test]
+fn busy_delay_follows_its_setting() -> Outcome {
+    let capacity = 16;
+    let mut values = settings();
+    values.inbound_capacity = capacity;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    let delay_of = |budget: BoundaryBudget| {
+        (budget.step_ns * u64::from(budget.busy_retry_permille))
+            .div_ceil(t3dd_base::NS_PER_MS * u64::from(crate::settings::PERMILLE_WHOLE))
+    };
+    // Before its first boundary, a track advises the delay of a new track: the default, at
+    // the rate of a new track.
+    assert_eq!(
+        busy_delay(&registry, &mut source, capacity)?,
+        delay_of(BoundaryBudget::with_defaults(STEP_NS))
+    );
+    // Three steps advised, by the version applied to the world of the track: from its next
+    // boundary on.
+    track.budget.busy_retry_permille = 3000;
+    track.step(&registry);
+    drain(&registry);
+    assert_eq!(
+        busy_delay(&registry, &mut source, capacity)?,
+        delay_of(track.budget)
+    );
+    assert_ne!(
+        delay_of(track.budget),
+        delay_of(BoundaryBudget::with_defaults(STEP_NS))
+    );
+    // Half a step, on a track whose steps are twice as long: the rate is the track's.
+    track.budget.busy_retry_permille = 500;
+    track.budget.step_ns = 2 * STEP_NS;
+    track.step(&registry);
+    drain(&registry);
+    assert_eq!(
+        busy_delay(&registry, &mut source, capacity)?,
+        delay_of(track.budget)
+    );
+    Ok(())
+}
+
 #[test]
 fn tracks_boundaries_share_nothing() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {

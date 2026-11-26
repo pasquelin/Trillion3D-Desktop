@@ -8,7 +8,9 @@ use core::fmt::Write as _;
 use core::sync::atomic::Ordering;
 
 use serde::de::DeserializeSeed;
-use t3dd_base::{BuiltDetail, MessageTemplate, PlayerId, RationalTime, TickIndex, TrackId};
+use t3dd_base::{
+    BuiltDetail, MessageTemplate, NS_PER_MS, PlayerId, RationalTime, TickIndex, TrackId,
+};
 use t3dd_reflect::{NameRule, Reflect, ReflectSeed, UnknownFields, ValueToSerde};
 
 use crate::codes;
@@ -22,7 +24,7 @@ use crate::error::{BUILT, CommandError, built};
 use crate::ids::{CallOrigin, InvocationId, SourceId, StepGroup};
 use crate::play::{DateKind, DateTarget, PlayStamp, StampTarget, TimeBaseIndex};
 use crate::registry::Registry;
-use crate::settings::{LiveSettings, NS_PER_MS};
+use crate::settings::LiveSettings;
 
 /// The arguments of a call: JSON read by the reflection, or a value already typed (the
 /// interface, the code of the game).
@@ -410,6 +412,22 @@ static BUSY: MessageTemplate = MessageTemplate::checked(
     None,
     None,
 );
+
+/// `busy`, the delay advised `retry_after_ms`.
+fn busy_after(retry_after_ms: u64) -> CommandError {
+    CommandError::new(
+        codes::BUSY,
+        t3dd_base::ErrorMessage::Encoded {
+            template: &BUSY,
+            args: {
+                let mut args = t3dd_base::MessageArgs::EMPTY;
+                args.writer().write_all(&[&retry_after_ms]);
+                args
+            },
+        },
+    )
+    .worth_retrying()
+}
 
 /// The template of a refused argument.
 static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
@@ -987,7 +1005,7 @@ impl Registry {
                     Err(back) => {
                         envelope = back;
                         self.counters.busy_refusals.fetch_add(1, Ordering::Relaxed);
-                        self.busy()
+                        self.busy(track)
                     }
                 }
             }
@@ -1025,23 +1043,27 @@ impl Registry {
         true
     }
 
-    /// `busy`, with the delay advised from the step of the main track.
-    pub(crate) fn busy(&self) -> CommandError {
-        let budget = crate::settings::BoundaryBudget::with_defaults(
-            crate::settings::NS_PER_MS * 1000 / u64::from(self.host.steps_per_second.max(1)),
+    /// `busy` for a call of `track`, with the delay its last boundary published: the
+    /// `command.busy_retry_permille` of the version of settings applied to its world, at its
+    /// rate. One atomic read, no lock, no search by name. A track that has passed no boundary
+    /// yet has the delay of a new track.
+    pub(crate) fn busy(&self, track: TrackId) -> CommandError {
+        let retry_after_ms = self.tracks.get(usize::from(track.to_raw())).map_or_else(
+            || self.new_track_retry_after_ms(),
+            |inbound| inbound.retry_after_ms.load(Ordering::Relaxed),
         );
-        CommandError::new(
-            codes::BUSY,
-            t3dd_base::ErrorMessage::Encoded {
-                template: &BUSY,
-                args: {
-                    let mut args = t3dd_base::MessageArgs::EMPTY;
-                    args.writer().write_all(&[&budget.retry_after_ms()]);
-                    args
-                },
-            },
-        )
-        .worth_retrying()
+        busy_after(retry_after_ms)
+    }
+
+    /// `busy` at the boundary of a track, with the delay of the budget it holds.
+    pub(crate) fn busy_at(budget: crate::settings::BoundaryBudget) -> CommandError {
+        busy_after(budget.retry_after_ms())
+    }
+
+    /// The delay advised with `busy` on a track that has passed no boundary: the default of
+    /// `command.busy_retry_permille`, at the rate of a new track.
+    pub(crate) fn new_track_retry_after_ms(&self) -> u64 {
+        crate::settings::BoundaryBudget::of_new_track(self.host.steps_per_second).retry_after_ms()
     }
 
     /// Runs the plan of a dry run, now.

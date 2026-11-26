@@ -35,7 +35,7 @@ pub enum StorageRoot {
 }
 
 impl StorageRoot {
-    /// Every root.
+    /// Fixed (structure): every root.
     pub const ALL: [StorageRoot; 5] = [
         Self::Project,
         Self::User,
@@ -325,6 +325,11 @@ pub trait StorageBackend: Send + Sync {
     /// instant when it exists without being held (made aside, locked, then renamed onto its
     /// name). An error when it exists already. Never waits.
     fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError>;
+    /// Takes the value of `persist.lock_attempts`, from the registry at its freeze and at
+    /// each version of settings that changes it: the files `create_locked` makes aside, at
+    /// most, against a race between two writers, the next lock taken reading it. A backend
+    /// that makes nothing aside has nothing to keep.
+    fn set_lock_attempts(&self, _attempts: u32) {}
     /// The names of the resume records this process knows, kept once listed: `pending/`
     /// is listed once per process. `None`: no memory, listed at each write.
     fn pending_names(&self) -> Option<&PendingNames> {
@@ -895,7 +900,7 @@ pub(crate) fn is_temporary(name: &str) -> bool {
 
 /// The first line of a resume record: its format.
 const RECORD_FORMAT: &str = "t3dd.persist-record.v1";
-/// Digits of the number of a kept copy: copies sort by name.
+/// Fixed (format): the digits of the number of a kept copy, so that copies sort by name.
 const COPY_DIGITS: usize = 8;
 
 /// The number drawn for the next batch of this process.
@@ -907,6 +912,14 @@ pub(crate) fn fresh_token() -> u128 {
     static DRAWN: AtomicU64 = AtomicU64::new(0);
     process_token().wrapping_add(u128::from(DRAWN.fetch_add(1, Ordering::Relaxed)))
 }
+
+/// Fixed (structure): what the draw of the upper half of the token of the process hashes
+/// first, so that the two halves differ.
+const HIGH_HALF_SALT: u64 = 1;
+
+/// Fixed (structure): what the draw of the lower half of the token of the process hashes
+/// first.
+const LOW_HALF_SALT: u64 = 2;
 
 /// The token of this process: 128 bits drawn at its start (the random keys the standard
 /// library gives each process, over the clock and the number of the process).
@@ -920,7 +933,7 @@ pub(crate) fn process_token() -> u128 {
             hasher.write_u128(t3dd_base::MonotonicClock::start().now().0.into());
             hasher.finish()
         };
-        (u128::from(draw(1)) << 64) | u128::from(draw(2))
+        (u128::from(draw(HIGH_HALF_SALT)) << u64::BITS) | u128::from(draw(LOW_HALF_SALT))
     })
 }
 
@@ -2300,6 +2313,7 @@ mod native {
     //! The files of the native platforms: `std::fs` in a blocking task, the synchronisation
     //! of `persist.sync` per platform (`File::sync_all` is a full flush on Apple systems).
 
+    use core::sync::atomic::{AtomicU32, Ordering};
     use std::fs::{self, File, OpenOptions};
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
@@ -2309,22 +2323,23 @@ mod native {
         StoragePath, StorageResult, StorageRoot, StorageStart, StorageTicket, StorageWake,
     };
 
-    /// The times a file made already held is made aside before one is held: each is lost
-    /// only to another that took it in the instant between its making and its lock.
-    const ASIDE_ATTEMPTS: u32 = 4;
-
     /// The files of the native platforms, each root at a folder given by the host.
     pub struct NativeFiles {
         roots: Vec<(StorageRoot, PathBuf)>,
         pending: PendingNames,
+        /// `persist.lock_attempts`: the times a file made aside is made again when another
+        /// took it in the instant between its making and its lock.
+        lock_attempts: AtomicU32,
     }
 
     impl NativeFiles {
-        /// The folders of the roots; a root not given refuses its paths.
+        /// The folders of the roots; a root not given refuses its paths. Its files made aside
+        /// take the default of `persist.lock_attempts` until the registry hands its value.
         pub fn new(roots: Vec<(StorageRoot, PathBuf)>) -> Self {
             Self {
                 roots,
                 pending: PendingNames::default(),
+                lock_attempts: AtomicU32::new(crate::settings::defaults::PERSIST_LOCK_ATTEMPTS),
             }
         }
 
@@ -2368,7 +2383,28 @@ mod native {
         _file: File,
     }
 
+    /// Runs `make` until what it makes is held, at most `attempts` times and at least once
+    /// (`persist.lock_attempts`): a try another writer won (`Ok(Err(..))`) is made again, and
+    /// the refusal of the last one is given back; any other failure stops at once.
+    pub(super) fn held_within<T>(
+        attempts: u32,
+        mut make: impl FnMut() -> Result<Result<T, StorageError>, StorageError>,
+    ) -> Result<T, StorageError> {
+        let mut made = make()?;
+        for _ in 1..attempts {
+            if made.is_ok() {
+                break;
+            }
+            made = make()?;
+        }
+        made
+    }
+
     impl StorageBackend for NativeFiles {
+        fn set_lock_attempts(&self, attempts: u32) {
+            self.lock_attempts.store(attempts, Ordering::Relaxed);
+        }
+
         fn begin(&self, op: StorageOp<'_>, _wake: StorageWake) -> StorageStart {
             StorageStart::Ready(self.run(op))
         }
@@ -2408,10 +2444,10 @@ mod native {
             // name: the lock follows the file, so the name is never seen unheld. The
             // standard library opens a file with the right to rename it while open, on
             // every system. A file made aside that another takes before it is locked (one
-            // that harvests what a death left) is left to it: another name is drawn.
-            let mut attempt = 0;
-            let (aside, file) = loop {
-                attempt += 1;
+            // that harvests what a death left) is left to it: another name is drawn, at most
+            // `persist.lock_attempts` times.
+            let attempts = self.lock_attempts.load(Ordering::Relaxed);
+            let (aside, file) = held_within(attempts, || {
                 let mut aside = real.clone().into_os_string();
                 aside.push(format!(".{:032x}.new", super::fresh_token()));
                 let aside = PathBuf::from(aside);
@@ -2421,20 +2457,17 @@ mod native {
                     .open(&aside)
                     .map_err(|failure| error(&aside, &failure))?;
                 match file.try_lock() {
-                    Ok(()) => break (aside, file),
-                    Err(std::fs::TryLockError::WouldBlock) if attempt < ASIDE_ATTEMPTS => {}
-                    Err(std::fs::TryLockError::WouldBlock) => {
-                        return Err(error(
-                            &aside,
-                            &std::io::Error::from(std::io::ErrorKind::WouldBlock),
-                        ));
-                    }
+                    Ok(()) => Ok(Ok((aside, file))),
+                    Err(std::fs::TryLockError::WouldBlock) => Ok(Err(error(
+                        &aside,
+                        &std::io::Error::from(std::io::ErrorKind::WouldBlock),
+                    ))),
                     Err(std::fs::TryLockError::Error(failure)) => {
                         let _ = fs::remove_file(&aside);
-                        return Err(error(&aside, &failure));
+                        Err(error(&aside, &failure))
                     }
                 }
-            };
+            })?;
             if real.exists() {
                 let _ = fs::remove_file(&aside);
                 return Err(error(
@@ -3598,6 +3631,33 @@ mod tests {
         assert_eq!(copies.len(), 2);
         assert!(copies.iter().all(|copy| copy.file_name() != "notes.txt"));
         assert_eq!(read_now(&storage, &notes)?, b"mine");
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn lock_attempts_follow_their_setting() -> Outcome {
+        let aside = path("aside")?;
+        // A file made aside that another writer takes first, `taken` times in a row: what is
+        // held, and the files made.
+        let made = |taken: u32, attempts: u32| {
+            let mut tries = 0;
+            let held = super::native::held_within(attempts, || {
+                tries += 1;
+                Ok(if tries > taken {
+                    Ok(tries)
+                } else {
+                    Err(StorageError::failed(&aside, "taken".to_owned()))
+                })
+            });
+            (held.ok(), tries)
+        };
+        // Three taken: four attempts hold the fourth file, three give up after the third.
+        assert_eq!(made(3, 4), (Some(4), 4));
+        assert_eq!(made(3, 3), (None, 3));
+        // Held at once: one attempt, whatever the setting; and always at least one.
+        assert_eq!(made(0, 64), (Some(1), 1));
+        assert_eq!(made(0, 0), (Some(1), 1));
         Ok(())
     }
 

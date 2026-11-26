@@ -24,12 +24,16 @@ pub const WIDE_INTEGER_PATTERN: &str = "^-?[0-9]{1,19}$";
 /// The pattern of an unsigned 64-bit integer written as a decimal text: no sign.
 pub const WIDE_UNSIGNED_PATTERN: &str = "^[0-9]{1,20}$";
 
-/// The deepest a schema goes into nested types: a recursive type stops there, its deeper
-/// values described as any JSON value. A bound of structure, not of behaviour.
+/// Fixed (structure): the deepest a schema goes into nested types: a recursive type stops
+/// there, its deeper values described as any JSON value.
 const SCHEMA_DEPTH_MAX: usize = 32;
 
-/// The number of bits of a wide integer.
-const WIDE_BITS: u8 = 64;
+/// Fixed (format): the bits of a wide integer, the rule of the integers of 64 bits of the
+/// schema; the assertion makes the cast exact, at compile time.
+const WIDE_BITS: u8 = {
+    assert!(u64::BITS <= u8::MAX as u32);
+    u64::BITS as u8
+};
 
 /// How a schema is written.
 #[derive(Clone, Copy, Debug)]

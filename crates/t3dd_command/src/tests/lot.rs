@@ -253,6 +253,127 @@ fn storage_never_blocks_a_frame_thread() -> Outcome {
     Ok(())
 }
 
+/// A storage that keeps the value of `persist.lock_attempts` it was handed.
+struct AttemptsSeen {
+    inner: SharedStorage,
+    attempts: Arc<core::sync::atomic::AtomicU32>,
+}
+
+impl crate::persist::StorageBackend for AttemptsSeen {
+    fn begin(
+        &self,
+        op: crate::persist::StorageOp<'_>,
+        wake: crate::persist::StorageWake,
+    ) -> crate::persist::StorageStart {
+        self.inner.begin(op, wake)
+    }
+    fn take(&self, ticket: crate::persist::StorageTicket) -> Option<crate::persist::StorageResult> {
+        self.inner.take(ticket)
+    }
+    fn woken(&self, out: &mut dyn FnMut(crate::persist::StorageWake)) {
+        self.inner.woken(out);
+    }
+    fn answers_at_once(&self) -> bool {
+        self.inner.answers_at_once()
+    }
+    fn try_lock(
+        &self,
+        path: &StoragePath,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.inner.try_lock(path)
+    }
+    fn write_locked(
+        &self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<Option<crate::persist::StorageLock>, crate::persist::StorageError> {
+        self.inner.write_locked(path, bytes, sync)
+    }
+    fn create_locked(
+        &self,
+        path: &StoragePath,
+    ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
+        self.inner.create_locked(path)
+    }
+    fn set_lock_attempts(&self, attempts: u32) {
+        self.attempts
+            .store(attempts, core::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn lock_attempts_reach_the_storage() -> Outcome {
+    use core::sync::atomic::Ordering;
+    let attempts = Arc::new(core::sync::atomic::AtomicU32::new(0));
+    let mut values = settings();
+    values.persist_lock_attempts = 9;
+    let mut builder = RegistryBuilder::new(DIRECTORY, &values, host(true));
+    builder.with_storage(Box::new(AttemptsSeen {
+        inner: SharedStorage(Arc::new(MemoryStorage::new())),
+        attempts: Arc::clone(&attempts),
+    }));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    let registry = builder.freeze()?;
+    // Handed at the freeze, before the first lock the registry takes.
+    assert_eq!(attempts.load(Ordering::Relaxed), 9);
+    // A version that changes it hands it again; one that does not leaves it.
+    values.persist_lock_attempts = 2;
+    registry.apply_settings(&values, &crate::settings::CommandSettingsChanged::default());
+    assert_eq!(attempts.load(Ordering::Relaxed), 9);
+    registry.apply_settings(
+        &values,
+        &crate::settings::CommandSettingsChanged::default()
+            .with(crate::settings::SettingField::PersistLockAttempts),
+    );
+    assert_eq!(attempts.load(Ordering::Relaxed), 2);
+    Ok(())
+}
+
+#[test]
+fn script_validate_reads_its_path_in_a_job() -> Outcome {
+    let storage = Arc::new(MemoryStorage::new());
+    let registry = registry_on(&storage)?;
+    let runner = runner_of(&registry);
+    let path = StoragePath::parse("project:check.t3dds").ok_or("a path")?;
+    storage
+        .write(
+            &path,
+            b"{\"format\":\"t3dd.script.v1\",\"seed\":\"00000000000000a1\"}\n{\"call\":\"demo.set\",\"args\":{\"value\":\"x\"}}\n",
+        )
+        .map_err(|error| error.cause)?;
+    let mut source = interface();
+    // Neither a script nor a path: refused at once.
+    let refused = registry
+        .call(&mut source, CallRequest::json("script.validate", "{}"))
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(refused.error_code(), Some(codes::INVALID_ARGUMENTS));
+    // A path: the file is read in a job, never on the caller's thread.
+    let asked = registry
+        .call(
+            &mut source,
+            CallRequest::json("script.validate", r#"{"path":"project:check.t3dds"}"#),
+        )
+        .ready()
+        .ok_or("now")?;
+    assert_eq!(asked.status, Status::Pending, "{asked:?}");
+    while runner.run_once(&registry) > 0 {}
+    let answers = drain(&registry);
+    let ended = answers
+        .iter()
+        .find(|answer| answer.status != Status::Pending)
+        .ok_or("the end of the job")?;
+    assert_eq!(ended.status, Status::Done, "{ended:?}");
+    let errors = ended
+        .result_as::<crate::commands::ScriptErrors>()
+        .map(|result| result.errors.clone())
+        .ok_or("the errors")?;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].starts_with("2: "), "{errors:?}");
+    Ok(())
+}
+
 #[test]
 fn export_script_writes_its_path_through_a_job() -> Outcome {
     let storage = Arc::new(MemoryStorage::new());

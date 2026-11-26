@@ -22,7 +22,8 @@ use crate::record::{Script, ScriptLine, ScriptRun};
 use crate::registry::Registry;
 use crate::settings::LiveSettings;
 
-/// The first number of the replays `script.run` draws: above those a host draws itself.
+/// Fixed (structure): the first number of the replays `script.run` draws, the upper half of
+/// their numbers: below it, those a host draws itself.
 const SCRIPT_RUN_BASE: u32 = 1 << 31;
 
 /// The replays of `script.run` running, and the answers of their calls not yet read.
@@ -155,7 +156,7 @@ pub struct ScriptRunArgs {
     /// The script, `t3dd.script.v1`; or empty, and `path` names it.
     pub script: String,
     /// A logical path `root:relative` of the script, when `script` is empty.
-    #[reflect(length(0..=4096), path)]
+    #[reflect(length(0..=crate::commands::PATH_ARG_MAX_BYTES), path)]
     pub path: String,
     /// Stop at the first failed call; `script.stop_on_error` when absent.
     pub stop_on_error: Option<bool>,
@@ -377,7 +378,7 @@ pub(crate) fn script_run(
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExportArgs {
     /// The track; the main one when absent.
-    #[reflect(range(0..=65_535))]
+    #[reflect(range(0..=crate::commands::TRACK_ARG_MAX))]
     pub track: Option<u32>,
     /// The first step exported, included.
     #[reflect(range(0..=crate::commands::COUNTER_MAX))]
@@ -386,7 +387,7 @@ pub struct ExportArgs {
     #[reflect(range(0..=crate::commands::COUNTER_MAX))]
     pub to: Option<u64>,
     /// A logical path `root:relative` to write the script to; given back when absent.
-    #[reflect(length(1..=4096), path)]
+    #[reflect(length(1..=crate::commands::PATH_ARG_MAX_BYTES), path)]
     pub path: Option<String>,
 }
 

@@ -45,21 +45,48 @@ fn background_job_never_takes_frame_time() -> Outcome {
 fn job_pause_resume_keeps_progress() -> Outcome {
     let registry = registry()?;
     let runner = shared_runner(&registry);
+    let topics = [
+        registry.topic("job.paused").ok_or("job.paused")?,
+        registry.topic("job.resumed").ok_or("job.resumed")?,
+    ];
+    registry
+        .subscribe(crate::ids::SourceId::live(1), &topics)
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    // The topics of each event read so far, and the job each names.
+    let mut heard = |registry: &Registry| {
+        registry.sort_events(&mut sorter);
+        registry
+            .read_events(&topics, 0, 16)
+            .events
+            .iter()
+            .map(|event| (event.topic, event.payload[0]))
+            .collect::<Vec<_>>()
+    };
     let job = start(&registry)?;
+    let word = crate::events::handle_word(job.raw());
     runner.run_once(&registry);
     assert_eq!(registry.job_info(job).map(|info| info.stage), Some(1));
     registry.pause_job(job)?;
+    assert!(
+        heard(&registry).is_empty(),
+        "paused only once its step answers"
+    );
     runner.run_once(&registry);
     assert_eq!(
         registry.job_info(job).map(|info| info.state),
         Some(JobState::Paused)
     );
+    assert_eq!(heard(&registry), [(topics[0].0, word)]);
     assert_eq!(runner.run_once(&registry), 0);
     registry.resume_job(job)?;
+    assert_eq!(heard(&registry), [(topics[0].0, word), (topics[1].0, word)]);
     while runner.run_once(&registry) > 0 {}
     let info = registry.job_info(job).ok_or("kept")?;
     assert_eq!((info.state, info.stage), (JobState::Finished, 3));
     assert!(!registry.cancel_job(job)?, "an ended job does not stop");
+    // Each was said once.
+    assert_eq!(heard(&registry).len(), topics.len());
     Ok(())
 }
 
@@ -188,7 +215,7 @@ fn job_wait_answers_pending_then_once() -> Outcome {
         .ready()
         .ok_or("now")?;
     assert_eq!(first.status, Status::Pending, "{first:?}");
-    // The table of waits is bounded by `link.max_waiting_calls`.
+    // The table of waits is bounded by `command.max_waiting_calls`.
     let second = registry
         .call(&mut source, CallRequest::json("job.wait", &wait))
         .ready()
@@ -1016,7 +1043,7 @@ fn cancel_of_a_parked_job_touches_no_storage() -> Outcome {
 fn reserved_place_is_hidden_until_its_start() -> Outcome {
     let registry = registry()?;
     let _runner = shared_runner(&registry);
-    let place = registry.reserve_job()?;
+    let place = registry.reserve_job(MAIN)?;
     let id = place.id();
     // Neither listed nor known: a job that never started is not shown.
     assert!(registry.job_info(id).is_none());

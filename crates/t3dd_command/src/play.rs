@@ -5,7 +5,8 @@
 //! born and written without allocation afterwards.
 
 use t3dd_base::{
-    NameKey, PlayerId, Rate, RationalTime, StableId, TickIndex, Timecode, TimecodeFormat, TrackId,
+    MS_PER_SECOND, NS_PER_MS, NameKey, PlayerId, Rate, RationalTime, StableId, TickIndex, Timecode,
+    TimecodeFormat, TrackId,
 };
 
 use crate::ids::{CallOrigin, SourceId};
@@ -184,13 +185,47 @@ pub struct PlayLimits {
     pub seq_sources_per_player: u32,
 }
 
-/// The upper bound of the derived table of dated actions (`command.play.pending_capacity`).
-pub const PLAY_PENDING_CAPACITY_MAX: u32 = 1_048_576;
+/// Setting bound (command.play.pending_capacity): the largest table of dated actions of a
+/// track, where its rule stops.
+pub const PLAY_PENDING_CAPACITY_MOST: u32 = 1_048_576;
 
-/// Milliseconds in a second.
-const MS_PER_SECOND: u64 = 1000;
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
+/// Setting bound (command.play.max_per_second): one action per second.
+pub const PLAY_MAX_PER_SECOND_LEAST: u32 = 1;
+
+/// Setting bound (command.play.max_per_second): the most actions per second and per player.
+pub const PLAY_MAX_PER_SECOND_MOST: u32 = 100_000;
+
+/// Setting bound (command.play.max_per_tick): one action per step.
+pub const PLAY_MAX_PER_TICK_LEAST: u32 = 1;
+
+/// Setting bound (command.play.max_per_tick): the most actions per step and per player.
+pub const PLAY_MAX_PER_TICK_MOST: u32 = 4096;
+
+/// Setting bound (command.play.max_lead_ms): no lead, every action aims at the next step.
+pub const PLAY_MAX_LEAD_MS_LEAST: u32 = 0;
+
+/// Setting bound (command.play.max_lead_ms): two seconds ahead.
+pub const PLAY_MAX_LEAD_MS_MOST: u32 = 2000;
+
+/// Setting bound (command.play.max_players): a solo world.
+pub const PLAY_MAX_PLAYERS_LEAST: u32 = 1;
+
+/// Setting bound (command.play.max_players): the most players of a world.
+pub const PLAY_MAX_PLAYERS_MOST: u32 = 65_536;
+
+/// Setting bound (command.play.seq_sources_per_player): one source per player.
+pub const PLAY_SEQ_SOURCES_PER_PLAYER_LEAST: u32 = 1;
+
+/// Setting bound (command.play.seq_sources_per_player): the most sources per player.
+pub const PLAY_SEQ_SOURCES_PER_PLAYER_MOST: u32 = 64;
+
+/// Setting bound (command.play.pair_queue_capacity): the largest lane of a pair; its rule
+/// stops there.
+pub const PLAY_PAIR_QUEUE_CAPACITY_MOST: u32 = 1_048_576;
+
+/// Setting bound (command.play.log_capacity): the largest journal of a track; its rule stops
+/// there.
+pub const PLAY_LOG_CAPACITY_MOST: u32 = 1_048_576;
 
 impl PlayLimits {
     /// The rules of the settings: `max_per_tick` = ⌈max_per_second ÷ steps per second⌉, at
@@ -211,8 +246,8 @@ impl PlayLimits {
             max_lead_ms: defaults::PLAY_MAX_LEAD_MS,
             late_policy: LatePolicy::ApplyNow,
             max_players: defaults::PLAY_MAX_PLAYERS,
-            pending_capacity: u32::try_from(pending.min(u64::from(PLAY_PENDING_CAPACITY_MAX)))
-                .unwrap_or(PLAY_PENDING_CAPACITY_MAX),
+            pending_capacity: u32::try_from(pending.min(u64::from(PLAY_PENDING_CAPACITY_MOST)))
+                .unwrap_or(PLAY_PENDING_CAPACITY_MOST),
             seq_sources_per_player: defaults::PLAY_SEQ_SOURCES_PER_PLAYER,
         }
     }
@@ -226,8 +261,9 @@ impl PlayLimits {
     }
 }
 
-/// The numbers of a fixed window of duplicates: one word per (player, source).
-pub const DUPLICATE_WINDOW: u32 = 64;
+/// Fixed (structure): the numbers of a fixed window of duplicates, the bits of one word per
+/// (player, source), read and written once at node 1.
+pub const DUPLICATE_WINDOW: u32 = u64::BITS;
 
 /// The window of duplicates of one source of one player.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -570,7 +606,7 @@ pub(crate) struct PublishedPlayers {
 }
 
 /// Bits in a word of the published players.
-const WORD_BITS: u32 = 64;
+const WORD_BITS: u32 = u64::BITS;
 
 impl PublishedPlayers {
     pub(crate) fn new(max_players: u32) -> Self {

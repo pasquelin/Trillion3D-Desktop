@@ -19,9 +19,17 @@ use crate::registry::{Registry, capacity};
 use crate::settings::LiveSettings;
 use std::sync::Mutex;
 
-/// The words of the payload of an event: what is large is read by a command, the event
-/// carries its identifier.
+/// Fixed (format): the words of the payload of an event: what is large is read by a
+/// command, the event carries its identifier.
 pub const EVENT_PAYLOAD_WORDS: usize = 6;
+
+/// Fixed (format): the words of the record of an event before its payload: its number, its
+/// topic, track and call, its step, its source.
+const EVENT_HEADER_WORDS: usize = 4;
+
+/// Fixed (format): the words of the payload of `job.progress` and `job.finished` after the
+/// job: its ratio and its stage, or its state.
+const JOB_EVENT_WORDS: usize = 2;
 
 /// The rank of a topic in the registry.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -50,7 +58,7 @@ pub struct EventRecord {
 }
 
 impl FixedRecord for EventRecord {
-    const WORDS: usize = 4 + EVENT_PAYLOAD_WORDS;
+    const WORDS: usize = EVENT_HEADER_WORDS + EVENT_PAYLOAD_WORDS;
 
     fn to_words(&self, out: &mut [u64]) {
         out[0] = self.seq;
@@ -59,12 +67,12 @@ impl FixedRecord for EventRecord {
             | u64::from(self.invocation.1);
         out[2] = self.tick;
         out[3] = self.invocation.0;
-        out[4..4 + EVENT_PAYLOAD_WORDS].copy_from_slice(&self.payload);
+        out[EVENT_HEADER_WORDS..Self::WORDS].copy_from_slice(&self.payload);
     }
 
     fn from_words(words: &[u64]) -> Self {
         let mut payload = [0; EVENT_PAYLOAD_WORDS];
-        payload.copy_from_slice(&words[4..4 + EVENT_PAYLOAD_WORDS]);
+        payload.copy_from_slice(&words[EVENT_HEADER_WORDS..Self::WORDS]);
         Self {
             seq: words[0],
             topic: u16::try_from(words[1] >> 48).unwrap_or(0),
@@ -145,7 +153,7 @@ fn ring_cursor(reader: &RingReader<EventRecord>, after: u64) -> u64 {
     let (mut low, mut high) = (newest.saturating_sub(capacity).max(1), newest + 1);
     // The first number of the ring whose event is numbered after `after`, in `low..high`.
     while low < high {
-        let middle = low + (high - low) / 2;
+        let middle = low.midpoint(high);
         match reader.get(middle) {
             t3dd_collections::RingRead::Record(record) if record.seq > after => high = middle,
             t3dd_collections::RingRead::Record(_) | t3dd_collections::RingRead::Overwritten => {
@@ -230,11 +238,15 @@ pub(crate) enum CoreTopic {
     PlayerRemoved,
     /// `event.gap {topic, lost}`.
     Gap,
+    /// `job.paused {job}`.
+    JobPaused,
+    /// `job.resumed {job}`.
+    JobResumed,
 }
 
 impl CoreTopic {
-    /// Every one, by rank.
-    pub(crate) const ALL: [CoreTopic; 9] = [
+    /// Fixed (structure): every one, by rank, the length of the table of their topics.
+    pub(crate) const ALL: [CoreTopic; 11] = [
         Self::CatalogChanged,
         Self::Applied,
         Self::ConfirmationRequested,
@@ -244,6 +256,8 @@ impl CoreTopic {
         Self::PlayerAdded,
         Self::PlayerRemoved,
         Self::Gap,
+        Self::JobPaused,
+        Self::JobResumed,
     ];
 
     /// The name of the topic.
@@ -258,6 +272,8 @@ impl CoreTopic {
             Self::PlayerAdded => "play.player.added",
             Self::PlayerRemoved => "play.player.removed",
             Self::Gap => "event.gap",
+            Self::JobPaused => "job.paused",
+            Self::JobResumed => "job.resumed",
         }
     }
 }
@@ -309,8 +325,8 @@ impl Registry {
     /// `command.catalog_changed {fingerprint, generation}`, the fingerprint by its first
     /// eight bytes. Called at the exchange, while this one still serves.
     pub fn announce_replacement(&self, next: &Registry) {
-        let mut head = [0_u8; 8];
-        head.copy_from_slice(&next.fingerprint().0[..8]);
+        let mut head = [0_u8; size_of::<u64>()];
+        head.copy_from_slice(&next.fingerprint().0[..size_of::<u64>()]);
         self.emit_core(
             CoreTopic::CatalogChanged,
             crate::gate::MAIN_TRACK,
@@ -405,7 +421,7 @@ impl Registry {
         job: crate::ids::JobId,
         invocation: InvocationId,
         track: TrackId,
-        words: [u64; 2],
+        words: [u64; JOB_EVENT_WORDS],
     ) {
         let topic = if finished {
             self.events.core.job_finished

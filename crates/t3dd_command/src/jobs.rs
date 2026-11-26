@@ -8,7 +8,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::num::NonZeroU32;
 
-use t3dd_base::{RawHandle, TrackId};
+use t3dd_base::{NS_PER_MS, RawHandle, TickIndex, TrackId};
 use t3dd_collections::BoundedQueue;
 use t3dd_reflect::Reflect;
 
@@ -17,13 +17,14 @@ use crate::context::{CallSite, ControlCtx, DestroyCtx, JobCtx, ObserveCtx, Persi
 use crate::decl::{CommandDecl, Entry, JobPriority, JobStep};
 use crate::envelope::{Envelope, Status, Warnings};
 use crate::error::{CommandError, built};
+use crate::events::CoreTopic;
 use crate::ids::{InvocationId, JobId};
 use crate::persist::{
     self, FileWrite, PersistOptions, StorageCalls, StorageLog, StoragePath, StorageRoot,
     StorageWake,
 };
 use crate::registry::Registry;
-use crate::settings::{LiveSettings, NS_PER_MS};
+use crate::settings::{LiveSettings, PERMILLE_WHOLE};
 
 /// The state of a job, as `job.status` reads it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -119,12 +120,13 @@ impl JobSlot {
     }
 }
 
-/// The word of a place being taken: its generation changes before it shows `Running`, so
-/// that an old handle never reads the new job.
+/// Fixed (structure): the word of a place being taken, past the words of the states: its
+/// generation changes before it shows `Running`, so that an old handle never reads the new
+/// job.
 const CLAIMING: u8 = 7;
 
-/// The word of a place reserved for a job not yet started: neither free nor a job, read as
-/// unknown by `job.list` and `job.status` until the start.
+/// Fixed (structure): the word of a place reserved for a job not yet started: neither free
+/// nor a job, read as unknown by `job.list` and `job.status` until the start.
 const RESERVED: u8 = 8;
 
 /// The table of jobs: fixed places, a state word each.
@@ -579,7 +581,7 @@ struct PreparedWaitWord(AtomicU64);
 const WAIT_PENDING: u64 = 0;
 /// The deadline was answered by `pending`: the caller waits no more.
 const WAIT_ANSWERED: u64 = 1;
-/// The call ended: its final envelope goes out.
+/// Fixed (structure): the call ended: its final envelope goes out.
 const WAIT_OVER: u64 = 2;
 
 /// What the deadline of a wait on a prepared command answers.
@@ -751,9 +753,16 @@ fn folder_lock_path(token: &str) -> Result<StoragePath, CommandError> {
         .ok_or_else(|| built(codes::INVALID_ARGUMENTS, name))
 }
 
-/// Whether `token` is the token of a folder: 32 hexadecimal digits.
+/// Fixed (format): the hexadecimal digits of the token of a folder of checkpoints, a number
+/// of 128 bits written whole, two digits per byte.
+const FOLDER_TOKEN_DIGITS: usize = 2 * size_of::<u128>();
+
+/// Fixed (format): what ends the header of a checkpoint, before its state.
+const CHECKPOINT_HEADER_END: &[u8] = b"\n\n";
+
+/// Whether `token` is the token of a folder: `FOLDER_TOKEN_DIGITS` hexadecimal digits.
 fn is_folder_token(token: &str) -> bool {
-    token.len() == 32 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+    token.len() == FOLDER_TOKEN_DIGITS && token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The number a token of a folder writes: `None` when it is not one.
@@ -955,7 +964,7 @@ impl Registry {
         decl: &'static CommandDecl,
         resumed: (u32, Vec<u8>),
     ) {
-        match self.reserve_job() {
+        match self.reserve_job(envelope.track) {
             Ok(place) => {
                 // Refused, the envelope says why; the state given back has nothing to keep.
                 let _given_back = self.launch_reserved(envelope, decl, place, resumed);
@@ -965,8 +974,8 @@ impl Registry {
     }
 
     /// Takes the place of a job before it starts, hidden until then: refused when nothing
-    /// runs jobs or the table is full (`busy`).
-    pub(crate) fn reserve_job(&self) -> Result<ReservedPlace, CommandError> {
+    /// runs jobs or the table is full (`busy`, with the delay of the call's `track`).
+    pub(crate) fn reserve_job(&self, track: TrackId) -> Result<ReservedPlace, CommandError> {
         if self.runner.get().is_none() {
             return Err(Registry::no_runner());
         }
@@ -975,7 +984,7 @@ impl Registry {
         self.jobs
             .claim(kept, max_running)
             .map(ReservedPlace::reserved)
-            .ok_or_else(|| self.busy())
+            .ok_or_else(|| self.busy(track))
     }
 
     /// Gives back the place a call took for a job it did not start.
@@ -1111,7 +1120,7 @@ impl Registry {
         envelope: &mut Envelope,
         decl: &'static CommandDecl,
     ) -> Option<ReadyPrepared> {
-        let place = match self.reserve_job() {
+        let place = match self.reserve_job(envelope.track) {
             Ok(place) => place,
             Err(error) => {
                 envelope.fail(error);
@@ -1188,6 +1197,7 @@ impl Registry {
         }
         if slot.pause.load(Ordering::Acquire) {
             slot.state.store(JobState::Paused as u8, Ordering::Release);
+            self.job_paused_or_resumed(CoreTopic::JobPaused, &task.control);
             return self.park(slot, task, true);
         }
         let (Some(args), Some(mut result)) =
@@ -1396,6 +1406,7 @@ impl Registry {
         {
             if resumed {
                 slot.state.store(JobState::Running as u8, Ordering::Release);
+                self.job_paused_or_resumed(CoreTopic::JobResumed, &task.control);
             }
             return JobPoll::Continue(task);
         }
@@ -1671,15 +1682,32 @@ impl Registry {
         Ok(JobState::from_word(slot.state.load(Ordering::Acquire)))
     }
 
-    /// Resumes a paused job.
+    /// Resumes a paused job: `job.resumed` when it had paused.
     pub fn resume_job(&self, id: JobId) -> Result<JobState, CommandError> {
         let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
         slot.pause.store(false, Ordering::Release);
         if let Some(task) = slot.parked.pop() {
+            let paused =
+                JobState::from_word(slot.state.load(Ordering::Acquire)) == JobState::Paused;
             slot.state.store(JobState::Running as u8, Ordering::Release);
+            if paused {
+                self.job_paused_or_resumed(CoreTopic::JobResumed, &task.control);
+            }
             self.spawn_or_fail(slot, task);
         }
         Ok(JobState::from_word(slot.state.load(Ordering::Acquire)))
+    }
+
+    /// `job.paused {job}` or `job.resumed {job}`, under the call that started the job, on
+    /// its track: one atomic read when nobody listens.
+    fn job_paused_or_resumed(&self, topic: CoreTopic, control: &JobControl) {
+        self.emit_core(
+            topic,
+            control.track,
+            TickIndex(0),
+            control.invocation,
+            [crate::events::handle_word(control.id.raw())],
+        );
     }
 
     /// The path of the checkpoint of the job `id` born at `born`: in the folder of this
@@ -2343,7 +2371,9 @@ impl Registry {
         path: &StoragePath,
         mut bytes: Vec<u8>,
     ) -> Option<(Checkpoint, String, Vec<u8>)> {
-        let split = bytes.windows(2).position(|pair| pair == b"\n\n")?;
+        let split = bytes
+            .windows(CHECKPOINT_HEADER_END.len())
+            .position(|pair| pair == CHECKPOINT_HEADER_END)?;
         let header = String::from_utf8_lossy(&bytes[..split]);
         let mut lines = header.lines();
         if lines.next() != Some(CHECKPOINT_FORMAT) {
@@ -2369,7 +2399,7 @@ impl Registry {
         let stale = catalog != self.fingerprint().to_string()
             || project != format!("{:016x}", self.host.project_fingerprint);
         // What follows the header is the state: kept in place, never copied.
-        bytes.drain(..split + 2);
+        bytes.drain(..split + CHECKPOINT_HEADER_END.len());
         Some((
             Checkpoint {
                 path: path.clone(),
@@ -2437,7 +2467,7 @@ impl Registry {
             spawned.marked = Some(path.clone());
         }
         if spawned.resume == ResumeStep::Start {
-            spawned.resume = ResumeStep::Reserved(self.reserve_job()?);
+            spawned.resume = ResumeStep::Reserved(self.reserve_job(envelope.track)?);
         }
         let (decl, stage, state) = self.ready_to_resume(files, path, envelope)?;
         if let ResumeStep::Reserved(_) = spawned.resume {
@@ -2774,7 +2804,7 @@ impl Registry {
     }
 
     /// Registers a wait of `source`: `false` when its table is full
-    /// (`link.max_waiting_calls`).
+    /// (`command.max_waiting_calls`).
     pub(crate) fn register_wait(
         &self,
         source: &mut crate::endpoint::CallSource,
@@ -2846,8 +2876,8 @@ impl Registry {
     }
 }
 
-/// Thousandths of a finished job.
-const PERMILLE_DONE: u32 = 1000;
+/// Thousandths of a finished job: the whole of it.
+const PERMILLE_DONE: u32 = PERMILLE_WHOLE;
 
 /// The error of a job unknown, or whose place was reused.
 pub(crate) fn unknown_job() -> CommandError {

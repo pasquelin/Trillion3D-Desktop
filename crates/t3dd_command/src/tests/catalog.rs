@@ -424,7 +424,7 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
 
 #[cfg(feature = "paired-tracks")]
 #[test]
-fn pair_queue_refuses_non_input_and_full_applies_nowhere() -> Outcome {
+fn pair_queue_input_full_and_slot() -> Outcome {
     let registry = registry()?;
     let (mut queue, mut consumer) = crate::pair_queue::PairQueue::new(&registry, 1);
     let tool = registry.find("demo.set").ok_or("a tool")?;

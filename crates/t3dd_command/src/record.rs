@@ -25,6 +25,12 @@ pub const SCRIPT_FORMAT: &str = "t3dd.script.v1";
 /// stamp bit.
 const PASS_MAX: u64 = u64::MAX >> 1;
 
+/// Fixed (format): the line of the first call of a script, after its header.
+const FIRST_CALL_LINE: usize = 2;
+
+/// Fixed (format): the words of the fixed record of one applied call.
+const CALL_RECORD_WORDS: usize = 9;
+
 /// The fixed record of one applied call: no size that varies, no reference.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct CallRecordEntry {
@@ -100,7 +106,7 @@ impl CallRecordEntry {
 }
 
 impl FixedRecord for CallRecordEntry {
-    const WORDS: usize = 9;
+    const WORDS: usize = CALL_RECORD_WORDS;
 
     fn to_words(&self, out: &mut [u64]) {
         out[0] = self.source;
@@ -471,7 +477,11 @@ fn page_of(
 impl Registry {
     /// Exports the calls of `source` on `track` as a script, with their arguments from the
     /// journal of the source; arguments lost to the turning of the journal are said, and so
-    /// are the calls the ring of the record lost (the number given with the script).
+    /// are the calls the rings of the record lost (the number given with the script). On the
+    /// main track, the global commands of the source (applied at node S2, read from the
+    /// global record) are merged with the calls of the track in the order they applied: a
+    /// boundary, then the passes of node S2 for the step it began, by their number, each in
+    /// its ranks.
     pub fn export_script(
         &self,
         source: &CallSource,
@@ -490,8 +500,17 @@ impl Registry {
             lines: Vec::new(),
         };
         let page = self.calls_page(track, 0, usize::MAX);
+        let global = if track == crate::gate::MAIN_TRACK {
+            self.global_calls_page(0, usize::MAX)
+        } else {
+            CallsPage::empty(0)
+        };
+        let mut calls: Vec<&CallRecordEntry> = page.calls.iter().chain(&global.calls).collect();
+        // The boundary of a track writes its calls with the pass 0, before the passes of node
+        // S2 for its step, numbered from 1.
+        calls.sort_by_key(|call| (call.tick, call.pass, call.rank));
         let mut first = None;
-        for call in &page.calls {
+        for call in calls {
             if SourceId::from_word(call.source) != source.id()
                 || steps.0.is_some_and(|from| call.tick < from)
                 || steps.1.is_some_and(|to| call.tick > to)
@@ -526,18 +545,19 @@ impl Registry {
                     source: SourceId::from_word(call.stamp_source),
                     seq: call.stamp_seq,
                 }),
-                line: script.lines.len() + 2,
+                line: script.lines.len() + FIRST_CALL_LINE,
             }));
         }
-        // The calls the ring lost are no newer than the oldest call it keeps, and several
-        // calls share a step: only from a step after that one is none of them in the range
-        // asked.
-        let oldest = page.calls.first().map(|call| call.tick);
-        let lost = match (steps.0, oldest) {
-            (Some(from), Some(oldest)) if from > oldest => 0,
-            _ => page.missed,
+        // The calls a ring lost are no newer than the oldest call it keeps, and several calls
+        // share a step: only from a step after that one is none of them in the range asked.
+        let lost = |page: &CallsPage| {
+            let oldest = page.calls.first().map(|call| call.tick);
+            match (steps.0, oldest) {
+                (Some(from), Some(oldest)) if from > oldest => 0,
+                _ => page.missed,
+            }
         };
-        Ok((script, lost))
+        Ok((script, lost(&page).saturating_add(lost(&global))))
     }
 
     /// Validates a script before any execution: a command of an absent module, an unknown

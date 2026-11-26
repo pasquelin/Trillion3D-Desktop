@@ -7,7 +7,9 @@
 use std::io;
 
 use serde::ser::{Serialize, SerializeMap, Serializer};
-use t3dd_base::{ArgValue, BuiltDetail, ErrorCode, NameLookup, TickIndex, TrackId};
+use t3dd_base::{
+    ArgValue, BuildSetting, BuiltDetail, ErrorCode, NameLookup, TickIndex, TrackId, build_setting,
+};
 use t3dd_collections::{InlineVec, NameId, name_text};
 use t3dd_reflect::{Reflect, ValueToSerde, write_path_names};
 
@@ -20,9 +22,30 @@ use crate::registry::Registry;
 /// The identifier of the format of the envelope.
 pub const RESULT_FORMAT: &str = "t3dd.result.v1";
 
-/// The most warnings an envelope carries: a fixed record, so that a warning at the boundary
+/// Setting default (command.envelope.max_warnings): the warnings a call gives in full, those
+/// past them counted.
+pub const MAX_WARNINGS_DEFAULT: u64 = 4;
+
+/// Setting bound (command.envelope.max_warnings): one warning in full.
+pub const MAX_WARNINGS_LEAST: u64 = 1;
+
+/// Setting bound (command.envelope.max_warnings): the most warnings in full.
+pub const MAX_WARNINGS_MOST: u64 = 16;
+
+/// The build setting `command.envelope.max_warnings`, read once, at compile time: the
+/// length of the fixed record of the warnings.
+pub const MAX_WARNINGS_SETTING: BuildSetting = build_setting!(
+    "command.envelope.max_warnings",
+    "T3DD_COMMAND_ENVELOPE_MAX_WARNINGS",
+    MAX_WARNINGS_DEFAULT,
+    MAX_WARNINGS_LEAST,
+    MAX_WARNINGS_MOST
+);
+
+/// The most warnings an envelope carries, as this build was compiled
+/// (`command.envelope.max_warnings`): a fixed record, so that a warning at the boundary
 /// allocates nothing. A warning past it is dropped and counted (`warnings_dropped`).
-pub const WARNINGS_MAX: usize = 4;
+pub const WARNINGS_MAX: usize = MAX_WARNINGS_SETTING.value_usize();
 
 /// What became of a call.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -524,9 +547,12 @@ impl Serialize for WarningsJson<'_> {
 /// The step a call pushed, named.
 struct UndoJson(UndoRef);
 
+/// Fixed (format): the entries of the step a call pushed, `document` and `step`.
+const UNDO_JSON_ENTRIES: usize = 2;
+
 impl Serialize for UndoJson {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut map = serializer.serialize_map(Some(2))?;
+        let mut map = serializer.serialize_map(Some(UNDO_JSON_ENTRIES))?;
         map.serialize_entry("document", &self.0.document.to_string())?;
         map.serialize_entry("step", &self.0.step.0)?;
         map.end()
@@ -684,5 +710,35 @@ impl Serialize for DetailJson<'_> {
             BuiltDetail::Text(text) => serializer.serialize_str(text),
             BuiltDetail::Texts(texts) => texts.serialize(serializer),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warnings_kept_follow_their_build_setting() {
+        assert_eq!(MAX_WARNINGS_SETTING.key(), "command.envelope.max_warnings");
+        assert_eq!(
+            MAX_WARNINGS_SETTING.variable(),
+            "T3DD_COMMAND_ENVELOPE_MAX_WARNINGS"
+        );
+        assert_eq!(MAX_WARNINGS_SETTING.default(), MAX_WARNINGS_DEFAULT);
+        assert_eq!(
+            MAX_WARNINGS_SETTING.bounds(),
+            (MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST)
+        );
+        assert_eq!(
+            u64::try_from(WARNINGS_MAX).ok(),
+            Some(MAX_WARNINGS_SETTING.value())
+        );
+        // As many warnings as the build keeps are kept, the next ones counted.
+        let mut warnings = Warnings::default();
+        for code in crate::codes::ALL.iter().take(WARNINGS_MAX + 2) {
+            warnings.push(**code);
+        }
+        assert_eq!(warnings.codes().len(), WARNINGS_MAX);
+        assert_eq!(warnings.dropped(), 2);
     }
 }

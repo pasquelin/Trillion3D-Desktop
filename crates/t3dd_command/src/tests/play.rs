@@ -490,6 +490,79 @@ fn sequence_dated_command_needs_its_base() -> Outcome {
     Ok(())
 }
 
+/// The time of a sequence of test, which starts with the track: each step covers its own
+/// span of the sequence, counted at the rate of the steps.
+struct TestSequence(TimeBaseName, t3dd_base::StableId);
+
+impl TimeBase for TestSequence {
+    fn name(&self) -> TimeBaseName {
+        self.0
+    }
+    fn timecode_format(&self) -> Option<t3dd_base::TimecodeFormat> {
+        None
+    }
+    fn rate(&self) -> Rate {
+        Rate::whole(STEPS_PER_SECOND)
+    }
+    fn span_of_step(&self, step: TickIndex) -> Option<(RationalTime, RationalTime)> {
+        let at = |index: u64| {
+            RationalTime::new(
+                i64::try_from(index).unwrap_or(i64::MAX),
+                Rate::whole(STEPS_PER_SECOND),
+            )
+        };
+        Some((at(step.0), at(step.0 + 1)))
+    }
+    fn sequence(&self) -> Option<t3dd_base::StableId> {
+        Some(self.1)
+    }
+}
+
+#[test]
+fn sequence_dated_command_applied_at_its_step() -> Outcome {
+    let sequence = t3dd_base::StableId::from_parts(1, 2);
+    let name = base_name("cutscene")?;
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_time_base(Box::new(TestSequence(name, sequence)))
+    })?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    // Three images at 24 per second, 0.125 s into the sequence: the step that begins then,
+    // at the rate of the track, holds it.
+    let at = RationalTime::new(3, Rate::whole(24));
+    let date = DateTarget::SequenceTime { sequence, at };
+    let ticket = registry.call(
+        &mut ui,
+        CallRequest::json("demo.move", "{\"dx\":1}").at(date),
+    );
+    assert!(
+        matches!(ticket, CallTicket::Queued(_)),
+        "queued for its step"
+    );
+    let base = TestSequence(name, sequence);
+    let expected = (0..1000)
+        .find(|step| {
+            base.span_of_step(TickIndex(*step))
+                .is_some_and(|(start, end)| start <= at && at < end)
+        })
+        .ok_or("a step holds the instant")?;
+    assert!(expected > 1, "a step after the next one");
+    let mut applied = Vec::new();
+    while track.tick <= expected + 1 {
+        track.step(&registry);
+        applied.extend(drain(&registry));
+    }
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].status, Status::Done, "{:?}", applied[0]);
+    assert_eq!(
+        applied[0].applied_at_tick,
+        Some(TickIndex(expected)),
+        "{:?}",
+        applied[0]
+    );
+    Ok(())
+}
+
 #[test]
 fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
     let registry = registry()?;

@@ -16,165 +16,293 @@
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::path::PathBuf;
 
-/// The defaults of the settings, each with its reason in the table of §9.4.
+use t3dd_base::{KIB, NS_PER_MS, NS_PER_SECOND, PERMILLE};
+
+/// Fixed (math): thousandths in a whole, `t3dd_base::PERMILLE` in the width of the settings
+/// written per mille; the assertion makes the cast exact, at compile time.
+pub(crate) const PERMILLE_WHOLE: u32 = {
+    assert!(PERMILLE <= u32::MAX as u64);
+    PERMILLE as u32
+};
+
+/// Fixed (math): bytes in a kibibyte, `t3dd_base::KIB` in the width of a length in memory;
+/// the assertion makes the cast exact, at compile time.
+const KIB_BYTES: usize = {
+    assert!(KIB <= usize::MAX as u64);
+    KIB as usize
+};
+
+/// The defaults of the settings, each written once, with its reason in the table of §9.4: the
+/// declaration of the facade (`CommandCoreSettings`) names these constants, never a copy
+/// (docs/design/reglages.md, amendment 19 point 7). None depends on the machine.
 pub mod defaults {
-    /// `link.max_waiting_calls`: a few dozen agents, each with a few waits.
+    use t3dd_base::MIB;
+
+    /// Setting default (command.max_waiting_calls): a few dozen agents, each with a few
+    /// waits, per source.
     pub const MAX_WAITING_CALLS: u32 = 256;
-    /// `command.boundary_budget_permille`: 3 % of a step, 97 % left to the systems.
+    /// Setting default (command.boundary_budget_permille): 3 % of a step, 97 % left to the
+    /// systems.
     pub const BOUNDARY_BUDGET_PERMILLE: u32 = 30;
-    /// `command.inbound_capacity`: a burst of an agent of a few hundred calls fits.
+    /// Setting default (command.inbound_capacity): a burst of an agent of a few hundred calls
+    /// fits.
     pub const INBOUND_CAPACITY: u32 = 1024;
-    /// `command.outbound_capacity`: it only sets how often envelopes wait, never the
-    /// correctness.
+    /// Setting default (command.outbound_capacity): it only sets how often envelopes wait,
+    /// never the correctness.
     pub const OUTBOUND_CAPACITY: u32 = 1024;
-    /// `command.busy_retry_permille`: a place frees at the next boundary at the latest.
-    pub const BUSY_RETRY_PERMILLE: u32 = 1000;
-    /// `command.play.max_per_second`: several devices and continuous inputs of an honest
-    /// player.
+    /// Setting default (command.busy_retry_permille): a place frees at the next boundary at
+    /// the latest, one step.
+    pub const BUSY_RETRY_PERMILLE: u32 = super::PERMILLE_WHOLE;
+    /// Setting default (command.play.max_per_second): several devices and continuous inputs
+    /// of an honest player.
     pub const PLAY_MAX_PER_SECOND: u32 = 600;
-    /// `command.play.max_lead_ms`: a round trip of 200 ms and its margin.
+    /// Setting default (command.play.max_lead_ms): a round trip of 200 ms and its margin.
     pub const PLAY_MAX_LEAD_MS: u32 = 250;
-    /// `command.play.max_players`: split screen, local tests, a channel of a shooter.
+    /// Setting default (command.play.max_players): split screen, local tests, a channel of a
+    /// shooter.
     pub const PLAY_MAX_PLAYERS: u32 = 64;
-    /// `command.play.seq_sources_per_player`: a connection, a replay, two in reserve.
+    /// Setting default (command.play.seq_sources_per_player): a connection, a replay, two in
+    /// reserve.
     pub const PLAY_SEQ_SOURCES_PER_PLAYER: u32 = 4;
-    /// `command.suggestions`: enough for a typo, little for the context of an agent.
+    /// Setting default (command.suggestions): enough for a typo, little for the context of an
+    /// agent.
     pub const SUGGESTIONS: u32 = 3;
-    /// `command.batch_max_steps`: a batch applies at one boundary.
+    /// Setting default (command.batch_max_steps): a batch applies at one boundary.
     pub const BATCH_MAX_STEPS: u32 = 1000;
-    /// `command.list_limit`: a page of the index under 10 KiB.
+    /// Setting default (command.list_limit): a page of the index under 10 KiB.
     pub const LIST_LIMIT: u32 = 100;
-    /// `command.list_limit_max`: an answer under 100 KiB.
+    /// Setting default (command.list_limit_max): an answer under 100 KiB.
     pub const LIST_LIMIT_MAX: u32 = 1000;
-    /// `job.wait_max_ms`: a wait under a transport delay of 60 s.
+    /// Setting default (job.wait_max_ms): a wait under a transport delay of 60 s.
     pub const JOB_WAIT_MAX_MS: u32 = 50_000;
-    /// `job.finished_kept`: an agent coming back late reads the end.
+    /// Setting default (job.finished_kept): an agent coming back late reads the end.
     pub const JOB_FINISHED_KEPT: u32 = 20;
-    /// `job.max_running`: as many jobs as calls a track holds, so that a burst of jobs
-    /// finds its places.
+    /// Setting default (job.max_running): as many jobs as calls a track holds, so that a
+    /// burst of jobs finds its places.
     pub const JOB_MAX_RUNNING: u32 = INBOUND_CAPACITY;
-    /// `job.checkpoint_kept`: the last cut renders, without filling the disk.
+    /// Setting default (job.checkpoint_kept): the last cut renders, without filling the
+    /// disk.
     pub const JOB_CHECKPOINT_KEPT: u32 = 4;
-    /// `event.ring_capacity`: a few seconds of a frequent topic.
+    /// Setting default (event.ring_capacity): a few seconds of a frequent topic.
     pub const EVENT_RING_CAPACITY: u32 = 1024;
-    /// `event.max_subscriptions`.
+    /// Setting default (event.max_subscriptions): a few subscriptions per client.
     pub const EVENT_MAX_SUBSCRIPTIONS: u32 = 64;
-    /// `event.read_limit`: a few seconds of a frequent topic per read.
+    /// Setting default (event.read_limit): a few seconds of a frequent topic per read.
     pub const EVENT_READ_LIMIT: u32 = 256;
-    /// `event.read_limit_max`: a default ring in four reads.
+    /// Setting default (event.read_limit_max): a default ring in four reads.
     pub const EVENT_READ_LIMIT_MAX: u32 = 4096;
-    /// `event.read_wait_max_ms`: as `job.wait_max_ms`.
+    /// Setting default (event.read_wait_max_ms): as `job.wait_max_ms`.
     pub const EVENT_READ_WAIT_MAX_MS: u32 = 50_000;
-    /// `confirmation.ttl_ms`: the time a person reads a plan and answers.
+    /// Setting default (confirmation.ttl_ms): the time a person reads a plan and answers.
     pub const CONFIRMATION_TTL_MS: u32 = 300_000;
-    /// `confirmation.max_pending`: a person decides a few requests at a time.
+    /// Setting default (confirmation.max_pending): a person decides a few requests at a time.
     pub const CONFIRMATION_MAX_PENDING: u32 = 16;
-    /// `gesture.max_duration_ms`: ten minutes cover an interrupted input.
+    /// Setting default (gesture.max_duration_ms): ten minutes cover an interrupted input.
     pub const GESTURE_MAX_DURATION_MS: u32 = 600_000;
-    /// `gesture.max_open`: a person holds one gesture at a time, and a margin.
+    /// Setting default (gesture.max_open): a person holds one gesture at a time, and a
+    /// margin.
     pub const GESTURE_MAX_OPEN: u32 = 8;
-    /// `history.max_steps`.
+    /// Setting default (history.max_steps): the true bound is in bytes.
     pub const HISTORY_MAX_STEPS: u32 = 1000;
-    /// `history.max_bytes`: 64 MiB per document.
-    pub const HISTORY_MAX_BYTES: u64 = 64 << 20;
-    /// The share of the memory allowed to the process that every history may take
-    /// (`history.max_total_bytes`, derived): an eighth.
+    /// Setting default (history.max_bytes): 64 MiB per document.
+    pub const HISTORY_MAX_BYTES: u64 = 64 * MIB;
+    /// Setting default (history.max_total_bytes): the factor of its rule, the share of the
+    /// memory allowed to the process that every history may take, an eighth, so that the
+    /// history never takes the room of the world on a small machine.
     pub const HISTORY_TOTAL_SHARE_DIVISOR: u64 = 8;
-    /// The lower bound of `history.max_total_bytes`: 4 MiB.
-    pub const HISTORY_TOTAL_MIN_BYTES: u64 = 4 << 20;
-    /// `session.calls_capacity`.
+    /// Setting default (session.calls_capacity): the calls of a session of an agent.
     pub const SESSION_CALLS_CAPACITY: u32 = 4096;
-    /// `session.args_log_bytes`: 4 096 calls of 1 KiB.
-    pub const SESSION_ARGS_LOG_BYTES: u64 = 4 << 20;
-    /// `persist.backups_kept`: a few successive writes of one file.
+    /// Setting default (session.args_log_bytes): 4 096 calls of 1 KiB.
+    pub const SESSION_ARGS_LOG_BYTES: u64 = 4 * MIB;
+    /// Setting default (persist.backups_kept): a few successive writes of one file.
     pub const PERSIST_BACKUPS_KEPT: u32 = 5;
-    /// `script.stop_on_error`.
+    /// Setting default (persist.lock_attempts): the attempts of a file made aside against a
+    /// race between two writers.
+    pub const PERSIST_LOCK_ATTEMPTS: u32 = 4;
+    /// Setting default (script.stop_on_error): a replay stops at its first failure.
     pub const SCRIPT_STOP_ON_ERROR: bool = true;
-    /// `command.search.field_weights`: name, summary, details, examples (BM25F).
-    pub const SEARCH_FIELD_WEIGHTS: [f64; 4] = [2.0, 1.5, 1.0, 1.0];
-    /// `command.search.bm25_k1`: the usual value.
+    /// Setting default (command.search.field_weights): name, summary, details, examples
+    /// (BM25F): the name and the summary say what the command does.
+    pub const SEARCH_FIELD_WEIGHTS: [f64; crate::search::FIELDS] = [2.0, 1.5, 1.0, 1.0];
+    /// Setting default (command.search.bm25_k1): the usual value of BM25.
     pub const SEARCH_BM25_K1: f64 = 1.2;
-    /// `command.search.bm25_b`: the usual value.
+    /// Setting default (command.search.bm25_b): the usual value of BM25.
     pub const SEARCH_BM25_B: f64 = 0.75;
-    /// `command.search.stop_words`: a short English list of articles, prepositions and
-    /// pronouns, present in almost every summary.
+    /// Setting default (command.search.short_word_letters): a shorter word is not folded
+    /// (commandes.md, amendment 11 point 2): its plural would fold to too little to tell
+    /// words apart.
+    pub const SEARCH_SHORT_WORD_LETTERS: u32 = 3;
+    /// Setting default (command.search.stop_words): a short English list of articles,
+    /// prepositions and pronouns, present in almost every summary.
     pub const SEARCH_STOP_WORDS: &[&str] = &[
         "the", "a", "an", "of", "to", "in", "on", "for", "my", "this", "that", "with", "and", "or",
         "all", "it", "its", "is", "be", "by", "at", "from", "as", "into",
     ];
-    /// The folder under the folder of data of the user that holds the kept copies.
+    /// Setting default (persist.backup_dir): the folder under the folder of data of the user
+    /// that holds the kept copies.
     pub const BACKUP_SUBDIR: &str = "t3dd/backup";
-    /// The folder under the folder of data of the user that holds the checkpoints of jobs.
+    /// Setting default (job.checkpoint_dir): the folder under the folder of data of the user
+    /// that holds the checkpoints of jobs.
     pub const CHECKPOINT_SUBDIR: &str = "t3dd/jobs";
 }
 
-/// The bounds of the settings, inclusive, as the facade declares them.
+/// The bounds of the settings, inclusive, each written once: the declaration of the facade
+/// names these constants in its ranges and lengths, never a copy.
 pub mod bounds {
-    /// `link.max_waiting_calls`.
-    pub const MAX_WAITING_CALLS: (u32, u32) = (1, 65_536);
-    /// `command.boundary_budget_permille`; 0 is without limit.
-    pub const BOUNDARY_BUDGET_PERMILLE: (u32, u32) = (0, 1000);
-    /// `command.inbound_capacity`, `command.outbound_capacity`.
-    pub const QUEUE_CAPACITY: (u32, u32) = (16, 65_536);
-    /// `command.busy_retry_permille`.
-    pub const BUSY_RETRY_PERMILLE: (u32, u32) = (1, 100_000);
-    /// `command.suggestions`.
-    pub const SUGGESTIONS: (u32, u32) = (0, 16);
-    /// `command.batch_max_steps`.
-    pub const BATCH_MAX_STEPS: (u32, u32) = (1, 100_000);
-    /// `command.list_limit`: its upper bound is `command.list_limit_max`, checked by the
-    /// declaration.
-    pub const LIST_LIMIT: (u32, u32) = (1, 100_000);
-    /// `command.list_limit_max`.
-    pub const LIST_LIMIT_MAX: (u32, u32) = (1, 100_000);
-    /// `event.max_subscriptions`.
-    pub const EVENT_MAX_SUBSCRIPTIONS: (u32, u32) = (1, 4096);
-    /// `event.read_limit`: its upper bound is `event.read_limit_max`, checked by the
-    /// declaration.
-    pub const EVENT_READ_LIMIT: (u32, u32) = (1, 1_048_576);
-    /// `event.read_limit_max`.
-    pub const EVENT_READ_LIMIT_MAX: (u32, u32) = (1, 1_048_576);
-    /// `confirmation.ttl_ms`.
-    pub const CONFIRMATION_TTL_MS: (u32, u32) = (1000, 86_400_000);
-    /// `confirmation.max_pending`.
-    pub const CONFIRMATION_MAX_PENDING: (u32, u32) = (1, 1024);
-    /// `gesture.max_duration_ms`.
-    pub const GESTURE_MAX_DURATION_MS: (u32, u32) = (1000, 86_400_000);
-    /// `gesture.max_open`: per track.
-    pub const GESTURE_MAX_OPEN: (u32, u32) = (1, 256);
-    /// `history.max_steps`: per document.
-    pub const HISTORY_MAX_STEPS: (u32, u32) = (1, 1_000_000);
-    /// `history.max_bytes`: per document, 1 MiB to 16 GiB.
-    pub const HISTORY_MAX_BYTES: (u64, u64) = (1 << 20, 16 << 30);
-    /// `history.max_total_bytes`: from 4 MiB; its upper bound is `memory.allowed_bytes`,
-    /// checked by the declaration.
-    pub const HISTORY_MAX_TOTAL_BYTES_MIN: u64 = super::defaults::HISTORY_TOTAL_MIN_BYTES;
-    /// `session.calls_capacity`: per track.
-    pub const SESSION_CALLS_CAPACITY: (u32, u32) = (0, 1_048_576);
-    /// `session.args_log_bytes`: per source, up to 1 GiB.
-    pub const SESSION_ARGS_LOG_BYTES: (u64, u64) = (0, 1 << 30);
-    /// `job.checkpoint_kept`: per job.
-    pub const JOB_CHECKPOINT_KEPT: (u32, u32) = (1, 1024);
-    /// `job.wait_max_ms`, `event.read_wait_max_ms`.
-    pub const WAIT_MAX_MS: (u32, u32) = (0, 3_599_000);
-    /// `job.finished_kept`.
-    pub const JOB_FINISHED_KEPT: (u32, u32) = (0, 4096);
-    /// `job.max_running`: its places are taken at the freeze.
-    pub const JOB_MAX_RUNNING: (u32, u32) = (1, 65_536);
-    /// `event.ring_capacity`.
-    pub const EVENT_RING_CAPACITY: (u32, u32) = (64, 1_048_576);
-    /// `persist.backups_kept`: never zero kept copy.
-    pub const PERSIST_BACKUPS_KEPT: (u32, u32) = (1, 100);
-    /// `command.search.synonyms`: pairs.
-    pub const SEARCH_SYNONYMS_MAX: usize = 4096;
-    /// `command.search.stop_words`: words.
-    pub const SEARCH_STOP_WORDS_MAX: usize = 256;
-    /// Each of `command.search.field_weights`.
-    pub const SEARCH_FIELD_WEIGHT: (f64, f64) = (0.0, 10.0);
-    /// `command.search.bm25_k1`.
-    pub const SEARCH_BM25_K1: (f64, f64) = (0.0, 3.0);
-    /// `command.search.bm25_b`.
-    pub const SEARCH_BM25_B: (f64, f64) = (0.0, 1.0);
+    use t3dd_base::{GIB, MIB};
+
+    /// The bounds of the settings of the game actions, written beside the rules of node 1
+    /// that read them.
+    pub use crate::play::{
+        PLAY_LOG_CAPACITY_MOST, PLAY_MAX_LEAD_MS_LEAST, PLAY_MAX_LEAD_MS_MOST,
+        PLAY_MAX_PER_SECOND_LEAST, PLAY_MAX_PER_SECOND_MOST, PLAY_MAX_PER_TICK_LEAST,
+        PLAY_MAX_PER_TICK_MOST, PLAY_MAX_PLAYERS_LEAST, PLAY_MAX_PLAYERS_MOST,
+        PLAY_PAIR_QUEUE_CAPACITY_MOST, PLAY_PENDING_CAPACITY_MOST,
+        PLAY_SEQ_SOURCES_PER_PLAYER_LEAST, PLAY_SEQ_SOURCES_PER_PLAYER_MOST,
+    };
+
+    /// Setting bound (command.max_waiting_calls): the fewest waits of a source.
+    pub const MAX_WAITING_CALLS_LEAST: u32 = 1;
+    /// Setting bound (command.max_waiting_calls): the most waits of a source.
+    pub const MAX_WAITING_CALLS_MOST: u32 = 65_536;
+    /// Setting bound (command.boundary_budget_permille): 0, without limit.
+    pub const BOUNDARY_BUDGET_PERMILLE_LEAST: u32 = 0;
+    /// Setting bound (command.boundary_budget_permille): the whole step.
+    pub const BOUNDARY_BUDGET_PERMILLE_MOST: u32 = super::PERMILLE_WHOLE;
+    /// Setting bound (command.inbound_capacity): the smallest queue of a track.
+    pub const INBOUND_CAPACITY_LEAST: u32 = 16;
+    /// Setting bound (command.inbound_capacity): the largest queue of a track.
+    pub const INBOUND_CAPACITY_MOST: u32 = 65_536;
+    /// Setting bound (command.outbound_capacity): the smallest outbound queue.
+    pub const OUTBOUND_CAPACITY_LEAST: u32 = 16;
+    /// Setting bound (command.outbound_capacity): the largest outbound queue.
+    pub const OUTBOUND_CAPACITY_MOST: u32 = 65_536;
+    /// Setting bound (command.busy_retry_permille): the shortest delay advised.
+    pub const BUSY_RETRY_PERMILLE_LEAST: u32 = 1;
+    /// Setting bound (command.busy_retry_permille): the longest delay advised, a hundred
+    /// steps.
+    pub const BUSY_RETRY_PERMILLE_MOST: u32 = 100_000;
+    /// Setting bound (command.suggestions): none.
+    pub const SUGGESTIONS_LEAST: u32 = 0;
+    /// Setting bound (command.suggestions): the most near names.
+    pub const SUGGESTIONS_MOST: u32 = 16;
+    /// Setting bound (command.batch_max_steps): one step.
+    pub const BATCH_MAX_STEPS_LEAST: u32 = 1;
+    /// Setting bound (command.batch_max_steps): the longest batch.
+    pub const BATCH_MAX_STEPS_MOST: u32 = 100_000;
+    /// Setting bound (command.list_limit): one entry.
+    pub const LIST_LIMIT_LEAST: u32 = 1;
+    /// Setting bound (command.list_limit): the most `command.list_limit_max` takes; the
+    /// value of `command.list_limit_max` bounds it, checked by the declaration.
+    pub const LIST_LIMIT_MOST: u32 = LIST_LIMIT_MAX_MOST;
+    /// Setting bound (command.list_limit_max): one entry.
+    pub const LIST_LIMIT_MAX_LEAST: u32 = 1;
+    /// Setting bound (command.list_limit_max): the longest page.
+    pub const LIST_LIMIT_MAX_MOST: u32 = 100_000;
+    /// Setting bound (event.max_subscriptions): one subscription.
+    pub const EVENT_MAX_SUBSCRIPTIONS_LEAST: u32 = 1;
+    /// Setting bound (event.max_subscriptions): the most subscriptions.
+    pub const EVENT_MAX_SUBSCRIPTIONS_MOST: u32 = 4096;
+    /// Setting bound (event.read_limit): one event.
+    pub const EVENT_READ_LIMIT_LEAST: u32 = 1;
+    /// Setting bound (event.read_limit): the most `event.read_limit_max` takes; the value of
+    /// `event.read_limit_max` bounds it, checked by the declaration.
+    pub const EVENT_READ_LIMIT_MOST: u32 = EVENT_READ_LIMIT_MAX_MOST;
+    /// Setting bound (event.read_limit_max): one event.
+    pub const EVENT_READ_LIMIT_MAX_LEAST: u32 = 1;
+    /// Setting bound (event.read_limit_max): the longest read.
+    pub const EVENT_READ_LIMIT_MAX_MOST: u32 = 1_048_576;
+    /// Setting bound (confirmation.ttl_ms): one second.
+    pub const CONFIRMATION_TTL_MS_LEAST: u32 = 1000;
+    /// Setting bound (confirmation.ttl_ms): one day.
+    pub const CONFIRMATION_TTL_MS_MOST: u32 = 86_400_000;
+    /// Setting bound (confirmation.max_pending): one confirmation.
+    pub const CONFIRMATION_MAX_PENDING_LEAST: u32 = 1;
+    /// Setting bound (confirmation.max_pending): the most confirmations waiting.
+    pub const CONFIRMATION_MAX_PENDING_MOST: u32 = 1024;
+    /// Setting bound (gesture.max_duration_ms): one second.
+    pub const GESTURE_MAX_DURATION_MS_LEAST: u32 = 1000;
+    /// Setting bound (gesture.max_duration_ms): one day.
+    pub const GESTURE_MAX_DURATION_MS_MOST: u32 = 86_400_000;
+    /// Setting bound (gesture.max_open): one gesture per track.
+    pub const GESTURE_MAX_OPEN_LEAST: u32 = 1;
+    /// Setting bound (gesture.max_open): the most gestures per track, the places the table of
+    /// gestures of a track reserves.
+    pub const GESTURE_MAX_OPEN_MOST: u32 = 256;
+    /// Setting bound (history.max_steps): one step per document.
+    pub const HISTORY_MAX_STEPS_LEAST: u32 = 1;
+    /// Setting bound (history.max_steps): the most steps per document.
+    pub const HISTORY_MAX_STEPS_MOST: u32 = 1_000_000;
+    /// Setting bound (history.max_bytes): 1 MiB per document.
+    pub const HISTORY_MAX_BYTES_LEAST: u64 = MIB;
+    /// Setting bound (history.max_bytes): 16 GiB per document.
+    pub const HISTORY_MAX_BYTES_MOST: u64 = 16 * GIB;
+    /// Setting bound (history.max_total_bytes): 4 MiB, the floor of its rule too; its upper
+    /// bound is `memory.allowed_bytes`, checked by the declaration.
+    pub const HISTORY_MAX_TOTAL_BYTES_LEAST: u64 = 4 * MIB;
+    /// Setting bound (session.calls_capacity): no record.
+    pub const SESSION_CALLS_CAPACITY_LEAST: u32 = 0;
+    /// Setting bound (session.calls_capacity): the most calls per track.
+    pub const SESSION_CALLS_CAPACITY_MOST: u32 = 1_048_576;
+    /// Setting bound (session.args_log_bytes): no journal.
+    pub const SESSION_ARGS_LOG_BYTES_LEAST: u64 = 0;
+    /// Setting bound (session.args_log_bytes): 1 GiB per source.
+    pub const SESSION_ARGS_LOG_BYTES_MOST: u64 = GIB;
+    /// Setting bound (job.checkpoint_kept): one checkpoint per job.
+    pub const JOB_CHECKPOINT_KEPT_LEAST: u32 = 1;
+    /// Setting bound (job.checkpoint_kept): the most checkpoints per job.
+    pub const JOB_CHECKPOINT_KEPT_MOST: u32 = 1024;
+    /// Setting bound (job.wait_max_ms): no wait.
+    pub const JOB_WAIT_MAX_MS_LEAST: u32 = 0;
+    /// Setting bound (job.wait_max_ms): under an hour; the timeout of the terminal bounds it
+    /// too, checked by the declaration.
+    pub const JOB_WAIT_MAX_MS_MOST: u32 = 3_599_000;
+    /// Setting bound (event.read_wait_max_ms): no wait.
+    pub const EVENT_READ_WAIT_MAX_MS_LEAST: u32 = 0;
+    /// Setting bound (event.read_wait_max_ms): under an hour, as `job.wait_max_ms`.
+    pub const EVENT_READ_WAIT_MAX_MS_MOST: u32 = 3_599_000;
+    /// Setting bound (job.finished_kept): no end kept.
+    pub const JOB_FINISHED_KEPT_LEAST: u32 = 0;
+    /// Setting bound (job.finished_kept): the most ends kept.
+    pub const JOB_FINISHED_KEPT_MOST: u32 = 4096;
+    /// Setting bound (job.max_running): one job.
+    pub const JOB_MAX_RUNNING_LEAST: u32 = 1;
+    /// Setting bound (job.max_running): the most jobs, whose places are taken at the freeze.
+    pub const JOB_MAX_RUNNING_MOST: u32 = 65_536;
+    /// Setting bound (event.ring_capacity): the smallest ring of a topic.
+    pub const EVENT_RING_CAPACITY_LEAST: u32 = 64;
+    /// Setting bound (event.ring_capacity): the largest ring of a topic.
+    pub const EVENT_RING_CAPACITY_MOST: u32 = 1_048_576;
+    /// Setting bound (persist.backups_kept): never zero kept copy.
+    pub const PERSIST_BACKUPS_KEPT_LEAST: u32 = 1;
+    /// Setting bound (persist.backups_kept): the most copies per path.
+    pub const PERSIST_BACKUPS_KEPT_MOST: u32 = 100;
+    /// Setting bound (persist.lock_attempts): one attempt.
+    pub const PERSIST_LOCK_ATTEMPTS_LEAST: u32 = 1;
+    /// Setting bound (persist.lock_attempts): the most attempts.
+    pub const PERSIST_LOCK_ATTEMPTS_MOST: u32 = 64;
+    /// Setting bound (command.search.synonyms): the most pairs, read by the reading of the
+    /// table.
+    pub const SEARCH_SYNONYMS_MOST: u32 = 4096;
+    /// Setting bound (command.search.stop_words): the most words.
+    pub const SEARCH_STOP_WORDS_MOST: u32 = 256;
+    /// Setting bound (command.search.field_weights): the least weight of a field.
+    pub const SEARCH_FIELD_WEIGHT_LEAST: f64 = 0.0;
+    /// Setting bound (command.search.field_weights): the most weight of a field.
+    pub const SEARCH_FIELD_WEIGHT_MOST: f64 = 10.0;
+    /// Setting bound (command.search.bm25_k1): no saturation of the counts.
+    pub const SEARCH_BM25_K1_LEAST: f64 = 0.0;
+    /// Setting bound (command.search.bm25_k1): the most saturation.
+    pub const SEARCH_BM25_K1_MOST: f64 = 3.0;
+    /// Setting bound (command.search.bm25_b): no normalisation by length.
+    pub const SEARCH_BM25_B_LEAST: f64 = 0.0;
+    /// Setting bound (command.search.bm25_b): the whole normalisation by length.
+    pub const SEARCH_BM25_B_MOST: f64 = 1.0;
+    /// Setting bound (command.search.short_word_letters): every word folded.
+    pub const SEARCH_SHORT_WORD_LETTERS_LEAST: u32 = 0;
+    /// Setting bound (command.search.short_word_letters): the most letters of a word left
+    /// unfolded.
+    pub const SEARCH_SHORT_WORD_LETTERS_MOST: u32 = 8;
 }
 
 /// How the files of a `persist` write are made durable (`persist.sync`).
@@ -208,11 +336,14 @@ pub struct SearchSettings {
     /// `command.search.stop_words`.
     pub stop_words: Vec<String>,
     /// `command.search.field_weights`: name, summary, details, examples.
-    pub field_weights: [f64; 4],
+    pub field_weights: [f64; crate::search::FIELDS],
     /// `command.search.bm25_k1`.
     pub bm25_k1: f64,
     /// `command.search.bm25_b`.
     pub bm25_b: f64,
+    /// `command.search.short_word_letters`: a word of this many letters or fewer is its only
+    /// form, its plural never folded.
+    pub short_word_letters: u32,
 }
 
 impl Default for SearchSettings {
@@ -230,6 +361,7 @@ impl Default for SearchSettings {
             field_weights: defaults::SEARCH_FIELD_WEIGHTS,
             bm25_k1: defaults::SEARCH_BM25_K1,
             bm25_b: defaults::SEARCH_BM25_B,
+            short_word_letters: defaults::SEARCH_SHORT_WORD_LETTERS,
         }
     }
 }
@@ -237,7 +369,8 @@ impl Default for SearchSettings {
 /// The plain values of the global settings this crate reads, as the facade hands them.
 #[derive(Clone, PartialEq, Debug)]
 pub struct CommandSettingsValues {
-    /// `link.max_waiting_calls`.
+    /// `command.max_waiting_calls`: the calls of one source that wait for an answer at
+    /// once (a source per connection); the next request reads it.
     pub max_waiting_calls: u32,
     /// `command.inbound_capacity`: calls per track.
     pub inbound_capacity: u32,
@@ -256,7 +389,8 @@ pub struct CommandSettingsValues {
     /// `job.finished_kept`.
     pub job_finished_kept: u32,
     /// `job.max_running`: the jobs running or paused at once, in jobs (`u32`); bounds
-    /// `bounds::JOB_MAX_RUNNING`, 1 to 65 536; for the registry of a host (all its tracks);
+    /// `bounds::JOB_MAX_RUNNING_LEAST` to `bounds::JOB_MAX_RUNNING_MOST`; for the registry of
+    /// a host (all its tracks);
     /// the table of jobs takes its places at the freeze (a higher value waits for the next
     /// freeze), a lower value applies at once; default `defaults::JOB_MAX_RUNNING`, the
     /// value of `command.inbound_capacity`, so that a burst of jobs finds its places.
@@ -297,6 +431,9 @@ pub struct CommandSettingsValues {
     pub persist_backups_kept: u32,
     /// `persist.sync`.
     pub persist_sync: PersistSync,
+    /// `persist.lock_attempts`: the files made aside before one is held, against a race
+    /// between two writers; the next lock taken reads it.
+    pub persist_lock_attempts: u32,
     /// `persist.backup_dir`: derived from the fact `os.user_data_dir`; absent when the
     /// system gives no folder of data (`persist.no_data_dir`).
     pub persist_backup_dir: Option<PathBuf>,
@@ -342,6 +479,7 @@ impl CommandSettingsValues {
             session_args_log_bytes: defaults::SESSION_ARGS_LOG_BYTES,
             persist_backups_kept: defaults::PERSIST_BACKUPS_KEPT,
             persist_sync: PersistSync::Full,
+            persist_lock_attempts: defaults::PERSIST_LOCK_ATTEMPTS,
             persist_backup_dir: user_data_dir
                 .as_ref()
                 .map(|dir| dir.join(defaults::BACKUP_SUBDIR)),
@@ -356,7 +494,7 @@ impl CommandSettingsValues {
 /// at least the lower bound.
 pub fn history_total_bytes_rule(memory_allowed_bytes: u64) -> u64 {
     (memory_allowed_bytes / defaults::HISTORY_TOTAL_SHARE_DIVISOR)
-        .max(defaults::HISTORY_TOTAL_MIN_BYTES)
+        .max(bounds::HISTORY_MAX_TOTAL_BYTES_LEAST)
 }
 
 /// The fields of `CommandSettingsValues` that changed, one bit each, by the rank of
@@ -447,13 +585,16 @@ pub enum SettingField {
     Search,
     /// `job.max_running`.
     JobMaxRunning,
-    /// `link.max_waiting_calls`.
+    /// `command.max_waiting_calls`.
     MaxWaitingCalls,
+    /// `persist.lock_attempts`.
+    PersistLockAttempts,
 }
 
-/// The bytes a path setting may hold: the long paths of Windows (32 767 units), the
-/// largest of the systems served; a path longer than that is refused by every system.
-pub const PATH_SETTING_MAX_BYTES: usize = 32 * 1024;
+/// Fixed (standard): the bytes a path setting may hold, the long paths of Windows (32 767
+/// units), the largest of the systems served; a path longer than that is refused by every
+/// system.
+pub const PATH_SETTING_MAX_BYTES: usize = 32 * KIB_BYTES;
 
 /// Why a path setting is refused.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -496,8 +637,11 @@ impl PathRefusal {
     }
 }
 
+/// The bytes of a word of a cell of a path.
+const PATH_WORD_BYTES: usize = size_of::<u64>();
+
 /// The words of a cell of a path: its length, then its bytes.
-const PATH_CELL_WORDS: usize = 1 + PATH_SETTING_MAX_BYTES / 8;
+const PATH_CELL_WORDS: usize = 1 + PATH_SETTING_MAX_BYTES.div_ceil(PATH_WORD_BYTES);
 
 /// A path setting, written by one writer and read by copy without a lock: a stamp, odd while
 /// written, then the length and the bytes in atomic words. A read sees the stamp even and
@@ -531,8 +675,8 @@ impl PathCell {
         core::sync::atomic::fence(Ordering::Release);
         let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         self.words[0].store(length, Ordering::Relaxed);
-        for (word, chunk) in self.words[1..].iter().zip(bytes.chunks(8)) {
-            let mut eight = [0_u8; 8];
+        for (word, chunk) in self.words[1..].iter().zip(bytes.chunks(PATH_WORD_BYTES)) {
+            let mut eight = [0_u8; PATH_WORD_BYTES];
             eight[..chunk.len()].copy_from_slice(chunk);
             word.store(u64::from_le_bytes(eight), Ordering::Relaxed);
         }
@@ -552,7 +696,10 @@ impl PathCell {
                 .unwrap_or(usize::MAX)
                 .min(PATH_SETTING_MAX_BYTES);
             let mut bytes = Vec::with_capacity(length);
-            for word in self.words[1..].iter().take(length.div_ceil(8)) {
+            for word in self.words[1..]
+                .iter()
+                .take(length.div_ceil(PATH_WORD_BYTES))
+            {
                 bytes.extend_from_slice(&word.load(Ordering::Relaxed).to_le_bytes());
             }
             bytes.truncate(length);
@@ -654,7 +801,7 @@ impl LiveSettings {
         changed: CommandSettingsChanged,
     ) -> CommandSettingsChanged {
         use SettingField as F;
-        let words: [(F, &AtomicU32, u32); 23] = [
+        let words = [
             (
                 F::MaxWaitingCalls,
                 &self.max_waiting_calls,
@@ -764,7 +911,7 @@ impl LiveSettings {
                 word.store(value, Ordering::Relaxed);
             }
         }
-        let wide: [(F, &AtomicU64, u64); 3] = [
+        let wide = [
             (
                 F::HistoryMaxBytes,
                 &self.history_max_bytes,
@@ -858,6 +1005,12 @@ impl BoundaryBudget {
         }
     }
 
+    /// The defaults, for a track of `steps_per_second`: what a track has before its first
+    /// boundary hands it the version applied to its world.
+    pub(crate) fn of_new_track(steps_per_second: u32) -> Self {
+        Self::with_defaults(NS_PER_SECOND / u64::from(steps_per_second.max(1)))
+    }
+
     /// The budget of the boundary in nanoseconds; `None` without limit.
     pub fn budget_ns(self) -> Option<u64> {
         (self.budget_permille != 0).then(|| permille_of(self.step_ns, self.budget_permille))
@@ -868,12 +1021,6 @@ impl BoundaryBudget {
         permille_of(self.step_ns, self.busy_retry_permille).div_ceil(NS_PER_MS)
     }
 }
-
-/// Nanoseconds in a millisecond.
-pub(crate) const NS_PER_MS: u64 = 1_000_000;
-
-/// Thousandths in a whole.
-const PERMILLE: u64 = 1000;
 
 /// `permille` thousandths of `value`, without overflow.
 fn permille_of(value: u64, permille: u32) -> u64 {
@@ -925,7 +1072,7 @@ mod tests {
         assert_eq!(history_total_bytes_rule(8 << 30), 1 << 30);
         assert_eq!(
             history_total_bytes_rule(0),
-            defaults::HISTORY_TOTAL_MIN_BYTES
+            bounds::HISTORY_MAX_TOTAL_BYTES_LEAST
         );
     }
 }

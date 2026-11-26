@@ -12,8 +12,14 @@ use t3dd_collections::FastMap;
 
 use crate::settings::{SearchSettings, Stemming, bounds};
 
-/// The four fields, in the order of `command.search.field_weights`.
+/// Fixed (structure): the four fields of a command the search reads, in the order of
+/// `command.search.field_weights`: its name, its summary, its details, its examples.
 pub const FIELDS: usize = 4;
+
+/// Fixed (standard): what the inverse frequency of BM25 adds to the counts of the documents
+/// that hold a term and of those that do not (Robertson and Spärck Jones), so that a term in
+/// every document or in none keeps a finite weight.
+const BM25_IDF_SMOOTHING: f64 = 0.5;
 
 /// The table of synonyms shipped with the engine: the default of `command.search.synonyms`,
 /// written by its own lot from the real catalogue.
@@ -29,7 +35,8 @@ pub enum SynonymError {
 }
 
 /// Reads a table of synonyms: one pair per line, `common word<TAB>word of the catalogue`;
-/// a line starting with `#` and an empty line are skipped. At most 4 096 pairs.
+/// a line starting with `#` and an empty line are skipped. At most
+/// `bounds::SEARCH_SYNONYMS_MOST` pairs.
 pub fn parse_synonyms(text: &str) -> Result<Vec<(String, String)>, SynonymError> {
     let mut pairs = Vec::new();
     for (number, line) in text.lines().enumerate() {
@@ -45,7 +52,7 @@ pub fn parse_synonyms(text: &str) -> Result<Vec<(String, String)>, SynonymError>
             return Err(SynonymError::Line(number + 1));
         }
         pairs.push((from.to_lowercase(), to.to_lowercase()));
-        if pairs.len() > bounds::SEARCH_SYNONYMS_MAX {
+        if u32::try_from(pairs.len()).map_or(true, |count| count > bounds::SEARCH_SYNONYMS_MOST) {
             return Err(SynonymError::TooMany(pairs.len()));
         }
     }
@@ -60,22 +67,16 @@ fn words<'a>(text: &'a str, settings: &'a Rules) -> impl Iterator<Item = String>
         .filter(|word| !settings.stop_words.iter().any(|stop| stop == word))
 }
 
-/// The longest word that is its only form: shorter, a plural would fold to too little to
-/// tell words apart (`commandes.md`, amendment 11 point 2). Not a setting: it belongs to the
-/// rule of the forms themselves, as the endings `s` and `es` do, not to a taste of search;
-/// what a project tunes is `command.search.stemming` (the forms on or off), the stop words,
-/// the synonyms and the weights.
-const SHORT_WORD_LETTERS: usize = 3;
-
 /// The candidate forms of a word, each once: the word itself; without its final `s`,
 /// unless it ends in `ss` (`cameras` → `camera`, `pauses` → `pause`); without its final
 /// `es` after `s`, `x`, `ch` or `sh` (`statuses` → `status`, `boxes` → `box`); `-ies` as
 /// `-y` (`entities` → `entity`). Two words meet when they share a form: `aliases` and
 /// `alias`, `cases` and `case`, a singular and its plural whatever its ending. A word of
-/// three letters or fewer, or with the plural not folded, is its only form.
-fn forms(word: &str, stemming: Stemming) -> Vec<String> {
+/// `command.search.short_word_letters` letters or fewer (shorter, a plural would fold to too
+/// little to tell words apart), or with the plural not folded, is its only form.
+fn forms(word: &str, rules: &Rules) -> Vec<String> {
     let mut forms = vec![word.to_owned()];
-    if stemming == Stemming::None || word.len() <= SHORT_WORD_LETTERS {
+    if rules.stemming == Stemming::None || word.len() <= rules.short_word_letters {
         return forms;
     }
     let mut add = |form: String| {
@@ -113,6 +114,8 @@ fn held<T: AsRef<[String]>>(terms: &[T], forms: &[String]) -> bool {
 struct Rules {
     stemming: Stemming,
     stop_words: Vec<String>,
+    /// `command.search.short_word_letters`.
+    short_word_letters: usize,
 }
 
 /// One document of the index: the counts of its words, per field.
@@ -153,6 +156,7 @@ impl SearchIndex {
         let rules = Rules {
             stemming: settings.stemming,
             stop_words: settings.stop_words.clone(),
+            short_word_letters: usize::try_from(settings.short_word_letters).unwrap_or(usize::MAX),
         };
         let mut index_documents = Vec::with_capacity(documents.len());
         let mut frequencies: FastMap<String, u32> = FastMap::default();
@@ -165,7 +169,7 @@ impl SearchIndex {
                 for word in words(text, &rules) {
                     lengths[field] += 1.0;
                     // Counted under each of its forms: a query word meets it by any.
-                    for form in forms(&word, rules.stemming) {
+                    for form in forms(&word, &rules) {
                         *count.entry(form).or_insert(0) += 1;
                     }
                 }
@@ -195,7 +199,7 @@ impl SearchIndex {
         for (from, to) in &settings.synonyms {
             let widened = synonyms.entry(from.clone()).or_default();
             for word in words(to, &rules) {
-                widened.push(forms(&word, rules.stemming));
+                widened.push(forms(&word, &rules));
             }
         }
         for widened in synonyms.values_mut() {
@@ -242,7 +246,7 @@ impl SearchIndex {
             if terms.iter().any(|term| term[0] == word) {
                 continue;
             }
-            let forms = forms(&word, self.rules.stemming);
+            let forms = forms(&word, &self.rules);
             if !held(terms.as_slice(), &forms) {
                 terms.push(Cow::Owned(forms));
             }
@@ -323,7 +327,10 @@ impl SearchIndex {
     /// The inverse frequency of `term` among the `total` documents; `None` when none holds it.
     fn idf(&self, term: &str, total: f64) -> Option<f64> {
         let frequency = f64::from(*self.frequencies.get(term)?);
-        Some((1.0 + (total - frequency + 0.5) / (frequency + 0.5)).ln())
+        Some(
+            (1.0 + (total - frequency + BM25_IDF_SMOOTHING) / (frequency + BM25_IDF_SMOOTHING))
+                .ln(),
+        )
     }
 
     /// The BM25F score of one term, of inverse frequency `idf`, in one document.
@@ -386,10 +393,22 @@ mod tests {
         assert!(none.search("entities", 3).iter().all(|hit| hit.rank != 1));
     }
 
+    /// The rules of the default settings.
+    fn plural() -> Rules {
+        Rules {
+            stemming: Stemming::Plural,
+            stop_words: Vec::new(),
+            short_word_letters: usize::try_from(
+                crate::settings::defaults::SEARCH_SHORT_WORD_LETTERS,
+            )
+            .unwrap_or(usize::MAX),
+        }
+    }
+
     /// Whether two words share a form.
     fn meet(first: &str, second: &str) -> bool {
-        let second = forms(second, Stemming::Plural);
-        forms(first, Stemming::Plural)
+        let second = forms(second, &plural());
+        forms(first, &plural())
             .iter()
             .any(|form| second.contains(form))
     }
@@ -418,7 +437,7 @@ mod tests {
             assert!(meet(singular, plural), "{singular} / {plural}");
         }
         // A singular in `ss` keeps its `s`.
-        assert_eq!(forms("class", Stemming::Plural), ["class"]);
+        assert_eq!(forms("class", &plural()), ["class"]);
         assert!(!meet("pause", "phase"));
         let documents = vec![
             ["scene.camera", "Give the camera of a scene.", "", ""],
@@ -429,6 +448,23 @@ mod tests {
         assert_eq!(index.search("cameras", 1)[0].rank, 0);
         assert_eq!(index.search("pauses", 1)[0].rank, 1);
         assert_eq!(index.search("statuses", 1)[0].rank, 2);
+    }
+
+    #[test]
+    fn short_words_follow_their_setting() {
+        // `ids` is of three letters: by default its only form, so it does not meet `id`; a
+        // word of two letters or fewer kept whole, it folds to `id`.
+        let documents = vec![["entity.get", "Give the entity of an id.", "", ""]];
+        let by_default = SearchIndex::build(&documents, &plain());
+        assert!(by_default.search("ids", 1).is_empty());
+        let shorter = SearchIndex::build(
+            &documents,
+            &SearchSettings {
+                short_word_letters: 2,
+                ..plain()
+            },
+        );
+        assert_eq!(shorter.search("ids", 1)[0].rank, 0);
     }
 
     #[test]
@@ -551,13 +587,15 @@ mod tests {
     #[test]
     fn shipped_synonyms_read_and_bounded() -> Result<(), SynonymError> {
         let pairs = parse_synonyms(SHIPPED_SYNONYMS)?;
-        assert!(pairs.len() <= bounds::SEARCH_SYNONYMS_MAX);
+        assert!(
+            u32::try_from(pairs.len()).is_ok_and(|count| count <= bounds::SEARCH_SYNONYMS_MOST)
+        );
         assert_eq!(
             parse_synonyms("move\tset\n# note\n\n")?,
             [("move".to_owned(), "set".to_owned())]
         );
         assert_eq!(parse_synonyms("one word"), Err(SynonymError::Line(1)));
-        let many: String = (0..=bounds::SEARCH_SYNONYMS_MAX)
+        let many: String = (0..=bounds::SEARCH_SYNONYMS_MOST)
             .map(|rank| format!("a{rank}\tb\n"))
             .collect();
         assert!(matches!(

@@ -2045,7 +2045,7 @@ fn runner_refusal_after_the_pending_ends_the_call() -> Outcome {
     assert_eq!(answers, [(Status::Pending, true), (Status::Failed, false)]);
     // The tool is back, the end saw the failure, the place is free.
     assert_eq!(host.slot()?, (Some(7), vec![(5, JobState::Failed, false)]));
-    let place = host.registry.reserve_job().map_err(|_| "a place")?;
+    let place = host.registry.reserve_job(MAIN).map_err(|_| "a place")?;
     host.registry.free_reserved_place(place);
     // A caller that follows the job hears the failure alone, and the state handed on is
     // let go once.
@@ -2061,7 +2061,7 @@ fn runner_refusal_after_the_pending_ends_the_call() -> Outcome {
         WITNESSES_DROPPED_REFUSED.load(core::sync::atomic::Ordering::SeqCst),
         before + 1
     );
-    let place = host.registry.reserve_job().map_err(|_| "a place")?;
+    let place = host.registry.reserve_job(MAIN).map_err(|_| "a place")?;
     host.registry.free_reserved_place(place);
     Ok(())
 }
@@ -2084,7 +2084,7 @@ fn start_held_keeps_its_one_place_and_gives_it_back() -> Outcome {
     host.lot();
     // Held, its place counts: no other job starts meanwhile.
     assert_eq!(host.registry.held_starts.len(), 1);
-    assert!(host.registry.reserve_job().is_err());
+    assert!(host.registry.reserve_job(MAIN).is_err());
     host.registry.take_outbound().ok_or("the filler")?;
     assert!(conduct(&mut host));
     host.runner.run_once(&host.registry);
@@ -2547,5 +2547,158 @@ fn list_calls_reads_the_global_record() -> Outcome {
             .iter()
             .all(|call| call.invocation != answered.to_string() && call.pass == 0)
     );
+    Ok(())
+}
+
+/// A session on the main track and the global commands of the module `gi`: the boundary of
+/// a step, then node S2 for the step it began (`GlobalInput::tick`), the record of the
+/// global commands kept across the lots.
+struct GlobalSession {
+    registry: Registry,
+    main: Track,
+    lent: TestWorld,
+    waiting: VecDeque<Box<Envelope>>,
+    record: t3dd_collections::SequencedRing<crate::record::CallRecordEntry>,
+}
+
+/// What a replay gives: each line with its status and its result, then the values of the
+/// track and of what the lot lends.
+type Replayed = (Vec<(usize, Status, serde_json::Value)>, i64, i64);
+
+impl GlobalSession {
+    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+        let registry = gi_registry(None)?;
+        let main = Track::open(&registry, MAIN)?;
+        let lent = TestWorld::new(&main.limits, 16);
+        let record = registry.open_global_record();
+        Ok(Self {
+            registry,
+            main,
+            lent,
+            waiting: VecDeque::new(),
+            record,
+        })
+    }
+
+    /// One lot of service: the boundary of the next step, then node S2 for that step; the
+    /// answers given back.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied"
+    )]
+    fn lot(&mut self) -> Vec<Box<Envelope>> {
+        let accepted = TickIndex(self.main.tick);
+        self.main.step(&self.registry);
+        crate::boundary::apply_global_writes(
+            &self.registry,
+            crate::boundary::GlobalInput {
+                lent: &mut self.lent,
+                steps: &mut self.main.history,
+                tick: accepted,
+                waiting: &mut self.waiting,
+                ids: &mut self.main.commands.ids,
+                record: &mut self.record,
+                deadline: t3dd_base::Nanos(u64::MAX),
+            },
+        );
+        drain(&self.registry)
+    }
+
+    /// Replays `script` from its first step until it is done.
+    fn replay(
+        &mut self,
+        script: crate::record::Script,
+    ) -> Result<Replayed, Box<dyn std::error::Error>> {
+        let mut run =
+            crate::record::ScriptRun::new(script, 1, crate::endpoint::Grants::interface(), true);
+        for _ in 0..32 {
+            if run.is_done() {
+                break;
+            }
+            let _checkpoint = run.submit_due(&self.registry, TickIndex(self.main.tick));
+            for envelope in self.lot() {
+                run.collect(&self.registry, &envelope);
+            }
+        }
+        assert!(
+            run.is_done() && run.stopped().is_none(),
+            "{:?}",
+            run.stopped()
+        );
+        let mut results = Vec::new();
+        for line in run.results() {
+            let envelope: serde_json::Value = serde_json::from_str(&line.envelope)?;
+            results.push((line.line, line.status, envelope["result"].clone()));
+        }
+        Ok((results, self.main.world.value, self.lent.value))
+    }
+}
+
+#[test]
+fn exported_session_with_global_calls_replays_alike() -> Outcome {
+    let mut session = GlobalSession::new()?;
+    let mut source = interface();
+    // A call of the track, a global call (a value the whole host shares, as a setting) a
+    // step later, then a call of the track again two steps after it.
+    for (name, args, then) in [
+        ("demo.set", "{\"value\":3}", 0),
+        ("gi.set", "{\"value\":7}", 1),
+        ("demo.set", "{\"value\":4}", 0),
+    ] {
+        let invocation = queued(
+            session
+                .registry
+                .call(&mut source, CallRequest::json(name, args)),
+        )?;
+        let answers = session.lot();
+        assert_eq!(answer_of(&answers, invocation)?.status, Status::Done);
+        for _ in 0..then {
+            session.lot();
+        }
+    }
+    let (text, lost) = session
+        .registry
+        .call(
+            &mut source,
+            CallRequest::json("session.export_script", "{}"),
+        )
+        .ready()
+        .and_then(|envelope| {
+            envelope
+                .result_as::<crate::scripts::ExportResult>()
+                .map(|result| (result.script.clone(), result.lost_calls))
+        })
+        .ok_or("a script")?;
+    assert_eq!(lost, 0);
+    let script = crate::record::Script::parse(&text)?;
+    // The global call is in the script, at its place and at its step.
+    let lines: Vec<(String, Option<u64>)> = script
+        .lines
+        .iter()
+        .filter_map(|line| match line {
+            crate::record::ScriptLine::Call(call) => Some((call.name.clone(), call.tick)),
+            crate::record::ScriptLine::Checkpoint(_) => None,
+        })
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("demo.set".to_owned(), Some(0)),
+            ("gi.set".to_owned(), Some(1)),
+            ("demo.set".to_owned(), Some(3)),
+        ]
+    );
+    // Replayed twice, on two hosts born alike: the same results, the same state as the
+    // session that was exported.
+    let first = GlobalSession::new()?.replay(script.clone())?;
+    let second = GlobalSession::new()?.replay(script)?;
+    assert_eq!(first, second);
+    assert_eq!(
+        (first.1, first.2),
+        (session.main.world.value, session.lent.value)
+    );
+    assert_eq!((first.1, first.2), (4, 7));
+    assert_eq!(first.0.len(), lines.len());
+    assert!(first.0.iter().all(|(_, status, _)| *status == Status::Done));
     Ok(())
 }
