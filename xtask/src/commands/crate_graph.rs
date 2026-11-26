@@ -75,7 +75,8 @@ pub mod commands {
     use t3dd_command::{CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan};
 
     use super::{CrateGraphReport, Settings, verify_at};
-    use crate::commands::{command_error, start_directory};
+    use crate::commands::{command_error, repository_root, start_directory};
+    use crate::settings::{self, CrateGraphSettings, PROJECT_FILE_INVALID, Session};
 
     t3dd_base::error_code!(
         /// The workspace breaks a rule of the crate graph: the result lists each violation.
@@ -96,18 +97,26 @@ pub mod commands {
     /// `cargo metadata`. Fails with `dev.crate_graph.violations` when a rule is broken, the
     /// violations in the result, each with its stable identifier and its fields.
     #[command(name = "dev.crate_graph.check", effect = control, phase = immediate,
-              scope = global, idempotent, errors(VIOLATIONS, CHECK_FAILED),
+              scope = global, idempotent, errors(VIOLATIONS, CHECK_FAILED, PROJECT_FILE_INVALID),
               example(args = "{}"))]
     pub fn check(
         _args: &NoArgs,
         result: &mut CrateGraphReport,
         _ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
-        // The settings of the check take their defaults until the settings registry reaches
-        // the tooling (docs/design/workspace.md, §15.4 and §15.12).
+        // The settings of the check: no session source, so that a merge never passes through
+        // a value typed for one call (docs/design/workspace.md, §15.2).
         let start = start_directory()?;
-        let report = verify_at(&start, &Settings::default())
-            .map_err(|error| command_error(&error, CHECK_FAILED))?;
+        let held: CrateGraphSettings =
+            settings::resolve(&repository_root(&start)?, &Session::new())?.set();
+        let settings = Settings {
+            game_workspaces: settings::texts(&held.game_workspaces)
+                .into_iter()
+                .map(std::path::PathBuf::from)
+                .collect(),
+        };
+        let report =
+            verify_at(&start, &settings).map_err(|error| command_error(&error, CHECK_FAILED))?;
         *result = CrateGraphReport::of(report);
         if result.passed {
             Ok(t3dd_command::Applied::Done)

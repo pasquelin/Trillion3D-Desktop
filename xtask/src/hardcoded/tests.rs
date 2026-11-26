@@ -1,0 +1,225 @@
+//! The samples of `xtask/tests/hardcoded/`, admitted and refused, against the rule of
+//! docs/design/reglages.md §3.15: each refused literal is on a line that names its reason.
+
+use std::path::{Path, PathBuf};
+
+use super::reader::{self, REASONS};
+use super::{Options, Report, check, listed_files, matches_part};
+use crate::error::{Error, Result};
+use crate::test_support::TemporaryDirectory;
+
+/// The folder of the samples.
+fn samples() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hardcoded")
+}
+
+/// The list admitted by default.
+const DEFAULT_ALLOWED: [i64; 2] = [0, 1];
+
+/// What starts the comment that names the reasons of a line of a sample.
+const MARK: &str = "// refused: ";
+
+/// The reasons each line of `text` names, as (line, reason), in their order.
+fn marked(text: &str) -> Vec<(usize, String)> {
+    let mut expected = Vec::new();
+    for (line, content) in (1..).zip(text.lines()) {
+        if let Some((_, reasons)) = content.split_once(MARK) {
+            for reason in reasons.split(',') {
+                expected.push((line, reason.trim().to_owned()));
+            }
+        }
+    }
+    expected
+}
+
+/// The check of the folder `root`, every file of it, with the list admitted by default.
+fn checked(root: &Path, paths: &[&str]) -> Result<Report> {
+    check(
+        root,
+        &Options {
+            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+            allowed_literals: DEFAULT_ALLOWED.to_vec(),
+        },
+    )
+}
+
+/// The refusals of `report` in `file`, as (line, reason).
+fn found_in(report: &Report, file: &str) -> Vec<(usize, String)> {
+    report
+        .findings
+        .iter()
+        .filter(|finding| finding.file == file)
+        .map(|finding| (finding.refused.line, finding.refused.reason.to_owned()))
+        .collect()
+}
+
+/// The text of the sample `name`.
+fn sample(name: &str) -> Result<String> {
+    let path = samples().join(name);
+    std::fs::read_to_string(&path).map_err(Error::io("read", &path))
+}
+
+#[test]
+fn the_admitted_sample_has_nothing_refused() -> Result<()> {
+    let report = checked(&samples(), &["admitted.rs"])?;
+    assert_eq!(report.files, 1);
+    assert_eq!(report.findings, Vec::new(), "{:#?}", report.findings);
+    Ok(())
+}
+
+#[test]
+fn every_refused_case_is_found_with_its_reason() -> Result<()> {
+    let report = checked(&samples(), &["refused.rs"])?;
+    let expected = marked(&sample("refused.rs")?);
+    assert!(!expected.is_empty());
+    assert_eq!(found_in(&report, "refused.rs"), expected);
+    // Every reason has its case.
+    for reason in REASONS {
+        assert!(
+            expected.iter().any(|(_, said)| said == reason),
+            "{reason} has a case"
+        );
+    }
+    // Each refusal says its column and the literal as written.
+    let negative = report
+        .findings
+        .iter()
+        .find(|finding| finding.refused.literal == "-1");
+    assert!(negative.is_some_and(|finding| finding.refused.column > 1));
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.refused.literal == "1_000")
+    );
+    Ok(())
+}
+
+#[test]
+fn the_modules_of_tests_in_their_own_files_are_left_out() -> Result<()> {
+    let root = samples().join("layout");
+    let report = checked(&root, &["."])?;
+    // The root and its kept module are read; the tests, their folder, the module moved by
+    // `path` and the tests of the kept module are left out.
+    assert_eq!((report.files, report.test_files), (2, 4));
+    assert_eq!(
+        found_in(&report, "lib.rs"),
+        marked(&std::fs::read_to_string(root.join("lib.rs")).unwrap_or_default())
+    );
+    assert_eq!(
+        found_in(&report, "kept.rs"),
+        marked(&std::fs::read_to_string(root.join("kept.rs")).unwrap_or_default())
+    );
+    assert_eq!(report.findings.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn the_list_admitted_is_the_one_given() -> Result<()> {
+    let root = samples();
+    let report = check(
+        &root,
+        &Options {
+            paths: vec!["refused.rs".to_owned()],
+            allowed_literals: vec![-1, 2, 3, 16],
+        },
+    )?;
+    let literals: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.refused.literal.as_str())
+        .collect();
+    for admitted in ["-1", "2", "3", "16"] {
+        assert!(!literals.contains(&admitted), "{admitted}");
+    }
+    // 0 is no longer admitted: the `[0; 16]` of the sample is refused.
+    assert!(literals.contains(&"0"));
+    Ok(())
+}
+
+#[test]
+fn a_file_that_does_not_read_fails_the_check() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-unreadable")?;
+    directory.write("crates/t3dd_a/src/lib.rs", "fn broken( {\n")?;
+    let outcome = checked(directory.path(), &["crates/*/src"]);
+    assert!(
+        matches!(&outcome, Err(Error::Failed { message }) if message.contains("lib.rs")),
+        "{outcome:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_paths_are_read_with_their_wildcards() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-paths")?;
+    directory.write("crates/t3dd_a/src/lib.rs", "fn a() -> u32 { 5 }\n")?;
+    directory.write("crates/t3dd_b/src/inner/deep.rs", "fn b() {}\n")?;
+    directory.write("crates/t3dd_b/tests/out.rs", "fn c() -> u32 { 6 }\n")?;
+    directory.write("crates/t3dd_b/src/notes.txt", "7\n")?;
+    let files = listed_files(directory.path(), &["crates/*/src".to_owned()])?;
+    let shown: Vec<String> = files
+        .iter()
+        .map(|file| super::shown(directory.path(), file))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "crates/t3dd_a/src/lib.rs",
+            "crates/t3dd_b/src/inner/deep.rs"
+        ]
+    );
+    // A part with a wildcard inside a name, and a file named.
+    let files = listed_files(
+        directory.path(),
+        &[
+            "crates/t3dd_*/tests".to_owned(),
+            "crates/t3dd_a/src/lib.rs".to_owned(),
+        ],
+    )?;
+    assert_eq!(files.len(), 2);
+    // A path that names nothing, or one outside the repository, is refused.
+    for refused in ["crates/*/absent", "../crates", "/crates", ""] {
+        assert!(
+            matches!(
+                listed_files(directory.path(), &[refused.to_owned()]),
+                Err(Error::Usage(_))
+            ),
+            "{refused}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wildcard_stands_for_any_text_within_one_part() {
+    assert!(matches_part("*", "t3dd_base"));
+    assert!(matches_part("t3dd_*", "t3dd_base"));
+    assert!(matches_part("*_base", "t3dd_base"));
+    assert!(matches_part("t*d*e", "t3dd_base"));
+    assert!(!matches_part("t3dd_*", "other"));
+    assert!(!matches_part("src", "srcs"));
+    assert!(matches_part("src", "src"));
+}
+
+#[test]
+fn a_constant_is_justified_by_the_start_of_its_documentation() {
+    let justified = |source: &str| match syn::parse_str::<syn::ItemConst>(source) {
+        Ok(item) => reader::justified(&item.attrs),
+        Err(error) => panic!("{source}: {error}"),
+    };
+    for kind in reader::FIXED_KINDS {
+        assert!(justified(&format!(
+            "/// Fixed ({kind}): a reason.\nconst A: u32 = 5;"
+        )));
+    }
+    assert!(!justified(
+        "/// Fixed (other): a reason.\nconst A: u32 = 5;"
+    ));
+    assert!(!justified("/// Fixed (math):\nconst A: u32 = 5;"));
+    assert!(!justified("/// Fixed (math)\nconst A: u32 = 5;"));
+    assert!(!justified("const A: u32 = 5;"));
+    // The reason may follow on the next line.
+    assert!(justified(
+        "/// Fixed (math):\n/// the reason, below.\nconst A: u32 = 5;"
+    ));
+}

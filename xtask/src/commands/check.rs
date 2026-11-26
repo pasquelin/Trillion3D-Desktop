@@ -35,8 +35,8 @@ const FAILED_MARK: &str = ": FAILED";
 const SCRIPT_USAGE_STATUS: i32 = 2;
 
 /// The value of the setting `dev.check.shell` that asks the tool to find the shell itself: the
-/// first [`SHELL_PROGRAM`] of the `PATH`. Its default, until the settings registry reaches the
-/// tooling (docs/design/workspace.md, amendment 14, point 10).
+/// first [`SHELL_PROGRAM`] of the `PATH`. Its default (docs/design/workspace.md, amendment 14,
+/// point 10), which the declaration of the setting names (`crate::settings::CheckSettings`).
 pub const SHELL_AUTO: &str = "auto";
 
 /// The program that runs the script, on every system: the script is bash, and a system that
@@ -77,8 +77,19 @@ pub struct CheckRunArgs {
     pub tail_lines: u32,
     /// The bash that runs the script (the setting `dev.check.shell`): `auto`, the first `bash`
     /// of the `PATH`, found by the tool and run by its whole path; a name without a folder,
-    /// looked for the same way; or the path of a program.
-    pub shell: String,
+    /// looked for the same way; or the path of a program. The value of the project, or `auto`,
+    /// when absent.
+    pub shell: Option<String>,
+}
+
+impl CheckRunArgs {
+    /// The bash these arguments and the settings of the repository at `root` name.
+    fn shell(&self, root: &Path) -> std::result::Result<String, CommandError> {
+        let mut session = crate::settings::Session::new();
+        session.give(crate::settings::CheckSettings::SHELL, self.shell.clone());
+        let held: crate::settings::CheckSettings = crate::settings::resolve(root, &session)?.set();
+        Ok(held.shell)
+    }
 }
 
 impl Default for CheckRunArgs {
@@ -86,7 +97,7 @@ impl Default for CheckRunArgs {
         Self {
             steps: Vec::new(),
             tail_lines: DEFAULT_TAIL_LINES,
-            shell: SHELL_AUTO.to_owned(),
+            shell: None,
         }
     }
 }
@@ -209,7 +220,7 @@ fn milliseconds(duration: Duration) -> u32 {
 
 /// Runs `command` with its two streams into one, read line by line by `read`; gives what
 /// `read` answered and the status of the command.
-fn run_merged<T>(
+pub fn run_merged<T>(
     command: &mut Command,
     read: impl FnOnce(BufReader<io::PipeReader>) -> Result<T>,
 ) -> Result<(T, std::process::ExitStatus)> {
@@ -461,6 +472,7 @@ pub mod commands {
     use crate::commands::events::{self, topics};
     use crate::commands::{command_error, start_root};
     use crate::error::Error;
+    use crate::settings::PROJECT_FILE_INVALID;
 
     t3dd_base::error_code!(
         /// A step of the checks failed: the result says which.
@@ -482,7 +494,7 @@ pub mod commands {
     /// the Linux subsystem of Windows is skipped on the `PATH` and refused when named. No bash
     /// found is a refusal (`shell_missing`), never a step that failed.
     #[command(name = "dev.check.run", effect = control, phase = immediate, scope = global,
-              idempotent, errors(STEP_FAILED),
+              idempotent, errors(STEP_FAILED, PROJECT_FILE_INVALID),
               example(args = r#"{"steps": ["fmt", "crate-graph"]}"#))]
     pub fn run(
         args: &CheckRunArgs,
@@ -493,7 +505,7 @@ pub mod commands {
         let registry = ctx.registry();
         let root = start_root()?;
         let steps = planned_steps(&root, &args.steps)?;
-        let shell = script_shell(&args.shell, std::env::var_os("PATH").as_deref())
+        let shell = script_shell(&args.shell(&root)?, std::env::var_os("PATH").as_deref())
             .map_err(|error| command_error(&error, STEP_FAILED))?;
         let total = events::word(steps.len());
         let mut rank = 0;
@@ -540,8 +552,9 @@ pub mod commands {
     pub fn run_plan(args: &CheckRunArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         // The steps as the call reads them: the script read for its defaults, a word that is
         // not a step refused, an unreadable script `internal`.
-        let steps = planned_steps(&start_root()?, &args.steps)?;
-        shell_setting(&args.shell).map_err(|error| command_error(&error, STEP_FAILED))?;
+        let root = start_root()?;
+        let steps = planned_steps(&root, &args.steps)?;
+        shell_setting(&args.shell(&root)?).map_err(|error| command_error(&error, STEP_FAILED))?;
         Ok(Plan {
             summary: format!("runs the steps {} of tools/check.sh", steps.join(", ")),
             ..Plan::default()

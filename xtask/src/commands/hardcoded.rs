@@ -1,0 +1,185 @@
+//! `dev.hardcoded.check`: no value of behaviour written in the code of the engine
+//! (docs/design/reglages.md §3.15, docs/design/workspace.md §15.4). The step `hardcoded` of
+//! `tools/check.sh` is its call, without an argument: it reads the values of the project.
+
+use t3dd_command::{command_args, command_result, command_set};
+
+use crate::hardcoded::{Options, Report};
+use crate::settings::{self, HardcodedSettings, Resolved, Session};
+
+/// The arguments of `dev.hardcoded.check`: the session of its two settings, for a trial by
+/// hand; the step passes neither.
+#[command_args]
+#[reflect(name = "dev.hardcoded_check_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HardcodedArgs {
+    /// The literals admitted (the setting `dev.hardcoded.allowed_literals`): the value of the
+    /// project, or `[0, 1]`, when absent. Each one a whole number a JSON number holds exactly.
+    #[reflect(range(-9_007_199_254_740_991..=9_007_199_254_740_991), unit = "none")]
+    pub allowed_literals: Option<Vec<i64>>,
+    /// The paths read, relative to the root of the repository, `*` standing for any text within
+    /// one part (the setting `dev.hardcoded.paths`): the value of the project, or
+    /// `crates/*/src`, when absent.
+    #[reflect(path)]
+    pub paths: Option<Vec<String>>,
+}
+
+impl HardcodedArgs {
+    /// The values these arguments give the settings.
+    fn session(&self) -> Session {
+        let mut session = Session::new();
+        session.give(
+            HardcodedSettings::ALLOWED_LITERALS,
+            self.allowed_literals
+                .as_deref()
+                .map(t3dd_settings::SettingList::of),
+        );
+        session.give(
+            HardcodedSettings::PATHS,
+            self.paths.as_deref().map(t3dd_settings::SettingList::of),
+        );
+        session
+    }
+}
+
+/// The options of the check, from its settings.
+fn options(resolved: &Resolved) -> Options {
+    let held: HardcodedSettings = resolved.set();
+    Options {
+        paths: settings::texts(&held.paths),
+        allowed_literals: held.allowed_literals.iter().collect(),
+    }
+}
+
+/// One literal refused.
+#[command_result]
+#[reflect(name = "dev.hardcoded_literal", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LiteralEntry {
+    /// The file, relative to the root of the repository.
+    #[reflect(untrusted)]
+    pub file: String,
+    /// The line, from 1.
+    pub line: u32,
+    /// The column, from 1.
+    pub column: u32,
+    /// The literal as written, its sign with it.
+    #[reflect(untrusted)]
+    pub literal: String,
+    /// Why it is refused: `literal-in-expression`, `literal-array-length` or
+    /// `fixed-constant-without-kind` (`docs/manual/workspace-tools.md`).
+    #[reflect(trusted)]
+    pub reason: String,
+}
+
+/// What `dev.hardcoded.check` found.
+#[command_result]
+#[reflect(name = "dev.hardcoded_report", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HardcodedReport {
+    /// Whether no literal is refused.
+    pub passed: bool,
+    /// The files read, the code of tests left out.
+    pub files: u32,
+    /// The files left out as modules of tests.
+    pub test_files: u32,
+    /// The literals refused, by file, then in their order in the file.
+    pub refused: Vec<LiteralEntry>,
+}
+
+impl HardcodedReport {
+    /// The result of `report`.
+    fn of(report: Report) -> Self {
+        let count = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        Self {
+            passed: report.findings.is_empty(),
+            files: count(report.files),
+            test_files: count(report.test_files),
+            refused: report
+                .findings
+                .into_iter()
+                .map(|finding| LiteralEntry {
+                    file: finding.file,
+                    line: count(finding.refused.line),
+                    column: count(finding.refused.column),
+                    literal: finding.refused.literal,
+                    reason: finding.refused.reason.to_owned(),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The command of the check of the hard-coded values.
+#[command_set]
+pub mod commands {
+    use t3dd_command::{Applied, CommandError, HandlerResult, ObserveCtx, Plan};
+
+    use super::{HardcodedArgs, HardcodedReport, options};
+    use crate::commands::{command_error, start_root};
+    use crate::settings::{self, PROJECT_FILE_INVALID};
+
+    t3dd_base::error_code!(
+        /// The code of the engine holds a literal the rule refuses: the result lists each one.
+        pub LITERALS_REFUSED = "dev.hardcoded.literals_refused"
+    );
+    t3dd_base::error_code!(
+        /// A file could not be read, or did not read as Rust: nothing is said of it but that.
+        pub READ_FAILED = "dev.hardcoded.read_failed"
+    );
+
+    /// Check that the code of the engine holds no value of behaviour written as a literal.
+    ///
+    /// Reads, with `syn`, every file of Rust under `dev.hardcoded.paths` (by default
+    /// `crates/*/src`), the code of tests left out, and refuses every numeric literal in the
+    /// position of an expression that the rule does not admit: outside the attributes, the
+    /// constants whose documentation starts with `Fixed (<kind>):` and a reason (`math`,
+    /// `format`, `standard`, `structure`), the list `dev.hardcoded.allowed_literals` (by
+    /// default 0 and 1), and a literal in binary or hexadecimal that is an operand of an
+    /// operation on bits. Fails with `dev.hardcoded.literals_refused`, each literal in the
+    /// result with its file, line, column and reason; with `dev.hardcoded.read_failed` when a
+    /// file does not read as Rust.
+    #[command(name = "dev.hardcoded.check", effect = observe, phase = immediate,
+              scope = global, idempotent, errors(LITERALS_REFUSED, READ_FAILED, PROJECT_FILE_INVALID),
+              example(args = r#"{"paths": ["crates/t3dd_base/src"]}"#))]
+    pub fn check(
+        args: &HardcodedArgs,
+        result: &mut HardcodedReport,
+        _ctx: &ObserveCtx<'_>,
+    ) -> HandlerResult {
+        let root = start_root()?;
+        let resolved = settings::resolve(&root, &args.session())?;
+        let report = crate::hardcoded::check(&root, &options(&resolved))
+            .map_err(|error| command_error(&error, READ_FAILED))?;
+        *result = HardcodedReport::of(report);
+        if result.passed {
+            Ok(Applied::Done)
+        } else {
+            Err(CommandError::new(
+                LITERALS_REFUSED,
+                t3dd_base::message!("the code of the engine holds literals the rule of the hard-coded values refuses"; hint = "name each one as a setting, or as a constant documented `Fixed (<kind>): <reason>`; the result lists them"),
+            ))
+        }
+    }
+
+    /// What `dev.hardcoded.check` would do: its settings are resolved, and a path that names
+    /// nothing is refused, as the call refuses them.
+    #[plan]
+    pub fn check_plan(args: &HardcodedArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let root = start_root()?;
+        let resolved = settings::resolve(&root, &args.session())?;
+        let options = options(&resolved);
+        let files = crate::hardcoded::listed_files(&root, &options.paths)
+            .map_err(|error| command_error(&error, READ_FAILED))?;
+        Ok(Plan {
+            summary: format!(
+                "reads {} files of Rust under {} and refuses the literals outside {:?}; changes \
+                 nothing",
+                files.len(),
+                options.paths.join(", "),
+                options.allowed_literals
+            ),
+            ..Plan::default()
+        })
+    }
+}

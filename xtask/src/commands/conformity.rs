@@ -14,23 +14,26 @@ use crate::error::{Error, Result};
 /// The arguments of `dev.conformity.check`.
 #[command_args]
 #[reflect(name = "dev.conformity_check_args", default)]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConformityArgs {
     /// The sections to check, by name (`provenance`, `languages`, `documentation`,
     /// `structure`, `gate`, `vocabulary`, `clean-code`) or by number (1 to 7); every section
     /// when empty.
     pub sections: Vec<String>,
     /// How many threads read the files (the setting `dev.conformity.threads`): one per core
-    /// the machine has when 0, its default; 1 while a bench holds the machine.
-    pub threads: u32,
+    /// the machine has when 0; 1 while a bench holds the machine. The value of the project, or
+    /// 0, when absent.
+    pub threads: Option<u32>,
 }
 
-impl Default for ConformityArgs {
-    fn default() -> Self {
-        Self {
-            sections: Vec::new(),
-            threads: u32::try_from(conformity_check::DEFAULT_THREADS).unwrap_or_default(),
-        }
+impl ConformityArgs {
+    /// The threads these arguments and the settings of the repository at `root` give.
+    fn threads(&self, root: &Path) -> std::result::Result<u32, t3dd_command::CommandError> {
+        let mut session = crate::settings::Session::new();
+        session.give(crate::settings::ConformitySettings::THREADS, self.threads);
+        let held: crate::settings::ConformitySettings =
+            crate::settings::resolve(root, &session)?.set();
+        Ok(held.threads)
     }
 }
 
@@ -199,6 +202,7 @@ pub mod commands {
         joined_names, write_generated,
     };
     use crate::commands::{command_error, start_root};
+    use crate::settings::PROJECT_FILE_INVALID;
 
     t3dd_base::error_code!(
         /// The repository breaks a rule of the project: the result lists each error.
@@ -231,7 +235,7 @@ pub mod commands {
     /// line; with `dev.conformity.read_failed` when the check cannot list the files, or stops
     /// on a defect of the tool (a `check-defect` in the result).
     #[command(name = "dev.conformity.check", effect = observe, phase = immediate,
-              scope = global, idempotent, errors(VIOLATIONS, READ_FAILED),
+              scope = global, idempotent, errors(VIOLATIONS, READ_FAILED, PROJECT_FILE_INVALID),
               example(args = r#"{"sections": ["vocabulary", "7"]}"#))]
     pub fn check(
         args: &ConformityArgs,
@@ -241,7 +245,7 @@ pub mod commands {
         let sections =
             chosen_sections(&args.sections).map_err(|error| command_error(&error, READ_FAILED))?;
         let root = start_root()?;
-        let threads = usize::try_from(args.threads).unwrap_or(usize::MAX);
+        let threads = usize::try_from(args.threads(&root)?).unwrap_or(usize::MAX);
         let report = conformity_check::check_with(&root, &sections, threads)
             .map_err(|error| command_error(&failed(&error), READ_FAILED))?;
         *result = ConformityReport::of(&report);
@@ -272,6 +276,7 @@ pub mod commands {
     pub fn check_plan(args: &ConformityArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let sections =
             chosen_sections(&args.sections).map_err(|error| command_error(&error, READ_FAILED))?;
+        args.threads(&start_root()?)?;
         Ok(Plan {
             summary: if sections.is_empty() {
                 "reads the files git lists and checks every section; changes nothing".to_owned()

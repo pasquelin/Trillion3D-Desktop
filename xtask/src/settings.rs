@@ -1,0 +1,638 @@
+//! The settings of the tooling, `dev.*` (docs/design/workspace.md §15.4, « Réglages de
+//! l'outillage au registre », and the table of §15.12): declared with the derivation of the
+//! settings registry, scope `global`, resolved by `t3dd_settings` with the repository of the
+//! engine as the project.
+//!
+//! Three sources, in their order: the declared default; the project, the file
+//! `settings/project.toml` at the root of the repository, versioned and reviewed; the session,
+//! the arguments of the command that reads them. A setting takes effect at the next call of the
+//! command that reads it: every call resolves its settings again, none changes a call that runs.
+//! The steps of `tools/check.sh` and the continuous integration pass no argument for a setting:
+//! they read the value of the project.
+
+use std::fs;
+use std::path::Path;
+
+use t3dd_base::{HostKind, HostProfile, ModuleName};
+use t3dd_collections::ContentHash;
+use t3dd_command::{CommandError, codes};
+use t3dd_reflect::{Reflect, Reflected, value_as};
+use t3dd_settings::file::{FileLimits, parse_settings_file};
+use t3dd_settings::{
+    Address, CommandLineSetting, EntryValue, FactView, FileLayer, FileOrigin, Lookup, Position,
+    RegistrySettings, SettingList, SettingRef, SettingSetDecl, SettingSetValue, SettingType,
+    SettingValue, Settings, SettingsBuilder, SettingsRegistry,
+};
+
+use crate::commands::build_time::ColorChoice;
+
+/// The project file of the repository, relative to its root: the project of the tool
+/// (docs/design/reglages.md §9).
+pub const PROJECT_FILE: &str = "settings/project.toml";
+
+/// The module that declares the settings of the tooling, by its domain.
+const MODULE: ModuleName = ModuleName("dev");
+
+t3dd_base::error_code!(
+    /// The project file of the repository, `settings/project.toml`, does not read, or one of
+    /// its entries is refused: the message names its line.
+    pub PROJECT_FILE_INVALID = "dev.settings.project_file_invalid"
+);
+
+/// What a setting holding the date of a folder writes in the place of the date: the folder of
+/// a new date for each call.
+pub const DATE_PLACE: &str = "<date>";
+
+/// The settings of `dev.hardcoded.check`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.hardcoded_settings", version = 1, default)]
+#[settings(domain = "dev.hardcoded", group = none)]
+pub struct HardcodedSettings {
+    /// The numeric literals the check admits anywhere in the code of the engine: a count that
+    /// starts, a step of an index; never a value of behaviour. Each one added is discussed and
+    /// traced, through the project file.
+    #[reflect(range(-9_007_199_254_740_991..=9_007_199_254_740_991), length(0..=16), unit = "none")]
+    #[setting(default = SettingList::of(&[0_i64, 1]), machine = none,
+              origin = "reasoning: the two literals that carry no choice, an empty count, one item, the first index (docs/design/reglages.md §3.15)",
+              sources = "project, session", writer = author)]
+    pub allowed_literals: SettingList<i64>,
+
+    /// The paths of the code the check reads, relative to the root of the repository, `*`
+    /// standing for any text within one part: by default the code of the crates of the
+    /// engine; the tests, the benches and the tooling have their own data.
+    #[reflect(length(1..=256), path)]
+    #[setting(default = SettingList::of(&[String::from("crates/*/src")]), machine = none,
+              origin = "reasoning: rule n°4 aims at the engine; the tests, the benches and the tooling have their own data (docs/design/reglages.md §9)",
+              sources = "project, session", writer = author)]
+    pub paths: SettingList<String>,
+}
+
+/// The settings of `dev.settings_coverage.check`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.settings_coverage_settings", version = 1, default)]
+#[settings(domain = "dev.settings_coverage", group = none)]
+pub struct SettingsCoverageSettings {
+    /// The folder of the dated report of the coverage, relative to the root of the
+    /// repository, outside what git sees; `<date>` stands for the date of the call.
+    #[reflect(length(1..=4096), path)]
+    #[setting(default = String::from("bench/resultats/brut/settings-coverage/<date>/"),
+              machine = none,
+              origin = "reasoning: ignored by git; the report of the work package copies it (docs/design/workspace.md §15.4)",
+              sources = "project, session", writer = author)]
+    pub report_dir: String,
+}
+
+/// The settings of `dev.crate_graph.check`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.crate_graph_settings", version = 1, default)]
+#[settings(domain = "dev.crate_graph", group = none)]
+pub struct CrateGraphSettings {
+    /// The games of the workspace whose resolved graph is checked, relative to its root. A
+    /// merge never takes a value typed for one call: the project alone gives one.
+    #[reflect(length(0..=64), path)]
+    #[setting(default = SettingList::of(&crate::crate_graph::DEFAULT_GAME_WORKSPACES.map(String::from)),
+              machine = none,
+              origin = "reasoning: the one game of the workspace in P1 (docs/design/workspace.md §15.12)",
+              sources = "project", writer = author)]
+    pub game_workspaces: SettingList<String>,
+}
+
+/// The settings of `dev.build_time.measure` and `dev.build_time.run_series`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.build_time_settings", version = 1, default)]
+#[settings(domain = "dev.build_time", group = none)]
+pub struct BuildTimeSettings {
+    /// The color of the timed builds: `never`, what a build without a terminal sees.
+    #[setting(default = ColorChoice::of(crate::build_time::DEFAULT_CARGO_COLOR), machine = none,
+              origin = "reasoning: a measured build writes for no terminal (docs/design/workspace.md §15.5)",
+              sources = "project, session", writer = author)]
+    pub cargo_color: ColorChoice,
+
+    /// The folder of the files of a series, relative to the root of the repository, outside
+    /// what git sees; `<date>` stands for the date of the series.
+    #[reflect(length(1..=4096), path)]
+    #[setting(default = String::from("bench/resultats/brut/temps-de-build/<date>/"),
+              machine = none,
+              origin = "reasoning: ignored by git, so that no measure copies them (docs/design/workspace.md §15.5)",
+              sources = "project, session", writer = author)]
+    pub results_dir: String,
+
+    /// The longest time of a timed build, 0 for none.
+    #[reflect(range(0..=u32::MAX), unit = "s")]
+    #[setting(default = u32::try_from(crate::build_time::DEFAULT_TRIAL_TIMEOUT_SECONDS).unwrap_or(u32::MAX),
+              machine = none,
+              origin = "reasoning: a measure is never cut short unless asked (docs/design/workspace.md §15.5)",
+              sources = "project, session", writer = author)]
+    pub trial_timeout_seconds: u32,
+}
+
+/// The rule of the load the other programs may take while a bench or a series runs: one core
+/// for each logical core of every level but the fastest, read in the fact `cpu.levels`; one
+/// core on a machine of one level, or whose levels are not read (docs/design/workspace.md
+/// §15.12, §15.19). The rule of `bench_runner`, written once there.
+fn bench_load_limit_rule(view: &FactView<'_>) -> SettingValue {
+    let cores: Vec<u64> = view
+        .levels("cpu.levels")
+        .iter()
+        .map(|level| u64::from(level.max))
+        .collect();
+    SettingValue::Unsigned(bench_runner::load_limit_rule(&cores))
+}
+
+/// The whole number the machine side of the benches writes as the default of `setting`.
+fn machine_default(setting: &bench_runner::SettingName) -> u32 {
+    setting.default.parse().unwrap_or_default()
+}
+
+/// The names the machine side of the benches writes as the default of `setting`.
+fn machine_names(setting: &bench_runner::SettingName) -> SettingList<String> {
+    let names: Vec<String> = setting
+        .default
+        .split(bench_runner::LIST_SEPARATOR)
+        .map(|name| name.trim().to_owned())
+        .collect();
+    SettingList::of(&names)
+}
+
+/// The settings of the machine side of the benches and of a series: the defaults of
+/// `bench_runner`, written once there (`bench_runner::SETTINGS`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.bench_settings", version = 1, default)]
+#[settings(domain = "dev.bench", group = none)]
+pub struct BenchSettings {
+    /// The load the other programs may take, in percent of one core: by default the rule on
+    /// the levels of cores read on the machine, 100 % for each logical core of every level but
+    /// the fastest; `auto` asks for the rule.
+    #[reflect(range(1..=u32::MAX), unit = "percent")]
+    #[setting(default = derived(bench_load_limit_rule, reads = ["cpu.levels"]),
+              origin = "fact: cpu.levels",
+              sources = "project, session", writer = author)]
+    pub load_limit_percent: u32,
+
+    /// The longest wait for a quiet machine.
+    #[reflect(range(0..=u32::MAX), unit = "s")]
+    #[setting(default = machine_default(&bench_runner::WAIT_LIMIT), machine = none,
+              origin = "reasoning: a night of measures is not held up by one program that never stops (bench/shared/README.md)",
+              sources = "project, session", writer = author)]
+    pub wait_limit_seconds: u32,
+
+    /// The pause between two looks at the load while waiting.
+    #[reflect(range(1..=u32::MAX), unit = "s")]
+    #[setting(default = machine_default(&bench_runner::POLL), machine = none,
+              origin = "reasoning: the pause of the former command of the bench (bench/shared/README.md)",
+              sources = "project, session", writer = author)]
+    pub poll_seconds: u32,
+
+    /// The pause for the chip to cool after the builds of a bench, before the wait; read by
+    /// the benches of `bench-runner`, not by a series, which builds nothing before its wait.
+    #[reflect(range(0..=u32::MAX), unit = "s")]
+    #[setting(default = machine_default(&bench_runner::COOLDOWN), machine = none,
+              origin = "reasoning: the pause of the benches of bench-runner (bench/shared/README.md, « Réglages »)",
+              sources = "project, session", writer = author)]
+    pub cooldown_seconds: u32,
+
+    /// Whether a compiler running is allowed beside a measure; the result says so (DEC-103).
+    #[setting(default = bench_runner::ALLOW_COMPILERS.default == bench_runner::ALLOWED,
+              machine = none,
+              origin = "reasoning: a compiler that runs beside a measure takes its cores (DEC-103)",
+              sources = "project, session", writer = author)]
+    pub allow_compilers: bool,
+
+    /// The programs that compile when one builds: the compiler, Cargo that drives it, and the
+    /// driver of clippy, which compiles too.
+    #[reflect(length(1..=32))]
+    #[setting(default = machine_names(&bench_runner::COMPILERS), machine = none,
+              origin = "reasoning: the three programs that compile when one builds (bench/shared/README.md)",
+              sources = "project, session", writer = author)]
+    pub compilers: SettingList<String>,
+
+    /// The programs that are another bench: by default the build-time tool run by hand, which
+    /// takes no lock of the benches.
+    #[reflect(length(0..=32))]
+    #[setting(default = machine_names(&bench_runner::TOOLS), machine = none,
+              origin = "reasoning: the build-time tool run by hand takes no lock of the benches (docs/design/workspace.md §15.12)",
+              sources = "project, session", writer = author)]
+    pub tools: SettingList<String>,
+
+    /// The busiest programs written in the conditions of a result.
+    #[reflect(range(1..=64), unit = "count(programs)")]
+    #[setting(default = machine_default(&bench_runner::LISTED), machine = none,
+              origin = "reasoning: enough to name what kept the machine busy (bench/shared/README.md)",
+              sources = "project, session", writer = author)]
+    pub listed_processes: u32,
+
+    /// The highest thermal pressure of a machine at rest, on the scale of macOS, 0 to 4: by
+    /// default 0, nominal.
+    #[reflect(range(0..=4), unit = "none")]
+    #[setting(default = machine_default(&bench_runner::THERMAL_LIMIT), machine = none,
+              origin = "standard: the levels of the thermal pressure of macOS, com.apple.system.thermalpressurelevel",
+              sources = "project, session", writer = author)]
+    pub thermal_pressure_limit: u32,
+}
+
+/// The settings of `dev.conformity.check`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.conformity_settings", version = 1, default)]
+#[settings(domain = "dev.conformity", group = none)]
+pub struct ConformitySettings {
+    /// How many threads read the files: one per core the machine has when 0; 1 while a bench
+    /// holds the machine. Never more threads than batches of files.
+    #[reflect(range(0..=u32::MAX), unit = "count(threads)")]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: 0 is the rule, one thread per core read on the machine (docs/design/workspace.md, amendment 15, point 11)",
+              sources = "project, session", writer = author)]
+    pub threads: u32,
+}
+
+/// The settings of `dev.check.run`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "dev.check_settings", version = 1, default)]
+#[settings(domain = "dev.check", group = none)]
+pub struct CheckSettings {
+    /// The bash that runs `tools/check.sh`: `auto`, the first `bash` of the `PATH`, found by
+    /// the tool and run by its whole path; a name without a folder, looked for the same way; or
+    /// the path of a program. Never the launcher of the Linux subsystem of Windows.
+    #[reflect(length(1..=4096))]
+    #[setting(default = String::from(crate::commands::check::SHELL_AUTO), machine = none,
+              origin = "reasoning: the bash the system gives, as the continuous integration runs it (docs/design/workspace.md, amendment 14, points 10 and 11)",
+              sources = "project, session", writer = author)]
+    pub shell: String,
+}
+
+/// Every set of the settings of the tooling.
+pub fn sets() -> [&'static SettingSetDecl; 7] {
+    [
+        HardcodedSettings::DECL,
+        SettingsCoverageSettings::DECL,
+        CrateGraphSettings::DECL,
+        BuildTimeSettings::DECL,
+        BenchSettings::DECL,
+        ConformitySettings::DECL,
+        CheckSettings::DECL,
+    ]
+}
+
+/// The values a command gives its settings: the session, in the order given.
+#[derive(Debug, Default)]
+pub struct Session {
+    values: Vec<CommandLineSetting>,
+}
+
+impl Session {
+    /// No value given.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Gives `value` to `setting`, when the call gives one.
+    pub fn give<T: SettingType>(&mut self, setting: SettingRef, value: Option<T>) {
+        if let Some(value) = value {
+            self.entry(setting, EntryValue::Value(value.into_value()));
+        }
+    }
+
+    /// Asks the rule of the derived default of `setting`, at the place of the session.
+    pub fn rule(&mut self, setting: SettingRef) {
+        self.entry(setting, EntryValue::Auto);
+    }
+
+    fn entry(&mut self, setting: SettingRef, value: EntryValue) {
+        if let Some(decl) = setting.decl() {
+            self.values.push(CommandLineSetting {
+                target: Box::from(decl.name),
+                value,
+                argument: u32::try_from(self.values.len()).unwrap_or(u32::MAX),
+            });
+        }
+    }
+}
+
+/// The settings of the tooling, resolved for one call.
+pub struct Resolved {
+    registry: SettingsRegistry,
+}
+
+impl Resolved {
+    /// The running values of the set `S`.
+    pub fn set<S: SettingSetValue + Reflected + Clone + Default>(&self) -> S {
+        self.registry
+            .current(declaration_of::<S>(), None)
+            .and_then(|set| value_as::<S>(set).cloned())
+            .unwrap_or_default()
+    }
+
+    /// Whether the value of `setting` is the rule of its derived default: no source gives it a
+    /// value, or the one that gives it writes `auto`.
+    pub fn is_rule(&self, setting: SettingRef) -> bool {
+        matches!(
+            self.position(setting),
+            Some(Position::Default { derived: true } | Position::Direct { auto: true, .. })
+        )
+    }
+
+    /// Whether the value of `setting` is its declared default: no source gives it one.
+    pub fn is_default(&self, setting: SettingRef) -> bool {
+        matches!(
+            self.position(setting),
+            Some(Position::Default { .. }) | None
+        )
+    }
+
+    /// The position that gives the value of `setting`; `None` for a setting the registry does
+    /// not hold.
+    fn position(&self, setting: SettingRef) -> Option<Position> {
+        let name = setting.decl()?.name;
+        match self.registry.decl_index().lookup(name) {
+            Lookup::Found { key, .. } => self.registry.position(key, Address::Common),
+            _ => None,
+        }
+    }
+
+    /// The registry, for the test of the coverage of the declarations.
+    #[cfg(test)]
+    pub fn registry(&self) -> &SettingsRegistry {
+        &self.registry
+    }
+}
+
+/// The declaration of the set `S`, by its reflection.
+fn declaration_of<S: SettingSetValue + Reflected + Default>() -> &'static SettingSetDecl {
+    S::default().decl()
+}
+
+/// The settings of the tooling for the repository at `root` and the values `session` gives:
+/// the defaults, then the project file of the repository when it exists, then the session. A
+/// value of the session the setting refuses answers `invalid_arguments`; a project file that
+/// does not read, or an entry of it refused, [`PROJECT_FILE_INVALID`].
+pub fn resolve(root: &Path, session: &Session) -> Result<Resolved, CommandError> {
+    let mut builder = SettingsBuilder::new(&[], HostKind::Tool, HostProfile::Development);
+    for set in sets() {
+        builder
+            .add_set(MODULE, set)
+            .map_err(|error| internal(&format!("the settings of the tooling: {error}")))?;
+    }
+    if let Some(parsed) = project_file(root, &builder)? {
+        builder.add_source_file(parsed);
+    }
+    builder.add_command_line(&session.values);
+    let (registry, report) = builder.freeze().map_err(|error| {
+        let named = match &error {
+            t3dd_settings::SettingsError::CommandLine { argument, .. } => session
+                .values
+                .get(usize::try_from(*argument).unwrap_or(usize::MAX))
+                .map(|value| format!("`{}`: ", value.target)),
+            _ => None,
+        };
+        CommandError::built(
+            codes::INVALID_ARGUMENTS,
+            &crate::commands::BUILT,
+            format!("{}{error}", named.unwrap_or_default()),
+            Vec::new(),
+        )
+    })?;
+    if let Some((path, error)) = report.file_errors.first() {
+        return Err(project_error(format!(
+            "{path}, line {}: {} ({})",
+            error.at.line, error.message, error.code
+        )));
+    }
+    Ok(Resolved { registry })
+}
+
+/// The project file of the repository at `root`, read for `builder`; `None` when there is none.
+fn project_file(
+    root: &Path,
+    builder: &SettingsBuilder,
+) -> Result<Option<t3dd_settings::ParsedSettingsFile>, CommandError> {
+    let path = root.join(PROJECT_FILE);
+    let text = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(project_error(format!("{PROJECT_FILE}: {error}"))),
+    };
+    let limits = FileLimits::default();
+    if text.len() > limits.max_bytes {
+        return Err(project_error(format!(
+            "{PROJECT_FILE}: {} bytes, past the size of a file of settings, {} bytes",
+            text.len(),
+            limits.max_bytes
+        )));
+    }
+    let content = ContentHash::of(&text);
+    let text = String::from_utf8(text)
+        .map_err(|_| project_error(format!("{PROJECT_FILE} is not UTF-8 text")))?;
+    let origin = FileOrigin {
+        layer: FileLayer::Project,
+        path: Box::from(PROJECT_FILE),
+        content,
+    };
+    let parsed = parse_settings_file(
+        &text,
+        origin,
+        builder.decl_index(),
+        &RegistrySettings::default(),
+    );
+    if let Some(error) = parsed.errors.first() {
+        return Err(project_error(format!(
+            "{PROJECT_FILE}, line {}: {} ({})",
+            error.at.line, error.message, error.code
+        )));
+    }
+    Ok(Some(parsed))
+}
+
+/// The error of a project file that does not read.
+fn project_error(text: String) -> CommandError {
+    CommandError::built(
+        PROJECT_FILE_INVALID,
+        &crate::commands::BUILT,
+        text,
+        Vec::new(),
+    )
+}
+
+/// A defect of the tool.
+fn internal(text: &str) -> CommandError {
+    CommandError::built(
+        codes::INTERNAL,
+        &crate::commands::BUILT,
+        text.to_owned(),
+        Vec::new(),
+    )
+}
+
+/// The folder a setting of a dated folder names, `<date>` replaced by `stamp`.
+pub fn dated(folder: &str, stamp: &str) -> String {
+    folder.replace(DATE_PLACE, stamp)
+}
+
+/// The list of texts `list` as strings.
+pub fn texts(list: &SettingList<String>) -> Vec<String> {
+    list.iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_settings::commands::declaration_lacks;
+    use t3dd_settings::{SettingKey, synthetic_machines};
+
+    use super::{
+        BenchSettings, CheckSettings, CrateGraphSettings, HardcodedSettings, PROJECT_FILE, Session,
+        resolve, sets,
+    };
+    use crate::test_support::TemporaryDirectory;
+
+    /// The root of a repository with no project file.
+    fn bare() -> crate::error::Result<TemporaryDirectory> {
+        TemporaryDirectory::create("settings")
+    }
+
+    #[test]
+    fn the_defaults_are_the_declared_ones() -> crate::error::Result<()> {
+        let root = bare()?;
+        let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
+        let hardcoded: HardcodedSettings = resolved.set();
+        assert_eq!(
+            hardcoded.allowed_literals.iter().collect::<Vec<_>>(),
+            [0, 1]
+        );
+        assert_eq!(super::texts(&hardcoded.paths), ["crates/*/src"]);
+        let check: CheckSettings = resolved.set();
+        assert_eq!(check.shell, crate::commands::check::SHELL_AUTO);
+        // The machine side takes the defaults of `bench_runner`, written once there.
+        let bench: BenchSettings = resolved.set();
+        assert_eq!(
+            bench.wait_limit_seconds.to_string(),
+            bench_runner::WAIT_LIMIT.default
+        );
+        assert_eq!(bench.poll_seconds.to_string(), bench_runner::POLL.default);
+        assert_eq!(
+            bench.listed_processes.to_string(),
+            bench_runner::LISTED.default
+        );
+        assert_eq!(
+            super::texts(&bench.compilers).join(bench_runner::LIST_SEPARATOR),
+            bench_runner::COMPILERS.default
+        );
+        assert!(resolved.is_rule(BenchSettings::LOAD_LIMIT_PERCENT));
+        assert!(resolved.is_default(CheckSettings::SHELL));
+        Ok(())
+    }
+
+    #[test]
+    fn the_project_then_the_session_give_their_values() -> crate::error::Result<()> {
+        let root = bare()?;
+        root.write(
+            PROJECT_FILE,
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.hardcoded.allowed_literals\" = [0, 1, 2]\n\"dev.check.shell\" = \"bash\"\n\"dev.bench.load_limit_percent\" = 300\n",
+        )?;
+        let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
+        let hardcoded: HardcodedSettings = resolved.set();
+        assert_eq!(
+            hardcoded.allowed_literals.iter().collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        assert!(!resolved.is_default(CheckSettings::SHELL));
+        assert!(!resolved.is_rule(BenchSettings::LOAD_LIMIT_PERCENT));
+        // The session goes over the project; `auto` asks for the rule there.
+        let mut session = Session::new();
+        session.give(CheckSettings::SHELL, Some(String::from("/bin/bash")));
+        session.rule(BenchSettings::LOAD_LIMIT_PERCENT);
+        let resolved = resolve(root.path(), &session).map_err(failed)?;
+        let check: CheckSettings = resolved.set();
+        assert_eq!(check.shell, "/bin/bash");
+        assert!(resolved.is_rule(BenchSettings::LOAD_LIMIT_PERCENT));
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_value_is_said() -> crate::error::Result<()> {
+        let root = bare()?;
+        // Out of its bounds, from the session: invalid arguments, the setting named.
+        let mut session = Session::new();
+        session.give(BenchSettings::THERMAL_PRESSURE_LIMIT, Some(9_u32));
+        let refused = resolve(root.path(), &session).err();
+        assert!(
+            refused
+                .as_ref()
+                .is_some_and(|error| { error.code() == t3dd_command::codes::INVALID_ARGUMENTS })
+        );
+        // A setting that takes no session value, from the session: refused too.
+        let mut session = Session::new();
+        session.give(
+            CrateGraphSettings::GAME_WORKSPACES,
+            Some(t3dd_settings::SettingList::of(&[String::from("x")])),
+        );
+        assert!(resolve(root.path(), &session).is_err());
+        // A project file with an unknown setting, or that does not read.
+        for text in [
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.absent.setting\" = 1\n",
+            "this is not toml",
+        ] {
+            root.write(PROJECT_FILE, text)?;
+            let refused = resolve(root.path(), &Session::new()).err();
+            assert!(
+                refused
+                    .as_ref()
+                    .is_some_and(|error| error.code() == super::PROJECT_FILE_INVALID),
+                "{text}"
+            );
+        }
+        Ok(())
+    }
+
+    /// C-9 for the settings of the tooling: each declaration complete, by the one rule of the
+    /// registry (`setting.coverage.check`), and each default within its bounds on every
+    /// synthetic machine.
+    #[test]
+    fn every_setting_of_the_tooling_is_covered() -> crate::error::Result<()> {
+        let root = bare()?;
+        let resolved = resolve(root.path(), &Session::new()).map_err(failed)?;
+        let registry = resolved.registry();
+        let index = registry.decl_index();
+        let mut ours = 0;
+        for key in (0..index.len()).filter_map(|at| u32::try_from(at).ok().map(SettingKey)) {
+            let name = index.name(key);
+            if !name.starts_with("dev.") {
+                continue;
+            }
+            ours += 1;
+            let lacks = declaration_lacks(registry, key);
+            assert!(lacks.is_empty(), "{name} lacks {lacks:?}");
+        }
+        let declared: usize = sets().iter().map(|set| set.settings.len()).sum();
+        assert_eq!(ours, declared);
+        for machine in synthetic_machines() {
+            let mut builder = t3dd_settings::SettingsBuilder::new(
+                &[],
+                t3dd_base::HostKind::Tool,
+                t3dd_base::HostProfile::Development,
+            );
+            for set in sets() {
+                builder.add_set(super::MODULE, set).map_err(|error| {
+                    crate::error::Error::Failed {
+                        message: error.to_string(),
+                    }
+                })?;
+            }
+            builder.add_facts(machine.facts);
+            let (_, report) = builder
+                .freeze()
+                .map_err(|error| crate::error::Error::Failed {
+                    message: error.to_string(),
+                })?;
+            let out = report
+                .notes
+                .iter()
+                .find(|note| note.code == t3dd_settings::codes::warnings::DERIVED_OUT_OF_BOUNDS);
+            assert!(out.is_none(), "{}: {out:?}", machine.name);
+        }
+        Ok(())
+    }
+
+    fn failed(error: t3dd_command::CommandError) -> crate::error::Error {
+        crate::error::Error::Failed {
+            message: format!("{error:?}"),
+        }
+    }
+}

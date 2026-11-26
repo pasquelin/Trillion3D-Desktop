@@ -18,7 +18,10 @@ use t3dd_command::{
 /// The topics of the tooling, with the types of their payloads.
 #[t3dd_command::command_set]
 pub mod topics {
-    use super::{BenchWaitingPayload, CheckStepPayload, ProjectDonePayload, TrialDonePayload};
+    use super::{
+        BenchWaitingPayload, CheckStepPayload, CoverageStepPayload, ProjectDonePayload,
+        TrialDonePayload,
+    };
 
     /// A timed build of a build-time measure passed its check.
     #[event_topic(name = "dev.build_time.trial_done")]
@@ -35,6 +38,10 @@ pub mod topics {
     /// A step of `tools/check.sh` ended.
     #[event_topic(name = "dev.check.step_done")]
     pub type StepDone = CheckStepPayload;
+
+    /// A point of the coverage of the settings ended: the test, the game, the report.
+    #[event_topic(name = "dev.settings_coverage.step_done")]
+    pub type CoverageStepDone = CoverageStepPayload;
 }
 
 /// The payload of `dev.build_time.trial_done`.
@@ -92,6 +99,17 @@ pub struct CheckStepPayload {
     /// How long it took, in milliseconds.
     #[reflect(unit = "ms")]
     pub milliseconds: u64,
+}
+
+/// The payload of `dev.settings_coverage.step_done`.
+#[t3dd_command::command_result]
+#[reflect(name = "dev.coverage_step_payload", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CoverageStepPayload {
+    /// The point: 1 the test, 2 the game, 3 the report.
+    pub point: u64,
+    /// 1 passed, 0 failed.
+    pub passed: u64,
 }
 
 /// What a call follows of the events of its registry.

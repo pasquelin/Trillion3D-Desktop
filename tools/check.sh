@@ -50,7 +50,7 @@ export CARGO_BUILD_WARNINGS=deny
 
 # The steps a run without argument takes, in this order. They are what a lot passes
 # before its merge: none of them depends on data that changes without a commit.
-default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity conformity deny crate-graph math-api release"
+default_steps="fmt clippy clippy-all-features test test-all-features settings-no-default doc profiling-full command-parity settings-coverage conformity deny crate-graph math-api hardcoded release"
 
 # Steps that run only when named: `advisories`, `build-time-tool`, `web-target` and
 # `mobile-targets` each in a job of its own in the CI, `bench` never in the CI (see the
@@ -292,6 +292,14 @@ step() {
         math-api)
             description="no public signature of the maths crate names a library it wraps (glam, wide, ultraviolet)"
             set -- cargo xtask call dev.math_api.check ;;
+        hardcoded)
+            # Blocking from its entry (DEC-108, DEC-224): no argument, so the values of the
+            # project, versioned and reviewed (docs/design/workspace.md §15.4).
+            description="no value of behaviour written as a literal in the code of the engine (crates/*/src, the tests left out)"
+            set -- cargo xtask call dev.hardcoded.check ;;
+        settings-coverage)
+            description="coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone, the game checked by the tool t3dd once both exist, a dated report written"
+            set -- cargo xtask call dev.settings_coverage.check ;;
         command-parity)
             description="parity of the commands of the tooling: the catalogue follows its schema; each command in it, its help and its gate; the tools of MCP follow the catalogue"
             shown="cargo xtask call dev.ignored_test.run, test commands::tests::parity_dev_commands_reach_every_surface_of_the_tool of xtask, then test parity_mcp_schemas of t3dd_mcp (--test surface)"

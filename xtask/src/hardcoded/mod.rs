@@ -1,0 +1,317 @@
+//! `dev.hardcoded.check`: no value of behaviour written in the code of the engine
+//! (docs/design/reglages.md §3.15, docs/design/workspace.md §15.4).
+//!
+//! Reads, with `syn`, every file of Rust under the paths of the setting `dev.hardcoded.paths`
+//! (by default `crates/*/src`: the code of the engine), the code of tests left out, and refuses
+//! every numeric literal in the position of an expression that the rule does not admit
+//! ([`reader`]). Each refusal carries its file, its line, its column, the literal and its
+//! reason, a stable identifier. A file that does not read as Rust fails the check: it is never
+//! read as « nothing found ».
+//!
+//! The files are read one by one, in parallel on the cores of the machine, by threads of the
+//! standard library: the tool runs outside any frame. A module of tests declared in another file
+//! (`#[cfg(test)] mod tests;`) leaves that file out, and the folder of its own modules.
+
+pub mod reader;
+#[cfg(test)]
+mod tests;
+
+use std::fs;
+use std::num::NonZeroUsize;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::error::{Error, Result};
+
+pub use reader::{Refused, TestModule};
+
+/// The extension of a file of Rust.
+const RUST_EXTENSION: &str = "rs";
+
+/// What stands for any text within one part of a path of `dev.hardcoded.paths`.
+const WILDCARD: char = '*';
+
+/// The names of the files whose modules lie in their own folder, as a `mod.rs` does: the root
+/// of a library and of a program.
+const MODULE_FOLDER_FILES: [&str; 3] = ["mod.rs", "lib.rs", "main.rs"];
+
+/// The folder of the programs of a package, whose every file is the root of one.
+const PROGRAMS_FOLDER: &str = "bin";
+
+/// What the check is asked: the values of its settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Options {
+    /// The paths read, relative to the root of the repository, `*` standing for any text
+    /// within one part.
+    pub paths: Vec<String>,
+    /// The literals admitted.
+    pub allowed_literals: Vec<i64>,
+}
+
+/// One literal refused, in its file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finding {
+    /// The file, relative to the root, its parts separated by `/`.
+    pub file: String,
+    /// What the file holds there.
+    pub refused: Refused,
+}
+
+/// What the check found.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// The files read, the code of tests left out.
+    pub files: usize,
+    /// The files left out as modules of tests.
+    pub test_files: usize,
+    /// The literals refused, by file, then in their order in the file.
+    pub findings: Vec<Finding>,
+}
+
+/// Checks the files of the repository at `root` that `options` name.
+pub fn check(root: &Path, options: &Options) -> Result<Report> {
+    let files = listed_files(root, &options.paths)?;
+    let read = read_all(&files, &options.allowed_literals)?;
+    let mut left_out: Vec<PathBuf> = Vec::new();
+    for (file, outcome) in files.iter().zip(&read) {
+        for module in &outcome.test_modules {
+            left_out.extend(module_places(file, module));
+        }
+    }
+    let excluded = |file: &Path| {
+        left_out
+            .iter()
+            .any(|place| file == place || file.starts_with(place))
+    };
+    let mut report = Report::default();
+    for (file, outcome) in files.iter().zip(read) {
+        if excluded(file) {
+            report.test_files += 1;
+            continue;
+        }
+        report.files += 1;
+        let shown = shown(root, file);
+        report
+            .findings
+            .extend(outcome.refused.into_iter().map(|refused| Finding {
+                file: shown.clone(),
+                refused,
+            }));
+    }
+    Ok(report)
+}
+
+/// The file `file` as a report names it: relative to `root`, its parts separated by `/`.
+fn shown(root: &Path, file: &Path) -> String {
+    file.strip_prefix(root)
+        .unwrap_or(file)
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Reads every file of `files` against `allowed`, in parallel on the cores of the machine; the
+/// outcome of each in the order of `files`. The first file that does not read fails them all.
+fn read_all(files: &[PathBuf], allowed: &[i64]) -> Result<Vec<reader::Read>> {
+    let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let workers = cores.min(files.len()).max(1);
+    let next = AtomicUsize::new(0);
+    let finished: Vec<Result<Vec<(usize, reader::Read)>>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut done = Vec::new();
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(file) = files.get(at) else {
+                            return Ok(done);
+                        };
+                        done.push((at, read_file(file, allowed)?));
+                    }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle.join().unwrap_or_else(|_| {
+                    Err(Error::Failed {
+                        message: "a thread of the check stopped on a defect of the tool".to_owned(),
+                    })
+                })
+            })
+            .collect()
+    });
+    let mut read: Vec<Option<reader::Read>> = vec![None; files.len()];
+    for outcome in finished {
+        for (at, one) in outcome? {
+            if let Some(slot) = read.get_mut(at) {
+                *slot = Some(one);
+            }
+        }
+    }
+    read.into_iter()
+        .zip(files)
+        .map(|(one, file)| {
+            one.ok_or_else(|| Error::Failed {
+                message: format!("`{}` was not read: a defect of the tool", file.display()),
+            })
+        })
+        .collect()
+}
+
+/// Reads the file `file` against `allowed`. The positions `proc-macro2` keeps on this thread
+/// for the tree are let go before this returns, read or not.
+fn read_file(file: &Path, allowed: &[i64]) -> Result<reader::Read> {
+    crate::math_api::with_rust_file(file, |parsed| reader::read(parsed, allowed))
+}
+
+/// The files of Rust under the paths `patterns`, relative to `root`, sorted and each once. A
+/// path outside the repository, or one that names no file of Rust, is refused: a misspelt path
+/// never checks nothing in silence.
+pub fn listed_files(root: &Path, patterns: &[String]) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for pattern in patterns {
+        let parts = pattern_parts(pattern)?;
+        let mut found = Vec::new();
+        for place in matching_places(root, &parts)? {
+            if place.is_dir() {
+                found.extend(crate::math_api::rust_files(&place)?);
+            } else if place
+                .extension()
+                .is_some_and(|extension| extension == RUST_EXTENSION)
+            {
+                found.push(place);
+            }
+        }
+        if found.is_empty() {
+            return Err(Error::Usage(format!(
+                "`{pattern}` in dev.hardcoded.paths names no file of Rust under the root of the \
+                 repository"
+            )));
+        }
+        files.extend(found);
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+/// The parts of the path `pattern`, relative to the root: never absolute, never above it.
+fn pattern_parts(pattern: &str) -> Result<Vec<&str>> {
+    let path = Path::new(pattern);
+    let inside = !pattern.is_empty()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
+    if !inside {
+        return Err(Error::Usage(format!(
+            "`{pattern}` in dev.hardcoded.paths is not a path inside the repository, relative to \
+             its root"
+        )));
+    }
+    Ok(pattern
+        .split(['/', '\\'])
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect())
+}
+
+/// The files and folders under `root` whose path matches `parts`, each part matched against one
+/// name, sorted.
+fn matching_places(root: &Path, parts: &[&str]) -> Result<Vec<PathBuf>> {
+    let mut places = vec![root.to_path_buf()];
+    for part in parts {
+        let mut next = Vec::new();
+        for place in &places {
+            if !part.contains(WILDCARD) {
+                let named = place.join(part);
+                if named.exists() {
+                    next.push(named);
+                }
+                continue;
+            }
+            if !place.is_dir() {
+                continue;
+            }
+            let entries = fs::read_dir(place).map_err(Error::io("read directory", place))?;
+            for entry in entries {
+                let entry = entry.map_err(Error::io("read directory", place))?;
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| matches_part(part, name))
+                {
+                    next.push(entry.path());
+                }
+            }
+        }
+        next.sort();
+        places = next;
+    }
+    Ok(places)
+}
+
+/// Whether `name` matches `part`, where `*` stands for any text, empty included.
+fn matches_part(part: &str, name: &str) -> bool {
+    let mut pieces = part.split(WILDCARD);
+    let Some(first) = pieces.next() else {
+        return part == name;
+    };
+    let Some(mut rest) = name.strip_prefix(first) else {
+        return false;
+    };
+    let pieces: Vec<&str> = pieces.collect();
+    let Some((last, middle)) = pieces.split_last() else {
+        return rest.is_empty();
+    };
+    for piece in middle {
+        match rest.find(piece) {
+            Some(at) => rest = &rest[at + piece.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(last)
+}
+
+/// Where the module of tests `module`, declared in `file`, lies: its file, and the folder of its
+/// own modules. The folder of the modules of `file` is its own folder for the root of a library
+/// or a program and for a `mod.rs`, and a folder of its name beside it for any other file; a
+/// `#[path]` names the file from the folder of `file`.
+fn module_places(file: &Path, module: &TestModule) -> Vec<PathBuf> {
+    let Some(folder) = file.parent() else {
+        return Vec::new();
+    };
+    let name = file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let in_programs = folder
+        .file_name()
+        .is_some_and(|parent| parent == PROGRAMS_FOLDER);
+    let own_folder = MODULE_FOLDER_FILES.contains(&name.as_str()) || in_programs;
+    let mut base = if own_folder {
+        folder.to_path_buf()
+    } else {
+        file.with_extension("")
+    };
+    if let Some(path) = &module.path
+        && module.within.is_empty()
+    {
+        let target = folder.join(path);
+        let modules = target.with_extension("");
+        return vec![target, modules];
+    }
+    for inline in &module.within {
+        base.push(inline);
+    }
+    if let Some(path) = &module.path {
+        let target = base.join(path);
+        let modules = target.with_extension("");
+        return vec![target, modules];
+    }
+    let mut module_file = base.join(&module.name);
+    let folder = module_file.clone();
+    module_file.set_extension(RUST_EXTENSION);
+    vec![module_file, folder]
+}

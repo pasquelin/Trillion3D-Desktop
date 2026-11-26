@@ -20,13 +20,15 @@
 //! call that started it, which runs it to its end before it answers.
 
 mod bench;
-mod build_time;
-mod check;
+pub mod build_time;
+pub mod check;
 mod conformity;
 mod crate_graph;
 mod events;
 mod features;
+mod hardcoded;
 mod math;
+mod settings_coverage;
 mod skeleton;
 #[cfg(test)]
 mod tests;
@@ -75,14 +77,16 @@ pub const RESULT_TEXT_OPTION: &str = "--result-text";
 const HELP_OPTIONS: [&str; 2] = ["--help", "-h"];
 
 /// The sets of commands of the tool, each the list of one module of this folder.
-pub static SETS: [&CommandSet; 9] = [
+pub static SETS: [&CommandSet; 11] = [
     &bench::commands::SET,
     &build_time::commands::SET,
     &check::commands::SET,
     &conformity::commands::SET,
     &crate_graph::commands::SET,
     &features::commands::SET,
+    &hardcoded::commands::SET,
     &math::commands::SET,
+    &settings_coverage::commands::SET,
     &skeleton::commands::SET,
     &events::topics::SET,
 ];
@@ -248,7 +252,7 @@ pub fn exit_status(envelope: &Envelope) -> u8 {
 }
 
 /// The template of the errors whose text the tool builds.
-static BUILT: MessageTemplate = MessageTemplate::checked("{what}", &["what"], None, None);
+pub static BUILT: MessageTemplate = MessageTemplate::checked("{what}", &["what"], None, None);
 
 /// The template of a refusal: its reason in the details.
 static REFUSED: MessageTemplate = MessageTemplate::checked(

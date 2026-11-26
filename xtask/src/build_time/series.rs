@@ -9,7 +9,8 @@
 //! 1. reads its arguments and the settings of the machine side, and checks the measure as the
 //!    measure checks itself (its workspace, its crate, its build directory, its seed); refuses
 //!    (2) what it does not understand, and a variable of the machine side set in the
-//!    environment (the series reads its arguments alone), before any lock, any wait and any
+//!    environment (the series reads its settings from its arguments and the project file of
+//!    the repository alone), before any lock, any wait and any
 //!    file written;
 //! 2. refuses (3) a file of the series that exists already, and a folder of results git sees
 //!    (neither ignored nor outside the repository): a measure copies the tree as git sees it,
@@ -59,10 +60,6 @@ pub const RESULTS_DIR_ARGUMENT: &str = "results_dir";
 /// The argument that makes the series a trial.
 pub const TRIAL_ARGUMENT: &str = "trial";
 
-/// Where the files of a series go by default, relative to the root of the repository, in a
-/// folder of the date: ignored by git, so that no measure copies them.
-const DEFAULT_RESULTS: &str = "bench/resultats/brut/temps-de-build";
-
 /// The target directory a replay names when a measure failed before saying its own: the one
 /// of a workspace that sets none.
 const FALLBACK_TARGET: &str = "target";
@@ -81,8 +78,13 @@ pub struct SeriesOptions {
     pub name: String,
     /// The measure it runs; its output is the series' own.
     pub measure: Options,
-    /// The folder of its files, as given; `None` for the default.
+    /// The folder of its files, as given by the project or the call, relative to the folder of
+    /// the call; `None` for the default. `<date>` in it stands for the date of the series.
     pub results_dir: Option<PathBuf>,
+    /// The default folder of its files, relative to the root of the repository: the default of
+    /// the setting `dev.build_time.results_dir`, where `<date>` stands for the date of the
+    /// series.
+    pub default_results: String,
     /// Whether it is a trial: it proves the series runs, it is not a measure.
     pub trial: bool,
     /// Every setting of the machine side of a series, its default when the call gave none, by
@@ -189,9 +191,18 @@ pub fn run(
     let planned = super::check(&series.measure, start)?;
 
     // 2. The files of the series: none yet, in a folder git does not see.
+    let dated = |folder: &str| -> Result<PathBuf> {
+        Ok(PathBuf::from(
+            if folder.contains(crate::settings::DATE_PLACE) {
+                crate::settings::dated(folder, &bench_runner::utc_stamp()?)
+            } else {
+                folder.to_owned()
+            },
+        ))
+    };
     let folder = match &series.results_dir {
-        Some(given) => start.join(given),
-        None => root.join(DEFAULT_RESULTS).join(bench_runner::utc_stamp()?),
+        Some(given) => start.join(dated(&given.to_string_lossy())?),
+        None => root.join(dated(&series.default_results)?),
     };
     bench_runner::check_maskable()?;
     if folder
@@ -332,7 +343,8 @@ pub fn shown_result(written: &Path, root: &Path) -> String {
 }
 
 /// Refuses (2) a variable of the machine side that a series reads, set in the environment
-/// (`is_set` says whether one is): a series reads its settings from its arguments alone, and a
+/// (`is_set` says whether one is): a series reads its settings from its arguments and the
+/// project file of the repository alone (`crate::settings`), and a
 /// variable would be taken for one. The message names the argument that replaces it. The
 /// variable of the pause after builds, which a series does not make, is left alone.
 fn refuse_bench_variables(is_set: &dyn Fn(&str) -> bool) -> Result<()> {
@@ -520,6 +532,7 @@ mod tests {
             name: name.to_owned(),
             measure: options(measure),
             results_dir: Some(results.to_path_buf()),
+            default_results: String::new(),
             trial: false,
             machine: vec![
                 ("T3DD_BENCH_WAIT_LIMIT_SECONDS", "0".to_owned()),
