@@ -340,9 +340,17 @@ pub fn small_queues(frame: u32) -> SchedulerConfig {
     config
 }
 
-/// The posts `fill_own` saw refused: a panic inside a task would be caught there, and seen only
-/// much later as a filler that never ran.
-static FILL_REFUSED: AtomicU64 = AtomicU64::new(0);
+/// The posts `fill_own` saw refused, by the first word of the payload as `FILLED`: a panic
+/// inside a task would be caught there, and seen only much later as a filler that never ran.
+static FILL_REFUSED: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// The refusals counted at `at`.
+fn refused_at(at: u64) -> &'static AtomicU64 {
+    let Some(count) = usize::try_from(at).ok().and_then(|at| FILL_REFUSED.get(at)) else {
+        panic!("a place of the fillers");
+    };
+    count
+}
 
 /// Fills, from inside a task, the queue of its own thread with as many tasks counted at the
 /// first word of the payload as the second word says.
@@ -352,7 +360,7 @@ fn fill_own(ctx: &TaskContext<'_>, payload: TaskPayload) {
             .spawn_fixed(&FILL, TaskPayload([payload.0[0], 0, 0, 0]), Band::Frame)
             .is_err()
         {
-            FILL_REFUSED.fetch_add(1, Ordering::AcqRel);
+            refused_at(payload.0[0]).fetch_add(1, Ordering::AcqRel);
         }
     }
 }
@@ -377,7 +385,7 @@ pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
                 .is_ok()
         );
     }
-    let refused = FILL_REFUSED.load(Ordering::Acquire);
+    let refused = refused_at(at).load(Ordering::Acquire);
     assert!(
         harness
             .me
@@ -389,9 +397,9 @@ pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
             .is_ok()
     );
     assert_eq!(
-        FILL_REFUSED.load(Ordering::Acquire),
+        refused_at(at).load(Ordering::Acquire),
         refused,
-        "the own queue of the thread takes every filler"
+        "no filler is refused"
     );
     (local + global) as u64
 }

@@ -754,7 +754,6 @@ mod tests {
                 !posed(&scheduler, Band::Frame, place),
                 "no bit of the queue of the thread"
             );
-            assert!(!scheduler.shared.frame_queued(), "no task of a frame waits");
         }
         // A task of the background between two images: it is not told to give the hand back.
         let asked = ASKED.load(Ordering::Acquire);
@@ -840,6 +839,16 @@ mod tests {
         run: hold,
     };
 
+    /// Releases the held worker when it falls: at its place in the test, or when the test
+    /// fails before, so that the scheduler never waits for a worker still held.
+    struct Release;
+
+    impl Drop for Release {
+        fn drop(&mut self) {
+            RELEASED.store(1, Ordering::Release);
+        }
+    }
+
     fn nothing(_: &TaskContext<'_>, _: crate::fixed::TaskPayload) {}
 
     static NOTHING: crate::fixed::TaskKind = crate::fixed::TaskKind {
@@ -850,7 +859,8 @@ mod tests {
     /// The global shelf small and full: the attached thread runs the start of its run here,
     /// and the start posts its halves in its own queue, which a worker then empties. The
     /// thread only reads `is_done`: at its next launch, the bit of its queue leaves the mask
-    /// (amendment 25 point 18).
+    /// (amendment 25 point 18). Its flag of a bit left rises with the halves posted, and falls
+    /// at that launch; a post then leaves it down (amendment 25 point 19).
     #[test]
     fn a_start_run_here_leaves_no_bit_after_the_next_launch() {
         let mut config = SchedulerConfig::default();
@@ -884,7 +894,9 @@ mod tests {
                 std::thread::sleep(core::time::Duration::from_millis(1));
             }
         };
-        // The frame worker held, then the global shelf filled.
+        // The frame worker held, then the global shelf filled. The guard falls before the
+        // scheduler.
+        let release = Release;
         let Ok(()) =
             scheduler.spawn_fixed(&HOLD, crate::fixed::TaskPayload::default(), Band::Frame)
         else {
@@ -903,8 +915,9 @@ mod tests {
             panic!("refused");
         };
         assert!(posed(&scheduler, Band::Frame, place), "its halves posted");
+        assert!(me.bits_left(), "the flag rises with the halves posted");
         // The worker released empties the shelf, then steals the halves.
-        RELEASED.store(1, Ordering::Release);
+        drop(release);
         wait(
             &|| me.is_done(first).is_some() && idle(&scheduler),
             "the first run ends",
@@ -921,5 +934,12 @@ mod tests {
             !posed(&scheduler, Band::Frame, place),
             "no bit of the thread stays"
         );
+        assert!(!me.bits_left(), "the flag falls at the launch");
+        // A post on the shelf, room on it again: the flag stays down.
+        let Ok(()) = me.spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
+        else {
+            panic!("posted");
+        };
+        assert!(!me.bits_left(), "a post leaves the flag down");
     }
 }

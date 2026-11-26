@@ -1333,7 +1333,7 @@ pub(crate) fn close_frame_run(shared: &Shared) {
     // The run closed, then the look at the shelf: a barrier between, as the post on the shelf
     // has between its write and its look (amendment 10 point 5).
     core::sync::atomic::fence(Ordering::SeqCst);
-    if before == Ok(1) && shared.globals.len(Shelf::DeferredForFrame) > 0 {
+    if before == Ok(1) && !shared.globals.is_empty(Shelf::DeferredForFrame) {
         notify(shared, Family::Frame, 0);
     }
 }

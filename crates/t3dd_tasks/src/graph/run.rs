@@ -754,7 +754,7 @@ impl<'a> Exec<'a> {
             Band::Urgent => false,
             Band::Frame => {
                 !shared.band_masks[Band::Urgent.index()].is_empty(Ordering::Relaxed)
-                    || shared.globals.len(Shelf::Band(Band::Urgent)) > 0
+                    || !shared.globals.is_empty(Shelf::Band(Band::Urgent))
             }
             Band::Service | Band::Deferred => shared.frame_queued(),
         }

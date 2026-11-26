@@ -580,21 +580,26 @@ impl Shared {
     /// runs, no run writes the participants' queues: the queue behind each bit posed is read,
     /// so that a bit left on an empty queue (a frame worker that took back its last task and
     /// found no work since, a worker of service that no longer helps the frame) says nothing.
+    /// Only the bands whose mask was seen marked are walked, and no mask is asked again
+    /// whether it is empty (amendment 25 point 19).
     #[inline]
     pub(crate) fn frame_queued(&self) -> bool {
-        let marked = [Band::Urgent, Band::Frame]
-            .iter()
-            .any(|band| !self.band_masks[band.index()].is_empty(Ordering::Acquire));
-        if marked && self.runs_open.load(Ordering::Acquire) > 0 {
+        let urgent = !self.band_masks[Band::Urgent.index()].is_empty(Ordering::Acquire);
+        // The mask of `Frame` is read only when that of `Urgent` is empty: `None`, not read.
+        let frame = if urgent {
+            None
+        } else {
+            Some(!self.band_masks[Band::Frame.index()].is_empty(Ordering::Acquire))
+        };
+        if (urgent || frame == Some(true)) && self.runs_open.load(Ordering::Acquire) > 0 {
             return true;
         }
         let shelves = [Band::Urgent, Band::Frame]
             .iter()
             .any(|band| !self.globals.is_empty(crate::queue::Shelf::Band(*band)));
         shelves
-            || (marked
-                && (take::band_queues_have(self, Band::Urgent)
-                    || take::band_queues_have(self, Band::Frame)))
+            || (urgent && take::queues_hold(self, Band::Urgent, 1))
+            || (frame != Some(false) && take::queues_hold(self, Band::Frame, 1))
     }
 
     /// Whether a task of a frame waits, the queue behind each bit of the masks read: what a
@@ -607,15 +612,20 @@ impl Shared {
     /// empty: by the owner alone, which alone adds to its queue, so that a bit is never missing
     /// for a queue that has work. What an attached thread does when its wait ends on a task
     /// it took back itself from its own queue, without the empty take that removes the bit.
-    pub(crate) fn clear_frame_bits(&self, place: usize) {
+    /// Gives whether a queue still holds a task, its bit left posed.
+    pub(crate) fn clear_frame_bits(&self, place: usize) -> bool {
         let Some(slot) = self.slots.get(place) else {
-            return;
+            return false;
         };
+        let mut left = false;
         for band in [Band::Urgent, Band::Frame] {
             if slot.queues[band.index()].len() == 0 {
                 self.band_masks[band.index()].remove_owned(place);
+            } else {
+                left = true;
             }
         }
+        left
     }
 
     /// The workers wanted in `family`: one relaxed read.

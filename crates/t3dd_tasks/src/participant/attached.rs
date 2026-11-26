@@ -103,6 +103,10 @@ pub struct AttachedThread {
     seeker: Option<Seeker>,
     /// The class it posed on itself: compared with `task.conductor_class`, one read.
     class: Option<ThreadClass>,
+    /// Whether a bit of its own queues may be left posed on a queue a thief empties since:
+    /// posed when one stays at the end of `run_here`, `wait_for` or `pump`; only then does a
+    /// post or a launch read its queues and the masks (amendment 25 point 19).
+    bits_left: bool,
     /// Not `Send`: an attached thread stays on its thread. A marker only, no data.
     _thread_bound: PhantomData<Rc<()>>,
 }
@@ -157,6 +161,7 @@ pub(crate) fn attach(
         stage: Stage::now(shared),
         seeker: None,
         class,
+        bits_left: false,
         _thread_bound: PhantomData,
     };
     let Some(occupant) = occupant else {
@@ -289,7 +294,7 @@ impl AttachedThread {
             if shared.clock.now().saturating_since(started) >= budget {
                 // It may stop on a task it took back from its own queue: the bit of that
                 // queue, empty now, leaves its mask here.
-                shared.clear_frame_bits(place);
+                self.drop_empty_bits();
                 return PumpReport { ran, idle: false };
             }
         }
@@ -308,10 +313,8 @@ impl AttachedThread {
         band: Band,
     ) -> Result<(), TaskError> {
         self.refresh_class();
-        // A bit left posed by a task it ran here lasts at most until this post (amendment 25
-        // point 18).
-        if let Some(place) = self.place {
-            self.shared.clear_frame_bits(place);
+        if self.bits_left {
+            self.drop_empty_bits();
         }
         let poster = self.poster();
         let placed = post(
@@ -473,11 +476,27 @@ impl AttachedThread {
             self.shared
                 .graphs
                 .at_rest(&self.shared, place, &mut self.stage.graphs, false);
-            // A task it ran here, the queues it may use full, posted its follow-ups in its own
-            // queue; a bit of that queue left posed lasts at most until this launch
-            // (amendment 25 point 18).
-            self.shared.clear_frame_bits(place);
         }
+        if self.bits_left {
+            self.drop_empty_bits();
+        }
+    }
+
+    /// The bits of its own queues emptied leave their masks (amendment 25 points 18 and 19):
+    /// a task it ran here, the queues it may use full, posted its follow-ups in its own queue,
+    /// and a thief may empty it later. Whether a bit stays is noted in `bits_left`, so that a
+    /// bit left posed lasts at most until its next post or launch, and that a post or a
+    /// launch reads nothing when none is.
+    fn drop_empty_bits(&mut self) {
+        if let Some(place) = self.place {
+            self.bits_left = self.shared.clear_frame_bits(place);
+        }
+    }
+
+    /// Whether a bit of its own queues may be left posed (the tests of the flag).
+    #[cfg(test)]
+    pub(crate) fn bits_left(&self) -> bool {
+        self.bits_left
     }
 
     /// Who posts from this thread, outside a task it runs: a `Participant` as a launcher —
@@ -500,8 +519,8 @@ impl AttachedThread {
             };
             run_found(&self.shared, place, arena, &mut self.stage, found);
             // Its follow-ups may already be taken: the bits of its queues emptied leave their
-            // masks (amendment 25 point 18).
-            self.shared.clear_frame_bits(place);
+            // masks.
+            self.drop_empty_bits();
         }
     }
 
@@ -608,7 +627,7 @@ impl AttachedThread {
             searching.stop(&self.shared, place, StopSearch::Leaving);
             // It may leave on a task it took back from its own queue: the bit of that queue,
             // empty now, leaves its mask here, not at a take that does not come.
-            self.shared.clear_frame_bits(place);
+            self.drop_empty_bits();
         }
         answer
     }
