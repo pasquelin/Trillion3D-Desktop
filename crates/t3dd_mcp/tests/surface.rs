@@ -1912,6 +1912,9 @@ fn the_opening_call_cancelled_gets_no_answer_at_the_end() -> Outcome {
                 Step::Post(call_latest(1, "bake.hold", json!({}))),
                 host.step_until(|seen| seen.holding > 0),
                 Step::Post(cancel(1)),
+                // Answered after the cancellation was read: the call is released only then,
+                // never before its server knows it is cancelled.
+                Step::Send(request(2, "ping", json!({}))),
                 release(&host),
                 host.step_until(|seen| seen.holding == 0),
             ],
