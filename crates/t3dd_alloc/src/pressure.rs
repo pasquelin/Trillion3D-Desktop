@@ -458,8 +458,9 @@ fn grow_interval(interval_ms: u32, factor: f64, ceiling_ms: u32) -> u32 {
 mod tests {
     use super::*;
     use crate::budget::DeviceClass;
+    use crate::machine::read_machine_memory_facts;
     use crate::rules::GIB;
-    use crate::settings::MemoryRuleFacts;
+    use crate::settings::{DEFAULT_UNREAD_TOTAL_BYTES, MemoryRuleFacts};
 
     /// The published value is shared by the whole process: the tests that write it take
     /// turns.
@@ -667,17 +668,14 @@ mod tests {
     #[test]
     fn a_poll_reads_the_machine() -> Result<(), PressureSettingRefused> {
         let _alone = published_alone();
-        let facts =
-            crate::machine::read_machine_memory_facts(crate::settings::DEFAULT_UNREAD_TOTAL_BYTES);
+        let facts = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
         let before = pressure();
         let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, facts.allowed_bytes)?;
         let first = watcher.poll(false);
         assert_eq!(first.changed, first.in_force != before);
         assert!(!first.allowed_changed);
         assert_eq!(first.next_poll_ms, Some(1000));
-        let total = facts
-            .total_bytes
-            .unwrap_or(crate::settings::DEFAULT_UNREAD_TOTAL_BYTES);
+        let total = facts.total_bytes.unwrap_or(DEFAULT_UNREAD_TOTAL_BYTES);
         assert!(first.allowed_bytes > 0 && first.allowed_bytes <= total);
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         assert_eq!(first.reading.source, PressureSource::KernelLevel);
@@ -698,8 +696,7 @@ mod tests {
         let _alone = published_alone();
         publish_read(MemoryPressure::Normal);
         simulate_pressure(None);
-        let facts =
-            crate::machine::read_machine_memory_facts(crate::settings::DEFAULT_UNREAD_TOTAL_BYTES);
+        let facts = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
         // Started at what the facts said, then the system's limit seen as different.
         let mut watcher = PressureWatcher::new(&values(), facts.total_bytes, 1)?;
         // A critical pressure before the first poll is a change, not a starting point.

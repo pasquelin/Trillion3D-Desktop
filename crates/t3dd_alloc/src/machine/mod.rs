@@ -184,8 +184,7 @@ pub fn read_machine_memory_facts(unread_total_bytes: u64) -> MachineMemoryFacts 
 /// watcher does it with each reading). `unread_total_bytes`: as for
 /// `read_machine_memory_facts`.
 pub fn read_memory_allowance(unread_total_bytes: u64) -> u64 {
-    let (total_bytes, _) = fact_or_absent(system::read_total_bytes());
-    allowed_against(total_bytes, unread_total_bytes).0
+    allowed_against(system::read_total_bytes().ok(), unread_total_bytes).0
 }
 
 /// The allowed memory read against the physical memory `total_bytes`, or against
@@ -206,10 +205,8 @@ fn power_of_two(bytes: u32) -> Result<u32, &'static str> {
 
 /// A reading, or the fallback and the reason it was taken.
 fn fact_or<T: Copy>(reading: Result<T, &'static str>, fallback: T) -> (T, FactOrigin) {
-    match reading {
-        Ok(value) => (value, FactOrigin::Read),
-        Err(reason) => (fallback, FactOrigin::Fallback { reason }),
-    }
+    let (value, origin) = fact_or_absent(reading);
+    (value.unwrap_or(fallback), origin)
 }
 
 /// The cache line from its reading: a power of two, or absent with the reason; never the
