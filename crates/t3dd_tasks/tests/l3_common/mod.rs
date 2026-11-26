@@ -340,14 +340,20 @@ pub fn small_queues(frame: u32) -> SchedulerConfig {
     config
 }
 
+/// The posts `fill_own` saw refused: a panic inside a task would be caught there, and seen only
+/// much later as a filler that never ran.
+static FILL_REFUSED: AtomicU64 = AtomicU64::new(0);
+
 /// Fills, from inside a task, the queue of its own thread with as many tasks counted at the
 /// first word of the payload as the second word says.
 fn fill_own(ctx: &TaskContext<'_>, payload: TaskPayload) {
     for _ in 0..payload.0[1] {
-        assert!(
-            ctx.spawn_fixed(&FILL, TaskPayload([payload.0[0], 0, 0, 0]), Band::Frame)
-                .is_ok()
-        );
+        if ctx
+            .spawn_fixed(&FILL, TaskPayload([payload.0[0], 0, 0, 0]), Band::Frame)
+            .is_err()
+        {
+            FILL_REFUSED.fetch_add(1, Ordering::AcqRel);
+        }
     }
 }
 
@@ -371,6 +377,7 @@ pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
                 .is_ok()
         );
     }
+    let refused = FILL_REFUSED.load(Ordering::Acquire);
     assert!(
         harness
             .me
@@ -380,6 +387,11 @@ pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
                 Band::Frame
             )
             .is_ok()
+    );
+    assert_eq!(
+        FILL_REFUSED.load(Ordering::Acquire),
+        refused,
+        "the own queue of the thread takes every filler"
     );
     (local + global) as u64
 }

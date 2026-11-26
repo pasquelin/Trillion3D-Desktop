@@ -746,10 +746,15 @@ mod tests {
             let Ok(ticket) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
                 panic!("refused");
             };
+            // Until the run ended, every place is idle and no bit stays: a worker that took
+            // back its last half writes `running` before the empty take that removes its bit.
             let mut tries = 0_u32;
-            while me.is_done(ticket).is_none() || !idle(&scheduler) {
+            while me.is_done(ticket).is_none()
+                || !idle(&scheduler)
+                || scheduler.shared.frame_queued()
+            {
                 tries += 1;
-                assert!(tries < 60_000, "the run ends");
+                assert!(tries < 60_000, "the run ends and no bit stays");
                 std::thread::sleep(core::time::Duration::from_millis(1));
             }
             let mut posed = false;
@@ -782,5 +787,151 @@ mod tests {
         }
         assert_eq!(YIELDED.load(Ordering::Acquire), 0, "not told to yield");
         scheduler.close_frame_run();
+    }
+
+    /// Whether the bit of `place` is posed in the mask of `band`.
+    fn posed(scheduler: &Scheduler, band: Band, place: usize) -> bool {
+        let mut posed = false;
+        scheduler.shared.band_masks[band.index()].each_from(
+            0,
+            usize::MAX,
+            crate::queue::Within::All,
+            |at| {
+                posed |= at == place;
+                !posed
+            },
+        );
+        posed
+    }
+
+    /// Between two runs, a bit posed on an empty queue says nothing: the queue behind it is
+    /// read; while a run is open, it is taken for work, without reading the queue.
+    #[test]
+    fn a_bit_on_an_empty_queue_counts_only_while_a_run_is_open() {
+        let (scheduler, me) = started(0);
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        scheduler.shared.band_masks[Band::Frame.index()].insert_owned(place);
+        assert!(posed(&scheduler, Band::Frame, place));
+        assert!(
+            !scheduler.shared.frame_queued(),
+            "between runs: nothing waits"
+        );
+        scheduler.open_frame_run();
+        assert!(
+            scheduler.shared.frame_queued(),
+            "a run open: the bit counts"
+        );
+        scheduler.close_frame_run();
+    }
+
+    /// Whether the frame worker of the test of a full shelf is held, and released.
+    static HELD: AtomicU64 = AtomicU64::new(0);
+    static RELEASED: AtomicU64 = AtomicU64::new(0);
+
+    /// Holds the worker that runs it until the test releases it.
+    fn hold(_: &TaskContext<'_>, _: crate::fixed::TaskPayload) {
+        HELD.store(1, Ordering::Release);
+        let mut tries = 0_u32;
+        while RELEASED.load(Ordering::Acquire) == 0 && tries < 60_000 {
+            tries += 1;
+            std::thread::sleep(core::time::Duration::from_millis(1));
+        }
+    }
+
+    static HOLD: crate::fixed::TaskKind = crate::fixed::TaskKind {
+        name: "test.hold",
+        run: hold,
+    };
+
+    fn nothing(_: &TaskContext<'_>, _: crate::fixed::TaskPayload) {}
+
+    static NOTHING: crate::fixed::TaskKind = crate::fixed::TaskKind {
+        name: "test.nothing",
+        run: nothing,
+    };
+
+    /// The global shelf small and full: the attached thread runs the start of its run here,
+    /// and the start posts its halves in its own queue, which a worker then empties. The
+    /// thread only reads `is_done`: at its next launch, the bit of its queue leaves the mask
+    /// (amendment 25 point 18).
+    #[test]
+    fn a_start_run_here_leaves_no_bit_after_the_next_launch() {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(1);
+        config.service_workers = Count::Set(0);
+        config.global_queue_slots = Count::Set(4);
+        let Ok(topology) = given_machine(&[("Performance", 2)]) else {
+            panic!("no topology");
+        };
+        let Ok(scheduler) = Scheduler::start(&config, &topology) else {
+            panic!("no scheduler");
+        };
+        let Ok(mut me) = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        else {
+            panic!("not attached");
+        };
+        let Some(place) = me.id().map(|id| id.0) else {
+            panic!("a participant");
+        };
+        let Ok(slot) = scheduler.reserve_graph_slot() else {
+            panic!("no slot");
+        };
+        install_in(&scheduler, slot, halves(Band::Frame));
+        let wait = |done: &dyn Fn() -> bool, what: &str| {
+            let mut tries = 0_u32;
+            while !done() {
+                tries += 1;
+                assert!(tries < 60_000, "{what}");
+                std::thread::sleep(core::time::Duration::from_millis(1));
+            }
+        };
+        // The frame worker held, then the global shelf filled.
+        let Ok(()) =
+            scheduler.spawn_fixed(&HOLD, crate::fixed::TaskPayload::default(), Band::Frame)
+        else {
+            panic!("posted");
+        };
+        wait(&|| HELD.load(Ordering::Acquire) == 1, "the worker is held");
+        for _ in 0..scheduler.status().global_queue_slots {
+            let Ok(()) =
+                scheduler.spawn_fixed(&NOTHING, crate::fixed::TaskPayload::default(), Band::Frame)
+            else {
+                panic!("posted");
+            };
+        }
+        // The shelf full: the start runs here, its halves go in the thread's own queue.
+        let Ok(first) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        assert!(posed(&scheduler, Band::Frame, place), "its halves posted");
+        // The worker released empties the shelf, then steals the halves.
+        RELEASED.store(1, Ordering::Release);
+        let idle = || {
+            scheduler
+                .shared
+                .slots
+                .iter()
+                .all(|slot| slot.state.running.load(Ordering::Acquire) == 0)
+        };
+        wait(
+            &|| me.is_done(first).is_some() && idle(),
+            "the first run ends",
+        );
+        // The next launch: the bit of its queue, emptied by the worker, leaves the mask.
+        let Ok(second) = me.run_graph(slot, Band::Frame, VersionBase(0)) else {
+            panic!("refused");
+        };
+        wait(
+            &|| me.is_done(second).is_some() && idle(),
+            "the second run ends",
+        );
+        assert!(
+            !posed(&scheduler, Band::Frame, place),
+            "no bit of the thread stays"
+        );
     }
 }

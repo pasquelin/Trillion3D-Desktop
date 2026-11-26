@@ -33,7 +33,8 @@ pub(crate) enum Poster {
 pub(crate) enum Placed {
     /// In a queue.
     Queued(Posted),
-    /// Every queue was full: the poster, which serves the band, runs it now.
+    /// The queues the poster may use were full: the poster, which serves the band, runs it
+    /// now.
     RunNow(Posted),
 }
 
@@ -111,7 +112,8 @@ pub(crate) fn notify_shelf(shared: &Shared, shelf: Shelf, start: usize, in_queue
 pub(crate) enum Route {
     /// In a queue.
     Queued,
-    /// Every queue full: the poster, which serves the band, runs it now.
+    /// The queues the poster may use full — for a launcher, the global shelf alone: the
+    /// poster, which serves the band, runs it now.
     RunNow,
     /// The global shelf full, for a poster that does not run it: refused.
     Refused,

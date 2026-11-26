@@ -289,6 +289,12 @@ pub(crate) fn between_runs(shared: &Shared) -> bool {
 /// Whether a task of `band` waits: in a participant's queue or on the global shelf. A bit of
 /// the mask says only that a queue may hold one: the queue behind it is read.
 pub(crate) fn band_has(shared: &Shared, band: Band) -> bool {
+    band_queues_have(shared, band) || shared.globals.len(Shelf::Band(band)) > 0
+}
+
+/// Whether a participant's queue of `band` holds a task: the queue behind each bit of its
+/// mask read, the global shelf left out.
+pub(crate) fn band_queues_have(shared: &Shared, band: Band) -> bool {
     let mask = &shared.band_masks[band.index()];
     let mut found = false;
     if !mask.is_empty(Ordering::SeqCst) {
@@ -300,7 +306,7 @@ pub(crate) fn band_has(shared: &Shared, band: Band) -> bool {
             !found
         });
     }
-    found || shared.globals.len(Shelf::Band(band)) > 0
+    found
 }
 
 /// Whether a task of `band` waits that a helper takes: with `tail`, a slow helper leaves the

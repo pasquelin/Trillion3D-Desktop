@@ -308,6 +308,11 @@ impl AttachedThread {
         band: Band,
     ) -> Result<(), TaskError> {
         self.refresh_class();
+        // A bit left posed by a task it ran here lasts at most until this post (amendment 25
+        // point 18).
+        if let Some(place) = self.place {
+            self.shared.clear_frame_bits(place);
+        }
         let poster = self.poster();
         let placed = post(
             &self.shared,
@@ -360,7 +365,7 @@ impl AttachedThread {
 
     /// Starts a run of the graph of `slot` (§3.8): `input` is moved in, without allocation, and
     /// comes back through the port `port` with the report, whatever happens. One task of start
-    /// posted; no plan evaluated, nothing run — unless every queue is full and this thread
+    /// posted; no plan evaluated, nothing run — unless the queues it may use are full and this thread
     /// takes the bands of a frame, then it runs the start here.
     ///
     /// After the move, the input is no longer the caller's: the compiler says so.
@@ -408,7 +413,8 @@ impl AttachedThread {
             .map_err(|(error, _)| error)
     }
 
-    /// Starts a run (§3.8), running its task of start here when every queue refused it.
+    /// Starts a run (§3.8), running its task of start here when the queues it may use refused
+    /// it.
     fn launch(
         &mut self,
         slot: GraphSlot,
@@ -467,6 +473,10 @@ impl AttachedThread {
             self.shared
                 .graphs
                 .at_rest(&self.shared, place, &mut self.stage.graphs, false);
+            // A task it ran here, the queues it may use full, posted its follow-ups in its own
+            // queue; a bit of that queue left posed lasts at most until this launch
+            // (amendment 25 point 18).
+            self.shared.clear_frame_bits(place);
         }
     }
 
@@ -480,7 +490,7 @@ impl AttachedThread {
         }
     }
 
-    /// Runs here a task that every queue refused, this thread serving its band.
+    /// Runs here a task that the queues it may use refused, this thread serving its band.
     fn run_here(&mut self, task: TaskRef, band: Band) {
         if let (Some(place), Some(arena)) = (self.place, self.arena.as_mut()) {
             let found = Found {
@@ -489,6 +499,9 @@ impl AttachedThread {
                 blocking: false,
             };
             run_found(&self.shared, place, arena, &mut self.stage, found);
+            // Its follow-ups may already be taken: the bits of its queues emptied leave their
+            // masks (amendment 25 point 18).
+            self.shared.clear_frame_bits(place);
         }
     }
 

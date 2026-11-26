@@ -573,23 +573,28 @@ impl Shared {
     }
 
     /// Whether a task of a frame waits in a queue of the two bands of a frame, for the readers
-    /// of the background that ask at every element. The global shelves first, counted
-    /// exactly: work there answers at once. Then the masks: nothing posed, four reads in all.
-    /// While a run is open, a bit is taken for work — one more atomic read, and the queue of a
-    /// frame worker, whose lines it writes during the image, is never read. Between runs, no
-    /// run writes those queues: the queue behind each bit posed is read, so that a bit left on
-    /// an empty queue (a frame worker that took back its last task and found no work since, a
-    /// worker of service that no longer helps the frame) says nothing. An attached thread
-    /// leaves none: what it launches goes on the global shelf (amendment 25 point 16).
+    /// of the background that ask at every element (amendment 25 point 18). The masks first:
+    /// while a run is open, a bit posed is taken for work at once — the two masks and
+    /// `runs_open`, never the queue of a frame worker, whose lines it writes during the image,
+    /// nor a global shelf. Otherwise the global shelves, by whether they are empty. Between
+    /// runs, no run writes the participants' queues: the queue behind each bit posed is read,
+    /// so that a bit left on an empty queue (a frame worker that took back its last task and
+    /// found no work since, a worker of service that no longer helps the frame) says nothing.
     #[inline]
     pub(crate) fn frame_queued(&self) -> bool {
-        let shelves = [Band::Urgent, Band::Frame]
-            .iter()
-            .any(|band| self.globals.len(crate::queue::Shelf::Band(*band)) > 0);
         let marked = [Band::Urgent, Band::Frame]
             .iter()
             .any(|band| !self.band_masks[band.index()].is_empty(Ordering::Acquire));
-        shelves || (marked && (self.runs_open.load(Ordering::Acquire) > 0 || self.frame_waiting()))
+        if marked && self.runs_open.load(Ordering::Acquire) > 0 {
+            return true;
+        }
+        let shelves = [Band::Urgent, Band::Frame]
+            .iter()
+            .any(|band| !self.globals.is_empty(crate::queue::Shelf::Band(*band)));
+        shelves
+            || (marked
+                && (take::band_queues_have(self, Band::Urgent)
+                    || take::band_queues_have(self, Band::Frame)))
     }
 
     /// Whether a task of a frame waits, the queue behind each bit of the masks read: what a
