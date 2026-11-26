@@ -173,7 +173,7 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
         ..CoverageResult::default()
     };
     let mut released = Vec::new();
-    let mut declarations: Vec<*const SettingDecl> = Vec::new();
+    let mut declarations: Vec<&'static SettingDecl> = Vec::new();
     for key in (0..index.len()).filter_map(crate::registry::key_at) {
         let name = index.name(key);
         let (Some(decl), Some((set, field))) = (index.decl(key), index.location(key)) else {
@@ -188,10 +188,10 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
             });
         }
         // What the declaration says, once per declaration: a setting per key shares it.
-        if declarations.contains(&core::ptr::from_ref(decl)) {
+        if declarations.iter().any(|seen| core::ptr::eq(*seen, decl)) {
             continue;
         }
-        declarations.push(core::ptr::from_ref(decl));
+        declarations.push(decl);
         match (decl.origin, decl.machine) {
             (DefaultOrigin::ToMeasure(text), _) => {
                 result.to_measure.push(format!("{}: {text}", decl.name));
