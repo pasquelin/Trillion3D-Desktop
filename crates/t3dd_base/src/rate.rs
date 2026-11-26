@@ -264,8 +264,9 @@ fn rounded_quotient(a: u128, b: u128) -> u128 {
 /// rate `whole × 1000 / 1001` that the decimal writes rounded at its own precision
 /// (`29.97`, `23.976`, `29.97002997002997`); otherwise the exact fraction of the decimal,
 /// reduced (`12.5` gives `25/2`). `None` when the decimal is zero, when no valid rate fits,
-/// or when it is too long for the computation: every operation is checked, and one that
-/// would pass 128 bits gives no hint.
+/// or when it is too long for the computation. Every operation is checked: one that would
+/// pass 128 bits fails only its own try, so a video rate past 128 bits leaves the exact
+/// fraction its chance, while a decimal too long to read gives no hint.
 fn decimal_hint(whole: &str, fraction: &str) -> Option<Rate> {
     let read = |part: &str| {
         if part.is_empty() {

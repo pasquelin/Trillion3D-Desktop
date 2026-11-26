@@ -94,11 +94,23 @@ pub enum ArgKind {
     Float32 = 14,
 }
 
-// Every kind fits the bits of a kind, and the kinds of every slot of a record leave the bit
-// that says values were dropped within the word of the kinds.
+// Every kind fits the bits of a kind, and the kinds of every slot leave the bit that says
+// values were dropped within the word of the kinds: 64 bits for a record of the journal,
+// 32 for an error message.
 const _: () = assert!(
-    ArgKind::ALL.len() <= 1 << KIND_BITS && ENCODED_ARGS_SLOTS * KIND_BITS < u64::BITS as usize
+    ArgKind::ALL.len() <= 1 << KIND_BITS
+        && ENCODED_ARGS_SLOTS * KIND_BITS < u64::BITS as usize
+        && MESSAGE_ARGS_SLOTS * KIND_BITS < u32::BITS as usize
 );
+
+// The rank of each kind in `ALL` is its number, which `from_nibble` reads.
+const _: () = {
+    let mut at = 0;
+    while at < ArgKind::ALL.len() {
+        assert!(ArgKind::ALL[at] as usize == at);
+        at += 1;
+    }
+};
 
 impl ArgKind {
     /// Fixed (structure): every kind, by its number.

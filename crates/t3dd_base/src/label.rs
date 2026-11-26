@@ -103,7 +103,9 @@ pub(crate) const DOTTED_NAME_MIN_SEGMENTS: usize = 2;
 
 /// Whether `text` is a name of the engine made of segments joined by single dots, each
 /// `[a-z][a-z0-9_]*`, at least `DOTTED_NAME_MIN_SEGMENTS` of them: the grammar of an error
-/// code and of the key of a build setting, in one place.
+/// code and of the key of a build setting, in one place. The length is not checked here:
+/// the key of a build setting adds `NAME_MAX_BYTES` on its own, and the grammar of the error
+/// codes stays as it was.
 pub(crate) const fn is_dotted_name(text: &str) -> bool {
     let mut rest = text.as_bytes();
     let mut segments = 0;
