@@ -85,10 +85,10 @@ fn text_of_file(repository: &Repository, file: &File, found: &mut Found) {
     let Some(text) = repository.text(file) else {
         return;
     };
-    if !may_hold_a_name(&text) {
+    if !may_hold_a_name(text) {
         return;
     }
-    for (number, line) in numbered_lines(&text) {
+    for (number, line) in numbered_lines(text) {
         if let Some(word) = refused(line, Reading::Text) {
             found.error(
                 "refused-name",
@@ -119,7 +119,7 @@ fn may_hold_a_name(text: &str) -> bool {
 
 /// Refuses the name of the package of a manifest, read as a name.
 fn package_name(repository: &Repository, file: &File, found: &mut Found) {
-    let Some(Ok(document)) = repository.text(file).map(|text| Document::read(&text)) else {
+    let Some(Ok(document)) = repository.text(file).map(Document::read) else {
         return;
     };
     if let Some(entry) = document.entry(&["package", "name"])
@@ -140,7 +140,7 @@ fn crate_names(repository: &Repository, file: &File, found: &mut Found) {
     let Some(text) = repository.text(file) else {
         return;
     };
-    for (number, line) in numbered_lines(&text) {
+    for (number, line) in numbered_lines(text) {
         let name = line.split('\t').next().unwrap_or_default();
         if let Some(word) = refused(name, Reading::Name) {
             found.error(

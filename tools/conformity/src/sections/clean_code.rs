@@ -71,7 +71,7 @@ fn boundary_crates(repository: &Repository, found: &mut Found) -> BTreeSet<Strin
     else {
         return crates;
     };
-    for (number, line) in numbered_lines(&text) {
+    for (number, line) in numbered_lines(text) {
         if is_blank_or_comment(line, LIST_COMMENT) {
             continue;
         }
@@ -113,7 +113,7 @@ fn rust_files(repository: &Repository, files: &[&File], found: &mut Found) {
                                             why: "the file does not read".to_owned(),
                                         })
                                     },
-                                    |text| rust_source::read(&text),
+                                    rust_source::read,
                                 );
                                 (file.path.clone(), reading)
                             })
@@ -221,7 +221,7 @@ fn cargo_configuration(repository: &Repository, file: &File, found: &mut Found) 
     let Some(text) = repository.text(file) else {
         return;
     };
-    let document = match Document::read(&text) {
+    let document = match Document::read(text) {
         Ok(document) => document,
         Err(error) => {
             found.error(
@@ -270,7 +270,7 @@ fn manifest(repository: &Repository, file: &File, checked_lints: bool, found: &m
     let Some(text) = repository.text(file) else {
         return;
     };
-    let document = match Document::read(&text) {
+    let document = match Document::read(text) {
         Ok(document) => document,
         Err(error) => {
             found.error(

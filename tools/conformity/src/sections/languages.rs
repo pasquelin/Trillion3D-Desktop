@@ -47,7 +47,7 @@ pub fn check(repository: &Repository, found: &mut Found) {
         }
         if extension_in(extension, &SHADER_STAGE_EXTENSIONS)
             && let Some(text) = repository.text(file)
-            && let Some((number, line)) = first_useful_line(&text)
+            && let Some((number, line)) = first_useful_line(text)
             && line.starts_with(VERSION_DIRECTIVE)
         {
             found.error(

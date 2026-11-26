@@ -44,14 +44,14 @@ pub fn check(repository: &Repository, found: &mut Found) {
         let Some(text) = repository.text(file) else {
             continue;
         };
-        local_paths(file, &text, found);
+        local_paths(file, text, found);
         if !in_docs {
             continue;
         }
         // Whether the line read lies in a code block: a block is refused at its opening fence
         // only.
         let mut in_block = false;
-        for (number, line) in numbered_lines(&text) {
+        for (number, line) in numbered_lines(text) {
             documentation_line(file, number, line, found);
             let fence = is_fence(line);
             let opens = fence && !in_block;

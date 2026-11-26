@@ -54,7 +54,7 @@ pub fn check(repository: &Repository, found: &mut Found) {
         );
         return;
     };
-    let rows = read_table(&table_text, found);
+    let rows = read_table(table_text, found);
     // The crates that hold code: a line of Rust or shader that is neither blank nor a comment.
     let mut with_code: BTreeMap<&str, bool> = BTreeMap::new();
     for file in &repository.files {
@@ -69,8 +69,7 @@ pub fn check(repository: &Repository, found: &mut Found) {
         }
         let entry = with_code.entry(crate_name).or_insert(false);
         if !*entry && let Some(text) = repository.text(file) {
-            *entry =
-                numbered_lines(&text).any(|(_, line)| !is_blank_or_comment(line, CODE_COMMENT));
+            *entry = numbered_lines(text).any(|(_, line)| !is_blank_or_comment(line, CODE_COMMENT));
         }
     }
     for file in &repository.files {
@@ -88,7 +87,7 @@ pub fn check(repository: &Repository, found: &mut Found) {
             continue;
         };
         let ((work_package, work_package_line), (design, design_line)) =
-            match repository.text(file).map(|text| Document::read(&text)) {
+            match repository.text(file).map(Document::read) {
                 Some(Ok(document)) => (
                     text_of(&document, &WORK_PACKAGE_KEY),
                     text_of(&document, &DESIGN_KEY),
@@ -140,7 +139,7 @@ pub fn check(repository: &Repository, found: &mut Found) {
             );
             continue;
         };
-        let lines = || numbered_lines(&design_text).map(|(_, line)| line);
+        let lines = || numbered_lines(design_text).map(|(_, line)| line);
         if !lines().any(|line| line.starts_with(VALIDATED)) {
             found.error(
                 "design-not-validated",

@@ -85,7 +85,7 @@ fn sections_present(
     let text = repository.text(file).unwrap_or_default();
     let mut seen = vec![false; sections.len()];
     let mut rows = [false; DEFAULTS + 1];
-    for (_, line) in numbered_lines(&text) {
+    for (_, line) in numbered_lines(text) {
         for (seen, section) in seen.iter_mut().zip(sections) {
             if !*seen {
                 *seen = line.contains(section);
@@ -147,7 +147,7 @@ fn study(repository: &Repository, file: &File, found: &mut Found) {
             ),
         );
     }
-    for (number, line) in numbered_lines(&text) {
+    for (number, line) in numbered_lines(text) {
         if line.contains(STALE_RULE) || (number <= STUDY_HEAD_LINES && line.contains(STALE_DUTY)) {
             found.error(
                 "study-stale-reference",
