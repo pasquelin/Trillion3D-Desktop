@@ -208,9 +208,9 @@ const GRANTED_SCOPE_CHOICES: u32 = count_of(GrantedScope::TYPE_DESC.variants);
 const CONFIRMED_CLASS_CHOICES: u32 = count_of(ConfirmedClass::TYPE_DESC.variants);
 
 /// The name of `setting`, as its declaration gives it: the rank of a field of the set is its
-/// place among the settings of the declaration (a `u16` widened, never cut).
+/// place among the settings of the declaration.
 const fn name_of(setting: SettingRef) -> &'static str {
-    setting.set.settings[setting.field.0 as usize].name
+    setting.set.settings[setting.field.index()].name
 }
 
 /// `mcp.pinned`, as a refusal of the check of the set names it.
@@ -463,6 +463,17 @@ fn names_of(list: &SettingList<String>) -> impl Iterator<Item = &str> + '_ {
     list.values().iter().filter_map(SettingValue::as_text)
 }
 
+/// `items` in their order, each kept once.
+fn each_once<T: PartialEq>(items: impl Iterator<Item = T>) -> Vec<T> {
+    let mut kept = Vec::new();
+    for item in items {
+        if !kept.contains(&item) {
+            kept.push(item);
+        }
+    }
+    kept
+}
+
 /// `within` for a setting held in 32 bits: its bounds hold it there.
 fn within_u32(setting: SettingRef, value: u32) -> Result<u32, OutOfBounds> {
     within(setting, u64::from(value)).map(|_| value)
@@ -474,22 +485,13 @@ impl McpSettings {
     /// once: each list holds at most one of each of its choices, within the length its
     /// declaration admits.
     pub fn with_grants(mut self, granted: &[Effect], admin: bool, confirmed: &[Effect]) -> Self {
-        let mut scopes: Vec<GrantedScope> = Vec::new();
-        for scope in granted
-            .iter()
-            .map(|effect| GrantedScope::of(*effect))
-            .chain(admin.then_some(GrantedScope::Admin))
-        {
-            if !scopes.contains(&scope) {
-                scopes.push(scope);
-            }
-        }
-        let mut classes: Vec<ConfirmedClass> = Vec::new();
-        for class in confirmed.iter().map(|effect| ConfirmedClass::of(*effect)) {
-            if !classes.contains(&class) {
-                classes.push(class);
-            }
-        }
+        let scopes = each_once(
+            granted
+                .iter()
+                .map(|effect| GrantedScope::of(*effect))
+                .chain(admin.then_some(GrantedScope::Admin)),
+        );
+        let classes = each_once(confirmed.iter().map(|effect| ConfirmedClass::of(*effect)));
         self.grants = SettingList::of(&scopes);
         self.confirm_classes = SettingList::of(&classes);
         self
