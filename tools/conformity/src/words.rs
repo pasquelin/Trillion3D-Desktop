@@ -193,7 +193,11 @@ mod tests {
         let long: Vec<String> = (0..words.count())
             .map(|at| words.glued(at).to_owned())
             .collect();
+        let room = (words.text.capacity(), words.words.capacity());
         words.fill("xY");
+        // The text holds the new identifier alone, and the buffers keep their room.
+        assert_eq!(words.text, "xy");
+        assert_eq!((words.text.capacity(), words.words.capacity()), room);
         assert_eq!(words.count(), 2);
         assert_eq!((words.word(0), words.word(1)), ("x", "y"));
         assert_eq!(words.after_word(0), "xy");
