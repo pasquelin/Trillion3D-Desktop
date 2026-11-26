@@ -295,9 +295,8 @@ impl AttachedThread {
         }
     }
 
-    /// Posts a task of fixed payload: as a participant for a `Participant` (its own queue
-    /// first, and run here at once when every queue of a frame band is full), from outside
-    /// otherwise.
+    /// Posts a task of fixed payload: as a launcher for a `Participant` (a task of a frame band
+    /// on the global shelf, run here at once when it is full), from outside otherwise.
     ///
     /// # Errors
     ///

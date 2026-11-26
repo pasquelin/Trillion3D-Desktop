@@ -1,6 +1,7 @@
 //! Posting a task (§3.6, when the global queue is full): a participant that serves
 //! the bands of a frame puts a task of a frame in its own queue, then in the global one,
-//! and runs it on the spot when both are full; everyone else, and every task of a band of
+//! and runs it on the spot when both are full — an attached thread outside a task skips its
+//! own queue (amendment 25 point 16); everyone else, and every task of a band of
 //! service, goes to the global shelf of its band, refused when it is full — never run on
 //! the spot by a thread that does not serve it, never waited for, never lost.
 
@@ -131,9 +132,15 @@ pub(crate) fn route(
     wake: bool,
 ) -> Route {
     match poster {
-        Poster::Participant(place) if band.is_frame() && serves_frame(shared, place) => {
+        Poster::Participant(place) | Poster::Launcher(place)
+            if band.is_frame() && serves_frame(shared, place) =>
+        {
             let slot = &shared.slots[place];
-            if slot.queues[band.index()].push(task).is_ok() {
+            // Its own queue from inside a task only: a launcher may never come back to it
+            // (amendment 25 point 16).
+            if matches!(poster, Poster::Participant(_))
+                && slot.queues[band.index()].push(task).is_ok()
+            {
                 shared.band_masks[band.index()].insert_owned(place);
                 if wake
                     || !matches!(
@@ -150,19 +157,6 @@ pub(crate) fn route(
                 return Route::Queued;
             }
             if shared.counting() {
-                slot.counters.add(Counter::OverflowInline, 1);
-            }
-            Route::RunNow
-        }
-        Poster::Launcher(place) if band.is_frame() && serves_frame(shared, place) => {
-            if shared.globals.push(shelf, task).is_ok() {
-                notify_shelf(shared, shelf, place, false);
-                return Route::Queued;
-            }
-            // The shelf full: the launcher, which serves the band, runs it now.
-            if shared.counting()
-                && let Some(slot) = shared.slots.get(place)
-            {
                 slot.counters.add(Counter::OverflowInline, 1);
             }
             Route::RunNow

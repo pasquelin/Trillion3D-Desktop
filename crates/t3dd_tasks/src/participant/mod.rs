@@ -583,7 +583,6 @@ impl Shared {
     /// leaves none: what it launches goes on the global shelf (amendment 25 point 16).
     #[inline]
     pub(crate) fn frame_queued(&self) -> bool {
-        // The global shelves first, counted exactly: work there is an answer at once.
         let shelves = [Band::Urgent, Band::Frame]
             .iter()
             .any(|band| self.globals.len(crate::queue::Shelf::Band(*band)) > 0);
