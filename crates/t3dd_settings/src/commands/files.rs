@@ -679,6 +679,9 @@ fn side_of(
     Ok(Side::Values(values))
 }
 
+/// Fixed (structure): the sides a diff compares, `a` and `b`.
+const DIFF_SIDES: usize = 2;
+
 /// What `setting.diff` carries to its job.
 pub(crate) struct DiffWork {
     a: Side,
@@ -971,9 +974,6 @@ fn conflicts_of(_text: &str, _file: &str) -> Vec<Finding> {
 }
 
 // ----- setting.file.merge ------------------------------------------------------------------
-
-/// Fixed (structure): the sides a diff compares, `a` and `b`.
-const DIFF_SIDES: usize = 2;
 
 /// What `setting.file.merge` carries to its job.
 pub(crate) struct MergeWork {
@@ -1669,10 +1669,11 @@ pub(crate) fn schema_generate(
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
     let catalog = catalog(ctx.registry())?;
+    // The job ends at this step, whatever it gives: the path moves out of its place.
     let place = ctx
         .handed()
         .and_then(|handed| handed.downcast_mut::<SchemaPlace>())
-        .map(|place| place.0.clone())
+        .map(|place| core::mem::take(&mut place.0))
         .ok_or_else(internal)?;
     let file = schema_file(catalog, &place).map_err(|error| settings_file_error(&error))?;
     let (path, bytes, fingerprint) = (file.path.clone(), file.bytes.to_vec(), file.fingerprint);
