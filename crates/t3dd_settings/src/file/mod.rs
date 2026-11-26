@@ -43,6 +43,7 @@ use t3dd_command::StorageError;
 use t3dd_reflect::TextSpan;
 
 use crate::codes;
+use crate::commands::FileSettings;
 use crate::fact::FactValue;
 use crate::index::DeclIndex;
 use crate::own::RegistrySettings;
@@ -199,14 +200,12 @@ pub struct FileLimits {
 }
 
 impl Default for FileLimits {
-    /// `max_depth`: standard, the depth `serde_json` accepts by default, 128, which the
-    /// commands read their arguments with; `max_bytes`: reasoning, a file of the player holds
-    /// some hundreds of settings, tens of kibibytes; 16 MiB is past any file of settings, and
-    /// keeps a background task from parsing a file without end.
+    /// The defaults of `setting.file_max_depth` and `setting.file_max_bytes`, as their
+    /// declaration writes them, once (`FileSettings`).
     fn default() -> Self {
         Self {
-            max_depth: 128,
-            max_bytes: 16 << 20,
+            max_depth: usize::try_from(FileSettings::FILE_MAX_DEPTH_DEFAULT).unwrap_or(usize::MAX),
+            max_bytes: usize::try_from(FileSettings::FILE_MAX_BYTES_DEFAULT).unwrap_or(usize::MAX),
         }
     }
 }

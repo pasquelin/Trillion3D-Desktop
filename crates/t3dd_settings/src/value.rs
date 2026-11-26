@@ -629,14 +629,6 @@ pub fn choice_value(rank: usize) -> SettingValue {
     u16::try_from(rank).map_or(SettingValue::Empty, SettingValue::Choice)
 }
 
-/// The rank of the closed choice `value`, below `count`.
-pub(crate) fn choice_rank(value: &SettingValue, count: usize) -> Result<usize, KindMismatch> {
-    match *value {
-        SettingValue::Choice(rank) if usize::from(rank) < count => Ok(usize::from(rank)),
-        _ => Err(KindMismatch),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -329,7 +329,13 @@ const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.conflict", "ours", true),
     ("setting.conflict", "section", true),
     ("setting.conflict", "theirs", true),
+    ("setting.coverage_result", "measured_without_machine", false),
     ("setting.coverage_result", "to_measure", false),
+    (
+        "setting.coverage_result",
+        "unverified_setting_constants",
+        false,
+    ),
     ("setting.coverage_row", "lacks", false),
     ("setting.coverage_row", "name", false),
     ("setting.description", "default", false),
@@ -524,14 +530,12 @@ fn a_schema_path_too_long_is_refused() {
     let mut host = Host::new(Start::default());
     // Within the bound in characters, beyond it in bytes: four bytes a character.
     let relative = format!("{}.json", "\u{1F600}".repeat(1100));
-    // Not prepared: the job starts, and refuses the path in its first step.
-    let started = host.run(
+    // Prepared at node S2, where the path is chosen: refused there, before any job starts.
+    let generate = host.run(
         "setting.schema.generate",
         &format!(r#"{{"path":"{relative}"}}"#),
     );
-    assert_eq!(started.status, Status::Pending, "{started:?}");
-    host.settle();
-    let generate = host.answer(started.invocation);
+    assert_eq!(generate.status, Status::Failed, "{generate:?}");
     assert_eq!(
         generate.error_code(),
         Some(t3dd_command::codes::INVALID_ARGUMENTS),
@@ -542,6 +546,29 @@ fn a_schema_path_too_long_is_refused() {
     assert!(
         path.is_some_and(|path| host.file(&path).is_none()),
         "written"
+    );
+}
+
+#[test]
+fn schema_is_written_at_the_path_of_its_setting() {
+    let mut host = Host::new(Start::default());
+    let set = host.run(
+        "setting.set",
+        r#"{"name":"setting.schema_path","value":"tools/settings.schema.json"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    // A call that names no path writes at the path of the setting, read at its call.
+    let generate = host.run("setting.schema.generate", "{}");
+    assert_eq!(generate.status, Status::Done, "{generate:?}");
+    let written = StoragePath::new(StorageRoot::Project, "tools/settings.schema.json");
+    assert!(
+        written.is_some_and(|path| host.file(&path).is_some()),
+        "the schema is at the path of setting.schema_path"
+    );
+    let former = StoragePath::new(StorageRoot::Project, ".t3dd/schema/settings.schema.json");
+    assert!(
+        former.is_some_and(|path| host.file(&path).is_none()),
+        "nothing written at the former path"
     );
 }
 

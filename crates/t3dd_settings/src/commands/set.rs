@@ -292,17 +292,19 @@ pub mod commands {
 
     /// Write the schema of the settings in the project, for the editors of TOML.
     ///
-    /// Written at `.t3dd/schema/settings.schema.json` unless a path is given, the former file
-    /// kept. Every file of the author the engine writes names it on its first line.
+    /// Written at the path of `setting.schema_path` unless a path is given, the former file
+    /// kept. Every file of the author the engine writes names that setting's path on its first
+    /// line.
     #[command(name = "setting.schema.generate", effect = persist, phase = background,
-              priority = background, example(args = "{}"),
+              scope = global, priority = background,
+              prepared_at_boundary = schema_generate_prepare, example(args = "{}"),
               errors = WRITES_FILE)]
     fn schema_generate(
-        args: &SchemaGenerateArgs,
+        _args: &SchemaGenerateArgs,
         result: &mut SchemaWritten,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        files::schema_generate(args, result, ctx)
+        files::schema_generate(result, ctx)
     }
 
     /// What `setting.schema.generate` would write.
@@ -311,17 +313,18 @@ pub mod commands {
         args: &SchemaGenerateArgs,
         _ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        // Not prepared: its job always starts.
-        Ok(Plan {
-            summary: format!(
-                "writes the schema at {}",
-                args.path
-                    .as_deref()
-                    .unwrap_or(crate::commands::work::SCHEMA_PATH)
-            ),
-            starts_job: true,
-            ..Plan::default()
+        file_plan(match args.path.as_deref() {
+            Some(path) => format!("writes the schema at {path}"),
+            None => String::from("writes the schema at the path of setting.schema_path"),
         })
+    }
+
+    fn schema_generate_prepare(
+        args: &SchemaGenerateArgs,
+        _result: &mut SchemaWritten,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        files::schema_generate_prepare(args, ctx)
     }
 
     // ----- S2, reading ---------------------------------------------------------------------

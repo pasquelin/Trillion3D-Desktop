@@ -20,7 +20,7 @@ fn save_delay_ms(host: &mut Host) -> Result<u32, Box<dyn std::error::Error>> {
         .lent
         .service()
         .registry()
-        .current(&t3dd_settings::commands::FILE_SET, None)
+        .current(t3dd_settings::commands::FileSettings::DECL, None)
         .ok_or("the settings of the files")?;
     Ok(
         t3dd_reflect::value_as::<t3dd_settings::commands::FileSettings>(set)

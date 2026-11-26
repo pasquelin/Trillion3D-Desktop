@@ -189,6 +189,8 @@ of the registry itself. Each module adds its own.
 | `setting.profile_limit_policy` | one of `"clamp"`, `"refuse"` | `"clamp"` | — | global | project, session | author | reload of the settings files |
 | `setting.queue_capacity` | integer 16 to 65536 | `1024` | entries | global | project, session | author | restart of the program |
 | `setting.schema_directive` | boolean | `true` | — | global | project | author | next step |
+| `setting.schema_path` | text | `".t3dd/schema/settings.schema.json"` | — | global | project, session | author | next step |
+| `setting.search_page_size` | integer 1 to 10000 | `100` | entries | global | project, user, session | player | restart of the program |
 | `setting.strict_files` | boolean | `false` | — | global | project, session | author | reload of the settings files |
 | `setting.suggestion_max_distance` | integer 0 to 8 | `2` | edits | global | user, session | player | next step |
 | `setting.suggestions` | integer 0 to 16 | `3` | names | global | user, session | player | next step |
@@ -205,13 +207,15 @@ of the registry itself. Each module adds its own.
 - `setting.file_max_bytes`: The largest settings file, checked before its text is parsed. Why this default: a file of the player holds some hundreds of settings, tens of kibibytes; 16 MiB is past any file of settings and keeps a task from parsing without end.
 - `setting.file_max_depth`: How deep objects and lists may nest in a settings file, checked before any value is read. Why this default: the depth serde_json accepts by default, 128, with which the commands read their arguments.
 - `setting.freeze_warn_ms`: Past this time, the journal names the slow steps of building the settings registry. A warning threshold, not a budget. Why this default: what a person perceives as immediate.
-- `setting.list_page_size`: How many entries a page of `setting.list` and `setting.search` holds when a call gives no limit. Why this default: a page an agent reads in one call without filling its context.
+- `setting.list_page_size`: How many entries a page of `setting.list`, of `setting.get` by prefix and of `setting.export` holds when a call gives no limit; `setting.search` has its own, `setting.search_page_size`. Why this default: a page an agent reads in one call without filling its context.
 - `setting.max_list_items`: The longest list a setting holds; a longer list is data, not a setting. Why this default: past a thousand items a list is data, not a setting.
 - `setting.max_profile_depth`: The longest chain of parents of a profile. Why this default: past eight parents an author no longer reads a chain.
 - `setting.max_text_bytes`: The longest text a setting holds; a longer text is data, not a setting. Why this default: PATH_MAX of Linux, 4096 bytes: the longest path of the systems aimed at.
 - `setting.profile_limit_policy`: What happens to a profile value beyond a device limit: brought to the limit with a warning, or refused. Why this default: a profile written for a big machine stays usable on a small one, and says so.
 - `setting.queue_capacity`: How many entries (facts, reloads) may wait for the settings task between two service batches; past it, a caller is told to try again. Why this default: a first choice, to be measured.
 - `setting.schema_directive`: Whether an author's file (TOML) the engine writes names its schema on its first line, so that any TOML editor colours, completes and checks it. The player's file, in JSON, has no such line. Why this default: one line of comment gives the schema to any editor of TOML.
+- `setting.schema_path`: The schema an author's file (TOML) names on its first line, and where `setting.schema.generate` writes it when a call names no path: a path of the project. Why this default: the path setting.schema.generate writes today.
+- `setting.search_page_size`: How many hits a page of `setting.search` holds when a call gives no limit. The index of the search is made once, when the registry freezes: a new value applies at the next start of the host. Why this default: the page of setting.list, which it replaces for the search.
 - `setting.strict_files`: Whether a wrong line in a settings file stops the start. Off for a game, which starts with the other lines; the CI turns it on with `--set`. Why this default: a game must not refuse to start for one wrong line; the CI must refuse it.
 - `setting.suggestion_max_distance`: How many edits of one letter still make a name a typo of another. Why this default: one forgotten letter and one swap of two neighbours.
 - `setting.suggestions`: How many names close to an unknown name an answer proposes, at most. Why this default: enough for a typo and a rename, read at a glance.

@@ -9,9 +9,13 @@ use t3dd_reflect::{FieldDesc, TypeDesc, TypeKind, ValueKind};
 
 use crate::decl::{DefaultContext, FieldIndex, SettingDecl, SettingSetDecl};
 
-/// The most names an unknown name is answered with (the upper bound of
-/// `setting.suggestions`).
-pub(crate) const SUGGESTIONS_MAX: usize = 16;
+/// Fixed (structure): the most names an unknown name is answered with, the places of the
+/// array of `Suggestions`, which allocates nothing; the greatest bound of `setting.suggestions`
+/// reads it.
+pub(crate) const SUGGESTIONS_MAX: u32 = 16;
+
+/// The places of the array of `Suggestions`: `SUGGESTIONS_MAX`, as a length.
+const SUGGESTION_SLOTS: usize = SUGGESTIONS_MAX as usize;
 
 /// A setting of one registry, by number: dense, from zero, in the order the sets were added.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
@@ -64,14 +68,14 @@ pub enum Lookup {
 /// distance, then of name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Suggestions {
-    keys: [SettingKey; SUGGESTIONS_MAX],
+    keys: [SettingKey; SUGGESTION_SLOTS],
     count: u8,
 }
 
 impl Default for Suggestions {
     fn default() -> Self {
         Self {
-            keys: [SettingKey(0); SUGGESTIONS_MAX],
+            keys: [SettingKey(0); SUGGESTION_SLOTS],
             count: 0,
         }
     }
@@ -90,7 +94,7 @@ impl Suggestions {
 
     fn push(&mut self, key: SettingKey) {
         let at = usize::from(self.count);
-        if at < SUGGESTIONS_MAX && !self.keys[..at].contains(&key) {
+        if at < SUGGESTION_SLOTS && !self.keys[..at].contains(&key) {
             self.keys[at] = key;
             self.count += 1;
         }
@@ -340,9 +344,10 @@ impl DeclIndex {
     /// of one letter (insertion, removal, replacement, swap of two neighbours), at most
     /// `count`. Allocates nothing.
     pub fn suggest(&self, name: &str, count: usize, max_distance: usize) -> Suggestions {
-        let mut best: [(usize, SettingKey); SUGGESTIONS_MAX] =
-            [(usize::MAX, SettingKey(u32::MAX)); SUGGESTIONS_MAX];
-        let count = count.min(SUGGESTIONS_MAX);
+        let mut best: [(usize, SettingKey); SUGGESTION_SLOTS] =
+            [(usize::MAX, SettingKey(u32::MAX)); SUGGESTION_SLOTS];
+        // The places of the array, never past them, whatever a caller without a registry asks.
+        let count = count.min(SUGGESTION_SLOTS);
         let domain = name.split_once('.').map_or(name, |(domain, _)| domain);
         let current = self
             .names

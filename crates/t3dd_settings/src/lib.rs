@@ -22,6 +22,8 @@
 //!   without resolution, lookup or allocation.
 //! - Nothing happens when nothing changes; no lock, no shared count; no `unsafe`.
 
+extern crate self as t3dd_settings;
+
 mod address;
 pub mod codes;
 pub mod commands;
@@ -51,7 +53,7 @@ pub use fact::{
     PRESSURE_LEVELS, THERMAL_STATES,
 };
 pub use index::{DeclIndex, Lookup, SettingKey, Suggestions};
-pub use own::{ProfileLimitPolicy, REGISTRY_SET, RegistrySettings};
+pub use own::{ProfileLimitPolicy, RegistrySettings};
 pub use registry::kind::{ScalarKind, SettingKind, Shape};
 pub use registry::publish::{
     PublishTarget, PublishedCopies, SettingsPublisher, SettingsVersion, TrackDelta,

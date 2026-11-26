@@ -487,6 +487,30 @@ fn an_empty_parent_takes_the_parent_away() -> Outcome {
 }
 
 #[test]
+fn a_new_file_names_the_schema_of_its_setting() -> Outcome {
+    let mut host = Host::new(Start::default());
+    let set = host.run(
+        "setting.set",
+        r#"{"name":"setting.schema_path","value":"tools/settings.schema.json"}"#,
+    );
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let written = host.run(
+        "setting.project.set",
+        r#"{"name":"calls.count","value":"9"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    let text = host
+        .file(&project_path(PROJECT_FILE))
+        .ok_or("the file of the project")?;
+    // The directive names the path of the setting, relative to the file.
+    assert!(
+        text.starts_with("#:schema ../tools/settings.schema.json\n"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_inherited_value_names_the_file_of_its_parent() -> Outcome {
     let mut host = shaped();
     let create = host.run(

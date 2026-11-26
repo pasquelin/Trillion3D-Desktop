@@ -145,7 +145,7 @@ pub struct SearchArgs {
     /// What the setting does, in common words.
     #[reflect(length(1..=SEARCH_CHARS))]
     pub query: String,
-    /// The hits at most; the page of `setting.list_page_size` frozen with the catalogue when
+    /// The hits at most; the page of `setting.search_page_size` frozen with the catalogue when
     /// 0.
     #[reflect(range(0..=PAGE_SIZE_MAX))]
     pub limit: u32,
@@ -1381,7 +1381,7 @@ pub struct FingerprintResult {
 #[reflect(name = "setting.schema_generate_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SchemaGenerateArgs {
-    /// Where, in the project; `.t3dd/schema/settings.schema.json` when absent.
+    /// Where, in the project; the path of `setting.schema_path` when absent.
     #[reflect(length(1..=PATH_CHARS))]
     pub path: Option<String>,
 }
@@ -1424,4 +1424,15 @@ pub struct CoverageResult {
     /// The defaults still to measure, with the bench that measures them.
     #[reflect(trusted)]
     pub to_measure: Vec<String>,
+    /// The settings whose default does not depend on the machine (`machine = none`) while its
+    /// origin is a measure on the machine of measure, with that measure: to read again, the
+    /// proof that the value does not depend on the machine to write (DEC-105).
+    #[reflect(trusted)]
+    pub measured_without_machine: Vec<String>,
+    /// The constants the declarations name for a default or a bound, `<setting> (default) <-
+    /// <path>` or `(bound)`: what the join of `dev.settings_coverage.check` to the constants
+    /// `Setting default` and `Setting bound` of the code verifies; the registry, which reads
+    /// no code, only lists them.
+    #[reflect(trusted)]
+    pub unverified_setting_constants: Vec<String>,
 }

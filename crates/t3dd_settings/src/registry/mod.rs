@@ -30,7 +30,7 @@ use crate::decl::{
 };
 use crate::fact::{FactSet, FactValue, FactView, SettingLookup};
 use crate::index::{DeclIndex, SettingKey};
-use crate::own::{ProfileLimitPolicy, REGISTRY_SET, RegistrySettings};
+use crate::own::{ProfileLimitPolicy, RegistrySettings};
 use crate::source::{
     EntryValue, FileLayer, FilePosition, SourceEntry, SourceSnapshot, ValueOrigin,
 };
@@ -1074,7 +1074,7 @@ impl ImposedValues {
 
 /// The declaration of the settings of the registry itself: always present.
 pub(crate) fn own_set() -> &'static SettingSetDecl {
-    &REGISTRY_SET
+    RegistrySettings::DECL
 }
 
 /// The size a buffer of a version is made with (`setting.delta_capacity`).

@@ -18,7 +18,7 @@ use t3dd_command::{
 };
 
 use crate::address::{Address, UserProfileId, split_address};
-use crate::commands::declared::{FILE_SET, FileSettings};
+use crate::commands::declared::FileSettings;
 use crate::commands::topics::{
     CONTENT_HEAD_BYTES, EventTarget, FACT_CHANGED, FILE_CHANGED, PENDING_CHANGED, PendingState,
     SETTING_CHANGED, Words, fact_words, file_words, pending_words, setting_changed_words,
@@ -758,7 +758,7 @@ impl SettingsService {
     /// did not declare their set.
     pub(crate) fn file_settings(&self) -> &FileSettings {
         self.registry
-            .current(&FILE_SET, None)
+            .current(FileSettings::DECL, None)
             .and_then(|set| value_as::<FileSettings>(set))
             .unwrap_or(&self.defaults)
     }

@@ -11,7 +11,7 @@ use t3dd_reflect::{Admitted, Reflect, ReflectError, check_bounds, resolve};
 use crate::address::{Address, UserProfileId, split_address};
 use crate::codes;
 use crate::decl::{
-    DefaultRule, FieldIndex, ReloadTarget, Scope, Selects, SettingRef, Source, TakesEffect, Writer,
+    DefaultRule, FieldIndex, ReloadTarget, Scope, Selects, Source, TakesEffect, Writer,
 };
 use crate::fact::{FactSet, FactValue, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
@@ -2470,11 +2470,7 @@ impl SettingsRegistry {
     /// Whether the user profile `ctx` follows the facts of the platform
     /// (`setting.user.follow_platform`); not when the set of the setting is not declared.
     fn follows_platform(&self, ctx: Ctx) -> bool {
-        let reference = SettingRef {
-            set: &crate::commands::USER_SET,
-            field: FieldIndex(0),
-        };
-        self.key_of(reference)
+        self.key_of(crate::commands::UserSettings::FOLLOW_PLATFORM)
             .and_then(|key| self.resolved_at(key, ctx))
             .is_some_and(|held| held.value == SettingValue::Bool(true))
     }
