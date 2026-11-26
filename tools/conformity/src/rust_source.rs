@@ -1,7 +1,8 @@
 //! A file of Rust read as tokens, the way the compiler cuts it (`proc_macro2`, the lexer `syn`
 //! stands on): comments and the text of literals are never code, a lifetime is never a keyword,
-//! and the tokens inside a macro are read like the rest. Each attribute is read by `syn` as a
-//! meta item, the forms of `cfg_attr` unfolded.
+//! and the tokens inside a macro are read like the rest. An attribute `allow`, `expect`,
+//! `path` or `cfg_attr` is read by `syn` as a meta item, the forms of `cfg_attr` unfolded;
+//! any other finds nothing, and its tokens alone are read.
 //!
 //! What it finds is what gets around the compiler (DEC-042, DEC-083, DEC-086): `unsafe` in any
 //! of its uses, `transmute`, an item `static mut` (a type `&'static mut` is safe Rust, DEC-224
@@ -357,7 +358,8 @@ fn attribute(tokens: &[TokenTree], reading: &mut Reading) {
 }
 
 /// Reads one meta item of an attribute, or of what a macro takes first and may make one: its
-/// name is compared without a text of its own.
+/// name is compared without a text of its own. Any name looked for here is in
+/// [`READ_ATTRIBUTES`] too, or an attribute of that name never reaches this function.
 fn meta_item(meta: &Meta, reading: &mut Reading) {
     let Some(name) = meta.path().get_ident() else {
         return;
