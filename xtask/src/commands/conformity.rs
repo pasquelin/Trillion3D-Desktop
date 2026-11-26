@@ -110,15 +110,27 @@ fn chosen_sections(names: &[String]) -> Result<Vec<Section>> {
             Section::named(name).ok_or_else(|| {
                 Error::Usage(format!(
                     "`{name}` is not a section of the conformity check: {}",
-                    Section::ALL
-                        .iter()
-                        .map(|section| section.name())
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    joined_names(&Section::ALL)
                 ))
             })
         })
         .collect()
+}
+
+/// The names of `sections`, in their order, joined by commas.
+fn joined_names(sections: &[Section]) -> String {
+    sections
+        .iter()
+        .map(|section| section.name())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// An error of the conformity package as a failure of the tool.
+fn failed(error: &dyn std::fmt::Display) -> Error {
+    Error::Failed {
+        message: error.to_string(),
+    }
 }
 
 /// Writes each file of `files` (relative to `root`, with its text) that differs from what it
@@ -134,15 +146,13 @@ fn write_generated(root: &Path, files: &[(&str, String)]) -> Result<GeneratedFil
             continue;
         }
         let temporary = target.with_extension(TEMPORARY_EXTENSION);
-        if let Err(error) = fs::write(&temporary, text) {
-            // A write that fails on the way leaves nothing behind either.
+        let replaced = fs::write(&temporary, text)
+            .map_err(Error::io("write", &temporary))
+            .and_then(|()| fs::rename(&temporary, &target).map_err(Error::io("rename", &target)));
+        if let Err(error) = replaced {
+            // Nothing is left behind when the write or the rename fails.
             let _removed = fs::remove_file(&temporary).is_ok();
-            return Err(Error::io("write", &temporary)(error));
-        }
-        if let Err(error) = fs::rename(&temporary, &target) {
-            // Nothing is left behind when the rename fails.
-            let _removed = fs::remove_file(&temporary).is_ok();
-            return Err(Error::io("rename", &target)(error));
+            return Err(error);
         }
         answer.written.push((*path).to_owned());
     }
@@ -161,13 +171,6 @@ fn applied(result: &GeneratedFiles) -> t3dd_command::Applied {
     }
 }
 
-/// The generator's error as an error of the tool.
-fn generate_error(error: &conformity_check::crate_map::GenerateError) -> Error {
-    Error::Failed {
-        message: error.to_string(),
-    }
-}
-
 /// The commands of the conformity check and of the generators.
 #[command_set]
 pub mod commands {
@@ -176,11 +179,10 @@ pub mod commands {
     };
 
     use super::{
-        ConformityArgs, ConformityReport, GeneratedFiles, applied, chosen_sections, generate_error,
-        write_generated,
+        ConformityArgs, ConformityReport, GeneratedFiles, applied, chosen_sections, failed,
+        joined_names, write_generated,
     };
     use crate::commands::{command_error, start_root};
-    use crate::error::Error;
 
     t3dd_base::error_code!(
         /// The repository breaks a rule of the project: the result lists each error.
@@ -221,14 +223,8 @@ pub mod commands {
         let sections =
             chosen_sections(&args.sections).map_err(|error| command_error(&error, READ_FAILED))?;
         let root = start_root()?;
-        let report = conformity_check::check(&root, &sections).map_err(|error| {
-            command_error(
-                &Error::Failed {
-                    message: error.to_string(),
-                },
-                READ_FAILED,
-            )
-        })?;
+        let report = conformity_check::check(&root, &sections)
+            .map_err(|error| command_error(&failed(&error), READ_FAILED))?;
         *result = ConformityReport::of(&report);
         if result.passed {
             Ok(Applied::Done)
@@ -251,11 +247,7 @@ pub mod commands {
             } else {
                 format!(
                     "reads the files git lists and checks {}; changes nothing",
-                    sections
-                        .iter()
-                        .map(|section| section.name())
-                        .collect::<Vec<_>>()
-                        .join(", ")
+                    joined_names(&sections)
                 )
             },
             ..Plan::default()
@@ -276,7 +268,7 @@ pub mod commands {
     ) -> HandlerResult {
         let root = start_root()?;
         let text = conformity_check::crate_map::generate(&root)
-            .map_err(|error| command_error(&generate_error(&error), CRATE_MAP_FAILED))?;
+            .map_err(|error| command_error(&failed(&error), CRATE_MAP_FAILED))?;
         *result = write_generated(&root, &[(conformity_check::crate_map::CRATE_MAP, text)])
             .map_err(|error| command_error(&error, CRATE_MAP_FAILED))?;
         Ok(applied(result))
@@ -297,10 +289,11 @@ pub mod commands {
 
     /// Write the index of the specs and the head of the specs of P1 from the specs.
     ///
-    /// The files are `docs/specs/README.md` and `docs/specs/core.md`. The index counts, per spec, its defects, the serious ones, its requirements, its
-    /// questions, its assertions to check and its words, and the defects that cite each default
-    /// D1 to D16; the head gathers the serious defects of the specs of P1. Each file is written
-    /// only when it differs: the command answers `unchanged` when neither does.
+    /// The files are `docs/specs/README.md` and `docs/specs/core.md`. The index counts, per
+    /// spec, its defects, the serious ones, its requirements, its questions, its assertions to
+    /// check and its words, and the defects that cite each default D1 to D16; the head gathers
+    /// the serious defects of the specs of P1. Each file is written only when it differs: the
+    /// command answers `unchanged` when neither does.
     #[command(name = "dev.spec_index.generate", effect = persist, phase = immediate,
               scope = global, idempotent, errors(SPEC_INDEX_FAILED), example(args = "{}"))]
     pub fn spec_index(
@@ -310,7 +303,7 @@ pub mod commands {
     ) -> HandlerResult {
         let root = start_root()?;
         let files = conformity_check::spec_index::generate(&root)
-            .map_err(|error| command_error(&generate_error(&error), SPEC_INDEX_FAILED))?;
+            .map_err(|error| command_error(&failed(&error), SPEC_INDEX_FAILED))?;
         *result = write_generated(&root, &files)
             .map_err(|error| command_error(&error, SPEC_INDEX_FAILED))?;
         Ok(applied(result))

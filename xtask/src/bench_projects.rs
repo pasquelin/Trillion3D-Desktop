@@ -136,7 +136,7 @@ pub fn check(
 ) -> Result<Report> {
     let projects = chosen_projects(root, start, named)?;
     deny_installed()?;
-    let workspace_lints = lints_of(&read(&root.join(MANIFEST))?, true);
+    let workspace_lints = lints_of(&toml(&read(&root.join(MANIFEST))?), true);
     let mut report = Report::default();
     let total = projects.len();
     for (rank, project) in projects.into_iter().enumerate() {
@@ -175,21 +175,25 @@ enum Outcome {
 /// `workspace_lints`.
 fn check_project(root: &Path, project: &Path, workspace_lints: &[Lint]) -> Result<Outcome> {
     let folder = root.join(project);
-    let manifest = read(&folder.join(MANIFEST))?;
+    let text = read(&folder.join(MANIFEST))?;
     let mut failed = Vec::new();
     // The format needs no dependency: checked for every project, linked or not.
     if !succeeded(&mut cargo_in(&folder, &["fmt", "--check"]))? {
         failed.push("format".to_owned());
     }
-    if let Err(error) = Document::read(&manifest) {
-        failed.push(format!("manifest: not TOML, {error}"));
-        return Ok(Outcome::Failed(failed));
-    }
+    // Read once: every check of the manifest below asks this document.
+    let manifest = match Document::read(&text) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            failed.push(format!("manifest: not TOML, {error}"));
+            return Ok(Outcome::Failed(failed));
+        }
+    };
     let mut refusals = lint_refusals(&declared_lints(root, &folder, &manifest)?, workspace_lints);
     // The members of its workspace are not projects of their own (`projects`): their lints
     // are read here, from their manifests, with no command more.
     for member in member_folders(&folder, &manifest)? {
-        let member_manifest = read(&member.join(MANIFEST))?;
+        let member_manifest = toml(&read(&member.join(MANIFEST))?);
         let shown = member.strip_prefix(&folder).unwrap_or(&member).display();
         refusals.extend(
             lint_refusals(
@@ -332,7 +336,7 @@ fn projects(root: &Path) -> Result<Vec<PathBuf>> {
                     Entry::Occupied(entry) => entry.into_mut(),
                     Entry::Vacant(entry) => {
                         let place = root.join(workspace);
-                        let manifest = read(&place.join(MANIFEST))?;
+                        let manifest = toml(&read(&place.join(MANIFEST))?);
                         entry.insert(member_folders(&place, &manifest)?)
                     }
                 };
@@ -350,7 +354,7 @@ fn projects(root: &Path) -> Result<Vec<PathBuf>> {
 /// The folders of the members the `[workspace]` of `manifest`, in `folder`, lists: each folder
 /// it names that holds a manifest, and, for a pattern whose last part is `*`, each folder in
 /// its parent that holds one; sorted.
-fn member_folders(folder: &Path, manifest: &str) -> Result<Vec<PathBuf>> {
+fn member_folders(folder: &Path, manifest: &Document) -> Result<Vec<PathBuf>> {
     let mut members = Vec::new();
     for listed in workspace_members(manifest) {
         let listed = Path::new(&listed);
@@ -378,16 +382,16 @@ fn member_folders(folder: &Path, manifest: &str) -> Result<Vec<PathBuf>> {
 }
 
 /// The `members` of the `[workspace]` table of `manifest`, as written: a list of strings.
-fn workspace_members(manifest: &str) -> Vec<String> {
-    toml(manifest)
+fn workspace_members(manifest: &Document) -> Vec<String> {
+    manifest
         .value(&["workspace", "members"])
         .map(|members| members.texts().into_iter().map(str::to_owned).collect())
         .unwrap_or_default()
 }
 
 /// A manifest read as TOML (`conformity_check::toml_document`, on `toml_parser`): every form of
-/// a key is the same key. A manifest that is not TOML reads as an empty document; its project
-/// fails first (`check_project`).
+/// a key is the same key. A manifest that is not TOML reads as an empty document; a project
+/// whose own manifest is not TOML fails first (`check_project`).
 fn toml(manifest: &str) -> Document {
     Document::read(manifest).unwrap_or_default()
 }
@@ -445,12 +449,11 @@ fn say(progress: &mut dyn Write, line: &str) -> Result<()> {
 
 /// The dependency of the licence exclusions a manifest declares, if any: a key of that name, in
 /// any table (`[dependencies]`, a table of a target, `[patch]`…).
-fn excluded_dependency(manifest: &str) -> Option<&'static str> {
-    let document = toml(manifest);
+fn excluded_dependency(manifest: &Document) -> Option<&'static str> {
     BENCH_LICENCE_EXCLUSIONS.into_iter().find(|name| {
         let named = |path: &[String]| path.iter().any(|key| key == name);
-        document.entries.iter().any(|entry| named(&entry.path))
-            || document.tables.iter().any(|table| named(table))
+        manifest.entries.iter().any(|entry| named(&entry.path))
+            || manifest.tables.iter().any(|table| named(table))
     })
 }
 
@@ -465,14 +468,13 @@ struct Lint {
 /// The lints a manifest declares: those of `workspace.lints.<table>` when `workspace`, those
 /// of `lints.<table>` otherwise, in any form TOML writes them. A lint is `name = "level"` or
 /// `name = { level = "level", … }`.
-fn lints_of(manifest: &str, workspace: bool) -> Vec<Lint> {
+fn lints_of(manifest: &Document, workspace: bool) -> Vec<Lint> {
     let prefix: &[&str] = if workspace {
         &["workspace", "lints"]
     } else {
         &["lints"]
     };
-    let document = toml(manifest);
-    document
+    manifest
         .entries_under(prefix)
         .filter_map(|entry| {
             let rest = entry.path.get(prefix.len()..)?;
@@ -495,26 +497,21 @@ fn lints_of(manifest: &str, workspace: bool) -> Vec<Lint> {
 const LEVEL_KEY: &str = "level";
 
 /// Whether a manifest takes the lints of its workspace: `lints.workspace = true`, in any form.
-fn inherits_lints(manifest: &str) -> bool {
-    toml(manifest).value(&["lints", "workspace"]) == Some(&Value::Boolean(true))
-}
-
-/// Whether a manifest opens the table `name`, in any form.
-fn opens_table(manifest: &str, name: &str) -> bool {
-    toml(manifest).holds(&[name])
+fn inherits_lints(manifest: &Document) -> bool {
+    manifest.value(&["lints", "workspace"]) == Some(&Value::Boolean(true))
 }
 
 /// Whether a manifest declares a package: one that has no package is the root of a workspace
 /// only, whose own lints are those it gives its members.
-fn has_package(manifest: &str) -> bool {
-    opens_table(manifest, "package")
+fn has_package(manifest: &Document) -> bool {
+    manifest.holds(&["package"])
 }
 
 /// The lints the project in `folder`, whose manifest is `manifest`, compiles with: those its
 /// workspace declares when it takes them (the nearest manifest above it, under `root`, that
 /// holds a `[workspace]` table), those it declares for its members when it is only the root of
 /// a workspace, its own otherwise.
-fn declared_lints(root: &Path, folder: &Path, manifest: &str) -> Result<Vec<Lint>> {
+fn declared_lints(root: &Path, folder: &Path, manifest: &Document) -> Result<Vec<Lint>> {
     if !has_package(manifest) {
         return Ok(lints_of(manifest, true));
     }
@@ -527,9 +524,9 @@ fn declared_lints(root: &Path, folder: &Path, manifest: &str) -> Result<Vec<Lint
         }
         let candidate = above.join(MANIFEST);
         if candidate.is_file() {
-            let text = read(&candidate)?;
-            if opens_table(&text, "workspace") {
-                return Ok(lints_of(&text, true));
+            let above_manifest = toml(&read(&candidate)?);
+            if above_manifest.holds(&["workspace"]) {
+                return Ok(lints_of(&above_manifest, true));
             }
         }
     }
@@ -604,32 +601,32 @@ mod tests {
     }
 
     fn outcome_of(root: &TemporaryDirectory, name: &str) -> Result<Outcome> {
-        let lints = lints_of(WORKSPACE, true);
+        let lints = lints_of(&toml(WORKSPACE), true);
         check_project(root.path(), Path::new(&format!("bench/{name}")), &lints)
     }
 
     #[test]
     fn reads_the_lints_of_a_manifest() {
-        let lints = lints_of(WORKSPACE, true);
+        let lints = lints_of(&toml(WORKSPACE), true);
         assert_eq!(lints.len(), 5, "{lints:?}");
         assert!(lints.contains(&Lint {
             table: "clippy".to_owned(),
             name: "all".to_owned(),
             level: "warn".to_owned(),
         }));
-        assert!(lints_of(WORKSPACE, false).is_empty());
-        assert_eq!(lints_of(FULL_LINTS, false).len(), 5);
+        assert!(lints_of(&toml(WORKSPACE), false).is_empty());
+        assert_eq!(lints_of(&toml(FULL_LINTS), false).len(), 5);
     }
 
     #[test]
     fn refuses_lints_missing_or_weaker() {
-        let workspace = lints_of(WORKSPACE, true);
-        assert!(lint_refusals(&lints_of(FULL_LINTS, false), &workspace).is_empty());
+        let workspace = lints_of(&toml(WORKSPACE), true);
+        assert!(lint_refusals(&lints_of(&toml(FULL_LINTS), false), &workspace).is_empty());
         // Stricter is accepted.
         let stricter = FULL_LINTS.replace("missing_docs = \"warn\"", "missing_docs = \"deny\"");
-        assert!(lint_refusals(&lints_of(&stricter, false), &workspace).is_empty());
+        assert!(lint_refusals(&lints_of(&toml(&stricter), false), &workspace).is_empty());
         let without_cargo = FULL_LINTS.replace("unused_dependencies = \"deny\"", "");
-        let refusals = lint_refusals(&lints_of(&without_cargo, false), &workspace);
+        let refusals = lint_refusals(&lints_of(&toml(&without_cargo), false), &workspace);
         assert!(
             refusals.len() == 1 && refusals[0].starts_with(LINT_MISSING),
             "{refusals:?}"
@@ -637,7 +634,7 @@ mod tests {
         let weaker = FULL_LINTS
             .replace("unsafe_code = \"forbid\"", "unsafe_code = \"deny\"")
             .replace("dbg_macro = \"deny\"\n", "");
-        let refusals = lint_refusals(&lints_of(&weaker, false), &workspace);
+        let refusals = lint_refusals(&lints_of(&toml(&weaker), false), &workspace);
         assert!(
             refusals.len() == 1
                 && refusals[0].starts_with(LINT_WEAKER)
@@ -657,18 +654,18 @@ mod tests {
         )?;
         let leaf = "[package]\nname = \"leaf\"\n\n[lints]\nworkspace = true\n";
         root.write("bench/w/leaf/Cargo.toml", leaf)?;
-        let expected = lints_of(FULL_LINTS, false);
+        let expected = lints_of(&toml(FULL_LINTS), false);
         // The member, by its workspace; the root of the workspace, by what it gives.
-        let member = declared_lints(root.path(), &root.path().join("bench/w/leaf"), leaf)?;
+        let member = declared_lints(root.path(), &root.path().join("bench/w/leaf"), &toml(leaf))?;
         let virtual_root = declared_lints(
             root.path(),
             &root.path().join("bench/w"),
-            &root.read("bench/w/Cargo.toml")?,
+            &toml(&root.read("bench/w/Cargo.toml")?),
         )?;
         assert_eq!((&member, &virtual_root), (&expected, &expected));
-        assert!(lint_refusals(&member, &lints_of(WORKSPACE, true)).is_empty());
+        assert!(lint_refusals(&member, &lints_of(&toml(WORKSPACE), true)).is_empty());
         // A member whose workspace is not found under the root declares nothing.
-        let alone = declared_lints(root.path(), &root.path().join("bench/x"), leaf)?;
+        let alone = declared_lints(root.path(), &root.path().join("bench/x"), &toml(leaf))?;
         assert!(alone.is_empty());
         Ok(())
     }
@@ -702,7 +699,7 @@ mod tests {
         assert_eq!(
             member_folders(
                 &root.path().join("bench/w"),
-                &root.read("bench/w/Cargo.toml")?
+                &toml(&root.read("bench/w/Cargo.toml")?)
             )?,
             [
                 root.path().join("bench/w/good"),
@@ -813,9 +810,9 @@ mod tests {
             .map(PathBuf::from)
         );
         assert_eq!(
-            workspace_members(
+            workspace_members(&toml(
                 "[package]\nmembers = [\"x\"]\n[workspace]\nmembers = [\"y\", \"z\"]\n"
-            ),
+            )),
             ["y", "z"]
         );
         let named = relative_to(root.path(), &root.path().join("bench/./one/inner/.."))?;
