@@ -454,6 +454,11 @@ impl WakeAt<'_> {
 /// No deadline: the cell of a system that asked nothing.
 pub(crate) const NO_DEADLINE: u64 = u64::MAX;
 
+/// The step a cell of deadline holds, if a run asked one.
+pub(crate) fn deadline_of(cell: &AtomicU64) -> Option<u64> {
+    Some(cell.load(Ordering::Acquire)).filter(|&step| step != NO_DEADLINE)
+}
+
 impl<'w> SystemNeed for WakeAt<'w> {
     type State = Arc<AtomicU64>;
     type Item<'a, 'b>

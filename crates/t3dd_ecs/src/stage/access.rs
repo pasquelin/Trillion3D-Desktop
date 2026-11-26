@@ -47,8 +47,16 @@ pub struct AccessList {
 }
 
 /// The first key of the access sets of the scheduler a resource takes: the keys of the
-/// components (16 bits) come first.
-const RESOURCE_KEYS_START: u32 = 1 << 16;
+/// components (`u16`) come first.
+const RESOURCE_KEYS_START: u32 = 1 << u16::BITS;
+
+/// Whether two accesses order each other: the same type of component or resource, written by
+/// at least one. The events and the deferred changes never do.
+fn orders(left: Access, right: Access) -> bool {
+    matches!(left.key, AccessKey::Component(_) | AccessKey::Resource(_))
+        && left.key == right.key
+        && (left.mode == AccessMode::Write || right.mode == AccessMode::Write)
+}
 
 impl AccessList {
     /// No access.
@@ -95,19 +103,25 @@ impl AccessList {
 
     /// The types of components written, each once.
     pub fn components_written(&self, out: &mut Vec<ComponentKey>) {
-        for access in &self.entries {
-            if let (AccessKey::Component(key), AccessMode::Write) = (access.key, access.mode)
-                && !out.contains(&key)
-            {
-                out.push(key);
-            }
-        }
+        self.written(out, |key| match key {
+            AccessKey::Component(key) => Some(key),
+            _ => None,
+        });
     }
 
     /// The resources written, each once.
     pub fn resources_written(&self, out: &mut Vec<ResourceKey>) {
+        self.written(out, |key| match key {
+            AccessKey::Resource(key) => Some(key),
+            _ => None,
+        });
+    }
+
+    /// The keys written that `pick` keeps, each once.
+    fn written<K: PartialEq>(&self, out: &mut Vec<K>, pick: impl Fn(AccessKey) -> Option<K>) {
         for access in &self.entries {
-            if let (AccessKey::Resource(key), AccessMode::Write) = (access.key, access.mode)
+            if access.mode == AccessMode::Write
+                && let Some(key) = pick(access.key)
                 && !out.contains(&key)
             {
                 out.push(key);
@@ -119,16 +133,11 @@ impl AccessList {
     /// resource written by one access and read or written by another
     /// (`ecs.access_contradiction`, naming the type), or the deferred writer taken twice.
     pub fn check(&self, system: &'static str, types: &FrozenTypes) -> Result<(), EcsError> {
-        for (at, access) in self.entries.iter().enumerate() {
-            for other in self.entries.iter().skip(at + 1) {
-                let contradicts = match (access.key, other.key) {
-                    (AccessKey::Structural, AccessKey::Structural) => true,
-                    (AccessKey::Event(_), _) | (_, AccessKey::Event(_)) => false,
-                    (left, right) => {
-                        left == right
-                            && (access.mode == AccessMode::Write || other.mode == AccessMode::Write)
-                    }
-                };
+        for (at, &access) in self.entries.iter().enumerate() {
+            for &other in self.entries.iter().skip(at + 1) {
+                let contradicts = (access.key == AccessKey::Structural
+                    && other.key == AccessKey::Structural)
+                    || orders(access, other);
                 if contradicts {
                     return Err(EcsError::AccessContradiction {
                         system,
@@ -180,11 +189,7 @@ fn name_of(key: AccessKey, types: &FrozenTypes) -> &'static str {
 /// Whether two systems may not run at once: a type of component or a resource that one
 /// writes and the other reads or writes. The events and the deferred changes never conflict.
 pub fn conflicts(a: &AccessList, b: &AccessList) -> bool {
-    a.entries.iter().any(|left| {
-        matches!(left.key, AccessKey::Component(_) | AccessKey::Resource(_))
-            && b.entries.iter().any(|right| {
-                right.key == left.key
-                    && (left.mode == AccessMode::Write || right.mode == AccessMode::Write)
-            })
-    })
+    a.entries
+        .iter()
+        .any(|&left| b.entries.iter().any(|&right| orders(left, right)))
 }

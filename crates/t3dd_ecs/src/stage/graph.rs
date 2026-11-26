@@ -15,7 +15,7 @@ use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::resource::ResourceKey;
 use crate::stage::decl::{BuiltSystem, SystemDecl};
-use crate::stage::need::NO_DEADLINE;
+use crate::stage::need::deadline_of;
 use crate::stage::node::{ReaderRequest, StageNode};
 
 /// Which graph of a world: the step, the service, the resimulation of a track that predicts…
@@ -100,17 +100,9 @@ impl GraphSystems {
         entry.components = components;
         entry.resources = resources;
         entry.structural = structural;
-        for request in &built.readers.0 {
-            self.readers.push(ReaderRequest {
-                event: request.event,
-                rank: request.rank,
-                name: request.name,
-                cell: Arc::clone(&request.cell),
-            });
-        }
-        if let StageNode::Parallel(_) = built.node
-            && built.accesses.wants_deadline()
-        {
+        self.readers.extend(built.readers.0.iter().cloned());
+        // An exclusive system declares no access: only a parallel one asks for a deadline.
+        if built.accesses.wants_deadline() {
             self.deadlines.push(built.deadline_cell()?);
         }
         Ok(())
@@ -142,8 +134,7 @@ impl GraphSystems {
     pub fn next_deadline(&self) -> Option<u64> {
         self.deadlines
             .iter()
-            .map(|cell| cell.load(Ordering::Acquire))
-            .filter(|&step| step != NO_DEADLINE)
+            .filter_map(|cell| deadline_of(cell))
             .min()
     }
 }
@@ -198,9 +189,7 @@ impl World {
         for entry in systems.entries.iter().filter(|entry| entry.structural) {
             self.add_writer(SystemId(entry.rank))?;
         }
-        let names = &self.node_writes;
-        let keep = |system: SystemId| names.names_writer(system.0);
-        // The borrow of the tables ends with the closure: the writers are retired after.
+        // The borrow of the writers ends with this statement: they are retired after.
         let keep_ranks: Vec<NodeRank> = self
             .cells
             .deferred
@@ -209,9 +198,8 @@ impl World {
             .map_err(|_| EcsError::Busy)?
             .writers
             .iter()
-            .map(|writer| writer.system)
-            .filter(|&system| keep(system))
-            .map(|system| system.0)
+            .map(|writer| writer.system.0)
+            .filter(|&rank| self.node_writes.names_writer(rank))
             .collect();
         self.retire_writers(|system| keep_ranks.contains(&system.0))?;
         // The readers of the inboxes of `graph` that its systems no longer name are retired,

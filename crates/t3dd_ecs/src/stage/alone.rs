@@ -182,16 +182,8 @@ impl TestWorld {
             return Err(EcsError::StepOpen);
         }
         let at = match self.kept.iter().position(|kept| kept.rank == rank) {
-            Some(at) => {
-                let same = self
-                    .kept
-                    .get(at)
-                    .is_some_and(|kept| core::ptr::eq(kept.decl, system));
-                if !same {
-                    return Err(EcsError::BindWrongValue);
-                }
-                at
-            }
+            Some(at) if core::ptr::eq(self.kept[at].decl, system) => at,
+            Some(_) => return Err(EcsError::BindWrongValue),
             None => {
                 let cells = Arc::clone(&self.world.cells);
                 let setup = SystemSetup::new(self.world.id(), &cells.types, rank);

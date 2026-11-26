@@ -31,7 +31,7 @@ use crate::query::AccessMode;
 use crate::registry::error::{EcsError, codes};
 use crate::stage::access::{AccessKey, AccessList};
 use crate::stage::decl::{Activation, BuiltSystem, SystemSetup};
-use crate::stage::need::{NO_DEADLINE, NeedBuild, NeedPlan, RunCtx};
+use crate::stage::need::{NO_DEADLINE, NeedBuild, NeedPlan, RunCtx, deadline_of};
 
 /// The body of a system, written by `#[system]`: the states of its parameters, built, planned,
 /// and taken by a task to call the function.
@@ -69,6 +69,7 @@ pub trait SystemBody: Send + Sync + 'static {
 
 /// A reader of events a system needs, registered when the world is prepared for its graph,
 /// owned by the node of rank `rank` of that graph.
+#[derive(Clone)]
 pub(crate) struct ReaderRequest {
     pub(crate) event: EventKey,
     pub(crate) rank: NodeRank,
@@ -249,13 +250,17 @@ impl<B: SystemBody> SystemNode<B> {
     }
 }
 
+/// One block: the plan of a system without a query, and of a node whose one task gives its
+/// fault.
+const ONE_BLOCK: WorkPlan = WorkPlan {
+    blocks: 1,
+    rows: None,
+};
+
 impl<B: SystemBody> StageTask for SystemNode<B> {
     fn plan_at(&self, version: WorldVersion) -> WorkPlan {
         // Unbound, the task runs and gives `ecs.node_not_bound`, never an access.
-        let unbound = WorkPlan {
-            blocks: 1,
-            rows: None,
-        };
+        let unbound = ONE_BLOCK;
         let Some(share) = &self.share else {
             return unbound;
         };
@@ -277,10 +282,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             return unbound;
         }
         // A system without a query is one block.
-        let mut work = plan.work.unwrap_or(WorkPlan {
-            blocks: 1,
-            rows: None,
-        });
+        let mut work = plan.work.unwrap_or(ONE_BLOCK);
         state.walk = work.blocks;
         if self.single {
             // One task walks every block: two at once would refuse each other the parameter.
@@ -381,10 +383,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
     }
 
     fn deadline(&self) -> Option<u64> {
-        self.deadline
-            .as_ref()
-            .map(|cell| cell.load(Ordering::Acquire))
-            .filter(|&step| step != NO_DEADLINE)
+        self.deadline.as_deref().and_then(deadline_of)
     }
 
     fn deadline_cell(&self) -> Option<Arc<AtomicU64>> {
