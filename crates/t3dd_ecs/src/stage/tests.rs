@@ -747,6 +747,8 @@ fn a_plan_stopped_in_a_step_lets_the_writers_left_play_again() -> Result<(), Ecs
     world.write_queued_now()?;
     assert_eq!(world.status()?.entities, 1);
     assert_eq!(world.status()?.deferred_refused, 1);
+    // The point ended at the builder: the herald was not taken back, and never sends again.
+    assert_eq!(world.event_inbox::<Ping>(reader)?.for_each(|_| {}), 0);
     Ok(())
 }
 
@@ -774,19 +776,6 @@ fn write_queued_now_in_a_step_leaves_the_writers_left_waiting() -> Result<(), Ec
 /// The bytes the change log of `world` holds.
 fn log_held(world: &World) -> Result<u64, EcsError> {
     Ok(world.cells.log.shared()?.held())
-}
-
-#[test]
-fn the_room_of_the_log_never_passes_its_bound() -> Result<(), EcsError> {
-    let mut world = world(0)?;
-    let rule = log_held(&world)?;
-    // A reader widens the window as far as it may: never past what `ecs.log.max_bytes`
-    // holds, beside the room of the window of the rule.
-    world.require_log_window(LogReaderId("unit.widest"), u32::MAX)?;
-    let wide = log_held(&world)?;
-    assert!(wide > rule);
-    assert!(wide <= world.cells.rules.log_max_bytes.saturating_add(rule));
-    Ok(())
 }
 
 #[test]

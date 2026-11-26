@@ -38,6 +38,11 @@ const STEPS_PAST_WINDOW: usize = 2;
 /// boundary before it (out of a step, the version moves only when a step ends).
 const SEGMENTS_PER_STEP: usize = 2;
 
+/// Fixed (structure): the segments the next step may add before the oldest go: the one of
+/// the boundary before it and its own, as for each step of the window. A trim keeps that room
+/// past the segments held, so that the step after it allocates nothing.
+const NEXT_STEP_SEGMENTS: usize = SEGMENTS_PER_STEP;
+
 /// Fixed (structure): the segment of the boundary after the last step.
 const LAST_BOUNDARY: usize = 1;
 
@@ -505,8 +510,13 @@ impl StructureLog {
     pub(crate) fn trim(&mut self) -> u64 {
         let before = self.room();
         self.records.shrink_to_fit();
-        // The room of the window stays: a step opened after a trim allocates nothing.
-        self.segments.shrink_to(self.segment_room);
+        // The room of the window stays, and never less than the segments held and those the
+        // next step adds before the oldest go: a step opened after a trim allocates nothing,
+        // even when the window was narrowed and is still full of the wider one.
+        self.segments.shrink_to(
+            self.segment_room
+                .max(self.segments.len().saturating_add(NEXT_STEP_SEGMENTS)),
+        );
         self.windows.shrink_to_fit();
         self.promised = 0;
         self.count();
@@ -647,14 +657,63 @@ mod tests {
             u64::MAX,
         );
         let max = usize::try_from(LOG_RETAINED_TICKS_MAX).unwrap_or(usize::MAX);
-        assert_eq!(log.window(2), max);
+        let min = usize::try_from(LOG_RETAINED_TICKS_MIN).unwrap_or(usize::MAX);
+        assert_eq!(log.window(LOG_RETAINED_TICKS_MIN), max);
         log.require_window(
             LogReaderId("test.reader"),
             0,
             LOG_RETAINED_TICKS_MIN,
             u64::MAX,
         );
-        assert_eq!(log.window(2), 2);
+        assert_eq!(log.window(LOG_RETAINED_TICKS_MIN), min);
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_narrowed_and_trimmed_opens_its_next_step_without_allocating()
+    -> Result<(), t3dd_alloc::AccountsFull> {
+        let mut log = log("test.ecs.log.narrowed")?;
+        let reader = LogReaderId("test.reader");
+        let wide = LOG_RETAINED_TICKS_MIN.saturating_mul(64);
+        // A reader widens the window, and the steps fill it, none of them gone yet: the table
+        // holds them in one run.
+        log.require_window(reader, wide, LOG_RETAINED_TICKS_MIN, u64::MAX);
+        for base in 1..=u64::from(wide) {
+            log.open_step(base, LOG_RETAINED_TICKS_MIN, u64::MAX);
+        }
+        // The reader withdraws, then a trim: the table keeps room for the next step.
+        log.require_window(reader, 0, LOG_RETAINED_TICKS_MIN, u64::MAX);
+        log.trim();
+        let next = u64::from(wide).saturating_add(1);
+        let allocations = allocation_counter::measure(|| {
+            log.open_step(next, LOG_RETAINED_TICKS_MIN, u64::MAX);
+        })
+        .count_total;
+        assert_eq!(allocations, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn the_room_never_passes_max_bytes_by_more_than_one_segment()
+    -> Result<(), t3dd_alloc::AccountsFull> {
+        let segment = bytes_of(1, size_of::<Segment>());
+        // A bound of a few segments, above the room of the window of the rule.
+        let max_bytes = segment.saturating_mul(64);
+        let mut log = StructureLog::new(
+            t3dd_alloc::declare_account("test.ecs.log.room")?,
+            LOG_RETAINED_TICKS_MIN,
+            max_bytes,
+        );
+        // A reader asks for the widest window: the room stops at the bound and the segment
+        // of the step that opens past it, as the steps can never hold more.
+        log.require_window(
+            LogReaderId("test.reader"),
+            u32::MAX,
+            LOG_RETAINED_TICKS_MIN,
+            max_bytes,
+        );
+        assert!(log.held() >= max_bytes);
+        assert!(log.held() <= max_bytes.saturating_add(segment));
         Ok(())
     }
 }

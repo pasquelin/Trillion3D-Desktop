@@ -542,7 +542,9 @@ impl World {
     /// again. A node planned before that point keeps its run: its changes are applied and its
     /// events ranged, never made twice. A point that stopped on its way ends at the first
     /// writer it did not reach: the nodes of the writers left are taken back and play their
-    /// changes again, nothing refused. The losses of a reader are never given back: its cursor
+    /// changes again, none of them refused. The writer it stopped in keeps what was applied of
+    /// it; the rest of its changes are refused and counted (amendment 23 point 1), and its node
+    /// is not taken back. The losses of a reader are never given back: its cursor
     /// comes back no further than the oldest event kept, and never past where it is. The
     /// queues of the events do not turn (`close_dropped_step`). Out of a step, nothing
     /// changes.

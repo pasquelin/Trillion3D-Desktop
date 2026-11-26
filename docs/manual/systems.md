@@ -181,9 +181,11 @@ only the one that failed; the deadlines and the inboxes are given back at once, 
 built again before the next step reads the same events. A system that ran before that point
 keeps its run: its deferred changes are applied and its events sent, and it never makes them
 twice. A point of application that stops on its way (a store or a queue held elsewhere)
-ends at the first system it did not reach, and the step is abandoned: the systems it did not
-reach are taken back with those after the point, and play their changes again at the next
-step; nothing is refused, nothing lost.
+ends at the first system it did not reach; the node of the point fails, so its step is
+abandoned. The systems it did not reach are taken back with those after the point, and play
+their changes again at the next step: none of their changes is refused or lost. The system
+it stopped in keeps what was applied of it; the rest of its changes are refused and counted
+(`deferred_refused`), and it is not played again.
 Run again, each system taken back sees the same changes and the same events, and makes its
 deferred changes again, even if nothing else moved. The events a system lost are never given
 back: its inbox comes back no further than the oldest event still kept, so a loss is counted

@@ -129,10 +129,11 @@ pub(crate) struct ApplyState {
     pub(crate) applied: Vec<u32>,
     /// Whether a plan waits for its node "entities and log".
     pub(crate) planned: bool,
-    /// The version of the last plan of application of the step open: the changes of the
-    /// nodes before it are applied, even if the step is abandoned, and its events ranged; an
-    /// abandon keeps those nodes (amendment 24 point 17). `None` out of a step, or before the
-    /// first plan of the step.
+    /// Where the last plan of application of the step open ended: its own version, or, when it
+    /// stopped on its way, the version of the system of the first writer it did not reach.
+    /// The changes of the nodes before it are applied, even if the step is abandoned, and their
+    /// events ranged; an abandon keeps those nodes, and takes back the others (amendment 24
+    /// points 17 and 20). `None` out of a step, or before the first plan of the step.
     pub(crate) point_in_step: Option<u64>,
     pub(crate) counters: ApplyCounters,
     pub(crate) report: ApplyReport,
