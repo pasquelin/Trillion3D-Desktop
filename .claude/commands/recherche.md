@@ -20,6 +20,6 @@ et ses sous-agents, et rechargées d'environ 100 par heure. Un sujet large s'ét
 plusieurs études, l'une après l'autre ; le travail sans web (designs, verrouillage, briefs)
 avance en parallèle.
 
-Quand l'étude est écrite : lance `tools/check-conformite.sh`, relis les dix recommandations,
+Quand l'étude est écrite : lance `tools/check.sh conformity`, relis les dix recommandations,
 pose au mainteneur, par un questionnaire, les choix qui lui reviennent, inscris les décisions
 dans `docs/plan/decisions.md`, et confie aux architectes ce que les designs doivent prévoir.
