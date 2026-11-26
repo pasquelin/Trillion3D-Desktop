@@ -6,25 +6,34 @@ use core::fmt;
 
 use crate::error::{ErrorCode, HasErrorCode, codes};
 
-/// The bytes of ranks a `FieldPath` holds: with its length byte, the path is 32 bytes. A
-/// structural invariant (rule 4): the size of a type, carried by every error, every
-/// binding of the interface and every edit step of a scene; not a setting, not read on the
-/// machine.
+/// Fixed (structure): the bytes of ranks a `FieldPath` holds: with its length byte, the
+/// path is 32 bytes (`core.md` amendment 2 point 1). A structural invariant (rule 4): the
+/// size of a type, carried by every error, every binding of the interface and every edit
+/// step of a scene; not a setting, not read on the machine.
 pub const FIELD_PATH_BYTES: usize = 31;
 
-/// The length byte: the count of bytes of ranks on its low 7 bits, and a mark when the
-/// path was cut.
+/// Fixed (format): the length byte holds the count of bytes of ranks on its low 7 bits.
 const LEN_MASK: u8 = 0x7f;
+
+/// Fixed (format): the high bit of the length byte marks a path that was cut.
 const TRUNCATED: u8 = 0x80;
 
-/// A rank is written 7 bits per byte, low bits first; the high bit says another byte
-/// follows. A `u32` takes at most five bytes.
+/// Fixed (format): a rank is written 7 bits per byte, low bits first.
 const RANK_PAYLOAD_BITS: u32 = 7;
-const RANK_PAYLOAD_MASK: u32 = 0x7f;
-const RANK_MORE: u8 = 0x80;
-const RANK_MAX_BYTES: usize = 5;
 
-/// What a cut path ends with, when written.
+/// Fixed (format): the mask of the 7 bits of a rank a byte holds.
+const RANK_PAYLOAD_MASK: u32 = (1 << RANK_PAYLOAD_BITS) - 1;
+
+/// Fixed (format): the high bit of a byte of a rank says another byte follows.
+const RANK_MORE: u8 = 0x80;
+
+/// Fixed (format): the most bytes of a rank: a `u32` takes five, 7 bits each.
+const RANK_MAX_BYTES: usize = u32::BITS.div_ceil(RANK_PAYLOAD_BITS) as usize;
+
+// The longest rank takes the most bytes of a rank, and no more.
+const _: () = assert!(FieldPath::step_bytes(u32::MAX) == RANK_MAX_BYTES);
+
+/// Fixed (format): what a cut path ends with, when written.
 const TRUNCATION_MARK: &str = "/…";
 
 /// The path to a field, from a value as a whole: at least 6 ranks of any size, and up to 31
@@ -55,7 +64,7 @@ impl fmt::Display for FieldPathFull {
 impl std::error::Error for FieldPathFull {}
 
 impl FieldPath {
-    /// No field: the value as a whole.
+    /// Fixed (structure): no field, the value as a whole.
     pub const EMPTY: Self = Self {
         len_and_truncated: 0,
         bytes: [0; FIELD_PATH_BYTES],
@@ -78,26 +87,32 @@ impl FieldPath {
         self.len() == 0
     }
 
+    /// The bytes a step of rank `rank` takes in a path: one per 7 bits of the rank, at least
+    /// one (for 0), at most `RANK_MAX_BYTES` (for a rank past 2²⁸). The one place of that
+    /// rule: `push` writes exactly these bytes.
+    #[inline]
+    pub const fn step_bytes(rank: u32) -> usize {
+        let bits = u32::BITS - rank.leading_zeros();
+        let bytes = bits.div_ceil(RANK_PAYLOAD_BITS);
+        // Widening cast: at most five bytes.
+        if bytes == 0 { 1 } else { bytes as usize }
+    }
+
     /// Adds a step. Refused when its bytes do not fit; the path is then unchanged.
     pub fn push(&mut self, rank: u32) -> Result<(), FieldPathFull> {
-        let mut encoded = [0u8; RANK_MAX_BYTES];
-        let mut count = 0;
-        let mut rest = rank;
-        loop {
-            // Seven bits: the cast is exact.
-            let low = u8::try_from(rest & RANK_PAYLOAD_MASK).unwrap_or(0);
-            rest >>= RANK_PAYLOAD_BITS;
-            encoded[count] = if rest == 0 { low } else { low | RANK_MORE };
-            count += 1;
-            if rest == 0 {
-                break;
-            }
-        }
+        let count = Self::step_bytes(rank);
         let len = self.len();
         if len + count > FIELD_PATH_BYTES {
             return Err(FieldPathFull);
         }
-        self.bytes[len..len + count].copy_from_slice(&encoded[..count]);
+        let mut rest = rank;
+        for (at, byte) in self.bytes[len..len + count].iter_mut().enumerate() {
+            // Seven bits: the cast is exact.
+            let low = u8::try_from(rest & RANK_PAYLOAD_MASK).unwrap_or(0);
+            rest >>= RANK_PAYLOAD_BITS;
+            // Every byte but the last says another one follows.
+            *byte = if at + 1 < count { low | RANK_MORE } else { low };
+        }
         self.set_len(len + count);
         Ok(())
     }
@@ -214,8 +229,36 @@ mod tests {
         hasher.finish()
     }
 
+    /// At the edges of each count of bytes, `step_bytes` is what `push` adds to the path.
+    #[test]
+    fn step_bytes_is_what_push_adds() -> Outcome {
+        let edges = [
+            (0, 1),
+            (127, 1),
+            (128, 2),
+            ((1 << 14) - 1, 2),
+            (1 << 14, 3),
+            ((1 << 21) - 1, 3),
+            (1 << 21, 4),
+            ((1 << 28) - 1, 4),
+            (1 << 28, 5),
+            (u32::MAX, 5),
+        ];
+        for (rank, bytes) in edges {
+            let mut path = FieldPath::EMPTY;
+            path.push(7)?;
+            let before = path.len();
+            path.push(rank)?;
+            assert_eq!(path.len() - before, FieldPath::step_bytes(rank), "{rank}");
+            assert_eq!(FieldPath::step_bytes(rank), bytes, "{rank}");
+            assert_eq!(path.steps().collect::<Vec<_>>(), [7, rank], "{rank}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn field_path_capacity_and_text() -> Outcome {
+        assert_eq!((RANK_PAYLOAD_MASK, RANK_MAX_BYTES), (0x7f, 5));
         // Six ranks of any size.
         let mut wide = FieldPath::EMPTY;
         for _ in 0..6 {

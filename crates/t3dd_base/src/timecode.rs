@@ -2,47 +2,55 @@
 
 use crate::error::BaseError;
 use crate::rate::{Rate, VIDEO_RATE_DENOMINATOR, VIDEO_RATE_FACTOR};
-use crate::text::{LeadingZeros, read_number, write_padded};
+use crate::text::{LeadingZeros, decimal_digits, read_number, write_padded};
 use crate::time::{
     HOURS_PER_DAY, MINUTES_PER_HOUR, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
 };
 
-/// The longest text a `Timecode` can write, its fields at their largest values, valid or
-/// not: `255:255:255;65535`.
-pub const TIMECODE_TEXT_BYTES: usize = 17;
+/// Fixed (format): the longest text a `Timecode` can write, its fields at their largest
+/// values, valid or not: `255:255:255;65535` (`core.md` amendment 4 point 4): hours,
+/// minutes and seconds of 8 bits, each with the separator after it, then images of 16 bits.
+pub const TIMECODE_TEXT_BYTES: usize =
+    3 * (decimal_digits(u8::MAX as u64) + 1) + FRAME_FIELD_MAX_DIGITS;
 
-/// The form named by `base.text_invalid` when a time code cannot be read.
+/// Fixed (format): the form named by `base.text_invalid` when a time code cannot be read.
 const TIMECODE_TEXT_FORM: &str = "a time code, `hh:mm:ss:ff`, or `hh:mm:ss;ff` with dropped frame numbers, two digits or more for the images, without a leading zero past two";
 
-/// The drop-frame rule skips numbers in every minute except each tenth one.
+/// Fixed (standard): the drop-frame rule skips numbers in every minute except each tenth
+/// one (SMPTE ST 12-1).
 const MINUTES_PER_DROP_CYCLE: u64 = 10;
 
-/// The rates of the drop-frame rule, as `(numerator, denominator, frame numbers skipped
-/// per minute)`: the public rule of television time code.
-const DROP_FRAME_RATES: [(u32, u32, u64); 2] = [(30_000, 1001, 2), (60_000, 1001, 4)];
+/// Fixed (standard): the rates of the drop-frame rule, as `(numerator, denominator, frame
+/// numbers skipped per minute)`, 30000/1001 and 60000/1001: the public rule of television
+/// time code (SMPTE ST 12-1).
+const DROP_FRAME_RATES: [(u32, u32, u64); 2] = [
+    (30 * VIDEO_RATE_FACTOR, VIDEO_RATE_DENOMINATOR, 2),
+    (60 * VIDEO_RATE_FACTOR, VIDEO_RATE_DENOMINATOR, 4),
+];
 
-/// The digits of the hours, minutes and seconds fields.
+/// Fixed (format): the digits of the hours, minutes and seconds fields.
 const FIELD_DIGITS: usize = 2;
 
-/// The digits of the image field written at least: two.
+/// Fixed (format): the digits of the image field written at least: two.
 const FRAME_FIELD_MIN_DIGITS: usize = 2;
 
-/// The most digits of the image field read: 5, enough for `u16::MAX`.
-const FRAME_FIELD_MAX_DIGITS: usize = 5;
+/// Fixed (format): the most digits of the image field read, enough for `u16::MAX`: 5.
+const FRAME_FIELD_MAX_DIGITS: usize = decimal_digits(u16::MAX as u64);
 
-/// A field of the text and the separator after it.
+/// Fixed (format): a field of the text and the separator after it.
 const FIELD_STEP: usize = FIELD_DIGITS + 1;
 
-/// Where the hours start in the text.
+/// Fixed (format): where the hours start in the text.
 const HOURS_AT: usize = 0;
 
-/// Where the minutes start, past the hours and their separator.
+/// Fixed (format): where the minutes start, past the hours and their separator.
 const MINUTES_AT: usize = HOURS_AT + FIELD_STEP;
 
-/// Where the seconds start, past the minutes and their separator.
+/// Fixed (format): where the seconds start, past the minutes and their separator.
 const SECONDS_AT: usize = MINUTES_AT + FIELD_STEP;
 
-/// Where the images start, past the seconds and their separator, `:` or `;`.
+/// Fixed (format): where the images start, past the seconds and their separator, `:` or
+/// `;`.
 const FRAMES_AT: usize = SECONDS_AT + FIELD_STEP;
 
 /// How a time code counts at a format: images per time code second, and frame numbers
@@ -340,6 +348,12 @@ mod tests {
 
     #[test]
     fn timecode_format_checked_in_a_constant() -> Outcome {
+        assert_eq!(FRAME_FIELD_MAX_DIGITS, 5);
+        assert_eq!(
+            DROP_FRAME_RATES,
+            [(30_000, 1001, 2), (60_000, 1001, 4)],
+            "the rates of the drop-frame rule"
+        );
         const FILM: Result<(), BaseError> = TimecodeFormat {
             rate: Rate::whole(24),
             drop_frame: false,
