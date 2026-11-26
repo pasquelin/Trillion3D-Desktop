@@ -532,7 +532,32 @@ fn f(x: u8) {
 
 ### case calls-of-a-function-named-allow-between-brackets | tool: - | change: brackets that follow no call of a macro (an array, an index) are no content of a macro (amendment 15, point 12)
 === src/a.rs
-fn f(table: &[u8]) -> [u8; 1] {
-    let _ = table[allow(0)];
-    [allow(1)]
+fn f(table: &[u8], i: usize, x: u8) -> [u8; 1] {
+    let _ = table[allow(i)];
+    [allow(x)]
 }
+
+### case an-allow-followed-by-a-semicolon-given-to-a-macro | tool: 7 | change: the first element of a macro is its name and its arguments, which a token after them never hides (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta; $i:item) => { #[$a] $i } }
+m![allow(dead_code); fn g() {}];
+
+### case an-allow-followed-by-an-item-given-to-a-macro | tool: 7 | change: the first element of a macro is its name and its arguments, which a token after them never hides (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta $i:item) => { #[$a] $i } }
+m![allow(dead_code) fn g() {}];
+
+### case a-keyword-before-a-negation-is-no-macro | tool: - | change: a keyword before `!` names no macro (amendment 15, point 12)
+=== src/a.rs
+fn f(ok: bool) -> bool {
+    if !(expect(ok)) {
+        return !(allow(ok));
+    }
+    while !(expect(ok)) {}
+    ok
+}
+
+### case a-path-in-a-condition-given-to-a-macro | tool: 7 | change: a condition given to a macro is read as the attribute it becomes, its path included (amendment 15, point 12)
+=== src/a.rs
+macro_rules! m { ($a:meta) => { #[$a] mod data; } }
+m!(cfg_attr(all(), path = "data.txt"));

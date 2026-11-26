@@ -439,6 +439,8 @@ fn the_conformity_check_answers_its_report() -> Result<()> {
         answer["result"]["sections"],
         serde_json::json!(["structure", "gate"])
     );
+    // The threads that read the files, as the program says them.
+    assert_eq!(answer["result"]["threads"], 1, "{answer}");
     // Whether the repository conforms is the step `conformity`'s business, not this test's: a
     // design amended while its crate has code fails there. Here, the answer is well formed and
     // its status says its verdict.

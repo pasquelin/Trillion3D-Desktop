@@ -67,6 +67,8 @@ pub struct ConformityReport {
     pub sections: Vec<String>,
     /// The files the repository lists.
     pub files: u32,
+    /// The threads that read them (the argument `threads`, or one per core).
+    pub threads: u32,
     /// The errors.
     pub errors: Vec<FindingEntry>,
     /// The warnings, to check by hand.
@@ -84,6 +86,7 @@ impl ConformityReport {
                 .map(|section| section.name().to_owned())
                 .collect(),
             files: u32::try_from(report.files).unwrap_or(u32::MAX),
+            threads: u32::try_from(report.threads).unwrap_or(u32::MAX),
             errors: report.errors().map(entry).collect(),
             warnings: report.warnings().map(entry).collect(),
         }

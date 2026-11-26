@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::Scratch;
 use conformity_check::vocabulary_patterns::pattern;
-use conformity_check::{Section, Severity, check};
+use conformity_check::{Section, Severity, check, check_with};
 use corpus::{Action, Case, cases, make};
 
 /// The reports the port answers (`docs/design/workspace.md`, §15.7; `docs/plan/ETAT.md`): each
@@ -310,5 +310,65 @@ fn a_code_block_of_a_spec_is_refused_once() -> Result<(), String> {
         found,
         [("spec-code-block", "docs/specs/more/a.md".to_owned(), 3)]
     );
+    Ok(())
+}
+
+/// One thread and one per core say the same on a repository of many batches of files, with
+/// findings of the sections that read texts in several of them, the gate and the clean code
+/// among them, which gather what each batch gave (eighth review of LT4, T2).
+#[test]
+fn one_thread_and_many_say_the_same_on_many_batches() -> Result<(), String> {
+    let scratch = Scratch::new("threads")?;
+    let mut actions = vec![
+        Action::Crate {
+            name: "t3dd_a".to_owned(),
+            work_package: "P1".to_owned(),
+            design: "plans/a.md".to_owned(),
+        },
+        Action::Design {
+            path: "plans/a.md".to_owned(),
+            status: "submitted".to_owned(),
+        },
+    ];
+    for number in 0..40 {
+        let (path, content) = match number % 4 {
+            0 => (
+                format!("tools/a{number}.rs"),
+                "static mut COUNT: u32 = 0;\n".to_owned(),
+            ),
+            1 => (
+                format!("docs/notes/b{number}.md"),
+                "see {home}/ann/x\n".to_owned(),
+            ),
+            2 => (
+                format!("crates/t3dd_a/src/c{number}.rs"),
+                "pub fn f() {}\n".to_owned(),
+            ),
+            _ => (format!("tools/d{number}.rs"), "fn g() {}\n".to_owned()),
+        };
+        actions.push(Action::File { path, content });
+    }
+    let case = Case {
+        file: "cases.rs".to_owned(),
+        name: "threads".to_owned(),
+        tool: BTreeSet::new(),
+        change: None,
+        report: None,
+        actions,
+    };
+    let root = scratch.0.join("case");
+    make(&case, &root)?;
+    let one = check_with(&root, &[], 1).map_err(|error| error.to_string())?;
+    let many = check_with(&root, &[], 0).map_err(|error| error.to_string())?;
+    assert_eq!(one.threads, 1);
+    let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    assert_eq!(many.threads > 1, cores > 1, "{} threads", many.threads);
+    assert!(one.files > 40, "{} files", one.files);
+    let kinds: BTreeSet<&str> = one.errors().map(|finding| finding.kind).collect();
+    assert_eq!(
+        kinds,
+        ["design-not-validated", "local-path", "static-mut"].into()
+    );
+    assert_eq!(one.findings, many.findings);
     Ok(())
 }

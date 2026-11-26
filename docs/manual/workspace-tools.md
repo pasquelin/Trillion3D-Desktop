@@ -935,7 +935,8 @@ line when the finding has one, what is wrong, and its identifier between bracket
 that read them; the text says both on its last line), the `sections` with
 their counts, and the `findings`, each with `section`, `severity`, `kind`, `file`, `line` (0
 when it has none) and `message`. The command `dev.conformity.check` answers the same
-findings in its envelope, `errors` and `warnings` apart, and fails with
+findings in its envelope, `errors` and `warnings` apart, with `files` and `threads`, and fails
+with
 `dev.conformity.violations` when there is an error. It fails with `dev.conformity.read_failed`
 when the check cannot list the files, or when it stopped on a defect of the tool (a
 `check-defect` in the result): the tool, not the repository, is then at fault. When the check
@@ -1020,11 +1021,16 @@ this check.
 - A submodule of git (another repository inside this one) is not read; the repository has
   none.
 - What a macro takes first, whatever its delimiters (`m![…]`, `m!(…)`, `m! {…}`), is read as
-  an attribute when it sets a lint level and its arguments are lint names or a reason: an
-  `allow`, reason or not, an `expect` without its reason, or a `cfg_attr` that holds one is
-  refused, since the macro may make it an attribute. What a macro takes after a comma, or an
-  element whose arguments are an expression (`assert!(expect(&x))`), is read as a call and
-  passes; so are brackets that follow no macro (an array, an index).
+  an attribute when it sets a lint level and its arguments are lint names or a reason: its
+  name and its arguments, whatever follows them (`m![allow(dead_code); fn g() {}]`). An
+  `allow`, reason or not, an `expect` without its reason, or a `cfg_attr` that holds one (its
+  `path` included) is refused, since the macro may make it an attribute. What a macro takes
+  after a comma (`assert_eq!(a, expect(&b))`), or first with an expression for its arguments
+  (`assert!(expect(&x))`), is read as a call and passes; so are brackets that follow no macro
+  (an array, an index), and a negation after a keyword (`if !(…)`).
+- A call that looks like a lint, given first to a macro (`assert!(expect(x))`, `dbg!(allow(y))`,
+  with a function of that name whose arguments are bare names), is refused wrongly: nothing
+  tells its names from the names of lints.
 - The check catches what a reading of the files can see. A disguised translation is left to
   the review.
 

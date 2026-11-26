@@ -238,7 +238,7 @@ fn as_text(report: &Report) -> String {
         }
     }
     text.push_str(&format!(
-        "\n{} error(s), {} warning(s); {} files read on {} thread(s).\n",
+        "\n{} error(s), {} warning(s); {} files listed, read on {} thread(s).\n",
         report.errors().count(),
         report.warnings().count(),
         report.files,

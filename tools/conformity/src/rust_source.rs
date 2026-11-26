@@ -18,7 +18,7 @@
 
 use std::str::FromStr;
 
-use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Ident, Span, TokenStream, TokenTree};
 use syn::Meta;
 use syn::ext::IdentExt;
 use syn::punctuated::Punctuated;
@@ -45,6 +45,11 @@ pub struct Reading {
     pub included: Vec<String>,
     /// The line of the token being read.
     line: u32,
+    /// Whether the text holds a part of an identifier refused wherever it stands
+    /// ([`REFUSED_PARTS`]), or the ending of a function that skips a check: only then is an
+    /// identifier written out, to be searched.
+    parts_in_text: bool,
+    unchecked_in_text: bool,
 }
 
 /// Why a file does not read as Rust: the line where the reading stopped, and what stopped it.
@@ -60,8 +65,20 @@ pub struct Unreadable {
 const RUST_EXTENSION: &str = ".rs";
 /// The attribute that lowers a lint level.
 const ALLOW: &str = "allow";
-/// The attributes that set a lint level, or hold one: read in the content of a call of a macro.
-const LINT_ATTRIBUTES: [&str; 3] = [ALLOW, "expect", "cfg_attr"];
+/// The attributes that set a lint level, or hold one, each as it is written and raw: read in
+/// the content of a call of a macro.
+const LINT_ATTRIBUTES: [[&str; 2]; 3] = [
+    [ALLOW, "r#allow"],
+    ["expect", "r#expect"],
+    ["cfg_attr", "r#cfg_attr"],
+];
+/// The words of the paths and macros the reading looks for, each as it is written and raw
+/// (`r#mem` is `mem`); a keyword (`unsafe`, `static`, `fn`) is never raw.
+const MEM: [&str; 2] = ["mem", "r#mem"];
+const FORGET: [&str; 2] = ["forget", "r#forget"];
+const INCLUDE: [&str; 2] = ["include", "r#include"];
+/// The keywords that may stand before `!` in an expression (`if !(…)`): no name of a macro.
+const EXPRESSION_KEYWORDS: [&str; 7] = ["if", "while", "match", "return", "break", "in", "yield"];
 /// The ending of the name of a function that skips a check of its caller's.
 const UNCHECKED_SUFFIX: &str = "_unchecked";
 /// The parts of an identifier refused wherever they stand in it, each with the kind of its
@@ -81,7 +98,11 @@ pub fn read(text: &str) -> Result<Reading, Unreadable> {
         why: error.to_string(),
     });
     let reading = tokens.map(|tokens| {
-        let mut reading = Reading::default();
+        let mut reading = Reading {
+            parts_in_text: REFUSED_PARTS.iter().any(|(part, _)| text.contains(part)),
+            unchecked_in_text: text.contains(UNCHECKED_SUFFIX),
+            ..Reading::default()
+        };
         walk(tokens, false, &mut reading);
         reading
     });
@@ -109,9 +130,7 @@ fn walk(stream: TokenStream, macro_content: bool, reading: &mut Reading) {
         let next = tokens.get(at + 1);
         let after_next = tokens.get(at + 2);
         match token {
-            TokenTree::Ident(ident) => {
-                ident_hatches(&ident.unraw().to_string(), &tokens, at, reading);
-            }
+            TokenTree::Ident(ident) => ident_hatches(ident, &tokens, at, reading),
             TokenTree::Punct(punct) if punct.as_char() == '*' => {
                 if let Some(TokenTree::Ident(ident)) = next
                     && (ident == "const" || ident == "mut")
@@ -145,105 +164,112 @@ fn walk(stream: TokenStream, macro_content: bool, reading: &mut Reading) {
 
 /// Whether the group at `at` of `tokens` is the content of a call of a macro: it follows
 /// `name !`, whatever its delimiters (`m![…]`, `m!(…)`, `m! {…}`). An attribute (`#![…]`), an
-/// array or an index (`[…]`, `t[…]`) is none.
+/// array or an index (`[…]`, `t[…]`), a negation after a keyword (`if !(…)`) is none.
 fn is_macro_call(tokens: &[TokenTree], at: usize) -> bool {
     let before = |back: usize| at.checked_sub(back).and_then(|place| tokens.get(place));
     matches!(before(1), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
-        && matches!(before(2), Some(TokenTree::Ident(_)))
+        && matches!(before(2), Some(TokenTree::Ident(name)) if !is_one_of(name, &EXPRESSION_KEYWORDS))
 }
 
-/// Reads the content of a call of a macro, `tokens`: its first element (up to its first comma),
-/// read as an attribute when it sets a lint level (`allow`, `expect`, a `cfg_attr` that holds
-/// one) and reads as a meta item whose arguments are meta items too (lint names, a reason): a
+/// Whether `ident` is one of `words`, compared without a text of its own.
+fn is_one_of(ident: &Ident, words: &[&str]) -> bool {
+    words.iter().any(|word| ident == word)
+}
+
+/// Reads the content of a call of a macro, `tokens`: its first element, the name that opens
+/// it and its group of arguments, whatever follows them (the end, `,`, `;`, `=>`, or more
+/// tokens), is read as an attribute when it sets a lint level (`allow`, `expect`, a
+/// `cfg_attr` that holds one) and its arguments are meta items too (lint names, a reason): a
 /// macro may make it the attribute it reads as. An element after a comma, or one whose
 /// arguments are an expression (`assert!(expect(&x))`), is read as a call.
 fn read_macro_content(tokens: &[TokenTree], reading: &mut Reading) {
-    let comma =
-        |token: &TokenTree| matches!(token, TokenTree::Punct(punct) if punct.as_char() == ',');
-    let Some(element) = tokens.split(comma).next() else {
+    let [TokenTree::Ident(ident), TokenTree::Group(group), ..] = tokens else {
         return;
     };
-    let [TokenTree::Ident(ident), TokenTree::Group(group), ..] = element else {
-        return;
-    };
-    if group.delimiter() != Delimiter::Parenthesis {
-        return;
-    }
-    let name = ident.unraw();
-    if !LINT_ATTRIBUTES.iter().any(|lint| name == *lint) {
+    if group.delimiter() != Delimiter::Parenthesis
+        || !LINT_ATTRIBUTES.iter().any(|words| is_one_of(ident, words))
+    {
         return;
     }
-    let Ok(meta) = syn::parse2::<Meta>(element.iter().cloned().collect()) else {
+    let element: TokenStream = [
+        TokenTree::Ident(ident.clone()),
+        TokenTree::Group(group.clone()),
+    ]
+    .into_iter()
+    .collect();
+    let Ok(meta) = syn::parse2::<Meta>(element) else {
         return;
     };
     if arguments(&meta).is_some() {
         // The line of the element, where its word stands.
         reading.line = line_of(ident.span());
-        meta_item(&meta, Within::MacroContent, reading);
+        meta_item(&meta, reading);
     }
 }
 
-/// What the identifier `name`, the token `at` of `tokens`, gets around with its neighbours.
-fn ident_hatches(name: &str, tokens: &[TokenTree], at: usize, reading: &mut Reading) {
+/// What the identifier `ident`, the token `at` of `tokens`, gets around with its neighbours.
+/// Each word of every file passes here: it is compared without a text of its own, and written
+/// out only when the file holds what is searched inside a word.
+fn ident_hatches(ident: &Ident, tokens: &[TokenTree], at: usize, reading: &mut Reading) {
     let before = at.checked_sub(1).and_then(|before| tokens.get(before));
     let next = tokens.get(at + 1);
     let after_next = tokens.get(at + 2);
     let next_ident =
         |wanted: &str| matches!(next, Some(TokenTree::Ident(ident)) if *ident == wanted);
-    match name {
-        "unsafe" => reading.hatch("unsafe-code", "`unsafe`".to_owned()),
+    if ident == "unsafe" {
+        reading.hatch("unsafe-code", "`unsafe`".to_owned());
+    } else if ident == "static" {
         // A lifetime, `'static`, is no item: `&'static mut T` is safe Rust.
-        "static" if next_ident("mut") && !is_quote(before) => {
+        if next_ident("mut") && !is_quote(before) {
             reading.hatch("static-mut", "an item `static mut`".to_owned());
         }
-        "fn" => {
-            if let Some(TokenTree::Ident(function)) = next {
-                let function = function.unraw().to_string();
-                if function.ends_with(UNCHECKED_SUFFIX) {
-                    reading.hatch(
-                        "unchecked-function",
-                        format!("a function of ours named `{function}`"),
-                    );
-                }
+    } else if ident == "fn" {
+        if reading.unchecked_in_text
+            && let Some(TokenTree::Ident(function)) = next
+        {
+            let function = function.unraw().to_string();
+            if function.ends_with(UNCHECKED_SUFFIX) {
+                reading.hatch(
+                    "unchecked-function",
+                    format!("a function of ours named `{function}`"),
+                );
             }
         }
-        "mem" => {
-            if is_path_separator(next, after_next)
-                && matches!(tokens.get(at + 3), Some(TokenTree::Ident(ident)) if *ident == "forget")
-            {
-                reading.hatch("mem-forget", "`mem::forget`".to_owned());
-            }
+    } else if is_one_of(ident, &MEM) {
+        if is_path_separator(next, after_next)
+            && matches!(tokens.get(at + 3), Some(TokenTree::Ident(word)) if is_one_of(word, &FORGET))
+        {
+            reading.hatch("mem-forget", "`mem::forget`".to_owned());
         }
-        "include" => {
-            if let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group))) =
-                (next, after_next)
-                && bang.as_char() == '!'
-            {
-                match syn::parse2::<syn::LitStr>(group.stream()) {
-                    Ok(target) if target.value().ends_with(RUST_EXTENSION) => {
-                        reading.included.push(target.value());
-                    }
-                    Ok(target) => reading.hatch(
-                        "include-not-rust",
-                        format!(
-                            "`include!` of `{}`, a file that is not Rust",
-                            target.value()
-                        ),
-                    ),
-                    Err(_) => reading.hatch(
-                        "include-not-rust",
-                        "`include!` of a path that is not written out: the check cannot tell \
-                         it is Rust"
-                            .to_owned(),
-                    ),
-                }
+    } else if is_one_of(ident, &INCLUDE)
+        && let (Some(TokenTree::Punct(bang)), Some(TokenTree::Group(group))) = (next, after_next)
+        && bang.as_char() == '!'
+    {
+        match syn::parse2::<syn::LitStr>(group.stream()) {
+            Ok(target) if target.value().ends_with(RUST_EXTENSION) => {
+                reading.included.push(target.value());
             }
+            Ok(target) => reading.hatch(
+                "include-not-rust",
+                format!(
+                    "`include!` of `{}`, a file that is not Rust",
+                    target.value()
+                ),
+            ),
+            Err(_) => reading.hatch(
+                "include-not-rust",
+                "`include!` of a path that is not written out: the check cannot tell \
+                 it is Rust"
+                    .to_owned(),
+            ),
         }
-        _ => {}
     }
-    for (part, kind) in REFUSED_PARTS {
-        if name.contains(part) {
-            reading.hatch(kind, format!("`{name}`"));
+    if reading.parts_in_text {
+        let name = ident.unraw().to_string();
+        for (part, kind) in REFUSED_PARTS {
+            if name.contains(part) {
+                reading.hatch(kind, format!("`{name}`"));
+            }
         }
     }
 }
@@ -263,7 +289,7 @@ fn is_path_separator(first: Option<&TokenTree>, second: Option<&TokenTree>) -> b
 /// like any other by the loop of [`walk`], which reaches its group right after its `#`.
 fn attribute(stream: TokenStream, reading: &mut Reading) {
     match syn::parse2::<Meta>(stream.clone()) {
-        Ok(meta) => meta_item(&meta, Within::Attribute, reading),
+        Ok(meta) => meta_item(&meta, reading),
         Err(_) => {
             // An attribute `syn` cannot read as a meta item: its first word still says what it
             // is, and a lint level without a reason it can see is refused.
@@ -282,18 +308,8 @@ fn attribute(stream: TokenStream, reading: &mut Reading) {
     }
 }
 
-/// Where a meta item is read.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Within {
-    /// An attribute: everything it says is read.
-    Attribute,
-    /// The content of a call of a macro: only what sets a lint level (a named argument
-    /// `path = "…"` is no attribute there).
-    MacroContent,
-}
-
-/// Reads one meta item, read `within` an attribute or the content of a call of a macro.
-fn meta_item(meta: &Meta, within: Within, reading: &mut Reading) {
+/// Reads one meta item of an attribute, or of what a macro takes first and may make one.
+fn meta_item(meta: &Meta, reading: &mut Reading) {
     let Some(name) = meta
         .path()
         .get_ident()
@@ -316,7 +332,7 @@ fn meta_item(meta: &Meta, within: Within, reading: &mut Reading) {
                 );
             }
         }
-        "path" if within == Within::Attribute => {
+        "path" => {
             if let Meta::NameValue(pair) = meta
                 && let syn::Expr::Lit(syn::ExprLit {
                     lit: syn::Lit::Str(target),
@@ -334,7 +350,7 @@ fn meta_item(meta: &Meta, within: Within, reading: &mut Reading) {
             if let Some(items) = arguments(meta) {
                 // The first item is the condition; the others are attributes.
                 for item in items.iter().skip(1) {
-                    meta_item(item, within, reading);
+                    meta_item(item, reading);
                 }
             }
         }
@@ -476,7 +492,16 @@ mod tests {
             [("allow-attribute", 1)]
         );
         assert_eq!(lines(&format!("m!(\"x\", {allow}(dead_code));")), []);
-        assert_eq!(lines(&format!("let v = [{allow}(1)];")), []);
+        // Brackets that follow no macro, with names as a lint takes them: an array, an index.
+        assert_eq!(lines(&format!("let v = [{allow}(x)];")), []);
+        assert_eq!(lines(&format!("let v = table[{allow}(i)];")), []);
+        // A keyword before `!` names no macro.
+        assert_eq!(lines(&format!("if !({allow}(x)) {{}}")), []);
+        // The first element is its name and its arguments, whatever follows them.
+        assert_eq!(
+            lines(&format!("m![{allow}(dead_code); fn g() {{}}];")),
+            [("allow-attribute", 1)]
+        );
     }
 
     /// The tokens of an attribute are read once: an identifier refused inside it is one
