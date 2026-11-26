@@ -1151,25 +1151,25 @@ impl<'a> Exec<'a> {
                 };
                 // A panic in a plan is one of the node's (amendment 14 point 2): it ends on
                 // the spot, the run goes on or fails by the origin of the node.
-                let plan = match std::panic::catch_unwind(AssertUnwindSafe(|| task.plan(&input))) {
-                    Ok(plan) => plan,
+                let planned = match std::panic::catch_unwind(AssertUnwindSafe(|| task.plan(&input)))
+                {
+                    Ok(plan) if plan.blocks > MOST_BLOCKS => {
+                        self.fail(node, codes::GRAPH_TOO_LARGE);
+                        None
+                    }
+                    Ok(plan) => Some(plan).filter(|plan| plan.blocks > 0),
                     Err(payload) => {
-                        state.blocks.store(0, Ordering::Relaxed);
                         self.caught_panic(node, payload.as_ref());
-                        self.end_node(node, false);
-                        return;
+                        None
                     }
                 };
-                if plan.blocks == 0 || plan.blocks > MOST_BLOCKS {
-                    // A plan of nothing, or refused, is no plan of this run, as
+                let Some(plan) = planned else {
+                    // A plan of nothing, refused or panicked is no plan of this run, as
                     // `task.graph.get` reads it.
                     state.blocks.store(0, Ordering::Relaxed);
-                    if plan.blocks > MOST_BLOCKS {
-                        self.fail(node, codes::GRAPH_TOO_LARGE);
-                    }
                     self.end_node(node, false);
                     return;
-                }
+                };
                 state.blocks.store(plan.blocks, Ordering::Relaxed);
                 state
                     .rows

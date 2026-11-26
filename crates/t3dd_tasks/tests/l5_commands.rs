@@ -1173,12 +1173,16 @@ fn a_system_suspended_shows_no_plan_of_a_run_gone() {
     });
 }
 
-/// An exclusive node held, when the test arms it, until the test lets it go.
-struct Held {
-    armed: Arc<AtomicBool>,
-    held: Arc<AtomicBool>,
-    released: Arc<AtomicBool>,
+/// The hold of `Held`, shared with the test: armed and released by it, held by the node.
+#[derive(Default)]
+struct Hold {
+    armed: AtomicBool,
+    held: AtomicBool,
+    released: AtomicBool,
 }
+
+/// An exclusive node held, when the test arms it, until the test lets it go.
+struct Held(Arc<Hold>);
 
 impl ExclusiveTask for Held {
     fn run(
@@ -1186,12 +1190,11 @@ impl ExclusiveTask for Held {
         _ctx: &TaskContext<'_>,
         _input: &mut dyn RunInput,
     ) -> Result<ExclusiveOutcome, TaskFault> {
-        if self.armed.swap(false, Ordering::AcqRel) {
-            self.held.store(true, Ordering::Release);
-            let started = Instant::now();
-            while !self.released.load(Ordering::Acquire) && started.elapsed() < LIMIT {
-                std::thread::sleep(Duration::from_millis(1));
-            }
+        let hold = &self.0;
+        if hold.armed.swap(false, Ordering::AcqRel) {
+            hold.held.store(true, Ordering::Release);
+            // Let go by the test, or at `LIMIT`: the test then fails on its own.
+            until(|| hold.released.load(Ordering::Acquire));
         }
         std::thread::sleep(NODE_TAKES);
         Ok(ExclusiveOutcome::Continue)
@@ -1207,20 +1210,12 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
         let registry = registry(Some(&scheduler));
         let mut me = participant(&scheduler);
         let slot = slot(&scheduler);
-        let (armed, held, released) = (
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-            Arc::new(AtomicBool::new(false)),
-        );
+        let hold = Arc::new(Hold::default());
         // The held node, then the system after it: it writes what the system reads.
         let mut first = NodeSpec::new(
             "test.held",
             MODULE,
-            NodeKind::Exclusive(Box::new(Held {
-                armed: Arc::clone(&armed),
-                held: Arc::clone(&held),
-                released: Arc::clone(&released),
-            })),
+            NodeKind::Exclusive(Box::new(Held(Arc::clone(&hold)))),
         );
         first.access = AccessSet::new().write(AccessKey(1));
         let mut then = NodeSpec::new("test.blocks", MODULE, NodeKind::Parallel(Box::new(Timed)));
@@ -1241,19 +1236,22 @@ fn node_timing_changed_during_a_run_takes_effect_at_the_next() {
             if let Err(error) = scheduler.apply(&config, &one_level(4)) {
                 panic!("{error}");
             }
-            armed.store(true, Ordering::Release);
-            held.store(false, Ordering::Release);
-            released.store(false, Ordering::Release);
+            hold.armed.store(true, Ordering::Release);
+            hold.held.store(false, Ordering::Release);
+            hold.released.store(false, Ordering::Release);
             let ticket = match me.run_graph(slot, Band::Frame, VersionBase(0)) {
                 Ok(ticket) => ticket,
                 Err(error) => panic!("the run starts: {error}"),
             };
-            assert!(until(|| held.load(Ordering::Acquire)), "the node is held");
+            assert!(
+                until(|| hold.held.load(Ordering::Acquire)),
+                "the node is held"
+            );
             config.graph.node_timing = timing;
             if let Err(error) = scheduler.apply(&config, &one_level(4)) {
                 panic!("{error}");
             }
-            released.store(true, Ordering::Release);
+            hold.released.store(true, Ordering::Release);
             assert!(matches!(
                 me.wait(ticket),
                 Ok(RunWait::Finished(RunOutcome::Done))

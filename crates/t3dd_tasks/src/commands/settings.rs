@@ -115,16 +115,16 @@ fn least_machine() -> Option<CpuTopology> {
     .ok()
 }
 
-/// The units of the least machine: one.
-const LEAST_MACHINE_UNITS: u32 = 1;
+/// The cores of the least machine, as `LevelDescription::cores` takes them: one.
+const LEAST_MACHINE_CORES: u16 = 1;
+
+/// The units of the least machine: its cores, of one thread each.
+const LEAST_MACHINE_UNITS: u32 = LEAST_MACHINE_CORES as u32;
 
 /// The workers of each family, and the blocking tasks at once, that the rule of §3.3 gives
 /// on the least machine: one of each, the frame worker and the service worker sharing the
 /// unit.
 const LEAST_MACHINE_WORKERS: u32 = 1;
-
-/// The cores of the least machine, as `LevelDescription::cores` takes them.
-const LEAST_MACHINE_CORES: u16 = 1;
 
 /// The plan of the least machine, written out for the one case where even its description
 /// is refused: the numbers `plan_workers` gives on one level of one unit, without placing
