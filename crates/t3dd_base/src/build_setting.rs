@@ -495,6 +495,13 @@ mod tests {
     /// The opening of every refusal of the setting `KEY`: its key, its variable, its bounds.
     const RANGE: &str = "the build setting `scene.test.window` (`T3DD_SCENE_TEST_WINDOW`) takes a whole number from 1 to 4096";
 
+    /// The end of the refusal of a key that is not a name of the engine: the whole rule.
+    const KEY_RULE: &str = ": its key is not a name of the engine: at least 2 lowercase segments joined by dots, at most 64 bytes";
+
+    /// The end of the refusal of a variable that is not the one of its key.
+    const VARIABLE_RULE: &str =
+        ": its variable is not `T3DD_` and its key in capitals, each dot an underscore";
+
     /// The value `given` gives the setting `KEY`, of default 64, or what its refusal says.
     fn read(given: Option<&str>) -> Result<u64, String> {
         declared(KEY, VARIABLE, given, 64)
@@ -611,7 +618,9 @@ mod tests {
         }
         assert_eq!(
             read_refused(KEY, "SCENE_TEST_WINDOW"),
-            "the build setting `scene.test.window` (`SCENE_TEST_WINDOW`) takes a whole number from 1 to 4096: its variable is not `T3DD_` and its key in capitals, each dot an underscore"
+            format!(
+                "the build setting `scene.test.window` (`SCENE_TEST_WINDOW`) takes a whole number from 1 to 4096{VARIABLE_RULE}"
+            )
         );
     }
 
@@ -640,13 +649,12 @@ mod tests {
             );
         }
         assert_eq!(TOO_LONG_KEY.len(), NAME_MAX_BYTES + 1);
-        let rule = ": its key is not a name of the engine: at least 2 lowercase segments joined by dots, at most 64 bytes";
-        assert!(read_refused("Scene.Window", "T3DD_SCENE_WINDOW").ends_with(rule));
+        assert!(read_refused("Scene.Window", "T3DD_SCENE_WINDOW").ends_with(KEY_RULE));
         // A key of one segment is told the whole rule, the fewest segments in it.
         assert_eq!(
             read_refused("scene", "T3DD_SCENE"),
             format!(
-                "the build setting `scene` (`T3DD_SCENE`) takes a whole number from 1 to 4096{rule}"
+                "the build setting `scene` (`T3DD_SCENE`) takes a whole number from 1 to 4096{KEY_RULE}"
             )
         );
         assert_eq!(declared(LONGEST_KEY, LONGEST_VARIABLE, None, 64), Ok(64));
@@ -687,15 +695,8 @@ mod tests {
                 ": the build gives a number above 18446744073709551615".to_owned(),
             ),
             (BuildSettingFault::NotWhole, REFUSAL_NOT_WHOLE.to_owned()),
-            (
-                BuildSettingFault::KeyNotAName,
-                ": its key is not a name of the engine: at least 2 lowercase segments joined by dots, at most 64 bytes".to_owned(),
-            ),
-            (
-                BuildSettingFault::VariableNotOfKey,
-                ": its variable is not `T3DD_` and its key in capitals, each dot an underscore"
-                    .to_owned(),
-            ),
+            (BuildSettingFault::KeyNotAName, KEY_RULE.to_owned()),
+            (BuildSettingFault::VariableNotOfKey, VARIABLE_RULE.to_owned()),
         ] {
             let message = refusal(fault).message();
             let text = message.as_str();
