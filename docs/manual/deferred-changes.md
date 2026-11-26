@@ -87,7 +87,9 @@ destruction, a value refused, a link to an entity gone, the bound of the entitie
 is skipped and counted in `refused`, and in `world.status().deferred_refused`. An
 application never leaves the world half changed: one that fails on its way (a store read
 elsewhere) is ended by the next call, or when the step is abandoned. A call that ends in an
-error has still applied what it could: `world.last_apply_report()` says what.
+error has still applied what it could: `world.last_apply_report()` says what. The changes of
+the systems it did not reach are never refused: they wait for the next call, or, in a step
+abandoned, their systems play them again ([When a system runs](systems.md#when-a-system-runs)).
 
 A `set_ref` whose field the value does not have at the moment it is applied (an enumeration
 in another variant, a list too short) writes nothing and is counted in `refused`; the
@@ -281,7 +283,9 @@ world.event_inbox::<Hit>(reader)?.for_each(|hit| total += hit.damage);
 
 Events are kept for `ecs.events.retention_steps` steps (2: the step of the event and the
 next). A reader that waits longer loses the older ones; `inbox.lost()` says how many, and so
-does `world.status().events_lost`.
+does `world.status().events_lost`. A step abandoned, or a run alone that failed, does not
+count toward these steps: the events stay for the next step, up to as many such steps in a
+row ([When a system runs](systems.md#when-a-system-runs)).
 
 A step that only emits events still counts as a step that wrote something (`written_in`):
 its readers have something to read.

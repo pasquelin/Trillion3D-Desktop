@@ -36,12 +36,14 @@ use t3dd_math::draw;
 use t3dd_reflect::{Reflect, Reflected, TypeDesc, ValueKind};
 use t3dd_tasks::NodeRank;
 
+use crate::change::step::PerGraph;
 use crate::change::{VersionRange, WorldVersion};
 use crate::entity::world::{StorageShare, World, WorldCells};
 use crate::event::EventDecl;
 use crate::identity::WorldSeed;
 use crate::registry::error::EcsError;
 use crate::resource::table::{Declared, FrozenTable};
+use crate::stage::GraphSlot;
 
 pub(crate) use settings::SettingsCopies;
 
@@ -505,11 +507,9 @@ impl StorageShare {
     }
 }
 
-/// The resources each node of the graph writes, by rank, for the step's write summary.
-#[derive(Default, Debug)]
-pub(crate) struct NodeResources {
-    by_rank: Vec<Vec<ResourceKey>>,
-}
+/// The resources each node of each graph writes, by graph then by rank, for the step's write
+/// summary: one table per graph prepared.
+pub(crate) type NodeResources = PerGraph<Vec<Vec<ResourceKey>>>;
 
 impl World {
     /// Places the resource `value`, replacing the one the world had, at the current version:
@@ -615,9 +615,10 @@ impl World {
         }
     }
 
-    /// Declares the resources the node of rank `node` writes, for the step's write summary:
-    /// when a graph is bound, out of a step. A second declaration of a rank replaces the
-    /// first.
+    /// Declares the resources the node of rank `node` of the graph 0 writes, for the step's
+    /// write summary: when a graph is bound, out of a step. A second declaration of a rank
+    /// replaces the first. The API of low level of the graph 0; `prepare_systems` (lot L6a)
+    /// is the ordinary way, for any graph.
     pub fn declare_node_resource_writes(
         &mut self,
         node: NodeRank,
@@ -626,8 +627,19 @@ impl World {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
+        self.declare_graph_resource_writes(GraphSlot::default(), node, keys)
+    }
+
+    /// Declares the resources the node of rank `node` of the graph `graph` writes; out of a
+    /// step (checked by the caller).
+    pub(crate) fn declare_graph_resource_writes(
+        &mut self,
+        graph: GraphSlot,
+        node: NodeRank,
+        keys: &[ResourceKey],
+    ) -> Result<(), EcsError> {
         let rank = usize::try_from(node.0).map_err(|_| EcsError::Full)?;
-        let by_rank = &mut self.node_resources.by_rank;
+        let by_rank = self.node_resources.get_mut(graph);
         if by_rank.len() <= rank {
             by_rank.resize_with(rank.saturating_add(1), Vec::new);
         }
@@ -644,6 +656,13 @@ impl World {
         Ok(())
     }
 
+    /// Forgets the resources every node of the graph `graph` writes: it is prepared again.
+    pub(crate) fn clear_graph_resource_writes(&mut self, graph: GraphSlot) {
+        for entry in self.node_resources.get_mut(graph) {
+            entry.clear();
+        }
+    }
+
     /// Whether a resource a node of `executed` writes, other than one that changes at each
     /// step, was written in `step`, or a version of the settings applied in it.
     pub(crate) fn resources_written_in(
@@ -652,8 +671,9 @@ impl World {
         executed: &crate::change::NodeSet,
     ) -> bool {
         // The nodes that ran, not every node of the graph.
+        let by_rank = self.node_resources.get(executed.graph);
         for rank in executed.ranks.iter() {
-            let Some(keys) = self.node_resources.by_rank.get(rank) else {
+            let Some(keys) = by_rank.and_then(|by_rank| by_rank.get(rank)) else {
                 continue;
             };
             for &key in keys {

@@ -108,8 +108,8 @@ fn a_query_that_cannot_run_is_refused() -> Outcome {
     assert!(refused(QueryState::<&Position, Enabled<Velocity>>::new(
         &types
     )));
-    // A keyed type has no column: refused until the queries read the keyed stores.
-    assert!(refused(QueryState::<&Mood>::new(&types)));
+    // A keyed type is read by a query, never written (lot L6a).
+    assert!(refused(QueryState::<&mut Mood>::new(&types)));
     // Sixty-four reads or writes at most, the same type counted at each place.
     QueryState::<(
         EightReads<'_>,
