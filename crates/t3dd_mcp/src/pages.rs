@@ -99,12 +99,13 @@ impl Catalogue {
 
 /// Whether `name` is a tool of the list under `settings`. The list keeps the order of the
 /// catalogue: a meta-tool the pinned list does not name is listed once, like any other tool.
+/// The pinned list is read only in the modes that use it, after the three meta-tools.
 fn exposed(name: &str, settings: &McpSettings) -> bool {
-    let pinned = settings.pinned().any(|pin| pin == name);
+    let pinned = || settings.pinned().any(|pin| pin == name);
     match settings.exposure() {
         Exposure::All => true,
-        Exposure::Search => pinned || META_TOOLS.contains(&name),
-        Exposure::Domains => pinned || settings.domains().any(|domain| domain == domain_of(name)),
+        Exposure::Search => META_TOOLS.contains(&name) || pinned(),
+        Exposure::Domains => pinned() || settings.domains().any(|domain| domain == domain_of(name)),
     }
 }
 
@@ -180,4 +181,38 @@ fn pages_of(
         pages.push(Arc::from(serde_json::to_vec(&Value::Object(page))?));
     }
     Ok(pages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_mode_exposes_the_same_tools() {
+        let pinned = ["job.wait".to_owned()];
+        let domains = ["garden".to_owned()];
+        let settings = |exposure: Exposure| {
+            McpSettings::default()
+                .with_exposure(exposure)
+                .with_pinned(&pinned)
+                .and_then(|settings| settings.with_domains(&domains))
+                .unwrap_or_else(|error| panic!("{error}"))
+        };
+        let names = [
+            "job.wait",
+            "command.call",
+            "garden.plant.list",
+            "weather.cloud.list",
+        ];
+        for (exposure, listed) in [
+            (Exposure::All, [true, true, true, true]),
+            (Exposure::Search, [true, true, false, false]),
+            (Exposure::Domains, [true, false, true, false]),
+        ] {
+            let settings = settings(exposure);
+            for (name, listed) in names.iter().zip(listed) {
+                assert_eq!(exposed(name, &settings), listed, "{exposure:?}: {name}");
+            }
+        }
+    }
 }

@@ -5,8 +5,9 @@
 //! server; code without a registry sets them through the `with_*` methods, which refuse a value
 //! out of the bounds of the declaration, naming them.
 
+use t3dd_base::{KIB, MIB};
 use t3dd_command::grammar::check_command_name;
-use t3dd_command::{Effect, Grants};
+use t3dd_command::{CALL_BY_NAME, Effect, Grants};
 use t3dd_reflect::{
     Admitted, FieldDesc, LengthRange, NumericRange, Reflect, Reflected, VariantDesc, value_as,
 };
@@ -221,7 +222,14 @@ const DOMAINS_SETTING: &[&str] = &[name_of(McpSettings::DOMAINS)];
 
 /// The meta-tools of the mode `search`, always listed in that mode: what reaches the rest of the
 /// catalogue (§3.12.2, amendment 32 point 22).
-pub(crate) const META_TOOLS: &[&str] = &["command.search", "command.describe", "command.call"];
+pub(crate) const META_TOOLS: &[&str] = &["command.search", "command.describe", CALL_BY_NAME];
+
+/// Bytes in a kibibyte, the unit of the foundation in the 32 bits of `mcp.pipe_bytes`. It fits
+/// 32 bits: the assertion makes the cast exact, at compile time.
+const KIB_U32: u32 = {
+    assert!(KIB <= u32::MAX as u64);
+    KIB as u32
+};
 
 /// The default of `mcp.pinned`: the reads that orient an agent around the meta-tools of the
 /// mode `search`, in this order.
@@ -372,7 +380,7 @@ pub struct McpSettings {
     /// The longest message read, its line break not counted: a longer line or body is refused
     /// (`-32600`) without being read whole, on both servers.
     #[reflect(range(65536..=1073741824), unit = "bytes")]
-    #[setting(default = 64 * 1024 * 1024, machine = none,
+    #[setting(default = 64 * MIB, machine = none,
               origin = "reasoning: the longest message a client of an agent sends, both transports included",
               sources = "project, user, session", writer = author,
               takes_effect = reload(host, reason = "the server reads it when it starts"))]
@@ -382,7 +390,7 @@ pub struct McpSettings {
     /// waits: it only paces the copy of a line from one side to the other, messages are whole
     /// lines either way.
     #[reflect(range(4096..=16777216), unit = "bytes")]
-    #[setting(default = 64 * 1024, machine = none,
+    #[setting(default = 64 * KIB_U32, machine = none,
               origin = "reasoning: a size of reserve that paces the copy of a line, never a choice of what is served (amendment 28, point 7)",
               sources = "project, user, session", writer = author,
               takes_effect = reload(host, reason = "the pipe is made when the server starts"))]

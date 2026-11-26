@@ -93,4 +93,6 @@ pub use server::{
     INSTRUCTIONS, McpServer, PROTOCOL_LATEST, PROTOCOL_VERSIONS, PROTOCOL_WITH_INITIALIZE,
     SERVER_NAME,
 };
-pub use settings::{ConfirmedClass, Exposure, GrantedScope, McpSettings, OutOfBounds, TextMirror};
+pub use settings::{
+    ConfirmedClass, Exposure, GrantedScope, McpSettings, OutOfBounds, RefusedName, TextMirror,
+};
