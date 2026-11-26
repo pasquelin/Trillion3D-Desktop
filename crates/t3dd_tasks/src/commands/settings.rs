@@ -22,7 +22,7 @@ use t3dd_topology::{
     placement_rule, plan_workers, release_factor_rule, throttle_factor_rule,
 };
 
-use crate::graph::PanicPolicy;
+use crate::graph::{MOST_GRAPHS, PanicPolicy};
 use crate::job::{JOB_SLOTS_MIN, JOB_SLOTS_PER_PARTICIPANT};
 use crate::participant::{
     Choice, Count, DEFAULT_FACTOR_MARGIN, DEFAULT_REREAD_INTERVAL_MS, FIXED_TASKS_MIN,
@@ -1048,7 +1048,7 @@ pub struct TaskDedicatedClassSettings {
 #[settings(domain = "task.graphs", group = none)]
 pub struct GraphTableSettings {
     /// The slots of graph made at start; the table then grows by segments of double size.
-    #[reflect(range(2..=16384), unit = "count(graphs)")]
+    #[reflect(range(2..=MOST_GRAPHS), unit = "count(graphs)")]
     #[setting(default = 32, machine = none,
               origin = "reasoning: two graphs per track, a few tracks at start",
               sources = "project", writer = author,
@@ -1056,8 +1056,8 @@ pub struct GraphTableSettings {
     pub initial: u32,
 
     /// A guard against a loop that would make worlds without end.
-    #[reflect(range(2..=16384), unit = "count(graphs)")]
-    #[setting(default = 16_384, machine = none,
+    #[reflect(range(2..=MOST_GRAPHS), unit = "count(graphs)")]
+    #[setting(default = MOST_GRAPHS, machine = none,
               origin = "reasoning: the ceiling of structure is that of a reference of a task",
               sources = "project, session", writer = author)]
     pub limit: u32,

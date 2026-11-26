@@ -314,7 +314,8 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
-    // Not named after its command, as the others are: the vocabulary check refuses that root.
+    // Not named after its command, as the others are: the vocabulary check refuses that root
+    // (`CONTAINED_ROOTS`, `tools/conformity/src/vocabulary_patterns.rs`).
     fn graph_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GraphList, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(graphs_of(&scheduler))
@@ -352,7 +353,8 @@ mod set {
         errors(STOPPING, UNKNOWN_GRAPH, GRAPH_BUSY),
         example(args = "{\"slot\":\"0v0\"}"),
     )]
-    // Not named after its command, as the others are: the vocabulary check refuses that root.
+    // Not named after its command, as the others are: the vocabulary check refuses that root
+    // (`CONTAINED_ROOTS`, `tools/conformity/src/vocabulary_patterns.rs`).
     fn graph_get(args: &GraphArgs, ctx: &ObserveCtx<'_>) -> Result<GraphReport, CommandError> {
         let slot = parse_slot(&args.slot)?;
         let scheduler = scheduler_of(ctx.registry())?;

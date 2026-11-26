@@ -210,16 +210,33 @@ impl HasErrorCode for GraphError {
     }
 }
 
-/// A bound written as the docs write it: its digits in groups of three, a space between them.
+/// Fixed (standard): the digits of a group, as the docs write a number (ISO 80000-1: groups of
+/// three digits, a space between two groups).
+const GROUP_DIGITS: u32 = 3;
+
+/// Fixed (standard): the space between two groups of digits (ISO 80000-1).
+const GROUP_SEPARATOR: char = ' ';
+
+/// Fixed (math): the base of the writing of a number in decimal.
+const DECIMAL_BASE: u32 = 10;
+
+/// The value of one group: the base to the power of its digits.
+const GROUP_SIZE: u32 = DECIMAL_BASE.pow(GROUP_DIGITS);
+
+/// The width of a group after the first, its zeros of head kept.
+const GROUP_WIDTH: usize = GROUP_DIGITS as usize;
+
+/// A bound written as the docs write it: its digits in groups (`GROUP_DIGITS`), a separator
+/// between them (`GROUP_SEPARATOR`).
 struct Spaced(u32);
 
 impl fmt::Display for Spaced {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (high, low) = (self.0 / 1000, self.0 % 1000);
+        let (high, low) = (self.0 / GROUP_SIZE, self.0 % GROUP_SIZE);
         if high == 0 {
             write!(f, "{low}")
         } else {
-            write!(f, "{} {low:03}", Spaced(high))
+            write!(f, "{}{GROUP_SEPARATOR}{low:0GROUP_WIDTH$}", Spaced(high))
         }
     }
 }
