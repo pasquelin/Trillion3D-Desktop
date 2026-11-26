@@ -779,6 +779,19 @@ fn log_held(world: &World) -> Result<u64, EcsError> {
 }
 
 #[test]
+fn the_world_bounds_the_room_of_its_log() -> Result<(), EcsError> {
+    let mut world = world(0)?;
+    let rule = log_held(&world)?;
+    // A reader of the world widens the window as far as it may: the bound of the world
+    // (`ecs.log.max_bytes`) stops it, beside the room of the window of the rule.
+    world.require_log_window(LogReaderId("unit.widest"), u32::MAX)?;
+    let wide = log_held(&world)?;
+    assert!(wide > rule);
+    assert!(wide <= world.cells.rules.log_max_bytes.saturating_add(rule));
+    Ok(())
+}
+
+#[test]
 fn the_room_of_the_log_comes_back_with_its_window() -> Result<(), EcsError> {
     let mut world = world(0)?;
     let rule = log_held(&world)?;

@@ -294,7 +294,7 @@ pub fn compile_phases(
     }
     // The nodes of the phases first, each at its rank (one plus its place, after the node that
     // opens the step); the node that opens is put before them once their count is known.
-    let mut spec = GraphSpec { nodes: Vec::new() };
+    let mut spec = GraphSpec::new("test.step", Vec::new());
     let mut systems = GraphSystems::new(world, types);
     for (decls, apply) in phases {
         for decl in decls {

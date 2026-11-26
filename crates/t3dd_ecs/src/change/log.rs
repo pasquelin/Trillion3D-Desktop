@@ -50,15 +50,16 @@ const LAST_BOUNDARY: usize = 1;
 /// a step never drops its own.
 const SEGMENT_PAST_BOUND: usize = 1;
 
-/// The bytes of one record (§9: the format of the segments).
+/// Fixed (format): the bytes of one record (§9: the format of the segments).
 const RECORD_BYTES: usize = 16;
 
 // The bound of the log counts the records at the size they have.
 const _: () = assert!(size_of::<StructureRecord>() == RECORD_BYTES);
 
-/// The factor by which the ring grows out of a step when it is full, under the bound: the
-/// growth a `VecDeque` makes by itself, kept, so that a world that changes at its boundary
-/// grows its ring a logarithmic count of times, never past the bound.
+/// Fixed (structure): the factor by which the ring grows out of a step when it is full,
+/// under the bound: the growth by doubling a `VecDeque` makes by itself, kept, so that a
+/// world that changes at its boundary grows its ring a logarithmic count of times, never past
+/// the bound.
 const RING_GROWTH: usize = 2;
 
 /// The bytes of `count` values of `size` bytes, in the width of the bound.
@@ -681,9 +682,12 @@ mod tests {
         for base in 1..=u64::from(wide) {
             log.open_step(base, LOG_RETAINED_TICKS_MIN, u64::MAX);
         }
-        // The reader withdraws, then a trim: the table keeps room for the next step.
+        // The reader withdraws, then a trim: the table keeps room for the next step and the
+        // segment of the boundary before it, made out of the measure by a change at the
+        // boundary.
         log.require_window(reader, 0, LOG_RETAINED_TICKS_MIN, u64::MAX);
         log.trim();
+        log.append(u64::from(wide), &[record()], Some(u64::MAX));
         let next = u64::from(wide).saturating_add(1);
         let allocations = allocation_counter::measure(|| {
             log.open_step(next, LOG_RETAINED_TICKS_MIN, u64::MAX);

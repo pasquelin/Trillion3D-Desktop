@@ -213,9 +213,10 @@ fn prepared_systems_match_graph() -> Outcome {
     let wrap = WRAP.build_for(&SystemSetup::new(world.id(), &types, NodeRank(2)))?;
     systems.add(NodeRank(2), &WRAP, &wrap)?;
     world.prepare_systems(GraphSlot(0), &systems)?;
-    let graph = runner.scheduler.compile_graph(GraphSpec {
-        nodes: vec![wrap.into_node_spec()],
-    })?;
+    let graph = runner.scheduler.compile_graph(GraphSpec::new(
+        "test.wrap_again",
+        vec![wrap.into_node_spec()],
+    ))?;
     drop(bound_to(&world, graph)?);
     Ok(())
 }
@@ -340,9 +341,10 @@ fn replacing_a_rank_replaces_all_it_brought() -> Outcome {
     world.prepare_systems(GraphSlot(0), &systems)?;
     assert_eq!(readers(&world)?, 0);
     let runner = Runner::start(0)?;
-    let graph = runner.scheduler.compile_graph(GraphSpec {
-        nodes: vec![wrap.into_node_spec()],
-    })?;
+    let graph = runner.scheduler.compile_graph(GraphSpec::new(
+        "test.wrap_replaced",
+        vec![wrap.into_node_spec()],
+    ))?;
     let refused = refused_by(&world, graph, "bound without writer")?;
     assert_eq!(refused.error.code, t3dd_ecs::codes::BIND_WRONG_VALUE);
     Ok(())
