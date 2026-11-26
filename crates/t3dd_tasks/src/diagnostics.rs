@@ -18,8 +18,8 @@ use t3dd_base::{HasErrorCode, ModuleName, NanoDuration};
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_topology::{
     BLOCKING_SHARE, COUNT_HARDWARE_THREADS, CpuTopology, FAST_LEVEL_MIN_CAPACITY, FRAME_MIN_SHARE,
-    HARDWARE_THREADS_NOT_TOLD, ReadBack, SERVICE_MIN_SHARE, Share, ThreadClass, TopologyError,
-    TopologySource, WorkerPlan, WorkerRules, plan_workers, read_topology,
+    HARDWARE_THREADS_NOT_TOLD, ReadBack, SERVICE_MIN_SHARE, Share, ThermalLevel, ThreadClass,
+    TopologyError, TopologySource, WorkerPlan, WorkerRules, plan_workers, read_topology,
 };
 
 use crate::atomics::{Atomics, Hardware};
@@ -32,7 +32,7 @@ use crate::lane::LaneReading;
 use crate::participant::{
     AttachedRole, Family, Occupant, ParticipantSlot, Scheduler, SchedulerConfig, lock,
 };
-use crate::queue::Band;
+use crate::queue::{Band, Within};
 use crate::threads::{
     CoreOccupancy, DedicatedRole, PinState, ThreadKind, ThreadRecord, ThreadState,
 };
@@ -840,6 +840,9 @@ pub struct ProbeEntry {
     pub main_thread_rereads: u64,
     /// The probes run.
     pub probes_run: u64,
+    /// The probes judged slower than the factor since the start: the false alerts of a
+    /// margin too low show here, on a machine that is not bridled (TM-3).
+    pub probes_slow: u64,
     /// The limits of the probe on this system, by their names.
     #[reflect(trusted)]
     pub limits: Vec<String>,
@@ -854,6 +857,14 @@ pub struct LevelMeasureEntry {
     pub launched: u32,
     /// The measures cut by a lot posted.
     pub cut: u32,
+    /// Whether the ratio in force is to be measured again: a reread changed a fact, or a
+    /// measure was cut, and the measure waits for a moment when nothing is in flight.
+    pub remeasure_pending: bool,
+    /// When the last measure started, and when it ended, in nanoseconds of the clock of
+    /// the scheduler; none before the first.
+    pub started_ns: Option<u64>,
+    /// See `started_ns`.
+    pub ended_ns: Option<u64>,
     /// The ratio the last one read.
     pub ratio: Option<f64>,
     /// Why the last one read no ratio, by their names.
@@ -874,6 +885,20 @@ pub struct LevelMeasureEntry {
     pub room_bytes: Option<u64>,
 }
 
+/// The state of energy (§3.23), as the facade gives it from the facts `power.*`.
+#[t3dd_command::command_result]
+#[reflect(name = "task.energy", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EnergyEntry {
+    /// The low power mode of the system: `true`, `false`, or `absent` (not told, or never
+    /// given).
+    #[reflect(trusted)]
+    pub low_power: String,
+    /// The thermal level: `cool`, `warm`, `hot`, `overheat`, or `absent`.
+    #[reflect(trusted)]
+    pub thermal: String,
+}
+
 /// What `task.topology.get` answers.
 #[t3dd_command::command_result]
 #[reflect(name = "task.topology_result", default)]
@@ -888,6 +913,8 @@ pub struct TopologyReport {
     pub levels_in_use: u32,
     /// The most units the process may ever see.
     pub units_max: u32,
+    /// The mask of the units the process may use, by their numbers, in increasing order.
+    pub units_permitted: Vec<u32>,
     /// A count of units the system bounds the process to, without saying which.
     pub units_bound: Option<u32>,
     /// The share of processor time given to the process, in processors.
@@ -907,6 +934,8 @@ pub struct TopologyReport {
     pub hardware_threads_told: bool,
     /// The facts that are not known, each with its reason.
     pub absent_facts: Vec<AbsentEntry>,
+    /// The state of energy the facade last gave.
+    pub energy: EnergyEntry,
     /// The rule of the numbers of workers and what it gives.
     pub rule: WorkerRuleEntry,
     /// The numbers applied.
@@ -972,6 +1001,7 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
     let last = level.last.as_ref();
     let main_attached = shared.main_participant.load(Ordering::Acquire) != 0;
     let levels_in_use = topology.levels_in_use();
+    let (low_power, thermal) = crate::job::energy_reading(shared);
     TopologyReport {
         source: match topology.source() {
             TopologySource::Read => "read",
@@ -996,6 +1026,7 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
             .collect(),
         levels_in_use,
         units_max: topology.units_max(),
+        units_permitted: topology.permitted_units().iter().map(u32::from).collect(),
         units_bound: topology.units_bound(),
         quota_processors: topology.quota().map(|quota| quota.processors()),
         line_bytes: topology.line_bytes(),
@@ -1020,6 +1051,10 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
                 reason: absent.reason.to_owned(),
             })
             .collect(),
+        energy: EnergyEntry {
+            low_power: tri(low_power, "absent"),
+            thermal: thermal.map_or("absent", ThermalLevel::name).to_owned(),
+        },
         rule: rule_entry(&plan),
         frame_workers: counts.frame,
         service_workers: counts.service,
@@ -1045,11 +1080,15 @@ pub(crate) fn topology_of(scheduler: &Scheduler) -> TopologyReport {
             main_thread_says: tri(reading.main_thread_says, "unknown"),
             main_thread_rereads: reading.main_thread_rereads,
             probes_run,
+            probes_slow: shared.throttle.probes_slow(),
             limits: probe_limits(main_attached),
         },
         level_measure: LevelMeasureEntry {
             launched: level.launched,
             cut: level.cut,
+            remeasure_pending: shared.throttle.remeasure_pending(),
+            started_ns: level.started.map(|at| at.0),
+            ended_ns: level.ended.map(|at| at.0),
             ratio: last.and_then(|last| last.ratio),
             absent: last
                 .map(|last| {
@@ -1222,7 +1261,9 @@ pub struct WorkerEntry {
     /// `frame`, `service`, `attached` or `main`.
     #[reflect(trusted)]
     pub role: String,
-    /// `running`, `idle` (searching or asleep) or `leaving`.
+    /// `running` a task; `asleep`, its bit posed among the sleepers of a family; `searching`,
+    /// a worker awake without a task; `idle`, an attached thread awake without a task (in its
+    /// own code, or searching in a wait or a pump); or `leaving`.
     #[reflect(trusted)]
     pub state: String,
     /// Its domain of cache, when it knows it.
@@ -1262,17 +1303,23 @@ fn occupant_name(occupant: Occupant) -> Option<&'static str> {
     }
 }
 
-/// The entry of the participant at `place`, with its thread when it is listed.
+/// The entry of the participant at `place`, with its thread when it is listed; `asleep` when
+/// its bit is posed among the sleepers of a family.
 fn worker_entry(
     place: usize,
     slot: &ParticipantSlot,
     role: &str,
     thread: Option<&ThreadRecord>,
+    asleep: bool,
 ) -> WorkerEntry {
     let state = &slot.state;
     let domain = state.domain.load(Ordering::Relaxed);
     // A place of a queue holds a reference of a task, in the atomic word of the queue.
     let entry_bytes = wide(size_of::<<Hardware as Atomics>::I64>());
+    let worker = matches!(
+        slot.occupant(),
+        Occupant::FrameWorker | Occupant::ServiceWorker
+    );
     WorkerEntry {
         participant: wide(place),
         role: role.to_owned(),
@@ -1280,6 +1327,10 @@ fn worker_entry(
             "leaving"
         } else if state.running.load(Ordering::Acquire) != 0 {
             "running"
+        } else if asleep {
+            "asleep"
+        } else if worker {
+            "searching"
         } else {
             "idle"
         }
@@ -1312,16 +1363,27 @@ pub(crate) fn workers_of(scheduler: &Scheduler, family: Option<Family>) -> Worke
             *found = Some(record);
         }
     }
+    // The sleepers of each family, in one walk of each mask rather than once per place.
+    let mut asleep = vec![false; slots.len()];
+    for sleepers in &scheduler.shared.sleep.sleepers {
+        sleepers.each_from(0, usize::MAX, Within::All, |place| {
+            if let Some(found) = asleep.get_mut(place) {
+                *found = true;
+            }
+            true
+        });
+    }
     WorkerList {
         workers: slots
             .iter()
             .zip(thread_of)
+            .zip(asleep)
             .enumerate()
-            .filter_map(|(place, (slot, thread))| {
+            .filter_map(|(place, ((slot, thread), asleep))| {
                 let occupant = slot.occupant();
                 let role = occupant_name(occupant)?;
                 (family.is_none() || occupant.family() == family)
-                    .then(|| worker_entry(place, slot, role, thread))
+                    .then(|| worker_entry(place, slot, role, thread, asleep))
             })
             .collect(),
     }
@@ -1404,6 +1466,18 @@ pub struct NodeEntry {
     pub writes: Vec<u32>,
     /// Its successors, by rank.
     pub successors: Vec<u32>,
+    /// The plan of its last run, a parallel node: its blocks (0 when it planned nothing,
+    /// never ran, or is not parallel).
+    pub plan_blocks: u32,
+    /// The rows its last plan gave, when it gave them.
+    pub plan_rows: Option<u32>,
+    /// The blocks of a batch in its last plan.
+    pub batch_blocks: u32,
+    /// The batches it ran in the last run ended.
+    pub last_batches: u32,
+    /// Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,
+    /// summed; none when `task.node_timing` was off.
+    pub last_run_ns: Option<u64>,
     /// The cost learnt per row, in nanoseconds; 0: not learnt.
     pub cost_per_row_ns: f64,
     /// The batches past their budget.
@@ -1422,8 +1496,9 @@ pub struct GraphReport {
     /// The slot.
     #[reflect(trusted)]
     pub slot: String,
-    /// Whether every batch is timed: when off, the durations and the overruns come from one
-    /// batch in `task.cost_sample_period`.
+    /// Whether every batch and every exclusive run is timed: when off, no time of a node is
+    /// given, and the overruns and the learnt cost come from one batch in
+    /// `task.cost_sample_period`.
     pub node_timing: bool,
     /// The nodes, by rank.
     pub nodes: Vec<NodeEntry>,
@@ -1452,6 +1527,11 @@ impl NodeEntry {
             reads: node.access.reads().iter().map(|key| key.0).collect(),
             writes: node.access.writes().iter().map(|key| key.0).collect(),
             successors: node.successors.iter().map(|next| next.0).collect(),
+            plan_blocks: node.plan_blocks,
+            plan_rows: node.plan_rows,
+            batch_blocks: node.batch_blocks,
+            last_batches: node.last_batches,
+            last_run_ns: node.last_run_ns,
             cost_per_row_ns: node.cost_per_row_ns,
             overruns: node.overruns,
             longest_ns: node.longest_ns,

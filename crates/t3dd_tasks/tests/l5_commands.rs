@@ -18,14 +18,16 @@ use t3dd_command::{
     CallRequest, Plan, Registry, SourceId, Status, TopicId, codes as command_codes,
 };
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, GraphList, GraphReport,
-    GraphSlot, GraphSpec, LaneList, LaneSpec, NodeKind, NodeSpec, PlanInput, ProbeValue, Scheduler,
-    StatusReport, TaskContext, TaskEvents, TaskFault, TaskKind, TaskPayload, TaskSettingSets,
-    ThreadList, ThrottleEvents, ThrottleReading, TimerList, TimerSpec, TopologyReport, WorkPlan,
-    WorkerList, WorkerRuleEntry, graph_codes, task_codes,
+    AttachedRole, Band, CoreOccupancy, Count, DedicatedRole, DedicatedSpec, ExclusiveOutcome,
+    ExclusiveTask, GraphList, GraphReport, GraphSlot, GraphSpec, LaneList, LaneSpec, NodeKind,
+    NodeSpec, PlanInput, ProbeValue, RunInput, Scheduler, StatusReport, TaskContext, TaskEvents,
+    TaskFault, TaskKind, TaskPayload, TaskSettingSets, ThreadList, ThrottleEvents, ThrottleReading,
+    TimerList, TimerSpec, TopologyReport, WorkPlan, WorkerList, WorkerRuleEntry, graph_codes,
+    task_codes,
 };
 use t3dd_topology::{
-    AbsentFact, LevelDescription, ProbeBlocked, ThreadClass, TopologyDescription, TopologyFact,
+    AbsentFact, EnergyState, LevelDescription, ProbeBlocked, ThermalLevel, ThreadClass,
+    TopologyDescription, TopologyFact,
 };
 
 use l5_calls::{call, call_from, result, source};
@@ -225,6 +227,42 @@ fn absent_facts_are_reported() {
         // The rule of the workers, its constants and what it gives.
         assert_eq!(topology.rule.frame_min_share, "1/2");
         assert!(topology.rule.units >= 1);
+    });
+}
+
+#[test]
+fn topology_get_gives_the_energy_and_the_mask() {
+    within(|| {
+        let machine = one_level(4);
+        let permitted: Vec<u32> = machine.permitted_units().iter().map(u32::from).collect();
+        let scheduler = start(&quiet(), &machine);
+        let registry = registry(Some(&scheduler));
+        let topology: TopologyReport = result(&registry, "task.topology.get", "{}");
+        // The mask of the units the process may use.
+        assert_eq!(topology.units_permitted, permitted);
+        assert_eq!(topology.units_permitted.len(), 4);
+        // No state of energy given yet: both absent.
+        assert_eq!(
+            (
+                topology.energy.low_power.as_str(),
+                topology.energy.thermal.as_str()
+            ),
+            ("absent", "absent")
+        );
+        // Given by the facade: said as it is.
+        scheduler.set_energy_state(&EnergyState {
+            low_power: Some(true),
+            thermal: Some(ThermalLevel::Hot),
+            absent: Vec::new(),
+        });
+        let topology: TopologyReport = result(&registry, "task.topology.get", "{}");
+        assert_eq!(
+            (
+                topology.energy.low_power.as_str(),
+                topology.energy.thermal.as_str()
+            ),
+            ("true", "hot")
+        );
     });
 }
 
@@ -457,6 +495,33 @@ fn suspended_system_listed_and_resumed() {
 }
 
 #[test]
+fn worker_list_tells_asleep_from_awake() {
+    within(|| {
+        let scheduler = start(&quiet(), &one_level(4));
+        let registry = registry(Some(&scheduler));
+        let me = participant(&scheduler);
+        let listed = || -> WorkerList { result(&registry, "task.worker.list", "{}") };
+        // Nothing to do: every worker ends asleep, its bit among the sleepers.
+        assert!(
+            until(|| listed()
+                .workers
+                .iter()
+                .filter(|worker| worker.role == "frame" || worker.role == "service")
+                .all(|worker| worker.state == "asleep")),
+            "{:?}",
+            listed().workers
+        );
+        // The attached thread, awake in its own code, without a task.
+        let workers = listed().workers;
+        let Some(attached) = workers.iter().find(|worker| worker.role == "attached") else {
+            panic!("the attached thread is listed: {workers:?}");
+        };
+        assert_eq!(attached.state, "idle");
+        drop(me);
+    });
+}
+
+#[test]
 fn workers_threads_lanes_and_timers_are_listed() {
     within(|| {
         let scheduler = start(&quiet(), &one_level(4));
@@ -588,13 +653,20 @@ fn throttle_events_follow_the_fact() {
     );
 }
 
+/// The editor host, at the start of a child game, lowers the class of its frame workers
+/// under the child's conductor, then gives it back at its end: by the function of the editor
+/// and `apply` on real workers, the class read on their threads (amendment 25 point 9). No
+/// other host reads the setting.
 #[test]
-fn editor_class_reaches_the_frame_workers() {
+fn editor_lowers_its_class_while_child_plays() {
     within(|| {
         let mut config = quiet();
         let scheduler = start(&config, &one_level(4));
         let registry = registry(Some(&scheduler));
         let sets = TaskSettingSets::default();
+        for host in [HostKind::Game, HostKind::Server, HostKind::Tool] {
+            assert_eq!(sets.frame_class_of(host, true), ThreadClass::Critical);
+        }
         let frame_classes = |registry: &Registry| -> Vec<String> {
             let threads: ThreadList = result(registry, "task.thread.list", "{}");
             threads
@@ -911,6 +983,112 @@ fn state_topics_follow_the_scheduler() {
             [0; 5],
             "the graph was replaced: no generation, no rank, no name"
         );
+        drop(me);
+    });
+}
+
+/// The time a node of the timed graph takes, in each batch or in its exclusive run: long
+/// enough to be seen by any clock.
+const NODE_TAKES: Duration = Duration::from_millis(1);
+
+/// A system of four blocks over four hundred rows, each batch taking `NODE_TAKES`.
+struct Timed;
+
+impl t3dd_tasks::FrameTask for Timed {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: 4,
+            rows: Some(400),
+        }
+    }
+
+    fn run(&self, _ctx: &TaskContext<'_>, _blocks: core::ops::Range<u32>) -> Result<(), TaskFault> {
+        std::thread::sleep(NODE_TAKES);
+        Ok(())
+    }
+}
+
+/// An exclusive node taking `NODE_TAKES`.
+struct TimedWhole;
+
+impl ExclusiveTask for TimedWhole {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        std::thread::sleep(NODE_TAKES);
+        Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// The slot of the graph `name`, as `task.graph.list` writes it.
+fn listed_slot(registry: &Registry, name: &str) -> String {
+    let graphs: GraphList = result(registry, "task.graph.list", "{}");
+    let Some(graph) = graphs.graphs.into_iter().find(|graph| graph.name == name) else {
+        panic!("the graph `{name}` is listed");
+    };
+    graph.slot
+}
+
+#[test]
+fn graph_get_gives_the_plan_and_the_time_of_each_node() {
+    within(|| {
+        let mut config = quiet();
+        config.graph.node_timing = true;
+        let scheduler = start(&config, &one_level(4));
+        let registry = registry(Some(&scheduler));
+        let mut me = participant(&scheduler);
+        let slot = slot(&scheduler);
+        install(
+            &scheduler,
+            slot,
+            GraphSpec::new(
+                "test.timed",
+                vec![
+                    NodeSpec::new("test.blocks", MODULE, NodeKind::Parallel(Box::new(Timed))),
+                    NodeSpec::new(
+                        "test.whole",
+                        MODULE,
+                        NodeKind::Exclusive(Box::new(TimedWhole)),
+                    ),
+                ],
+            ),
+        );
+        run_once(&mut me, slot);
+        let args = format!("{{\"slot\":\"{}\"}}", listed_slot(&registry, "test.timed"));
+        let graph: GraphReport = result(&registry, "task.graph.get", &args);
+        assert!(graph.node_timing);
+        let (blocks, whole) = (&graph.nodes[0], &graph.nodes[1]);
+        // The plan of the last run.
+        assert_eq!((blocks.plan_blocks, blocks.plan_rows), (4, Some(400)));
+        assert!(blocks.batch_blocks >= 1, "{blocks:?}");
+        assert!(blocks.last_batches >= 1, "{blocks:?}");
+        assert_eq!((whole.plan_blocks, whole.plan_rows), (0, None));
+        // The time of each node, an exclusive one too: at least what it slept.
+        let least = u64::try_from(NODE_TAKES.as_nanos()).unwrap_or(u64::MAX);
+        assert!(
+            blocks.last_run_ns.is_some_and(|took| took >= least),
+            "{blocks:?}"
+        );
+        assert!(
+            whole.last_run_ns.is_some_and(|took| took >= least),
+            "{whole:?}"
+        );
+        // Off: no time, the plan still said.
+        config.graph.node_timing = false;
+        if let Err(error) = scheduler.apply(&config, &one_level(4)) {
+            panic!("{error}");
+        }
+        run_once(&mut me, slot);
+        let graph: GraphReport = result(&registry, "task.graph.get", &args);
+        assert!(!graph.node_timing);
+        assert!(
+            graph.nodes.iter().all(|node| node.last_run_ns.is_none()),
+            "{:?}",
+            graph.nodes
+        );
+        assert_eq!(graph.nodes[0].plan_blocks, 4);
         drop(me);
     });
 }

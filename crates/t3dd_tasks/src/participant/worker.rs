@@ -89,7 +89,7 @@ pub(crate) fn run_pooled(
     };
     #[cfg(feature = "allocation-probe")]
     crate::probe::close(probed, name.unwrap_or("boxed"));
-    drop(zone);
+    crate::probe::outside(|| drop(zone));
     if let Some(waiter) = shared.pool.finish(slot) {
         unpark_participant(shared, waiter);
     }

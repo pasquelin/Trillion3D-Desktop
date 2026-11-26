@@ -339,6 +339,14 @@ pub(crate) struct NodeState {
     pub(crate) longest_ns: AtomicU64,
     /// The batches run in this run.
     pub(crate) batches: AtomicU32,
+    /// The batches of the last run ended, for `task.graph.get`.
+    pub(crate) last_batches: AtomicU32,
+    /// The time of this node in this run, in nanoseconds: its batches, or its exclusive
+    /// run, summed while `task.node_timing` is on; untouched otherwise.
+    pub(crate) run_ns: AtomicU64,
+    /// The time of this node in the last run ended, in nanoseconds; `NOT_TIMED` when
+    /// `task.node_timing` was off at its end.
+    pub(crate) last_ns: AtomicU64,
     /// The overruns of this run, for its report; `overruns` keeps the total.
     pub(crate) overruns_run: AtomicU32,
     /// The blocks of this run no batch has begun: a slow helper leaves the last ones to the
@@ -368,6 +376,9 @@ pub(crate) struct NodeState {
     pub(crate) stack: AtomicRefCell<Option<Box<Backtrace>>>,
 }
 
+/// The time of a node in a run not timed: `task.node_timing` off.
+pub(crate) const NOT_TIMED: u64 = u64::MAX;
+
 /// What an exclusive node gave (`ExclusiveOutcome`), kept in its state.
 pub(crate) const OUTCOME_CONTINUE: u8 = 0;
 /// `RepeatStep`.
@@ -392,6 +403,9 @@ impl NodeState {
             overruns: AtomicU32::new(0),
             longest_ns: AtomicU64::new(0),
             batches: AtomicU32::new(0),
+            last_batches: AtomicU32::new(0),
+            run_ns: AtomicU64::new(0),
+            last_ns: AtomicU64::new(NOT_TIMED),
             overruns_run: AtomicU32::new(0),
             unclaimed: AtomicU32::new(0),
             outcome: AtomicU8::new(OUTCOME_CONTINUE),

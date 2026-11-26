@@ -231,6 +231,29 @@ const fn priority_of(code: u8) -> JobPriority {
     }
 }
 
+/// The thermal level of a stored value; `None` for an absent fact.
+const fn thermal_of(code: u8) -> Option<ThermalLevel> {
+    match code {
+        1 => Some(ThermalLevel::Cool),
+        2 => Some(ThermalLevel::Warm),
+        3 => Some(ThermalLevel::Hot),
+        4 => Some(ThermalLevel::Overheat),
+        _ => None,
+    }
+}
+
+/// The state of energy last given (`Scheduler::set_energy_state`), for `task.topology.get`:
+/// the low power mode and the thermal level, each `None` while absent or never given.
+pub(crate) fn energy_reading(shared: &Shared) -> (Option<bool>, Option<ThermalLevel>) {
+    let table = &shared.jobs;
+    let low_power = match table.low_power.load(Ordering::Relaxed) {
+        LOW_POWER_ON => Some(true),
+        LOW_POWER_OFF => Some(false),
+        _ => None,
+    };
+    (low_power, thermal_of(table.thermal.load(Ordering::Relaxed)))
+}
+
 /// The stored value of a thermal level: 0 for an absent fact, then one per level in their
 /// order, so that two stored values compare as their levels do.
 const fn thermal_code(level: Option<ThermalLevel>) -> u8 {

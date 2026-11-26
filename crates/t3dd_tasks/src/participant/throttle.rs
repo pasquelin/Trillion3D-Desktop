@@ -252,6 +252,9 @@ pub(crate) struct Throttle {
     by_speed: AtomicBool,
     main_sign: AtomicU8,
     main_rereads: AtomicU64,
+    /// The probes judged slower than the factor, since the start: what an author reads to
+    /// see the false alerts of a margin too low (§3.25 point 3, TM-3).
+    probes_slow: AtomicU64,
     pub(crate) level: LevelMeasure,
 }
 
@@ -277,6 +280,7 @@ impl Throttle {
             by_speed: AtomicBool::new(false),
             main_sign: AtomicU8::new(SIGN_UNKNOWN),
             main_rereads: AtomicU64::new(0),
+            probes_slow: AtomicU64::new(0),
             level: LevelMeasure {
                 places: (0..participants.max(1))
                     .map(|_| AtomicRefCell::new(Vec::new()))
@@ -467,6 +471,9 @@ impl Throttle {
                 return;
             };
             let verdict = reference.judge(&run, factor);
+            if verdict.slower_than_factor {
+                self.probes_slow.fetch_add(1, Ordering::Relaxed);
+            }
             state.reference = Some(reference);
             state.last_ratio = Some(verdict.ratio);
             state.by_speed = state.hysteresis.observe(
@@ -575,6 +582,17 @@ impl Throttle {
             level_ratio_source,
             measure_room_bytes,
         }
+    }
+
+    /// The probes judged slower than the factor since the start.
+    pub(crate) fn probes_slow(&self) -> u64 {
+        self.probes_slow.load(Ordering::Relaxed)
+    }
+
+    /// Whether a measure of the ratio of the levels is asked and not yet done: the fact in
+    /// force is to be measured again (§3.25 point 3).
+    pub(crate) fn remeasure_pending(&self) -> bool {
+        self.level.pending.load(Ordering::Acquire)
     }
 
     /// Whether the topology asks for a measure of the ratio: levels in use without their
@@ -1186,6 +1204,77 @@ mod measure_tests {
         });
         throttle.start_reads(false);
         assert_eq!(throttle.measure_epoch(), None);
+        Ok(())
+    }
+
+    /// A probe judged slower than the factor is counted, and `task.topology.get` gives the
+    /// count (TM-3): a reference of one nanosecond makes the next run slower than any factor.
+    #[test]
+    fn a_probe_slower_than_the_factor_is_counted() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 1)])?;
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = true;
+        config.throttle.interval = NanoDuration(1);
+        let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        assert_eq!(
+            crate::diagnostics::topology_of(&scheduler)
+                .probe
+                .probes_slow,
+            0
+        );
+        {
+            let mut state = lock(&throttle.state);
+            let Some(reference) = state.reference else {
+                panic!("the probe is calibrated");
+            };
+            state.reference = Some(super::ProbeReference::new(super::ProbeLength {
+                iterations: reference.iterations(),
+                reference: NanoDuration(1),
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+        throttle.maybe_probe(shared, 0);
+        assert_eq!(
+            throttle.probes_slow(),
+            1,
+            "one probe, slower than the factor"
+        );
+        assert_eq!(
+            crate::diagnostics::topology_of(&scheduler)
+                .probe
+                .probes_slow,
+            1
+        );
+        Ok(())
+    }
+
+    /// A measure of the ratio of the levels asked, a reread having changed a fact, is said
+    /// to be pending by `task.topology.get` until it runs; the times of the last measure are
+    /// given.
+    #[test]
+    fn a_measure_asked_again_is_said_pending() -> Result<(), TaskError> {
+        let scheduler = two_levels(NanoDuration(0))?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        assert!(
+            !crate::diagnostics::topology_of(&scheduler)
+                .level_measure
+                .remeasure_pending
+        );
+        throttle.ask_measure(shared);
+        let report = crate::diagnostics::topology_of(&scheduler).level_measure;
+        assert!(report.remeasure_pending, "{report:?}");
+        // It runs, closed at once for a window of no length: no longer pending, its times
+        // said.
+        throttle.maybe_launch(shared);
+        let report = crate::diagnostics::topology_of(&scheduler).level_measure;
+        assert!(!report.remeasure_pending, "{report:?}");
+        assert!(
+            report.started_ns.is_some() && report.ended_ns.is_some(),
+            "{report:?}"
+        );
         Ok(())
     }
 }

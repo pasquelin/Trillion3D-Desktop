@@ -17,8 +17,7 @@ use t3dd_tasks::{
     ThrottleConfig, declare_sets, probe_age_rule_ms, service_class_rule,
 };
 use t3dd_topology::{
-    CpuTopology, LevelDescription, SystemKind, ThreadClass, TopologyDescription, WorkerRules,
-    plan_workers,
+    CpuTopology, LevelDescription, SystemKind, TopologyDescription, WorkerRules, plan_workers,
 };
 
 /// A registry of `profile` with every set `task.*` and `facts`.
@@ -347,24 +346,11 @@ fn an_authored_value_reaches_the_scheduler_and_a_rule_does_not() {
     );
 }
 
+/// The class of the editor while a child game plays is declared for development only; what
+/// it does to the frame workers is `editor_lowers_its_class_while_child_plays`
+/// (`tests/l5_commands.rs`), on real workers.
 #[test]
-fn editor_lowers_its_class_while_child_plays() {
-    let sets = TaskSettingSets::default();
-    // The editor host, at the start of a child game: its frame workers go under the child's
-    // conductor; at its end, back to their class.
-    assert_eq!(
-        sets.frame_class_of(HostKind::Editor, true),
-        ThreadClass::Standard
-    );
-    assert_eq!(
-        sets.frame_class_of(HostKind::Editor, false),
-        ThreadClass::Critical
-    );
-    // No other host reads the setting.
-    for host in [HostKind::Game, HostKind::Server, HostKind::Tool] {
-        assert_eq!(sets.frame_class_of(host, true), ThreadClass::Critical);
-    }
-    // The setting is absent from a shipped game.
+fn editor_class_while_playing_is_absent_from_a_shipped_game() {
     let shipped = registry(HostProfile::ShippedGame, FactSet::new());
     assert!(!declared(&shipped, "task.editor.class_while_playing"));
     let development = registry(HostProfile::Development, FactSet::new());

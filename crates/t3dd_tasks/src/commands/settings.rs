@@ -108,18 +108,33 @@ fn plan_of_facts(view: &FactView<'_>) -> WorkerPlan {
     });
     match topology {
         Some(topology) => plan_workers(&topology, occupying, &WorkerRules::default()),
-        None => WorkerPlan {
-            frame: 1,
-            service: 1,
-            blocking: 1,
-            oversubscribed: true,
-            units: 1,
-            fast_units: 1,
-            frame_domains: Vec::new(),
-            service_domains: Vec::new(),
-            frame_units: t3dd_topology::UnitSet::default(),
-            kept_free: t3dd_topology::UnitSet::default(),
-        },
+        None => least_plan(),
+    }
+}
+
+/// The units of the least machine: one.
+const LEAST_MACHINE_UNITS: u32 = 1;
+
+/// The workers of each family, and the blocking tasks at once, that the rule of §3.3 gives
+/// on the least machine: one of each, the frame worker and the service worker sharing the
+/// unit.
+const LEAST_MACHINE_WORKERS: u32 = 1;
+
+/// The plan of the least machine, written out for the one case where even its description
+/// is refused: what `plan_workers` gives on one level of one unit, without placing anyone
+/// (a test keeps the two equal).
+fn least_plan() -> WorkerPlan {
+    WorkerPlan {
+        frame: LEAST_MACHINE_WORKERS,
+        service: LEAST_MACHINE_WORKERS,
+        blocking: LEAST_MACHINE_WORKERS,
+        oversubscribed: true,
+        units: LEAST_MACHINE_UNITS,
+        fast_units: LEAST_MACHINE_UNITS,
+        frame_domains: Vec::new(),
+        service_domains: Vec::new(),
+        frame_units: t3dd_topology::UnitSet::default(),
+        kept_free: t3dd_topology::UnitSet::default(),
     }
 }
 
@@ -846,7 +861,8 @@ pub struct TaskSettings {
               sources = "project, session", writer = author)]
     pub node_timing: bool,
 
-    /// At most one report per name in this interval (`task.overflowed`, `task.batch_overran`).
+    /// At most one event per topic in this interval (`task.overflowed`, `task.batch_overran`,
+    /// `task.step_overran`).
     #[reflect(range(0..=60000), unit = "ms")]
     #[setting(default = 1_000, machine = none,
               origin = "reasoning: a delay of reading for a person",
@@ -1692,6 +1708,39 @@ mod tests {
         assert_eq!(
             level_ratio_setting_rule(&FactView::of_facts(&unmeasured, READS)),
             SettingValue::Empty
+        );
+    }
+
+    /// The plan written out for the least machine gives the numbers the rule gives on one
+    /// level of one unit.
+    #[test]
+    fn the_least_plan_is_the_rule_on_one_unit() {
+        let Ok(one) = CpuTopology::from_description(&TopologyDescription::of_levels(
+            vec![LevelDescription::cores("unnamed", 1)],
+            0,
+            0,
+        )) else {
+            panic!("the least machine is described");
+        };
+        let rule = plan_workers(&one, 0, &WorkerRules::default());
+        let least = least_plan();
+        assert_eq!(
+            (
+                least.frame,
+                least.service,
+                least.blocking,
+                least.oversubscribed,
+                least.units,
+                least.fast_units
+            ),
+            (
+                rule.frame,
+                rule.service,
+                rule.blocking,
+                rule.oversubscribed,
+                rule.units,
+                rule.fast_units
+            )
         );
     }
 }

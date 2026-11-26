@@ -51,6 +51,18 @@ pub struct NodeReading {
     pub access: AccessSet,
     /// Its successors, by rank.
     pub successors: Vec<NodeId>,
+    /// The plan of its last run, a parallel node: its blocks, 0 when it planned nothing or
+    /// never ran; its rows, when it gave them; the blocks of a batch.
+    pub plan_blocks: u32,
+    /// See `plan_blocks`.
+    pub plan_rows: Option<u32>,
+    /// See `plan_blocks`.
+    pub batch_blocks: u32,
+    /// The batches it ran in the last run ended.
+    pub last_batches: u32,
+    /// Its time in the last run ended, in nanoseconds: its batches, or its exclusive run,
+    /// summed; `None` when `task.node_timing` was off.
+    pub last_run_ns: Option<u64>,
     /// The cost learnt per row, in nanoseconds; 0: not learnt.
     pub cost_per_row_ns: f64,
     /// The batches past their budget, and the longest, in nanoseconds.
@@ -231,6 +243,22 @@ impl Scheduler {
                         .iter()
                         .map(|next| NodeRank(*next))
                         .collect(),
+                    plan_blocks: match node.task {
+                        NodeTask::Parallel(_) => state.blocks.load(Ordering::Relaxed),
+                        NodeTask::Exclusive(_) | NodeTask::Milestone => 0,
+                    },
+                    plan_rows: match node.task {
+                        NodeTask::Parallel(_) => Some(state.rows.load(Ordering::Relaxed))
+                            .filter(|rows| *rows != u32::MAX),
+                        NodeTask::Exclusive(_) | NodeTask::Milestone => None,
+                    },
+                    batch_blocks: match node.task {
+                        NodeTask::Parallel(_) => state.batch.load(Ordering::Relaxed),
+                        NodeTask::Exclusive(_) | NodeTask::Milestone => 0,
+                    },
+                    last_batches: state.last_batches.load(Ordering::Relaxed),
+                    last_run_ns: Some(state.last_ns.load(Ordering::Relaxed))
+                        .filter(|took| *took != super::body::NOT_TIMED),
                     cost_per_row_ns: f64::from_bits(state.cost_per_row.load(Ordering::Relaxed)),
                     overruns: state.overruns.load(Ordering::Relaxed),
                     longest_ns: state.longest_ns.load(Ordering::Relaxed),

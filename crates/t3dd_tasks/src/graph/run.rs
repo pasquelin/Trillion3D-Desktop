@@ -19,8 +19,8 @@ use t3dd_base::{ErrorCode, HasErrorCode, ModuleName, NanoDuration};
 
 use super::GraphWork;
 use super::body::{
-    GraphBody, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH, OUTCOME_REPEAT, arm_past,
-    end_then_release, mark_of_range, open_step, play_signal, rearm_count, release_one,
+    GraphBody, NOT_TIMED, NodeTask, OUTCOME_CONTINUE, OUTCOME_END, OUTCOME_FINISH, OUTCOME_REPEAT,
+    arm_past, end_then_release, mark_of_range, open_step, play_signal, rearm_count, release_one,
 };
 use super::config::GraphTunables;
 use super::error::{GraphError, codes};
@@ -1153,6 +1153,8 @@ impl<'a> Exec<'a> {
                     }
                 };
                 if plan.blocks == 0 {
+                    // A plan of nothing is the plan of this run, as `task.graph.get` reads it.
+                    state.blocks.store(0, Ordering::Relaxed);
                     self.end_node(node, false);
                     return;
                 }
@@ -1353,7 +1355,8 @@ impl<'a> Exec<'a> {
         };
         let shared = self.shared;
         let ctx = self.node_context(node, spec.band, place, scratch);
-        let timed = self.tunables.node_timing.load(Ordering::Relaxed) || {
+        let every = self.tunables.node_timing.load(Ordering::Relaxed);
+        let timed = every || {
             *self.sampler = self.sampler.wrapping_add(1);
             self.sampler.is_multiple_of(
                 self.tunables
@@ -1364,22 +1367,26 @@ impl<'a> Exec<'a> {
         };
         let began = timed.then(|| shared.clock.now());
         // A zone per batch, named after its node (§3.17): nothing without instrumentation.
-        let zone = t3dd_profiling::cpu_zone!("task.batch");
-        zone.attach_text(spec.name);
+        // What it allocates is the scheduler's, outside every window of the probe.
+        let zone = crate::probe::outside(|| {
+            let zone = t3dd_profiling::cpu_zone!("task.batch");
+            zone.attach_text(spec.name);
+            zone
+        });
         #[cfg(feature = "allocation-probe")]
         let probed = crate::probe::open();
         let result = std::panic::catch_unwind(AssertUnwindSafe(|| task.run(&ctx, start..end)));
         #[cfg(feature = "allocation-probe")]
         crate::probe::close(probed, spec.name);
-        drop(zone);
+        crate::probe::outside(|| drop(zone));
         if let Some(state) = self.body.state.get(node as usize) {
             state.batches.fetch_add(1, Ordering::Relaxed);
             if let Some(began) = began {
-                self.learn(
-                    node,
-                    shared.clock.now().saturating_since(began),
-                    end - start,
-                );
+                let took = shared.clock.now().saturating_since(began);
+                if every {
+                    state.run_ns.fetch_add(took.0, Ordering::Relaxed);
+                }
+                self.learn(node, took, end - start);
             }
         }
         match result {
@@ -1515,8 +1522,18 @@ impl<'a> Exec<'a> {
         };
         let ctx = self.node_context(node, spec.band, place, scratch);
         // A zone per exclusive node, named after it (§3.17): nothing without instrumentation.
-        let zone = t3dd_profiling::cpu_zone!("task.exclusive");
-        zone.attach_text(spec.name);
+        // What it allocates is the scheduler's, outside every window of the probe.
+        let zone = crate::probe::outside(|| {
+            let zone = t3dd_profiling::cpu_zone!("task.exclusive");
+            zone.attach_text(spec.name);
+            zone
+        });
+        // Timed only while `task.node_timing` is on: two reads of the clock, none otherwise.
+        let began = self
+            .tunables
+            .node_timing
+            .load(Ordering::Relaxed)
+            .then(|| self.shared.clock.now());
         let has_input = self.state.run.port.load(Ordering::Relaxed) != NO_PORT;
         #[cfg(feature = "allocation-probe")]
         let probed = crate::probe::open();
@@ -1538,8 +1555,12 @@ impl<'a> Exec<'a> {
         };
         #[cfg(feature = "allocation-probe")]
         crate::probe::close(probed, spec.name);
-        // The zone covers the task alone, not what its outcome asks.
-        drop(zone);
+        // The zone and the time cover the task alone, not what its outcome asks.
+        crate::probe::outside(|| drop(zone));
+        if let (Some(began), Some(state)) = (began, body.state.get(node as usize)) {
+            let took = self.shared.clock.now().saturating_since(began);
+            state.run_ns.fetch_add(took.0, Ordering::Relaxed);
+        }
         let is_final = body.final_node == Some(node);
         let outcome = match result {
             None => {
@@ -1632,9 +1653,25 @@ impl<'a> Exec<'a> {
         }
         let mut batches = 0_u32;
         let mut overruns = 0_u32;
+        // The plan and the time of each node in this run, kept for `task.graph.get`: written
+        // here, once per node and per run, read off the frame.
+        let timing = self.tunables.node_timing.load(Ordering::Relaxed);
         for state in body.state.iter() {
-            batches = batches.saturating_add(state.batches.swap(0, Ordering::Relaxed));
+            let ran = state.batches.swap(0, Ordering::Relaxed);
+            batches = batches.saturating_add(ran);
             overruns = overruns.saturating_add(state.overruns_run.swap(0, Ordering::Relaxed));
+            state.last_batches.store(ran, Ordering::Relaxed);
+            if timing {
+                let took = state.run_ns.swap(0, Ordering::Relaxed);
+                state
+                    .last_ns
+                    .store(took.min(NOT_TIMED - 1), Ordering::Relaxed);
+            } else if state.last_ns.load(Ordering::Relaxed) != NOT_TIMED {
+                // Turned off: what a run timed in part summed is dropped, never added to the
+                // next one.
+                state.run_ns.store(0, Ordering::Relaxed);
+                state.last_ns.store(NOT_TIMED, Ordering::Relaxed);
+            }
         }
         let report = RunReport {
             steps,
