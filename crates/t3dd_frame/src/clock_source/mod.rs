@@ -23,6 +23,12 @@ use t3dd_tasks::{
 use crate::conductor::WakeHandle;
 use crate::track::FrameError;
 
+/// Fixed (structure): the beats the ring of a source holds for each period of its delay of
+/// loss (`frame.clock.external_timeout_periods`, `frame.md` amendment 8 point 8): the window
+/// the source writes and the window the conductor reads, so that a source that beats
+/// through a whole delay of loss never finds the ring full.
+const BEATS_PER_TIMEOUT_PERIOD: usize = 2;
+
 /// A beat of an external source: the monotonic instant it came at and, when the source
 /// knows them, the number of its image, its time code (in the format the source declares),
 /// a wall time, and the instant the image is to be shown at.
@@ -157,7 +163,7 @@ impl ExternalClockFeed {
         let timeout_ns = u64::try_from(cadence.instant_ns(u64::from(periods))).unwrap_or(u64::MAX);
         let capacity = usize::try_from(periods)
             .ok()
-            .and_then(|periods| periods.checked_mul(2))
+            .and_then(|periods| periods.checked_mul(BEATS_PER_TIMEOUT_PERIOD))
             .and_then(NonZeroUsize::new)
             .unwrap_or(NonZeroUsize::MIN);
         let (mut producer, ticks) = SpscRing::new(capacity);

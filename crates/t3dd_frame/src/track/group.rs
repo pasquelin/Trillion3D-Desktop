@@ -11,9 +11,9 @@ use t3dd_ecs::World;
 
 use super::FrameError;
 
-/// The most tracks a group holds: the two tracks of a pair, the form of the pair in this
-/// work package (one authority, one mirror, §3.15). A constant of format, not a setting:
-/// more tracks come with predicting tracks, not with a number.
+/// Fixed (format): the most tracks a group holds, the two tracks of a pair, the form of the
+/// pair in this work package (one authority, one mirror, §3.15). Not a setting: more tracks
+/// come with predicting tracks, not with a number.
 pub const GROUP_TRACKS: usize = 2;
 
 /// The check a group runs before it resumes, on the worlds of its tracks, all paused at

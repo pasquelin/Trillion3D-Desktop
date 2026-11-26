@@ -1,13 +1,9 @@
 //! Catching up and dropping time: how many steps a lot holds, how much lag a track
 //! tolerates before it drops time, and the plan of a lot (`docs/design/frame.md` §3.6).
 
-use t3dd_base::{Rate, TickIndex};
+use t3dd_base::{MS_PER_SECOND, Rate, TickIndex};
 
 use super::anchor::{RateAnchor, SimClock, SimInstant, SimStep, tick_start};
-
-/// Milliseconds in a second: a unit, for the durations of the settings given in
-/// milliseconds.
-const MS_PER_SECOND: u64 = 1_000;
 
 /// The lots of catching up a track may lag before it drops time: the `auto` rule of
 /// `frame.sim.max_backlog_ticks`, two lots (§3.6, §9). A rule of the design, written once.

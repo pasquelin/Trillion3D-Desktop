@@ -12,6 +12,12 @@ use std::collections::VecDeque;
 use t3dd_base::{Nanos, TickIndex};
 use t3dd_settings::{PublishTarget, TrackDelta};
 
+/// Fixed (structure): the places of a list of returns for each place of a mailbox, the
+/// double buffer of `frame.md` amendment 7 point 3: one mailbox filling while the buffers of
+/// the one before are on their way back, so that the list is never full. Its half is the
+/// back-pressure: a list more than half full holds the main track's service lot back.
+pub(crate) const RETURNS_PER_MAILBOX_SLOT: usize = 2;
+
 /// Room for `total` values in all in `values` (`frame.md` amendment 9, point 4): the one rule
 /// of every reservation of the conductor, made when a track or a stage is added, off the
 /// steady state. `reserve_exact` counts from the length, so the room asked is what lacks.
@@ -157,7 +163,7 @@ impl SettingsReturns {
     /// track's service lot; one that left with such a list holds that lot back.
     #[inline]
     pub fn over_half(&self) -> bool {
-        self.applied.len() * 2 > self.capacity
+        self.applied.len() * RETURNS_PER_MAILBOX_SLOT > self.capacity
     }
 
     /// Its places.

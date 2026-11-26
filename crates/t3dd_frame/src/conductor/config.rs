@@ -1,7 +1,7 @@
 //! What the conductor reads of the settings of the domain `frame` (`docs/design/frame.md`
 //! §9), at their defaults until frame-L6 declares them and feeds their values.
 
-use t3dd_base::{NameKey, Rate};
+use t3dd_base::{NS_PER_MS, NameKey, Rate};
 
 use crate::clock::{
     CatchupLimits, ClockMode, ClockSettings, SimSpeed, VariableBounds, lockstep_substeps,
@@ -11,9 +11,6 @@ use crate::clock::{
 /// The bounds of `frame.wait.helper_slice_ms` (§9, amendment 9 point 15), until frame-L6
 /// declares them.
 const HELPER_SLICE_MS: (u32, u32) = (1, 1_000);
-
-/// Nanoseconds in a millisecond: a unit, for the settings counted in milliseconds.
-const NS_PER_MS: u64 = 1_000_000;
 
 /// How the conductor is driven (§3.17 point 9).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -67,8 +64,8 @@ pub struct FrameSettings {
     pub phase_master: NameKey,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,
-    /// The wakes over which the precision of the wait is measured: a setting the design
-    /// does not declare yet (frame-L2's report), at the value given here.
+    /// `frame.wait.precision_window` (amendment 8, point 8): the wakes over which the
+    /// precision of the wait is measured, the window a host gives the waiter it builds.
     pub wait_precision_window: usize,
     /// `frame.wait.helper_slice_ms` (amendment 9, point 15): under Windows and Xbox, the
     /// longest sleep of a helper of the wait, the stop read between two; 1 to 1 000.

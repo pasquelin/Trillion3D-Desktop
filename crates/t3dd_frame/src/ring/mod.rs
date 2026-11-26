@@ -31,8 +31,9 @@ use std::collections::VecDeque;
 
 use t3dd_base::{TickIndex, TrackId};
 
-/// The fewest slots of a ring: one in a lot of steps, one published for the output. With
-/// fewer, every lot would wait for an image to give its slot back.
+/// Fixed (structure): the fewest slots of a ring, one in a lot of steps, one published for
+/// the output. With fewer, every lot would wait for an image to give its slot back. The
+/// lower bound of `frame.pipeline.slots` names it.
 pub const MIN_RING_SLOTS: usize = 2;
 
 /// A slot of frame: the steps it holds and the index of their segments.

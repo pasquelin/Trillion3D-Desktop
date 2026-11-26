@@ -6,16 +6,17 @@ use t3dd_base::{Nanos, TickIndex};
 
 use super::anchor::SimInstant;
 
-/// The fixed-point unit of a speed: one is `2³²` units. A speed keeps 32 bits after the
-/// point (about 2·10⁻¹⁰), so the slowest bound of `frame.time_scale`, 0.001, is kept to
-/// 2.3·10⁻⁷ of itself. Written once: the precision of a stored number, not a behaviour.
+/// Fixed (structure): the fixed-point unit of a speed: one is `2³²` units. A speed keeps 32
+/// bits after the point (about 2·10⁻¹⁰), so the slowest bound of `frame.time_scale`, 0.001,
+/// is kept to 2.3·10⁻⁷ of itself. Written once: the precision of a stored number, not a
+/// behaviour.
 const SPEED_ONE_SHIFT: u32 = 32;
 
 /// One, in units of a speed.
 const SPEED_ONE: u64 = 1 << SPEED_ONE_SHIFT;
 
-/// The largest count of units a speed holds: past it, the products of `sim_span` and
-/// `real_span` could pass 128 bits.
+/// Fixed (structure): the largest count of units a speed holds: past it, the products of
+/// `sim_span` and `real_span` could pass 128 bits.
 const SPEED_MAX_UNITS: u64 = 1 << 62;
 
 /// How fast simulated time runs against real time: the value of `frame.time_scale`. It

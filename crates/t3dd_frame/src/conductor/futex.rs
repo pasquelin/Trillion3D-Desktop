@@ -14,14 +14,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use rustix::thread::futex;
 use rustix::thread::{Nsecs, Secs, Timespec};
 use rustix::time::{ClockId, clock_gettime};
-use t3dd_base::{MonotonicClock, Nanos};
+use t3dd_base::{MonotonicClock, NS_PER_SECOND, Nanos};
 
 use super::waiter::{
     ConductorWaiter, LatenessWindow, WaitMethod, WaitPrecision, WakeCause, WakeHandle,
 };
-
-/// Nanoseconds in a second: a unit, to split an instant of the system clock.
-const NS_PER_SECOND: u128 = 1_000_000_000;
 
 /// The word a futex wait sleeps on: a count of wakes, and whether the conductor sleeps, so
 /// that a wake costs a system call only when it does.
@@ -74,12 +71,13 @@ impl FutexDeadlineWaiter {
 
 /// The instant `delay_ns` after `system`, an instant of the system's monotonic clock.
 fn system_after(system: &Timespec, delay_ns: u64) -> Timespec {
-    let present = u128::try_from(system.tv_sec).unwrap_or(0) * NS_PER_SECOND
+    let second = u128::from(NS_PER_SECOND);
+    let present = u128::try_from(system.tv_sec).unwrap_or(0) * second
         + u128::try_from(system.tv_nsec).unwrap_or(0);
     let at = present + u128::from(delay_ns);
     Timespec {
-        tv_sec: Secs::try_from(at / NS_PER_SECOND).unwrap_or(Secs::MAX),
-        tv_nsec: Nsecs::try_from(at % NS_PER_SECOND).unwrap_or(0),
+        tv_sec: Secs::try_from(at / second).unwrap_or(Secs::MAX),
+        tv_nsec: Nsecs::try_from(at % second).unwrap_or(0),
     }
 }
 

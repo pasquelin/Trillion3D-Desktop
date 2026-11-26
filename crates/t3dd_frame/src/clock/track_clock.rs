@@ -4,9 +4,9 @@
 
 use core::num::NonZeroU32;
 
-use t3dd_base::{Nanos, Rate, TickIndex};
+use t3dd_base::{NS_PER_SECOND, Nanos, Rate, TickIndex};
 
-use super::anchor::{NS_PER_SECOND, RateAnchor, SimInstant, SimStep, tick_at, tick_start};
+use super::anchor::{RateAnchor, SimInstant, SimStep, nearest_quotient, tick_at, tick_start};
 use super::catchup::{CatchupLimits, DropCause, DropTotals, LotPlan, TimeDropped};
 use super::real::{RealAnchor, SimSpeed};
 
@@ -535,7 +535,7 @@ impl TrackClock {
 pub fn lockstep_substeps(project: Rate, output: Rate) -> u32 {
     let above = u128::from(project.num()) * u128::from(output.den());
     let below = u128::from(project.den()) * u128::from(output.num());
-    u32::try_from((2 * above + below) / (2 * below))
+    u32::try_from(nearest_quotient(above, below))
         .unwrap_or(u32::MAX)
         .max(1)
 }
