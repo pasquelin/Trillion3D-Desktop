@@ -144,6 +144,8 @@ pub(crate) struct ComponentOps {
     pub(crate) group_type: Option<fn() -> TypeId>,
     /// The key of order of a payload, for an ordered link.
     pub(crate) order_of: Option<fn(&dyn Any) -> Option<u32>>,
+    /// The type the key of order is read in, to check it is the type itself.
+    pub(crate) order_type: Option<fn() -> TypeId>,
 }
 
 /// The declaration of a type of component (docs/design/ecs.md §3.4): its reflection, where
@@ -279,6 +281,7 @@ impl ComponentDecl {
     ) -> Self {
         let mut ops = self.ops;
         ops.order_of = Some(order_key_of::<T>);
+        ops.order_type = Some(TypeId::of::<T>);
         Self {
             relation: Some(RelationDecl {
                 targets,
@@ -358,6 +361,7 @@ const fn ops_of<T: Reflected>(
         group_of: None,
         group_type: None,
         order_of: None,
+        order_type: None,
     }
 }
 

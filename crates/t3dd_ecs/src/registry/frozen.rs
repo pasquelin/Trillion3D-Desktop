@@ -231,6 +231,15 @@ fn check_declaration(module: &'static str, decl: &'static ComponentDecl) -> Resu
         if !relation.ordered && keyed {
             return refused("a link with a key of order is ordered: its declaration must say so");
         }
+        // A key read in a value of another type is never found in the payload: the sources
+        // would keep the order of their links, in silence.
+        let own_type = decl
+            .ops()
+            .order_type
+            .is_none_or(|order_type| order_type() == (decl.ops().type_id)());
+        if !own_type {
+            return refused("the key of order must be the type of the component itself");
+        }
     }
     if decl.group_key {
         if !dense {

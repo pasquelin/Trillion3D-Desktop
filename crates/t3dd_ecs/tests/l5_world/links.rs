@@ -228,17 +228,99 @@ static RANK_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
     components: &[<Ranked as t3dd_ecs::Component>::DECL],
 };
 
-#[test]
-fn an_ordered_link_without_a_key_of_order_is_refused_at_the_freeze() -> Outcome {
-    let refused = crate::support::types_of(&[&RANK_TYPES]).err();
+/// A link whose key of order is read in a value of another type: the key would never be
+/// found in its payload.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "borrow.borrowed")]
+pub struct Borrowed;
+
+impl t3dd_ecs::Component for Borrowed {
+    const DECL: &'static t3dd_ecs::ComponentDecl =
+        &t3dd_ecs::ComponentDecl::of_cloneable::<Borrowed>().with_ordered_relation::<ChildOf>(
+            t3dd_ecs::RelationTargets::One,
+            t3dd_ecs::OnTargetDestroyed::Remove,
+        );
+}
+
+/// The module `borrow`.
+static BORROW_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
+    module: "borrow",
+    components: &[<Borrowed as t3dd_ecs::Component>::DECL],
+};
+
+/// A link given a key of order, then said not ordered by hand.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, t3dd_reflect::Reflect)]
+#[reflect(name = "unsaid.unsaid")]
+pub struct Unsaid {
+    /// The key of order.
+    pub order: u32,
+}
+
+impl t3dd_ecs::RelationOrder for Unsaid {
+    fn order_key(&self) -> u32 {
+        self.order
+    }
+}
+
+impl t3dd_ecs::Component for Unsaid {
+    const DECL: &'static t3dd_ecs::ComponentDecl =
+        &t3dd_ecs::ComponentDecl::of_cloneable::<Unsaid>()
+            .with_ordered_relation::<Unsaid>(
+                t3dd_ecs::RelationTargets::Many,
+                t3dd_ecs::OnTargetDestroyed::Remove,
+            )
+            .with_relation(t3dd_ecs::RelationDecl {
+                targets: t3dd_ecs::RelationTargets::Many,
+                on_target_destroyed: t3dd_ecs::OnTargetDestroyed::Remove,
+                ordered: false,
+            });
+}
+
+/// The module `unsaid`.
+static UNSAID_TYPES: t3dd_ecs::ComponentSet = t3dd_ecs::ComponentSet {
+    module: "unsaid",
+    components: &[<Unsaid as t3dd_ecs::Component>::DECL],
+};
+
+/// The type and the reason of the refusal of the types of `set` at the freeze, checked to
+/// carry the declared code of a refused declaration.
+fn refused_at_the_freeze(
+    set: &'static t3dd_ecs::ComponentSet,
+) -> Result<(&'static str, &'static str), Box<dyn std::error::Error>> {
+    let refused = crate::support::types_of(&[set]).err();
     let Some(EcsError::DeclarationRefused { ty, reason }) = refused else {
         return Err(format!("not refused: {refused:?}").into());
     };
-    assert_eq!(ty, "rank.ranked");
-    assert!(reason.contains("with_ordered_relation"), "{reason}");
     assert_eq!(
         t3dd_base::HasErrorCode::code(&EcsError::DeclarationRefused { ty, reason }),
         t3dd_ecs::codes::DECLARATION_REFUSED
     );
+    Ok((ty, reason))
+}
+
+#[test]
+fn an_ordered_link_without_a_key_of_order_is_refused_at_the_freeze() -> Outcome {
+    let (ty, reason) = refused_at_the_freeze(&RANK_TYPES)?;
+    assert_eq!(ty, "rank.ranked");
+    assert!(reason.contains("with_ordered_relation"), "{reason}");
+    Ok(())
+}
+
+#[test]
+fn a_key_of_order_of_another_type_is_refused_at_the_freeze() -> Outcome {
+    let (ty, reason) = refused_at_the_freeze(&BORROW_TYPES)?;
+    assert_eq!(ty, "borrow.borrowed");
+    assert!(
+        reason.contains("the type of the component itself"),
+        "{reason}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_key_of_order_on_a_link_not_said_ordered_is_refused_at_the_freeze() -> Outcome {
+    let (ty, reason) = refused_at_the_freeze(&UNSAID_TYPES)?;
+    assert_eq!(ty, "unsaid.unsaid");
+    assert!(reason.contains("its declaration must say so"), "{reason}");
     Ok(())
 }

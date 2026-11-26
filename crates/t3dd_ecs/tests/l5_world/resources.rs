@@ -303,6 +303,12 @@ pub struct GameSettings {
     #[setting(default = 4, machine = none, origin = "reasoning: a value of a test",
               scope = track, sources = "project, session", writer = player)]
     pub lanes: u8,
+    /// A banner: a text, whose copy moves the new text in and the old one out.
+    #[reflect(length(1..=32))]
+    #[setting(default = String::from("start"), machine = none,
+              origin = "reasoning: a value of a test", scope = track,
+              sources = "project, session", writer = player)]
+    pub banner: String,
 }
 
 /// Other settings of the module `game`, not changed by the test.
@@ -526,25 +532,32 @@ fn settings_copies_allocate_nothing() -> Outcome {
     let track = TrackId::from_raw(0);
     let mut world = world(4096)?;
     world.install_settings(registry.track_born(track, None, None))?;
-    // A version of the settings for the track: made by the registry, off the world.
-    let mut delta_of = |lanes: u64| -> Result<_, Box<dyn std::error::Error>> {
+    // A version of the settings for the track, a count and a text: made by the registry, off
+    // the world.
+    let mut delta_of = |lanes: u64, banner: &str| -> Result<_, Box<dyn std::error::Error>> {
         let mut batch = SettingsBatch::new();
         let mut out = VersionOut::new();
-        batch.push(
-            1,
-            SettingsEntry::Write(WriteRequest {
-                target: SettingTarget::Ref(
-                    SettingRef {
-                        set: GameSettings::DECL,
-                        field: FieldIndex(0),
-                    },
-                    Address::Track(TrackName::Id(track)),
-                ),
-                value: EntryValue::Value(SettingValue::Unsigned(lanes)),
-                source: Source::Session,
-                dry_run: false,
-            }),
-        );
+        let values = [
+            (FieldIndex(0), SettingValue::Unsigned(lanes)),
+            (FieldIndex(1), SettingValue::Text(Box::from(banner))),
+        ];
+        for (field, value) in values {
+            batch.push(
+                1,
+                SettingsEntry::Write(WriteRequest {
+                    target: SettingTarget::Ref(
+                        SettingRef {
+                            set: GameSettings::DECL,
+                            field,
+                        },
+                        Address::Track(TrackName::Id(track)),
+                    ),
+                    value: EntryValue::Value(value),
+                    source: Source::Session,
+                    dry_run: false,
+                }),
+            );
+        }
         let mut version = registry
             .apply_batch(&mut batch, &mut out)
             .ok_or("no version")?;
@@ -554,24 +567,30 @@ fn settings_copies_allocate_nothing() -> Outcome {
     };
     let mut base = 10;
     // Warm up, then the copy at step 1c, measured.
-    for lanes in [5, 6, 7] {
-        let mut delta = delta_of(lanes)?;
+    for (lanes, banner) in [(5, "five"), (6, "six"), (7, "seven")] {
+        let mut delta = delta_of(lanes, banner)?;
         world.open_step(step(base))?;
         world.enter_node(WorldVersion(base + 1))?;
         world.apply_delta(&mut delta);
         world.written_in(step(base), &ran());
         base += 5;
     }
-    let mut delta = delta_of(3)?;
+    let mut delta = delta_of(3, "three")?;
     world.open_step(step(base))?;
     world.enter_node(WorldVersion(base + 1))?;
     let allocations = allocation_counter::measure(|| world.apply_delta(&mut delta)).count_total;
     world.written_in(step(base), &ran());
     assert_eq!(allocations, 0);
-    let mut lanes = SettingValue::Unsigned(0);
+    let mut copied = (SettingValue::Unsigned(0), SettingValue::Empty);
     world.with_settings(GameSettings::DECL, &mut |copy, _| {
-        lanes = copy.read(FieldIndex(0));
+        copied = (copy.read(FieldIndex(0)), copy.read(FieldIndex(1)));
     })?;
-    assert_eq!(lanes, SettingValue::Unsigned(3));
+    assert_eq!(
+        copied,
+        (
+            SettingValue::Unsigned(3),
+            SettingValue::Text(Box::from("three"))
+        )
+    );
     Ok(())
 }

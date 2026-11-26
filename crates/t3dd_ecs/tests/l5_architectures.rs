@@ -195,7 +195,7 @@ fn mix(value: u64) -> u32 {
     u32::try_from(x & u64::from(u32::MAX)).unwrap_or(0)
 }
 
-/// A fraction in [0, 1) the same on every machine, drawn from `seed`.
+/// A fraction in [0, 1] the same on every machine, drawn from `seed`.
 fn fraction(seed: u64) -> f64 {
     f64::from(mix(seed)) / f64::from(u32::MAX)
 }
@@ -355,6 +355,11 @@ fn a_hundred_steps_of_the_maths_of_t3dd_math_give_the_fingerprints_of_reference(
             }
         }
     }
+    // The first fingerprint apart is told first: the component and the step, whatever else
+    // differs.
+    if let Some(apart) = first_apart {
+        return Err(format!("{apart}\nthe fingerprints of this build:\n{table}").into());
+    }
     // The world lived: bodies came, and some went.
     census.live_into(&mut live)?;
     let alive = u64::try_from(live.len())?;
@@ -363,9 +368,6 @@ fn a_hundred_steps_of_the_maths_of_t3dd_math_give_the_fingerprints_of_reference(
         alive > 10 && alive < made,
         "{alive} bodies alive of {made} made"
     );
-    if let Some(apart) = first_apart {
-        return Err(format!("{apart}\nthe fingerprints of this build:\n{table}").into());
-    }
     assert_eq!(
         references.len(),
         compared,
