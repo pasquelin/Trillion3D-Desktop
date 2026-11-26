@@ -183,8 +183,14 @@ fn collect(items: &[Item], elements: &mut BTreeSet<String>) {
 /// of tokens of Rust (a delimiter left open) is an error.
 pub fn identifiers_of(text: &str) -> std::result::Result<BTreeSet<String>, proc_macro2::LexError> {
     let mut found = BTreeSet::new();
-    collect_identifiers(text.parse::<proc_macro2::TokenStream>()?, &mut found);
-    Ok(found)
+    let read = text
+        .parse::<proc_macro2::TokenStream>()
+        .map(|stream| collect_identifiers(stream, &mut found));
+    // Every token read is gone: the copy of the text, and of its starts of lines, that
+    // `proc-macro2` keeps on this thread for the positions is let go, so that reading many
+    // files does not keep them all.
+    proc_macro2::extra::invalidate_current_thread_spans();
+    read.map(|()| found)
 }
 
 /// Collects the identifiers of `stream`, and of every group it holds.

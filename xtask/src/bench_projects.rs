@@ -773,6 +773,27 @@ mod tests {
         Ok(())
     }
 
+    /// A project whose manifest is not TOML fails, and says so (review of LT4, zone D).
+    #[test]
+    fn a_project_whose_manifest_is_not_toml_fails() -> Result<()> {
+        let root = TemporaryDirectory::create("bench-not-toml")?;
+        root.write("bench/broken/Cargo.toml", "[package\nname = \"broken\"\n")?;
+        root.write(
+            "bench/broken/src/main.rs",
+            "//! A project.\n\nfn main() {}\n",
+        )?;
+        match outcome_of(&root, "broken")? {
+            Outcome::Failed(why) => {
+                assert!(
+                    why.iter().any(|w| w.starts_with("manifest: not TOML")),
+                    "{why:?}"
+                );
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        Ok(())
+    }
+
     #[test]
     fn lists_the_projects_but_the_member_and_the_results() -> Result<()> {
         let root = TemporaryDirectory::create("bench-projects")?;

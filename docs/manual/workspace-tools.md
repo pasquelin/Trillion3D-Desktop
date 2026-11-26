@@ -555,7 +555,9 @@ no step of the workspace reaches them. `dev.bench.check` checks each one, or tho
 checked with its workspace, not once more on its own: its lints are read from its manifest
 and refused as a project's would be, and the refusal names the member. For each project:
 
-1. its format (`cargo fmt --check`);
+1. its format (`cargo fmt --check`), and its manifest read as TOML: a manifest that is not
+   TOML fails the project (`manifest: not TOML`, with the line), and nothing else of it is
+   checked;
 2. the lints its manifest declares, since a project outside the workspace does not inherit
    them. Refused: a `[lints.cargo]` table without `unused_dependencies = "deny"`
    (`bench-lint-missing`), and a lint of `[lints.rust]` or `[lints.clippy]` less strict than
@@ -930,9 +932,11 @@ line when the finding has one, what is wrong, and its identifier between bracket
 their counts, and the `findings`, each with `section`, `severity`, `kind`, `file`, `line` (0
 when it has none) and `message`. The command `dev.conformity.check` answers the same
 findings in its envelope, `errors` and `warnings` apart, and fails with
-`dev.conformity.violations` when there is an error. When the check cannot run (no repository
-of git holds the current folder, git is missing), `--json` writes an object `failed` with its
-`message`, beside `format`.
+`dev.conformity.violations` when there is an error. It fails with `dev.conformity.read_failed`
+when the check cannot list the files, or when it stopped on a defect of the tool (a
+`check-defect` in the result): the tool, not the repository, is then at fault. When the check
+cannot run (no repository of git holds the current folder, git is missing), `--json` writes an
+object `failed` with its `message`, beside `format`.
 
 | Exit status | Meaning |
 |-------------|---------|
@@ -1015,10 +1019,11 @@ text is the template `tools/conformity/templates/crate-map.md`: change the templ
 map. The file is written only when it differs, through a file beside it renamed over it, so it
 is never left half written; the version it replaces stays in the history of git. The command
 answers `unchanged` when the map was already up to date. The work packages are those of the
-briefs of the plan that git follows, `docs/plan/P<number><letters>-….md`, in the order of their numbers, then
-of their letters: a work package added to the plan needs no change of the generator. A work
-package without a brief, or a layer outside the six, is refused. The heading of each layer is one constant,
-which the check of the crate graph reads too.
+briefs of the plan that git follows, `docs/plan/P<number><letters>-….md`, in the order of their
+numbers, then of their letters: a work package added to the plan needs no change of the
+generator. A work package without a brief, or a layer outside the six, is refused. The heading
+of each layer is one constant, which the check of the crate graph reads too. When the map cannot
+be made or written, the command fails with `dev.crate_map.generate_failed`.
 
 ## Write the index of the specs: `dev.spec_index.generate`
 
@@ -1033,7 +1038,8 @@ assertions to check and its words; the defects that cite each default D1 to D16;
 serious defects of the specs of P1. The specs it lists, in their order, are those of
 `tools/conformity/templates/spec-order.txt`; its fixed texts are the templates `spec-index.md`
 and `spec-head.md` beside it. A spec of the list that is absent is refused. Each file is written
-only when it differs, as the map is.
+only when it differs, as the map is. When the index or the head cannot be made or written, the
+command fails with `dev.spec_index.generate_failed`.
 
 ## Run every check: `tools/check.sh`
 

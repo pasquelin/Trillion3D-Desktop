@@ -68,16 +68,62 @@ pub struct Exposed {
     pub file: String,
     /// The item, as `fn name`, `struct Name`, `impl …`.
     pub item: String,
-    /// The line the item starts on, from 1 (`proc-macro2` keeps the positions, its option
-    /// `span-locations`: docs/design/workspace.md, amendment 15).
+    /// The line of the signature, from 1: that of its keyword, past its documentation and its
+    /// attributes (`proc-macro2` keeps the positions, its option `span-locations`:
+    /// docs/design/workspace.md, amendment 15).
     pub line: u32,
     /// The library named.
     pub library: String,
 }
 
-/// The line, from 1, an element of the source starts on.
+/// The line, from 1, an element of the source starts on: its first token, which may be its
+/// documentation or an attribute.
 fn line_of(element: &impl Spanned) -> u32 {
-    u32::try_from(element.span().start().line).unwrap_or(u32::MAX)
+    line_at(element.span())
+}
+
+/// The line, from 1, a token starts on.
+fn line_at(span: proc_macro2::Span) -> u32 {
+    u32::try_from(span.start().line).unwrap_or(u32::MAX)
+}
+
+/// The line of the signature of `item`: that of its keyword (`fn`, `struct`, `impl`…), past its
+/// documentation and its attributes; its first token for an item without a keyword.
+fn item_line(item: &Item) -> u32 {
+    match item {
+        Item::Fn(function) => line_at(function.sig.fn_token.span),
+        Item::Struct(structure) => line_at(structure.struct_token.span),
+        Item::Union(union) => line_at(union.union_token.span),
+        Item::Enum(enumeration) => line_at(enumeration.enum_token.span),
+        Item::Type(alias) => line_at(alias.type_token.span),
+        Item::Trait(definition) => line_at(definition.trait_token.span),
+        Item::Impl(implementation) => line_at(implementation.impl_token.span),
+        Item::Use(used) => line_at(used.use_token.span),
+        Item::Const(constant) => line_at(constant.const_token.span),
+        Item::Static(value) => line_at(value.static_token.span),
+        Item::Mod(module) => line_at(module.mod_token.span),
+        other => line_of(other),
+    }
+}
+
+/// The line of the signature of an item of a trait: that of its keyword.
+fn trait_item_line(item: &syn::TraitItem) -> u32 {
+    match item {
+        syn::TraitItem::Fn(method) => line_at(method.sig.fn_token.span),
+        syn::TraitItem::Type(associated) => line_at(associated.type_token.span),
+        syn::TraitItem::Const(constant) => line_at(constant.const_token.span),
+        other => line_of(other),
+    }
+}
+
+/// The line of the signature of an item of an implementation: that of its keyword.
+fn impl_item_line(item: &syn::ImplItem) -> u32 {
+    match item {
+        syn::ImplItem::Fn(method) => line_at(method.sig.fn_token.span),
+        syn::ImplItem::Type(associated) => line_at(associated.type_token.span),
+        syn::ImplItem::Const(constant) => line_at(constant.const_token.span),
+        other => line_of(other),
+    }
 }
 
 /// What the check read and found.
@@ -91,6 +137,16 @@ pub struct MathApiReport {
 
 /// Checks the source of the maths crate under `source`.
 pub fn check(source: &Path) -> Result<MathApiReport> {
+    let report = check_files(source);
+    // Every token read is gone: the copy of each file, and of its starts of lines, that
+    // `proc-macro2` keeps on this thread for the positions is let go, so that a process that
+    // checks many times does not keep them all.
+    proc_macro2::extra::invalidate_current_thread_spans();
+    report
+}
+
+/// Reads and checks each file of Rust under `source`.
+fn check_files(source: &Path) -> Result<MathApiReport> {
     let mut report = MathApiReport::default();
     let mut parsed_files = Vec::new();
     for file in rust_files(source)? {
@@ -429,7 +485,7 @@ impl Reader<'_> {
     }
 
     fn item(&mut self, item: &Item) {
-        self.line = line_of(item);
+        self.line = item_line(item);
         match item {
             Item::Fn(function) if public(&function.vis) && !for_tests(&function.attrs) => {
                 let name = format!("fn {}", function.sig.ident);
@@ -517,7 +573,7 @@ impl Reader<'_> {
         self.generics(&definition.generics, &mut found);
         self.record(found, &name);
         for inner in &definition.items {
-            self.line = line_of(inner);
+            self.line = trait_item_line(inner);
             match inner {
                 syn::TraitItem::Fn(method) if !for_tests(&method.attrs) => {
                     let item = format!("fn {}::{}", definition.ident, method.sig.ident);
@@ -567,7 +623,7 @@ impl Reader<'_> {
         }
         let inherent = implementation.trait_.is_none();
         for inner in &implementation.items {
-            self.line = line_of(inner);
+            self.line = impl_item_line(inner);
             match inner {
                 syn::ImplItem::Fn(method)
                     if (!inherent || public(&method.vis)) && !for_tests(&method.attrs) =>
@@ -629,6 +685,50 @@ mod tests {
             .map(|exposed| (exposed.item, exposed.line))
             .collect();
         assert_eq!(lines, [("fn one".to_owned(), 3), ("fn two".to_owned(), 5)]);
+        Ok(())
+    }
+
+    /// A documented signature, with attributes, says the line of its keyword, not of its first
+    /// line of documentation (review of LT4, zone D, F1).
+    #[test]
+    fn a_documented_signature_says_the_line_of_its_keyword() -> Result<()> {
+        let directory = TemporaryDirectory::create("math-api-documented")?;
+        directory.write(
+            "lib.rs",
+            "/// A struct.\n\
+             pub struct Mine;\n\n\
+             /// One.\n\
+             ///\n\
+             /// More.\n\
+             #[inline]\n\
+             pub fn one() -> glam::Vec3 { glam::Vec3::ZERO }\n\
+             impl Mine {\n\
+             \x20   /// Two.\n\
+             \x20   #[must_use]\n\
+             \x20   pub fn two(&self) -> wide::f32x4 { wide::f32x4::ZERO }\n\
+             }\n\
+             /// Three.\n\
+             pub trait Third {\n\
+             \x20   /// Four.\n\
+             \x20   fn four(&self) -> glam::Vec2;\n\
+             }\n\
+             /// Five.\n\
+             pub struct Five(pub glam::Vec4);\n",
+        )?;
+        let lines: Vec<(String, u32)> = check(directory.path())?
+            .exposed
+            .into_iter()
+            .map(|exposed| (exposed.item, exposed.line))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("fn one".to_owned(), 8),
+                ("fn two".to_owned(), 12),
+                ("fn Third::four".to_owned(), 17),
+                ("struct Five".to_owned(), 20),
+            ]
+        );
         Ok(())
     }
 

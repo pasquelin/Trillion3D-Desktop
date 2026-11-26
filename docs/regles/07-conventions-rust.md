@@ -16,7 +16,8 @@
   (règle n°1, DEC-018). Un nom dit ce que la chose fait. Seule exception : l'outil de
   conformité, qui doit nommer ce qu'il cherche — ses motifs de recherche et les commentaires
   qui les expliquent, dans le seul fichier `tools/conformity/src/vocabulary_patterns.rs`
-  (confirmé par le mainteneur, DEC-119).
+  (confirmé par le mainteneur, DEC-119) ; et ses gabarits (`tools/conformity/templates/`),
+  qui sont le texte des documents de développement qu'ils produisent.
 - Les termes génériques du métier sont permis : ils n'appartiennent à personne.
 - **Rien en dur.** Aucun nombre littéral nu sur une valeur de comportement, de qualité, de
   coût ou de limite : c'est un réglage déclaré, avec un défaut (règle n°4). Les rares

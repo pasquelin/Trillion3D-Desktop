@@ -189,7 +189,8 @@ pub mod commands {
         pub VIOLATIONS = "dev.conformity.violations"
     );
     t3dd_base::error_code!(
-        /// The check could not list the files of the repository.
+        /// The check could not list the files of the repository, or stopped on a defect of the
+        /// tool on a file it left unchecked (a `check-defect` in the result).
         pub READ_FAILED = "dev.conformity.read_failed"
     );
     t3dd_base::error_code!(
@@ -211,7 +212,8 @@ pub mod commands {
     /// code (no `unsafe`, nothing that gets around the compiler, the workspace's lints in every
     /// member). Reads the files git lists; compiles nothing. Fails with
     /// `dev.conformity.violations`, each error in the result with its identifier, file and
-    /// line.
+    /// line; with `dev.conformity.read_failed` when the check cannot list the files, or stops
+    /// on a defect of the tool (a `check-defect` in the result).
     #[command(name = "dev.conformity.check", effect = observe, phase = immediate,
               scope = global, idempotent, errors(VIOLATIONS, READ_FAILED),
               example(args = r#"{"sections": ["vocabulary", "7"]}"#))]
@@ -226,7 +228,19 @@ pub mod commands {
         let report = conformity_check::check(&root, &sections)
             .map_err(|error| command_error(&failed(&error), READ_FAILED))?;
         *result = ConformityReport::of(&report);
-        if result.passed {
+        verdict(&report)
+    }
+
+    /// What the command answers for `report`, once its result is filled: a check that stopped
+    /// on a defect of the tool is a failure of the tool, which left files unchecked, never a
+    /// fault of the repository.
+    pub(crate) fn verdict(report: &conformity_check::Report) -> HandlerResult {
+        if report.defective() {
+            Err(CommandError::new(
+                READ_FAILED,
+                t3dd_base::message!("the check stopped on a defect of the tool: files are left unchecked"; hint = "the result names each file, as a check-defect"),
+            ))
+        } else if report.passed() {
             Ok(Applied::Done)
         } else {
             Err(CommandError::new(
@@ -320,5 +334,82 @@ pub mod commands {
             ),
             ..Plan::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TEMPORARY_EXTENSION, failed, write_generated};
+    use crate::error::Result;
+    use crate::test_support::TemporaryDirectory;
+
+    /// Whether a temporary file of a generator is left in the folder `folder` of `directory`.
+    fn temporary_left(directory: &TemporaryDirectory, folder: &str) -> Result<bool> {
+        let entries = std::fs::read_dir(directory.path().join(folder))
+            .map_err(crate::error::Error::io("read", directory.path()))?;
+        Ok(entries.flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(TEMPORARY_EXTENSION)
+        }))
+    }
+
+    /// The two generators, written by the writer of the commands: written when the content
+    /// changes, `unchanged` when it does not, and no temporary file left, even when the write
+    /// or the rename fails (review of LT4, zone D).
+    #[test]
+    fn the_generated_files_are_written_only_when_they_change() -> Result<()> {
+        // The root of the repository this tool lies in: the generators read its files.
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let map = conformity_check::crate_map::generate(&root).map_err(|error| failed(&error))?;
+        let [index, head] =
+            conformity_check::spec_index::generate(&root).map_err(|error| failed(&error))?;
+        let files = [(conformity_check::crate_map::CRATE_MAP, map), index, head];
+        let directory = TemporaryDirectory::create("generated")?;
+        for (path, _) in &files {
+            directory.write(path, "former\n")?;
+        }
+        let first = write_generated(directory.path(), &files)?;
+        assert_eq!(first.written.len(), 3);
+        assert!(first.unchanged.is_empty());
+        let second = write_generated(directory.path(), &files)?;
+        assert!(second.written.is_empty());
+        assert_eq!(second.unchanged.len(), 3);
+        for (path, text) in &files {
+            assert_eq!(&directory.read(path)?, text);
+        }
+        assert!(!temporary_left(&directory, "docs/specs")?);
+        // A write that cannot be made (no folder), or a rename over a folder, leaves nothing.
+        assert!(write_generated(directory.path(), &[("absent/a.md", "x".to_owned())]).is_err());
+        std::fs::create_dir_all(directory.path().join("docs/folder.md/inner"))
+            .map_err(crate::error::Error::io("create", directory.path()))?;
+        assert!(write_generated(directory.path(), &[("docs/folder.md", "x".to_owned())]).is_err());
+        assert!(!temporary_left(&directory, "docs")?);
+        Ok(())
+    }
+
+    /// A check that stopped on a defect of the tool is a failure of the tool, not a fault of
+    /// the repository (review of LT4, zone D, F2).
+    #[test]
+    fn a_defect_of_the_tool_is_no_violation() {
+        let defect = conformity_check::Finding {
+            section: conformity_check::Section::Gate,
+            severity: conformity_check::Severity::Error,
+            kind: conformity_check::CHECK_DEFECT,
+            file: "a.rs".to_owned(),
+            line: 0,
+            message: "stopped".to_owned(),
+        };
+        let report = conformity_check::Report {
+            sections: vec![conformity_check::Section::Gate],
+            files: 1,
+            findings: vec![defect],
+            fingerprints: Vec::new(),
+        };
+        let code = super::commands::verdict(&report)
+            .err()
+            .map(|error| error.code());
+        assert_eq!(code, Some(super::commands::READ_FAILED));
     }
 }
