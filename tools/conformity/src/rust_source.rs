@@ -149,11 +149,10 @@ fn walk(stream: TokenStream, content: Content, reading: &mut Reading) {
     }
     for (at, token) in tokens.iter().enumerate() {
         reading.line = line_of(token.span());
-        let next = tokens.get(at + 1);
         match token {
             TokenTree::Ident(ident) => ident_hatches(ident, &tokens, at, reading),
             TokenTree::Punct(punct) if punct.as_char() == '*' => {
-                if let Some(TokenTree::Ident(ident)) = next
+                if let Some(TokenTree::Ident(ident)) = tokens.get(at + 1)
                     && (ident == "const" || ident == "mut")
                 {
                     reading.hatch("raw-pointer", format!("a raw pointer `*{ident}`"));
@@ -162,7 +161,9 @@ fn walk(stream: TokenStream, content: Content, reading: &mut Reading) {
             TokenTree::Group(group) => {
                 let content = if is_macro_call(&tokens, at) {
                     Content::MacroCall
-                } else if let Some(line) = attribute_line(&tokens, at) {
+                } else if group.delimiter() == Delimiter::Bracket
+                    && let Some(line) = hash_line(&tokens, at)
+                {
                     // A finding of an attribute says the line of its `#`.
                     reading.line = line;
                     Content::Attribute
@@ -181,19 +182,14 @@ fn walk(stream: TokenStream, content: Content, reading: &mut Reading) {
 /// array or an index (`[…]`, `t[…]`), a negation after a keyword (`if !(…)`) is none.
 fn is_macro_call(tokens: &[TokenTree], at: usize) -> bool {
     let before = |back: usize| at.checked_sub(back).and_then(|place| tokens.get(place));
-    matches!(before(1), Some(TokenTree::Punct(bang)) if bang.as_char() == '!')
+    is_punct(before(1), '!')
         && matches!(before(2), Some(TokenTree::Ident(name)) if !is_one_of(name, &EXPRESSION_KEYWORDS))
 }
 
-/// When the group at `at` of `tokens` is an attribute, brackets after `#` or `#!`: the line of
-/// its `#`.
-fn attribute_line(tokens: &[TokenTree], at: usize) -> Option<u32> {
+/// When the token at `at` of `tokens` follows `#` or `#!`, as the brackets of an attribute do:
+/// the line of its `#`.
+fn hash_line(tokens: &[TokenTree], at: usize) -> Option<u32> {
     let before = |back: usize| at.checked_sub(back).and_then(|place| tokens.get(place));
-    let is_punct = |token: Option<&TokenTree>, wanted: char| matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == wanted);
-    if !matches!(tokens.get(at), Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Bracket)
-    {
-        return None;
-    }
     let hash = if is_punct(before(1), '#') {
         before(1)
     } else if is_punct(before(1), '!') && is_punct(before(2), '#') {
@@ -317,15 +313,19 @@ fn written(ident: &Ident) -> String {
     text
 }
 
+/// Whether `token` is the punctuation `wanted`.
+fn is_punct(token: Option<&TokenTree>, wanted: char) -> bool {
+    matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == wanted)
+}
+
 /// Whether `token` is the quote of a lifetime.
 fn is_quote(token: Option<&TokenTree>) -> bool {
-    matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == '\'')
+    is_punct(token, '\'')
 }
 
 /// Whether the two tokens are `::`.
 fn is_path_separator(first: Option<&TokenTree>, second: Option<&TokenTree>) -> bool {
-    let colon = |token: Option<&TokenTree>| matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == ':');
-    colon(first) && colon(second)
+    is_punct(first, ':') && is_punct(second, ':')
 }
 
 /// Reads one attribute, `tokens`, those between its brackets, as a meta item, when its first
