@@ -23,11 +23,11 @@ disparaître). **`commandes-L10` est fusionné** (`a20ce17b`) : 366 paires, la t
 
 | Lot | Où il en est | Suite |
 |-----|--------------|-------|
-| `ecs-L6` | arrêté avant le code par son implémenteur (branche `lot/P1-ecs-L6` à `8977b634`, sans commit) : emprunt par nœud impossible sans `unsafe`, quatre trous du design, une dizaine de fichiers hors du lot ; amendement 24 d'`ecs.md` en cours (emprunt par tâche seul, rang du nœud à la liaison, un nœud par passage, API du rechargement, place de `SameBits`, découpage en `ecs-L6a`, `L6b`, `L6c`) | relire l'amendement, relancer l'implémenteur sur `ecs-L6a` |
-| `ordonnanceur-L5` | huit tours de relecture (amendement 25 points 1 à 19) ; corrections du tour 8 faites (`c9e4d97d`) | tour 9, jusqu'à un tour propre, conformité, fusion |
-| `core-LT4` | la conformité en Rust écrite (`tools/conformity`, 0,3 s au lieu de 12 à 14 s, 233 cas ; `workspace.md` amendement 15) ; relecture complète en quatre zones : zone A relue (un trou du vocabulaire, corrigé en cours), zone B en cours, C et D à suivre ; cinq fichiers de `.claude/` nomment encore l'ancien script : accord du mainteneur à demander | zones C et D, tours, conformité, fusion |
+| `ecs-L6a`, `ecs-L6b`, `ecs-L6c` | `ecs-L6` coupé en trois (`ecs.md` amendement 24, points 1 à 13) ; `ecs-L6a` écrit, relu en zones A (systèmes), B (macros), C (requêtes et monde) et corrigé ; restent la zone D (tests, manuel) et la relecture des corrections ; `trybuild` non pris (les codes d'erreur suffisent) | relectures, conformité, fusion ; puis `ecs-L6b` (débloque `frame-L3`) |
+| `ordonnanceur-L5` | quatorze tours de relecture (amendement 25 points 1 à 20), le douzième propre ; conformité : les lectures `task.graph.get` (plan et durée par nœud) et `task.topology.get` ajoutées ; corrections du tour 14 en cours (affichage seulement) | tour propre, conformité finale, fusion |
+| `core-LT4` | la conformité en Rust (`tools/conformity`, 0,15 s au lieu de 12 à 14 s, une seule passe, 253 cas ; `workspace.md` amendement 15 points 1 à 9) ; relue en quatre zones puis six tours ; tour 6 en cours ; cinq fichiers de `.claude/` nomment encore l'ancien script : accord du mainteneur à demander à la fusion | tour propre, conformité, fusion |
 
-À faire traiter : le test `the_opening_call_cancelled_gets_no_answer_at_the_end` de `t3dd_mcp` (lot `commandes-L4`, fusionné) a échoué deux fois sous charge dans `test-all-features`, puis passé relancé : il dépend de la charge de la machine.
+Le test `the_opening_call_cancelled_gets_no_answer_at_the_end` de `t3dd_mcp` est rendu sûr (`92e7a1d3`, reprise de `commandes-L4`) : il attend la lecture de l'annulation (réponse à un `ping`) avant de libérer l'appel ; défaut du test, pas du serveur ; 600 sur 600 sous charge.
 
 Les dossiers `fr-*` sont dans le scratchpad de la session ; ils se perdent si la machine
 redémarre : dans ce cas, réécrire les diffs depuis les commits ci-dessus.
