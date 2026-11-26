@@ -54,45 +54,44 @@ pub(crate) const OPENING_BRACE_TWICE: &str = "{{";
 /// Fixed (format): a closing brace written twice in a template, which writes one.
 const CLOSING_BRACE_TWICE: &str = "}}";
 
-/// The kind of a slot, on 4 bits. A value of 128 bits takes two slots, a text one slot
-/// for its length and first bytes and as many as its bytes need; the slots after the
-/// first are `Continuation`.
-///
-/// The number of a kind, kept in the word of the kinds and in the history of the journal,
-/// is its rank in this declaration, from 0: a kind is only ever added at the end.
+/// Fixed (format): the kind of a slot, on 4 bits, by its number, which the word of the
+/// kinds and the history of the journal keep: a number never changes, and a retired one is
+/// never reused. A value of 128 bits takes two slots, a text one slot for its length and
+/// first bytes and as many as its bytes need; the slots after the first are
+/// `Continuation`.
 #[repr(u8)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ArgKind {
     /// No value: the values end here.
-    Empty,
+    Empty = 0,
     /// An unsigned integer.
-    Unsigned,
+    Unsigned = 1,
     /// A signed integer.
-    Signed,
+    Signed = 2,
     /// A real number, `f64`.
-    Float,
+    Float = 3,
     /// A boolean.
-    Bool,
+    Bool = 4,
     /// A generational handle, written `17v3`.
-    Handle,
+    Handle = 5,
     /// An interned name, by its number; its text comes from the reader's lookup.
-    Name,
+    Name = 6,
     /// A value of 128 bits, written as an `AssetId`: two slots.
-    Wide,
+    Wide = 7,
     /// A duration in nanoseconds.
-    Duration,
+    Duration = 8,
     /// An instant of the engine in nanoseconds.
-    Instant,
+    Instant = 9,
     /// The index of a step.
-    Tick,
+    Tick = 10,
     /// A text, copied.
-    Text,
+    Text = 11,
     /// The rest of the value of an earlier slot.
-    Continuation,
+    Continuation = 12,
     /// A `StableId`, written with its dash: two slots.
-    StableId,
+    StableId = 13,
     /// A real number, `f32`, kept in its own bits and written as an `f32`.
-    Float32,
+    Float32 = 14,
 }
 
 impl ArgKind {
@@ -1060,7 +1059,7 @@ mod tests {
     }
 
     /// The number of each kind is a format, kept in the history of the journal: it never
-    /// changes, whatever the declaration says.
+    /// changes.
     #[test]
     fn every_kind_keeps_its_number() {
         let numbers = [

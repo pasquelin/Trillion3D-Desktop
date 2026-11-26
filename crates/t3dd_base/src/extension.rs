@@ -4,10 +4,13 @@
 use core::fmt;
 
 use crate::error::BaseError;
-use crate::text::{LeadingZeros, read_keyword, read_number, write_ascii, write_unsigned_decimal};
+use crate::text::{
+    LeadingZeros, decimal_digits, read_keyword, read_number, write_ascii, write_unsigned_decimal,
+};
 
-/// Fixed (format): the longest text of a version, `65535.65535`.
-pub const EXTENSION_API_VERSION_TEXT_BYTES: usize = 11;
+/// Fixed (format): the longest text of a version, `65535.65535`: two numbers of 16 bits and
+/// the point between them.
+pub const EXTENSION_API_VERSION_TEXT_BYTES: usize = 2 * decimal_digits(u16::MAX as u64) + 1;
 
 /// Fixed (format): the separator of the two ends of a range.
 const RANGE_SEPARATOR: &str = "..";

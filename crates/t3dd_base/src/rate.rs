@@ -6,13 +6,15 @@ use core::num::NonZeroU32;
 
 use crate::error::BaseError;
 use crate::text::{
-    DECIMAL_BASE, LeadingZeros, parse_digits_wide, read_number, write_ascii, write_unsigned_decimal,
+    DECIMAL_BASE, LeadingZeros, decimal_digits, parse_digits_wide, read_number, write_ascii,
+    write_unsigned_decimal,
 };
 use crate::time::signed;
 use crate::units::NS_PER_SECOND;
 
-/// Fixed (format): the longest text of a rate, `4294967295/4294967295`.
-pub const RATE_TEXT_BYTES: usize = 21;
+/// Fixed (format): the longest text of a rate, `4294967295/4294967295`: two terms of 32
+/// bits and their slash.
+pub const RATE_TEXT_BYTES: usize = 2 * decimal_digits(u32::MAX as u64) + 1;
 
 /// Fixed (format): the form named by `base.text_invalid` when a rate cannot be read.
 const RATE_TEXT_FORM: &str =
@@ -26,13 +28,6 @@ pub(crate) const VIDEO_RATE_FACTOR: u32 = 1000;
 
 /// Fixed (standard): the denominator of the same family of video rates.
 pub(crate) const VIDEO_RATE_DENOMINATOR: u32 = 1001;
-
-/// Fixed (structure): the most digits a decimal rate may have before its point for a hint,
-/// so that its computation stays within 128 bits (below 10³⁴, times 2002).
-const HINT_MAX_WHOLE_DIGITS: usize = 10;
-
-/// Fixed (structure): the most digits after its point, for the same reason.
-const HINT_MAX_FRACTION_DIGITS: usize = 24;
 
 /// A rational rate: `num / den` images or steps per second (`24000/1001`, `120/1`).
 /// Always stored reduced, so two equal rates have the same form. Its period is at least
@@ -271,12 +266,10 @@ fn rounded_quotient(a: u128, b: u128) -> Option<u128> {
 /// empty side reads as 0): the whole rate when the decimal is whole (`30.0`); the video
 /// rate `whole × 1000 / 1001` that the decimal writes rounded at its own precision
 /// (`29.97`, `23.976`, `29.97002997002997`); otherwise the exact fraction of the decimal,
-/// reduced (`12.5` gives `25/2`). `None` when the decimal is too long, is zero, or no
-/// valid rate fits.
+/// reduced (`12.5` gives `25/2`). `None` when the decimal is zero, when no valid rate fits,
+/// or when it is too long for the computation: every operation is checked, and one that
+/// would pass 128 bits gives no hint.
 fn decimal_hint(whole: &str, fraction: &str) -> Option<Rate> {
-    if whole.len() > HINT_MAX_WHOLE_DIGITS || fraction.len() > HINT_MAX_FRACTION_DIGITS {
-        return None;
-    }
     let read = |part: &str| {
         if part.is_empty() {
             Some(0)
@@ -301,12 +294,10 @@ fn decimal_hint(whole: &str, fraction: &str) -> Option<Rate> {
     );
     let video_whole =
         rounded_quotient(scaled.checked_mul(denominator)?, factor.checked_mul(scale)?)?;
+    let video_num = video_whole.checked_mul(factor)?;
     if video_whole > 0
-        && rounded_quotient(
-            video_whole.checked_mul(factor)?.checked_mul(scale)?,
-            denominator,
-        )? == scaled
-        && let Ok(num) = u32::try_from(video_whole * factor)
+        && rounded_quotient(video_num.checked_mul(scale)?, denominator)? == scaled
+        && let Ok(num) = u32::try_from(video_num)
         && let Ok(rate) = Rate::new(num, VIDEO_RATE_DENOMINATOR)
     {
         return Some(rate);
@@ -598,6 +589,14 @@ mod tests {
             // Reduced in 128 bits before narrowing to 32: 2³² / 1000 = 536870912 / 125.
             ("4294967.296", Some(Rate::new(536_870_912, 125)?)),
             ("0.0", None),
+            // Thirty digits of fraction: the video rate, within what 128 bits compute.
+            (
+                "29.970029970029970029970029970030",
+                Some(Rate::new(30000, 1001)?),
+            ),
+            // Forty digits: past what 128 bits compute, no hint.
+            ("29.9700299700299700299700299700299700299700", None),
+            ("0.0000000000000000000000000000000000000001", None),
         ] {
             let error = refused(Rate::parse(text))?;
             assert_eq!(error, BaseError::RateDecimal { hint }, "{text}");

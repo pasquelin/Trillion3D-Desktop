@@ -2,14 +2,16 @@
 
 use crate::error::BaseError;
 use crate::rate::{Rate, VIDEO_RATE_DENOMINATOR, VIDEO_RATE_FACTOR};
-use crate::text::{LeadingZeros, read_number, write_padded};
+use crate::text::{LeadingZeros, decimal_digits, read_number, write_padded};
 use crate::time::{
     HOURS_PER_DAY, MINUTES_PER_HOUR, SECONDS_PER_DAY, SECONDS_PER_HOUR, SECONDS_PER_MINUTE,
 };
 
 /// Fixed (format): the longest text a `Timecode` can write, its fields at their largest
-/// values, valid or not: `255:255:255;65535` (`core.md` amendment 4 point 4).
-pub const TIMECODE_TEXT_BYTES: usize = 17;
+/// values, valid or not: `255:255:255;65535` (`core.md` amendment 4 point 4): hours,
+/// minutes and seconds of 8 bits, each with the separator after it, then images of 16 bits.
+pub const TIMECODE_TEXT_BYTES: usize =
+    3 * (decimal_digits(u8::MAX as u64) + 1) + FRAME_FIELD_MAX_DIGITS;
 
 /// Fixed (format): the form named by `base.text_invalid` when a time code cannot be read.
 const TIMECODE_TEXT_FORM: &str = "a time code, `hh:mm:ss:ff`, or `hh:mm:ss;ff` with dropped frame numbers, two digits or more for the images, without a leading zero past two";
@@ -33,7 +35,7 @@ const FIELD_DIGITS: usize = 2;
 const FRAME_FIELD_MIN_DIGITS: usize = 2;
 
 /// Fixed (format): the most digits of the image field read, enough for `u16::MAX`: 5.
-const FRAME_FIELD_MAX_DIGITS: usize = u16::MAX.ilog10() as usize + 1;
+const FRAME_FIELD_MAX_DIGITS: usize = decimal_digits(u16::MAX as u64);
 
 /// Fixed (format): a field of the text and the separator after it.
 const FIELD_STEP: usize = FIELD_DIGITS + 1;

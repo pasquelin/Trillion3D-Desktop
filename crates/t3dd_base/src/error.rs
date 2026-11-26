@@ -254,8 +254,10 @@ impl fmt::Display for BaseError {
             Self::RateDecimal { hint: None } => {
                 f.write_str("a rate is written as a whole number or a fraction (`24000/1001`), never a decimal")
             }
-            Self::RatePeriodUnderNs => f.write_str(
-                "a rate above 1000000000 images per second has a period under one nanosecond: two images would share an instant",
+            Self::RatePeriodUnderNs => write!(
+                f,
+                "a rate above {} images per second has a period under one nanosecond: two images would share an instant",
+                Rate::WHOLE_MAX
             ),
             Self::TimecodeRateInvalid { rate } => write!(
                 f,
@@ -294,6 +296,15 @@ impl std::error::Error for BaseError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_period_message_names_the_most_images_of_a_whole_rate() {
+        assert!(
+            BaseError::RatePeriodUnderNs
+                .to_string()
+                .starts_with("a rate above 1000000000 images per second has a period under")
+        );
+    }
 
     #[test]
     fn error_code_grammar() {

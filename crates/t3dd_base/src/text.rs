@@ -45,10 +45,14 @@ pub fn write_unsigned_decimal(value: u64, out: &mut [u8]) -> usize {
     len
 }
 
-/// The count of the decimal digits of `value`: one for zero.
-fn decimal_digits(value: u64) -> usize {
+/// The count of the decimal digits of `value`: one for zero. The one place of that rule,
+/// for the writers and for the longest texts of the text forms (the digits of `u32::MAX`).
+pub(crate) const fn decimal_digits(value: u64) -> usize {
     // At most 20 digits: the count fits any `usize`, the cast is exact.
-    value.checked_ilog10().map_or(1, |log| log as usize + 1)
+    match value.checked_ilog10() {
+        Some(log) => log as usize + 1,
+        None => 1,
+    }
 }
 
 /// Writes `value` in decimal, padded on the left with zeros to at least `width` digits;
@@ -167,7 +171,9 @@ pub(crate) const fn halves(value: u128) -> (u64, u64) {
 
 /// Fixed (format): the most bytes of the canonical decimal form of a 64-bit integer, signed
 /// or not, its sign included: `-9223372036854775808` and `18446744073709551615`.
-pub const DECIMAL_64_BYTES: usize = 20;
+pub const DECIMAL_64_BYTES: usize = decimal_digits(u64::MAX);
+// The lowest signed value is no longer: its digits leave room for its sign.
+const _: () = assert!(decimal_digits(i64::MIN.unsigned_abs()) < DECIMAL_64_BYTES);
 
 /// Writes `value` in canonical decimal at the start of `out` (`-` before a value below zero,
 /// no leading zero); returns its length in bytes. `DECIMAL_64_BYTES` hold any `i64`.
