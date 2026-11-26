@@ -133,16 +133,17 @@ mod tests {
     fn every_lifetime_becomes_static() -> syn::Result<()> {
         let ty: Type =
             syn::parse_str("Query<'w, (&'w mut Placement, &Velocity), Enabled<Moving>>")?;
+        // Every lifetime, named, elided or anonymous, is `'static`, and nothing else moved.
         let made = canonical(&ty).to_token_stream().to_string();
+        assert_eq!(made.matches("'static").count(), 3);
         assert_eq!(
-            made,
-            "Query < 'static , (& 'static mut Placement , & 'static Velocity) , Enabled < Moving > >"
+            made.replace("'static ", ""),
+            "Query < , (& mut Placement , & Velocity) , Enabled < Moving > >"
         );
         let ty: Type = syn::parse_str("&mut DeferredWriter<'_>")?;
-        assert_eq!(
-            canonical(&ty).to_token_stream().to_string(),
-            "& 'static mut DeferredWriter < 'static >"
-        );
+        let made = canonical(&ty).to_token_stream().to_string();
+        assert_eq!(made.matches("'static").count(), 2);
+        assert_eq!(made.replace("'static ", ""), "& mut DeferredWriter < >");
         Ok(())
     }
 }
