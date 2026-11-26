@@ -52,10 +52,9 @@ pub struct NodeReading {
     /// Its successors, by rank.
     pub successors: Vec<NodeId>,
     /// The plan of the last step it planned, in the run under way or the last one, a parallel
-    /// node: its blocks, 0 when it
-    /// planned nothing (suspended, absent, its plan empty, panicked or too large) or never
-    /// ran; its rows, when it gave them; the blocks of a batch — both none and 0 with no
-    /// block.
+    /// node: its blocks, 0 when it planned nothing (suspended, absent, its plan empty,
+    /// panicked or too large) or never ran; its rows, when it gave them; the blocks of a
+    /// batch — both none and 0 with no block.
     pub plan_blocks: u32,
     /// See `plan_blocks`.
     pub plan_rows: Option<u32>,
