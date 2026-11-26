@@ -9,11 +9,9 @@ use crate::text::{
     DECIMAL_BASE, LeadingZeros, decimal_digits, read_keyword, read_number, write_ascii,
     write_padded,
 };
-use crate::time::{self, MonotonicClock, Nanos, signed};
+use crate::time::{self, MonotonicClock, NS_PER_SECOND_SIGNED, Nanos, signed};
 use crate::units;
 
-/// Fixed (math): nanoseconds in a second, signed: a date runs before the epoch too.
-const NS_PER_SECOND: i64 = signed(units::NS_PER_SECOND);
 /// Fixed (math): seconds in a minute, signed.
 const SECONDS_PER_MINUTE: i64 = signed(time::SECONDS_PER_MINUTE);
 /// Fixed (math): seconds in an hour, signed.
@@ -27,7 +25,7 @@ const MINUTES_PER_HOUR: i64 = signed(time::MINUTES_PER_HOUR);
 /// Fixed (math): months in a year.
 const MONTHS_PER_YEAR: i64 = 12;
 /// Fixed (math): nanoseconds in a day.
-const NS_PER_DAY: i64 = SECONDS_PER_DAY * NS_PER_SECOND;
+const NS_PER_DAY: i64 = SECONDS_PER_DAY * NS_PER_SECOND_SIGNED;
 
 /// Fixed (math): the proleptic Gregorian calendar repeats every 400 years, which hold
 /// 146097 days.
@@ -312,7 +310,7 @@ impl UtcTime {
         let days = self.0.div_euclid(NS_PER_DAY);
         let in_day = self.0.rem_euclid(NS_PER_DAY);
         let (year, month, day) = civil_from_days(days);
-        let seconds = in_day / NS_PER_SECOND;
+        let seconds = in_day / NS_PER_SECOND_SIGNED;
         let fields = [
             // Within 64 bits of nanoseconds, the year has four digits.
             (YEAR_AT, YEAR_DIGITS, year),
@@ -325,7 +323,7 @@ impl UtcTime {
                 seconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR,
             ),
             (SECOND_AT, FIELD_DIGITS, seconds % SECONDS_PER_MINUTE),
-            (FRACTION_AT, FRACTION_DIGITS, in_day % NS_PER_SECOND),
+            (FRACTION_AT, FRACTION_DIGITS, in_day % NS_PER_SECOND_SIGNED),
         ];
         for (at, width, value) in fields {
             write_padded(value.unsigned_abs(), width, &mut out[at..]);
@@ -426,7 +424,8 @@ fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
         + minute * SECONDS_PER_MINUTE
         + second
         - offset_seconds;
-    i64::try_from(i128::from(seconds) * i128::from(NS_PER_SECOND) + i128::from(fraction_ns)).ok()
+    i64::try_from(i128::from(seconds) * i128::from(NS_PER_SECOND_SIGNED) + i128::from(fraction_ns))
+        .ok()
 }
 
 impl fmt::Display for UtcTime {

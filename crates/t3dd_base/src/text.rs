@@ -5,8 +5,9 @@ use core::fmt;
 
 use crate::error::BaseError;
 
-/// Fixed (math): the base of the decimal text forms.
-pub(crate) const DECIMAL_BASE: u8 = 10;
+/// Fixed (math): the base of the decimal text forms of the engine, and of the decimals every
+/// crate reads or writes.
+pub const DECIMAL_BASE: u8 = 10;
 
 /// Fixed (math): the value of the hexadecimal digit `a`, the first letter, which follows
 /// the digits `0` to `9`.

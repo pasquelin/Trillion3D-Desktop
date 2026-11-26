@@ -62,8 +62,8 @@ pub use message::{BuiltDetail, BuiltMessage, EngineError, ErrorMessage, MessageT
 pub use module::{HostKind, HostProfile, HostSet, KnownModule, ModuleName};
 pub use rate::{RATE_TEXT_BYTES, Rate, RationalTime, Rounding};
 pub use text::{
-    DECIMAL_64_BYTES, read_signed_decimal, read_unsigned_decimal, write_signed_decimal,
-    write_unsigned_decimal,
+    DECIMAL_64_BYTES, DECIMAL_BASE, read_signed_decimal, read_unsigned_decimal,
+    write_signed_decimal, write_unsigned_decimal,
 };
 pub use time::{
     FrameIndex, MonotonicClock, NanoDuration, Nanos, ThreadStopwatch, TickIndex, TrackId,

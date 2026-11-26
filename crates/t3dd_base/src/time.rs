@@ -7,6 +7,8 @@ use core::hint::black_box;
 use core::marker::PhantomData;
 use std::rc::Rc;
 
+use crate::units::NS_PER_SECOND;
+
 /// Fixed (math): seconds in a minute, written once for the crate.
 pub(crate) const SECONDS_PER_MINUTE: u64 = 60;
 /// Fixed (math): minutes in an hour.
@@ -30,6 +32,10 @@ pub(crate) const fn signed(unit: u64) -> i64 {
         None => panic!("a unit of time fits 63 bits"),
     }
 }
+
+/// Fixed (math): nanoseconds in a second, signed, once for the crate: the counts of a
+/// `RationalTime` and the dates run before zero too.
+pub(crate) const NS_PER_SECOND_SIGNED: i64 = signed(NS_PER_SECOND);
 
 /// An instant of the engine, in nanoseconds since the monotonic clock started.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
@@ -209,7 +215,6 @@ fn whole_nanos(elapsed: core::time::Duration) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::units::NS_PER_SECOND;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     /// Threads reading the clock together, and readings per thread.

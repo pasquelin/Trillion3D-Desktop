@@ -64,6 +64,13 @@ const REFUSAL_OUTSIDE: &str = ": the build gives ";
 /// Fixed (format): the text of the refusal of a number past 64 bits, before the most value.
 const REFUSAL_ABOVE: &str = ": the build gives a number above ";
 
+/// Fixed (format): the refusal of a value read in a narrower width, before the bits of the
+/// width. The bits come before the value: each number keeps the room `number` asks for.
+const REFUSAL_WIDTH: &str = ": it is read in ";
+
+/// Fixed (format): the refusal of a value read in a narrower width, before the value.
+const REFUSAL_WIDTH_VALUE: &str = " bits, which do not hold its value, ";
+
 /// The longest of `lengths`.
 const fn longest(lengths: &[usize]) -> usize {
     let mut most = 0;
@@ -101,6 +108,7 @@ const BUILD_SETTING_MESSAGE_BYTES: usize = REFUSAL_OPENING.len()
         REFUSAL_NOT_WHOLE.len(),
         REFUSAL_OUTSIDE.len() + DECIMAL_64_BYTES,
         REFUSAL_ABOVE.len() + DECIMAL_64_BYTES,
+        REFUSAL_WIDTH.len() + DECIMAL_64_BYTES + REFUSAL_WIDTH_VALUE.len() + DECIMAL_64_BYTES,
     ]);
 
 /// A numeric build setting, declared: its key, the name of its variable of the build, its
@@ -135,6 +143,14 @@ pub enum BuildSettingFault {
     Outside(u64),
     /// The number is past 64 bits, so above the most value.
     Above,
+    /// The value, read in a width of `bits` bits (`value_u32`, `value_usize`), does not
+    /// fit it: never `declare`'s, only a narrower reading's.
+    PastWidth {
+        /// The value the build gave.
+        value: u64,
+        /// The bits of the width it is read in.
+        bits: u32,
+    },
 }
 
 /// A build setting refused: its declaration and why, the words of the message drawn from
@@ -234,6 +250,53 @@ impl BuildSetting {
     #[inline]
     pub const fn value(&self) -> u64 {
         self.value
+    }
+
+    /// The value, in 32 bits, for a crate that keeps it in a `u32`.
+    ///
+    /// # Panics
+    ///
+    /// When the value does not fit 32 bits, with the key, the variable and the width in the
+    /// message; in a constant, at compile time. Never cut in silence.
+    pub const fn value_u32(&self) -> u32 {
+        // Widening casts: exact.
+        if self.value as u128 > u32::MAX as u128 {
+            self.past_width(u32::BITS)
+        }
+        // Checked above: the cast is exact.
+        self.value as u32
+    }
+
+    /// The value, in a `usize`, for a crate that keeps it as a length or a count.
+    ///
+    /// # Panics
+    ///
+    /// When the value does not fit a `usize` of this target, with the key, the variable and
+    /// the width in the message; in a constant, at compile time. Never cut in silence.
+    pub const fn value_usize(&self) -> usize {
+        // Widening casts: exact.
+        if self.value as u128 > usize::MAX as u128 {
+            self.past_width(usize::BITS)
+        }
+        // Checked above: the cast is exact.
+        self.value as usize
+    }
+
+    /// Stops on the value read in `bits` bits, which do not hold it.
+    const fn past_width(&self, bits: u32) -> ! {
+        let refusal = BuildSettingRefusal {
+            key: self.key,
+            variable: self.variable,
+            default: self.default,
+            least: self.least,
+            most: self.most,
+            fault: BuildSettingFault::PastWidth {
+                value: self.value,
+                bits,
+            },
+        };
+        let message = refusal.message();
+        panic!("{}", message.as_str())
     }
 
     /// The key, `domain.name`.
@@ -342,6 +405,12 @@ impl BuildSettingRefusal {
             BuildSettingFault::NotWhole => message.text(REFUSAL_NOT_WHOLE),
             BuildSettingFault::Outside(value) => message.text(REFUSAL_OUTSIDE).number(value),
             BuildSettingFault::Above => message.text(REFUSAL_ABOVE).number(self.most),
+            // Widening cast: exact.
+            BuildSettingFault::PastWidth { value, bits } => message
+                .text(REFUSAL_WIDTH)
+                .number(bits as u64)
+                .text(REFUSAL_WIDTH_VALUE)
+                .number(value),
         }
     }
 }
@@ -408,16 +477,41 @@ impl BuildSettingMessage {
 /// `BuildSetting::declare` stops the compilation, its message the refusal's: the caller
 /// need not read the value in a constant for the check to run.
 ///
+/// The one form of a crate (docs/design/reglages.md, amendment 19 point 34): the default
+/// and each bound in a public constant of its own, named by the declaration of the
+/// setting; the macro reads them; the compiled value in a public constant apart, which
+/// `setting.get` gives.
+///
 /// ```
-/// const WINDOW: t3dd_base::BuildSetting = t3dd_base::build_setting!(
+/// use t3dd_base::{BuildSetting, build_setting};
+///
+/// /// Setting default (base.example.window): the window when the build gives none.
+/// pub const EXAMPLE_WINDOW_DEFAULT: u64 = 64;
+///
+/// /// Setting bound (base.example.window): the least window.
+/// pub const EXAMPLE_WINDOW_LEAST: u64 = 1;
+///
+/// /// Setting bound (base.example.window): the most window.
+/// pub const EXAMPLE_WINDOW_MOST: u64 = 4096;
+///
+/// /// The build setting `base.example.window`, read once, at compile time.
+/// const EXAMPLE_WINDOW_SETTING: BuildSetting = build_setting!(
 ///     "base.example.window",
 ///     "T3DD_BASE_EXAMPLE_WINDOW",
-///     64,
-///     1,
-///     4096
+///     EXAMPLE_WINDOW_DEFAULT,
+///     EXAMPLE_WINDOW_LEAST,
+///     EXAMPLE_WINDOW_MOST
 /// );
-/// assert_eq!(WINDOW.value(), 64);
+///
+/// /// The window this build was compiled with: the build setting `base.example.window`, a
+/// /// length, read as a `usize` (a value past it would stop the compilation).
+/// pub const EXAMPLE_WINDOW: usize = EXAMPLE_WINDOW_SETTING.value_usize();
+///
+/// assert_eq!(EXAMPLE_WINDOW_SETTING.value(), EXAMPLE_WINDOW_DEFAULT);
+/// assert_eq!(EXAMPLE_WINDOW, 64);
 /// ```
+///
+/// `value_u32` reads it in 32 bits the same way, and `value` in 64.
 ///
 /// A variable that is not the one of its key does not compile:
 ///
@@ -548,6 +642,28 @@ mod tests {
         assert_eq!(read(Some("4096")), Ok(4096));
         let given = BuildSetting::read(KEY, VARIABLE, Some("512"), 64, BOUNDS);
         assert_eq!(given.value(), 512);
+    }
+
+    /// A value that fits a narrower width is read in it, the same value.
+    #[test]
+    fn a_value_that_fits_a_narrower_width_is_read_in_it() {
+        let widest_u32 = BuildSetting::read(KEY, VARIABLE, Some("4294967295"), 64, (1, u64::MAX));
+        assert_eq!(widest_u32.value_u32(), u32::MAX);
+        assert_eq!(widest_u32.value_usize(), 4_294_967_295);
+        const READ: BuildSetting = BuildSetting::read(KEY, VARIABLE, None, 64, BOUNDS);
+        const IN_32_BITS: u32 = READ.value_u32();
+        const IN_A_USIZE: usize = READ.value_usize();
+        assert_eq!((IN_32_BITS, IN_A_USIZE), (64, 64));
+    }
+
+    /// A value past 32 bits is never cut: its reading in 32 bits stops, with the key, the
+    /// variable and the width in the message.
+    #[test]
+    #[should_panic(
+        expected = "the build setting `scene.test.window` (`T3DD_SCENE_TEST_WINDOW`) takes a whole number from 1 to 18446744073709551615: it is read in 32 bits, which do not hold its value, 4294967296"
+    )]
+    fn a_value_past_32_bits_is_refused_in_32_bits() {
+        BuildSetting::read(KEY, VARIABLE, Some("4294967296"), 64, (1, u64::MAX)).value_u32();
     }
 
     #[test]
@@ -705,6 +821,14 @@ mod tests {
                 ": the build gives a number above 18446744073709551615".to_owned(),
             ),
             (BuildSettingFault::NotWhole, REFUSAL_NOT_WHOLE.to_owned()),
+            (
+                BuildSettingFault::PastWidth {
+                    value: u64::MAX,
+                    bits: u32::BITS,
+                },
+                ": it is read in 32 bits, which do not hold its value, 18446744073709551615"
+                    .to_owned(),
+            ),
             (BuildSettingFault::KeyNotAName, KEY_RULE.to_owned()),
             (
                 BuildSettingFault::VariableNotOfKey,

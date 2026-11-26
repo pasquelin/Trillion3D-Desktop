@@ -9,7 +9,7 @@ use crate::text::{
     DECIMAL_BASE, LeadingZeros, decimal_digits, parse_digits_wide, read_number, write_ascii,
     write_unsigned_decimal,
 };
-use crate::time::signed;
+use crate::time::NS_PER_SECOND_SIGNED;
 use crate::units::NS_PER_SECOND;
 
 /// Fixed (format): the longest text of a rate, `4294967295/4294967295`: two terms of 32
@@ -83,9 +83,6 @@ fn reduced_wide(num: u128, den: u128) -> Option<(u32, NonZeroU32)> {
     ))
 }
 
-/// Fixed (math): nanoseconds in a second, signed, for the counts of `RationalTime`.
-const NS_PER_SECOND_SIGNED: i64 = signed(NS_PER_SECOND);
-
 impl Rate {
     /// Fixed (structure): the most images per second of a whole rate, one per nanosecond,
     /// so that two images never share an instant. 10⁹ fits 32 bits: the assertion makes the
@@ -136,7 +133,7 @@ impl Rate {
         assert!(hz != 0, "a rate is at least one image per second");
         assert!(
             hz <= Self::WHOLE_MAX,
-            "a rate above 1000000000 per second has a period under one nanosecond"
+            "a rate above `Rate::WHOLE_MAX` (one per nanosecond) per second has a period under one nanosecond"
         );
         Self {
             num: hz,
