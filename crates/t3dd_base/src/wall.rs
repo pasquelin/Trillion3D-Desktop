@@ -5,83 +5,118 @@
 use core::fmt;
 
 use crate::error::BaseError;
-use crate::text::{LeadingZeros, read_keyword, read_number, write_ascii, write_padded};
-use crate::time::{self, MonotonicClock, Nanos, signed};
+use crate::text::{
+    DECIMAL_BASE, LeadingZeros, decimal_digits, read_keyword, read_number, write_ascii,
+    write_padded,
+};
+use crate::time::{self, MonotonicClock, NS_PER_SECOND_SIGNED, Nanos, signed};
+use crate::units;
 
-/// The units of time of `time`, signed: a date runs before the epoch too.
-const NS_PER_SECOND: i64 = signed(time::NS_PER_SECOND);
+/// Fixed (math): seconds in a minute, signed.
 const SECONDS_PER_MINUTE: i64 = signed(time::SECONDS_PER_MINUTE);
+/// Fixed (math): seconds in an hour, signed.
 const SECONDS_PER_HOUR: i64 = signed(time::SECONDS_PER_HOUR);
+/// Fixed (math): seconds in a day, signed.
 const SECONDS_PER_DAY: i64 = signed(time::SECONDS_PER_DAY);
+/// Fixed (math): hours in a day, signed.
 const HOURS_PER_DAY: i64 = signed(time::HOURS_PER_DAY);
+/// Fixed (math): minutes in an hour, signed.
 const MINUTES_PER_HOUR: i64 = signed(time::MINUTES_PER_HOUR);
-/// Months in a year.
+/// Fixed (math): months in a year.
 const MONTHS_PER_YEAR: i64 = 12;
-/// Nanoseconds in a day.
-const NS_PER_DAY: i64 = SECONDS_PER_DAY * NS_PER_SECOND;
+/// Fixed (math): nanoseconds in a day.
+const NS_PER_DAY: i64 = SECONDS_PER_DAY * NS_PER_SECOND_SIGNED;
 
-/// The proleptic Gregorian calendar repeats every 400 years, which hold 146097 days.
+/// Fixed (math): the proleptic Gregorian calendar repeats every 400 years, which hold
+/// 146097 days.
 const DAYS_PER_ERA: i64 = 146_097;
+/// Fixed (math): the years of that cycle, 400, and the rule of the leap year it ends with.
 const YEARS_PER_ERA: i64 = 400;
-/// Days of a year without a leap day.
+/// Fixed (math): days of a year without a leap day.
 const DAYS_PER_COMMON_YEAR: i64 = 365;
-/// A leap year every 4 years, except every 100 years, except every 400 (`YEARS_PER_ERA`).
+/// Fixed (math): a leap year every 4 years, except every 100 years, except every 400
+/// (`YEARS_PER_ERA`).
 const YEARS_PER_LEAP: i64 = 4;
+/// Fixed (math): the century, whose year is not a leap year unless it ends an era.
 const YEARS_PER_CENTURY: i64 = 100;
-/// Days of 4 years, less their leap day: 1460.
+/// Fixed (math): days of 4 years, less their leap day: 1460.
 const DAYS_PER_LEAP_CYCLE_LESS_ONE: i64 = YEARS_PER_LEAP * DAYS_PER_COMMON_YEAR;
-/// Days of 100 years: 36524, with 24 leap days, since the hundredth year has none.
+/// Fixed (math): days of 100 years: 36524, with 24 leap days, since the hundredth year has
+/// none.
 const DAYS_PER_CENTURY: i64 =
     YEARS_PER_CENTURY * DAYS_PER_COMMON_YEAR + YEARS_PER_CENTURY / YEARS_PER_LEAP - 1;
-/// Days of 400 years, less one: 146096.
+/// Fixed (math): days of 400 years, less one: 146096.
 const DAYS_PER_ERA_LESS_ONE: i64 = DAYS_PER_ERA - 1;
-/// The computation starts its year in March, so that the leap day ends it.
+/// Fixed (math): the days of the long months of the Gregorian calendar.
+const DAYS_PER_LONG_MONTH: i64 = 31;
+/// Fixed (math): the days of April, June, September and November.
+const DAYS_PER_SHORT_MONTH: i64 = 30;
+/// Fixed (math): the days of February in a common year; a leap year adds one.
+const DAYS_PER_COMMON_FEBRUARY: i64 = 28;
+/// Fixed (math): the computation starts its year in March, so that the leap day ends it.
 const MARCH: i64 = 3;
-/// Counted from March, months of 31 and 30 days alternate in groups of 5 months, 153
-/// days: the days before a month are `(153 × month + 2) / 5`, `2` rounding each month
-/// down to its first day.
+/// Fixed (math): counted from March, months of 31 and 30 days alternate in groups of 5
+/// months, 153 days: the days before a month are `(153 × month + 2) / 5`, `2` rounding each
+/// month down to its first day.
 const MONTHS_PER_GROUP: i64 = 5;
+/// Fixed (math): the days of a group of 5 months.
 const DAYS_PER_MONTH_GROUP: i64 = 153;
+/// Fixed (math): what rounds each month of a group down to its first day.
 const MONTH_GROUP_ROUNDING: i64 = 2;
-/// Days from 0000-03-01, where the computation counts its eras from, to 1970-01-01.
+/// Fixed (math): days from 0000-03-01, where the computation counts its eras from, to
+/// 1970-01-01.
 const EPOCH_FROM_ERA_START_DAYS: i64 = 719_468;
 
-/// The digits of the fraction of a second written: nine, nanoseconds.
-const FRACTION_DIGITS: usize = 9;
+/// Fixed (format): the digits of the fraction of a second written: nine, since a `UtcTime`
+/// counts nanoseconds, the digits of a nanosecond within a second. RFC 3339 gives the form of
+/// the fraction, not its length.
+const FRACTION_DIGITS: usize = decimal_digits(units::NS_PER_SECOND) - 1;
 
-/// The length of the text of a `UtcTime`: `YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ`.
+/// Fixed (format): the length of the text of a `UtcTime`, `YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ`.
 pub const UTC_TIME_TEXT_BYTES: usize = 30;
 
-/// The digits of the year of a date: four, from 1677 to 2262.
+/// Fixed (format): the digits of the year of a date: four, from 1677 to 2262.
 const YEAR_DIGITS: usize = 4;
-/// The digits of the other fields of a date, month to seconds.
+/// Fixed (format): the digits of the other fields of a date, month to seconds.
 const FIELD_DIGITS: usize = 2;
-/// A field of two digits and the separator after it.
+/// Fixed (format): a field of two digits and the separator after it.
 const FIELD_STEP: usize = FIELD_DIGITS + 1;
-/// Where each field of a date starts: each past the one before and its separator,
-/// `-`, `-`, `T`, `:`, `:`; then the fraction past `.`, and `Z` past the fraction.
+/// Fixed (format): where the year of a date starts. Each field starts past the one before
+/// and its separator, `-`, `-`, `T`, `:`, `:`; then the fraction past `.`, and `Z` past
+/// the fraction.
 const YEAR_AT: usize = 0;
+/// Fixed (format): where the month starts.
 const MONTH_AT: usize = YEAR_AT + YEAR_DIGITS + 1;
+/// Fixed (format): where the day starts.
 const DAY_AT: usize = MONTH_AT + FIELD_STEP;
+/// Fixed (format): where the hour starts.
 const HOUR_AT: usize = DAY_AT + FIELD_STEP;
+/// Fixed (format): where the minute starts.
 const MINUTE_AT: usize = HOUR_AT + FIELD_STEP;
+/// Fixed (format): where the second starts.
 const SECOND_AT: usize = MINUTE_AT + FIELD_STEP;
-/// Where the fraction, or the zone, may start when reading: past the seconds.
+/// Fixed (format): where the fraction, or the zone, may start when reading: past the
+/// seconds.
 const AFTER_SECONDS_AT: usize = SECOND_AT + FIELD_DIGITS;
+/// Fixed (format): where the digits of the fraction start, past its point.
 const FRACTION_AT: usize = AFTER_SECONDS_AT + 1;
+/// Fixed (format): where the zone starts when written, past the fraction.
 const ZONE_AT: usize = FRACTION_AT + FRACTION_DIGITS;
 const _: () = assert!(
     ZONE_AT + 1 == UTC_TIME_TEXT_BYTES,
     "the text of a date ends with its zone"
 );
-/// The separators of the date and of the time of day, at their places.
+/// Fixed (format): the separators of the date, at their places.
 const DATE_SEPARATORS: [(usize, u8); 2] = [(MONTH_AT - 1, b'-'), (DAY_AT - 1, b'-')];
+/// Fixed (format): the separators of the time of day, at their places.
 const TIME_SEPARATORS: [(usize, u8); 2] = [(MINUTE_AT - 1, b':'), (SECOND_AT - 1, b':')];
 
-/// The form named by `base.text_invalid` when a date cannot be read.
+/// Fixed (format): the form named by `base.text_invalid` when a date cannot be read.
 const UTC_TIME_TEXT_FORM: &str =
     "an RFC 3339 date, as `2026-11-19T08:30:00.000000000Z`, between the years 1677 and 2262";
+/// Fixed (format): the form named when a time scale cannot be read.
 const TIME_SCALE_TEXT_FORM: &str = "`utc` or `tai`";
+/// Fixed (format): the form named when a source of the wall clock cannot be read.
 const WALL_SOURCE_TEXT_FORM: &str = "`system`, `ptp`, `timecode` or `given`";
 
 /// The date of the world for the audit and for files: nanoseconds since the Unix epoch, in
@@ -114,7 +149,7 @@ mod date_source {
 
     use super::{UtcTime, WallSource};
 
-    /// What a reading of the wall clock says of its source.
+    /// Fixed (structure): what a reading of the wall clock says of its source.
     pub(super) const KIND: WallSource = WallSource::System;
 
     /// The date now, from the clock of the system, held at the bounds of 64 bits.
@@ -139,7 +174,8 @@ mod given_date {
 
     use super::{UtcClock, UtcTime, WallSource};
 
-    /// What a reading of the wall clock says of its source: given by the host.
+    /// Fixed (structure): what a reading of the wall clock says of its source: given by the
+    /// host.
     pub(super) const KIND: WallSource = WallSource::Given;
 
     /// A source of the date given from outside, once: the epoch until it is given, a second
@@ -259,12 +295,12 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 
 /// The days of `month` in `year`.
 fn days_in_month(year: i64, month: i64) -> i64 {
-    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let leap =
+        (year % YEARS_PER_LEAP == 0 && year % YEARS_PER_CENTURY != 0) || year % YEARS_PER_ERA == 0;
     match month {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
+        2 => DAYS_PER_COMMON_FEBRUARY + i64::from(leap),
+        4 | 6 | 9 | 11 => DAYS_PER_SHORT_MONTH,
+        _ => DAYS_PER_LONG_MONTH,
     }
 }
 
@@ -274,7 +310,7 @@ impl UtcTime {
         let days = self.0.div_euclid(NS_PER_DAY);
         let in_day = self.0.rem_euclid(NS_PER_DAY);
         let (year, month, day) = civil_from_days(days);
-        let seconds = in_day / NS_PER_SECOND;
+        let seconds = in_day / NS_PER_SECOND_SIGNED;
         let fields = [
             // Within 64 bits of nanoseconds, the year has four digits.
             (YEAR_AT, YEAR_DIGITS, year),
@@ -287,7 +323,7 @@ impl UtcTime {
                 seconds / SECONDS_PER_MINUTE % MINUTES_PER_HOUR,
             ),
             (SECOND_AT, FIELD_DIGITS, seconds % SECONDS_PER_MINUTE),
-            (FRACTION_AT, FRACTION_DIGITS, in_day % NS_PER_SECOND),
+            (FRACTION_AT, FRACTION_DIGITS, in_day % NS_PER_SECOND_SIGNED),
         ];
         for (at, width, value) in fields {
             write_padded(value.unsigned_abs(), width, &mut out[at..]);
@@ -359,8 +395,8 @@ fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
             return None;
         }
         let missing = u32::try_from(FRACTION_DIGITS - digits).ok()?;
-        fraction_ns =
-            read_number::<i64>(&bytes[start..at], LeadingZeros::Allowed)? * 10_i64.pow(missing);
+        fraction_ns = read_number::<i64>(&bytes[start..at], LeadingZeros::Allowed)?
+            * i64::from(DECIMAL_BASE).pow(missing);
     }
     let offset_seconds = match bytes.get(at..)? {
         [b'Z' | b'z'] => 0,
@@ -388,7 +424,8 @@ fn parse_rfc3339(bytes: &[u8]) -> Option<i64> {
         + minute * SECONDS_PER_MINUTE
         + second
         - offset_seconds;
-    i64::try_from(i128::from(seconds) * i128::from(NS_PER_SECOND) + i128::from(fraction_ns)).ok()
+    i64::try_from(i128::from(seconds) * i128::from(NS_PER_SECOND_SIGNED) + i128::from(fraction_ns))
+        .ok()
 }
 
 impl fmt::Display for UtcTime {
@@ -409,7 +446,7 @@ pub enum TimeScale {
 }
 
 impl TimeScale {
-    /// Every scale.
+    /// Fixed (structure): every scale.
     pub const ALL: [TimeScale; 2] = [Self::Utc, Self::Tai];
 
     /// The text form.
@@ -440,7 +477,7 @@ pub enum WallSource {
 }
 
 impl WallSource {
-    /// Every source.
+    /// Fixed (structure): every source.
     pub const ALL: [WallSource; 4] = [Self::System, Self::Ptp, Self::Timecode, Self::Given];
 
     /// The text form.
@@ -523,6 +560,18 @@ mod tests {
 
     /// Readings of the wall clock checked.
     const SAMPLES: usize = 10_000;
+
+    /// The days of each month, a leap year every 4 years but not every 100, except every 400.
+    #[test]
+    fn days_of_each_month() {
+        let common = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        for (year, leap) in [(2000, true), (1900, false), (2024, true), (2023, false)] {
+            for (month, days) in (1..).zip(common) {
+                let expected = if month == 2 && leap { days + 1 } else { days };
+                assert_eq!(days_in_month(year, month), expected, "{year}-{month}");
+            }
+        }
+    }
 
     #[test]
     fn wall_time_sample_brackets_monotonic() {

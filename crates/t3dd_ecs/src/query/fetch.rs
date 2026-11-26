@@ -4,11 +4,13 @@
 
 use core::ops::Range;
 
+use atomic_refcell::AtomicRef;
 use t3dd_reflect::Reflected;
 
 use crate::change::marks::ChunkMarks;
+use crate::entity::keyed::KeyedColumn;
 use crate::entity::world::WorldCells;
-use crate::registry::error::EcsError;
+use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::storage::{BlockIndex, ChunkExclusive, ChunkMeta, ChunkShared, MetaShared, StoreGuard};
 
@@ -20,6 +22,8 @@ pub struct DataKey {
     pub(crate) write: bool,
     /// Whether an archetype without it still matches (`Option<&T>`).
     pub(crate) optional: bool,
+    /// Whether the type is keyed: outside the archetypes, found by entity.
+    pub(crate) keyed: bool,
 }
 
 /// The world a query borrows from.
@@ -35,28 +39,63 @@ pub struct ChunkAt {
     pub(crate) block: BlockIndex,
 }
 
+/// Where a type of a query lives.
+enum TypeHold<'w> {
+    /// A store of columns.
+    Columns(StoreGuard<'w>),
+    /// A keyed store, read only.
+    Keyed(AtomicRef<'w, Box<dyn KeyedColumn>>),
+}
+
 /// The store of one type of a query, borrowed in shared mode for the life of the query.
 pub struct TypedStore<'w> {
-    pub(crate) guard: StoreGuard<'w>,
+    held: TypeHold<'w>,
 }
 
 impl<'w> TypedStore<'w> {
-    /// The store of `key`, borrowed in shared mode: `Busy` while a change of structure is
+    /// The store of `wanted`, borrowed in shared mode: `Busy` while a change of structure is
     /// being made or the store is held in exclusive mode.
+    pub(crate) fn borrow_data(source: Source<'w>, wanted: &DataKey) -> Result<Self, EcsError> {
+        if wanted.keyed {
+            return Ok(Self {
+                held: TypeHold::Keyed(source.cells.keyed(wanted.key)?.shared()?),
+            });
+        }
+        Self::borrow(source, wanted.key)
+    }
+
+    /// The store of columns of `key`, borrowed in shared mode: `Busy` while a change of
+    /// structure is being made or the store is held in exclusive mode.
     pub(crate) fn borrow(source: Source<'w>, key: ComponentKey) -> Result<Self, EcsError> {
         Ok(Self {
-            guard: source.cells.stores.borrow_store(key)?,
+            held: TypeHold::Columns(source.cells.stores.borrow_store(key)?),
         })
     }
 
-    /// The version of the column of `archetype`.
+    /// The store of columns: `NoComponent` for a keyed store.
+    pub(crate) fn columns(&self) -> Result<&StoreGuard<'w>, EcsError> {
+        match &self.held {
+            TypeHold::Columns(guard) => Ok(guard),
+            TypeHold::Keyed(_) => Err(EcsError::NoComponent),
+        }
+    }
+
+    /// The keyed store, for a keyed type.
+    pub(crate) fn keyed(&self) -> Option<&dyn KeyedColumn> {
+        match &self.held {
+            TypeHold::Columns(_) => None,
+            TypeHold::Keyed(keyed) => Some(&***keyed),
+        }
+    }
+
+    /// The version of the column of `archetype`; `NoComponent` for a keyed store.
     pub(crate) fn column_version(&self, archetype: ArchetypeId) -> Result<u64, EcsError> {
-        self.guard.column_version(archetype)
+        self.columns()?.column_version(archetype)
     }
 
     /// What the chunk `at` holds beside its rows, borrowed in shared mode.
     pub(crate) fn meta(&self, at: ChunkAt) -> Result<MetaShared<'_>, EcsError> {
-        self.guard.chunk_meta(at.archetype, at.block)
+        self.columns()?.chunk_meta(at.archetype, at.block)
     }
 }
 
@@ -75,7 +114,7 @@ impl<'s, T: Reflected> SharedChunk<'s, T> {
     /// The chunk `at` of the store, to read.
     pub(crate) fn borrow(store: &'s TypedStore<'_>, at: ChunkAt) -> Result<Self, EcsError> {
         Ok(Self {
-            chunk: store.guard.chunk::<T>(at.archetype, at.block)?,
+            chunk: store.columns()?.chunk::<T>(at.archetype, at.block)?,
         })
     }
 
@@ -92,6 +131,29 @@ impl<'s, T: Reflected> SharedChunk<'s, T> {
     }
 }
 
+/// What a row taken by its handle to write (`Query::get_mut`) reads of a type read as `&T`:
+/// the chunk of its column, or, for a keyed type, the value of that entity.
+pub enum ReadChunk<'s, T> {
+    /// The chunk of the column of the type.
+    Present(SharedChunk<'s, T>),
+    /// A keyed type: the value of the entity of the row taken by its handle.
+    Keyed(&'s T),
+}
+
+/// What a query that reads a type if present (`Option<&T>`) reads in a chunk.
+pub enum OptionalChunk<'s, T> {
+    /// The chunk of the column of the type.
+    Present(SharedChunk<'s, T>),
+    /// The archetype has no column of the type.
+    Absent,
+    /// A keyed type: its value found by the entity of each row.
+    Keyed(KeyedRead<'s>),
+}
+
+/// A keyed store a query reads, borrowed with the query.
+#[derive(Clone, Copy)]
+pub struct KeyedRead<'s>(pub(crate) &'s dyn KeyedColumn);
+
 /// A chunk a query writes: its rows and its marks, and the version of its last change when it
 /// was borrowed, to know at its end whether a row changed.
 pub struct ExclusiveChunk<'s, T> {
@@ -102,7 +164,7 @@ pub struct ExclusiveChunk<'s, T> {
 impl<'s, T: Reflected> ExclusiveChunk<'s, T> {
     /// The chunk `at` of the store, to write.
     pub(crate) fn borrow(store: &'s TypedStore<'_>, at: ChunkAt) -> Result<Self, EcsError> {
-        let chunk = store.guard.chunk_mut::<T>(at.archetype, at.block)?;
+        let chunk = store.columns()?.chunk_mut::<T>(at.archetype, at.block)?;
         let before = chunk.meta().marks().changed();
         Ok(Self { chunk, before })
     }

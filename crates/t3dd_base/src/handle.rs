@@ -5,12 +5,13 @@ use core::fmt;
 use core::num::NonZeroU32;
 
 use crate::error::BaseError;
-use crate::text::{LeadingZeros, read_number, write_ascii, write_unsigned_decimal};
+use crate::text::{LeadingZeros, decimal_digits, read_number, write_ascii, write_unsigned_decimal};
 
-/// The longest text of a handle: `4294967295v4294967295`.
-pub const RAW_HANDLE_TEXT_BYTES: usize = 21;
+/// Fixed (format): the longest text of a handle, `4294967295v4294967295`: an index and a
+/// generation of 32 bits, and the `v` between them.
+pub const RAW_HANDLE_TEXT_BYTES: usize = 2 * decimal_digits(u32::MAX as u64) + 1;
 
-/// The form named by `base.text_invalid` when a handle cannot be read.
+/// Fixed (format): the form named by `base.text_invalid` when a handle cannot be read.
 const RAW_HANDLE_TEXT_FORM: &str =
     "`<index>v<generation>`, both in canonical decimal, the generation above zero";
 
