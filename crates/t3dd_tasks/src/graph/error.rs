@@ -210,6 +210,20 @@ impl HasErrorCode for GraphError {
     }
 }
 
+/// A bound written as the docs write it: its digits in groups of three, a space between them.
+struct Spaced(u32);
+
+impl fmt::Display for Spaced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (high, low) = (self.0 / 1000, self.0 % 1000);
+        if high == 0 {
+            write!(f, "{low}")
+        } else {
+            write!(f, "{} {low:03}", Spaced(high))
+        }
+    }
+}
+
 impl fmt::Display for GraphError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -227,12 +241,14 @@ impl fmt::Display for GraphError {
             ),
             Self::TooLarge => write!(
                 f,
-                "more nodes than a reference of a task holds: at most {MOST_NODES} per graph"
+                "more nodes than a reference of a task holds: at most {} per graph",
+                Spaced(MOST_NODES)
             ),
             Self::UnknownGraph => f.write_str("the slot holds no graph, or no longer this one"),
             Self::TooManyGraphs => write!(
                 f,
-                "every slot of graph is taken (`task.graphs.limit`, at most {MOST_GRAPHS} living graphs)"
+                "every slot of graph is taken (`task.graphs.limit`, which goes up to {} living graphs)",
+                Spaced(MOST_GRAPHS)
             ),
             Self::UnknownPort => f.write_str("this port of end is not registered"),
             Self::InboxTooSmall => f.write_str(
@@ -267,7 +283,7 @@ impl From<TaskError> for GraphError {
 
 #[cfg(test)]
 mod tests {
-    use super::codes;
+    use super::{GraphError, Spaced, codes};
 
     #[test]
     fn codes_are_distinct_and_in_the_domain_task() {
@@ -275,5 +291,31 @@ mod tests {
             assert_eq!(code.domain(), "task");
             assert!(codes::ALL[at + 1..].iter().all(|other| other != code));
         }
+    }
+
+    /// A bound in a message is written as the docs write it.
+    #[test]
+    fn a_bound_is_written_in_groups_of_three() {
+        for (value, written) in [
+            (0, "0"),
+            (999, "999"),
+            (1_000, "1 000"),
+            (16_384, "16 384"),
+            (65_534, "65 534"),
+            (1_000_007, "1 000 007"),
+            (u32::MAX, "4 294 967 295"),
+        ] {
+            assert_eq!(Spaced(value).to_string(), written);
+        }
+        assert!(
+            GraphError::TooLarge
+                .to_string()
+                .contains("at most 65 534 per graph")
+        );
+        assert!(
+            GraphError::TooManyGraphs
+                .to_string()
+                .contains("`task.graphs.limit`, which goes up to 16 384 living graphs")
+        );
     }
 }

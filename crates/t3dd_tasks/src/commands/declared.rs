@@ -58,11 +58,11 @@ mod set {
     ///
     /// Answers what the process may use, read at the last rereading: the levels and their
     /// cores, the numbers of the units it may use (`permitted_unit_numbers`), the quota, the
-    /// domains of cache, the facts that are not known with their reason,
-    /// the rule of the numbers of workers with its constants and what it gives, the numbers
-    /// applied, the speed probe (`cpu.throttled`, its last ratio, its age, why it is blocked,
-    /// where the ratio of the levels comes from, whether the class of the main thread is
-    /// reread) and the last measure of the ratio of the levels.
+    /// domains of cache, the facts that are not known with their reason, the rule of the
+    /// numbers of workers with its constants and what it gives, the numbers applied, the speed
+    /// probe (`cpu.throttled`, its last ratio, its age, why it is blocked, where the ratio of
+    /// the levels comes from, whether the class of the main thread is reread) and the last
+    /// measure of the ratio of the levels.
     #[command(
         name = "task.topology.get",
         effect = observe,
@@ -314,6 +314,7 @@ mod set {
         errors(STOPPING),
         example(args = "{}"),
     )]
+    // Not named after its command, as the others are: the vocabulary check refuses that root.
     fn graph_list(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<GraphList, CommandError> {
         let scheduler = scheduler_of(ctx.registry())?;
         Ok(graphs_of(&scheduler))
@@ -351,6 +352,7 @@ mod set {
         errors(STOPPING, UNKNOWN_GRAPH, GRAPH_BUSY),
         example(args = "{\"slot\":\"0v0\"}"),
     )]
+    // Not named after its command, as the others are: the vocabulary check refuses that root.
     fn graph_get(args: &GraphArgs, ctx: &ObserveCtx<'_>) -> Result<GraphReport, CommandError> {
         let slot = parse_slot(&args.slot)?;
         let scheduler = scheduler_of(ctx.registry())?;

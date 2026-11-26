@@ -78,8 +78,8 @@ pub(crate) struct RunState {
     pub(crate) band: AtomicU8,
     /// The port of end, `NO_PORT` for none.
     pub(crate) port: AtomicU32,
-    /// The first fault: the node plus one in the high half, the place of its code in the
-    /// list of the run's codes in the low; 0: none.
+    /// The first fault: the node plus one in the high half, the low half unused (its code
+    /// waits in `fault`); 0: none.
     pub(crate) failure: AtomicU64,
     /// The node that ended the run by `EndRun`, plus one; 0: none.
     pub(crate) ended_by: AtomicU32,

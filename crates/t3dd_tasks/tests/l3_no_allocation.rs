@@ -511,8 +511,12 @@ fn faults_after_the_first_of_a_code_allocate_nothing() {
         for _ in 0..20 {
             assert_eq!(lot(NO_FAULT), RunOutcome::Done);
         }
-        for (at, _, _) in faults {
-            let _ = lot(at);
+        for (at, node, code) in faults {
+            assert_eq!(
+                lot(at),
+                RunOutcome::Failed { node, code },
+                "the warm-up fault {at}"
+            );
         }
         let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
         for round in 0..FAULTS_IN_A_ROW {
