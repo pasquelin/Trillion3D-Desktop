@@ -167,6 +167,11 @@ declares:
 
 A system runs at least once, the first time.
 
+A run that fails does not count. When a system returns an error, alone or in a step that is
+then abandoned, its deferred changes are dropped and its node takes back what it had before:
+the version it compares with, its last run, its deadline. Run again, it sees the same changes
+and makes its writes again, even if nothing else moved.
+
 ### Running on every core
 
 The engine splits the rows of a system's first query into blocks, and runs the blocks on as

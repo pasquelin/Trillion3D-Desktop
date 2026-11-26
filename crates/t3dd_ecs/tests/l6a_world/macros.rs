@@ -49,7 +49,8 @@ fn tell_each(mut telling: Telling<'_, '_>) -> Result<(), EcsError> {
         .for_each(|place| outbox.send(Wrapped { x: place.x }))
 }
 
-/// Never built: a `cfg` that is never true takes the function and its declaration away.
+/// Never built: a `cfg` that is never true takes the function away before the macro runs,
+/// and so its declaration.
 #[system(module = "flock")]
 #[cfg(any())]
 fn never(_places: Query<'_, &Position>) {}

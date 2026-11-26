@@ -206,9 +206,11 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     }
 
     /// Each row the query keeps where a type it reads changed after `since`: the types,
-    /// columns and chunks that did not change are skipped without reading their rows. A query
-    /// that reads a keyed type is refused (`ecs.query_refused`): the change of a value kept by
-    /// entity is not seen in the marks of the chunks, and a change is never lost in silence.
+    /// columns and chunks that did not change are skipped without reading their rows. For a
+    /// query that reads a keyed type, the call is refused before any walk
+    /// (`ecs.query_refused`): the change of a value kept by entity is not seen in the marks of
+    /// the chunks, and a change is never lost in silence. The query itself is not refused when
+    /// it is built: `for_each` walks it.
     pub fn for_each_changed(
         &mut self,
         since: WorldVersion,
@@ -293,7 +295,6 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             ChunkAt {
                 archetype: location.archetype,
                 block,
-                entity: Some(entity),
             },
             usize::try_from(offset).unwrap_or(usize::MAX),
         ))
@@ -325,9 +326,10 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     ) -> Result<R, EcsError> {
         let (at, row) = self.place_of(entity)?;
         let version = self.version;
-        let mut chunks = D::chunks(&self.stores, at)?;
-        let result = f(D::item(&mut chunks, row, entity, version));
-        D::finish(&chunks, version, 0, &mut self.changed);
+        // Its own path: a keyed type read as `&T` is found by the entity there.
+        let mut chunks = D::row_chunks(&self.stores, at, entity)?;
+        let result = f(D::row_item(&mut chunks, row, entity, version));
+        D::row_finish(&chunks, version, 0, &mut self.changed);
         drop(chunks);
         self.raise_changed();
         Ok(result)
@@ -460,17 +462,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 let done = layouts
                     .chunk_entities(archetype, block)
                     .and_then(|entities| {
-                        walker.chunk(
-                            ChunkAt {
-                                archetype,
-                                block,
-                                entity: None,
-                            },
-                            rows,
-                            entities,
-                            changed,
-                            visit,
-                        )
+                        walker.chunk(ChunkAt { archetype, block }, rows, entities, changed, visit)
                     });
                 match done {
                     Ok(()) => true,

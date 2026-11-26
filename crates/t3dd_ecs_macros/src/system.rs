@@ -177,11 +177,6 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     let fallible = !matches!(function.sig.output, ReturnType::Default);
     let vis = &function.vis;
     let decl = format_ident!("{}", plain.to_uppercase(), span = ident.span());
-    // A `cfg` that takes the function away takes its declaration with it.
-    let conditions = function
-        .attrs
-        .iter()
-        .filter(|attr| attr.path().is_ident("cfg") || attr.path().is_ident("cfg_attr"));
     let after = attrs.after.iter();
     let before = attrs.before.iter();
     let phase = attrs.phase.as_ref().map_or_else(
@@ -226,7 +221,6 @@ pub(crate) fn expand(attr: TokenStream, item: TokenStream) -> syn::Result<TokenS
     Ok(quote! {
         #function
 
-        #(#conditions)*
         #[doc = #decl_doc]
         #vis static #decl: ::t3dd_ecs::SystemDecl = {
             #checks

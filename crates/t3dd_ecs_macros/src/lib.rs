@@ -30,7 +30,9 @@
 //! module and a dot. The function stays as it is; beside it, a `static` of the function's
 //! name in capitals holds its `SystemDecl`. An exclusive system takes `&mut World` alone. A
 //! system is a plain function (no `async`, no `extern`, no qualifier of safety), and returns
-//! `()` or `Result<(), EcsError>`. A `cfg` on the function is put on its `static` too.
+//! `()` or `Result<(), EcsError>`. A `cfg` or a `cfg_attr` on the function is applied by the
+//! compiler before the macro runs: a function taken away never reaches it, nor makes a
+//! `static`.
 
 mod component;
 mod decls;

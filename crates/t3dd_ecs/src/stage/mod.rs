@@ -92,16 +92,12 @@
 //! fn read(_query: t3dd_ecs::Query<'_, &String>) {}
 //! ```
 //!
-//! A function that is more than a plain one:
+//! A function that is more than a plain one (its message is checked by the tests of the
+//! macros, the qualifiers of safety with it):
 //!
 //! ```compile_fail
 //! #[t3dd_ecs::system(module = "demo")]
 //! async fn think() {}
-//! ```
-//!
-//! ```compile_fail
-//! #[t3dd_ecs::system(module = "demo")]
-//! unsafe fn think() {}
 //! ```
 //!
 //! A type `authored` or `replicated` marked by chunk only:

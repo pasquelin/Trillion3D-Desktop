@@ -53,9 +53,9 @@ impl World {
         self.run_system_alone_at(system, NodeRank(0))
     }
 
-    /// `run_system_alone`, the system at rank `rank`: its writer is `SystemId(rank)`, so that
-    /// two systems run alone one after the other keep their changes apart until they are
-    /// applied.
+    /// `run_system_alone`, the system at rank `rank`: its writer is the one of
+    /// (`GraphSlot::ALONE`, `rank`), so that two systems run alone at two ranks keep their
+    /// changes apart until they are applied.
     pub fn run_system_alone_at(
         &mut self,
         system: &'static SystemDecl,

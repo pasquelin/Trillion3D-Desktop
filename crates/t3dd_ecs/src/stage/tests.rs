@@ -91,6 +91,19 @@ fn sleeper(mut wake: WakeAt<'_>) {
     wake.after(2);
 }
 
+/// Whether `doze` fails at its next run.
+static DOZE_FAILS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Asks to be called back at the next step; fails once when asked.
+#[crate::system(module = "unit")]
+fn doze(mut wake: WakeAt<'_>) -> Result<(), EcsError> {
+    wake.after(1);
+    if DOZE_FAILS.swap(false, Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    Ok(())
+}
+
 /// Records deferred changes, at each pass: the test of the allocations runs it step after step.
 #[crate::system(module = "unit", always)]
 fn spawner(movers: Query<'_, &Speed>, deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
@@ -434,5 +447,29 @@ fn steps_alone_never_move_a_deadline() -> Result<(), EcsError> {
     let (step, version) = open(&mut world)?;
     assert_eq!(sleeper.plan_at(version).blocks, 0);
     close(&mut world, step);
+    Ok(())
+}
+
+#[test]
+fn failed_run_keeps_its_deadline() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    let doze = bound(&mut world, &DOZE, 0)?;
+    let step_of = |world: &mut World, fails: bool| -> Result<u32, EcsError> {
+        DOZE_FAILS.store(fails, Ordering::Release);
+        let (step, version) = open(world)?;
+        let blocks = doze.plan_at(version).blocks;
+        let ran = doze.run_blocks(0, 0..blocks);
+        if ran.is_err() {
+            doze.abandon_writes()?;
+        }
+        close(world, step);
+        Ok(blocks)
+    };
+    // Its first run asks for the next step.
+    assert_eq!(step_of(&mut world, false)?, 1);
+    // At that step it runs, and fails: the deadline it had comes back with the state of the
+    // node, and the next step calls it again.
+    assert_eq!(step_of(&mut world, true)?, 1);
+    assert_eq!(step_of(&mut world, false)?, 1);
     Ok(())
 }

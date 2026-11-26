@@ -9,7 +9,12 @@ use t3dd_ecs::{EcsError, EventKey, World};
 use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner};
-use crate::support::{ADVANCE, Health, LISTEN, Outcome, SPAWN, STEER, Tally, WRAP, Wrapped, flock};
+use core::sync::atomic::Ordering;
+
+use crate::support::{
+    ADVANCE, FALTER, FALTER_ALONE_FAILS, FALTER_IN_GRAPH, FALTER_IN_GRAPH_FAILS, Health, LISTEN,
+    Outcome, SPAWN, STEER, Tally, WRAP, Wrapped, flock,
+};
 
 /// The key of the events `Wrapped`.
 fn wrapped(world: &World) -> Result<EventKey, EcsError> {
@@ -84,6 +89,39 @@ fn system_alone_never_shares_the_writer_of_a_graph() -> Outcome {
     let world = machine.world()?;
     world.write_queued_now()?;
     assert_eq!(healths(world)?, 1);
+    machine.release()?;
+    Ok(())
+}
+
+#[test]
+fn failed_run_alone_runs_again() -> Outcome {
+    let mut world = flock(1)?;
+    FALTER_ALONE_FAILS.store(true, Ordering::Release);
+    // A system woken on change fails: its creation dropped, the state of its node taken back.
+    assert_eq!(world.run(&FALTER).err(), Some(EcsError::Full));
+    assert_eq!(healths(&mut world)?, 0);
+    // Nothing changed since: it runs again all the same, and its creation is made.
+    world.run(&FALTER)?;
+    assert_eq!(healths(&mut world)?, 1);
+    // Once it ran, nothing changed: it does not run.
+    world.run(&FALTER)?;
+    assert_eq!(healths(&mut world)?, 1);
+    Ok(())
+}
+
+#[test]
+fn abandoned_step_runs_its_systems_again() -> Outcome {
+    let mut runner = Runner::start(0)?;
+    let world = flock(1)?.into_world();
+    let mut machine = Machine::new(&mut runner, world, &[&FALTER_IN_GRAPH])?;
+    FALTER_IN_GRAPH_FAILS.store(true, Ordering::Release);
+    // The step fails: abandoned, as the end of a failed lot does.
+    assert!(machine.play(1).is_err());
+    machine.world()?.abandon_step();
+    assert_eq!(healths(machine.world()?)?, 0);
+    // Nothing changed since: the system runs again in the next step, and its creation is made.
+    machine.play(1)?;
+    assert_eq!(healths(machine.world()?)?, 1);
     machine.release()?;
     Ok(())
 }

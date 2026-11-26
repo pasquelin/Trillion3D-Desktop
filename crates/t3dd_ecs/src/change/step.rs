@@ -4,7 +4,10 @@
 //! at once; the version of the boundary between two steps, which no step holds; the window of
 //! the readers of the structure log.
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+
+use atomic_refcell::AtomicRefCell;
 
 use t3dd_collections::BitSet;
 use t3dd_tasks::NodeRank;
@@ -208,6 +211,27 @@ impl GraphWrites {
     }
 }
 
+/// What a node of a system shows the world of its last plan: the version it was planned at,
+/// and whether the step of that plan was abandoned, so that the node takes back, at its next
+/// plan, the state it had before (docs/design/ecs.md amendment 24 point 14).
+#[derive(Debug)]
+pub(crate) struct NodeRewind {
+    /// The version of the last plan that ran the node; `u64::MAX` before the first.
+    pub(crate) planned: AtomicU64,
+    /// The step of that plan was abandoned: the node takes back its state before it.
+    pub(crate) pending: AtomicBool,
+}
+
+impl NodeRewind {
+    /// A node not planned yet.
+    pub(crate) fn new() -> Self {
+        Self {
+            planned: AtomicU64::new(u64::MAX),
+            pending: AtomicBool::new(false),
+        }
+    }
+}
+
 /// The versions a run may mark at and compare with, read by a share without the world: those
 /// of the step open, or the version of the boundary alone out of a step. Written by the world
 /// when a step opens or closes, at points where no task of a step runs.
@@ -218,6 +242,9 @@ pub(crate) struct RunVersions {
     /// The steps of the world: the number of its step, what a system called back at a step
     /// compares with (`WakeAt`, lot L6a). A step of a system run alone is not one of them.
     steps: AtomicU64,
+    /// The nodes of systems bound to the world, told when the step of their plan is abandoned.
+    /// Written when a node is bound, out of a frame; read by `abandon_step`.
+    rewinds: AtomicRefCell<Vec<Weak<NodeRewind>>>,
 }
 
 impl RunVersions {
@@ -227,6 +254,34 @@ impl RunVersions {
             start: AtomicU64::new(0),
             end: AtomicU64::new(1),
             steps: AtomicU64::new(0),
+            rewinds: AtomicRefCell::new(Vec::new()),
+        }
+    }
+
+    /// Registers the node of `rewind`, once: at its binding, out of a frame; the nodes gone
+    /// are forgotten then. `Busy` while the list is read.
+    pub(crate) fn register(&self, rewind: &Arc<NodeRewind>) -> Result<(), EcsError> {
+        let mut rewinds = self.rewinds.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        rewinds.retain(|kept| kept.strong_count() > 0);
+        let known = rewinds
+            .iter()
+            .any(|kept| core::ptr::eq(kept.as_ptr(), Arc::as_ptr(rewind)));
+        if !known {
+            rewinds.push(Arc::downgrade(rewind));
+        }
+        Ok(())
+    }
+
+    /// Tells every node planned in `step` that the step is abandoned: one read per node,
+    /// nothing allocated.
+    fn rewind_in(&self, step: VersionRange) {
+        let Ok(rewinds) = self.rewinds.try_borrow() else {
+            return;
+        };
+        for rewind in rewinds.iter().filter_map(Weak::upgrade) {
+            if step.contains(WorldVersion(rewind.planned.load(Ordering::Acquire))) {
+                rewind.pending.store(true, Ordering::Release);
+            }
         }
     }
 
@@ -400,9 +455,12 @@ impl World {
     /// Leaves the step open without its write summary, after a fault of its run (the port of
     /// end of the run, on the worker): the world is out of a step, a binding can be taken; the
     /// deferred changes and the commands the systems of the step recorded are dropped, their
-    /// lanes keep their capacity (lot L5). Out of a step, nothing changes.
+    /// lanes keep their capacity (lot L5). Each node of a system planned in the step takes
+    /// back, at its next plan, the state it had before (amendment 24 point 14): a system run
+    /// again sees the changes dropped. Out of a step, nothing changes.
     pub fn abandon_step(&mut self) {
-        if self.step.is_some() {
+        if let Some(step) = self.step {
+            self.cells.run_versions.rewind_in(step);
             self.drop_deferred();
         }
         self.close_step();
@@ -448,7 +506,10 @@ impl World {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        self.node_writes.graphs.get_mut(GraphSlot::default()).clear();
+        self.node_writes
+            .graphs
+            .get_mut(GraphSlot::default())
+            .clear();
         Ok(())
     }
 

@@ -140,15 +140,17 @@ impl AccessList {
     pub fn check(&self, system: &'static str, types: &FrozenTypes) -> Result<(), EcsError> {
         for (at, &access) in self.entries.iter().enumerate() {
             for &other in self.entries.iter().skip(at + 1) {
-                // Two deferred writers, two inboxes of one type of event (they would share one
-                // reader: the second would see nothing), or a type written and read again.
                 let both = |key| access.key == key && other.key == key;
-                let contradicts = both(AccessKey::Structural)
-                    || matches!(access.key, AccessKey::Event(_))
-                        && access.mode == AccessMode::Read
-                        && other.mode == AccessMode::Read
-                        && both(access.key)
-                    || orders(access, other);
+                // Two deferred writers.
+                let two_writers = both(AccessKey::Structural);
+                // Two inboxes of one type of event: they would share one reader, and the second
+                // would see nothing.
+                let two_inboxes = matches!(access.key, AccessKey::Event(_))
+                    && access.mode == AccessMode::Read
+                    && other.mode == AccessMode::Read
+                    && both(access.key);
+                // A type or a resource written by one and read or written by the other.
+                let contradicts = two_writers || two_inboxes || orders(access, other);
                 if contradicts {
                     return Err(EcsError::AccessContradiction {
                         system,

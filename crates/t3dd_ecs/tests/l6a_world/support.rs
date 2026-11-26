@@ -1,11 +1,13 @@
 //! The types, the systems and the worlds the tests of the lot L6a share: declared by the
 //! derivations and the attribute of the systems, as a game declares its own.
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, EcsRules, Event, EventInbox, EventOutbox,
     FingerprintForm, Query, ReflectedValues, Resource, ResourceSet, ResourceWrite, RowsAdded,
     SystemNeeds, TestWorld, World, component_set, system,
 };
+
 use t3dd_reflect::Reflect;
 
 use crate::machine;
@@ -206,6 +208,40 @@ pub fn heal(
 pub fn spawn(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
     deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
     Ok(())
+}
+
+/// Whether `falter` fails at its next run (a run alone that fails).
+pub static FALTER_ALONE_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// Whether `falter_in_graph` fails at its next run (a step of a graph that fails).
+pub static FALTER_IN_GRAPH_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// Creates one entity with a health, then fails if `fails` says so: what it recorded is
+/// dropped.
+fn create_then_fail(deferred: &mut DeferredWriter<'_>, fails: &AtomicBool) -> Result<(), EcsError> {
+    deferred.create(&mut ReflectedValues(&[(Health::DECL, &Health(1))]));
+    if fails.swap(false, Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    Ok(())
+}
+
+/// Woken when a speed changes; creates an entity, and fails once when asked.
+#[system(module = "flock")]
+pub fn falter(
+    _speeds: Query<'_, &Speed>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    create_then_fail(deferred, &FALTER_ALONE_FAILS)
+}
+
+/// `falter`, for a graph.
+#[system(module = "flock")]
+pub fn falter_in_graph(
+    _speeds: Query<'_, &Speed>,
+    deferred: &mut DeferredWriter<'_>,
+) -> Result<(), EcsError> {
+    create_then_fail(deferred, &FALTER_IN_GRAPH_FAILS)
 }
 
 /// Emits one event for each mover at the start, through an outbox.

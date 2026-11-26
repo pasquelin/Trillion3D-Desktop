@@ -66,7 +66,7 @@ filter tests more than eight types it does not read.
 |------|-------|
 | `for_each_chunk`, `for_each_run` | the rows kept, by runs of consecutive rows: one run per chunk kept whole, one per stretch of consecutive rows switched on under `Enabled<T>` |
 | `for_each` | each row kept, one at a time |
-| `for_each_changed(since, …)` | each row where a type the query reads changed after `since`; refused (`ecs.query_refused`) for a query that reads a keyed type, whose changes are not in the marks of the chunks |
+| `for_each_changed(since, …)` | each row where a type the query reads changed after `since`; for a query that reads a keyed type, the call is refused before any walk (`ecs.query_refused`): its changes are not in the marks of the chunks. The query itself is built, and `for_each` walks it |
 | `get(entity)` | the row of one entity, by its handle: it checks that the entity's archetype matches the query (every type it requires, none of the types its filter excludes (`Without<T>`), and a type of each test of its filter, so `AnyRowsChanged<(A, B)>` refuses an entity with neither), but it does not read the values the filter tests: a row switched off or unchanged is still given. It borrows nothing more for each call |
 | `get_mut(entity, f)` | the row of one entity, given to `f` to read and write; what `f` writes is marked at the version of the run, like a row taken by `for_each`. The same checks as `get`, a keyed type read as `&T` found by the entity |
 | `groups()` | the groups of the archetypes walked that group their rows by a key (declared with `ComponentDecl::with_group_key::<K>()`), each key once with its rows in all of them, in the order of the keys |

@@ -24,6 +24,7 @@ use t3dd_tasks::{
 };
 
 use crate::change::WorldVersion;
+use crate::change::step::NodeRewind;
 use crate::deferred::{SystemId, WriterId};
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::event::{EventKey, EventReaderId};
@@ -108,8 +109,9 @@ pub(crate) trait StageTask: Send + Sync {
     fn deadline(&self) -> Option<u64>;
     /// The cell of its deadline, for a system that asks to be called back.
     fn deadline_cell(&self) -> Option<Arc<AtomicU64>>;
-    /// Drops what its last run recorded in its writer, if its plan began a round: a run alone
-    /// that failed, the other writers untouched.
+    /// A run alone that failed: drops what it recorded in its writer, if its plan began a
+    /// round, the other writers untouched, and takes back the state of the node before its
+    /// plan (amendment 24 point 14).
     fn abandon_writes(&self) -> Result<(), EcsError>;
 }
 
@@ -173,8 +175,35 @@ struct NodeState<S> {
     walk: u32,
     /// Whether the last plan began a round of its writer.
     began: bool,
+    /// The state before the last plan that ran the node: taken back when its run fails.
+    before: Option<Before>,
     /// What the plan failed with: the run gives it as its fault.
     failure: Option<EcsError>,
+}
+
+/// What a node had before a plan that ran it: what a failure gives back.
+#[derive(Clone, Copy)]
+struct Before {
+    last: Option<u64>,
+    version: WorldVersion,
+    since: WorldVersion,
+    steps: u64,
+    deadline: u64,
+}
+
+impl<S> NodeState<S> {
+    /// Takes back the state before the last plan, the deadline with it.
+    fn rewind(&mut self, deadline: Option<&AtomicU64>) {
+        if let Some(before) = self.before.take() {
+            self.last = before.last;
+            self.version = before.version;
+            self.since = before.since;
+            self.steps = before.steps;
+            if let Some(cell) = deadline {
+                cell.store(before.deadline, Ordering::Release);
+            }
+        }
+    }
 }
 
 /// The node of a parallel system of body `B`.
@@ -198,6 +227,8 @@ pub(crate) struct SystemNode<B: SystemBody> {
     writer: Option<WriterId>,
     deadline: Option<Arc<AtomicU64>>,
     share: Option<StorageShare>,
+    /// What the world tells it of a step abandoned.
+    rewind: Arc<NodeRewind>,
     state: AtomicRefCell<NodeState<B::States>>,
 }
 
@@ -285,6 +316,10 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         };
         state.failure = None;
         state.began = false;
+        // The step of the last plan was abandoned: the state before it comes back.
+        if self.rewind.pending.swap(false, Ordering::AcqRel) {
+            state.rewind(self.deadline.as_deref());
+        }
         if !self.due(share, state.last) {
             return WorkPlan::default();
         }
@@ -318,6 +353,17 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             }
             state.began = true;
         }
+        state.before = Some(Before {
+            last: state.last,
+            version: state.version,
+            since: state.since,
+            steps: state.steps,
+            deadline: self
+                .deadline
+                .as_ref()
+                .map_or(NO_DEADLINE, |cell| cell.load(Ordering::Acquire)),
+        });
+        self.rewind.planned.store(version.0, Ordering::Release);
         state.since = WorldVersion(state.last.unwrap_or(0));
         state.last = Some(version.0);
         state.version = version;
@@ -397,16 +443,21 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             }
             self.writer = Some(writer);
         }
+        // Told when the step of its plan is abandoned.
+        share.cells.run_versions.register(&self.rewind)?;
         self.share = Some(share);
         Ok(())
     }
 
     fn abandon_writes(&self) -> Result<(), EcsError> {
-        let state = self.state.try_borrow().map_err(|_| EcsError::Busy)?;
-        match (&self.share, self.writer) {
+        let mut state = self.state.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        let dropped = match (&self.share, self.writer) {
             (Some(share), Some(writer)) if state.began => share.cells.deferred.drop_round(writer),
             _ => Ok(()),
-        }
+        };
+        state.began = false;
+        state.rewind(self.deadline.as_deref());
+        dropped
     }
 
     fn deadline(&self) -> Option<u64> {
@@ -478,6 +529,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
         writer: None,
         deadline,
         share: None,
+        rewind: Arc::new(NodeRewind::new()),
         state: AtomicRefCell::new(NodeState {
             states,
             last: None,
@@ -486,6 +538,7 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
             steps: 0,
             walk: 0,
             began: false,
+            before: None,
             failure: None,
         }),
     };

@@ -47,8 +47,22 @@ fn a_system_is_a_plain_function() {
         message.contains("plain function") && message.contains("async"),
         "{message}"
     );
-    // The qualifier of safety is refused the same way: an example of the documentation of
-    // `t3dd_ecs::stage`, the word kept out of the code.
+    // A qualifier of safety, put on the function by its syntax tree (the source cannot write
+    // the word, which the conformity refuses out of a comment), named by its own text.
+    let mut function: syn::ItemFn = match syn::parse2(quote!(
+        fn think() {}
+    )) {
+        Ok(function) => function,
+        Err(error) => panic!("{error}"),
+    };
+    function.sig.safety = syn::Safety::Unsafe(Default::default());
+    let qualifier = &function.sig.safety;
+    let word = quote!(#qualifier).to_string();
+    let message = refused(system(module.clone(), quote!(#function)));
+    assert!(
+        message.contains(&format!("plain function: no `{word}`")),
+        "{message}"
+    );
     let message = refused(system(
         module.clone(),
         quote!(
@@ -119,22 +133,6 @@ fn a_raw_name_is_named_without_its_prefix() {
             .to_string()
             .contains("\"physics.move\"")
     );
-}
-
-#[test]
-fn a_cfg_goes_with_the_static() {
-    let tokens = system(
-        quote!(module = "debug"),
-        quote! {
-            #[cfg(feature = "debug_draw")]
-            fn draw() {}
-        },
-    );
-    let items = module_items(tokens.unwrap_or_default());
-    let Some(Item::Static(decl)) = items.get(1) else {
-        panic!("no static");
-    };
-    assert!(decl.attrs.iter().any(|attr| attr.path().is_ident("cfg")));
 }
 
 #[test]
