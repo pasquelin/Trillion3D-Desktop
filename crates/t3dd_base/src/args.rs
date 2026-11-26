@@ -21,8 +21,8 @@ const SLOT_BYTES: usize = size_of::<u64>();
 /// Fixed (structure): the slots of a value of 128 bits.
 const WIDE_SLOTS: usize = size_of::<u128>() / SLOT_BYTES;
 
-/// Fixed (structure): the bits of the kind of a slot, enough for the fifteen kinds
-/// (`core.md` amendment 2 point 4).
+/// Fixed (format): the bits of the kind of a slot, enough for the fifteen kinds, in the
+/// word of the kinds that the history of the journal keeps (`core.md` amendment 2 point 4).
 const KIND_BITS: usize = 4;
 
 /// Fixed (structure): the mask of the bits of the kind of a slot.
@@ -93,6 +93,12 @@ pub enum ArgKind {
     /// A real number, `f32`, kept in its own bits and written as an `f32`.
     Float32 = 14,
 }
+
+// Every kind fits the bits of a kind, and the kinds of every slot of a record leave the bit
+// that says values were dropped within the word of the kinds.
+const _: () = assert!(
+    ArgKind::ALL.len() <= 1 << KIND_BITS && ENCODED_ARGS_SLOTS * KIND_BITS < u64::BITS as usize
+);
 
 impl ArgKind {
     /// Fixed (structure): every kind, by its number.
@@ -926,11 +932,12 @@ pub(crate) fn write_marks(
     while let Some(brace) = rest.find(['{', '}']) {
         out.write_str(&rest[..brace])?;
         let from_brace = &rest[brace..];
-        if from_brace.starts_with(OPENING_BRACE_TWICE)
-            || from_brace.starts_with(CLOSING_BRACE_TWICE)
+        if let Some(after) = from_brace
+            .strip_prefix(OPENING_BRACE_TWICE)
+            .or_else(|| from_brace.strip_prefix(CLOSING_BRACE_TWICE))
         {
             out.write_str(&from_brace[..1])?;
-            rest = &from_brace[OPENING_BRACE_TWICE.len()..];
+            rest = after;
             continue;
         }
         if let Some(after) = from_brace.strip_prefix('}') {

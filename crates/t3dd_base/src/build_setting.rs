@@ -1,13 +1,15 @@
 //! The one reading of a numeric build setting (docs/design/reglages.md §3.13, amendment 19
 //! points 10 and 34): a whole number given by a variable of the build, read at compile time
-//! by `option_env!`, its default when the variable is not set. A text that is not a whole
-//! number, a value outside the bounds, or a default outside its own bounds stops the
-//! compilation, the key, the variable and the bounds in the message; nothing is ever brought
-//! back within the bounds. The same refusal is given at run time by `BuildSetting::check`,
-//! for the tests. Only `core` is used, and nothing allocates: a crate of derivation reads its
-//! build settings with it too.
+//! by `option_env!`, its default when the variable is not set. A key that is not a name of
+//! the engine, a variable that is not the one of its key, a default outside its own bounds,
+//! a text that is not a whole number in canonical decimal or a value outside the bounds
+//! stops the compilation, the key, the variable and the bounds in the message; nothing is
+//! ever brought back within the bounds. The text is read once, when the setting is
+//! declared, and its value kept. The same refusal is given at run time by
+//! `BuildSetting::declare`, for the tests. Only `core` is used, and nothing allocates: a
+//! crate of derivation reads its build settings with it too.
 
-use crate::label::NAME_MAX_BYTES;
+use crate::label::{NAME_MAX_BYTES, is_dotted_name};
 use crate::text::{DECIMAL_64_BYTES, DECIMAL_BASE, write_unsigned_decimal};
 
 /// Fixed (format): what the variable of a build setting starts with, before its key in
@@ -27,11 +29,13 @@ const REFUSAL_RANGE: &str = "`) takes a whole number from ";
 /// Fixed (format): the text of a refusal between the two bounds.
 const REFUSAL_RANGE_END: &str = " to ";
 
-/// Fixed (format): the end of the refusal of a text that is not a whole number.
-const REFUSAL_NOT_WHOLE: &str = ": the build gives a text that is not one";
+/// Fixed (format): the end of the refusal of a key that is not a name of the engine.
+const REFUSAL_KEY: &str =
+    ": its key is not a name of the engine, lowercase segments joined by dots";
 
-/// Fixed (format): the text of the refusal of a value outside the bounds, before the value.
-const REFUSAL_OUTSIDE: &str = ": the build gives ";
+/// Fixed (format): the end of the refusal of a variable that is not the one of its key.
+const REFUSAL_NAME: &str =
+    ": its variable is not `T3DD_` and its key in capitals, each dot an underscore";
 
 /// Fixed (format): the text of the refusal of a default outside its bounds, before it.
 const REFUSAL_DEFAULT_OPENING: &str = ": its default, ";
@@ -39,14 +43,33 @@ const REFUSAL_DEFAULT_OPENING: &str = ": its default, ";
 /// Fixed (format): the end of the refusal of a default outside its bounds.
 const REFUSAL_DEFAULT_CLOSING: &str = ", is outside them";
 
-/// The longer of two lengths.
-const fn longer(first: usize, second: usize) -> usize {
-    if first > second { first } else { second }
+/// Fixed (format): the end of the refusal of a text that is not a whole number.
+const REFUSAL_NOT_WHOLE: &str =
+    ": the build gives a text that is not a whole number in canonical decimal";
+
+/// Fixed (format): the text of the refusal of a value outside the bounds, before the value.
+const REFUSAL_OUTSIDE: &str = ": the build gives ";
+
+/// Fixed (format): the text of the refusal of a number past 64 bits, before the most value.
+const REFUSAL_ABOVE: &str = ": the build gives a number above ";
+
+/// The longest of `lengths`.
+const fn longest(lengths: &[usize]) -> usize {
+    let mut most = 0;
+    let mut at = 0;
+    while at < lengths.len() {
+        if lengths[at] > most {
+            most = lengths[at];
+        }
+        at += 1;
+    }
+    most
 }
 
-/// Fixed (format): the most bytes of a refusal: a key of the longest name of the engine, its
-/// variable, two bounds and the longest of the three ends, each number at its widest.
-const BUILD_SETTING_REFUSAL_BYTES: usize = REFUSAL_OPENING.len()
+/// Fixed (format): the most bytes of the message of a refusal: a key of the longest name of
+/// the engine, its variable, two bounds and the longest of the ends, each number at its
+/// widest.
+const BUILD_SETTING_MESSAGE_BYTES: usize = REFUSAL_OPENING.len()
     + NAME_MAX_BYTES
     + REFUSAL_VARIABLE.len()
     + BUILD_VARIABLE_PREFIX.len()
@@ -55,58 +78,146 @@ const BUILD_SETTING_REFUSAL_BYTES: usize = REFUSAL_OPENING.len()
     + DECIMAL_64_BYTES
     + REFUSAL_RANGE_END.len()
     + DECIMAL_64_BYTES
-    + longer(
+    + longest(&[
+        REFUSAL_KEY.len(),
+        REFUSAL_NAME.len(),
+        REFUSAL_DEFAULT_OPENING.len() + DECIMAL_64_BYTES + REFUSAL_DEFAULT_CLOSING.len(),
         REFUSAL_NOT_WHOLE.len(),
-        longer(
-            REFUSAL_OUTSIDE.len() + DECIMAL_64_BYTES,
-            REFUSAL_DEFAULT_OPENING.len() + DECIMAL_64_BYTES + REFUSAL_DEFAULT_CLOSING.len(),
-        ),
-    );
+        REFUSAL_OUTSIDE.len() + DECIMAL_64_BYTES,
+        REFUSAL_ABOVE.len() + DECIMAL_64_BYTES,
+    ]);
 
-/// A numeric build setting: its key, the name of its variable of the build and what the
-/// variable gave, its default and its bounds, each the public constant that the declaration
-/// of the setting names (docs/design/reglages.md, amendment 19 point 34). Made in a constant
-/// by `build_setting!`, which reads the variable once and checks its name against the key.
+/// A numeric build setting, declared: its key, the name of its variable of the build, its
+/// default and its bounds, each the public constant that the declaration of the setting
+/// names (docs/design/reglages.md, amendment 19 point 34), and the value the build gave it,
+/// read once. Made in a constant by `build_setting!`, which reads the variable once and
+/// stops the compilation on any refusal.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct BuildSetting {
     key: &'static str,
     variable: &'static str,
-    given: Option<&'static str>,
     default: u64,
     least: u64,
     most: u64,
+    value: u64,
 }
 
-/// Why a build setting refuses what it is given; `BuildSetting::refusal` says it in words.
+/// Why a build setting is refused; `BuildSettingRefusal::message` says it in words.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BuildSettingFault {
-    /// The text is not a whole number.
+    /// The key is not a name of the engine, lowercase segments joined by dots, or is longer
+    /// than one.
+    KeyNotAName,
+    /// The variable is not `T3DD_` and the key in capitals, each dot an underscore.
+    VariableNotOfKey,
+    /// The default is outside its own bounds.
+    DefaultOutside,
+    /// The text is not a whole number in canonical decimal: digits only, no sign, no
+    /// leading zero but for `0` itself.
     NotWhole,
     /// The value is outside the bounds.
     Outside(u64),
-    /// The default is outside its own bounds.
-    DefaultOutside,
+    /// The number is past 64 bits, so above the most value.
+    Above,
+}
+
+/// A build setting refused: its declaration and why, the words of the message drawn from
+/// them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BuildSettingRefusal {
+    key: &'static str,
+    variable: &'static str,
+    default: u64,
+    least: u64,
+    most: u64,
+    fault: BuildSettingFault,
 }
 
 impl BuildSetting {
-    /// The setting `key`, read from the variable `variable`, which gave `given`: prefer
-    /// `build_setting!`, which takes `given` from `option_env!` of that same variable and
-    /// checks the name of the variable at compile time.
+    /// The setting `key`, read from the variable `variable`, which gave `given`, with its
+    /// default and bounds; the refusal when any of them is refused, the key and the
+    /// variable first. Prefer `build_setting!`, which takes `given` from `option_env!` of
+    /// that same variable, at compile time.
     pub const fn declare(
         key: &'static str,
         variable: &'static str,
-        given: Option<&'static str>,
+        given: Option<&str>,
         default: u64,
         (least, most): (u64, u64),
-    ) -> Self {
-        Self {
+    ) -> Result<Self, BuildSettingRefusal> {
+        let refused = BuildSettingRefusal {
             key,
             variable,
-            given,
             default,
             least,
             most,
+            fault: BuildSettingFault::KeyNotAName,
+        };
+        if !(key.len() <= NAME_MAX_BYTES && is_dotted_name(key)) {
+            return Err(refused);
         }
+        if !variable_follows_key(key, variable) {
+            return Err(BuildSettingRefusal {
+                fault: BuildSettingFault::VariableNotOfKey,
+                ..refused
+            });
+        }
+        if default < least || default > most {
+            return Err(BuildSettingRefusal {
+                fault: BuildSettingFault::DefaultOutside,
+                ..refused
+            });
+        }
+        let value = match given {
+            None => default,
+            Some(text) => match canonical_decimal(text) {
+                Ok(value) => value,
+                Err(fault) => return Err(BuildSettingRefusal { fault, ..refused }),
+            },
+        };
+        if value < least || value > most {
+            return Err(BuildSettingRefusal {
+                fault: BuildSettingFault::Outside(value),
+                ..refused
+            });
+        }
+        Ok(Self {
+            key,
+            variable,
+            default,
+            least,
+            most,
+            value,
+        })
+    }
+
+    /// The setting as `declare` makes it; a refusal stops the compilation in a constant,
+    /// its message the refusal's. What `build_setting!` calls.
+    ///
+    /// # Panics
+    ///
+    /// When `declare` refuses the setting; in a constant, at compile time.
+    pub const fn read(
+        key: &'static str,
+        variable: &'static str,
+        given: Option<&str>,
+        default: u64,
+        bounds: (u64, u64),
+    ) -> Self {
+        match Self::declare(key, variable, given, default, bounds) {
+            Ok(setting) => setting,
+            Err(refusal) => {
+                let message = refusal.message();
+                panic!("{}", message.as_str())
+            }
+        }
+    }
+
+    /// The value this build was compiled with: what its variable gave, or its default when
+    /// the variable was not set, read once when the setting was declared.
+    #[inline]
+    pub const fn value(&self) -> u64 {
+        self.value
     }
 
     /// The key, `domain.name`.
@@ -119,75 +230,75 @@ impl BuildSetting {
         self.variable
     }
 
-    /// The value this build was compiled with: what its variable gave, or its default when
-    /// the variable was not set. In a constant, a refusal of `check` stops the compilation,
-    /// its message the refusal's.
-    ///
-    /// # Panics
-    ///
-    /// When `check` refuses what the variable gave; in a constant, at compile time.
-    pub const fn value(&self) -> u64 {
-        match self.check(self.given) {
-            Ok(value) => value,
-            Err(fault) => {
-                let refusal = self.refusal(fault);
-                panic!("{}", refusal.as_str())
+    /// The default, the value when the variable is not set.
+    pub const fn default(&self) -> u64 {
+        self.default
+    }
+
+    /// The least and the most value admitted.
+    pub const fn bounds(&self) -> (u64, u64) {
+        (self.least, self.most)
+    }
+}
+
+/// Whether `variable` is `T3DD_` then `key` in capitals, each dot an underscore.
+const fn variable_follows_key(key: &str, variable: &str) -> bool {
+    let variable = variable.as_bytes();
+    let prefix = BUILD_VARIABLE_PREFIX.as_bytes();
+    let key = key.as_bytes();
+    if variable.len() != prefix.len() + key.len() {
+        return false;
+    }
+    let mut at = 0;
+    while at < variable.len() {
+        let expected = if at < prefix.len() {
+            prefix[at]
+        } else {
+            match key[at - prefix.len()] {
+                b'.' => b'_',
+                other => other.to_ascii_uppercase(),
             }
-        }
-    }
-
-    /// The value the text `given` gives this setting, a whole number in decimal within the
-    /// bounds, or the default when there is no text; why it is refused otherwise, and always
-    /// when the default lies outside the bounds.
-    pub const fn check(&self, given: Option<&str>) -> Result<u64, BuildSettingFault> {
-        if self.default < self.least || self.default > self.most {
-            return Err(BuildSettingFault::DefaultOutside);
-        }
-        let value = match given {
-            None => self.default,
-            // Widening cast: exact.
-            Some(text) => match u64::from_str_radix(text, DECIMAL_BASE as u32) {
-                Ok(value) => value,
-                Err(_) => return Err(BuildSettingFault::NotWhole),
-            },
         };
-        if value < self.least || value > self.most {
-            return Err(BuildSettingFault::Outside(value));
-        }
-        Ok(value)
-    }
-
-    /// Whether the name of the variable is `T3DD_` then the key in capitals, each dot an
-    /// underscore, and the key no longer than a name of the engine.
-    pub const fn variable_follows_key(&self) -> bool {
-        let variable = self.variable.as_bytes();
-        let prefix = BUILD_VARIABLE_PREFIX.as_bytes();
-        let key = self.key.as_bytes();
-        if key.len() > NAME_MAX_BYTES || variable.len() != prefix.len() + key.len() {
+        if variable[at] != expected {
             return false;
         }
-        let mut at = 0;
-        while at < variable.len() {
-            let expected = if at < prefix.len() {
-                prefix[at]
-            } else {
-                match key[at - prefix.len()] {
-                    b'.' => b'_',
-                    other => other.to_ascii_uppercase(),
-                }
-            };
-            if variable[at] != expected {
-                return false;
-            }
-            at += 1;
+        at += 1;
+    }
+    true
+}
+
+/// The whole number `text` writes in canonical decimal, as every text form of the crate:
+/// digits only, no sign, no blank, no leading zero but for `0` itself. A number past 64
+/// bits is `Above`.
+const fn canonical_decimal(text: &str) -> Result<u64, BuildSettingFault> {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() || matches!(bytes, [b'0', _, ..]) {
+        return Err(BuildSettingFault::NotWhole);
+    }
+    let mut at = 0;
+    while at < bytes.len() {
+        if !bytes[at].is_ascii_digit() {
+            return Err(BuildSettingFault::NotWhole);
         }
-        true
+        at += 1;
+    }
+    // Digits only: the reading can fail only past 64 bits. Widening cast: exact.
+    match u64::from_str_radix(text, DECIMAL_BASE as u32) {
+        Ok(value) => Ok(value),
+        Err(_) => Err(BuildSettingFault::Above),
+    }
+}
+
+impl BuildSettingRefusal {
+    /// Why the setting is refused.
+    pub const fn fault(&self) -> BuildSettingFault {
+        self.fault
     }
 
-    /// The refusal for `fault`, in words: the key, the variable, the bounds, and what is
-    /// wrong. Written in place, at compile time as at run time.
-    pub const fn refusal(&self, fault: BuildSettingFault) -> BuildSettingRefusal {
-        let refusal = BuildSettingRefusal::new()
+    /// The refusal in words: the key, the variable, the bounds, and what is wrong. Written
+    /// in place, at compile time as at run time.
+    pub const fn message(&self) -> BuildSettingMessage {
+        let message = BuildSettingMessage::new()
             .text(REFUSAL_OPENING)
             .text(self.key)
             .text(REFUSAL_VARIABLE)
@@ -196,40 +307,43 @@ impl BuildSetting {
             .number(self.least)
             .text(REFUSAL_RANGE_END)
             .number(self.most);
-        match fault {
-            BuildSettingFault::NotWhole => refusal.text(REFUSAL_NOT_WHOLE),
-            BuildSettingFault::Outside(value) => refusal.text(REFUSAL_OUTSIDE).number(value),
-            BuildSettingFault::DefaultOutside => refusal
+        match self.fault {
+            BuildSettingFault::KeyNotAName => message.text(REFUSAL_KEY),
+            BuildSettingFault::VariableNotOfKey => message.text(REFUSAL_NAME),
+            BuildSettingFault::DefaultOutside => message
                 .text(REFUSAL_DEFAULT_OPENING)
                 .number(self.default)
                 .text(REFUSAL_DEFAULT_CLOSING),
+            BuildSettingFault::NotWhole => message.text(REFUSAL_NOT_WHOLE),
+            BuildSettingFault::Outside(value) => message.text(REFUSAL_OUTSIDE).number(value),
+            BuildSettingFault::Above => message.text(REFUSAL_ABOVE).number(self.most),
         }
     }
 }
 
-/// The refusal of a build setting, written in place, at compile time as at run time: no
-/// formatting runs in a constant, and nothing is allocated.
+/// The message of a refused build setting, written in place, at compile time as at run
+/// time: no formatting runs in a constant, and nothing is allocated.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct BuildSettingRefusal {
-    bytes: [u8; BUILD_SETTING_REFUSAL_BYTES],
+pub struct BuildSettingMessage {
+    bytes: [u8; BUILD_SETTING_MESSAGE_BYTES],
     len: usize,
 }
 
-impl BuildSettingRefusal {
-    /// A refusal that says nothing yet.
+impl BuildSettingMessage {
+    /// A message that says nothing yet.
     const fn new() -> Self {
         Self {
-            bytes: [0; BUILD_SETTING_REFUSAL_BYTES],
+            bytes: [0; BUILD_SETTING_MESSAGE_BYTES],
             len: 0,
         }
     }
 
-    /// The refusal with `text` after what it says; cut at its room, which a key longer than
+    /// The message with `text` after what it says; cut at its room, which a key longer than
     /// a name of the engine alone could reach.
     const fn text(mut self, text: &str) -> Self {
         let text = text.as_bytes();
         let mut at = 0;
-        while at < text.len() && self.len < BUILD_SETTING_REFUSAL_BYTES {
+        while at < text.len() && self.len < BUILD_SETTING_MESSAGE_BYTES {
             self.bytes[self.len] = text[at];
             self.len += 1;
             at += 1;
@@ -237,7 +351,7 @@ impl BuildSettingRefusal {
         self
     }
 
-    /// The refusal with `number` after what it says, in decimal; left out when it has no
+    /// The message with `number` after what it says, in decimal; left out when it has no
     /// room.
     const fn number(mut self, number: u64) -> Self {
         let (_, rest) = self.bytes.split_at_mut(self.len);
@@ -247,7 +361,7 @@ impl BuildSettingRefusal {
         self
     }
 
-    /// What the refusal says.
+    /// What the message says.
     pub const fn as_str(&self) -> &str {
         let (said, _) = self.bytes.split_at(self.len);
         match core::str::from_utf8(said) {
@@ -262,11 +376,12 @@ impl BuildSettingRefusal {
     }
 }
 
-/// A numeric build setting, in a constant: `build_setting!("scene.diff.window",
-/// "T3DD_SCENE_DIFF_WINDOW", DEFAULT, LEAST, MOST)` reads the variable once, by `option_env!`,
-/// which takes only a text written as such, and stops the compilation when the name of the
-/// variable is not the one the key gives (`T3DD_`, the key in capitals, each dot an
-/// underscore). Its value is `BuildSetting::value`, in a constant of its own.
+/// A numeric build setting, read at compile time wherever the macro stands:
+/// `build_setting!("scene.diff.window", "T3DD_SCENE_DIFF_WINDOW", DEFAULT, LEAST, MOST)`
+/// reads the variable once, by `option_env!`, which takes only a text written as such, and
+/// gives the `BuildSetting` whose `value` the build was compiled with. Any refusal of
+/// `BuildSetting::declare` stops the compilation, its message the refusal's: the caller
+/// need not read the value in a constant for the check to run.
 ///
 /// ```
 /// const WINDOW: t3dd_base::BuildSetting = t3dd_base::build_setting!(
@@ -276,14 +391,13 @@ impl BuildSettingRefusal {
 ///     1,
 ///     4096
 /// );
-/// const WINDOW_VALUE: u64 = WINDOW.value();
-/// assert_eq!(WINDOW_VALUE, 64);
+/// assert_eq!(WINDOW.value(), 64);
 /// ```
 ///
 /// A variable that is not the one of its key does not compile:
 ///
 /// ```compile_fail
-/// const WINDOW: t3dd_base::BuildSetting = t3dd_base::build_setting!(
+/// let window = t3dd_base::build_setting!(
 ///     "base.example.window",
 ///     "T3DD_BASE_EXAMPLE_SIZE",
 ///     64,
@@ -292,10 +406,16 @@ impl BuildSettingRefusal {
 /// );
 /// ```
 ///
-/// Nor does a default outside its own bounds:
+/// Nor does a key that is not a name of the engine:
 ///
 /// ```compile_fail
-/// const WINDOW: t3dd_base::BuildSetting = t3dd_base::build_setting!(
+/// let window = t3dd_base::build_setting!("Base.Window", "T3DD_BASE_WINDOW", 64, 1, 4096);
+/// ```
+///
+/// Nor a default outside its own bounds:
+///
+/// ```compile_fail
+/// let window = t3dd_base::build_setting!(
 ///     "base.example.window",
 ///     "T3DD_BASE_EXAMPLE_WINDOW",
 ///     0,
@@ -303,25 +423,42 @@ impl BuildSettingRefusal {
 ///     4096
 /// );
 /// ```
+///
+/// Nor what the variable gives when it is not a whole number, or outside the bounds: the
+/// macro reads it by `BuildSetting::read`, here given the text the build would give.
+///
+/// ```compile_fail
+/// const WINDOW: t3dd_base::BuildSetting = t3dd_base::BuildSetting::read(
+///     "base.example.window",
+///     "T3DD_BASE_EXAMPLE_WINDOW",
+///     Some("abc"),
+///     64,
+///     (1, 4096),
+/// );
+/// ```
+///
+/// ```compile_fail
+/// const WINDOW: t3dd_base::BuildSetting = t3dd_base::BuildSetting::read(
+///     "base.example.window",
+///     "T3DD_BASE_EXAMPLE_WINDOW",
+///     Some("99999"),
+///     64,
+///     (1, 4096),
+/// );
+/// ```
 #[macro_export]
 macro_rules! build_setting {
     ($key:literal, $variable:literal, $default:expr, $least:expr, $most:expr $(,)?) => {{
-        const SETTING: $crate::BuildSetting = $crate::BuildSetting::declare(
+        // A constant: read at compile time, wherever the macro stands. A name no caller
+        // writes, so that it never hides one of the caller's.
+        const T3DD_BUILD_SETTING_READ: $crate::BuildSetting = $crate::BuildSetting::read(
             $key,
             $variable,
             ::core::option_env!($variable),
             $default,
             ($least, $most),
         );
-        const _: () = ::core::assert!(
-            SETTING.variable_follows_key(),
-            "the variable of a build setting is `T3DD_` and its key in capitals, each dot an underscore"
-        );
-        const _: () = ::core::assert!(
-            SETTING.check(::core::option::Option::None).is_ok(),
-            "the default of a build setting lies within its bounds"
-        );
-        SETTING
+        T3DD_BUILD_SETTING_READ
     }};
 }
 
@@ -331,100 +468,111 @@ mod tests {
 
     const KEY: &str = "scene.test.window";
     const VARIABLE: &str = "T3DD_SCENE_TEST_WINDOW";
-    const SETTING: BuildSetting = BuildSetting::declare(KEY, VARIABLE, None, 64, (1, 4096));
+    const BOUNDS: (u64, u64) = (1, 4096);
 
-    /// What the refusal of `setting` for `fault` says.
-    fn said(setting: &BuildSetting, fault: BuildSettingFault) -> String {
-        setting.refusal(fault).as_str().to_owned()
-    }
-
-    /// The value `given` gives `setting`, or what its refusal says.
-    fn read(setting: &BuildSetting, given: Option<&str>) -> Result<u64, String> {
-        setting.check(given).map_err(|fault| said(setting, fault))
-    }
-
-    /// The opening of every refusal of `SETTING`: its key, its variable, its bounds.
+    /// The opening of every refusal of the setting `KEY`: its key, its variable, its bounds.
     const RANGE: &str = "the build setting `scene.test.window` (`T3DD_SCENE_TEST_WINDOW`) takes a whole number from 1 to 4096";
+
+    /// The value `given` gives the setting `KEY`, of default 64, or what its refusal says.
+    fn read(given: Option<&str>) -> Result<u64, String> {
+        declared(KEY, VARIABLE, given, 64)
+    }
+
+    /// The value of a declaration, or what its refusal says.
+    fn declared(
+        key: &'static str,
+        variable: &'static str,
+        given: Option<&str>,
+        default: u64,
+    ) -> Result<u64, String> {
+        BuildSetting::declare(key, variable, given, default, BOUNDS)
+            .map(|setting| setting.value())
+            .map_err(|refusal| refusal.message().as_str().to_owned())
+    }
+
+    /// What `read` stops a compilation with: its panic, here at run time.
+    fn stopped(given: Option<&'static str>, default: u64) -> Option<String> {
+        std::panic::catch_unwind(|| BuildSetting::read(KEY, VARIABLE, given, default, BOUNDS))
+            .err()
+            .and_then(|payload| payload.downcast_ref::<String>().cloned())
+    }
 
     #[test]
     fn the_default_without_a_variable() {
-        assert_eq!(read(&SETTING, None), Ok(64));
-        assert_eq!(SETTING.value(), 64);
+        assert_eq!(read(None), Ok(64));
         const MADE: BuildSetting =
             crate::build_setting!("base.test.never_set", "T3DD_BASE_TEST_NEVER_SET", 7, 1, 8);
-        const MADE_VALUE: u64 = MADE.value();
-        assert_eq!(MADE_VALUE, 7);
+        assert_eq!(MADE.value(), 7);
         assert_eq!(
-            (MADE.key(), MADE.variable()),
-            ("base.test.never_set", "T3DD_BASE_TEST_NEVER_SET")
+            (MADE.key(), MADE.variable(), MADE.default(), MADE.bounds()),
+            ("base.test.never_set", "T3DD_BASE_TEST_NEVER_SET", 7, (1, 8))
         );
     }
 
     #[test]
     fn a_value_within_the_bounds() {
-        assert_eq!(read(&SETTING, Some("8")), Ok(8));
-        assert_eq!(read(&SETTING, Some("1")), Ok(1));
-        assert_eq!(read(&SETTING, Some("4096")), Ok(4096));
-        let given = BuildSetting::declare(KEY, VARIABLE, Some("512"), 64, (1, 4096));
+        assert_eq!(read(Some("8")), Ok(8));
+        assert_eq!(read(Some("1")), Ok(1));
+        assert_eq!(read(Some("4096")), Ok(4096));
+        let given = BuildSetting::read(KEY, VARIABLE, Some("512"), 64, BOUNDS);
         assert_eq!(given.value(), 512);
     }
 
     #[test]
     fn a_value_outside_the_bounds_is_refused_with_them() {
         assert_eq!(
-            SETTING.check(Some("5000")),
+            BuildSetting::declare(KEY, VARIABLE, Some("5000"), 64, BOUNDS).map_err(|r| r.fault()),
             Err(BuildSettingFault::Outside(5000))
         );
         assert_eq!(
-            read(&SETTING, Some("5000")),
+            read(Some("5000")),
             Err(format!("{RANGE}: the build gives 5000"))
         );
+        assert_eq!(read(Some("0")), Err(format!("{RANGE}: the build gives 0")));
         assert_eq!(
-            read(&SETTING, Some("0")),
-            Err(format!("{RANGE}: the build gives 0"))
+            stopped(Some("5000"), 64),
+            Some(format!("{RANGE}: the build gives 5000"))
         );
-        // What a constant would stop the compilation with.
-        let refused = std::panic::catch_unwind(|| {
-            BuildSetting::declare(KEY, VARIABLE, Some("5000"), 64, (1, 4096)).value()
-        });
-        let message = refused
-            .err()
-            .and_then(|payload| payload.downcast_ref::<String>().cloned());
-        assert_eq!(message, Some(format!("{RANGE}: the build gives 5000")));
+    }
+
+    /// A number past 64 bits is a whole number, only too big: refused as above the bounds.
+    #[test]
+    fn a_number_past_64_bits_is_above_the_bounds() {
+        assert_eq!(
+            read(Some("18446744073709551616")),
+            Err(format!("{RANGE}: the build gives a number above 4096"))
+        );
+        assert_eq!(
+            read(Some("18446744073709551615")),
+            Err(format!("{RANGE}: the build gives 18446744073709551615"))
+        );
     }
 
     #[test]
-    fn a_text_that_is_not_a_whole_number_is_refused() {
-        for text in ["eight", "", "-1", "1.5", "18446744073709551616"] {
-            assert_eq!(
-                SETTING.check(Some(text)),
-                Err(BuildSettingFault::NotWhole),
-                "{text}"
-            );
-            assert_eq!(
-                read(&SETTING, Some(text)),
-                Err(format!("{RANGE}: the build gives a text that is not one")),
-                "{text}"
-            );
+    fn a_text_that_is_not_a_whole_number_in_canonical_decimal_is_refused() {
+        let refused = format!(
+            "{RANGE}: the build gives a text that is not a whole number in canonical decimal"
+        );
+        for text in [
+            "eight", "", "-1", "1.5", "+1", "+8", "08", "0008", " 8", "8 ", "0x10",
+        ] {
+            assert_eq!(read(Some(text)), Err(refused.clone()), "{text:?}");
         }
+        assert_eq!(stopped(Some("abc"), 64), Some(refused));
     }
 
     #[test]
     fn a_default_outside_its_own_bounds_is_refused() {
-        let setting = BuildSetting::declare(KEY, VARIABLE, None, 0, (1, 4096));
         let refused = format!("{RANGE}: its default, 0, is outside them");
-        assert_eq!(read(&setting, None), Err(refused.clone()));
+        assert_eq!(declared(KEY, VARIABLE, None, 0), Err(refused.clone()));
         // Whatever the variable gives.
-        assert_eq!(read(&setting, Some("8")), Err(refused));
-        assert_eq!(
-            setting.check(Some("8")),
-            Err(BuildSettingFault::DefaultOutside)
-        );
+        assert_eq!(declared(KEY, VARIABLE, Some("8"), 0), Err(refused.clone()));
+        assert_eq!(stopped(None, 0), Some(refused));
     }
 
     #[test]
     fn the_variable_is_the_name_drawn_from_the_key() {
-        assert!(SETTING.variable_follows_key());
+        assert_eq!(read(None), Ok(64));
         for variable in [
             "T3DD_SCENE_TEST_WINDOW_",
             "T3DD_SCENE.TEST_WINDOW",
@@ -432,52 +580,94 @@ mod tests {
             "SCENE_TEST_WINDOW",
             "T3DD_SCENE_TEST_WIDTH",
         ] {
-            let setting = BuildSetting::declare(KEY, variable, None, 64, (1, 4096));
-            assert!(!setting.variable_follows_key(), "{variable}");
+            let refused = BuildSetting::declare(KEY, variable, None, 64, BOUNDS);
+            assert_eq!(
+                refused.map_err(|r| r.fault()),
+                Err(BuildSettingFault::VariableNotOfKey),
+                "{variable}"
+            );
+        }
+        assert_eq!(
+            read_refused(KEY, "SCENE_TEST_WINDOW"),
+            "the build setting `scene.test.window` (`SCENE_TEST_WINDOW`) takes a whole number from 1 to 4096: its variable is not `T3DD_` and its key in capitals, each dot an underscore"
+        );
+    }
+
+    /// What the refusal of the setting `key` read from `variable` says.
+    fn read_refused(key: &'static str, variable: &'static str) -> String {
+        declared(key, variable, None, 64).err().unwrap_or_default()
+    }
+
+    #[test]
+    fn the_key_is_a_name_of_the_engine() {
+        for (key, variable) in [
+            ("Scene.Window", "T3DD_SCENE_WINDOW"),
+            ("a..b", "T3DD_A__B"),
+            ("", "T3DD_"),
+            (".x", "T3DD__X"),
+            ("scene", "T3DD_SCENE"),
+            ("scene.", "T3DD_SCENE_"),
+            ("scene.9lives", "T3DD_SCENE_9LIVES"),
+            (TOO_LONG_KEY, TOO_LONG_VARIABLE),
+        ] {
+            let refused = BuildSetting::declare(key, variable, None, 64, BOUNDS);
+            assert_eq!(
+                refused.map_err(|r| r.fault()),
+                Err(BuildSettingFault::KeyNotAName),
+                "{key}"
+            );
         }
         assert_eq!(TOO_LONG_KEY.len(), NAME_MAX_BYTES + 1);
-        let setting = BuildSetting::declare(TOO_LONG_KEY, TOO_LONG_VARIABLE, None, 64, (1, 4096));
-        assert!(!setting.variable_follows_key());
+        assert!(
+            read_refused("Scene.Window", "T3DD_SCENE_WINDOW").ends_with(
+                ": its key is not a name of the engine, lowercase segments joined by dots"
+            )
+        );
+        assert_eq!(declared(LONGEST_KEY, LONGEST_VARIABLE, None, 64), Ok(64));
     }
 
     /// A key of the longest name of the engine, and one byte longer, with their variables.
-    const LONGEST_KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const LONGEST_KEY: &str = "a.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const LONGEST_VARIABLE: &str =
-        "T3DD_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-    const TOO_LONG_KEY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        "T3DD_A_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const TOO_LONG_KEY: &str = "a.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const TOO_LONG_VARIABLE: &str =
-        "T3DD_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        "T3DD_A_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
-    /// The longest refusal, every number at its widest, is written whole.
+    /// The longest message, every number at its widest, is written whole.
     #[test]
-    fn the_widest_refusal_fits_its_room() {
+    fn the_widest_message_fits_its_room() {
         assert_eq!(LONGEST_KEY.len(), NAME_MAX_BYTES);
         let widest = 10_000_000_000_000_000_000;
-        let setting = BuildSetting::declare(
-            LONGEST_KEY,
-            LONGEST_VARIABLE,
-            None,
-            widest,
-            (u64::MAX, u64::MAX),
-        );
-        assert!(setting.variable_follows_key());
+        let refusal = |fault| BuildSettingRefusal {
+            key: LONGEST_KEY,
+            variable: LONGEST_VARIABLE,
+            default: widest,
+            least: u64::MAX,
+            most: u64::MAX,
+            fault,
+        };
         for (fault, end) in [
             (
                 BuildSettingFault::DefaultOutside,
-                ": its default, 10000000000000000000, is outside them",
+                ": its default, 10000000000000000000, is outside them".to_owned(),
             ),
             (
                 BuildSettingFault::Outside(widest),
-                ": the build gives 10000000000000000000",
+                ": the build gives 10000000000000000000".to_owned(),
             ),
             (
-                BuildSettingFault::NotWhole,
-                ": the build gives a text that is not one",
+                BuildSettingFault::Above,
+                ": the build gives a number above 18446744073709551615".to_owned(),
             ),
+            (BuildSettingFault::NotWhole, REFUSAL_NOT_WHOLE.to_owned()),
+            (BuildSettingFault::KeyNotAName, REFUSAL_KEY.to_owned()),
+            (BuildSettingFault::VariableNotOfKey, REFUSAL_NAME.to_owned()),
         ] {
-            let text = said(&setting, fault);
-            assert!(text.len() <= BUILD_SETTING_REFUSAL_BYTES, "{text}");
-            assert!(text.starts_with("the build setting `aaaa"), "{text}");
+            let message = refusal(fault).message();
+            let text = message.as_str();
+            assert!(text.len() <= BUILD_SETTING_MESSAGE_BYTES, "{text}");
+            assert!(text.starts_with("the build setting `a.aaaa"), "{text}");
             assert!(
                 text.ends_with(&format!("to 18446744073709551615{end}")),
                 "{text}"

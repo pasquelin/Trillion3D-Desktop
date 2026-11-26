@@ -3,11 +3,8 @@
 use core::fmt;
 
 use crate::extension::{ExtensionApiRange, ExtensionApiVersion};
-use crate::label::is_name_segment_bytes;
+use crate::label::is_dotted_name;
 use crate::rate::Rate;
-
-/// Fixed (format): the fewest segments of an error code, its domain and its reason.
-const ERROR_CODE_MIN_SEGMENTS: usize = 2;
 
 /// A stable error code: lower `snake_case` segments joined by dots, at least two, the
 /// first naming the domain (`memory.pool_full`, `command.not_found`). A code never changes
@@ -55,26 +52,9 @@ impl fmt::Debug for ErrorCode {
 }
 
 /// Whether `text` follows the grammar of an error code: segments of `[a-z][a-z0-9_]*`,
-/// joined by single dots, at least two of them.
+/// joined by single dots, at least two of them: a name of the engine joined by dots.
 pub const fn is_valid_error_code(text: &str) -> bool {
-    let mut rest = text.as_bytes();
-    let mut segments = 0;
-    loop {
-        // The next segment: up to the next dot, or to the end.
-        let mut end = 0;
-        while end < rest.len() && rest[end] != b'.' {
-            end += 1;
-        }
-        let (segment, after) = rest.split_at(end);
-        if !is_name_segment_bytes(segment) {
-            return false;
-        }
-        segments += 1;
-        match after {
-            [] => return segments >= ERROR_CODE_MIN_SEGMENTS,
-            [_dot, next @ ..] => rest = next,
-        }
-    }
+    is_dotted_name(text)
 }
 
 /// Declares an error code as a static, checked against the grammar at compile time:

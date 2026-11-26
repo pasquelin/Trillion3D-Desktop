@@ -97,6 +97,34 @@ pub const fn same_text(a: &[u8], b: &[u8]) -> bool {
     true
 }
 
+/// Fixed (format): the fewest segments of a name of the engine joined by dots, its domain
+/// and one more (`memory.pool_full`, `scene.diff.window`).
+pub(crate) const DOTTED_NAME_MIN_SEGMENTS: usize = 2;
+
+/// Whether `text` is a name of the engine made of segments joined by single dots, each
+/// `[a-z][a-z0-9_]*`, at least `DOTTED_NAME_MIN_SEGMENTS` of them: the grammar of an error
+/// code and of the key of a build setting, in one place.
+pub(crate) const fn is_dotted_name(text: &str) -> bool {
+    let mut rest = text.as_bytes();
+    let mut segments = 0;
+    loop {
+        // The next segment: up to the next dot, or to the end.
+        let mut end = 0;
+        while end < rest.len() && rest[end] != b'.' {
+            end += 1;
+        }
+        let (segment, after) = rest.split_at(end);
+        if !is_name_segment_bytes(segment) {
+            return false;
+        }
+        segments += 1;
+        match after {
+            [] => return segments >= DOTTED_NAME_MIN_SEGMENTS,
+            [_dot, next @ ..] => rest = next,
+        }
+    }
+}
+
 /// `is_name_segment`, on bytes.
 pub(crate) const fn is_name_segment_bytes(bytes: &[u8]) -> bool {
     let [first, rest @ ..] = bytes else {
@@ -213,7 +241,8 @@ const PRIMARIES_BT709: [Chromaticity; 3] = [xy(0.640, 0.330), xy(0.300, 0.600), 
 const PRIMARIES_P3: [Chromaticity; 3] = [xy(0.680, 0.320), xy(0.265, 0.690), xy(0.150, 0.060)];
 /// Fixed (standard): the primaries of ITU-R BT.2020, which BT.2100 shares.
 const PRIMARIES_BT2020: [Chromaticity; 3] = [xy(0.708, 0.292), xy(0.170, 0.797), xy(0.131, 0.046)];
-/// Fixed (standard): the AP1 primaries of ACEScg (SMPTE ST 2065-1, ACES).
+/// Fixed (standard): the AP1 primaries of ACEScg, the working space of the Academy for
+/// rendering and compositing (Academy S-2014-004).
 const PRIMARIES_AP1: [Chromaticity; 3] = [xy(0.713, 0.293), xy(0.165, 0.830), xy(0.128, 0.044)];
 /// Fixed (standard): the AP0 primaries of ACES 2065-1 (SMPTE ST 2065-1).
 const PRIMARIES_AP0: [Chromaticity; 3] = [xy(0.7347, 0.2653), xy(0.0, 1.0), xy(0.0001, -0.0770)];

@@ -6,7 +6,8 @@ use core::fmt;
 
 use crate::error::BaseError;
 use crate::text::{
-    DECIMAL_BASE, LeadingZeros, read_keyword, read_number, write_ascii, write_padded,
+    DECIMAL_BASE, LeadingZeros, decimal_digits, read_keyword, read_number, write_ascii,
+    write_padded,
 };
 use crate::time::{self, MonotonicClock, Nanos, signed};
 use crate::units;
@@ -68,9 +69,10 @@ const MONTH_GROUP_ROUNDING: i64 = 2;
 /// 1970-01-01.
 const EPOCH_FROM_ERA_START_DAYS: i64 = 719_468;
 
-/// Fixed (format): the digits of the fraction of a second written: nine, nanoseconds
-/// (RFC 3339).
-const FRACTION_DIGITS: usize = 9;
+/// Fixed (format): the digits of the fraction of a second written: nine, since a `UtcTime`
+/// counts nanoseconds, the digits of a nanosecond within a second. RFC 3339 gives the form of
+/// the fraction, not its length.
+const FRACTION_DIGITS: usize = decimal_digits(units::NS_PER_SECOND) - 1;
 
 /// Fixed (format): the length of the text of a `UtcTime`, `YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ`.
 pub const UTC_TIME_TEXT_BYTES: usize = 30;

@@ -5,9 +5,12 @@ use core::fmt;
 
 use crate::error::BaseError;
 
-/// Fixed (math): the base of the decimal text forms; the letters of a hexadecimal digit
-/// follow its ten digits, so `a` is worth ten.
+/// Fixed (math): the base of the decimal text forms.
 pub(crate) const DECIMAL_BASE: u8 = 10;
+
+/// Fixed (math): the value of the hexadecimal digit `a`, the first letter, which follows
+/// the digits `0` to `9`.
+const HEX_LETTER_A_VALUE: u8 = 10;
 
 /// Fixed (math): the sixteen lowercase digits of base 16, by value.
 const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -158,7 +161,7 @@ pub(crate) fn parse_hex_lower(text: &[u8]) -> Option<u128> {
     for &byte in text {
         let digit = match byte {
             b'0'..=b'9' => byte - b'0',
-            b'a'..=b'f' => byte - b'a' + DECIMAL_BASE,
+            b'a'..=b'f' => byte - b'a' + HEX_LETTER_A_VALUE,
             _ => return None,
         };
         value = (value << 4) | u128::from(digit);

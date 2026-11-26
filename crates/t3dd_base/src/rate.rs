@@ -252,14 +252,11 @@ impl fmt::Display for Rate {
 }
 
 /// `⌊a / b + 1/2⌋`, for `b > 0`: the quotient, plus one when the rest `r` is at least half
-/// of `b`, `r ≥ b − r`; `None` past 128 bits.
-fn rounded_quotient(a: u128, b: u128) -> Option<u128> {
+/// of `b`, `r ≥ b − r`. Never past 128 bits: for `b = 1` the rest is zero, and for `b ≥ 2`
+/// the quotient is at most half of `u128::MAX`.
+fn rounded_quotient(a: u128, b: u128) -> u128 {
     let (quotient, rest) = (a / b, a % b);
-    if rest >= b - rest {
-        quotient.checked_add(1)
-    } else {
-        Some(quotient)
-    }
+    quotient + u128::from(rest >= b - rest)
 }
 
 /// The exact rate to write instead of the decimal `whole.fraction`, given as a hint (an
@@ -288,22 +285,29 @@ fn decimal_hint(whole: &str, fraction: &str) -> Option<Rate> {
     if scaled.is_multiple_of(scale) {
         return Rate::new(u32::try_from(scaled / scale).ok()?, 1).ok();
     }
+    // Each try fails alone: a video rate past what 128 bits compute leaves the exact
+    // fraction its chance.
+    if let Some(rate) = video_hint(scaled, scale) {
+        return Some(rate);
+    }
+    let (num, den) = reduced_wide(scaled, scale)?;
+    Rate::new(num, den.get()).ok()
+}
+
+/// The video rate `whole × 1000 / 1001` that the decimal `scaled / scale` writes rounded at
+/// its own precision; `None` when there is none, or when the check passes 128 bits.
+fn video_hint(scaled: u128, scale: u128) -> Option<Rate> {
     let (factor, denominator) = (
         u128::from(VIDEO_RATE_FACTOR),
         u128::from(VIDEO_RATE_DENOMINATOR),
     );
     let video_whole =
-        rounded_quotient(scaled.checked_mul(denominator)?, factor.checked_mul(scale)?)?;
+        rounded_quotient(scaled.checked_mul(denominator)?, factor.checked_mul(scale)?);
     let video_num = video_whole.checked_mul(factor)?;
-    if video_whole > 0
-        && rounded_quotient(video_num.checked_mul(scale)?, denominator)? == scaled
-        && let Ok(num) = u32::try_from(video_num)
-        && let Ok(rate) = Rate::new(num, VIDEO_RATE_DENOMINATOR)
-    {
-        return Some(rate);
+    if video_whole == 0 || rounded_quotient(video_num.checked_mul(scale)?, denominator) != scaled {
+        return None;
     }
-    let (num, den) = reduced_wide(scaled, scale)?;
-    Rate::new(num, den.get()).ok()
+    Rate::new(u32::try_from(video_num).ok()?, VIDEO_RATE_DENOMINATOR).ok()
 }
 
 /// How a change of rate rounds: never hidden.
@@ -597,6 +601,11 @@ mod tests {
             // Forty digits: past what 128 bits compute, no hint.
             ("29.9700299700299700299700299700299700299700", None),
             ("0.0000000000000000000000000000000000000001", None),
+            // The check of a video rate passes 128 bits; the exact fraction still fits.
+            (
+                "12.500000000000000000000000000000000000",
+                Some(Rate::new(25, 2)?),
+            ),
         ] {
             let error = refused(Rate::parse(text))?;
             assert_eq!(error, BaseError::RateDecimal { hint }, "{text}");
@@ -728,15 +737,11 @@ mod tests {
     fn rounded_quotient_rounds_half_up() {
         for a in 0..200_u128 {
             for b in 1..40_u128 {
-                assert_eq!(
-                    rounded_quotient(a, b),
-                    Some((2 * a + b) / (2 * b)),
-                    "{a} / {b}"
-                );
+                assert_eq!(rounded_quotient(a, b), (2 * a + b) / (2 * b), "{a} / {b}");
             }
         }
-        assert_eq!(rounded_quotient(u128::MAX, 2), Some(u128::MAX / 2 + 1));
-        assert_eq!(rounded_quotient(u128::MAX, 1), Some(u128::MAX));
+        assert_eq!(rounded_quotient(u128::MAX, 2), u128::MAX / 2 + 1);
+        assert_eq!(rounded_quotient(u128::MAX, 1), u128::MAX);
     }
 
     #[test]
