@@ -8,7 +8,8 @@ type Outcome = Result<(), Box<dyn Error>>;
 
 /// The page of this machine, read as the engine reads it.
 fn page() -> u32 {
-    crate::machine::read_machine_memory_facts().page_bytes
+    crate::machine::read_machine_memory_facts(crate::settings::DEFAULT_UNREAD_TOTAL_BYTES)
+        .page_bytes
 }
 
 fn policy(min_bytes: DirectMinBytes, huge_pages: HugePages, prefault: bool) -> DirectBufferPolicy {

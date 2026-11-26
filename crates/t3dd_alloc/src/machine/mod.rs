@@ -1,6 +1,8 @@
 //! What the machine is, read once at start: the page, the cache line, the physical memory
-//! and the memory this process is allowed to use. Nothing is assumed: what cannot be read
-//! takes the most cautious value, and the facts say so, with the reason.
+//! and the memory this process is allowed to use. Nothing is assumed: a page that cannot be
+//! read takes the most cautious value; a cache line that cannot be read is absent; a
+//! physical memory that cannot be read is absent, and the rules take the setting
+//! `memory.unread_total_bytes` in its place. The facts say so, with the reason.
 //!
 //! Each system reads through a library with a safe interface, or a kernel file read by the
 //! standard library; the code of each system lives in its own module.
@@ -11,6 +13,7 @@ use t3dd_base::{ErrorCode, HasErrorCode};
 
 use crate::cache::CACHE_ALIGNMENT_BYTES;
 use crate::codes;
+use crate::pressure::PressureThresholds;
 
 #[cfg(any(
     target_os = "macos",
@@ -63,20 +66,17 @@ pub(crate) struct ProbeReading {
     pub(crate) allowed_origin: FactOrigin,
 }
 
-/// The page assumed when the page cannot be read: 4 KiB, the smallest page of the systems
-/// the engine runs on, so that a rounding to it never wastes a page.
+/// Fixed (standard): the page assumed when the page cannot be read, 4 KiB, the smallest page
+/// of the systems the engine runs on, so that a rounding to it never wastes a page.
 pub const FALLBACK_PAGE_BYTES: u32 = 4096;
-
-/// The physical memory assumed when it cannot be read: 2 GiB, the small end of the smallest
-/// machines the engine is designed for, so that no rule "per GiB" overcommits.
-pub const FALLBACK_TOTAL_BYTES: u64 = 2 * crate::rules::GIB;
 
 /// How the engine knows a fact of the machine.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FactOrigin {
     /// Read on the machine.
     Read,
-    /// Not read: the most cautious value is taken, for this reason.
+    /// Not read, for this reason: the most cautious value is taken (the page), or the fact
+    /// is absent (the cache line, the physical memory).
     Fallback {
         /// Why the fact was not read.
         reason: &'static str,
@@ -90,9 +90,9 @@ pub enum FactOrigin {
 pub struct FactOrigins {
     /// The page.
     pub page: FactOrigin,
-    /// The cache line.
+    /// The cache line: `Fallback` when it is absent.
     pub cache_line: FactOrigin,
-    /// The physical memory.
+    /// The physical memory: `Fallback` when it is absent.
     pub total: FactOrigin,
     /// The allowed memory.
     pub allowed: FactOrigin,
@@ -104,12 +104,16 @@ pub struct FactOrigins {
 pub struct MachineMemoryFacts {
     /// `memory.page_bytes`.
     pub page_bytes: u32,
-    /// `memory.cache_line_bytes`.
-    pub cache_line_bytes: u32,
-    /// `memory.total_bytes`: the physical memory.
-    pub total_bytes: u64,
-    /// `memory.allowed_bytes`: the smaller of the physical memory and the limit set on the
-    /// process (a control group under Linux).
+    /// `cpu.cache_line_bytes`: the cache line; `None`, the fact is absent (its reason in
+    /// `how_read.cache_line`). The alignment compiled for the types,
+    /// `CACHE_ALIGNMENT_BYTES`, never stands in for it.
+    pub cache_line_bytes: Option<u32>,
+    /// `memory.total_bytes`: the physical memory; `None`, the fact is absent (its reason in
+    /// `how_read.total`), and the rules take `memory.unread_total_bytes` in its place.
+    pub total_bytes: Option<u64>,
+    /// `memory.allowed_bytes`: the smaller of the physical memory (or, when it is absent,
+    /// `memory.unread_total_bytes`) and the limit set on the process (a control group under
+    /// Linux).
     pub allowed_bytes: u64,
     /// How each was known.
     pub how_read: FactOrigins,
@@ -125,8 +129,8 @@ impl MachineMemoryFacts {
     ) -> Self {
         Self {
             page_bytes,
-            cache_line_bytes,
-            total_bytes,
+            cache_line_bytes: Some(cache_line_bytes),
+            total_bytes: Some(total_bytes),
             allowed_bytes,
             how_read: FactOrigins {
                 page: FactOrigin::Given,
@@ -138,32 +142,30 @@ impl MachineMemoryFacts {
     }
 
     /// `memory.cache_line_larger` when the line read is larger than the alignment compiled
-    /// for the target: logged at start, and said by `memory.status`.
+    /// for the target: logged at start, and said by `memory.status`. Never for a line that
+    /// was not read.
     pub const fn cache_line_warning(&self) -> Option<CacheLineLarger> {
-        if self.cache_line_bytes > CACHE_ALIGNMENT_BYTES {
-            Some(CacheLineLarger {
-                read_bytes: self.cache_line_bytes,
+        match self.cache_line_bytes {
+            Some(read_bytes) if read_bytes > CACHE_ALIGNMENT_BYTES => Some(CacheLineLarger {
+                read_bytes,
                 aligned_bytes: CACHE_ALIGNMENT_BYTES,
-            })
-        } else {
-            None
+            }),
+            _ => None,
         }
     }
 }
 
 /// Reads the facts of the machine's memory. Once, at start, off the frame: the readings
-/// allocate a little.
-pub fn read_machine_memory_facts() -> MachineMemoryFacts {
+/// allocate a little. `unread_total_bytes` is the value of `memory.unread_total_bytes`,
+/// which the allowed memory is read against when the physical memory is absent.
+pub fn read_machine_memory_facts(unread_total_bytes: u64) -> MachineMemoryFacts {
     let (page_bytes, page) = fact_or(
         system::read_page_bytes().and_then(power_of_two),
         FALLBACK_PAGE_BYTES,
     );
-    let (cache_line_bytes, cache_line) = fact_or(
-        system::read_cache_line_bytes().and_then(power_of_two),
-        CACHE_ALIGNMENT_BYTES,
-    );
-    let (total_bytes, total) = fact_or(system::read_total_bytes(), FALLBACK_TOTAL_BYTES);
-    let (allowed_bytes, allowed) = system::read_allowed_bytes(total_bytes);
+    let (cache_line_bytes, cache_line) = cache_line_fact(system::read_cache_line_bytes());
+    let (total_bytes, total) = fact_or_absent(system::read_total_bytes());
+    let (allowed_bytes, allowed) = allowed_against(total_bytes, unread_total_bytes);
     MachineMemoryFacts {
         page_bytes,
         cache_line_bytes,
@@ -180,10 +182,71 @@ pub fn read_machine_memory_facts() -> MachineMemoryFacts {
 
 /// Reads the memory the process is allowed to use again: a container limit may change
 /// while the engine runs. At the pressure interval, on the service thread (the pressure
-/// watcher does it with each reading).
-pub fn read_memory_allowance() -> u64 {
-    let (total_bytes, _) = fact_or(system::read_total_bytes(), FALLBACK_TOTAL_BYTES);
-    system::read_allowed_bytes(total_bytes).0
+/// watcher does it with each reading). `unread_total_bytes`: as for
+/// `read_machine_memory_facts`.
+pub fn read_memory_allowance(unread_total_bytes: u64) -> u64 {
+    allowed_against(system::read_total_bytes().ok(), unread_total_bytes).0
+}
+
+/// The allowed memory read against the physical memory `total_bytes`, or against
+/// `unread_total_bytes` (`memory.unread_total_bytes`) when the physical memory is absent,
+/// and how it is known (`allowance_origin`).
+fn allowed_against(total_bytes: Option<u64>, unread_total_bytes: u64) -> (u64, FactOrigin) {
+    let (allowed_bytes, origin) =
+        system::read_allowed_bytes(total_bytes.unwrap_or(unread_total_bytes));
+    (
+        allowed_bytes,
+        allowance_origin(total_bytes, unread_total_bytes, allowed_bytes, origin),
+    )
+}
+
+impl PressureProbe {
+    /// The pressure and the allowed memory now, read against the physical memory
+    /// `total_bytes` or, when it is absent, against `unread_total_bytes`
+    /// (`memory.unread_total_bytes`): the reading of the system, its allowed memory said as
+    /// `allowance_origin` says. The one reading of a probe: no caller sees the origin the
+    /// system gives before that rule. Allocates a little, on the service thread, at the
+    /// pressure interval.
+    pub(crate) fn read(
+        &mut self,
+        thresholds: &PressureThresholds,
+        total_bytes: Option<u64>,
+        unread_total_bytes: u64,
+    ) -> ProbeReading {
+        let reading = self.read_system(thresholds, total_bytes.unwrap_or(unread_total_bytes));
+        ProbeReading {
+            allowed_origin: allowance_origin(
+                total_bytes,
+                unread_total_bytes,
+                reading.allowed_bytes,
+                reading.allowed_origin,
+            ),
+            ..reading
+        }
+    }
+}
+
+/// Why the allowed memory is not read when the physical memory is absent and no limit under
+/// `memory.unread_total_bytes` was read: the setting stands for it.
+pub(crate) const UNREAD_TOTAL_TAKEN: &str =
+    "the physical memory is absent: the setting `memory.unread_total_bytes` is taken";
+
+/// How the allowed memory `allowed_bytes` is known, read against the physical memory
+/// `total_bytes` or, when it is absent, against `unread_total_bytes`: not read, with its
+/// reason, when the physical memory is absent and the limit read is not under the setting
+/// (the value is then the setting's, never a reading); else `origin`, as the system gave it.
+fn allowance_origin(
+    total_bytes: Option<u64>,
+    unread_total_bytes: u64,
+    allowed_bytes: u64,
+    origin: FactOrigin,
+) -> FactOrigin {
+    match total_bytes {
+        None if allowed_bytes >= unread_total_bytes => FactOrigin::Fallback {
+            reason: UNREAD_TOTAL_TAKEN,
+        },
+        _ => origin,
+    }
 }
 
 /// A page or a line that is not a power of two (zero included) is no reading: every one
@@ -198,9 +261,21 @@ fn power_of_two(bytes: u32) -> Result<u32, &'static str> {
 
 /// A reading, or the fallback and the reason it was taken.
 fn fact_or<T: Copy>(reading: Result<T, &'static str>, fallback: T) -> (T, FactOrigin) {
+    let (value, origin) = fact_or_absent(reading);
+    (value.unwrap_or(fallback), origin)
+}
+
+/// The cache line from its reading: a power of two, or absent with the reason; never the
+/// alignment compiled for the types in its place.
+fn cache_line_fact(reading: Result<u32, &'static str>) -> (Option<u32>, FactOrigin) {
+    fact_or_absent(reading.and_then(power_of_two))
+}
+
+/// A reading, or an absent fact and the reason.
+fn fact_or_absent<T: Copy>(reading: Result<T, &'static str>) -> (Option<T>, FactOrigin) {
     match reading {
-        Ok(value) => (value, FactOrigin::Read),
-        Err(reason) => (fallback, FactOrigin::Fallback { reason }),
+        Ok(value) => (Some(value), FactOrigin::Read),
+        Err(reason) => (None, FactOrigin::Fallback { reason }),
     }
 }
 
@@ -233,9 +308,12 @@ impl fmt::Display for CacheLineLarger {
 mod tests {
     use super::*;
 
+    use crate::settings::DEFAULT_UNREAD_TOTAL_BYTES;
+    use t3dd_base::GIB;
+
     #[test]
     fn every_fact_is_read_or_says_why_not() {
-        let facts = read_machine_memory_facts();
+        let facts = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
         for origin in [
             facts.how_read.page,
             facts.how_read.cache_line,
@@ -248,14 +326,32 @@ mod tests {
             }
         }
         assert!(facts.page_bytes.is_power_of_two(), "{facts:?}");
-        assert!(facts.cache_line_bytes.is_power_of_two(), "{facts:?}");
-        assert!(facts.total_bytes > 0);
-        assert!(
-            facts.allowed_bytes > 0 && facts.allowed_bytes <= facts.total_bytes,
+        // The cache line is read, or absent and said so.
+        assert_eq!(
+            facts.cache_line_bytes.is_some(),
+            facts.how_read.cache_line == FactOrigin::Read,
             "{facts:?}"
         );
-        let again = read_memory_allowance();
-        assert!(again > 0 && again <= facts.total_bytes);
+        assert!(
+            facts
+                .cache_line_bytes
+                .is_none_or(|line| line.is_power_of_two()),
+            "{facts:?}"
+        );
+        // The physical memory is read, or absent and said so.
+        assert_eq!(
+            facts.total_bytes.is_some(),
+            facts.how_read.total == FactOrigin::Read,
+            "{facts:?}"
+        );
+        let total = facts.total_bytes.unwrap_or(DEFAULT_UNREAD_TOTAL_BYTES);
+        assert!(total > 0);
+        assert!(
+            facts.allowed_bytes > 0 && facts.allowed_bytes <= total,
+            "{facts:?}"
+        );
+        let again = read_memory_allowance(DEFAULT_UNREAD_TOTAL_BYTES);
+        assert!(again > 0 && again <= total);
     }
 
     #[cfg(any(
@@ -267,9 +363,59 @@ mod tests {
     ))]
     #[test]
     fn page_and_memory_are_read_on_the_systems_of_the_ci() {
-        let facts = read_machine_memory_facts();
+        let facts = read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES);
         assert_eq!(facts.how_read.page, FactOrigin::Read, "{facts:?}");
         assert_eq!(facts.how_read.total, FactOrigin::Read, "{facts:?}");
+        assert!(
+            facts.total_bytes.is_some_and(|total| total > 0),
+            "{facts:?}"
+        );
+    }
+
+    #[test]
+    fn an_unread_physical_memory_is_absent_and_its_setting_stands_for_it() {
+        let reason = "no reading";
+        assert_eq!(
+            fact_or_absent::<u64>(Err(reason)),
+            (None, FactOrigin::Fallback { reason })
+        );
+        assert_eq!(fact_or_absent(Ok(GIB)), (Some(GIB), FactOrigin::Read));
+        // The fact absent, the allowed memory is read against `memory.unread_total_bytes`:
+        // never above it, and, without a limit on the process, the value set, which is then
+        // said not read, never read on the machine.
+        for unread in [3 * GIB, 5 * GIB] {
+            let (allowed, origin) = allowed_against(None, unread);
+            assert!(allowed > 0 && allowed <= unread, "{unread} {allowed}");
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            assert_eq!(allowed, unread);
+            if allowed >= unread {
+                assert_eq!(
+                    origin,
+                    FactOrigin::Fallback {
+                        reason: UNREAD_TOTAL_TAKEN
+                    },
+                    "{unread}"
+                );
+            }
+        }
+        // A limit the system says read, equal to the setting, is the setting's value: said
+        // not read, on every machine. A limit read under the setting stays as the system says
+        // it; a physical memory read keeps the system's origin too.
+        let read = FactOrigin::Read;
+        assert_eq!(
+            allowance_origin(None, 5 * GIB, 5 * GIB, read),
+            FactOrigin::Fallback {
+                reason: UNREAD_TOTAL_TAKEN
+            }
+        );
+        assert_eq!(allowance_origin(None, 5 * GIB, GIB, read), read);
+        assert_eq!(
+            allowance_origin(Some(5 * GIB), 5 * GIB, 5 * GIB, read),
+            read
+        );
+        // A physical memory read is never replaced by the setting.
+        let (read_against, _) = allowed_against(Some(GIB), 5 * GIB);
+        assert!(read_against <= GIB);
     }
 
     #[test]
@@ -292,7 +438,9 @@ mod tests {
     #[test]
     fn macos_says_the_allowed_memory_is_read() {
         assert_eq!(
-            read_machine_memory_facts().how_read.allowed,
+            read_machine_memory_facts(DEFAULT_UNREAD_TOTAL_BYTES)
+                .how_read
+                .allowed,
             FactOrigin::Read
         );
     }
@@ -317,5 +465,24 @@ mod tests {
             MachineMemoryFacts::given(4096, 128, 1 << 31, 1 << 31).cache_line_warning(),
             None
         );
+    }
+
+    #[test]
+    fn an_unread_cache_line_is_absent_and_sets_off_no_warning() {
+        let reason = "no reading of the line";
+        // Absent, its reason with it, never the compiled alignment in its place.
+        assert_eq!(
+            cache_line_fact(Err(reason)),
+            (None, FactOrigin::Fallback { reason })
+        );
+        assert!(matches!(
+            cache_line_fact(Ok(96)),
+            (None, FactOrigin::Fallback { reason }) if !reason.is_empty()
+        ));
+        assert_eq!(cache_line_fact(Ok(256)), (Some(256), FactOrigin::Read));
+        let mut unread = MachineMemoryFacts::given(4096, 256, 1 << 31, 1 << 31);
+        unread.cache_line_bytes = None;
+        unread.how_read.cache_line = FactOrigin::Fallback { reason };
+        assert_eq!(unread.cache_line_warning(), None);
     }
 }

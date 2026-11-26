@@ -1,5 +1,6 @@
 //! A system with no reading written yet (WebAssembly in a browser, until its own chantier;
-//! any other): every fact takes its most cautious value and says why.
+//! any other): every fact takes its most cautious value, or is absent (the cache line; the
+//! physical memory, for which the rules read `memory.unread_total_bytes`), and says why.
 
 use super::{FactOrigin, ProbeReading};
 use crate::pressure::{PressureReading, PressureThresholds};
@@ -37,7 +38,7 @@ impl PressureProbe {
     }
 
     /// Normal and unreadable; the allowed memory, the fallback and its reason.
-    pub(crate) fn read(
+    pub(super) fn read_system(
         &mut self,
         _thresholds: &PressureThresholds,
         total_bytes: u64,

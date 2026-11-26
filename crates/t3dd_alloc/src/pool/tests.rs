@@ -226,7 +226,7 @@ fn limits_from_sizing() -> Outcome {
         max_bytes: 96 << 30,
         initial_slots: 10_000,
     };
-    let limits = PoolLimits::for_type::<[u64; 8]>(&sizing);
+    let limits = PoolLimits::for_type::<[u64; 8]>(&sizing)?;
     let slot = Pool::<[u64; 8]>::slot_bytes() as u64;
     assert!(limits.slots_per_block.is_power_of_two());
     // The slots that fill 64 KiB, to the next power of two.
@@ -237,6 +237,44 @@ fn limits_from_sizing() -> Outcome {
     assert!(limits.max_blocks >= limits.initial_blocks);
     let pool = Pool::<[u64; 8]>::new(declare_account("test.pool.sizing")?, limits)?;
     assert!(pool.capacity_slots() >= 10_000);
+    Ok(())
+}
+
+#[test]
+fn a_ceiling_under_the_initial_blocks_is_refused_not_raised() -> Outcome {
+    let sizing = PoolSizing {
+        layout: PoolLayout::Blocks,
+        overflow: PoolOverflow::GrowAndReport,
+        block_bytes: 64 << 10,
+        min_slots_per_block: 16,
+        max_bytes: 96 << 30,
+        initial_slots: 10_000,
+    };
+    let fits = PoolLimits::for_type::<[u64; 8]>(&sizing)?;
+    let slot = Pool::<[u64; 8]>::slot_bytes() as u64;
+    let start_bytes = u64::from(fits.initial_blocks) * u64::from(fits.slots_per_block) * slot;
+    // Exactly the initial blocks: taken, and the ceiling is the start.
+    let exact = PoolLimits::for_type::<[u64; 8]>(&PoolSizing {
+        max_bytes: start_bytes,
+        ..sizing
+    })?;
+    assert_eq!(exact.max_blocks, exact.initial_blocks);
+    // A byte less: refused with the bytes it takes, never raised to them.
+    let refused = PoolLimits::for_type::<[u64; 8]>(&PoolSizing {
+        max_bytes: start_bytes - 1,
+        ..sizing
+    });
+    let expected = PoolLimitsError::MaxBytesUnderStart {
+        max_bytes: start_bytes - 1,
+        start_bytes,
+    };
+    assert_eq!(refused, Err(expected));
+    assert_eq!(expected.code(), codes::POOL_LIMITS_INVALID);
+    assert!(
+        expected
+            .to_string()
+            .contains(&format!("{start_bytes} bytes or more"))
+    );
     Ok(())
 }
 

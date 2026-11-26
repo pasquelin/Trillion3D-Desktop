@@ -26,7 +26,7 @@ use blocks::BlockStore;
 use flat::FlatStore;
 use slot::Slot;
 
-/// The most slots a pool may hold: every 32-bit index.
+/// Fixed (structure): the most slots a pool may hold, every 32-bit index.
 const HANDLE_SPACE: u64 = 1 << 32;
 
 /// How a pool keeps its slots (`memory.pool.layout`, per pool).
@@ -105,8 +105,9 @@ pub struct PoolSizing {
 impl PoolLimits {
     /// The limits of a pool of `T` sized by `sizing`: blocks of a power of two of slots
     /// that fill `block_bytes`; enough blocks for `initial_slots`; a ceiling of
-    /// `max_bytes`, at least the initial blocks, and at most what a 32-bit index names.
-    pub fn for_type<T>(sizing: &PoolSizing) -> Self {
+    /// `max_bytes`, at most what a 32-bit index names. A `max_bytes` under the bytes of the
+    /// initial blocks is refused with the bytes it takes, never raised to them.
+    pub fn for_type<T>(sizing: &PoolSizing) -> Result<Self, PoolLimitsError> {
         let slot_bytes = size_of::<Slot<T>>();
         let slots_per_block =
             rules::pool_slots_per_block(slot_bytes, sizing.block_bytes, sizing.min_slots_per_block);
@@ -116,14 +117,21 @@ impl PoolLimits {
             .max(1);
         let handle_blocks = HANDLE_SPACE / slots;
         let initial = sizing.initial_slots.div_ceil(slots).clamp(1, handle_blocks);
-        let max = (sizing.max_bytes / block_bytes).clamp(initial, handle_blocks);
-        Self {
+        let start_bytes = initial.saturating_mul(block_bytes);
+        if sizing.max_bytes < start_bytes {
+            return Err(PoolLimitsError::MaxBytesUnderStart {
+                max_bytes: sizing.max_bytes,
+                start_bytes,
+            });
+        }
+        let max = (sizing.max_bytes / block_bytes).min(handle_blocks);
+        Ok(Self {
             layout: sizing.layout,
             slots_per_block,
             initial_blocks: u32::try_from(initial).unwrap_or(u32::MAX),
             max_blocks: u32::try_from(max).unwrap_or(u32::MAX),
             overflow: sizing.overflow,
-        }
+        })
     }
 
     /// Whether these limits describe a pool.
@@ -474,6 +482,14 @@ pub enum PoolLimitsError {
     CeilingUnderStart,
     /// `memory.pool_limits_invalid`: more slots than a 32-bit index names.
     PastHandleSpace,
+    /// `memory.pool_limits_invalid`: `memory.pool.max_bytes` under the bytes of the initial
+    /// blocks.
+    MaxBytesUnderStart {
+        /// The `memory.pool.max_bytes` given.
+        max_bytes: u64,
+        /// The bytes of the initial blocks: the least `max_bytes` takes.
+        start_bytes: u64,
+    },
 }
 
 impl HasErrorCode for PoolLimitsError {
@@ -483,22 +499,34 @@ impl HasErrorCode for PoolLimitsError {
             Self::NoBlock
             | Self::SlotsNotPowerOfTwo
             | Self::CeilingUnderStart
-            | Self::PastHandleSpace => codes::POOL_LIMITS_INVALID,
+            | Self::PastHandleSpace
+            | Self::MaxBytesUnderStart { .. } => codes::POOL_LIMITS_INVALID,
         }
     }
 }
 
 impl fmt::Display for PoolLimitsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::LayoutNeedsRefuse => {
-                "a flat pool never grows: with `memory.pool.layout = flat`, set `memory.pool.default_overflow = refuse` for its module"
+        match self {
+            Self::LayoutNeedsRefuse => f.write_str(
+                "a flat pool never grows: with `memory.pool.layout = flat`, set `memory.pool.default_overflow = refuse` for its module",
+            ),
+            Self::NoBlock => f.write_str("a pool holds at least one block"),
+            Self::SlotsNotPowerOfTwo => f.write_str("the slots of a pool block are a power of two"),
+            Self::CeilingUnderStart => {
+                f.write_str("the ceiling of blocks of a pool is under its initial blocks")
             }
-            Self::NoBlock => "a pool holds at least one block",
-            Self::SlotsNotPowerOfTwo => "the slots of a pool block are a power of two",
-            Self::CeilingUnderStart => "the ceiling of blocks of a pool is under its initial blocks",
-            Self::PastHandleSpace => "a pool holds at most as many slots as a 32-bit index names",
-        })
+            Self::PastHandleSpace => {
+                f.write_str("a pool holds at most as many slots as a 32-bit index names")
+            }
+            Self::MaxBytesUnderStart {
+                max_bytes,
+                start_bytes,
+            } => write!(
+                f,
+                "`memory.pool.max_bytes` is {max_bytes} bytes, under the {start_bytes} bytes of the pool's initial blocks: it takes {start_bytes} bytes or more"
+            ),
+        }
     }
 }
 

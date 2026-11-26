@@ -16,10 +16,10 @@ const MEMORY_KEY: &str = "hw.memsize";
 /// The key of the kernel's memory pressure level.
 const PRESSURE_KEY: &str = "kern.memorystatus_vm_pressure_level";
 
-/// The kernel's level of a warning pressure (its levels are bits: 1 normal, 2 warning,
-/// 4 critical).
+/// Fixed (standard): the kernel's level of a warning pressure (its levels are bits:
+/// 1 normal, 2 warning, 4 critical).
 const KERNEL_PRESSURE_WARNING: u64 = 2;
-/// The kernel's level of a critical pressure.
+/// Fixed (standard): the kernel's level of a critical pressure.
 const KERNEL_PRESSURE_CRITICAL: u64 = 4;
 
 /// The value of an integer kernel key, whatever width the kernel gives it; `None` for a
@@ -96,7 +96,7 @@ impl PressureProbe {
 
     /// The pressure and the allowed memory now. Allocates a little, on the service
     /// thread, at the pressure interval.
-    pub(crate) fn read(
+    pub(super) fn read_system(
         &mut self,
         _thresholds: &PressureThresholds,
         total_bytes: u64,

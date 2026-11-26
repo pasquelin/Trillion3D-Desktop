@@ -74,10 +74,12 @@ impl AllocatorChoice {
     }
 }
 
-/// The systems on which `memory.allocator = auto` takes the system's allocator, as
-/// `cfg(target_os)` names them: its hardware tagging of memory on phones and tablets, which
-/// a replacement allocator would bypass (DEC-153). WebAssembly takes it too, by its family.
-pub const SYSTEM_ALLOCATOR_SYSTEMS: [&str; 2] = ["ios", "android"];
+/// Setting default (memory.allocator): the part of the rule of `auto` that names systems,
+/// those on which `memory.allocator = auto` takes the system's allocator, as
+/// `cfg(target_os)` names them. On these phones and tablets the system's allocator tags
+/// memory in hardware, which a replacement allocator would bypass (DEC-153). WebAssembly
+/// takes it too, by its family; everywhere else, `auto` takes mimalloc.
+pub const SYSTEM_ALLOCATOR_SYSTEMS: &[&str] = &["ios", "android"];
 
 /// The allocator a program runs on.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -122,18 +124,18 @@ const MIMALLOC_BUILT: InstalledAllocator = if MIMALLOC_V2_BUILT {
     InstalledAllocator::Mimalloc3
 };
 
-/// mimalloc counts its version as major × 10000 + minor × 100 + patch: the major version
-/// is the version divided by this.
+/// Fixed (format): mimalloc counts its version as major × 10000 + minor × 100 + patch; the
+/// major version is the version divided by this.
 pub const MIMALLOC_VERSION_MAJOR_UNIT: u32 = 10_000;
 
-/// The variable through which what launches the process sets mimalloc's purge delay, and
-/// its older name, which mimalloc still reads; the engine reads it back, it cannot set it
-/// in time (mimalloc reads its options as it loads).
+/// Fixed (standard): the variable through which what launches the process sets mimalloc's
+/// purge delay, and its older name, which mimalloc still reads; the engine reads it back,
+/// it cannot set it in time (mimalloc reads its options as it loads).
 pub const PURGE_DELAY_VARIABLES: [&str; 2] = ["MIMALLOC_PURGE_DELAY", "MIMALLOC_RESET_DELAY"];
 
-/// The variable through which what launches the process asks mimalloc for the large pages
-/// of the system (Windows, with the right to lock pages), and its older name, which
-/// mimalloc still reads.
+/// Fixed (standard): the variable through which what launches the process asks mimalloc
+/// for the large pages of the system (Windows, with the right to lock pages), and its older
+/// name, which mimalloc still reads.
 pub const LARGE_PAGES_VARIABLES: [&str; 2] =
     ["MIMALLOC_ALLOW_LARGE_OS_PAGES", "MIMALLOC_LARGE_OS_PAGES"];
 
@@ -267,7 +269,9 @@ const C_LONG_MIN: i64 = -C_LONG_MAX - 1;
 /// under Windows, 64 on other 64-bit systems) is kept at its nearest bound, as `strtol`
 /// does.
 pub(crate) fn mimalloc_option_of(text: &str) -> Option<i64> {
+    /// Fixed (standard): the words mimalloc reads as true.
     const ON: [&str; 4] = ["1", "TRUE", "YES", "ON"];
+    /// Fixed (standard): the words mimalloc reads as false.
     const OFF: [&str; 4] = ["0", "FALSE", "NO", "OFF"];
     if text.is_empty() || ON.iter().any(|word| text.eq_ignore_ascii_case(word)) {
         return Some(1);
@@ -588,7 +592,11 @@ mod tests {
         // on this target, the `cfg` of the macro and of its other branch. All name the same
         // systems.
         let source = include_str!("allocator.rs");
-        let listed: Vec<String> = SYSTEM_ALLOCATOR_SYSTEMS.map(String::from).into();
+        let listed: Vec<String> = SYSTEM_ALLOCATOR_SYSTEMS
+            .iter()
+            .copied()
+            .map(String::from)
+            .collect();
         for opening in [
             "Self::Auto\n                if cfg!(any(",
             "(auto) => {\n        #[cfg(any(",
