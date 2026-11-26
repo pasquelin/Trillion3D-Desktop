@@ -16,10 +16,13 @@
 //!
 //! # Dimensions
 //!
-//! The length of every array the public signatures take or give is a constant of the crate:
-//! [`AXES`], [`VEC4_AXES`], [`QUAT_PARTS`], [`MAT3_TERMS`], [`MAT4_TERMS`],
-//! [`AFFINE_COLUMNS`], [`AFFINE_TERMS`], [`PLANE_TERMS`], [`SPHERE_TERMS`] and
-//! [`FRUSTUM_PLANES`]. Another crate that writes such an array reads them, never the number.
+//! The dimensions of the crate's types are constants of the crate. [`AXES`], [`VEC4_AXES`],
+//! [`QUAT_PARTS`], [`MAT3_TERMS`], [`MAT4_TERMS`], [`AFFINE_TERMS`] and [`FRUSTUM_PLANES`]
+//! are the lengths of the arrays its public signatures take or give; [`AFFINE_COLUMNS`],
+//! [`PLANE_TERMS`] and [`SPHERE_TERMS`] are the columns of an affine transform and the terms of
+//! a plane and of a sphere, for a crate that writes these forms as arrays; and, in [`draw`],
+//! [`draw::BLOCK_WORDS`] is the length of the block [`draw::block`] gives. Another crate that
+//! writes such an array reads them, never the number.
 //!
 //! # Positions of the world
 //!

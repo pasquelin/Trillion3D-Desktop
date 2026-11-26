@@ -1,11 +1,12 @@
 //! The fixed numbers of the crate's types, each written once: the dimension of each type,
 //! which every array of that type takes for its length, and the half of a formula.
 //!
-//! The dimensions are public, re-exported at the root: another crate that writes the type of
-//! such an array reads the constant (`[f64; t3dd_math::AXES]`), never the number. The half
+//! The dimensions are public, re-exported at the root: another crate that writes one of these
+//! forms as an array reads the constant (`[f64; t3dd_math::AXES]`), never the number. The half
 //! stays inside the crate.
 //!
-//! None of them is a choice: changing one changes what the type is.
+//! None of them is a choice: changing a dimension changes what the type is, and the half is
+//! that of the formulas.
 
 /// Fixed (math): the three axes of space, the length of a vector, a position, a column of a
 /// linear part, and of their packs.
