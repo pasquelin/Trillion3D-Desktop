@@ -7,13 +7,17 @@ use core::hint::black_box;
 use core::marker::PhantomData;
 use std::rc::Rc;
 
-/// The units of time, written once for the crate: nanoseconds in a second, seconds in a
-/// minute, minutes in an hour, hours in a day.
-pub(crate) const NS_PER_SECOND: u64 = 1_000_000_000;
+use crate::units::NS_PER_SECOND;
+
+/// Fixed (math): seconds in a minute, written once for the crate.
 pub(crate) const SECONDS_PER_MINUTE: u64 = 60;
+/// Fixed (math): minutes in an hour.
 pub(crate) const MINUTES_PER_HOUR: u64 = 60;
+/// Fixed (math): hours in a day.
 pub(crate) const HOURS_PER_DAY: u64 = 24;
+/// Fixed (math): seconds in an hour.
 pub(crate) const SECONDS_PER_HOUR: u64 = SECONDS_PER_MINUTE * MINUTES_PER_HOUR;
+/// Fixed (math): seconds in a day.
 pub(crate) const SECONDS_PER_DAY: u64 = SECONDS_PER_HOUR * HOURS_PER_DAY;
 
 /// A unit of time as a signed number, for the dates, which run before the epoch too.
@@ -28,6 +32,10 @@ pub(crate) const fn signed(unit: u64) -> i64 {
         None => panic!("a unit of time fits 63 bits"),
     }
 }
+
+/// Fixed (math): nanoseconds in a second, signed, once for the crate: the counts of a
+/// `RationalTime` and the dates run before zero too.
+pub(crate) const NS_PER_SECOND_SIGNED: i64 = signed(NS_PER_SECOND);
 
 /// An instant of the engine, in nanoseconds since the monotonic clock started.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug, Default)]
