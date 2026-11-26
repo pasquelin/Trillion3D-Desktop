@@ -7,8 +7,11 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
 
+use crate::change::step::one_version;
 use crate::change::{NodeSet, VersionRange, WorldVersion};
+use crate::deferred::SystemId;
 use crate::entity::ReflectedValues;
+use crate::event::EventInbox;
 use crate::query::{Query, QueryRun, QueryState};
 use crate::registry::decl::{Component, ComponentSet};
 use crate::registry::error::EcsError;
@@ -34,6 +37,13 @@ struct Speed {
     x: f32,
 }
 
+/// An event of the tests.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Event)]
+#[reflect(name = "unit.ping")]
+struct Ping {
+    value: u32,
+}
+
 /// The clock of the tests: it changes at each step.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Resource)]
 #[reflect(name = "unit.clock")]
@@ -47,7 +57,7 @@ static UNIT: ComponentSet = crate::component_set!(unit: Position, Speed);
 static UNIT_RESOURCES: ResourceSet = ResourceSet {
     module: "unit",
     resources: &[Clock::DECL_REF],
-    events: &[],
+    events: &[<Ping as crate::Event>::DECL],
 };
 
 impl Clock {
@@ -129,6 +139,19 @@ fn stumble(mut wake: WakeAt<'_>, deferred: &mut DeferredWriter<'_>) -> Result<()
     if STUMBLE_FAILS.swap(false, Ordering::AcqRel) {
         return Err(EcsError::Full);
     }
+    Ok(())
+}
+
+/// Whether `deaf` fails at its next run.
+static DEAF_FAILS: AtomicBool = AtomicBool::new(false);
+
+/// Reads its events; fails once when asked, before it reads them.
+#[crate::system(module = "unit")]
+fn deaf(mut pings: EventInbox<'_, Ping>) -> Result<(), EcsError> {
+    if DEAF_FAILS.swap(false, Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    pings.for_each(|_| ());
     Ok(())
 }
 
@@ -233,13 +256,9 @@ fn world_writes(world: &World) -> u64 {
 
 /// Opens a step of one node after the boundary; its version.
 fn open(world: &mut World) -> Result<(VersionRange, WorldVersion), EcsError> {
-    let start = world.version().0 + 1;
-    let step = VersionRange {
-        start: WorldVersion(start),
-        end: WorldVersion(start + 1),
-    };
+    let step = one_version(world.version().0.saturating_add(1));
     world.open_step(step)?;
-    Ok((step, WorldVersion(start)))
+    Ok((step, step.start))
 }
 
 /// Closes the step `step`.
@@ -574,9 +593,10 @@ fn failed_run_alone_gives_back_without_allocating() -> Result<(), EcsError> {
     let mut world = world(4)?;
     let stumble = bound(&mut world, &STUMBLE, 0)?;
     // A run that fails, as a run alone ends: its round dropped, its deadline and what it
-    // compared with given back (`abandon_writes`); then a run that succeeds, applied.
+    // compared with given back (`abandon_writes`), its step closed as dropped; then a run that
+    // succeeds, applied.
     let round = |world: &mut World| -> Result<u64, EcsError> {
-        let (step, version) = open(world)?;
+        let (_, version) = open(world)?;
         STUMBLE_FAILS.store(true, Ordering::Release);
         let mut outcome = Ok(());
         let allocations = allocation_counter::measure(|| {
@@ -586,10 +606,10 @@ fn failed_run_alone_gives_back_without_allocating() -> Result<(), EcsError> {
                 Err(EcsError::Full) => stumble.abandon_writes(),
                 other => other.and(Err(EcsError::WrongType)),
             };
+            world.close_dropped_step();
         })
         .count_total;
         outcome?;
-        close(world, step);
         let (step, version) = open(world)?;
         let blocks = stumble.plan_at(version).blocks;
         stumble.run_blocks(0, 0..blocks)?;
@@ -604,5 +624,106 @@ fn failed_run_alone_gives_back_without_allocating() -> Result<(), EcsError> {
     for _ in 0..3 {
         assert_eq!(round(&mut world)?, 0);
     }
+    Ok(())
+}
+
+#[test]
+fn a_reader_behind_that_fails_before_reading_counts_its_losses() -> Result<(), EcsError> {
+    let mut world = world(0)?;
+    let deaf = bound(&mut world, &DEAF, 0)?;
+    let key = world
+        .types()
+        .events()
+        .key_of::<Ping>()
+        .ok_or(EcsError::UnknownType)?;
+    let step_of = |world: &mut World, abandoned: bool| -> Result<(), EcsError> {
+        let (step, version) = open(world)?;
+        let blocks = deaf.plan_at(version).blocks;
+        let ran = deaf.run_blocks(0, 0..blocks);
+        if abandoned {
+            assert_eq!(ran, Err(EcsError::Full));
+            world.abandon_step();
+        } else {
+            ran?;
+            close(world, step);
+        }
+        Ok(())
+    };
+    // Its first run; then an event, gone after two steps it is not planned in.
+    step_of(&mut world, false)?;
+    world.add_event(key, &Ping { value: 1 })?;
+    for _ in 0..2 {
+        let (step, _) = open(&mut world)?;
+        close(&mut world, step);
+    }
+    // Behind, it takes its inbox and fails before it reads: its cursor never passes where it
+    // is, and the run played again counts the loss.
+    DEAF_FAILS.store(true, Ordering::Release);
+    step_of(&mut world, true)?;
+    step_of(&mut world, false)?;
+    assert_eq!(world.status()?.events_lost, 1);
+    Ok(())
+}
+
+#[test]
+fn a_plan_stopped_in_a_step_counts_the_writers_left_as_refused() -> Result<(), EcsError> {
+    let mut world = world(0)?;
+    let first = world.add_writer(SystemId(NodeRank(1)))?;
+    let second = world.add_writer(SystemId(NodeRank(2)))?;
+    let reader = world.add_event_reader::<Ping>("unit.reader")?;
+    // The first writer sends an event, the second makes an entity.
+    world.begin_writes(first, 1)?;
+    world.write_deferred(first, 0, 0, &mut |deferred| {
+        deferred.emit(Ping { value: 1 });
+    })?;
+    world.begin_writes(second, 1)?;
+    world.write_deferred(second, 0, 0, &mut |deferred| {
+        deferred.create(&mut ReflectedValues(&[(
+            Position::DECL,
+            &Position { x: 1.0 },
+        )]));
+    })?;
+    let share = world.storage_binding()?.share();
+    open(&mut world)?;
+    {
+        // The queue of the events read elsewhere: the plan stops at the first writer.
+        let _reading = share.event_inbox::<Ping>(reader)?;
+        assert_eq!(world.write_queued_now().err(), Some(EcsError::Busy));
+    }
+    world.abandon_step();
+    drop(share);
+    // The record of the second writer, never reached, is refused and counted with the first.
+    assert_eq!(world.last_apply_report().refused, 2);
+    assert_eq!(world.status()?.deferred_refused, 2);
+    assert_eq!(world.status()?.entities, 0);
+    Ok(())
+}
+
+#[test]
+fn the_first_steps_allocate_nothing() -> Result<(), EcsError> {
+    let mut world = world(4)?;
+    // Past the window of the change log, and a trim between: opening a step never allocates,
+    // even the first ones.
+    let window = world.cells.rules.log_retained_ticks;
+    // The set of the nodes that ran, made once: the steps, not the test, are measured.
+    let mut ran = NodeSet::with_capacity(1);
+    ran.insert(NodeRank(0));
+    let steps = |world: &mut World| -> Result<u64, EcsError> {
+        let mut outcome: Result<(), EcsError> = Ok(());
+        let allocations = allocation_counter::measure(|| {
+            outcome = (0..window.saturating_mul(2)).try_for_each(|_| {
+                let (step, _) = open(world)?;
+                world.written_in(step, &ran);
+                Ok(())
+            });
+        })
+        .count_total;
+        outcome?;
+        Ok(allocations)
+    };
+    assert_eq!(steps(&mut world)?, 0);
+    let mut report = t3dd_alloc::TrimReport::new();
+    world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
+    assert_eq!(steps(&mut world)?, 0);
     Ok(())
 }

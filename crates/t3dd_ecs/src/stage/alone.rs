@@ -97,7 +97,8 @@ impl World {
                 let plan = task.plan_at(version);
                 if let Err(error) = task.run_blocks(0, 0..plan.blocks) {
                     let dropped = task.abandon_writes();
-                    // A run that failed: the queues of the events keep what it read.
+                    // A run that failed: dropped (`close_dropped_step`), the queues of the
+                    // events kept up to `ecs.events.retention_steps` such steps in a row.
                     self.close_dropped_step();
                     dropped?;
                     return Err(error);

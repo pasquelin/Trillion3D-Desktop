@@ -224,8 +224,9 @@ pub(crate) trait EventRing: Any + Send + Sync {
     /// Whether the reader of rank `rank` lives with the generation `generation`.
     fn reader_lives(&self, rank: u32, generation: u32) -> bool;
     /// Puts the cursor of the reader of rank `rank` back to `cursor`, but no further than the
-    /// oldest event kept, while it lives with the generation `generation`: a run dropped
-    /// reads again what it had read, and a loss it counted is never counted again.
+    /// oldest event kept, and never past where it is, while it lives with the generation
+    /// `generation`: a run dropped reads again what it had read, a loss it counted is never
+    /// counted again, and one it did not read yet is still counted (amendment 24 point 18).
     fn give_back(&self, rank: u32, generation: u32, cursor: u64);
     /// Calls `f` with each event kept from `cursor` on, with its number; returns the number
     /// after the last and the events lost before the first kept.
@@ -459,9 +460,10 @@ impl<E: Reflected> EventRing for Ring<E> {
 
     fn give_back(&self, rank: u32, generation: u32, cursor: u64) {
         if let Some(reader) = self.live_reader(rank, generation) {
+            let current = reader.cursor.load(Ordering::Acquire);
             reader
                 .cursor
-                .store(cursor.max(self.oldest()), Ordering::Release);
+                .store(current.min(cursor.max(self.oldest())), Ordering::Release);
         }
     }
 

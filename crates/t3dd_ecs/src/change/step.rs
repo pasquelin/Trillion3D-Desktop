@@ -213,11 +213,13 @@ impl GraphWrites {
     }
 }
 
-/// What the world tells a node of a system of the steps abandoned, so that the node takes
-/// back, at its next plan, the state it had before a plan made in one of them; and what the
-/// world gives back at once, at the abandon: the deadline of the node and the readers of its
-/// inboxes (docs/design/ecs.md amendment 24 points 14 to 16). Nothing is written in it at a
-/// plan, but for a node that asks to be called back; the readers are kept by the runs.
+/// What the world tells a node of a system of the versions dropped of the steps abandoned
+/// (those after the last point of application applied in each), so that the node takes
+/// back, at its next plan, the state it had before a plan made in them; and what the world
+/// gives back at once, at the abandon: the deadline of the node and the cursors of the
+/// readers of its inboxes (docs/design/ecs.md amendment 24 points 14 to 18). Nothing is
+/// written in it at a plan, but for a node that asks to be called back; the readers are kept
+/// by the runs.
 #[derive(Debug)]
 pub(crate) struct NodeRewind {
     /// A step was abandoned since the node last read it.
@@ -350,8 +352,10 @@ impl RunVersions {
         Ok(())
     }
 
-    /// Tells every node bound that `step` is abandoned: each compares its last plan with it at
-    /// its next one; its deadline and its readers are given back now. Nothing allocated.
+    /// Tells every node bound that the versions `step` of the step abandoned are dropped
+    /// (from its last point of application applied to its end): each compares its last plan
+    /// with them at its next one; its deadline and its readers are given back now. Nothing
+    /// allocated.
     fn rewind_in(&self, step: VersionRange, events: &EventCells) {
         let Ok(rewinds) = self.rewinds.try_borrow() else {
             return;

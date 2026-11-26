@@ -98,6 +98,10 @@ pub(crate) struct StructureLog {
     oversized: AtomicU64,
     /// The records a loader made room for, not written yet.
     promised: usize,
+    /// The segments the table keeps room for: those of the window and of the boundaries
+    /// between its steps, reserved when the log is made or a reader widens it, kept by
+    /// `trim`, so that opening a step never allocates (amendment 24 point 19).
+    segment_room: usize,
     /// The bytes of the room of the ring the account holds now: one block.
     counted: usize,
     /// The memory account of the ring.
@@ -108,10 +112,11 @@ pub(crate) struct StructureLog {
 }
 
 impl StructureLog {
-    /// An empty log, its ring counted in `account` as one block. Nothing allocated.
-    pub(crate) fn new(account: MemoryAccount) -> Self {
+    /// An empty log, its ring counted in `account` as one block, its table of segments made
+    /// room for the window of `retained_ticks` steps: when the world is made, out of a frame.
+    pub(crate) fn new(account: MemoryAccount, retained_ticks: u32) -> Self {
         account.block_taken(0);
-        Self {
+        let mut log = Self {
             records: VecDeque::new(),
             segments: VecDeque::new(),
             steps: 0,
@@ -119,10 +124,29 @@ impl StructureLog {
             lost_until: 0,
             oversized: AtomicU64::new(0),
             promised: 0,
+            segment_room: 0,
             counted: 0,
             account,
             #[cfg(test)]
             reads: AtomicU64::new(0),
+        };
+        log.reserve_window(retained_ticks);
+        log
+    }
+
+    /// Makes room in the table of segments for the window of `retained_ticks` steps or the
+    /// longer one a reader asked for: the segments of its steps finished, of the step under
+    /// way and of the one that opens before the oldest go, and one of the boundary between
+    /// each two. Out of a frame; a room refused is only grown later, as before.
+    fn reserve_window(&mut self, retained_ticks: u32) {
+        let steps = self.window(retained_ticks).saturating_add(2);
+        let room = steps.saturating_mul(2).saturating_add(1);
+        if room > self.segment_room {
+            let wanted = room.saturating_sub(self.segments.len());
+            if self.segments.try_reserve_exact(wanted).is_ok() {
+                self.segment_room = room;
+            }
+            self.count();
         }
     }
 
@@ -170,8 +194,10 @@ impl StructureLog {
     pub(crate) fn require_window(&mut self, reader: LogReaderId, ticks: u32) {
         self.windows.retain(|(asked, _)| *asked != reader);
         if ticks > 0 {
-            self.windows
-                .push((reader, ticks.min(LOG_RETAINED_TICKS_MAX)));
+            let ticks = ticks.min(LOG_RETAINED_TICKS_MAX);
+            self.windows.push((reader, ticks));
+            // Out of a frame: the steps that open later keep within the room.
+            self.reserve_window(ticks);
         }
     }
 
@@ -444,7 +470,8 @@ impl StructureLog {
     pub(crate) fn trim(&mut self) -> u64 {
         let before = self.room();
         self.records.shrink_to_fit();
-        self.segments.shrink_to_fit();
+        // The room of the window stays: a step opened after a trim allocates nothing.
+        self.segments.shrink_to(self.segment_room);
         self.windows.shrink_to_fit();
         self.promised = 0;
         self.count();
@@ -470,7 +497,7 @@ mod tests {
     }
 
     fn log(name: &'static str) -> Result<StructureLog, t3dd_alloc::AccountsFull> {
-        Ok(StructureLog::new(t3dd_alloc::declare_account(name)?))
+        Ok(StructureLog::new(t3dd_alloc::declare_account(name)?, 2))
     }
 
     fn range(start: u64, end: u64) -> VersionRange {

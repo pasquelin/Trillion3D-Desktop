@@ -332,6 +332,9 @@ struct Planner<'a> {
     inline: Inline,
     /// Whether a check of the records is plugged: read once.
     check: bool,
+    /// Whether the plan runs in a step: one that stops there counts the writers it did not
+    /// reach as refused, since the step is abandoned and drops them.
+    in_step: bool,
     /// The archetype a destruction in bulk empties at once: its rows are not taken one by one.
     clearing: Option<ArchetypeId>,
 }
@@ -388,6 +391,7 @@ impl World {
             node,
             inline,
             check,
+            in_step,
             clearing: None,
         };
         let planned = planner.plan_writers(&table);
@@ -606,6 +610,7 @@ impl Planner<'_> {
     /// Plans every writer whose round is written, in the order of the systems, its blocks in
     /// order.
     fn plan_writers(&mut self, table: &WriterTable) -> Result<(), EcsError> {
+        let mut stopped = Ok(());
         for &id in &table.order {
             let Some(writer) = table.writers.get(usize::try_from(id).unwrap_or(usize::MAX)) else {
                 continue;
@@ -615,7 +620,10 @@ impl Planner<'_> {
             }
             let current = writer.round.load(Ordering::Acquire);
             let cases = writer.cases.try_borrow().map_err(|_| EcsError::Busy)?;
-            let mut outcome = Ok(());
+            // Past a writer the plan stopped in, in a step, the writers left are not planned:
+            // each of their records refused and counted, never dropped in silence (amendment
+            // 24 point 18).
+            let mut outcome = stopped;
             for case in cases.read_in_order() {
                 if !case.written {
                     continue;
@@ -659,9 +667,13 @@ impl Planner<'_> {
             // again, what was not is dropped with its lanes, counted (amendment 23 point 1).
             writer.state.store(round::APPLIED, Ordering::Release);
             self.st.applied.push(id);
-            outcome?;
+            stopped = stopped.and(outcome);
+            if stopped.is_err() && !self.in_step {
+                // Out of a step, the writers left wait for the next application.
+                return stopped;
+            }
         }
-        Ok(())
+        stopped
     }
 
     /// Plans the records `range` of `lane`, in the order of their key (sorted when the task
