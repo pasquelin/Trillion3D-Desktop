@@ -525,17 +525,17 @@ fn selector_deviations_listed() -> Outcome {
         engine: Some(LEVELS),
         ..Start::default()
     });
-    for (budget, departing) in [(None, false), (Some("coarse"), true), (Some("fine"), false)] {
-        if let Some(budget) = budget {
-            let set = host.run(
-                "setting.set",
-                &format!(r#"{{"name":"calls.budget","value":"{budget}"}}"#),
-            );
-            assert_eq!(set.status, Status::Done, "{set:?}");
-        } else {
-            let set = host.run("setting.set", r#"{"name":"calls.tier","value":"ultra"}"#);
-            assert_eq!(set.status, Status::Done, "{set:?}");
-        }
+    // Each write, the budget then chosen, and whether it departs from its level.
+    for (setting, written, budget, departing) in [
+        ("calls.tier", "ultra", "fine", false),
+        ("calls.budget", "coarse", "coarse", true),
+        ("calls.budget", "fine", "fine", false),
+    ] {
+        let set = host.run(
+            "setting.set",
+            &format!(r#"{{"name":"{setting}","value":"{written}"}}"#),
+        );
+        assert_eq!(set.status, Status::Done, "{set:?}");
         let list = host.run("setting.selector.list", "{}");
         let list = list.result_as::<SelectorList>().ok_or("the selectors")?;
         let row = list
@@ -545,11 +545,7 @@ fn selector_deviations_listed() -> Outcome {
             .ok_or("the budget")?;
         // A name is written as a text of JSON.
         assert_eq!(row.level_chooses, "\"fine\"", "{row:?}");
-        assert_eq!(
-            row.chosen,
-            format!("\"{}\"", budget.unwrap_or("fine")),
-            "{row:?}"
-        );
+        assert_eq!(row.chosen, format!("\"{budget}\""), "{row:?}");
         // A budget chosen past its level departs from it, and is listed.
         let expected: &[&str] = if departing { &["calls.budget"] } else { &[] };
         assert_eq!(list.departing_groups, expected, "{list:?}");

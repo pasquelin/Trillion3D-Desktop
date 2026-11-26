@@ -142,6 +142,30 @@ pub fn prepared(parsed: ParsedSettingsFile) -> Box<PreparedSource> {
     Box::new(prepare_source(&SourceSnapshot::default(), parsed))
 }
 
+/// The errors of the one swap of `replies`: code and line.
+pub fn swap_errors(replies: &[ReplyOutcome]) -> Vec<(t3dd_base::ErrorCode, u32)> {
+    let [ReplyOutcome::Swapped(swap)] = replies else {
+        panic!("one swap: {replies:?}");
+    };
+    swap.errors
+        .iter()
+        .map(|error| (error.code, error.at.line))
+        .collect()
+}
+
+/// Swaps in `parsed`, compared to nothing; the errors of its swap.
+pub fn swap_in(
+    registry: &mut SettingsRegistry,
+    parsed: ParsedSettingsFile,
+) -> Vec<(t3dd_base::ErrorCode, u32)> {
+    let (replies, _, _) = run(
+        registry,
+        vec![SettingsEntry::SwapSource(prepared(parsed))],
+        0,
+    );
+    swap_errors(&replies)
+}
+
 /// Runs one batch of `entries` at `now`; the replies and the version.
 pub fn run(
     registry: &mut SettingsRegistry,

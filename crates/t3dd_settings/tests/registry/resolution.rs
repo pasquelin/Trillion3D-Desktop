@@ -11,8 +11,8 @@ use t3dd_settings::{
 
 use crate::sets::{key as name_key, name};
 use crate::{
-    builder, entry, file, freeze, key, names, origin, position, prepared, run, value, write,
-    write_in,
+    builder, entry, file, freeze, key, names, origin, position, prepared, run, swap_in, value,
+    write, write_in,
 };
 
 /// A profile of `selector`.
@@ -914,25 +914,15 @@ fn file_value_refused_by_its_set_check() {
     // The same file read again while the registry runs: refused the same, at its place.
     let index = registry.decl_index().clone();
     let again = file(&index, FileLayer::Project, "settings/project.toml", &lines);
-    let (replies, _, _) = run(
-        &mut registry,
-        vec![SettingsEntry::SwapSource(prepared(again))],
-        0,
+    assert_eq!(
+        swap_in(&mut registry, again),
+        [(codes::INVALID_COMBINATION, 2)]
     );
-    let [ReplyOutcome::Swapped(swap)] = &replies[..] else {
-        panic!("one swap: {replies:?}");
-    };
-    let codes_at: Vec<(t3dd_base::ErrorCode, u32)> = swap
-        .errors
-        .iter()
-        .map(|error| (error.code, error.at.line))
-        .collect();
-    assert_eq!(codes_at, [(codes::INVALID_COMBINATION, 2)]);
     assert_eq!(
         value(&registry, "task.throttle.release_factor"),
         SettingValue::Float(1.1)
     );
-    // Two lines that hold together pass, each checked with the lines before it.
+    // Two lines that hold together pass, judged together.
     let together = file(
         &index,
         FileLayer::Project,
@@ -942,15 +932,7 @@ fn file_value_refused_by_its_set_check() {
             ("task.throttle.release_factor", SettingValue::Float(5.0)),
         ],
     );
-    let (replies, _, _) = run(
-        &mut registry,
-        vec![SettingsEntry::SwapSource(prepared(together))],
-        0,
-    );
-    assert!(
-        matches!(&replies[..], [ReplyOutcome::Swapped(swap)] if swap.errors.is_empty()),
-        "{replies:?}"
-    );
+    assert_eq!(swap_in(&mut registry, together), []);
     assert_eq!(
         value(&registry, "task.throttle.release_factor"),
         SettingValue::Float(5.0)

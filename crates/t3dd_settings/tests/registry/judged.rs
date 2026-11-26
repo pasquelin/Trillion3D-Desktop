@@ -7,13 +7,16 @@ use t3dd_base::{HostProfile, ModuleName, TrackId};
 use t3dd_reflect::{FieldDesc, NumericRange, Unit};
 use t3dd_settings::{
     Address, CombinationError, DeclIndex, FieldIndex, FileLayer, GroupName, ParsedSettingsFile,
-    ProfileDef, ReplyOutcome, Scope, SettingDecl, SettingSetDecl, SettingSetValue, SettingValue,
-    SettingsBuilder, SettingsEntry, SettingsRegistry, Source, SourceSet, SourceSnapshot, TrackName,
-    codes, prepare_source,
+    ProfileDef, Scope, SettingDecl, SettingSetDecl, SettingSetValue, SettingValue, SettingsBuilder,
+    SettingsEntry, SettingsRegistry, Source, SourceSet, SourceSnapshot, TrackName, codes,
+    prepare_source,
 };
 
 use crate::sets::{base, key as name_key, name, settings_set};
-use crate::{builder, entry, file, freeze, key, origin, position, prepared, run, set, value};
+use crate::{
+    builder, entry, file, freeze, key, origin, position, prepared, run, set, swap_errors, swap_in,
+    value,
+};
 
 /// Two bounds that must stay ordered: the low one under the high one.
 fn ordered(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
@@ -133,30 +136,18 @@ fn judged_names() -> DeclIndex {
     judged_builder().decl_index().clone()
 }
 
-/// The errors of the one swap of `replies`: code and line.
-fn swap_errors(replies: &[ReplyOutcome]) -> Vec<(t3dd_base::ErrorCode, u32)> {
-    let [ReplyOutcome::Swapped(swap)] = replies else {
-        panic!("one swap: {replies:?}");
-    };
-    swap.errors
-        .iter()
-        .map(|error| (error.code, error.at.line))
-        .collect()
-}
-
 /// Swaps in a file of the project with `lines`; its errors.
 fn swap_project(
     registry: &mut SettingsRegistry,
     lines: &[(&str, SettingValue)],
 ) -> Vec<(t3dd_base::ErrorCode, u32)> {
-    let index = registry.decl_index().clone();
-    let parsed = file(&index, FileLayer::Project, "settings/project.toml", lines);
-    let (replies, _, _) = run(
-        registry,
-        vec![SettingsEntry::SwapSource(prepared(parsed))],
-        0,
+    let parsed = file(
+        registry.decl_index(),
+        FileLayer::Project,
+        "settings/project.toml",
+        lines,
     );
-    swap_errors(&replies)
+    swap_in(registry, parsed)
 }
 
 /// The throttle, by its two factors.
@@ -353,13 +344,7 @@ fn a_line_of_a_scene_is_judged_in_its_world() {
         0,
     );
     let swap = |registry: &mut SettingsRegistry, lines: &[(&str, SettingValue)]| {
-        let parsed = scene(&probe, main, lines);
-        let (replies, _, _) = run(
-            registry,
-            vec![SettingsEntry::SwapSource(prepared(parsed))],
-            0,
-        );
-        swap_errors(&replies)
+        swap_in(registry, scene(&probe, main, lines))
     };
     assert_eq!(
         swap(&mut registry, &[("lane.low", SettingValue::Float(4.0))]),
