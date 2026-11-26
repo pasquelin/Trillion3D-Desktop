@@ -1,6 +1,7 @@
 //! Positions and transforms of the world, in double, and the one way out to `f32`.
 
 use crate::aligned::Affine;
+use crate::fixed::{AXES, MAT3_TERMS};
 use crate::packed;
 use crate::stored::{Mat3, Quat, Vec3};
 
@@ -10,23 +11,23 @@ use crate::stored::{Mat3, Quat, Vec3};
 /// [`Self::relative_to`] and [`camera_relative`], and their series in
 /// [`lanes`](crate::lanes).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct WorldPosition([f64; 3]);
+pub struct WorldPosition([f64; AXES]);
 
 impl WorldPosition {
-    /// The origin of the world.
-    pub const ORIGIN: Self = Self([0.0; 3]);
+    /// Fixed (math): the origin of the world.
+    pub const ORIGIN: Self = Self([0.0; AXES]);
 
     /// A position from `[x, y, z]`, in metres.
     #[inline]
     #[must_use]
-    pub const fn from_array(xyz: [f64; 3]) -> Self {
+    pub const fn from_array(xyz: [f64; AXES]) -> Self {
         Self(xyz)
     }
 
     /// `[x, y, z]`, in metres.
     #[inline]
     #[must_use]
-    pub const fn to_array(self) -> [f64; 3] {
+    pub const fn to_array(self) -> [f64; AXES] {
         self.0
     }
 
@@ -94,7 +95,7 @@ impl WorldAffine {
     /// the image of the zero point.
     #[inline]
     #[must_use]
-    pub fn from_parts(linear: [f64; 9], origin: WorldPosition) -> Self {
+    pub fn from_parts(linear: [f64; MAT3_TERMS], origin: WorldPosition) -> Self {
         Self {
             linear: glam::DMat3::from_cols_array(&linear),
             origin,
@@ -104,7 +105,7 @@ impl WorldAffine {
     /// The linear part: nine values, column after column.
     #[inline]
     #[must_use]
-    pub fn linear(&self) -> [f64; 9] {
+    pub fn linear(&self) -> [f64; MAT3_TERMS] {
         self.linear.to_cols_array()
     }
 
