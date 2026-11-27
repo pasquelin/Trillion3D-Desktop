@@ -180,12 +180,17 @@ fn machine_default(setting: &bench_runner::SettingName) -> u32 {
 
 /// The names the machine side of the benches writes as the default of `setting`.
 fn machine_names(setting: &bench_runner::SettingName) -> SettingList<String> {
-    let names: Vec<String> = setting
-        .default
-        .split(bench_runner::LIST_SEPARATOR)
-        .map(|name| name.trim().to_owned())
-        .collect();
-    SettingList::of(&names)
+    SettingList::of(&listed_names(setting.default))
+}
+
+/// The names of the list `text`, as the machine side writes one: an empty text, or an empty
+/// place between two separators, gives no name.
+fn listed_names(text: &str) -> Vec<String> {
+    text.split(bench_runner::LIST_SEPARATOR)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The settings of the machine side of the benches and of a series: the defaults of
@@ -525,6 +530,14 @@ mod tests {
     /// The root of a repository with no project file.
     fn bare() -> crate::error::Result<TemporaryDirectory> {
         TemporaryDirectory::create("settings")
+    }
+
+    /// An empty list of the machine side gives no name, never one empty name.
+    #[test]
+    fn the_names_of_the_machine_side_leave_the_empty_ones_out() {
+        assert!(super::listed_names("").is_empty());
+        let separated = ["rustc", "", " cargo "].join(bench_runner::LIST_SEPARATOR);
+        assert_eq!(super::listed_names(&separated), ["rustc", "cargo"]);
     }
 
     #[test]
