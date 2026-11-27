@@ -698,8 +698,8 @@ fn count_of(registry: &SettingsRegistry, name: &str) -> u64 {
 }
 
 /// `task.max_participants` reads `task.frame_workers` (amendment 26 point 19 (d)): frame
-/// workers written past the units of the machine are taken, the participants rising to them
-/// and the place of the conductor; only two values written in disagreement are refused.
+/// workers written past the units of the machine are taken, the participants rising to one
+/// more than them; only two values written in disagreement are refused.
 #[test]
 fn written_frame_workers_raise_the_participants() {
     for (facts, units) in [(machine_of(4), 4), (FactSet::new(), 0)] {
@@ -734,8 +734,7 @@ fn written_frame_workers_raise_the_participants() {
         count_of(&registry, "task.max_participants"),
     );
     // The registry takes off the line of `task.max_participants`, which falls back to its
-    // rule: the frame workers written, and the place of the conductor (zone 2 T2 of the
-    // second review).
+    // rule: one more than the frame workers written (zone 2 T2 of the second review).
     assert_eq!((frame, participants), (8, 9));
 }
 

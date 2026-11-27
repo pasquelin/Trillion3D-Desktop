@@ -301,9 +301,9 @@ fn blocking_rule(view: &FactView<'_>) -> SettingValue {
 }
 
 /// `task.max_participants`: the participants possible, the sum of the most units of the
-/// levels, and at least the frame workers resolved — the author's or the rule's — and a place
-/// for the conductor (amendment 26 point 19 (d)), and the workers of the two families
-/// (point 22 (g)).
+/// levels, and at least one more than the frame workers resolved — the author's or the
+/// rule's —, the range of `task.frame_workers` (amendment 26 point 19 (d)), and the workers of
+/// the two families (point 22 (g)).
 fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
     let resolved = |name: &str, rule: &dyn Fn() -> u32| {
         view.setting(name)
@@ -327,7 +327,7 @@ fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
 
 /// The participants the rule of `task.max_participants` gives for `units` units possible,
 /// `frame` frame workers and `service` service workers resolved: the largest of the units,
-/// of the frame workers plus a place (`frame_workers_valid`) and of the workers of the two
+/// of one more than the frame workers (`frame_workers_valid`) and of the workers of the two
 /// families (`workers_valid`), within the range of the setting: a value derived is never
 /// refused by either. The registry and the scheduler read it here.
 pub(crate) fn participants_within(units: u32, frame: u32, service: u32) -> u32 {
@@ -893,8 +893,8 @@ pub struct TaskSettings {
               origin = "fact: cpu.levels", sources = "project, platform, session", writer = author)]
     pub service_workers: u32,
 
-    /// The workers that may ever exist: the most hardware threads of every level, and at
-    /// least the frame workers and the place of the conductor.
+    /// The workers that may ever exist: the most hardware threads of every level, at least
+    /// one more than the frame workers, and at least the workers of the two families.
     #[reflect(range(2..=4096), unit = "count(participants)")]
     #[setting(default = derived(participants_max_rule, reads = ["cpu.levels", "task.frame_workers", "task.service_workers"]),
               origin = "fact: cpu.levels", sources = "project, platform, session", writer = author,
@@ -1171,8 +1171,8 @@ pub struct TaskSettings {
     pub realtime_audio_fallback_class: AudioFallback,
 }
 
-/// The queue of a participant holds a power of two of places, the frame workers leave a
-/// place of participant for the conductor, and the workers hold within the places.
+/// The queue of a participant holds a power of two of places, the frame workers stay below
+/// the places of participant, and the workers of the two families hold within them.
 fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     let whole = |field| set.read(field).as_unsigned();
     local_queue_valid(whole(TaskSettings::LOCAL_QUEUE_SLOTS.field))?;
@@ -1203,7 +1203,8 @@ pub(crate) fn local_queue_valid(slots: Option<u64>) -> Result<(), CombinationErr
     Ok(())
 }
 
-/// `task.frame_workers` ≤ `task.max_participants` − 1: a place stays for the conductor.
+/// `task.frame_workers` ≤ `task.max_participants` − 1: the range §9 declares for
+/// `task.frame_workers` (amendment 26 point 15 (c)).
 pub(crate) fn frame_workers_valid(
     frame: Option<u64>,
     participants: Option<u64>,
@@ -1213,7 +1214,7 @@ pub(crate) fn frame_workers_valid(
     {
         return Err(CombinationError {
             settings: &["task.frame_workers", "task.max_participants"],
-            reason: "the frame workers leave one place of participant at least, for the conductor",
+            reason: "the frame workers stay below the places of participant",
         });
     }
     Ok(())
@@ -2674,7 +2675,7 @@ mod tests {
     /// Amendment 26 point 22 (g): with every count left to its rule, up to the most places of
     /// participant, the counts derived are those of before the workers of service were
     /// counted — the frame workers of the plan, the participants the larger of the units and of
-    /// the frame workers plus a place — on the least machine, the machine of measure, a very
+    /// one more than the frame workers — on the least machine, the machine of measure, a very
     /// large one and one at the most places: no default changes. Past the most places, the
     /// workers of the two families fill them, the service at the count of its rule. No value
     /// derived is refused.
@@ -2753,9 +2754,9 @@ mod tests {
         assert_eq!(participants_within(past, past, past), *participants.end());
         // At the bottom: none told, the least participants.
         assert_eq!(participants_within(0, 0, 0), *participants.start());
-        // The frame workers and the place of the conductor, past the units.
+        // One more than the frame workers, past the units.
         assert_eq!(participants_within(4, 8, 1), 9);
-        // The workers of the two families past the units and the frame workers plus a place.
+        // The workers of the two families past the units and one more than the frame workers.
         assert_eq!(participants_within(4, 2, 4), 6);
         // On a machine past the most places, the frame workers of the rule leave their places
         // to the service workers of the rule (amendment 26 point 22 (g)).
