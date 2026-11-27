@@ -133,7 +133,10 @@ pub fn trial_world_with_l1d(l1d_bytes: u32) -> World {
     let mut types = TypeRegistry::new();
     types.declare(&TRIAL);
     types.declare_resources(&STEP_RESOURCES);
-    world_of(&types, &EcsRules::with_rules(test_facts_with_l1d(l1d_bytes)))
+    world_of(
+        &types,
+        &EcsRules::with_rules(test_facts_with_l1d(l1d_bytes)),
+    )
 }
 
 /// The graph of the steps of `world` with `systems`, in `variant`.

@@ -707,8 +707,7 @@ impl CompiledStep {
         }
         // The state of the families, made again when the graph holds a system of a family: the
         // graph may hold others than before. Its settings are read once here.
-        if has_members(&self.layout)
-            && world.types().resources().key_of::<FamilySteps>().is_some()
+        if has_members(&self.layout) && world.types().resources().key_of::<FamilySteps>().is_some()
         {
             let steps = FamilySteps::new(&self.families, &self.layout, self.clock, world);
             if let Err(error) = world.insert_resource(steps) {
