@@ -789,6 +789,20 @@ impl Prepared3 {
         )
     }
 
+    /// The budget of the boundary of the main track spent by a first call, queued: the
+    /// boundary leaves the calls queued after it.
+    fn spend_the_budget_first(&mut self) -> Outcome {
+        self.main.budget = BoundaryBudget {
+            budget_permille: 1,
+            ..BoundaryBudget::with_defaults(1)
+        };
+        queued(self.registry.call(
+            &mut self.source,
+            CallRequest::json("demo.set", "{\"value\":3}"),
+        ))?;
+        Ok(())
+    }
+
     /// One lot of service whose budget is spent before node S2 begins.
     fn late_lot(&mut self) -> BoundaryReport {
         let played = TickIndex(self.main.tick);
@@ -2078,14 +2092,7 @@ fn global_record(registry: &Registry) -> Vec<(crate::ids::InvocationId, u32, u64
 fn global_calls_left_by_the_boundary_budget_are_recorded_once() -> Outcome {
     let mut host = Prepared3::new()?;
     // A budget spent by the first call: the boundary of the main track leaves the others.
-    host.main.budget = BoundaryBudget {
-        budget_permille: 1,
-        ..BoundaryBudget::with_defaults(1)
-    };
-    let _ = host.registry.call(
-        &mut host.source,
-        CallRequest::json("demo.set", "{\"value\":3}"),
-    );
+    host.spend_the_budget_first()?;
     let answered = host.save(0, false)?;
     let started = host.save(5, false)?;
     let report = host.main.step(&host.registry);
@@ -2886,14 +2893,7 @@ fn retry_that_changes_the_order_counts_each_wait_once() -> Outcome {
     // A budget spent by the first call: the boundary of the main track leaves the four
     // global calls, each counted there once, and marked.
     let budget = host.main.budget;
-    host.main.budget = BoundaryBudget {
-        budget_permille: 1,
-        ..BoundaryBudget::with_defaults(1)
-    };
-    let _ = host.registry.call(
-        &mut host.source,
-        CallRequest::json("demo.set", "{\"value\":3}"),
-    );
+    host.spend_the_budget_first()?;
     host.save(1, false)?;
     host.save(WAITS_ALWAYS, false)?;
     host.save(2, false)?;
