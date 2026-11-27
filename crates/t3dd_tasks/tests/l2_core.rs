@@ -18,8 +18,8 @@ use l2_common::{LIMIT, one_level, progressed, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Family, FrameHelpsBackground, PinState, Scheduler,
-    TaskContext, TaskError, TaskKind, TaskPayload, TaskSettings, TaskTraits, ThreadKind,
-    WaitReport,
+    SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TaskSettings, TaskTraits,
+    ThreadKind, WaitReport,
 };
 use t3dd_topology::{PinRefusal, Placement, ReadBack};
 
@@ -61,7 +61,7 @@ fn tasks_of_every_band_run_on_the_workers() {
         let status = scheduler.status();
         assert_eq!(status.live_workers, 4);
         assert!(status.counters.iter().sum::<u64>() > 0);
-        // Every worker of frame left; the worker of service, if asleep, leaves on its own.
+        // At most the workers of service are left, those at rest, which leave on their own.
         assert!(scheduler.stop().workers_left <= counts.service);
         Ok::<(), TaskError>(())
     })
@@ -422,19 +422,21 @@ fn a_scheduler_stops_from_another_thread_than_its_start() {
             Some(0),
             "the drop did not end"
         );
-        // And stopped by `stop`, on yet another thread: every worker of frame left.
-        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
-        let service = scheduler.worker_counts().service;
+        // And stopped by `stop`, on yet another thread, with workers of frame only, which the
+        // stop always waits for: none is left.
+        let frame_only = SchedulerConfig {
+            service_workers: Count::Set(0),
+            ..quiet_config()
+        };
+        let scheduler = Scheduler::start(&frame_only, &one_level(4))?;
+        assert!(scheduler.worker_counts().frame > 0);
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = sender.send(scheduler.stop().workers_left);
         });
         let left = receiver.recv_timeout(LIMIT / 2).ok();
         assert!(left.is_some(), "the stop did not end");
-        assert!(
-            left <= Some(service),
-            "a worker of frame was left: {left:?}"
-        );
+        assert_eq!(left, Some(0), "a worker of frame was left");
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
