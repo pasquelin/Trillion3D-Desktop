@@ -33,14 +33,16 @@ mod phase;
 mod resources;
 mod template;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod variant;
 
 pub use balance::{place_step_hooks, step_run_end};
 pub use hooks::{BoundaryHook, ChangeRoute, SettingsFanout};
 pub use on_world::OnWorld;
+pub(crate) use on_world::lot_of;
 pub use phase::PhaseName;
 pub use resources::STEP_RESOURCES;
+pub(crate) use template::FRAME_MODULE;
 pub use template::{
     CompiledStep, STEP_GRAPH, StepBindRefused, StepGraph, StepSystem, StepTemplate,
 };

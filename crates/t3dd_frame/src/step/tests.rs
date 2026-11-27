@@ -42,14 +42,14 @@ fn look(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
 const LIMIT: core::time::Duration = core::time::Duration::from_secs(60);
 
 /// What a lot gave back.
-struct Back {
-    input: Box<dyn RunInput>,
-    report: RunReport,
-    outcome: RunOutcome,
+pub(crate) struct Back {
+    pub(crate) input: Box<dyn RunInput>,
+    pub(crate) report: RunReport,
+    pub(crate) outcome: RunOutcome,
 }
 
 /// A port of end that keeps what comes back.
-struct Keep(BoundedQueue<Back>);
+pub(crate) struct Keep(BoundedQueue<Back>);
 
 impl CompletionPort for Keep {
     fn finish(&self, input: Box<dyn RunInput>, report: &RunReport, outcome: RunOutcome) {
@@ -62,10 +62,10 @@ impl CompletionPort for Keep {
 }
 
 /// What a test gives back.
-type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 /// A scheduler whose test thread does all the work of frame.
-fn scheduler() -> Outcome<(Scheduler, AttachedThread, PortId, Arc<Keep>)> {
+pub(crate) fn scheduler() -> Outcome<(Scheduler, AttachedThread, PortId, Arc<Keep>)> {
     let mut config = SchedulerConfig::default();
     config.throttle.probe = false;
     config.frame_workers = Count::Set(0);
@@ -90,7 +90,7 @@ fn scheduler() -> Outcome<(Scheduler, AttachedThread, PortId, Arc<Keep>)> {
 
 /// A world of the test's types that declares the resources of the step, with `entities`
 /// marks.
-fn world(entities: u64) -> Outcome<World> {
+pub(crate) fn world(entities: u64) -> Outcome<World> {
     let mut types = TypeRegistry::new();
     types.declare(&TEST_TYPES);
     types.declare_resources(&STEP_RESOURCES);
@@ -112,7 +112,7 @@ fn world(entities: u64) -> Outcome<World> {
 }
 
 /// Plays one lot of `graph` from `base` with `input`, the test thread taking part.
-fn play(
+pub(crate) fn play(
     me: &mut AttachedThread,
     port: PortId,
     keep: &Keep,
@@ -151,7 +151,7 @@ fn arm(input: &mut dyn RunInput, first: TickIndex, ticks: u32) -> Outcome {
 }
 
 /// The lot of a track, in an input.
-fn lot_in(input: &mut dyn RunInput) -> Outcome<&mut TrackLot> {
+pub(crate) fn lot_in(input: &mut dyn RunInput) -> Outcome<&mut TrackLot> {
     input
         .as_any_mut()
         .downcast_mut::<TrackLot>()

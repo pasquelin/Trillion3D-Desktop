@@ -29,8 +29,8 @@ use crate::track::FrameError;
 /// the low-level declarations' own.
 pub const STEP_GRAPH: t3dd_ecs::GraphSlot = t3dd_ecs::GraphSlot(1);
 
-/// Fixed (format): the module of the template's own nodes.
-const FRAME_MODULE: ModuleName = ModuleName("frame");
+/// Fixed (format): the module of the template's own nodes, of the step and of the service.
+pub(crate) const FRAME_MODULE: ModuleName = ModuleName("frame");
 
 /// Fixed (format): the name of the graph of a step, as `task.graph.list` shows it.
 const STEP_GRAPH_NAME: &str = "frame.step";

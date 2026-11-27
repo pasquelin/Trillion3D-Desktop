@@ -2,4 +2,50 @@
 //! the settings fan-out, the birth and removal of a track, the swap of game code between
 //! two steps, and the service budget.
 //!
-//! Written by the lot frame-L3.
+//! Written by the lot frame-L3 (`docs/design/frame.md` §3.8, amendment 7; `reglages.md`
+//! amendments 16 and 17).
+//!
+//! - **The graph of service, in its order**, one node after the other so that the order is
+//!   the same at each run: S1 (the settings service takes the lot: `begin_lot`, the buffers the
+//!   tracks and stages applied given back, `apply_waiting`), S2 (the pass closed: one version
+//!   at most for the whole lot, `close_pass`, its buffers on the route dated at the first step
+//!   not planned of their track, those of a profile given back at once, the shell of the
+//!   version given back), S5 (what the service released freed, the world trimmed when the host
+//!   asks it) and S6 (the deadline of the settings service, `next_due`, written in the return
+//!   of the lot). S1 and S2 are in the graph of the main track only: only its lot carries the
+//!   service. The nodes of the modules and of the scene (S3, S4) belong to their lots.
+//! - **Lent without a lock.** The settings service travels boxed in the lot of the main track
+//!   (`MainServiceLoad::settings`): each node reaches it through the owned input, in `&mut`.
+//! - **Nothing is published in the lot**: the conductor delivers the route into the mailboxes
+//!   of the tracks and stages when the lot comes back.
+
+mod nodes;
+mod template;
+#[cfg(test)]
+mod tests;
+
+pub use template::ServiceTemplate;
+
+use t3dd_collections::SequencedRing;
+use t3dd_command::CallRecordEntry;
+use t3dd_settings::commands::SettingsService;
+
+use crate::conductor::FrameConductor;
+
+impl FrameConductor {
+    /// Gives the conductor the settings service and the global ring of the record of calls,
+    /// before `run`: they travel in each service lot of the main track (amendment 7, points 1
+    /// and 9). `false` when the state of the main service is out, in a lot: nothing is placed.
+    pub fn set_settings_service(
+        &mut self,
+        service: Box<SettingsService>,
+        global_record: SequencedRing<CallRecordEntry>,
+    ) -> bool {
+        let Some(load) = self.main_service_load() else {
+            return false;
+        };
+        load.settings = Some(service);
+        load.global_record = Some(global_record);
+        true
+    }
+}

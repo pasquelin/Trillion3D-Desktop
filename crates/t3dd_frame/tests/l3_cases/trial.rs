@@ -164,12 +164,24 @@ pub fn add_track(
     systems: &[StepSystem],
     paused: bool,
 ) -> (TrackId, WorldId) {
+    let service = idle_service(&rig.scheduler);
+    add_served_track(rig, name, systems, paused, service)
+}
+
+/// Adds a track as `add_track` does, whose graph of service is `service`.
+pub fn add_served_track(
+    rig: &mut Rig,
+    name: &str,
+    systems: &[StepSystem],
+    paused: bool,
+    service: BoundGraph,
+) -> (TrackId, WorldId) {
     let mut world = trial_world();
     let id = world.id();
     let step = bound_step(rig, &mut world, systems);
     let graphs = TrackGraphs {
         step,
-        service: idle_service(&rig.scheduler),
+        service,
         more: Vec::new(),
     };
     let spec = spec(name, Rate::whole(120), StepMode::Fixed, paused);
