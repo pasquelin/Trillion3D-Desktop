@@ -370,7 +370,7 @@ fn read_levels(text: &str) -> Result<FactValue, String> {
     Ok(FactValue::Levels(levels.into_boxed_slice()))
 }
 
-/// The keys of a level, in the order `LEVEL_KEYS` says them.
+/// Fixed (format): the keys of a level of `cpu.levels`, in the order `LEVEL_KEYS` says them.
 const LEVEL_KEY_NAMES: [&str; 6] = [
     "name",
     "available",

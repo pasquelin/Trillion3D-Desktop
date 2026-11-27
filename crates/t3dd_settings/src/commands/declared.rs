@@ -77,10 +77,10 @@ const GIB: u32 = {
 
 /// Setting bound (setting.file_max_bytes): the smallest file a project may set as the largest,
 /// 64 KiB: a file of the player of some hundreds of settings fits.
-pub(crate) const FILE_BYTES_LEAST: u32 = 64 * KIB;
+pub const FILE_BYTES_LEAST: u32 = 64 * KIB;
 
 /// Setting bound (setting.file_max_bytes): the greatest, 1 GiB: past any file of settings.
-pub(crate) const FILE_BYTES_MOST: u32 = GIB;
+pub const FILE_BYTES_MOST: u32 = GIB;
 
 /// The settings the reading and the writing of the files of settings take.
 #[derive(Clone, PartialEq, Debug, Settings, Reflect)]
