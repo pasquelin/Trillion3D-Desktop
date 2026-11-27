@@ -19,7 +19,7 @@ use t3dd_settings::{FieldIndex, SettingSetValue, SettingValue};
 
 use super::trial::{Mark, TestSettings, add_track_of, core};
 use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
-use crate::l2_common::{Rig, STEP_120, idle_service, locked, within};
+use crate::l2_common::{Rig, STEP_120, locked, within};
 
 /// What the systems of the families saw: their name, the step, the pass, their share.
 static SEEN: Mutex<Vec<(&'static str, u64, u32, u32)>> = Mutex::new(Vec::new());
@@ -112,7 +112,7 @@ fn family(text: &str, cadence: FamilyCadence, passes: Option<FamilyPasses>) -> F
 fn track(systems: &[StepSystem], declared: Families) -> (Rig, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     let template = StepTemplate::ordinary().with_families(declared);
-    let service = idle_service(&rig.scheduler);
+    let service = super::trial::idle(&rig);
     let (track, _) = add_track_of(&mut rig, "l3.family", template, systems, false, service);
     (rig, track)
 }

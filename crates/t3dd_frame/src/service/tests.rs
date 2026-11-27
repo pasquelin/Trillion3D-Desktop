@@ -73,7 +73,7 @@ fn counted_service(
     let bound =
         ServiceTemplate::main(Arc::clone(&commands), scheduler.clock()).bound(&scheduler)?;
     let slot = scheduler.reserve_graph_slot()?;
-    if scheduler.install_graph(slot, bound).is_err() {
+    if scheduler.install_graph(slot, bound.graph).is_err() {
         return Err("the graph of service was not installed".into());
     }
     let rate = Rate::whole(120);

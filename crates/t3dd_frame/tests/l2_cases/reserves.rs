@@ -136,7 +136,10 @@ fn failed_add_track_gives_back_its_slots() {
         let _first = rig.add_track("l2.first", Rate::whole(120), false, &probe, service);
         let graphs = TrackGraphs {
             step: step_graph(&rig.scheduler, &probe),
-            service: idle_service(&rig.scheduler),
+            service: t3dd_frame::service::ServiceGraph {
+                graph: idle_service(&rig.scheduler),
+                main: true,
+            },
             more: Vec::new(),
         };
         let spec = spec("l2.refused", Rate::whole(120), StepMode::Fixed, false);

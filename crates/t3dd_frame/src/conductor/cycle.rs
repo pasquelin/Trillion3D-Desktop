@@ -29,7 +29,7 @@ use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
-use crate::service::ServiceHook;
+use crate::service::{ServiceGraph, ServiceHook};
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
@@ -38,8 +38,8 @@ use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 pub struct TrackGraphs {
     /// The graph of its steps.
     pub step: BoundGraph,
-    /// The graph of its service lot.
-    pub service: BoundGraph,
+    /// The graph of its service lot, and whether it is the main one.
+    pub service: ServiceGraph,
     /// Its other graphs, which its hook may name.
     pub more: Vec<BoundGraph>,
 }
@@ -113,6 +113,8 @@ struct TrackEntry {
     lots: [u64; LotKind::TRACK_KINDS],
     refused: [u64; LotKind::TRACK_KINDS],
     steps: u64,
+    /// Whether its graph of service is the main one: only then may it be the main track.
+    main_service: bool,
 }
 
 /// What the conductor keeps of an output stage.
@@ -618,15 +620,24 @@ impl FrameConductor {
         Ok(())
     }
 
-    /// The main track: the first added unless set. Its service lot carries the settings
-    /// service. Set, its step gives the period of an image from the next cycle, when no stage
-    /// has a cadence of its own.
+    /// The main track: the first added whose graph of service is the main one, unless set. Its
+    /// service lot carries the settings service and the hook of the service lot. Set, its step
+    /// gives the period of an image from the next cycle, when no stage has a cadence of its
+    /// own.
     ///
     /// # Errors
     ///
-    /// `frame.unknown_track`.
+    /// `frame.unknown_track`; `frame.main_service_missing`, a track whose graph of service is
+    /// not the main one.
     pub fn set_main_track(&mut self, track: TrackId) -> Result<(), FrameError> {
         self.tracks.find(track)?;
+        if !self.entry(track).is_some_and(|entry| entry.main_service) {
+            return Err(t3dd_base::EngineError::new(
+                crate::service::codes::MAIN_SERVICE_MISSING,
+                t3dd_base::message!("the track {track} has no main graph of service: it cannot be the main track", track = track.to_raw();
+                                    hint = "add the track with the graph of ServiceTemplate::main"),
+            ));
+        }
         self.main_track = Some(track);
         // Its step may give the period: computed again at the next cycle.
         self.period_stale = true;
@@ -923,6 +934,7 @@ impl FrameConductor {
         let step = sim.clock.step();
         let pending = usize::try_from(settings.limits.max_pending_ticks).unwrap_or(usize::MAX);
         let id = self.tracks.add(sim)?;
+        let main_service = graphs.service.main;
         // A failure gives back all it took: the track, and the slots of graph reserved.
         let slots = match Self::install_all(scheduler, graphs) {
             Ok(slots) => slots,
@@ -965,6 +977,7 @@ impl FrameConductor {
             lots: [0; LotKind::TRACK_KINDS],
             refused: [0; LotKind::TRACK_KINDS],
             steps: 0,
+            main_service,
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -977,7 +990,8 @@ impl FrameConductor {
             mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT),
         ));
         self.reserve_owners();
-        if self.main_track.is_none() {
+        // The main track by default: the first added whose graph of service is the main one.
+        if self.main_track.is_none() && main_service {
             self.main_track = Some(id);
         }
         self.retarget(scheduler);
@@ -1061,7 +1075,7 @@ impl FrameConductor {
         };
         Ok(TrackSlots {
             step: install(graphs.step)?,
-            service: install(graphs.service)?,
+            service: install(graphs.service.graph)?,
             more: graphs
                 .more
                 .into_iter()
@@ -1788,12 +1802,26 @@ impl FrameConductor {
         entry.flight = None;
         // The base a lot reached is the base of the next, of steps or of service (§3.6).
         entry.version_base = back.report.version_base_end;
-        if let Some(graph) = graph
-            && scheduler.install_graph(entry.slots.service, graph).is_err()
-        {
-            // Between two lots of the track no run of its graph of service is in flight; a
-            // refusal (a thread's inbox too small) keeps the graph before, and is counted.
-            self.status.service_graphs_refused += 1;
+        if let Some(graph) = graph {
+            if !graph.main && self.main_track == Some(track) {
+                // The main track keeps a main graph: the one before stays.
+                self.status.service_graphs_refused += 1;
+                t3dd_journal::journal!(
+                    warn,
+                    "frame",
+                    "a graph of service that is not the main one was refused for the main track {}: the graph before stays",
+                    track.to_raw()
+                );
+            } else if scheduler
+                .install_graph(entry.slots.service, graph.graph)
+                .is_err()
+            {
+                // Between two lots of the track no run of its graph of service is in flight; a
+                // refusal (a thread's inbox too small) keeps the graph before, and is counted.
+                self.status.service_graphs_refused += 1;
+            } else {
+                entry.main_service = graph.main;
+            }
         }
         entry.carrier = Some(back.input);
         if failed {

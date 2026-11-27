@@ -31,6 +31,24 @@ mod tests;
 pub use swap::{CodeSwap, ServiceContext, ServiceHook, SwapReport};
 pub use template::ServiceTemplate;
 
+/// The codes of the domain `frame` the service lot gives.
+pub mod codes {
+    t3dd_base::error_code!(
+        /// A track whose graph of service is not the main one cannot be the main track.
+        pub MAIN_SERVICE_MISSING = "frame.main_service_missing"
+    );
+}
+
+/// A graph of service, bound, and whether it is the main one (`ServiceTemplate::main`): only a
+/// track of a main graph of service can be the main track, which carries the settings service
+/// and the hook of the service lot (amendment 13 point 84).
+pub struct ServiceGraph {
+    /// The graph.
+    pub graph: t3dd_tasks::BoundGraph,
+    /// Whether it holds the nodes of the main track (S1, S2, the hook).
+    pub main: bool,
+}
+
 use t3dd_collections::SequencedRing;
 use t3dd_command::CallRecordEntry;
 use t3dd_settings::commands::SettingsService;

@@ -22,6 +22,7 @@ use t3dd_frame::conductor::{
     ImageReport, ImageRequest, LotChoice, NoServices, OutputId, OutputStage, ParkWaiter,
     TrackGraphs, TrackHook, TrackLot,
 };
+use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::track::{TrackRole, TrackSpec};
 use t3dd_settings::PublishedCopies;
 use t3dd_tasks::{
@@ -773,9 +774,13 @@ impl Rig {
         service: BoundGraph,
         more: Vec<BoundGraph>,
     ) -> TrackId {
+        // A graph of the tests stands for the main graph of service: any track may be main.
         let graphs = TrackGraphs {
             step: step_graph(&self.scheduler, probe),
-            service,
+            service: ServiceGraph {
+                graph: service,
+                main: true,
+            },
             more,
         };
         match self

@@ -12,7 +12,7 @@ use t3dd_command::CallRecordEntry;
 use t3dd_ecs::World;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{PublishedCopies, SettingsPublisher};
-use t3dd_tasks::{BoundGraph, RunInput};
+use t3dd_tasks::RunInput;
 
 use super::mail::{
     RETURNS_PER_MAILBOX_SLOT, RouteEntry, ServiceDue, SettingsMailbox, SettingsReturns,
@@ -149,7 +149,7 @@ pub struct ServiceLoad {
     pub bundle: Option<ServiceBundle>,
     /// The graph of service the lot bound (node S6): installed by the conductor on return,
     /// before the next lot of the track.
-    pub next_service_graph: Option<BoundGraph>,
+    pub next_service_graph: Option<crate::service::ServiceGraph>,
     /// The state of the main track's settings service; only in the main track's service lot.
     pub main: Option<Box<MainServiceLoad>>,
 }

@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use t3dd_base::{HasErrorCode, MonotonicClock};
 use t3dd_command::Registry;
-use t3dd_tasks::{BoundGraph, ExclusiveTask, GraphSpec, NodeKind, NodeOrigin, NodeSpec, Scheduler};
+use t3dd_tasks::{ExclusiveTask, GraphSpec, NodeKind, NodeOrigin, NodeSpec, Scheduler};
 
+use super::ServiceGraph;
 use super::nodes::{ServiceEnd, ServiceTrim, SettingsIntake, SettingsPublication};
 use super::swap::ServiceHookNode;
 use crate::step::{FRAME_MODULE, errors};
@@ -90,13 +91,15 @@ impl ServiceTemplate {
     /// # Errors
     ///
     /// The scheduler refused the graph, or a node its binding.
-    pub fn bound(self, scheduler: &Scheduler) -> Result<BoundGraph, FrameError> {
+    pub fn bound(self, scheduler: &Scheduler) -> Result<ServiceGraph, FrameError> {
+        let main = self.main.is_some();
         let compiled = scheduler
             .compile_graph(self.assemble())
             .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
-        compiled
+        let graph = compiled
             .bind(&mut ())
-            .map_err(|refused| errors::of_code(refused.error.code, refused.node))
+            .map_err(|refused| errors::of_code(refused.error.code, refused.node))?;
+        Ok(ServiceGraph { graph, main })
     }
 }
 

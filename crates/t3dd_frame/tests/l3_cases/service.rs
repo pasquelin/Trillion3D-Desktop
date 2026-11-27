@@ -13,6 +13,8 @@ use t3dd_command::{
 use t3dd_ecs::{EcsError, World, system};
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
 use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::service::codes::MAIN_SERVICE_MISSING;
+use t3dd_frame::settings::FrameReloadSettings;
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{FieldIndex, SettingValue, SettingsEntry};
@@ -48,7 +50,11 @@ pub fn commands() -> Registry {
 
 /// A settings service of the sets of the tests.
 fn settings() -> SettingsService {
-    let registry = settings_registry(&[("trial", &TRIAL_TRACK_SET), ("trial", &TRIAL_OUTPUT_SET)]);
+    let registry = settings_registry(&[
+        ("trial", &TRIAL_TRACK_SET),
+        ("trial", &TRIAL_OUTPUT_SET),
+        ("frame", FrameReloadSettings::DECL),
+    ]);
     let compiler = registry.profile_compiler();
     SettingsService::new(registry, compiler, CallSource::interface(9).id())
 }
@@ -112,17 +118,26 @@ fn weight(rig: &mut Rig, track: TrackId) -> SettingValue {
 /// A rig with a main track and a second track, both born in a settings service that the
 /// conductor holds, with `entries` waiting in it.
 fn two_tracks(entries: Vec<SettingsEntry>) -> (Rig, TrackId, TrackId) {
-    two_tracks_of(entries, &[core(&SECOND)])
+    two_tracks_of(entries, &[core(&SECOND)], false)
 }
 
 /// As `two_tracks`, the second track playing `systems`.
-fn two_tracks_of(entries: Vec<SettingsEntry>, systems: &[StepSystem]) -> (Rig, TrackId, TrackId) {
+fn two_tracks_of(
+    entries: Vec<SettingsEntry>,
+    systems: &[StepSystem],
+    other_main: bool,
+) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     let registry = Arc::new(commands());
     let main_service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
     let service = service_graph(&rig, main_service);
     let (main, _) = add_served_track(&mut rig, "l3.main", &[core(&SECOND)], false, service);
-    let service = service_graph(&rig, ServiceTemplate::track());
+    let other_service = if other_main {
+        ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock())
+    } else {
+        ServiceTemplate::track()
+    };
+    let service = service_graph(&rig, other_service);
     let (other, _) = add_served_track(&mut rig, "l3.other", systems, false, service);
     let mut settings = Box::new(settings());
     for (track, name) in [(main, "main"), (other, "other")] {
@@ -248,8 +263,11 @@ fn holder(_world: &mut World) -> Result<(), EcsError> {
 #[test]
 fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
     within(|| {
-        let (mut rig, main, other) =
-            two_tracks_of(vec![write("trial.track.weight@other", 7)], &[core(&HOLDER)]);
+        let (mut rig, main, other) = two_tracks_of(
+            vec![write("trial.track.weight@other", 7)],
+            &[core(&HOLDER)],
+            false,
+        );
         let start = rig.conductor.time();
         for step in 0..3 {
             rig.settle(Nanos(start.0 + step * STEP_120));
@@ -294,5 +312,99 @@ fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
         assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(0));
         rig.settle(Nanos(start.0 + 6 * STEP_120));
         assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+    });
+}
+
+#[test]
+fn main_track_needs_the_main_service_graph() {
+    within(|| {
+        let (mut rig, main, other) = two_tracks(Vec::new());
+        // The second track has the graph of service of a track: it cannot be main.
+        let refused = rig.conductor.set_main_track(other);
+        assert!(matches!(refused, Err(error) if error.code == MAIN_SERVICE_MISSING));
+        assert_eq!(rig.conductor.main_track(), Some(main));
+        assert!(rig.conductor.set_main_track(main).is_ok());
+    });
+}
+
+#[test]
+fn default_main_track_is_the_first_main_one() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let service = service_graph(&rig, ServiceTemplate::track());
+        let (first, _) = add_served_track(&mut rig, "l3.first", &[core(&SECOND)], false, service);
+        assert_eq!(rig.conductor.main_track(), None);
+        let main_service = ServiceTemplate::main(Arc::new(commands()), rig.scheduler.clock());
+        let service = service_graph(&rig, main_service);
+        let (second, _) = add_served_track(&mut rig, "l3.second", &[core(&SECOND)], false, service);
+        assert_ne!(first, second);
+        assert_eq!(rig.conductor.main_track(), Some(second));
+    });
+}
+
+#[test]
+fn main_track_change_keeps_settings_served() {
+    within(|| {
+        let (mut rig, _, other) = two_tracks_of(
+            vec![write("trial.track.weight@other", 7)],
+            &[core(&SECOND)],
+            true,
+        );
+        assert!(rig.conductor.set_main_track(other).is_ok());
+        // The lot of service of the new main track carries the settings service: the write
+        // waiting makes its version, applied by the next step of the track.
+        rig.ask_service(other);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        rig.settle(Nanos(start.0 + STEP_120));
+        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
+    });
+}
+
+#[test]
+fn global_version_dated_for_each_track() {
+    within(|| {
+        let (mut rig, main, other) = two_tracks(vec![session_write(
+            "frame.reload.max_pause_steps",
+            SettingValue::Unsigned(5),
+        )]);
+        let start = rig.conductor.time();
+        rig.settle(start);
+        // The second track pauses at its step 1; the main track plays on.
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(other) {
+            let _ = sim.pause();
+        }
+        for step in 1..4 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        let main_next = rig
+            .conductor
+            .tracks()
+            .get(main)
+            .map(|sim| sim.clock.next_tick());
+        rig.ask_service(main);
+        rig.settle(Nanos(start.0 + 3 * STEP_120));
+        // One buffer of the global version for each track, each dated at its own first step
+        // not planned: the main track's waits for its next step; the paused track's, dated at
+        // the step it is paused at, is applied by its lot of no step at once.
+        let in_main = rig
+            .conductor
+            .track_lot(main)
+            .map(|lot| waiting(&mut lot.mailbox))
+            .unwrap_or_default();
+        assert_eq!(in_main.len(), 1);
+        assert_eq!(in_main.first().map(|(_, at)| *at), main_next);
+        assert_ne!(main_next, Some(TickIndex(1)));
+        let Some(lot) = rig.conductor.track_lot(other) else {
+            panic!("the track is home");
+        };
+        let mut pause = SettingValue::Empty;
+        let read = lot
+            .world
+            .with_settings(FrameReloadSettings::DECL, &mut |copy, _| {
+                pause = copy.read(FrameReloadSettings::MAX_PAUSE_STEPS.field);
+            });
+        assert!(matches!(read, Ok(true)));
+        assert_eq!(pause, SettingValue::Unsigned(5));
     });
 }

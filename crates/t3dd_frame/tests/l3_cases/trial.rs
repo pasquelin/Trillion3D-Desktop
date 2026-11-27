@@ -12,6 +12,7 @@ use t3dd_ecs::{
 };
 use t3dd_frame::clock::{SimClock, StepMode};
 use t3dd_frame::conductor::TrackGraphs;
+use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::step::{
     STEP_RESOURCES, StepGraph, StepSystem, StepTarget, StepTemplate, StepVariant,
@@ -183,7 +184,7 @@ pub fn add_track(
     systems: &[StepSystem],
     paused: bool,
 ) -> (TrackId, WorldId) {
-    let service = idle_service(&rig.scheduler);
+    let service = idle(rig);
     add_served_track(rig, name, systems, paused, service)
 }
 
@@ -193,7 +194,7 @@ pub fn add_served_track(
     name: &str,
     systems: &[StepSystem],
     paused: bool,
-    service: BoundGraph,
+    service: ServiceGraph,
 ) -> (TrackId, WorldId) {
     add_track_of(
         rig,
@@ -212,7 +213,7 @@ pub fn add_track_of(
     template: StepTemplate,
     systems: &[StepSystem],
     paused: bool,
-    service: BoundGraph,
+    service: ServiceGraph,
 ) -> (TrackId, WorldId) {
     let mut world = trial_world();
     let id = world.id();
@@ -230,7 +231,7 @@ pub fn add_track_of(
 }
 
 /// The graph of service of `template`, compiled and bound.
-pub fn service_graph(rig: &Rig, template: ServiceTemplate) -> BoundGraph {
+pub fn service_graph(rig: &Rig, template: ServiceTemplate) -> ServiceGraph {
     match template.bound(&rig.scheduler) {
         Ok(graph) => graph,
         Err(error) => panic!("the graph of service: {error}"),
@@ -350,5 +351,13 @@ impl TestSettings {
             panic!("the track is home");
         };
         assert!(lot.mailbox.push(delta, at).is_ok());
+    }
+}
+
+/// The idle graph of service of the tests, standing for a main one.
+pub fn idle(rig: &Rig) -> ServiceGraph {
+    ServiceGraph {
+        graph: idle_service(&rig.scheduler),
+        main: true,
     }
 }
