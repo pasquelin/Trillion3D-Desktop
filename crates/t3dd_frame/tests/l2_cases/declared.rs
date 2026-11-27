@@ -4,16 +4,17 @@
 
 use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
+use std::collections::BTreeSet;
 
 use t3dd_base::NanoDuration;
 use t3dd_frame::clock::SimSpeed;
 use t3dd_frame::conductor::{ConductorDrive, FrameConductor, FrameSettings, ParkWaiter};
 use t3dd_frame::settings::{
-    FrameClockSourceSettings, FrameLockstepSettings, FrameMailboxSettings, FramePipelineSettings,
-    FrameSimSettings, FrameTimeSettings, FrameTracksSettings, FrameVariableStepSettings,
-    FrameWaitSettings,
+    FrameClockSourceSettings, FrameLockstepSettings, FrameMailboxSettings, FrameOutputSettings,
+    FramePacingSettings, FramePipelineSettings, FrameSimSettings, FrameTimeSettings,
+    FrameTracksSettings, FrameVariableStepSettings, FrameWaitSettings,
 };
-use t3dd_settings::SettingRef;
+use t3dd_settings::{SettingRef, SettingSetDecl, SettingTexts};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use crate::l2_common::{config, one_level, wakes, within};
@@ -204,14 +205,19 @@ fn every_line() -> [(SettingRef, Outside, bool); 16] {
         ),
         (
             FrameVariableStepSettings::MIN_STEP_FRACTION,
-            |s, _| {
-                let above = outside_u32(&FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE, true);
-                let Some(fraction) = NonZeroU32::new(above) else {
-                    panic!("a divisor above its bounds is not zero");
+            |s, above| {
+                let outside =
+                    outside_u32(&FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE, above);
+                let Some(fraction) = NonZeroU32::new(outside) else {
+                    panic!("a divisor outside its bounds is written only when not zero");
                 };
                 s.min_step_fraction = fraction;
             },
-            false,
+            NonZeroU32::new(outside_u32(
+                &FrameVariableStepSettings::MIN_STEP_FRACTION_RANGE,
+                false,
+            ))
+            .is_some(),
         ),
         (
             FrameVariableStepSettings::MAX_STEP_TICKS,
@@ -289,6 +295,64 @@ fn each_line_of_the_check_refuses_its_field() {
             assert!(text.contains(name), "{name}, above {above}: {text}");
         }
     }
+}
+
+/// Every set the conductor reads, with the texts of its declarations.
+fn declared() -> [(&'static SettingSetDecl, &'static [SettingTexts]); 11] {
+    [
+        (FrameTimeSettings::DECL, FrameTimeSettings::DECL_TEXTS),
+        (FrameTracksSettings::DECL, FrameTracksSettings::DECL_TEXTS),
+        (
+            FramePipelineSettings::DECL,
+            FramePipelineSettings::DECL_TEXTS,
+        ),
+        (FrameSimSettings::DECL, FrameSimSettings::DECL_TEXTS),
+        (
+            FrameVariableStepSettings::DECL,
+            FrameVariableStepSettings::DECL_TEXTS,
+        ),
+        (
+            FrameLockstepSettings::DECL,
+            FrameLockstepSettings::DECL_TEXTS,
+        ),
+        (FrameMailboxSettings::DECL, FrameMailboxSettings::DECL_TEXTS),
+        (
+            FrameClockSourceSettings::DECL,
+            FrameClockSourceSettings::DECL_TEXTS,
+        ),
+        (FrameOutputSettings::DECL, FrameOutputSettings::DECL_TEXTS),
+        (FramePacingSettings::DECL, FramePacingSettings::DECL_TEXTS),
+        (FrameWaitSettings::DECL, FrameWaitSettings::DECL_TEXTS),
+    ]
+}
+
+/// The table of the lines of the check holds every setting of the conductor that declares
+/// bounds, each once, and nothing else (`frame.md` amendment 11 point 53 (b)): a check added
+/// for a setting without its line in the table fails here.
+#[test]
+fn the_table_holds_every_bounded_setting() {
+    let mut bounded = BTreeSet::new();
+    for (set, texts) in declared() {
+        assert_eq!(set.settings.len(), texts.len(), "{}", set.domain);
+        for (setting, text) in set.settings.iter().zip(texts) {
+            if text.range.is_some() {
+                bounded.insert(setting.name);
+            }
+        }
+    }
+    let lines = every_line();
+    let mut in_table = BTreeSet::new();
+    for (setting, _, _) in lines {
+        let Some(decl) = setting.decl() else {
+            panic!("a setting of the conductor is declared");
+        };
+        assert!(
+            in_table.insert(decl.name),
+            "{} twice in the table",
+            decl.name
+        );
+    }
+    assert_eq!(in_table, bounded);
 }
 
 /// A room at start above the most tracks is refused, both settings named; at the most

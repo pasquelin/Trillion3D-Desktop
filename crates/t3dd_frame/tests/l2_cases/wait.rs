@@ -53,11 +53,12 @@ fn helper_sleep_waiter_refuses_no_helper() {
     });
 }
 
-/// A slice of the helpers under the lower bound of `frame.wait.helper_slice_ms` is refused,
-/// its key and bounds cited, and the lower bound itself is taken: a slice of no time used to
-/// be raised to a nanosecond in silence (`frame.md` amendment 11 point 52 (a)).
+/// A slice of the helpers outside the bounds of `frame.wait.helper_slice_ms`, on either side,
+/// is refused, its key, its value as given and its bounds cited, and both bounds are taken: a
+/// slice of no time used to be raised to a nanosecond in silence (`frame.md` amendment 11
+/// points 52 (a) and 53 (a)).
 #[test]
-fn helper_sleep_waiter_refuses_a_slice_under_its_bounds() {
+fn helper_sleep_waiter_refuses_a_slice_outside_its_bounds() {
     within(|| {
         let scheduler = match Scheduler::start(&config(1, None), &one_level(2)) {
             Ok(scheduler) => scheduler,
@@ -76,8 +77,19 @@ fn helper_sleep_waiter_refuses_a_slice_under_its_bounds() {
             text.contains(&format!("{} to {}", slices.start(), slices.end())),
             "{text}"
         );
-        if let Err(error) = HelperSleepWaiter::new(&scheduler, 1, shortest, wakes(16)) {
-            panic!("the lower bound is taken: {error}");
+        // The value as given, never rounded down to the bound's unit.
+        let given = under.0 as f64 / NS_PER_MS as f64;
+        assert!(text.contains(&format!("is {given},")), "{text}");
+        let longest = NanoDuration(u64::from(*slices.end()) * NS_PER_MS);
+        let over = NanoDuration(longest.0 + 1);
+        let Err(error) = HelperSleepWaiter::new(&scheduler, 1, over, wakes(16)) else {
+            panic!("a slice above its bounds is refused");
+        };
+        assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE);
+        for slice in [shortest, longest] {
+            if let Err(error) = HelperSleepWaiter::new(&scheduler, 1, slice, wakes(16)) {
+                panic!("a bound is taken: {error}");
+            }
         }
     });
 }
