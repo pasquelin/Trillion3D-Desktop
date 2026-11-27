@@ -1175,6 +1175,27 @@ fn cancel_of_a_parked_job_touches_no_storage() -> Outcome {
 }
 
 #[test]
+fn cancelled_job_waiting_on_its_storage_waits_for_its_answer() -> Outcome {
+    let (storage, registry, runner) = life(Answers::AtRelease)?;
+    let job = start(&registry)?;
+    until_written(&registry, &runner, &storage)?;
+    // Parked on its storage, which answers later; cancelled, its last step parks on the
+    // answer it waits for.
+    runner.run_once(&registry);
+    assert!(registry.cancel_job(job)?);
+    runner.run_once(&registry);
+    // Nothing to run before the storage answers: the job is woken by it, never taken up at
+    // each keeping.
+    assert_eq!(runner.run_once(&registry), 0);
+    let _ = settle(&registry, &runner, &storage);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Cancelled)
+    );
+    Ok(())
+}
+
+#[test]
 fn reserved_place_is_hidden_until_its_start() -> Outcome {
     let registry = registry()?;
     let _runner = shared_runner(&registry);

@@ -5,7 +5,7 @@
 //! (`resumable = in_process`), or resumes from a checkpoint after a relaunch
 //! (`resumable = checkpoint`). The last `job.finished_kept` ends are kept.
 
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::num::NonZeroU32;
 
 use t3dd_base::{NS_PER_MS, RawHandle, TickIndex, TrackId};
@@ -105,6 +105,18 @@ struct JobSlot {
 }
 
 impl JobSlot {
+    /// Forgets a wake of the storage that came before this step: written only when it is
+    /// up. Who raises it: `wake_job`, the service of storage, before it looks for the task;
+    /// who lowers it: only the holder of the task, here. Read up, it is lowered as before (a
+    /// wake raised between the read and the write was forgotten as much by the write
+    /// alone); read down, writing nothing is writing down at the read, and a wake raised
+    /// after stays up, as it did after the write alone.
+    fn forget_storage_wake(&self) {
+        if self.storage_woken.load(Ordering::Relaxed) {
+            self.storage_woken.store(false, Ordering::Release);
+        }
+    }
+
     /// Keeps `envelope` as the final envelope of the job, in place of the one kept before.
     fn keep_outcome(&self, job: JobId, envelope: Box<Envelope>) {
         if let Ok(mut outcome) = self.outcome.lock() {
@@ -1232,7 +1244,7 @@ impl Registry {
             task.envelope.fail(crate::gate::internal());
             return self.close_job(slot, task, JobState::Failed);
         };
-        slot.storage_woken.store(false, Ordering::Release);
+        slot.forget_storage_wake();
         task.control.storage.rewind();
         if let Some(prepared) = task.envelope.prepared.as_mut() {
             // A step run again stages again what it would write.
@@ -1287,7 +1299,7 @@ impl Registry {
     /// posted to the boundary of its track, or delivered. A death meanwhile leaves the
     /// checkpoint, resumable.
     fn close_job(&self, slot: &JobSlot, mut task: JobTask, state: JobState) -> JobPoll {
-        slot.storage_woken.store(false, Ordering::Release);
+        slot.forget_storage_wake();
         let settled = task.control.closing.is_some_and(|(_, settled)| settled);
         task.control.closing = Some((state, settled));
         if !settled {
@@ -1421,10 +1433,18 @@ impl Registry {
             drop(task);
             return JobPoll::Parked;
         }
-        // Read again once kept: a cancel, a resume or a wake that came between the decision
-        // and the keeping found nothing to take, and takes it now; a task taken again for its
-        // cancel ends at its next step, as `cancel_job` hands it.
-        let cancelled = slot.cancel.load(Ordering::Acquire);
+        // The keeping, then the reading of the asks: an ask (`resume_job`, `wake_job`,
+        // `cancel_job`) writes its flag, then looks for the task. A full fence on each side,
+        // between the write and the read, makes one of the two see the other on every
+        // machine: the language says it, not a processor. One fence per keeping: a step that
+        // goes on never comes here.
+        fence(Ordering::SeqCst);
+        // Read again once kept: a resume or a wake that came between the decision and the
+        // keeping found nothing to take, and takes it now; and, for a pause only, a cancel,
+        // whose task ends at its next step, as `cancel_job` hands it. A job that waits on its
+        // storage or sleeps is woken by them, and sees its cancel then: read again for it,
+        // the cancel would take it up at each keeping, for ever.
+        let cancelled = paused && slot.cancel.load(Ordering::Acquire);
         let resumed = paused && !slot.pause.load(Ordering::Acquire);
         let woken = !paused
             && slot.storage_woken.load(Ordering::Acquire)
@@ -1681,6 +1701,9 @@ impl Registry {
             return Ok(false);
         }
         slot.cancel.store(true, Ordering::Release);
+        // Closes the cancel against the keeping of a pause (`park`): the flag written, then
+        // the task looked for; one of the two sees the other.
+        fence(Ordering::SeqCst);
         // A job parked goes back to the runner: its own last step ends it, its storage
         // through its log; nothing touches the storage on this thread.
         if let Some(task) = slot.parked.pop() {
@@ -1713,6 +1736,9 @@ impl Registry {
     pub fn resume_job(&self, id: JobId) -> Result<JobState, CommandError> {
         let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
         slot.pause.store(false, Ordering::Release);
+        // Closes the resume against the keeping of a pause (`park`): the flag written, then
+        // the task looked for; one of the two sees the other.
+        fence(Ordering::SeqCst);
         if let Some(task) = slot.parked.pop() {
             self.resumed(slot, &task.control);
             self.spawn_or_fail(slot, task);
@@ -2756,6 +2782,9 @@ impl Registry {
             return false;
         };
         slot.storage_woken.store(true, Ordering::Release);
+        // Closes the wake against the keeping of a job that waits (`park`): the flag
+        // written, then the task looked for; one of the two sees the other.
+        fence(Ordering::SeqCst);
         let Some(task) = slot.parked.pop() else {
             return false;
         };

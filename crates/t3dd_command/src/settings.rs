@@ -900,7 +900,10 @@ impl PathRefusal {
     /// registry with the key.
     fn said(self, path: &std::path::Path) -> String {
         match self {
-            Self::NotText => format!("the path {} is not text", path.display()),
+            Self::NotText => format!(
+                "the path {} is not text: the settings, the files and the messages of the engine are UTF-8",
+                path.display()
+            ),
             Self::TooLong => format!(
                 "a path setting holds at most {PATH_SETTING_MAX_BYTES} bytes, this one {}",
                 path.as_os_str().len()
@@ -1422,7 +1425,9 @@ mod tests {
                 bytes
                     .out_of_range()
                     .is_some_and(|text| text.starts_with("`persist.backup_dir`: the path")
-                        && text.ends_with("is not text"))
+                        && text.ends_with(
+                        "is not text: the settings, the files and the messages of the engine are UTF-8"
+                    ))
             );
         }
     }
