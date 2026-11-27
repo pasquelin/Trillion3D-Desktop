@@ -113,6 +113,8 @@ pub struct AttachedThread {
     /// them last: read again at the entry of its waits, `pump` and `wait_for`, one atomic
     /// read, and taken when they moved.
     spins: u32,
+    /// The name of its taking of the turns, by which the thread gets back those it had.
+    spins_name: u64,
     /// The sequence of the policy of the arenas its arena took (`arena_words`): read again
     /// at the entry of its waits, with its turns, one atomic read.
     arena_sequence: u64,
@@ -151,9 +153,9 @@ pub(crate) fn attach(
         refusal: None,
         fallback: None,
     })?;
-    // Taken once the thread is enlisted: refused, it keeps its own turns; detached, it goes
-    // back to the default (`Drop`).
-    crate::atomics::take_spins_before_yield(spins);
+    // Taken once the thread is enlisted, the turns it had kept: refused before, it keeps its
+    // own; refused after, or detached, it gets them back (`Drop`).
+    let spins_name = crate::atomics::attach_spins(spins);
     let read_back = match class {
         Some(class) => take_class(shared, enlisted.at, class),
         None => {
@@ -180,6 +182,7 @@ pub(crate) fn attach(
         class,
         bits_left: false,
         spins,
+        spins_name,
         arena_sequence: 0,
         _thread_bound: PhantomData,
     };
@@ -736,11 +739,9 @@ impl AttachedThread {
 
 impl Drop for AttachedThread {
     fn drop(&mut self) {
-        // No longer attached: its waits spin the declared default again, as the
-        // documentation of `SPINS_BEFORE_YIELD` promises.
-        crate::atomics::take_spins_before_yield(
-            crate::commands::TaskSettings::SPINS_BEFORE_YIELD_DEFAULT,
-        );
+        // No longer attached: the thread gets back the turns it had, and another attachment
+        // that stays on it keeps its own (amendment 26 point 22).
+        crate::atomics::give_back_spins(self.spins_name);
         let shared = &self.shared;
         if let Some(place) = self.place {
             // The thread lives on, no longer for this scheduler: its panics are left alone.

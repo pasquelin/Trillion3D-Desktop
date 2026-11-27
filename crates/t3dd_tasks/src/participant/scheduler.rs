@@ -1692,29 +1692,41 @@ mod tests {
         });
     }
 
-    /// Zone 3 N3: an attached thread spins the turns of its scheduler while attached, and the
-    /// declared default once detached.
+    /// Amendment 26 point 22: an attached thread spins the turns of its scheduler while
+    /// attached, and gets back the turns it had once detached; of two attachments on one
+    /// thread, the one that leaves first changes nothing for the other.
     #[test]
-    fn a_detached_thread_spins_the_default_again() {
+    fn a_detached_thread_gets_its_turns_back() {
         let default = crate::commands::TaskSettings::SPINS_BEFORE_YIELD_DEFAULT;
-        let config = SchedulerConfig {
-            spins_before_yield: default + 1,
-            ..alone()
+        let (own, first, second) = (default + 1, default + 2, default + 3);
+        let attach = |spins| {
+            quiet(&SchedulerConfig {
+                spins_before_yield: spins,
+                ..alone()
+            })
         };
-        let scheduler = quiet(&config);
+        let (one, two) = (attach(first), attach(second));
         std::thread::scope(|scope| {
             let attached = scope.spawn(|| {
-                let Ok(me) = scheduler.attach_current_thread(
-                    crate::participant::AttachedRole::Participant("test"),
-                    crate::threads::CoreOccupancy::Sleeping,
-                ) else {
+                let role = crate::participant::AttachedRole::Participant("test");
+                let sleeping = crate::threads::CoreOccupancy::Sleeping;
+                // The thread's own turns, other than the default.
+                crate::atomics::take_spins_before_yield(own);
+                let Ok(to_one) = one.attach_current_thread(role, sleeping) else {
                     panic!("not attached");
                 };
-                assert_eq!(crate::atomics::spins_taken(), default + 1);
-                drop(me);
+                assert_eq!(crate::atomics::spins_taken(), first);
+                let Ok(to_two) = two.attach_current_thread(role, sleeping) else {
+                    panic!("not attached");
+                };
+                assert_eq!(crate::atomics::spins_taken(), second);
+                // The first leaves before the second: nothing changes for the second.
+                drop(to_one);
+                assert_eq!(crate::atomics::spins_taken(), second);
+                drop(to_two);
                 crate::atomics::spins_taken()
             });
-            assert_eq!(attached.join().ok(), Some(default));
+            assert_eq!(attached.join().ok(), Some(own));
         });
     }
 

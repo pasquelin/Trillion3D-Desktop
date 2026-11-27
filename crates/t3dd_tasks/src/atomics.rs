@@ -49,6 +49,42 @@ pub(crate) fn take_spins_before_yield(spins: u32) {
     SPINS_BEFORE_YIELD.set(spins);
 }
 
+thread_local! {
+    /// The attachments of this thread that took their turns, in the order they attached,
+    /// each with the turns it found: what the thread gets back when they leave
+    /// (amendment 26 point 22). Touched at an attach and a detach only, never in a wait.
+    static ATTACHED_TURNS: core::cell::RefCell<Vec<(u64, u32)>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+}
+
+/// The attachments made so far, in every thread: the name of the next one.
+static ATTACHMENTS: AtomicU64 = AtomicU64::new(0);
+
+/// An attachment of this thread takes `spins` turns; the turns the thread had are kept, to
+/// be given back by `give_back_spins` with the name this returns.
+pub(crate) fn attach_spins(spins: u32) -> u64 {
+    let name = ATTACHMENTS.fetch_add(1, Ordering::Relaxed);
+    ATTACHED_TURNS.with_borrow_mut(|attached| attached.push((name, SPINS_BEFORE_YIELD.get())));
+    SPINS_BEFORE_YIELD.set(spins);
+    name
+}
+
+/// The attachment `name` of this thread leaves. The last one gives the thread back the
+/// turns it found; one that leaves before a later one passes them to it, so that leaving
+/// changes nothing for an attachment that stays.
+pub(crate) fn give_back_spins(name: u64) {
+    ATTACHED_TURNS.with_borrow_mut(|attached| {
+        let Some(at) = attached.iter().position(|(owner, _)| *owner == name) else {
+            return;
+        };
+        let (_, found) = attached.remove(at);
+        match attached.get_mut(at) {
+            Some(later) => later.1 = found,
+            None => SPINS_BEFORE_YIELD.set(found),
+        }
+    });
+}
+
 /// A wait on another thread: the turns of spinning of this thread
 /// (`task.spins_before_yield`), then the hand given back at each turn.
 #[derive(Default)]
