@@ -1978,6 +1978,41 @@ mod tests {
         assert_eq!(participants, most);
     }
 
+    /// Amendment 26 point 22 (g), its last sentence: the service does not yield to frame
+    /// workers written; past the most places less the service retained, they are refused at
+    /// start, the three keys named.
+    #[test]
+    fn frame_workers_written_past_the_places_left_are_refused() {
+        use crate::commands::{TaskSettings, service_workers_within};
+        use crate::participant::TaskError;
+        use t3dd_topology::plan_workers;
+
+        let Ok(topology) = given_machine(&[("Performance", 8_192)]) else {
+            panic!("no topology");
+        };
+        let written = 3_700;
+        let config = SchedulerConfig {
+            frame_workers: Count::Set(written),
+            ..SchedulerConfig::default()
+        };
+        let plan = plan_workers(&topology, 0, &config.worker_rules);
+        let most = *TaskSettings::MAX_PARTICIPANTS_RANGE.end();
+        assert!(written + service_workers_within(plan.service) > most);
+        match super::resolve_judged(&config, &config.worker_rules, &topology, 0, u32::MAX, None) {
+            Err(TaskError::SettingsRefused { settings, .. }) => {
+                for key in [
+                    "task.frame_workers",
+                    "task.service_workers",
+                    "task.max_participants",
+                ] {
+                    assert!(settings.contains(&key), "{settings:?}");
+                }
+            }
+            Err(error) => panic!("refused for another reason: {error}"),
+            Ok(_) => panic!("frame workers past the places left were taken"),
+        }
+    }
+
     /// Amendment 26 point 22 (f): the most searchers of a family, a part of a count of workers,
     /// round up, on every size of family: at the declared ratio, 3 workers give 2, 5 give 3,
     /// 7 give 4, 13 give 7, 8 give 4; one at least.

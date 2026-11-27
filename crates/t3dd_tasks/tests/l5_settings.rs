@@ -56,6 +56,16 @@ fn registry_with(
     facts: FactSet,
     values: &[(&str, SettingValue)],
 ) -> SettingsRegistry {
+    registry_and_report_with(profile, facts, values).0
+}
+
+/// The registry of `registry_with` and the report of its freeze: the lines of the files its
+/// checks refused.
+fn registry_and_report_with(
+    profile: HostProfile,
+    facts: FactSet,
+    values: &[(&str, SettingValue)],
+) -> (SettingsRegistry, t3dd_settings::FreezeReport) {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, profile);
     if let Err(error) = declare_sets(&mut builder) {
         panic!("the sets of the domain `task` are taken: {error}");
@@ -85,7 +95,7 @@ fn registry_with(
         builder.add_source_file(file);
     }
     match builder.freeze() {
-        Ok((registry, _)) => registry,
+        Ok(frozen) => frozen,
         Err(error) => panic!("the registry freezes: {error}"),
     }
 }
@@ -795,6 +805,37 @@ fn a_written_service_past_the_most_places_is_taken() {
     assert_eq!(service, written);
     assert_eq!(frame + service, most);
     assert_eq!(participants, most);
+}
+
+/// Amendment 26 point 22 (g), its last sentence: the service does not yield to frame workers
+/// written; past the most places less the service retained, the registry refuses them, the
+/// three keys named, and the frame workers fall back to their rule.
+#[test]
+fn frame_workers_written_past_the_places_left_are_refused() {
+    let (units, written) = (8_192, 3_700);
+    let most = u64::from(*TaskSettings::MAX_PARTICIPANTS_RANGE.end());
+    let rule = registry(HostProfile::Development, machine_of(units));
+    let service = count_of(&rule, "task.service_workers");
+    assert!(written + service > most, "{service}");
+    let (registry, report) = registry_and_report_with(
+        HostProfile::Development,
+        machine_of(units),
+        &[("task.frame_workers", SettingValue::Unsigned(written))],
+    );
+    let Some((_, refused)) = report.file_errors.first() else {
+        panic!("frame workers past the places left were taken");
+    };
+    for key in [
+        "task.frame_workers",
+        "task.service_workers",
+        "task.max_participants",
+    ] {
+        assert!(refused.message.contains(key), "{}", refused.message);
+    }
+    assert_eq!(
+        count_of(&registry, "task.frame_workers"),
+        count_of(&rule, "task.frame_workers")
+    );
 }
 
 /// Without a registry, a combination one side of which is left to its rule is judged once
