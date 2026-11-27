@@ -1192,3 +1192,40 @@ fn a_batch_birth_gets_its_companion() -> Outcome {
     assert_eq!(with_companion, said);
     Ok(())
 }
+
+/// The shape of the plain value under another stable name: what a declaration written by hand
+/// may give its type.
+#[derive(Clone, Copy, Default, Reflect)]
+#[reflect(name = "hold.twin")]
+struct Twin(u32);
+
+/// The plain value declared a second time, under the stable name of the twin.
+static PLAIN_AGAIN: t3dd_ecs::ComponentDecl = {
+    let mut decl = t3dd_ecs::ComponentDecl::of::<Plain>();
+    decl.desc = <Twin as t3dd_reflect::Reflected>::TYPE_DESC;
+    decl
+};
+
+static TWICE: ComponentSet = ComponentSet {
+    module: "hold",
+    components: &[&PLAIN_AGAIN],
+};
+
+#[test]
+fn a_type_declared_twice_is_refused_at_the_freeze() -> Outcome {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&HOLD);
+    registry.declare(&TWICE);
+    let refused = registry
+        .freeze()
+        .err()
+        .ok_or("a second declaration of a type")?;
+    assert!(matches!(
+        refused,
+        EcsError::DeclarationRefused {
+            ty: "hold.twin",
+            ..
+        }
+    ));
+    Ok(())
+}

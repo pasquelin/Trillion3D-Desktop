@@ -230,15 +230,23 @@ impl TypeRegistry {
                 .map_or("", |entry| entry.decl.desc.stable_name)
         });
         let names = names_and_aliases(&entries)?;
-        let by_type = entries
+        // One declaration per type: what a creation or an insertion reads of a type is the
+        // declaration its bundle names, never the registry's again (amendment 27 point 22 (f)).
+        // Two declarations under one stable name are refused above; a second under another
+        // name is refused here.
+        let mut by_type: FastMap<TypeId, ComponentKey> = FastMap::default();
+        for (key, entry) in entries
             .iter()
             .enumerate()
-            .filter_map(|(at, entry)| {
-                u16::try_from(at)
-                    .ok()
-                    .map(|raw| ((entry.decl.ops().type_id)(), ComponentKey(raw)))
-            })
-            .collect();
+            .filter_map(|(at, entry)| Some((ComponentKey(u16::try_from(at).ok()?), entry)))
+        {
+            if by_type.insert((entry.decl.ops().type_id)(), key).is_some() {
+                return Err(EcsError::DeclarationRefused {
+                    ty: entry.decl.desc.stable_name,
+                    reason: "its type is already declared under another stable name: one type, one declaration",
+                });
+            }
+        }
         let (resources, events) = self.freeze_resources()?;
         Ok(FrozenTypes {
             entries,
