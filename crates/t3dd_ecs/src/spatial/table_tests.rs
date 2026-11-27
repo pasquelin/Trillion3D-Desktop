@@ -967,3 +967,42 @@ fn a_subtree_too_deep_is_refused_by_both_ways() -> Outcome {
     assert!(is_exact(&mut world, &all)?);
     checked(&world)
 }
+
+/// New archetypes that hold a link, each in an application that asks nothing else of the
+/// keeper, the room of the plan made large beforehand so that it does not grow: a rank given to
+/// a child, then to a child without `Placement`, then to a child made with its rank. The account
+/// of the table follows the room of the list of the archetypes that hold a link: a recount
+/// after each finds it as it was (docs/design/ecs.md amendment 31 point 13 (c)).
+#[test]
+fn a_new_linked_archetype_is_counted() -> Outcome {
+    let mut world = doomed_world()?;
+    let root = tree(&mut world, 5, 4)?;
+    let children: Vec<EntityHandle> = run_of(&world, root)?
+        .iter()
+        .skip(1)
+        .map(|&(entity, _)| entity)
+        .collect();
+    let keys = keys(&world)?;
+    let room = usize::try_from(room(&world)?)?;
+    {
+        let table = world.resource::<HierarchyTable>()?;
+        table.reserve_plan(room, room, room);
+        table.recount();
+    }
+    let still = |world: &World| -> Outcome {
+        let table = world.resource::<HierarchyTable>()?;
+        let counted = table.counted.load(Ordering::Relaxed);
+        table.recount();
+        assert_eq!(table.counted.load(Ordering::Relaxed), counted);
+        Ok(())
+    };
+    for (at, &child) in children.iter().enumerate() {
+        if at % 2 == 1 {
+            world.remove_now(child, keys.placement)?;
+        }
+        still(&world)?;
+        world.insert_now(child, Doomed { rank: 0 })?;
+        still(&world)?;
+    }
+    Ok(())
+}

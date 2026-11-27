@@ -363,7 +363,8 @@ fn follow_records(
 /// left it, and brings the archetypes that hold a `ParentLink` up to date: a walk of the
 /// archetypes, only when the world made a chunk or an archetype since the last look (the
 /// storage counts the chunks it made; docs/design/ecs.md amendment 29 point 8). Whether the
-/// room of the lists grew.
+/// room of the lists of the plan, or of the list of the archetypes that hold a link, changed:
+/// the account of the table follows both (amendment 31 point 13 (c)).
 fn look(
     world: &World,
     table: &HierarchyTable,
@@ -380,6 +381,7 @@ fn look(
     {
         work.probes.archetype_walks = work.probes.archetype_walks.saturating_add(1);
     }
+    let linked_room = work.linked.capacity();
     let mut alone_chunks = 0_usize;
     let mut node_chunks = 0_usize;
     for (at, (id, archetype)) in archetypes.iter().enumerate() {
@@ -397,7 +399,8 @@ fn look(
     }
     work.archetypes_seen = archetypes.len();
     work.plan_need = (alone_chunks, node_chunks, archetypes.len());
-    Ok(table.reserve_plan(alone_chunks, node_chunks, archetypes.len()))
+    let grew = table.reserve_plan(alone_chunks, node_chunks, archetypes.len());
+    Ok(grew || work.linked.capacity() != linked_room)
 }
 
 /// Whether an archetype that held a `ParentLink` has a row.
