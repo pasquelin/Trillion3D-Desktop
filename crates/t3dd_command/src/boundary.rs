@@ -45,16 +45,21 @@ use core::num::NonZeroUsize;
 /// The reads of a step, ranged by node 1 for node 2: a resource of the world of each track
 /// (wrapped by the ECS in a resource of the foundation).
 pub struct BoundaryReads {
+    /// The track whose reads it holds: what node 2 wakes the service through when it leaves
+    /// something.
+    track: TrackId,
     pending: BoundedQueue<Box<Envelope>>,
     finished: BoundedQueue<Box<Envelope>>,
 }
 
 impl BoundaryReads {
-    /// The table of reads of a track, reserved when the track is born: the places of its
-    /// inbound queue (`command.inbound_capacity`), as the opening of the track converted
-    /// them (`TrackCommands::inbound_places`). They come checked, in the range of the
-    /// setting (the registry of settings judges; checked in a debug build).
-    pub fn new(inbound_places: NonZeroUsize) -> Self {
+    /// The table of reads of a track, reserved when the track is born, from what its
+    /// opening gave (`Registry::open_track`): its track, and the places of its inbound queue
+    /// (`command.inbound_capacity`) as that opening converted them, so that the two cannot
+    /// disagree. The places come checked, in the range of the setting (the registry of
+    /// settings judges; checked in a debug build).
+    pub fn new(commands: &TrackCommands) -> Self {
+        let inbound_places = commands.capacity;
         debug_assert!(
             u32::try_from(inbound_places.get()).is_ok_and(|places| {
                 (crate::settings::bounds::INBOUND_CAPACITY_LEAST
@@ -64,6 +69,7 @@ impl BoundaryReads {
             "`command.inbound_capacity` out of its range: {inbound_places}"
         );
         Self {
+            track: commands.track,
             pending: BoundedQueue::new(inbound_places),
             finished: BoundedQueue::new(inbound_places),
         }
@@ -263,6 +269,8 @@ impl GestureTable {
 /// What the boundary of a track holds of its own, reserved when the track is born, written
 /// by its boundary only.
 pub struct TrackCommands {
+    /// The track it was opened for: what its table of reads (`BoundaryReads::new`) keeps.
+    track: TrackId,
     waiting: VecDeque<Box<Envelope>>,
     deferred: VecDeque<Box<Envelope>>,
     /// Calls not over, run again first at the next boundary: a sliced undo, the end of a
@@ -518,6 +526,7 @@ impl Registry {
             )
         })?;
         Ok(TrackCommands {
+            track,
             waiting: VecDeque::with_capacity(places.get() + pending),
             deferred: VecDeque::with_capacity(places.get()),
             again: VecDeque::with_capacity(places.get()),
@@ -1518,6 +1527,7 @@ pub fn play_boundary_reads(
             }
         }
         registry.reads_ended(
+            reads.track,
             report.left > 0,
             report.played > 0 && !reads.finished.is_empty(),
         );
@@ -2952,7 +2962,7 @@ mod tests {
         body: impl FnOnce(&mut ServicePass<'_>),
     ) -> Result<(), Box<dyn std::error::Error>> {
         let limits = PlayLimits::with_rules(crate::tests::STEPS_NONZERO);
-        let mut lent = crate::tests::TestWorld::new(&limits, crate::tests::LEAST_INBOUND_PLACES);
+        let mut lent = crate::tests::TestWorld::lent(&limits);
         let mut steps = crate::history::NoDocuments;
         let mut ids = IdSource::new(t3dd_base::SessionSeed(1), 0)?;
         let mut pass = ServicePass::start(

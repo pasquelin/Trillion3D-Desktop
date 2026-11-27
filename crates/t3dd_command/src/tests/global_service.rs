@@ -207,7 +207,7 @@ fn second_state_of_a_type_refused() -> Outcome {
 fn global_observe_runs_at_service_with_lent_state() -> Outcome {
     let registry = gi_registry(None)?;
     let mut main = Track::open(&registry, MAIN)?;
-    let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+    let mut lent = TestWorld::lent(&main.limits);
     lent.value = 11;
     let mut waiting = VecDeque::new();
     let mut source = interface();
@@ -246,7 +246,7 @@ fn global_observe_runs_at_service_with_lent_state() -> Outcome {
 fn global_dry_run_planned_at_service() -> Outcome {
     let registry = gi_registry(None)?;
     let mut main = Track::open(&registry, MAIN)?;
-    let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+    let mut lent = TestWorld::lent(&main.limits);
     let mut waiting = VecDeque::new();
     let mut source = interface();
     // Queued in its rank: after the write before it, before the write after it.
@@ -293,7 +293,7 @@ fn global_dry_run_planned_at_service() -> Outcome {
 fn global_order_kept_across_classes() -> Outcome {
     let registry = gi_registry(None)?;
     let mut main = Track::open(&registry, MAIN)?;
-    let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+    let mut lent = TestWorld::lent(&main.limits);
     let mut waiting = VecDeque::new();
     let mut source = interface();
     // A source granted every class: a loss waits for no person here.
@@ -741,7 +741,7 @@ impl Prepared3 {
             registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
         }
         let main = Track::open(&registry, MAIN)?;
-        let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+        let mut lent = TestWorld::lent(&main.limits);
         lent.resources.push(Box::new(ToolSlot {
             tool: Some(7),
             poses: Vec::new(),
@@ -1956,7 +1956,7 @@ fn a_track_job_end_wakes_the_service() -> Outcome {
 fn a_global_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
     let (registry, runner) = ends_registry()?;
     let mut main = Track::open(&registry, MAIN)?;
-    let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+    let mut lent = TestWorld::lent(&main.limits);
     let mut waiting = VecDeque::new();
     let mut source = interface();
     start_job(&registry, &mut source, "gi.run")?;
@@ -2161,6 +2161,47 @@ fn reads_left_by_node_2_at_its_deadline_ask_for_the_service_again() -> Outcome {
     main.step(&registry);
     assert_eq!(drain(&registry).len(), 2);
     assert_eq!(wakes_of(&wakes), 2);
+    Ok(())
+}
+
+#[test]
+fn node_2_wakes_through_the_mark_of_its_track() -> Outcome {
+    let registry = registry()?;
+    let other = TrackId::from_raw(1);
+    let mut second = Track::open(&registry, other)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    let mut read = |registry: &Registry| {
+        queued(registry.call(&mut source, CallRequest::json("demo.get", "{}").on(other)))
+    };
+    let late = |second: &Track| {
+        let reads = crate::boundary::boundary_read_count(&second.world);
+        crate::boundary::play_boundary_reads(&registry, &second.world, 0..reads, Nanos(0))
+    };
+    read(&registry)?;
+    read(&registry)?;
+    assert_eq!(wakes_of(&wakes), 1);
+    // Its deadline past before the first read: node 2 plays none, leaves both, and asks for
+    // the next lot through the mark of its track, which its boundary lowered.
+    second.step_leaving_reads(&registry);
+    let report = late(&second);
+    assert_eq!((report.played, report.left), (0, 2));
+    assert_eq!(wakes_of(&wakes), 2);
+    // A call before that lot finds the wake asked: no wake more.
+    read(&registry)?;
+    assert_eq!(wakes_of(&wakes), 2);
+    // The next boundary lowers the mark; a call after it asks a wake, and node 2, which
+    // leaves the three reads, finds it asked: no wake more.
+    second.step_leaving_reads(&registry);
+    read(&registry)?;
+    assert_eq!(wakes_of(&wakes), 3);
+    let report = late(&second);
+    assert_eq!((report.played, report.left), (0, 3));
+    assert_eq!(wakes_of(&wakes), 3);
+    // The lot that wake brings plays them all; nothing left, nothing asked.
+    second.step(&registry);
+    assert_eq!(drain(&registry).len(), 4);
+    assert_eq!(wakes_of(&wakes), 3);
     Ok(())
 }
 
@@ -3392,7 +3433,7 @@ impl GlobalSession {
     fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let registry = gi_registry(None)?;
         let main = Track::open(&registry, MAIN)?;
-        let lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+        let lent = TestWorld::lent(&main.limits);
         let record = registry.open_global_record();
         Ok(Self {
             registry,

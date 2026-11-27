@@ -658,7 +658,7 @@ impl BoundedService {
             builder.add_set(&GLOBAL_SET_OF)
         })?;
         let mut main = Track::open(&registry, MAIN)?;
-        let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+        let mut lent = TestWorld::lent(&main.limits);
         let mut global = registry.open_global().ok_or("a range of identities")?;
         counted_pass(&registry, &mut global, &mut main, &mut lent, TickIndex(0));
         Ok(Self {

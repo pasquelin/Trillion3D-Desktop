@@ -251,7 +251,7 @@ fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
         track.commands = registry.open_track(MAIN, &track.limits)?;
         assert_eq!(track.commands.inbound_places(), places, "after {changed}");
     }
-    track.world = TestWorld::new(&track.limits, track.commands.inbound_places());
+    track.world = TestWorld::new(&track.limits, &track.commands);
     // A full queue: every call taken, none lost, none refused.
     let mut source = interface();
     for value in 1..=first {
@@ -319,7 +319,7 @@ fn tracks_boundaries_share_nothing() -> Outcome {
         (Some(0), Some(0))
     );
     assert_eq!((first.world.value, second.world.value), (1, 2));
-    let mut lent = TestWorld::new(&first.limits, LEAST_INBOUND_PLACES);
+    let mut lent = TestWorld::lent(&first.limits);
     let report = crate::boundary::apply_global_writes(
         &registry,
         crate::boundary::GlobalInput {

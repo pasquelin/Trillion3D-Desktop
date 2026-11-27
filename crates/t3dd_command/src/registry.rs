@@ -348,8 +348,8 @@ pub trait OutboundWaker: Send + Sync {
 /// node S2, a boundary or node 2 keeps waiting for it. The call is in its queue before the
 /// wake goes.
 /// The registry gathers the wakes itself: for each track, what enters the queues its
-/// boundary reads calls `wake` once at most between two reads, however many deposits come
-/// between, so that a burst or a batch of commands costs one wake, never one per command; a
+/// boundary reads, and what its boundary and its node 2 leave, call `wake` once at most
+/// between two reads, however many deposits come between, so that a burst or a batch of commands costs one wake, never one per command; a
 /// take of an envelope wakes once at most, for every boundary and node 2 that asked for room
 /// before it (one flag for all the tracks: the lot that wake brings serves each).
 ///
@@ -1440,7 +1440,7 @@ impl Registry {
     }
 
     /// Wakes the service as it is, when the host set a waker: for what no mark of a track
-    /// gathers (a track never opened, reads node 2 left, room made for a boundary).
+    /// gathers (a track never opened, room made for a boundary or a node 2).
     fn wake_service_now(&self) {
         if let Some(waker) = self.service_waker.get() {
             waker.wake();
@@ -1523,17 +1523,27 @@ impl Registry {
         }
     }
 
-    /// Node 2 of a track ends (`play_boundary_reads`): what it left asks for the service
-    /// again, as the boundary does. Reads not begun before its deadline: the next lot plays
-    /// them with a deadline of its own, node 2 asks now. Reads finished that found the
-    /// outbound queue full: only a take of an envelope frees it, node 2 asks for room, and
-    /// asks now only if room came meanwhile. Node 2 does not know its track: the service is
-    /// woken as it is, once per node 2 that leaves something. A node 2 that played nothing
-    /// and left nothing: no atomic read; one that played reads: one look at its finished
-    /// table.
-    pub(crate) fn reads_ended(&self, reads_left: bool, answers_wait: bool) {
+    /// Node 2 of `track` ends (`play_boundary_reads`): what it left asks for the service
+    /// again, as the boundary does, through the mark of its track (`wake_service_on`), read
+    /// played or not: one wake at most for all the tasks of the node, and none when a deposit
+    /// after the boundary asked one already. Reads not begun before its deadline: the next
+    /// lot plays them with a deadline of its own, node 2 asks now. Reads finished that found
+    /// the outbound queue full: only a take of an envelope frees it, node 2 asks for room,
+    /// and asks now only if room came meanwhile.
+    ///
+    /// Why the mark loses nothing here. The boundary of this step lowered it before node 2
+    /// began, and the next boundary of the track lowers it only after this node 2 ended. A
+    /// mark node 2 finds raised was raised after that lowering, so its wake went after it,
+    /// and the lot it brings runs node 2 again, which finds in its table what this one left
+    /// there before reading the mark (and node 1 of that lot puts out the answers finished).
+    /// A mark found down: node 2 raises it and wakes.
+    ///
+    /// A node 2 that played nothing and left nothing: no atomic read; one that played reads:
+    /// one look at its finished table; the track is found in the registry only when something
+    /// is left.
+    pub(crate) fn reads_ended(&self, track: TrackId, reads_left: bool, answers_wait: bool) {
         if reads_left || (answers_wait && self.want_room_for_tracks()) {
-            self.wake_service_now();
+            self.wake_service_on(track);
         }
     }
 

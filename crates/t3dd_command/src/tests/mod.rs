@@ -59,11 +59,19 @@ pub(crate) struct TestWorld {
 }
 
 impl TestWorld {
-    /// A world of a solo player; limits out of their ranges leave it without a table of
-    /// players, which its tests find missing.
-    pub(crate) fn new(limits: &PlayLimits, inbound: core::num::NonZeroUsize) -> Self {
-        let mut resources: Vec<Box<dyn Any + Send + Sync>> =
-            vec![Box::new(BoundaryReads::new(inbound))];
+    /// The world of a solo player of the track `commands` serves, with its table of reads;
+    /// limits out of their ranges leave it without a table of players, which its tests find
+    /// missing.
+    pub(crate) fn new(limits: &PlayLimits, commands: &TrackCommands) -> Self {
+        let mut world = Self::lent(limits);
+        world.resources.push(Box::new(BoundaryReads::new(commands)));
+        world
+    }
+
+    /// A world of a solo player without a table of reads: a world lent to node S2, or given
+    /// to a handler, which plays no read of a track.
+    pub(crate) fn lent(limits: &PlayLimits) -> Self {
+        let mut resources: Vec<Box<dyn Any + Send + Sync>> = Vec::new();
         if let Ok(mut players) = PlayerTable::new(limits) {
             players.add(true);
             resources.push(Box::new(players));
@@ -580,13 +588,6 @@ pub(crate) static DIRECTORY: &[KnownModule] = &[
 
 pub(crate) const STEPS_PER_SECOND: u32 = 120;
 pub(crate) const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
-/// The least places of the inbound queue of a track (`command.inbound_capacity`), in the type
-/// that excludes none: the worlds the tests make beside a track.
-pub(crate) const LEAST_INBOUND_PLACES: core::num::NonZeroUsize =
-    match core::num::NonZeroUsize::new(crate::settings::bounds::INBOUND_CAPACITY_LEAST as usize) {
-        Some(places) => places,
-        None => panic!("a queue holds at least one place"),
-    };
 
 /// The same rate, never zero.
 pub(crate) const STEPS_NONZERO: core::num::NonZeroU32 =
@@ -669,7 +670,7 @@ impl Track {
         let commands = registry.open_track(id, &limits)?;
         Ok(Self {
             id,
-            world: TestWorld::new(&limits, commands.inbound_places()),
+            world: TestWorld::new(&limits, &commands),
             commands,
             history: HistoryStore::new(HistoryBounds {
                 max_steps: 1000,
