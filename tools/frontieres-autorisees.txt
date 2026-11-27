@@ -15,4 +15,7 @@
 # demande. Exemple de forme :
 #   t3dd_exemple    bibliotheque-enveloppee    docs/design/exemple.md
 #
-# Aucune crate n'est autorisée pour l'instant.
+# Inscrite le 2026-11-27 par l'agent qui conduit le chantier : design validé par le
+# mainteneur (DEC-241), dossier fait (docs/design/gpu.md, §10 et son annexe : la recherche
+# sur le web, la raison qui écarte chaque piste, chaque appel natif et ce qui le tient).
+t3dd_metal_bridge    Metal et QuartzCore (objc2-metal, objc2-quartz-core)    docs/design/gpu.md
