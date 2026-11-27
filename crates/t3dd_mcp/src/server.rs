@@ -16,6 +16,7 @@ use crate::pages::{Catalogue, UnknownCursor};
 use crate::places::Places;
 use crate::result::{Bounded, ToolAnswer, mirror};
 use crate::settings::{McpSettings, TextMirror};
+use crate::settings_inbox::{Posted, SettingsInbox};
 
 /// The revision of MCP this server aims at: sessionless, `server/discover`, metadata in each
 /// request.
@@ -149,6 +150,10 @@ pub struct McpServer {
     next_call: u64,
     /// The places of the calls served at once (`mcp.concurrent_calls`).
     places: Arc<Places>,
+    /// The inbox the host posts the new copies of `mcp.*` to.
+    inbox: Arc<Posted>,
+    /// The copies posted that this server has seen.
+    seen_posts: u64,
 }
 
 /// A call in flight: its request, its number, and whether its client cancelled it.
@@ -414,6 +419,28 @@ impl McpServer {
             calls: Vec::new(),
             next_call: 0,
             places: Places::new(usize::try_from(settings_calls).unwrap_or(usize::MAX)),
+            inbox: Arc::default(),
+            seen_posts: 0,
+        }
+    }
+
+    /// The inbox of the settings of this server, to take before it serves (amendment 33 point
+    /// 12 (a)): the host posts there the new copy of `mcp.*`, which the server applies at its
+    /// next request.
+    pub fn settings_inbox(&self) -> SettingsInbox {
+        SettingsInbox(Arc::clone(&self.inbox))
+    }
+
+    /// At a request: one atomic word read; when a copy was posted since the last request, it
+    /// is taken and applied ([`McpServer::apply_settings`]).
+    pub(crate) fn take_posted(&mut self) {
+        let posts = self.inbox.posts();
+        if posts == self.seen_posts {
+            return;
+        }
+        self.seen_posts = posts;
+        if let Some(copy) = self.inbox.take() {
+            self.apply_settings(&copy);
         }
     }
 

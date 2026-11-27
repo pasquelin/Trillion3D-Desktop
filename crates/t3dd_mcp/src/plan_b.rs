@@ -283,6 +283,8 @@ fn handle_request(server: &mut McpServer, request: &Value, lines: &mut Vec<Line>
         return (method == "notifications/cancelled")
             .then(|| Work::Cancelled(params["requestId"].clone()));
     };
+    // A copy of the settings the host posted since the last request, applied before this one.
+    server.take_posted();
     match method {
         "initialize" => {
             let requested = params["protocolVersion"].as_str().unwrap_or_default();

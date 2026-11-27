@@ -17,14 +17,17 @@
 //! A call its client cancels gets nothing written: its place is given back when its envelope
 //! comes, at the next boundary of the host, or at the close, and the envelope is dropped by the
 //! server (amendment 33 point 11 (c)). A wait (`job.wait`, `event.read` with a duration)
-//! answers `pending` at once: the gate does not hold the call until its answer of end, which,
-//! when it comes, finds no call waiting, stays with the registry and is counted; the agent reads
-//! the result by `job.status`, or calls again (amendment 33 point 11 (d); the real wait is the
-//! lot `commandes-L4e`).
+//! answers `pending` at once: the gate does not hold the call until its answer of end. At each
+//! wake the router serves the waits of the source (amendment 33 point 12 (c)): a wait whose
+//! job ended or whose events came, or whose time is past, gives its place back, and its answer
+//! of end, which no call waits for, stays with the registry and is counted; the agent reads the
+//! result by `job.status`, or calls again. Until the lot `commandes-L4e` (the call held until
+//! its answer, the router asleep until the nearest time), a wait whose time is not past keeps
+//! its place, and one whose time passed is served at the next wake.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::thread::Thread;
 
 use serde_json::{Value, json};
@@ -104,6 +107,9 @@ struct Answers {
     room: Condvar,
     /// A call is on its way through the gate, under the lock of the source: at most one.
     depositing: AtomicBool,
+    /// The router found the source held by a call on its way through the gate: that call wakes
+    /// it once it gave the source back, to serve the waits of the source.
+    waits_due: AtomicBool,
     router: Router,
     /// The envelopes no call waited for, left with the registry.
     unclaimed: AtomicU64,
@@ -131,6 +137,7 @@ impl Answers {
             called: (0..places).map(|_| Condvar::new()).collect(),
             room: Condvar::new(),
             depositing: AtomicBool::new(false),
+            waits_due: AtomicBool::new(false),
             router: Router {
                 thread: OnceLock::new(),
                 woken: AtomicBool::new(false),
@@ -260,8 +267,8 @@ impl Answers {
     }
 
     /// One round of the router: the envelope it held, then every envelope the registry has for
-    /// the endpoint, until none is left or one is held.
-    fn round(&self, commands: &Registry) {
+    /// the endpoint, until none is left or one is held; then the waits of the source.
+    fn round(&self, commands: &Registry, source: &Mutex<CallSource>) {
         {
             let mut table = self.table();
             if let Some(held) = table.held.take()
@@ -275,16 +282,46 @@ impl Answers {
                 return;
             }
         }
+        self.serve_waits(commands, source);
+    }
+
+    /// The waits of the source (amendment 33 point 12 (c)): those whose job ended, whose events
+    /// came, or whose time is past, answered by the registry and their places given back; their
+    /// answers go to the calls that wait for them, or are counted. The source is taken only if no
+    /// call holds it: a call on its way through the gate holds it, and wakes the router once it
+    /// gave it back. Never a wait of the router.
+    fn serve_waits(&self, commands: &Registry, source: &Mutex<CallSource>) {
+        let answered = match source.try_lock() {
+            Ok(mut source) => commands.service_waits(&mut source),
+            Err(TryLockError::Poisoned(poisoned)) => {
+                commands.service_waits(&mut poisoned.into_inner())
+            }
+            Err(TryLockError::WouldBlock) => {
+                self.waits_due.store(true, Ordering::SeqCst);
+                return;
+            }
+        };
+        // No call is on its way through the gate: each answer goes to its call, or is counted.
+        for envelope in answered {
+            self.route(&mut self.table(), envelope);
+        }
+    }
+
+    /// After a call gave the source back: the router woken when it found the source held.
+    fn source_given_back(&self) {
+        if self.waits_due.load(Ordering::Acquire) && self.waits_due.swap(false, Ordering::AcqRel) {
+            self.wake_router();
+        }
     }
 
     /// The router, on its thread: a round at each wake, asleep between two, until the gate
     /// closes.
-    fn run_router(&self, commands: &Registry) {
+    fn run_router(&self, commands: &Registry, source: &Mutex<CallSource>) {
         let _published = self.router.thread.set(std::thread::current());
         loop {
             self.router.woken.store(false, Ordering::SeqCst);
             self.router.rounds.fetch_add(1, Ordering::Relaxed);
-            self.round(commands);
+            self.round(commands, source);
             if self.router.closing.load(Ordering::SeqCst) {
                 return;
             }
@@ -386,8 +423,9 @@ impl Drop for Taken<'_> {
 /// What the handles of a gate share; the gate closes when the last handle goes.
 struct Gate {
     commands: Arc<Registry>,
-    /// The source of the connection: held while a call is deposited, never while it waits.
-    source: Mutex<CallSource>,
+    /// The source of the connection: held while a call is deposited, never while it waits;
+    /// shared with the router, which serves its waits.
+    source: Arc<Mutex<CallSource>>,
     answers: Arc<Answers>,
 }
 
@@ -422,15 +460,21 @@ impl GateHost {
     ) -> io::Result<Self> {
         source.set_grants(source.grants().without_approve());
         let answers = Arc::new(Answers::new(settings.call_threads()));
-        let (routed, registry) = (Arc::clone(&answers), Arc::clone(&commands));
+        let source = Arc::new(Mutex::new(source));
+        let (routed, registry, served) = (
+            Arc::clone(&answers),
+            Arc::clone(&commands),
+            Arc::clone(&source),
+        );
         threads.spawn(
             ROUTER_THREAD,
             Box::new(move || {
                 // Made on the thread: a router that never started says nothing.
                 let ended = RouterEnded(routed);
-                let registry = registry;
-                ended.0.run_router(&registry);
-                // The registry goes before the router says it ended.
+                let (registry, served) = (registry, served);
+                ended.0.run_router(&registry, &served);
+                // The registry and the source go before the router says it ended.
+                drop(served);
                 drop(registry);
                 drop(ended);
             }),
@@ -445,7 +489,7 @@ impl GateHost {
         Ok(Self {
             gate: Arc::new(Gate {
                 commands,
-                source: Mutex::new(source),
+                source,
                 answers,
             }),
         })
@@ -538,6 +582,7 @@ impl McpHost for GateHost {
         let deposited = answers.deposited(&mut table, rank, ticket);
         // The source is free for the next call before this one waits.
         drop(source);
+        answers.source_given_back();
         match deposited {
             Deposited::Now(envelope) => {
                 drop(table);

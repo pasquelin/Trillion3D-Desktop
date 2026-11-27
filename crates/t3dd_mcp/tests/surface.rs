@@ -2089,3 +2089,66 @@ fn mcp_text_mirror_taken_while_the_session_stays_open() -> Outcome {
     assert_eq!(text_block(&next)?, "session.info done");
     Ok(())
 }
+
+#[test]
+fn a_copy_posted_while_the_server_serves_takes_effect_at_the_next_request() -> Outcome {
+    for served in BOTH {
+        let settings = McpSettings::default();
+        let (server, _host) = mcp_over(&["garden"], settings.clone())?;
+        let inbox = server.settings_inbox();
+        let ttl = settings.list_ttl_ms() / 2;
+        let newer = settings.clone().with_list_ttl_ms(ttl)?;
+        let list = |id| request(id, "tools/list", json!({"_meta": meta_latest()}));
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Send(list(1)),
+                // Posted by the host while the server serves, between two requests.
+                Step::Do(Box::new(move || {
+                    inbox.post(&newer);
+                    Ok(())
+                })),
+                Step::Send(list(2)),
+            ],
+        )?;
+        assert_eq!(
+            answer_of(&lines[0])?["result"]["ttlMs"],
+            settings.list_ttl_ms(),
+            "{served:?}"
+        );
+        assert_eq!(answer_of(&lines[2])?["result"]["ttlMs"], ttl, "{served:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn nothing_posted_nothing_taken_and_the_last_copy_wins() -> Outcome {
+    let settings = McpSettings::default();
+    let (mut server, _host) = mcp_over(&["garden"], settings.clone())?;
+    let inbox = server.settings_inbox();
+    let list = request(1, "tools/list", json!({"_meta": meta_latest()}));
+    plan_b_exchange(&mut server, &list)?;
+    let builds = server.page_builds();
+    // Nothing posted: nothing taken, nothing made again.
+    plan_b_exchange(&mut server, &list)?;
+    assert_eq!(server.page_builds(), builds);
+    assert_eq!(server.settings(), &settings);
+    // Two copies between two requests: the last one, whole.
+    let first = settings
+        .clone()
+        .with_list_ttl_ms(settings.list_ttl_ms() / 2)?
+        .with_text_mirror(TextMirror::Summary);
+    let last_ttl = settings.list_ttl_ms() / 4;
+    let last = settings.clone().with_list_ttl_ms(last_ttl)?;
+    inbox.post(&first);
+    inbox.post(&last);
+    let lines = plan_b_exchange(&mut server, &list)?;
+    assert_eq!(answer_of(&lines)?["result"]["ttlMs"], last_ttl);
+    assert_eq!(server.settings(), &last);
+    assert_eq!(server.page_builds(), builds + 1);
+    // Taken once: the next request takes nothing.
+    plan_b_exchange(&mut server, &list)?;
+    assert_eq!(server.page_builds(), builds + 1);
+    Ok(())
+}

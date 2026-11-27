@@ -131,12 +131,18 @@ fn facts() -> HostFacts {
 
 /// A registry of the foundation and of `relay`, frozen, in its `Arc`; its main track opened.
 fn registry() -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
-    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
-    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, facts());
+    registry_with(&CommandSettingsValues::with_rules(None, 1 << 30))
+}
+
+/// [`registry`] under the settings of the commands `settings`.
+fn registry_with(
+    settings: &CommandSettingsValues,
+) -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
+    let mut builder = RegistryBuilder::new(DIRECTORY, settings, facts());
     builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&relay::SET)?;
     let registry = Arc::new(builder.freeze()?);
-    let boundary = Boundary::open(&registry, &settings)?;
+    let boundary = Boundary::open(&registry, settings)?;
     registry.set_runner(Box::new(HeldJobs(Arc::clone(&boundary.jobs))));
     Ok((registry, boundary))
 }
@@ -513,12 +519,13 @@ fn a_wait_through_the_gate_answers_pending_at_once() -> Outcome {
     let waited = json_of(&gate.call(&HostCall::new("job.wait", &wait)))?;
     assert_eq!(waited["status"], "pending", "{waited}");
     assert_eq!(gate.unclaimed_envelopes(), 0);
-    // The job ends: its answer of end finds no call waiting, stays with the registry, counted.
+    // The job ends: the end of the job, and the answer of end of the wait the router serves,
+    // find no call waiting; they stay with the registry, counted.
     boundary.run_jobs(&registry);
-    while gate.unclaimed_envelopes() == 0 {
+    while gate.unclaimed_envelopes() < 2 {
         std::thread::yield_now();
     }
-    assert_eq!(gate.unclaimed_envelopes(), 1);
+    assert_eq!(gate.unclaimed_envelopes(), 2);
     // The agent reads the result by `job.status`.
     let id = json!({"id": job}).to_string();
     let status = json_of(&gate.call(&HostCall::new("job.status", &id)))?;
@@ -560,6 +567,64 @@ fn link_interrupted_reads_as_an_envelope() -> Outcome {
     let result = &result["result"];
     assert_eq!(result["isError"], true, "{result}");
     assert_eq!(result["structuredContent"]["error"]["code"], code);
+    Ok(())
+}
+
+/// The job a call of `relay.value.run` through `gate` launched.
+fn launched(gate: &GateHost) -> Result<String, Box<dyn std::error::Error>> {
+    let answer = json_of(&gate.call(&HostCall::new("relay.value.run", &value_args(1))))?;
+    Ok(answer["job"]
+        .as_str()
+        .ok_or_else(|| format!("a job: {answer}"))?
+        .to_owned())
+}
+
+/// What a `job.wait` of `job`, `wait_ms` long, through `gate` answers.
+fn waited(gate: &GateHost, job: &str, wait_ms: u64) -> Result<Value, serde_json::Error> {
+    let args = json!({"id": job, "wait_ms": wait_ms}).to_string();
+    json_of(&gate.call(&HostCall::new("job.wait", &args)))
+}
+
+/// A wait no test outlives.
+const LONG_WAIT_MS: u64 = 600_000;
+
+#[test]
+fn the_router_serves_the_waits_of_its_source() -> Outcome {
+    // One wait at most for the source: the least `command.max_waiting_calls` admits.
+    let mut settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    settings.max_waiting_calls = t3dd_command::settings::bounds::MAX_WAITING_CALLS.0;
+    let (registry, mut boundary) = registry_with(&settings)?;
+    let gate = gate(&registry)?;
+    let busy = t3dd_command::codes::BUSY.as_str();
+    // The one place taken; the next wait refused.
+    let first = launched(&gate)?;
+    assert_eq!(waited(&gate, &first, LONG_WAIT_MS)?["status"], "pending");
+    let second = launched(&gate)?;
+    assert_eq!(waited(&gate, &second, LONG_WAIT_MS)?["error"]["code"], busy);
+    // The jobs end: the router, woken, serves the wait met; its answer of end is counted with
+    // the ends of the two jobs, and its place given back.
+    boundary.run_jobs(&registry);
+    while gate.unclaimed_envelopes() < 3 {
+        std::thread::yield_now();
+    }
+    let third = launched(&gate)?;
+    assert_eq!(waited(&gate, &third, 1)?["status"], "pending");
+    // A wait whose time is not past yet keeps its place: the next is refused.
+    let fourth = launched(&gate)?;
+    assert_eq!(waited(&gate, &fourth, LONG_WAIT_MS)?["error"]["code"], busy);
+    // Its time passes: served at a wake after it (a call answered at a boundary wakes the
+    // router), its answer of end counted.
+    let counted = gate.unclaimed_envelopes();
+    while gate.unclaimed_envelopes() == counted {
+        let waiting = {
+            let gate = gate.clone();
+            std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(2))))
+        };
+        boundary.apply(&registry, 1);
+        waiting.join().map_err(|_| "the caller panicked")?;
+    }
+    // Its place given back: the next wait is taken.
+    assert_eq!(waited(&gate, &fourth, LONG_WAIT_MS)?["status"], "pending");
     Ok(())
 }
 

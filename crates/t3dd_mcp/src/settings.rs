@@ -315,14 +315,14 @@ pub struct McpSettings {
     #[setting(default = Exposure::Search, machine = none,
               origin = "reasoning: an initial call bounded whatever the catalogue (§3.12.2)",
               sources = "project, user", writer = author,
-              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+              takes_effect = reload(host, reason = "a new list made while a session is open needs the cursors of the pages before it refused, which they cannot be yet"))]
     exposure: Exposure,
 
     /// The tools always listed, by their names in the catalogue.
     #[setting(default = default_pinned(), machine = none,
               origin = "reasoning: the meta-tools of the mode search and the reads that orient an agent (§3.12.2); bounded, since the list is sent whole with each tools/list, and past that the mode search loses its point",
               sources = "project, user", writer = author,
-              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+              takes_effect = reload(host, reason = "a new list made while a session is open needs the cursors of the pages before it refused, which they cannot be yet"))]
     #[reflect(length(0..=256))]
     pinned: SettingList<String>,
 
@@ -330,7 +330,7 @@ pub struct McpSettings {
     #[setting(default = SettingList::new(), machine = none,
               origin = "reasoning: the default mode, search, needs none; bounded, since a domain is the first segment of the name of a command and the catalogue holds about thirty",
               sources = "project, user", writer = author,
-              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+              takes_effect = reload(host, reason = "a new list made while a session is open needs the cursors of the pages before it refused, which they cannot be yet"))]
     #[reflect(length(0..=64))]
     domains: SettingList<String>,
 
@@ -339,7 +339,7 @@ pub struct McpSettings {
     #[setting(default = 100, machine = none,
               origin = "reasoning: the page of command.list_limit, about 160 KiB of schemas, an answer that does not hold the one thread of the tool",
               sources = "project, user", writer = author,
-              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+              takes_effect = reload(host, reason = "a new list made while a session is open needs the cursors of the pages before it refused, which they cannot be yet"))]
     list_page_size: u32,
 
     /// How long a list stays fresh.

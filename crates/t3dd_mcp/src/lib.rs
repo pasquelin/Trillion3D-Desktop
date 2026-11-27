@@ -91,6 +91,7 @@ mod result;
 mod rmcp_server;
 mod server;
 mod settings;
+mod settings_inbox;
 
 pub use gate_host::GateHost;
 pub use host::{HostCall, McpHost, TraceContext};
@@ -108,3 +109,4 @@ pub use server::{
 pub use settings::{
     ConfirmedClass, Exposure, GrantedScope, McpSettings, OutOfBounds, RefusedName, TextMirror,
 };
+pub use settings_inbox::SettingsInbox;

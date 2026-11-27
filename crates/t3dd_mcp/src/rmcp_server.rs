@@ -239,6 +239,8 @@ impl ServerHandler for Adapter {
         // One look under the lock: the freshness of the catalogue, and the call prepared.
         let (stale, prepared, host) = {
             let mut server = self.lock();
+            // A copy of the settings the host posted since the last request, applied first.
+            server.take_posted();
             let stale = !server.fresh();
             let prepared = server.prepare(&id, &params).map(|mut call| {
                 server.begin(&mut call);
@@ -730,7 +732,9 @@ pub async fn serve_rmcp(
                     if let Some((id, params)) = request_of(&message) {
                         // One look under the lock when the catalogue is fresh.
                         let served_now = {
-                            let server = lock(&server);
+                            let mut server = lock(&server);
+                            // A copy of the settings the host posted, applied first.
+                            server.take_posted();
                             let fresh = server.fresh();
                             if fresh {
                                 tools_list(&server, &id, &params, Ok(false), &mut answered);
