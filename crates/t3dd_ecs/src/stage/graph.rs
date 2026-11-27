@@ -19,7 +19,7 @@ use crate::resource::ResourceKey;
 use crate::stage::access::AccessKey;
 use crate::stage::decl::{BuiltSystem, SharedUse, SystemClasses, SystemDecl};
 use crate::stage::need::deadline_of;
-use crate::stage::node::{ReaderRequest, StageNode, WriterCell};
+use crate::stage::node::{ReaderRequest, StageNode, WriterCell, same_authority};
 
 /// Which graph of a world: the step, the service, the resimulation of a track that predicts…
 /// chosen by who binds. A world plays several graphs whose ranks overlap; the tables of the
@@ -299,13 +299,8 @@ impl World {
         if systems.world != self.id() || systems.stamp != self.cells.types.stamp() {
             return Err(EcsError::BindWrongValue);
         }
-        if let Some(graph) = systems.authority
-            && graph != self.authority_check()
-        {
-            return Err(EcsError::AuthorityMismatch {
-                graph,
-                world: self.authority_check(),
-            });
+        if let Some(graph) = systems.authority {
+            same_authority(graph, self.authority_check())?;
         }
         // A graph that breaks the rules of the classes is never prepared.
         systems.check()?;

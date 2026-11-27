@@ -145,6 +145,19 @@ fn fault(error: EcsError) -> TaskFault {
     TaskFault { code: error.code() }
 }
 
+/// Refuses systems built for the mode of authority `graph` in a world of the mode `world`, at
+/// the preparation and at the binding alike (docs/design/ecs.md amendment 24 point 41 (a)).
+pub(crate) fn same_authority(
+    graph: AuthorityCheck,
+    world: AuthorityCheck,
+) -> Result<(), EcsError> {
+    if graph == world {
+        Ok(())
+    } else {
+        Err(EcsError::AuthorityMismatch { graph, world })
+    }
+}
+
 /// A parallel node of a system, for the scheduler.
 struct ParallelHost(Box<dyn StageTask>);
 
@@ -456,12 +469,7 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
             return Err(EcsError::BindWrongValue);
         }
         // The mode of the world may have changed since the graph was prepared: one comparison.
-        if binding.authority() != self.authority {
-            return Err(EcsError::AuthorityMismatch {
-                graph: self.authority,
-                world: binding.authority(),
-            });
-        }
+        same_authority(self.authority, binding.authority())?;
         let share = binding.share();
         // Told when a step is abandoned; registered before any field changes.
         share.cells.run_versions.register(&self.rewind)?;
@@ -814,16 +822,8 @@ impl ExclusiveTask for ExclusiveSystem {
         })?;
         // An exclusive system of the authority built for a world that was its own would run on
         // a client: the mode is compared at its binding too, one comparison.
-        if binding.authority() != self.authority {
-            let refused = EcsError::AuthorityMismatch {
-                graph: self.authority,
-                world: binding.authority(),
-            };
-            return Err(BindError {
-                code: refused.code(),
-            });
-        }
-        Ok(())
+        same_authority(self.authority, binding.authority())
+            .map_err(|error| BindError { code: error.code() })
     }
 }
 
