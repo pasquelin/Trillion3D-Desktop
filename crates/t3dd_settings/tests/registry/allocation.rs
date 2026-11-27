@@ -252,6 +252,17 @@ fn settings_task_allocates_nothing_in_steady_state() {
         };
         tried.dry_run = true;
         batch.push(step, SettingsEntry::Write(tried));
+        // A dry run of a common value of a set with fields per world, judged in place in the
+        // common context and in each world (point 58 (b)): over the strides, admitted.
+        let SettingsEntry::Write(mut tried) = scalar_write(
+            StrideSettings::CAP,
+            Address::Common,
+            SettingValue::Unsigned(10 + parity),
+        ) else {
+            panic!("a write");
+        };
+        tried.dry_run = true;
+        batch.push(step, SettingsEntry::Write(tried));
         // A switch of profile, a color space a project names, a clear by constant.
         let odd = usize::from(parity == 1);
         batch.push(
@@ -295,12 +306,12 @@ fn settings_task_allocates_nothing_in_steady_state() {
             assert_eq!(
                 (task.count_total, task.count_current),
                 (0, 0),
-                "round {step}: the task allocates and frees nothing for scalars, a dry run, \
+                "round {step}: the task allocates and frees nothing for scalars, two dry runs, \
                  clears, profiles, color spaces, files and a value imposed"
             );
             assert_eq!(step_1c, 0, "round {step}: step 1c allocates nothing");
         }
-        assert_eq!(out.replies.len(), 10);
+        assert_eq!(out.replies.len(), 11);
         assert!(all_done(out), "{:?}", out.replies);
         // The profile chosen reached the main world: low gives two cascades, high three.
         let Some(shadow) = worlds[0].get(&SHADOW_SET) else {

@@ -619,6 +619,66 @@ fn dx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 }
 
 #[test]
+fn a_dry_run_of_an_auto_is_judged_as_its_value() {
+    // The base is 4 and the count 6, both of the session; `auto` would give the base the
+    // value of its rule, 12, over the top of 10. The write refuses it; its dry run too, outside
+    // the task and inside a pass (`docs/design/reglages.md`, amendment 19, point 58 (a)).
+    let mut registry = freeze(with(&[("dx", DxSettings::DECL)]));
+    for (name, held) in [("dx.base", 4), ("dx.x", 6)] {
+        let (replies, _, _) = run(
+            &mut registry,
+            vec![set(name, SettingValue::Unsigned(held))],
+            0,
+        );
+        assert!(
+            matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+            "{name}: {replies:?}"
+        );
+    }
+    let auto = t3dd_settings::WriteRequest {
+        target: t3dd_settings::SettingTarget::Name(Box::from("dx.base")),
+        value: t3dd_settings::EntryValue::Auto,
+        source: t3dd_settings::Source::Session,
+        dry_run: true,
+    };
+    let outside = registry.try_write(&auto);
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::Write(auto.clone())],
+        0,
+    );
+    let [t3dd_settings::ReplyOutcome::Written(inside)] = &replies[..] else {
+        panic!("a dry run answers a write: {replies:?}");
+    };
+    for tried in [&outside, inside] {
+        let Err(t3dd_settings::Refusal::InvalidCombination { error }) = tried else {
+            panic!("the rule gives a base over the top: {tried:?}");
+        };
+        assert!(error.settings.contains(&"dx.base"), "{error:?}");
+    }
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::Write(
+            t3dd_settings::WriteRequest {
+                dry_run: false,
+                ..auto
+            },
+        )],
+        0,
+    );
+    assert!(
+        matches!(
+            &replies[..],
+            [t3dd_settings::ReplyOutcome::Written(Err(
+                t3dd_settings::Refusal::Judged { .. }
+            ))]
+        ),
+        "the write is refused as its dry run: {replies:?}"
+    );
+    assert_eq!(value(&registry, "dx.base"), SettingValue::Unsigned(4));
+}
+
+#[test]
 fn a_write_whose_line_leaves_did_not_take() {
     // A count of 6 passes the check of its admission, the base still at 4; resolved, the base
     // is 12, over the top: the line written leaves, and the write answers the refusal, never

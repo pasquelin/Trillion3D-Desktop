@@ -1525,3 +1525,46 @@ fn a_file_that_goes_is_judged() {
     );
     assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
 }
+
+#[test]
+fn a_dry_run_of_a_common_value_is_judged_in_each_world() {
+    // The scene of `main` holds a high bound of 1.5; a common low bound of 1.8 passes the
+    // common pair (under 2) but not that of `main`. The series judges it in each world that
+    // holds a copy of the pair, and refuses it; its dry run answers the same, outside the task
+    // and inside a pass (`docs/design/reglages.md`, amendment 19, point 58 (b)).
+    let mut registry = freeze(judged_builder());
+    let probe = registry.decl_index().clone();
+    let main = TrackId::from_raw(0);
+    let lines = [("lane.high", SettingValue::Float(1.5))];
+    let born = registry.track_born(
+        main,
+        Some(name_key("main")),
+        Some(*prepared(scene(&probe, main, &lines))),
+    );
+    assert!(born.refused().is_empty(), "{:?}", born.refused());
+    for tried in crate::dry_runs(
+        &mut registry,
+        Source::Session,
+        "lane.low",
+        SettingValue::Float(1.8),
+    ) {
+        let Err(t3dd_settings::Refusal::InvalidCombination { error }) = tried else {
+            panic!("refused in main: {tried:?}");
+        };
+        assert!(error.settings.contains(&"lane.low"), "{error:?}");
+    }
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![set("lane.low", SettingValue::Float(1.8))],
+        0,
+    );
+    assert!(
+        matches!(
+            &replies[..],
+            [ReplyOutcome::Written(Err(
+                t3dd_settings::Refusal::Judged { .. }
+            ))]
+        ),
+        "the write is refused as its dry run: {replies:?}"
+    );
+}
