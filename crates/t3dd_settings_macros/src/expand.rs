@@ -876,24 +876,28 @@ enum NameForm {
 /// The checks that each segment of a dotted `text` follows the grammar of a name, besides what
 /// its `form` admits.
 fn name_checks(text: &LitStr, form: NameForm, refusal: &str) -> TokenStream {
-    let r = reflect_crate();
     let value = text.value();
     // A name per key reaches here with one `*` at most, a whole segment: more is refused at
     // the expansion (`check_field`).
-    let segments: Vec<&str> = match form {
-        NameForm::Plain => value.split('.').collect(),
-        NameForm::Family => without_key_segment(&value)
-            .unwrap_or(&value)
-            .split('.')
-            .collect(),
-        NameForm::PerKey => cut_name(&value).words,
-    };
-    let condition = segments
-        .iter()
+    let condition = match form {
+        NameForm::Plain => segments_condition(value.split('.')),
+        NameForm::Family => {
+            segments_condition(without_key_segment(&value).unwrap_or(&value).split('.'))
+        }
+        NameForm::PerKey => segments_condition(cut_name(&value).words),
+    }
+    .unwrap_or_else(|| quote!(false));
+    check_at(text.span(), &condition, refusal)
+}
+
+/// The condition that each of `segments` follows the grammar of a name; none without a
+/// segment.
+fn segments_condition<S: ToTokens>(segments: impl IntoIterator<Item = S>) -> Option<TokenStream> {
+    let r = reflect_crate();
+    segments
+        .into_iter()
         .map(|segment| quote!(#r::derive_support::is_name_segment(#segment)))
         .reduce(|all, one| quote!(#all && #one))
-        .unwrap_or_else(|| quote!(false));
-    check_at(text.span(), &condition, refusal)
 }
 
 /// The check that `text`, a name of one segment, follows the grammar of a name whole: a dot
@@ -1859,30 +1863,24 @@ fn compile_checks(
 /// its rule reads, what it rebuilds, its former names, its replacement, what it selects, what
 /// it reloads.
 fn text_checks(field: &SettingField, (domain, owner): (&str, &Ident)) -> TokenStream {
-    let r = reflect_crate();
     let name = &field.name;
     let attrs = &field.attrs;
     let mut checks = TokenStream::new();
     // A name written by `name = "…"` (accepted: a setting per key): what it writes between the
     // domain and the field, which the checks of both do not read.
-    if let Some(written) = &attrs.name {
-        let middle = field
-            .middle
-            .iter()
-            .map(|segment| quote!(#r::derive_support::is_name_segment(#segment)))
-            .reduce(|all, one| quote!(#all && #one));
-        if let Some(condition) = middle {
-            checks.extend(check_at(
-                written.span(),
-                &condition,
-                &format!(
-                    "the name `{name}` of the setting per key `{field}` of `{owner}` is outside \
-                     the grammar of names: segments `[a-z][a-z0-9_]*` joined by dots, and one \
-                     `*`, e.g. `{domain}.{KEY_SEGMENT}.{field}`",
-                    field = field.field_name
-                ),
-            ));
-        }
+    if let Some(written) = &attrs.name
+        && let Some(condition) = segments_condition(&field.middle)
+    {
+        checks.extend(check_at(
+            written.span(),
+            &condition,
+            &format!(
+                "the name `{name}` of the setting per key `{field}` of `{owner}` is outside the \
+                 grammar of names: segments `[a-z][a-z0-9_]*` joined by dots, and one `*`, e.g. \
+                 `{domain}.{KEY_SEGMENT}.{field}`",
+                field = field.field_name
+            ),
+        ));
     }
     let mut segment = |text: &LitStr, what: &str| {
         checks.extend(segment_check(

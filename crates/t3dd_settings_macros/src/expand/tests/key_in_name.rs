@@ -250,7 +250,10 @@ fn a_rule_reads_the_keys_of_a_name_by_its_prefix_only() -> Result<(), String> {
     let reading = |read: &str| {
         written(&budgets(
             &parse_quote!(KeyedSetting<u32>),
-            &quote::quote!(default = derived(budget_rule, reads = [#read]), keys = "frame_families"),
+            &quote::quote!(
+                default = derived(budget_rule, reads = [#read]),
+                keys = "frame_families"
+            ),
         ))
     };
     // A family by its prefix, its `*` last: it reads every name under the prefix, the keys
