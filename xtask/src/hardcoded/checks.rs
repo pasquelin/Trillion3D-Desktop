@@ -15,7 +15,8 @@ use syn::{
     ItemStruct, Lit, Macro, Meta, Token,
 };
 
-use super::reader::test_only;
+use super::PATH_SEPARATOR;
+use super::reader::{last_name, test_only};
 
 /// The attribute of the derivation that declares a set of settings.
 const SETTINGS_ATTRIBUTE: &str = "settings";
@@ -34,9 +35,6 @@ const RENAME_ARGUMENT: &str = "rename";
 
 /// What joins the domain of a set and the name of one of its settings, in a key.
 const KEY_SEPARATOR: &str = ".";
-
-/// What separates the parts of a path of Rust, as a path is written back.
-const PATH_SEPARATOR: &str = "::";
 
 /// A set of settings with a check.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,11 +154,7 @@ fn text_argument(arguments: &Punctuated<Meta, Token![,]>, name: &str) -> Option<
 fn path_argument(arguments: &Punctuated<Meta, Token![,]>, name: &str) -> Option<String> {
     arguments.iter().find_map(|argument| match argument {
         Meta::NameValue(pair) if pair.path.is_ident(name) => match &pair.value {
-            Expr::Path(path) => path
-                .path
-                .segments
-                .last()
-                .map(|segment| segment.ident.to_string()),
+            Expr::Path(path) => last_name(&path.path),
             _ => None,
         },
         _ => None,
@@ -289,9 +283,9 @@ impl<'ast> Visit<'ast> for BodyReader {
 
     fn visit_expr_call(&mut self, call: &'ast ExprCall) {
         if let Expr::Path(function) = &*call.func
-            && let Some(last) = function.path.segments.last()
+            && let Some(last) = last_name(&function.path)
         {
-            self.calls.push(last.ident.to_string());
+            self.calls.push(last);
         }
         visit::visit_expr_call(self, call);
     }

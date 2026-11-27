@@ -40,8 +40,10 @@ use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{
     Attribute, BinOp, Expr, ExprLit, ImplItem, Item, Lit, Macro, Meta, Pat, Token, TraitItem, Type,
-    TypeArray, UnOp, Visibility,
+    TypeArray, UnOp,
 };
+
+use crate::math_api::public;
 
 /// A literal in the position of an expression, not admitted.
 pub const LITERAL_IN_EXPRESSION: &str = "literal-in-expression";
@@ -132,7 +134,8 @@ pub struct Refused {
     /// The literal as written, its sign with it.
     pub literal: String,
     /// The reason: [`LITERAL_IN_EXPRESSION`], [`LITERAL_ARRAY_LENGTH`],
-    /// [`FIXED_CONSTANT_WITHOUT_KIND`] or [`SETTING_CONSTANT_NOT_PUBLIC`].
+    /// [`FIXED_CONSTANT_WITHOUT_KIND`], [`SETTING_CONSTANT_NOT_PUBLIC`] or
+    /// [`CONSTANT_WITHOUT_PHRASE`].
     pub reason: &'static str,
 }
 
@@ -406,7 +409,7 @@ pub fn justified(attrs: &[Attribute]) -> bool {
 /// What the documentation of `attrs` says of a constant of a setting: its kind and its key,
 /// when it starts with `Setting default (<key>):` or `Setting bound (<key>):` and the key is a
 /// name of a setting (lower-case words separated by dots, a `*` for a setting per key).
-pub fn setting_constant(attrs: &[Attribute]) -> Option<(SettingConstantKind, String)> {
+fn setting_constant(attrs: &[Attribute]) -> Option<(SettingConstantKind, String)> {
     let text = documentation(attrs);
     let text = text.trim_start();
     let (kind, rest) = [
@@ -448,19 +451,15 @@ fn path_attribute(attrs: &[Attribute]) -> Option<String> {
     })
 }
 
-/// Whether `visibility` makes an item public to other crates.
-fn public(visibility: &Visibility) -> bool {
-    matches!(visibility, Visibility::Public(_))
+/// The name of the last segment of `path`: `Budget` of `crate::alloc::Budget`.
+pub fn last_name(path: &syn::Path) -> Option<String> {
+    path.segments.last().map(|segment| segment.ident.to_string())
 }
 
 /// The name of the type `ty`, for the path of a constant of its `impl`.
 fn type_name(ty: &Type) -> Option<String> {
     match ty {
-        Type::Path(path) => path
-            .path
-            .segments
-            .last()
-            .map(|segment| segment.ident.to_string()),
+        Type::Path(path) => last_name(&path.path),
         _ => None,
     }
 }
@@ -468,11 +467,7 @@ fn type_name(ty: &Type) -> Option<String> {
 /// The name of the last segment of the function an expression calls.
 fn called_name(func: &Expr) -> Option<String> {
     match func {
-        Expr::Path(path) => path
-            .path
-            .segments
-            .last()
-            .map(|segment| segment.ident.to_string()),
+        Expr::Path(path) => last_name(&path.path),
         _ => None,
     }
 }
@@ -566,18 +561,17 @@ fn rule_bodies(tokens: TokenStream) -> Option<Vec<TokenStream>> {
 }
 
 impl Reader<'_> {
-    /// Notes the literal `lit`, of value `value` and written `text`, in the position `reason`
-    /// says, unless the list admits it or a justified constant holds it.
-    fn note(&mut self, lit: &Lit, value: Option<i128>, text: String, reason: &'static str) {
-        let admitted = self.admits(value);
+    /// Notes the literal `lit`, of value `value` and written after a minus when `negative`, in
+    /// the position `reason` says, unless the list admits it or a justified constant holds it.
+    fn note(&mut self, lit: &Lit, value: Option<i128>, negative: bool, reason: &'static str) {
         let reason = match self.constant {
-            _ if admitted => return,
+            _ if self.admits(value) => return,
             Constant::Fixed => return,
             Constant::Unjustified => FIXED_CONSTANT_WITHOUT_KIND,
             Constant::NotPublic => SETTING_CONSTANT_NOT_PUBLIC,
             Constant::Outside => reason,
         };
-        self.refuse(lit, text, reason);
+        self.refuse(lit, negative, reason);
     }
 
     /// Whether the list admits the value `value`.
@@ -589,13 +583,15 @@ impl Reader<'_> {
         })
     }
 
-    /// Refuses `lit`, written `text`, for `reason`, whatever the list admits.
-    fn refuse(&mut self, lit: &Lit, text: String, reason: &'static str) {
+    /// Refuses `lit`, written after a minus when `negative`, for `reason`, whatever the list
+    /// admits. Its text is written here only: an admitted literal costs no text.
+    fn refuse(&mut self, lit: &Lit, negative: bool, reason: &'static str) {
         let start = lit.span().start();
+        let sign = if negative { "-" } else { "" };
         self.read.refused.push(Refused {
             line: start.line,
             column: start.column + 1,
-            literal: text,
+            literal: format!("{sign}{}", written(lit)),
             reason,
         });
     }
@@ -603,7 +599,7 @@ impl Reader<'_> {
     /// Notes `lit` if it is numeric, as itself.
     fn literal(&mut self, lit: &Lit, reason: &'static str) {
         if numeric(lit) {
-            self.note(lit, whole_value(lit), written(lit), reason);
+            self.note(lit, whole_value(lit), false, reason);
         }
     }
 
@@ -665,14 +661,9 @@ impl Reader<'_> {
                 if let Some((lit, value)) = item.single
                     && self.admits(value)
                 {
-                    let sign = if value.is_some_and(i128::is_negative) {
-                        "-"
-                    } else {
-                        ""
-                    };
                     self.refuse(
                         lit,
-                        format!("{sign}{}", written(lit)),
+                        value.is_some_and(i128::is_negative),
                         CONSTANT_WITHOUT_PHRASE,
                     );
                 }
@@ -762,12 +753,7 @@ impl Reader<'_> {
             }
             return;
         }
-        let name = mac
-            .path
-            .segments
-            .last()
-            .map(|segment| segment.ident.to_string())
-            .unwrap_or_default();
+        let name = last_name(&mac.path).unwrap_or_default();
         if PATTERN_MACROS.contains(&name.as_str()) {
             match mac.parse_body_with(pattern_macro) {
                 Ok(expressions) => {
@@ -946,8 +932,7 @@ impl<'ast> Visit<'ast> for Reader<'_> {
         match expr {
             Expr::Unary(unary) if matches!(unary.op, UnOp::Neg(_)) => match &*unary.expr {
                 Expr::Lit(ExprLit { lit, .. }) if numeric(lit) => {
-                    let text = format!("-{}", written(lit));
-                    self.note(lit, negated(whole_value(lit)), text, LITERAL_IN_EXPRESSION);
+                    self.note(lit, negated(whole_value(lit)), true, LITERAL_IN_EXPRESSION);
                 }
                 _ => visit::visit_expr(self, expr),
             },
