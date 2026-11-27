@@ -2223,6 +2223,26 @@ mod tests {
         }
     }
 
+    /// A scheduler of `config` with one worker of service, on four fast cores, and the place
+    /// of that worker.
+    fn one_worker_of_service(mut config: SchedulerConfig) -> (Scheduler, usize) {
+        config.service_workers = Count::Set(1);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
+            panic!("no topology");
+        };
+        let scheduler = match Scheduler::start(&config, &topology) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        let shared = &scheduler.shared;
+        let Some(place) = (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
+        else {
+            panic!("no worker of service");
+        };
+        (scheduler, place)
+    }
+
     /// A worker of service alone — nobody else takes the work of its band — brought to its
     /// point of the tests and held there, at rest; then `meanwhile` gives it something to do
     /// (a sink, a task), and the stop: it returns at once and counts the worker; let go, the
@@ -2234,21 +2254,9 @@ mod tests {
     /// threads lets it pass the point unheld after the ask.
     fn stopped_while_held_at_rest(meanwhile: impl FnOnce(&Scheduler)) {
         let mut config = alone();
-        config.service_workers = Count::Set(1);
         config.initial_frame_period = Some(IMAGE_PERIOD);
-        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start(&config, &topology) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, place) = one_worker_of_service(config);
         let shared = Arc::clone(&scheduler.shared);
-        let Some(place) = (0..shared.worker_places)
-            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
-        else {
-            panic!("no worker of service");
-        };
         let slot = &shared.slots[place];
         slot.state.hold_at_rest.store(true, Ordering::Release);
         assert!(
@@ -2326,21 +2334,8 @@ mod tests {
     /// was due, sees the stop as it goes back to work, and leaves without firing the timer.
     #[test]
     fn a_timer_due_at_the_stop_never_fires_after_it() {
-        let mut config = alone();
-        config.service_workers = Count::Set(1);
-        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start(&config, &topology) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, place) = one_worker_of_service(alone());
         let shared = Arc::clone(&scheduler.shared);
-        let Some(place) = (0..shared.worker_places)
-            .find(|place| shared.slots[*place].occupant() == Occupant::ServiceWorker)
-        else {
-            panic!("no worker of service");
-        };
         let slot = &shared.slots[place];
         slot.state.hold_after_sleep.store(true, Ordering::Release);
         // Due now, without tolerance: the worker, the keeper of time, sleeps to it at once,
