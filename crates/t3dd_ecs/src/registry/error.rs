@@ -290,8 +290,9 @@ impl CellKeyPart {
     }
 }
 
-/// A bound of the range of a setting, in a refusal: a real compared by its bits, so that a
-/// refusal stays comparable whole (`Eq`); the bounds of a declaration are never not a number.
+/// A value in a refusal of a range: the value received or a bound of the range. A real compared
+/// by its bits, so that a refusal stays comparable whole (`Eq`), a value received that is not a
+/// number included.
 #[derive(Clone, Copy, Debug)]
 pub struct BoundValue(pub f64);
 
@@ -760,7 +761,7 @@ impl fmt::Display for EcsError {
                 max,
             } => write!(
                 f,
-                "the setting `{setting}` takes a value from {min} to {max}, not {value}: refused, the world left as it was"
+                "the value {value} given for `{setting}` is out of the range admitted for it here, from {min} to {max} (the range of the setting, or of a request of a reader of the log): refused, the world left as it was"
             ),
             Self::AuthorityWhileBound => f.write_str(
                 "the mode of authority does not change while a graph is bound to the world: release the graph, set the mode, then prepare the world for a graph built again",

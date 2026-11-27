@@ -827,9 +827,12 @@ impl World {
                     cells,
                     &self.rules,
                     &mut change,
-                    entity,
-                    location,
-                    key,
+                    Given {
+                        entity,
+                        location,
+                        key,
+                        decl,
+                    },
                     source,
                 )?,
             };
@@ -1400,16 +1403,25 @@ impl World {
         // At the next step: a batch of the game is cut at the same steps everywhere.
         taken.world_batch_rows_per_step = self.rules.world_batch_rows_per_step;
         taken.world_batch_bytes_per_step = self.rules.world_batch_bytes_per_step;
-        // First, what may fail: the room of the log, the world left whole; then the size of a
-        // chunk, resolved once for the archetypes made from now on, when its rule moves. The
-        // rule reads the size given (`ecs.chunk.target_bytes`), `ecs.chunk.l1_fraction` and
-        // `ecs.chunk.unread_l1d_bytes`, all three of the moment « new archetypes », and the
-        // facts of the machine (its first-level cache and its page): a change of one of them is
-        // a change of that moment or of the facts.
+        // First, what may fail, before anything moves: the graph of the archetypes borrowed,
+        // when the size of a chunk is to be resolved again, then the room of the log; the world
+        // is left whole on a refusal of either. The size of a chunk is resolved once for the
+        // archetypes made from now on, when its rule moves. The rule reads the size given
+        // (`ecs.chunk.target_bytes`), `ecs.chunk.l1_fraction` and `ecs.chunk.unread_l1d_bytes`,
+        // all three of the moment « new archetypes », and the facts of the machine (its
+        // first-level cache and its page): a change of one of them is a change of that moment
+        // or of the facts.
+        let resolve = !applied.new_archetypes.is_empty() || applied.now.contains(RuleField::Facts);
+        let mut graph = if resolve {
+            Some(self.cells.archetypes_mut()?)
+        } else {
+            None
+        };
         self.follow_log_window(&taken)?;
-        if !applied.new_archetypes.is_empty() || applied.now.contains(RuleField::Facts) {
-            self.cells.archetypes_mut()?.take_chunk_target(&taken);
+        if let Some(graph) = graph.as_mut() {
+            graph.take_chunk_target(&taken);
         }
+        drop(graph);
         // The mode of authority, while a graph is bound, waits: the graph was built for the
         // mode it binds with; with none bound, `taken` carries the new one.
         if self.graph_bound() {
@@ -1811,12 +1823,15 @@ fn insert_dense(
     cells: &WorldCells,
     rules: &EcsRules,
     change: &mut Change<'_>,
-    entity: EntityHandle,
-    location: Location,
-    key: ComponentKey,
+    given: Given<'_>,
     source: BundleValue<'_>,
 ) -> Result<bool, EcsError> {
-    let decl = cells.types.decl(key)?;
+    let Given {
+        entity,
+        location,
+        key,
+        decl,
+    } = given;
     let mut graph = cells.archetypes_mut()?;
     let has_store = change.has_store(key);
     let had = graph.get(location.archetype)?.has(key);
@@ -1840,6 +1855,16 @@ fn insert_dense(
         change.unstage(key)?;
     }
     placed
+}
+
+/// What `insert` already read of the component it gives: the entity, where it lives, the type
+/// and its declaration, read once.
+#[derive(Clone, Copy)]
+struct Given<'a> {
+    entity: EntityHandle,
+    location: Location,
+    key: ComponentKey,
+    decl: &'a ComponentDecl,
 }
 
 /// What `insert_dense` read of one insertion.

@@ -358,7 +358,8 @@ pub struct EcsArchetypeSettings {
     /// The threshold of the fragmentation of the archetypes: the share of the bytes of the
     /// chunks that hold rows that the rows left empty in their last chunks may take. Past it,
     /// and with at least `ecs.archetype.warn_tail_min_bytes` left empty, at the close of a step,
-    /// the journal says it once (`ecs.archetype_tail_fragmented`), in one line: the
+    /// the journal says it once per crossing upward (`ecs.archetype_tail_fragmented`), in one
+    /// line: the
     /// fragmentation then costs as much as that share of memory more to walk.
     #[reflect(range(0.05..=1.0), unit = "ratio")]
     #[setting(default = 0.25, machine = none,
@@ -621,7 +622,7 @@ mod tests {
     use t3dd_settings::{
         Address, CpuLevel, DefaultRule, EntryValue, FactSet, FactValue, FileLayer, FileOrigin,
         FilePosition, Lookup, ParsedSettingsFile, SettingRef, SettingsBuilder, SettingsError,
-        SettingsRegistry,
+        SettingsPublisher, SettingsRegistry,
     };
 
     use t3dd_base::NanoDuration;
@@ -1715,8 +1716,6 @@ mod tests {
         Ok(())
     }
 
-    /// Rules and facts given inside a step are refused, and change nothing: they are calls of
-    /// the boundary, and the room of the log never grows in a step (amendment 25 point 34 (a)).
     /// A size of a chunk left to the rule is resolved again when an input of the rule moves:
     /// `ecs.chunk.l1_fraction`, `ecs.chunk.unread_l1d_bytes` (the cache unknown), and the facts
     /// of the machine; a new archetype takes it (amendment 25 point 34 (e)).
@@ -1840,6 +1839,8 @@ mod tests {
         Ok(())
     }
 
+    /// Rules and facts given inside a step are refused, and change nothing: they are calls of
+    /// the boundary, and the room of the log never grows in a step (amendment 25 point 34 (a)).
     #[test]
     fn rules_given_inside_a_step_are_refused() -> Outcome {
         let made = EcsSettings::default();
@@ -1888,6 +1889,125 @@ mod tests {
         assert_eq!(status.authority_check_waiting, None);
         assert!(status.rules_waiting.is_empty());
         assert_eq!(world.authority_check(), AuthorityCheck::Off);
+        Ok(())
+    }
+
+    /// Rules refused because the graph of the archetypes is borrowed elsewhere leave the world
+    /// whole, the room of its log included: the graph is borrowed before the room moves.
+    #[test]
+    fn a_refusal_leaves_the_room_of_the_log_as_it_was() -> Outcome {
+        let made = EcsSettings::default();
+        let mut world = world_of(&made)?;
+        let held = world.cells.log.shared()?.held();
+        let before = *world.rules();
+        let mut running = made.clone();
+        running.chunk.target_bytes *= 2;
+        running.log.retained_ticks = Some(world.log_window.saturating_mul(8));
+        let rules = EcsRules::from_settings(&running, facts());
+        let cells = world.cells.clone();
+        let borrowed = cells.archetypes()?;
+        assert_eq!(world.apply_rules(&rules).err(), Some(EcsError::Busy));
+        drop(borrowed);
+        assert_eq!(*world.rules(), before);
+        assert_eq!(world.cells.log.shared()?.held(), held);
+        Ok(())
+    }
+
+    /// `ecs.log.retained_backlog_factor` alone, while the world runs: the window `auto` of the
+    /// log follows it at once (amendment 25 point 2).
+    #[test]
+    fn the_backlog_factor_alone_moves_the_window_while_running() -> Outcome {
+        let made = EcsSettings::default();
+        let mut world = world_of(&made)?;
+        assert_eq!(world.rules().log_retained_ticks, None);
+        let before = world.log_window;
+        let mut running = made.clone();
+        running.log.retained_backlog_factor = made.log.retained_backlog_factor.saturating_add(1);
+        let rules = EcsRules::from_settings(&running, facts());
+        let applied = world.apply_rules(&rules)?;
+        assert!(applied.now.contains(RuleField::LogRetainedBacklogFactor));
+        let window = rules
+            .facts
+            .max_backlog_ticks
+            .saturating_mul(running.log.retained_backlog_factor);
+        assert_eq!(world.log_window, window);
+        assert_ne!(world.log_window, before);
+        Ok(())
+    }
+
+    /// The delta of a project file of `values` swapped into `registry`, for `track`; `held` the
+    /// source the registry holds, the new one after.
+    fn swapped_delta(
+        registry: &mut SettingsRegistry,
+        held: &mut t3dd_settings::SourceSnapshot,
+        track: t3dd_base::TrackId,
+        values: &[(&str, SettingValue)],
+    ) -> Result<t3dd_settings::TrackDelta, Box<dyn std::error::Error>> {
+        let path = "settings/project.toml";
+        let mut parsed = ParsedSettingsFile::new(FileOrigin {
+            layer: FileLayer::Project,
+            path: Box::from(path),
+            content: ContentHash::of(format!("{values:?}").as_bytes()),
+        });
+        for (line, (name, value)) in (1..).zip(values) {
+            parsed.push_value(
+                registry.decl_index(),
+                name,
+                EntryValue::Value(value.clone()),
+                FilePosition { line, column: 1 },
+            );
+        }
+        let prepared = t3dd_settings::prepare_source(held, parsed);
+        *held = prepared.snapshot.clone();
+        let mut batch = t3dd_settings::SettingsBatch::new();
+        batch.push(
+            1,
+            t3dd_settings::SettingsEntry::SwapSource(Box::new(prepared)),
+        );
+        let mut out = t3dd_settings::VersionOut::new();
+        let mut version = registry
+            .apply_batch(&mut batch, &mut out)
+            .ok_or_else(|| format!("no version: {:?}", out.replies))?;
+        Ok(version
+            .take_delta(t3dd_settings::PublishTarget::Track(track))
+            .ok_or("no delta")?)
+    }
+
+    /// A change of a set `ecs.*` from the registry to the world, whole, through `apply_delta`:
+    /// the copies written, the rules drawn from them and applied. Past the first, a delta that
+    /// does not grow the window of the log allocates nothing (amendment 25 points 2 and 34).
+    #[test]
+    fn a_delta_of_the_settings_of_the_world_allocates_nothing() -> Outcome {
+        let mut registry = registry(FactSet::new())?;
+        let track = t3dd_base::TrackId::from_raw(0);
+        let mut world = world_of(&EcsSettings::default())?;
+        world.install_settings(registry.track_born(track, None, None))?;
+        let mut held = t3dd_settings::SourceSnapshot::default();
+        let spare = |count: u32| {
+            [(
+                "ecs.chunk.spare_per_column",
+                SettingValue::Unsigned(u64::from(count)),
+            )]
+        };
+        let counts = [2_u32, 3, 2, 3, 2];
+        let mut deltas = Vec::new();
+        for count in counts {
+            deltas.push((
+                count,
+                swapped_delta(&mut registry, &mut held, track, &spare(count))?,
+            ));
+        }
+        let mut allocations = Vec::new();
+        for (count, mut delta) in deltas {
+            let counted = allocation_counter::measure(|| world.apply_delta(&mut delta));
+            allocations.push(counted.count_total);
+            // The delta reached the rules: nothing allocated is not nothing done.
+            assert_eq!(world.rules().chunk_spare_per_column, count);
+        }
+        assert!(
+            allocations.iter().skip(1).all(|count| *count == 0),
+            "{allocations:?}"
+        );
         Ok(())
     }
 

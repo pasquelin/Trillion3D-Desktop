@@ -286,10 +286,11 @@ impl TestWorld {
     /// Sets the mode of authority of the world as a host does (docs/design/ecs.md amendment 25
     /// point 32 (b)): the nodes of the systems kept, bound to the world, are let go first, the
     /// mode set (`World::set_authority_check`, refused while a graph is bound), then every
-    /// system kept built again for it, or, refused, for the mode the world keeps. The same mode
-    /// changes nothing.
+    /// system kept built again for it, or, refused, for the mode the world keeps. The mode the
+    /// world is in changes nothing, unless a mode received through the rules waits: set, the
+    /// mode replaces it, as on the world.
     pub fn set_authority_check(&mut self, mode: AuthorityCheck) -> Result<(), EcsError> {
-        if self.world.authority_check() == mode {
+        if self.world.authority_check() == mode && self.world.authority_check_waiting().is_none() {
             return Ok(());
         }
         for kept in &mut self.kept {
@@ -385,6 +386,28 @@ mod tests {
         world.run(&BEAT)?;
         assert_eq!(BEATS.load(Ordering::Relaxed), before + 1);
         assert_eq!(world.left_out().count(), 0);
+        Ok(())
+    }
+
+    /// The mode the bench is in, set while a mode received through the rules waits, replaces
+    /// that mode, as on the world: nothing waits any more (amendment 25 point 34 (c)).
+    #[test]
+    fn the_current_mode_set_replaces_the_one_that_waits() -> Result<(), EcsError> {
+        let rules = EcsRules::with_rules(facts());
+        let mut world = TestWorld::new(&[], &[], &rules)?;
+        let bound = world.storage_binding()?.share();
+        world.apply_rules(&EcsRules {
+            authority_check: AuthorityCheck::Remote,
+            ..rules
+        })?;
+        assert_eq!(
+            world.authority_check_waiting(),
+            Some(AuthorityCheck::Remote)
+        );
+        drop(bound);
+        world.set_authority_check(AuthorityCheck::Off)?;
+        assert_eq!(world.authority_check_waiting(), None);
+        assert_eq!(world.authority_check(), AuthorityCheck::Off);
         Ok(())
     }
 }

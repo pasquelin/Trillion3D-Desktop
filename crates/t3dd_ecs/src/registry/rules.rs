@@ -401,24 +401,26 @@ pub(crate) fn chunk_target_bytes_rule(
 
 /// The rows of a chunk of an archetype whose dense row weighs `row_bytes`: the greatest power
 /// of two whose rows fit in `target_bytes`, between `min_rows` and `max_rows` (each rounded
-/// down to a power of two, at least one). A power of two, so that the chunk and the row are
-/// drawn from a row of the archetype by a shift and a mask; an archetype of markers only takes
-/// `max_rows`.
+/// down to a power of two, at least one: `power_of_two_at_or_below`), judged by the world
+/// (`EcsRules::check`: at least one, the fewest at most the most). A power of two, so that the
+/// chunk and the row are drawn from a row of the archetype by a shift and a mask; an archetype
+/// of markers only takes `max_rows`.
 pub(crate) fn rows_per_chunk_rule(
     target_bytes: u32,
     row_bytes: usize,
     min_rows: u32,
     max_rows: u32,
 ) -> u32 {
-    let floor = power_of_two_at_or_below(min_rows.max(1));
-    let ceiling = power_of_two_at_or_below(max_rows.max(floor));
+    let floor = power_of_two_at_or_below(min_rows);
+    let ceiling = power_of_two_at_or_below(max_rows);
     let fitting = match u32::try_from(row_bytes) {
         Ok(0) => ceiling,
-        Ok(bytes) => power_of_two_at_or_below((target_bytes / bytes).max(1)),
+        Ok(bytes) => power_of_two_at_or_below(target_bytes / bytes),
         // A row larger than any chunk: the fewest rows.
         Err(_) => floor,
     };
-    fitting.clamp(floor, ceiling)
+    // The floor first, then the ceiling: never a panic, whatever a caller passes.
+    fitting.max(floor).min(ceiling)
 }
 
 /// The greatest power of two at or below `value` (at least one).

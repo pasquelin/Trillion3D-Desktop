@@ -264,11 +264,13 @@ system is left out, without any node of system, is refused all the same.
 To change the mode, release the graph bound to the world first: `World::set_authority_check`
 is refused while a graph is bound (`ecs.binding_open`). Then set the mode, build the graph
 again and prepare the world for it. A mode received through the settings
-(`ecs.authority.check`) while a graph is bound waits, shown by `world.status`
-(`rules_waiting`): the world takes it at the next application of its rules made with no graph
-bound (`World::apply_rules`). A `TestWorld` does all this for you: when its mode changes, it
-lets go of the nodes it keeps bound, then builds its systems again, each then running as at
-its first run.
+(`ecs.authority.check`) while a graph is bound waits: `World::authority_check_waiting()` gives
+it, as does `world.status` (`authority_check_waiting`, `rules_waiting`). The world takes it at
+the next application of its rules made with no graph bound (`World::apply_rules`). A direct
+call to `World::set_authority_check`, with no graph bound, sets the mode at once and replaces
+the one that waits: the last call wins, until the next change of a set `ecs.*`, which brings
+back the mode of the settings. A `TestWorld` lets go of the nodes it keeps bound before it
+changes its mode, then builds its systems again, each then running as at its first run.
 
 ### Classes of state: `cosmetic` and `derived`
 
