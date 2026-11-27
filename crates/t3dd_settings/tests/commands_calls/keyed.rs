@@ -324,19 +324,37 @@ struct GaitSettings {
 
 #[test]
 fn keyed_default_out_of_bounds_is_refused_at_freeze() {
+    // Every refusal of the freeze says what the setting admits, by the text of the commands.
+    // A default of a key past its bounds, of another kind or past the choices of its setting:
+    // refused with the key and the module that gave it.
+    let past = SettingValue::Unsigned(u64::from(*LaneSettings::WEIGHT_RANGE.end()) + 1);
     // A rank past the choices of the pace: as many as it has variants.
     let past_choices =
         SettingValue::Choice(u16::try_from(Pace::TYPE_DESC.variants.len()).unwrap_or(u16::MAX));
     let refusals = [
         (
             &LANE_SET,
-            SettingValue::Unsigned(u64::MAX),
+            past.clone(),
             codes::OUT_OF_RANGE,
+            "the default the module `swift` gives the key `fast` of `lane.*.weight` is refused: \
+             setting.out_of_range: out of its bounds; it admits 1 to 50",
         ),
-        (&LANE_SET, SettingValue::Bool(true), codes::WRONG_TYPE),
-        (GaitSettings::DECL, past_choices, codes::NOT_IN_CHOICES),
+        (
+            &LANE_SET,
+            SettingValue::Bool(true),
+            codes::WRONG_TYPE,
+            "the default the module `swift` gives the key `fast` of `lane.*.weight` is refused: \
+             setting.wrong_type: a value of another kind; it holds u32, never converted",
+        ),
+        (
+            GaitSettings::DECL,
+            past_choices,
+            codes::NOT_IN_CHOICES,
+            "the default the module `swift` gives the key `fast` of `gait.pace.*` is refused: \
+             setting.not_in_choices: not one of its choices; setting.describe lists them",
+        ),
     ];
-    for (set, given, code) in refusals {
+    for (set, given, code, said) in refusals {
         let keys = [DeclaredKey::with_default(
             lane_key("fast"),
             swift(given.clone()),
@@ -356,29 +374,12 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
             "{error:?}"
         );
         assert_eq!(error.code(), Some(code), "{error}");
-        let message = error.to_string();
-        assert!(
-            message.contains("`swift`") && message.contains("`fast`"),
-            "{message}"
-        );
+        assert_eq!(error.to_string(), said);
     }
-    // Every refusal of the freeze says what the setting admits, by the text of the commands:
-    // a default of a key past its bounds or of another kind, a value of the command line past
-    // its bounds or beyond the limit a platform file gives the device.
-    let past = SettingValue::Unsigned(u64::from(*LaneSettings::WEIGHT_RANGE.end()) + 1);
-    let given = |value: SettingValue| [DeclaredKey::with_default(lane_key("fast"), swift(value))];
+    // A value of the command line past its bounds, or beyond the limit a platform file gives
+    // the device.
     let device = u64::from(FAST_LANE_WEIGHT);
     let refusals = [
-        (
-            freeze_lanes(&[&given(past.clone())], &[&LANE_SET]),
-            "the default the module `swift` gives the key `fast` of `lane.*.weight` is refused: \
-             setting.out_of_range: out of its bounds; it admits 1 to 50",
-        ),
-        (
-            freeze_lanes(&[&given(SettingValue::Bool(true))], &[&LANE_SET]),
-            "the default the module `swift` gives the key `fast` of `lane.*.weight` is refused: \
-             setting.wrong_type: a value of another kind; it holds u32, never converted",
-        ),
         (
             launch_lanes(
                 &[&lane_keys()],
@@ -388,7 +389,9 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
                     ..Launch::default()
                 },
             ),
-            "argument 1 refused: setting.out_of_range: out of its bounds; it admits 1 to 50",
+            String::from(
+                "argument 1 refused: setting.out_of_range: out of its bounds; it admits 1 to 50",
+            ),
         ),
         (
             launch_lanes(
@@ -399,15 +402,14 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
                     device_max: &[(SLOW, SettingValue::Unsigned(device))],
                 },
             ),
-            "argument 1 refused: setting.beyond_device_limit: beyond the limit of this device \
-             (- to 9); setting.platform.list says which file sets it",
+            String::from(
+                "argument 1 refused: setting.beyond_device_limit: beyond the limit of this \
+                 device (- to 9); setting.platform.list says which file sets it",
+            ),
         ),
     ];
     for (frozen, said) in refusals {
-        assert_eq!(
-            frozen.err().map(|error| error.to_string()).as_deref(),
-            Some(said)
-        );
+        assert_eq!(frozen.err().map(|error| error.to_string()), Some(said));
     }
 }
 
