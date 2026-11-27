@@ -17,9 +17,12 @@ Each topic of events is the resource `t3dd://events/<topic>`, for example
 - `resources/list` gives every topic, in the order of their names, by pages of
   `mcp.list_page_size`, with the name, the one-line summary and the type
   `application/json`.
-- `resources/read` gives one page of `event.read` of that topic, as JSON text: its events
-  (`seq`, `topic`, `track`, `tick`, `payload`), the number `last` to read after next time, and
-  its gaps. `t3dd://events/<topic>?after=<number>` reads the events after that number.
+- `resources/read` of `t3dd://events/<topic>` gives the **newest** events the topic keeps (at
+  most `event.read_limit`, in their order), as the JSON text of a page of `event.read`: its
+  events (`seq`, `topic`, `track`, `tick`, `payload`), and `last`, the number of the newest
+  event of the topic. `t3dd://events/<topic>?after=<number>` reads forward instead: the events
+  after that number, a page at a time, `last` the number to read after next time, with the
+  gaps of what the topic no longer keeps.
 - `resources/templates/list` answers an empty list: every topic is a resource of its own.
 
 A topic keeps its events while something in the engine reads it (the interface, a tool, or a
@@ -48,8 +51,9 @@ or a text).
 
 1. The first message is `notifications/subscriptions/acknowledged`: what the server accepted.
    A resource that is no topic, or a topic the host does not know, is left out of it.
-2. `notifications/resources/updated` with the `uri` of the resource, when its topic had events.
-   It carries the resource alone: read it again with `resources/read`.
+2. `notifications/resources/updated` with the `uri` of the resource, when its topic has new
+   events: published after the subscription opened, and after the newest you read or were
+   told. It carries the resource alone: read it again with `resources/read`.
 3. `notifications/resources/list_changed` (only if you asked `resourcesListChanged`) and
    `notifications/tools/list_changed` (only if you asked `toolsListChanged`), when the
    catalogue of the host changed.
@@ -59,7 +63,9 @@ The server sends nothing you did not ask for.
 **One notification waits per subscription and per topic.** Once a topic was told to a
 subscription, it is not told again until you read its resource: a topic that publishes a
 thousand times between two of your reads gives you one notification, and the server does not
-even read its events meanwhile. After your read, the next event after what you read is told.
+even read its events meanwhile. After your read, only an event published after the newest you
+read, or were told, is told: reading the resource again and again, with nothing published,
+gives no notification.
 
 To end a subscription, send `notifications/cancelled` with the identifier of the
 `subscriptions/listen` request: nothing of it is kept, and it gets no answer. When the server
@@ -67,8 +73,10 @@ closes (the end of its input), each open subscription is answered with a result
 `{"resultType": "complete"}` carrying its identifier. After a reconnection, listen again: the
 server keeps nothing.
 
-Over HTTP, which this server serves one exchange at a time, `subscriptions/listen` is refused
-(`-32601`): the resources are listed and read only.
+Over HTTP, which this server serves one exchange at a time, the three methods of a stream,
+`subscriptions/listen`, `resources/subscribe` and `resources/unsubscribe`, are refused
+(`-32601`), and `server/discover` announces neither `subscribe` nor `listChanged` for the
+resources: they are listed and read only.
 
 ## Subscribing at 2025-11-25
 
@@ -82,21 +90,28 @@ alone, with the same rule: one waits per resource until you read it.
 The server reads the events through the host with `event.read`, a command of observation, on
 a thread of its own: an event published by the engine never waits for the server nor for your
 client, and a topic nobody subscribed to costs nothing. One read watches every open
-subscription; it waits in the host up to `mcp.event_watch_ms`, and is made again at its end.
-A subscription opened, or a resource read, while that read waits is watched from its end.
+subscription; it waits in the host up to `mcp.event_watch_ms`. After a read that brought
+nothing, the next one starts `mcp.event_watch_ms` after the start of that one at the
+earliest, whatever the host does: a host that answers at once (it cannot keep a read waiting)
+is read once a period, never in a loop. A subscription opened, or a resource read, wakes the
+watch. A client that only listens to its stream, and sends nothing, is told within
+`mcp.event_watch_ms` of an event.
 
-A host that cannot keep a read waiting (it answers `pending` at once) is read at each of your
-requests instead: you are told at your next request.
+At rest, the watch costs one call of the host per period and per connection that has a
+subscription; nothing without a subscription.
 
-A change of the list of resources or tools is told while a read watches a topic, or at your
-next request.
+A change of the list of resources or tools is told when the server reads the catalogue again:
+at your next request, or after a read that watches. At `2026-07-28` it goes only on a stream
+that asked it (`resourcesListChanged`, `toolsListChanged`), after its acknowledgment, never
+outside a stream; at `2025-11-25`, `notifications/tools/list_changed` and
+`notifications/resources/list_changed` go on the connection.
 
 ## Settings
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
 | `mcp.event_read_ttl_ms` | 0 | how long a read of a topic stays fresh (`ttlMs`) |
-| `mcp.event_watch_ms` | 1000 | how long one read that watches waits for an event |
+| `mcp.event_watch_ms` | 1000 | the period of the watch: how long one read that watches waits for an event, and the least time between two reads when nothing comes |
 | `mcp.open_subscriptions` | 16 | the subscriptions a connection holds open at once; one more is refused |
 | `mcp.subscription_uris` | 64 | the resources one subscription names; more are refused |
 
@@ -104,5 +119,5 @@ A refusal past a bound is the error `-32602`, whose `data` names the code
 `command.limit_exceeded`, the setting and its value. These settings, like `mcp.exposure`,
 `mcp.pinned`, `mcp.domains`, `mcp.list_page_size`, `mcp.list_ttl_ms` and `mcp.text_mirror`,
 take effect while the session stays open. A new value of the first four makes a new list of
-tools: the next request tells it changed (`notifications/tools/list_changed`), and a cursor of
-the list before is refused (`-32602`): list again from the start.
+tools: it is told changed (`notifications/tools/list_changed`, as above), and a cursor of the
+list before is refused (`-32602`): list again from the start.
