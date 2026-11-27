@@ -986,7 +986,7 @@ pub(crate) fn fact_list(service: &SettingsService) -> FactList {
             let known = crate::fact::known_fact(name);
             FactRow {
                 name: String::from(name),
-                value: value.to_string(),
+                value: crate::file::fact_text(value),
                 provider: known.map_or_else(String::new, |fact| String::from(fact.provider)),
                 changes: known.is_some_and(|fact| fact.changes),
                 simulated: service

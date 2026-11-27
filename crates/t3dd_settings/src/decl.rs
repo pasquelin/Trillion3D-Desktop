@@ -440,7 +440,9 @@ pub trait SettingSetValue: Reflect {
     fn texts(&self) -> &'static [SettingTexts] {
         &[]
     }
-    /// The value of the setting at `field`.
+    /// The value of the setting at `field`, owned: a text or a list is copied. A check of a
+    /// set that reads a text or a list reads it in place, by `t3dd_reflect::value_as` on its
+    /// set, never by this copy, which a check of a set would make and free at each judgment.
     fn read(&self, field: FieldIndex) -> SettingValue;
     /// Writes `value` into the setting at `field`; never converts. Refused, the field is left
     /// as it was.
