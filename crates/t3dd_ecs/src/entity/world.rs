@@ -45,7 +45,10 @@ use crate::identity::WorldSeed;
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
 use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE};
-use crate::registry::decl::{BundleValue, Component, ComponentDecl, OnTargetDestroyed, Storage};
+use crate::registry::decl::{
+    BundleValue, COMPANION_IN_ARCHETYPE, Component, ComponentDecl, OnTargetDestroyed, Storage,
+    refuse_write_in_place,
+};
 use crate::registry::error::{BorrowNow, EcsError, codes};
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::{EcsRules, RuleField, RuleFields, RulesApplied};
@@ -70,9 +73,8 @@ pub const ENTITIES_ACCOUNT: &str = "ecs.entities";
 type SocleKeeper = fn(&mut World) -> Result<(), EcsError>;
 
 /// The keepers of the modules of the socle, run in this order by the creation of every world
-/// (docs/design/ecs.md amendment 27 point 6): the hierarchy joins them once its module is in
-/// the crate (`World::keep_hierarchy`, which places the table of the hierarchy and its keeper
-/// and applies `ecs.spatial.*` once), after the observers the world has none of yet.
+/// (docs/design/ecs.md amendment 27 point 6), after the observers the world has none of yet:
+/// each places what its module keeps in every world. None in this build.
 const SOCLE_KEEPERS: [SocleKeeper; 0] = [];
 
 /// The counter of the identities of the worlds of the process: the only counter of the
@@ -504,7 +506,7 @@ impl World {
                 Some(_) if !decl.in_archetype() => {
                     return Err(EcsError::DeclarationRefused {
                         ty: decl.desc.stable_name,
-                        reason: "a type with a companion lives in the archetype: dense, not a link",
+                        reason: COMPANION_IN_ARCHETYPE,
                     });
                 }
                 Some(companion) => Some(types.key_of_decl(companion).ok_or(
@@ -3336,12 +3338,7 @@ impl StoreRead<'_> {
         block: BlockIndex,
         version: WorldVersion,
     ) -> Result<BlockWrite<'_, T>, EcsError> {
-        const {
-            assert!(
-                !T::DECL.replace_recorded,
-                "the type is `replace_recorded`: it changes only through an application, never written in place; give its new value by the deferred writer (`insert`), by `World::insert_now`, or, for a parent, by `set_parent`"
-            );
-        }
+        const { refuse_write_in_place(T::DECL) }
         self.check::<T>()?;
         if self.indexed {
             return Err(EcsError::WrongType);

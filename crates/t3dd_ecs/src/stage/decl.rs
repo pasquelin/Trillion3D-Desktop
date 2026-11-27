@@ -165,7 +165,7 @@ const PASSES_ON_EXCLUSIVE: &str = "an exclusive system is a barrier, one node: n
 const PASSES_IN_FAMILY: &str = "a member of a family is cut by the passes of its family, with their budget: never in passes of its own; take it out of the family, or take `passes` off";
 
 /// What `ecs.passes_refused` says of a key that breaks the grammar.
-const PASSES_KEY_INVALID: &str = "the key of a setting is segments `[a-z][a-z0-9_]*` joined by dots, two at least (`ecs.spatial.depth_passes`)";
+const PASSES_KEY_INVALID: &str = "the key of a setting is segments `[a-z][a-z0-9_]*` joined by dots, a module and a name at least (`ecs.spatial.depth_passes`)";
 
 /// What `ecs.passes_refused` says of a setting the index does not hold.
 const PASSES_UNKNOWN: &str =
@@ -180,24 +180,26 @@ impl SystemDecl {
     /// written by hand may say, which the derivation refuses when it compiles.
     pub fn build_for(&self, setup: &SystemSetup<'_>) -> Result<BuiltSystem, EcsError> {
         if let Some(setting) = self.passes {
-            let refused = |reason| {
-                Err(EcsError::PassesRefused {
-                    system: self.name,
-                    setting,
-                    reason,
-                })
-            };
             if self.exclusive {
-                return refused(PASSES_ON_EXCLUSIVE);
+                return Err(self.passes_refused(setting, PASSES_ON_EXCLUSIVE));
             }
             if self.family.is_some() {
-                return refused(PASSES_IN_FAMILY);
+                return Err(self.passes_refused(setting, PASSES_IN_FAMILY));
             }
             if !is_dotted_name(setting) {
-                return refused(PASSES_KEY_INVALID);
+                return Err(self.passes_refused(setting, PASSES_KEY_INVALID));
             }
         }
         (self.build)(setup)
+    }
+
+    /// The refusal of the passes `setting` of the system, said why (`ecs.passes_refused`).
+    fn passes_refused(&self, setting: &'static str, reason: &'static str) -> EcsError {
+        EcsError::PassesRefused {
+            system: self.name,
+            setting,
+            reason,
+        }
     }
 
     /// The setting of the passes of the system, judged in the index of the settings of the
@@ -211,11 +213,7 @@ impl SystemDecl {
         let Some(setting) = self.passes else {
             return Ok(None);
         };
-        let refused = |reason| EcsError::PassesRefused {
-            system: self.name,
-            setting,
-            reason,
-        };
+        let refused = |reason| self.passes_refused(setting, reason);
         let Lookup::Found { key, .. } = index.lookup(setting) else {
             return Err(refused(PASSES_UNKNOWN));
         };

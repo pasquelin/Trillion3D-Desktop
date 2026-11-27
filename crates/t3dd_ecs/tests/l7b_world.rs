@@ -84,7 +84,7 @@ impl Default for Mark {
     }
 }
 
-/// Fixed (format): the starting value of a `Mark`, a number of trial no test gives.
+/// The starting value of a `Mark`, a number of trial no test gives.
 const MARK_AT_START: u32 = 4_242;
 
 /// A lamp: a switch on at the birth of a row, marked row by row.
@@ -1313,7 +1313,7 @@ fn created(seen: &SeenLog) -> Vec<EntityHandle> {
         .collect()
 }
 
-/// Fixed (format): the rows of a batch of trial, over many chunks of a page.
+/// The rows of a batch of trial, over many chunks of a page.
 const BATCH_ROWS: u32 = 2_048;
 
 #[test]

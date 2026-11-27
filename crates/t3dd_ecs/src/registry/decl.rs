@@ -415,10 +415,7 @@ impl ComponentDecl {
     /// let _ = <Lone as t3dd_ecs::Component>::DECL;
     /// ```
     pub const fn with_companion<U: Component + Default>(self) -> Self {
-        assert!(
-            self.in_archetype(),
-            "a type with a companion lives in the archetype: dense, not a link"
-        );
+        assert!(self.in_archetype(), "{}", COMPANION_IN_ARCHETYPE);
         assert!(
             U::DECL.in_archetype(),
             "a companion lives in the archetype: dense, not a link"
@@ -511,6 +508,22 @@ impl ComponentDecl {
     pub(crate) const fn in_archetype(&self) -> bool {
         matches!(self.storage, Storage::Dense) && self.relation.is_none()
     }
+}
+
+/// What refuses a companion on a type kept out of the archetypes: where the declaration is
+/// made, and at the creation of a world for one written by hand.
+pub(crate) const COMPANION_IN_ARCHETYPE: &str =
+    "a type with a companion lives in the archetype: dense, not a link";
+
+/// Refuses, in a constant, a write in place of the type `decl` declares when it is
+/// `replace_recorded` (docs/design/ecs.md amendment 27 point 22 (c)): what a query, `get_mut`,
+/// `TrackedMut` and the raw slice of a chunk assert when the code compiles, at no cost when
+/// it runs.
+pub(crate) const fn refuse_write_in_place(decl: &ComponentDecl) {
+    assert!(
+        !decl.replace_recorded,
+        "the type is `replace_recorded`: it changes only through an application, never written in place; give its new value by the deferred writer (`insert`), by `World::insert_now`, or, for a parent, by `set_parent`"
+    );
 }
 
 impl core::fmt::Debug for ComponentDecl {
@@ -704,28 +717,33 @@ mod tests {
         });
         assert_eq!(made, Some(Ok(1)));
         assert_eq!(given.map(|glow| glow.0), Some(0));
+        // What a refusal says: a text of its own, or one written by a format.
         let refused = |make: fn() -> ComponentDecl| {
-            std::panic::catch_unwind(make)
-                .err()
-                .and_then(|panic| panic.downcast_ref::<&str>().copied())
+            std::panic::catch_unwind(make).err().and_then(|panic| {
+                panic
+                    .downcast_ref::<&str>()
+                    .map(|said| (*said).to_owned())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+            })
         };
         assert_eq!(
-            refused(|| ComponentDecl::of::<f32>().with_companion::<Note>()),
+            refused(|| ComponentDecl::of::<f32>().with_companion::<Note>()).as_deref(),
             Some("a companion lives in the archetype: dense, not a link")
         );
         assert_eq!(
-            refused(|| ComponentDecl::of::<f32>().with_companion::<Lane>()),
+            refused(|| ComponentDecl::of::<f32>().with_companion::<Lane>()).as_deref(),
             Some("a companion is never a group key: the group of a row comes from a value given")
         );
         assert_eq!(
-            refused(|| ComponentDecl::of::<f32>().with_companion::<Spark>()),
+            refused(|| ComponentDecl::of::<f32>().with_companion::<Spark>()).as_deref(),
             Some("a companion has no companion of its own")
         );
         assert_eq!(
             refused(|| ComponentDecl::of::<f32>()
                 .with_storage(Storage::Keyed)
-                .with_companion::<Glow>()),
-            Some("a type with a companion lives in the archetype: dense, not a link")
+                .with_companion::<Glow>())
+            .as_deref(),
+            Some(COMPANION_IN_ARCHETYPE)
         );
     }
 }

@@ -191,7 +191,8 @@ impl Attrs {
             return Err(syn::Error::new(
                 passes.span(),
                 "`passes` names the key of a setting (`ecs.passes_refused`): segments \
-                 `[a-z][a-z0-9_]*` joined by dots, two at least (`ecs.spatial.depth_passes`)",
+                 `[a-z][a-z0-9_]*` joined by dots, a module and a name at least \
+                 (`ecs.spatial.depth_passes`)",
             ));
         }
         Ok(())

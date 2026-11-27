@@ -25,10 +25,9 @@ use crate::settings::EcsSettings;
 type SocleRules = fn(&mut World) -> Result<(), EcsError>;
 
 /// The sets of settings of the modules of the socle a world reads besides its own (`ecs.*`),
-/// each with what takes its rules (docs/design/ecs.md amendment 27 point 8): `ecs.spatial`
-/// joins them once its module is in the crate (`EcsSpatialSettings::DECL`, taken by
-/// `World::apply_spatial_rules`). Compared by the address of the declaration, once per set
-/// applied: nothing when the list is empty.
+/// each with what takes its rules (docs/design/ecs.md amendment 27 point 8). Compared by the
+/// address of the declaration, once per set applied: nothing when the list is empty, as in
+/// this build.
 const SOCLE_SETTINGS: [(&SettingSetDecl, SocleRules); 0] = [];
 
 /// The copies of the settings of a world, by the rank of their set in the registry, with the

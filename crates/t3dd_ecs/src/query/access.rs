@@ -20,7 +20,7 @@ use crate::query::fetch::{
 };
 use crate::query::filter::key_of;
 use crate::query::write::{ChunkWrite, RowRef, TrackedMut};
-use crate::registry::decl::{Component, Storage};
+use crate::registry::decl::{Component, Storage, refuse_write_in_place};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 
@@ -271,12 +271,7 @@ impl<T: Component> RowAccess for &mut T {
         // A type that changes only through an application is never written in place: refused
         // when the code compiles, for a query, `get_mut` and `TrackedMut` alike, at no cost
         // when it runs (docs/design/ecs.md amendment 27 point 22 (c)).
-        const {
-            assert!(
-                !T::DECL.replace_recorded,
-                "the type is `replace_recorded`: it changes only through an application, never written in place; give its new value by the deferred writer (`insert`), by `World::insert_now`, or, for a parent, by `set_parent`"
-            );
-        }
+        const { refuse_write_in_place(T::DECL) }
         declare_one::<T>(types, out, true, false)
     }
 

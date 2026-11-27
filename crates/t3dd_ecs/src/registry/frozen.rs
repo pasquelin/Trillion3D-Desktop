@@ -107,14 +107,12 @@ impl Default for TypeRegistry {
 }
 
 /// The types of the modules of the socle, which every registry declares first, in this order:
-/// every world holds them, as every reader of them expects (docs/design/ecs.md §3.2). The
-/// placement and the hierarchy join them after the identity once their module is in the crate
-/// (amendment 27 point 6: `crate::spatial::SPATIAL_TYPES`).
+/// every world holds them, as every reader of them expects (docs/design/ecs.md §3.2,
+/// amendment 27 point 6). The identity, in this build.
 const SOCLE_TYPES: [&ComponentSet; 1] = [&IDENTITY_TYPES];
 
 /// The resources and the events of the modules of the socle, declared first, in the order of
-/// `SOCLE_TYPES`: the foundation's, then, once their module is in the crate, the table of the
-/// hierarchy (amendment 27 point 6: `crate::spatial::SPATIAL_RESOURCES`).
+/// `SOCLE_TYPES` (amendment 27 point 6). The foundation's, in this build.
 const SOCLE_RESOURCES: [&ResourceSet; 1] = [&FOUNDATION_RESOURCES];
 
 impl TypeRegistry {
