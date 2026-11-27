@@ -489,7 +489,7 @@ impl StorageShare {
     }
 
     /// `resource_read` by the key of `T` found once (`FrozenResources::key_of`), without a
-    /// search by type: the same refusals, `WrongType` for the key of another type.
+    /// search by type: the same refusals.
     ///
     /// The refusals, in this order: `UnknownType` for a key out of the table, never a panic;
     /// `Busy` while the resource is written; `WrongType` for the key of another type, checked
@@ -503,7 +503,8 @@ impl StorageShare {
     }
 
     /// The resource `T`, to write at `version` (the version of the node of the task):
-    /// `Busy` while it is borrowed elsewhere.
+    /// `Busy` while it is borrowed elsewhere. The key is found first: an unknown type is
+    /// refused before a version out of the step.
     pub fn resource_write<T: Resource>(
         &self,
         version: WorldVersion,
@@ -512,16 +513,14 @@ impl StorageShare {
     }
 
     /// `resource_write` by the key of `T` found once (`FrozenResources::key_of`), without a
-    /// search by type: the same refusals, the same versions marked, `WrongType` for the key
-    /// of another type.
+    /// search by type: the same refusals, the same versions marked.
     ///
     /// The refusals, in this order: `VersionOutOfStep` for a version out of the step open;
     /// `WrongType` for the key of `WorldSeed`; `UnknownType` for a key out of the table, never
     /// a panic; `Busy` while the resource is borrowed elsewhere; `WrongType` for the key of
     /// another type, checked on the value after the borrow, so that a key of another type
     /// answers `Busy` while that resource is borrowed, then `WrongType`; `NoComponent` when
-    /// the world has none now. `resource_write` finds the key first: an unknown type is
-    /// refused before a version out of the step.
+    /// the world has none now.
     pub fn resource_write_at<T: Resource>(
         &self,
         key: ResourceKey,
@@ -596,7 +595,7 @@ impl World {
     }
 
     /// `resource` by the key of `T` found once (`FrozenResources::key_of`), without a search
-    /// by type: the same refusals, `WrongType` for the key of another type.
+    /// by type: the same refusals.
     ///
     /// The refusals, in this order: `UnknownType` for a key out of the table, never a panic;
     /// `Busy` while the resource is written; `WrongType` for the key of another type, checked
@@ -620,8 +619,7 @@ impl World {
     }
 
     /// `resource_mut` by the key of `T` found once (`FrozenResources::key_of`), without a
-    /// search by type: the same refusals, the same versions marked, `WrongType` for the key
-    /// of another type.
+    /// search by type: the same refusals, the same versions marked.
     ///
     /// The refusals, in this order: `WrongType` for the key of `WorldSeed`; `UnknownType` for
     /// a key out of the table, never a panic; `Busy` while the resource is borrowed
