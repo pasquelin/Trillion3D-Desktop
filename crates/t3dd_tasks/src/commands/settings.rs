@@ -114,56 +114,18 @@ fn whole_setting(view: &FactView<'_>, name: &str, default: u32) -> u32 {
         .unwrap_or(default)
 }
 
-/// The values of the rule of §3.3 the view gives (`task.rule.*`), each its declared default
-/// when the view does not give it.
-fn rules_of(view: &FactView<'_>) -> WorkerRules {
-    WorkerRules {
-        frame_min_share: real_setting(
-            view,
-            "task.rule.frame_min_share",
-            TaskRuleSettings::FRAME_MIN_SHARE_DEFAULT,
-        ),
-        service_min_share: real_setting(
-            view,
-            "task.rule.service_min_share",
-            TaskRuleSettings::SERVICE_MIN_SHARE_DEFAULT,
-        ),
-        fast_level_min_capacity: real_setting(
-            view,
-            "task.rule.fast_level_min_capacity",
-            TaskRuleSettings::FAST_LEVEL_MIN_CAPACITY_DEFAULT,
-        ),
-        blocking_share: real_setting(
-            view,
-            "task.rule.blocking_share",
-            TaskRuleSettings::BLOCKING_SHARE_DEFAULT,
-        ),
-        count_hardware_threads: view
-            .setting("task.rule.count_hardware_threads")
-            .and_then(SettingValue::as_bool)
-            .unwrap_or(TaskRuleSettings::COUNT_HARDWARE_THREADS_DEFAULT),
-    }
-}
-
-/// The values of the rule of §3.3 the registry `registry` resolved (`task.rule.*`), each its
-/// declared default where the registry has none: what `task.topology.simulate` plays without
-/// a scheduler published.
-pub(crate) fn rules_in(registry: &t3dd_settings::SettingsRegistry) -> WorkerRules {
-    let value = |setting: t3dd_settings::SettingRef| {
-        let name = setting.decl().map(|decl| decl.name)?;
-        let t3dd_settings::Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
-            return None;
-        };
-        registry
-            .effective(key, t3dd_settings::Address::Common)
-            .cloned()
-    };
+/// The values of the rule of §3.3 (`task.rule.*`) that `value` gives by the name of each
+/// setting, each its declared default where `value` gives none: the one reading of the five,
+/// from a view (`rules_of`) or from a registry (`rules_in`).
+fn rules_by<'a>(value: impl Fn(&str) -> Option<&'a SettingValue>) -> WorkerRules {
+    type R = TaskRuleSettings;
+    let named =
+        |setting: t3dd_settings::SettingRef| setting.decl().and_then(|decl| value(decl.name));
     let real = |setting, default| {
-        value(setting)
-            .and_then(|value| value.as_float())
+        named(setting)
+            .and_then(SettingValue::as_float)
             .unwrap_or(default)
     };
-    type R = TaskRuleSettings;
     WorkerRules {
         frame_min_share: real(R::FRAME_MIN_SHARE, R::FRAME_MIN_SHARE_DEFAULT),
         service_min_share: real(R::SERVICE_MIN_SHARE, R::SERVICE_MIN_SHARE_DEFAULT),
@@ -172,10 +134,28 @@ pub(crate) fn rules_in(registry: &t3dd_settings::SettingsRegistry) -> WorkerRule
             R::FAST_LEVEL_MIN_CAPACITY_DEFAULT,
         ),
         blocking_share: real(R::BLOCKING_SHARE, R::BLOCKING_SHARE_DEFAULT),
-        count_hardware_threads: value(R::COUNT_HARDWARE_THREADS)
-            .and_then(|value| value.as_bool())
+        count_hardware_threads: named(R::COUNT_HARDWARE_THREADS)
+            .and_then(SettingValue::as_bool)
             .unwrap_or(R::COUNT_HARDWARE_THREADS_DEFAULT),
     }
+}
+
+/// The values of the rule of §3.3 the view gives (`task.rule.*`), each its declared default
+/// when the view does not give it.
+fn rules_of(view: &FactView<'_>) -> WorkerRules {
+    rules_by(move |name| view.setting(name))
+}
+
+/// The values of the rule of §3.3 the registry `registry` resolved (`task.rule.*`), each its
+/// declared default where the registry has none: what `task.topology.simulate` plays without
+/// a scheduler published.
+pub(crate) fn rules_in(registry: &t3dd_settings::SettingsRegistry) -> WorkerRules {
+    rules_by(move |name| {
+        let t3dd_settings::Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
+            return None;
+        };
+        registry.effective(key, t3dd_settings::Address::Common)
+    })
 }
 
 /// What the rule of §3.3 gives on the facts, with the values of the rule the view gives; on
