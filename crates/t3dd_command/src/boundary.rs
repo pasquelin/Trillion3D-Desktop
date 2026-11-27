@@ -1897,7 +1897,7 @@ struct ServicePass<'w> {
     begun: bool,
     /// What it leaves at the head of each list it serves.
     left: [LeftAtHead; LEFT_LISTS],
-    /// Why the last element refused began not: no place for its answer, or the budget.
+    /// Why the last element refused did not begin: no place for its answer, or the budget.
     refused_by_room: bool,
 }
 
