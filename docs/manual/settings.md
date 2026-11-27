@@ -110,11 +110,14 @@ its declared name, at the end (`journal.level.*` gives `"journal.level.render"`)
 middle. For instance, a game whose set of settings has the domain `game` could declare
 `game.team.*.max_players`, which gives `"game.team.red.max_players"` for the key `red`. A
 module places the key where it wants in the declaration of the setting,
-`#[setting(name = "game.team.*.max_players", keys = "teams", …)]`: the full
-name, starting with the domain of the set, with one `*` that holds a whole segment, and ending
-with the name of the field once the `*` is taken out. Without `name`, the key goes at the end.
-Any other form does not compile, and the error says what to write. A former name of such a
-setting (`renamed_from`) holds its `*` too, wherever it is.
+`#[setting(name = "game.team.*.max_players", keys = "teams", …)]`: the full name, starting
+with the domain of the set, with one `*` that holds a whole segment, and ending with the name
+of the field once the `*` is taken out. Without `name`, the key goes at the end. Any other form
+does not compile, and the error says what to write. A former name of such a setting
+(`renamed_from`) holds its `*` too, wherever it is; its replacement (`deprecated`) holds one,
+or none. A default that follows a rule reads a family by its prefix, its `*` last:
+`game.team.*` reads every setting whose name starts with `game.team.`, each key of
+`game.team.*.max_players` among them; a read with its `*` anywhere else does not compile.
 
 ## On the command line
 

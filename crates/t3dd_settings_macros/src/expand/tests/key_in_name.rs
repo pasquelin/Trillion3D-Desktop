@@ -244,3 +244,29 @@ fn keyed_replacement_with_a_misplaced_key_is_refused() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_rule_reads_the_keys_of_a_name_by_its_prefix_only() -> Result<(), String> {
+    let reading = |read: &str| {
+        written(&budgets(
+            &parse_quote!(KeyedSetting<u32>),
+            &quote::quote!(default = derived(budget_rule, reads = [#read]), keys = "frame_families"),
+        ))
+    };
+    // A family by its prefix, its `*` last: it reads every name under the prefix, the keys
+    // of a name with its `*` in the middle too.
+    let family = reading("frame.family.*")?;
+    if count(&family, "is_name_segment (\"*\")") != 0 {
+        return Err(format!(
+            "the `*` of a family is checked as a segment: {family}"
+        ));
+    }
+    // A `*` elsewhere in a read is a segment outside the grammar: refused at compile time.
+    holds(
+        &reading("frame.family.*.budget_permille")?,
+        "is_name_segment (\"*\") && :: t3dd_reflect :: derive_support :: is_name_segment \
+         (\"budget_permille\") , \"{}\" , \"the read `frame.family.*.budget_permille` of the \
+         setting `frame.budget_permille.*` is outside the grammar of names: segments \
+         `[a-z][a-z0-9_]*` joined by dots\") ;",
+    )
+}

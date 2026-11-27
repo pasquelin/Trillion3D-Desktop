@@ -58,7 +58,7 @@
 //! |-----|---------|
 //! | `default = <expression>` | a fixed default, with `machine = none` |
 //! | `default = by_host(development = …, shipped = …)` | one value for a shipped game, one for every other host (development, headless), with `machine = none`; names `t3dd_base::HostProfile` |
-//! | `default = derived(rule, reads = ["fact", "domain.setting", "family.*"])` | a pure rule on the facts and on other settings, `fn(&FactView) -> SettingValue`; the `Default` of the set holds the rule's value on a machine that tells nothing, or the `Default` of the field's type when the rule gives a value of another kind (the type implements `Default`) |
+//! | `default = derived(rule, reads = ["fact", "domain.setting", "family.*"])` | a pure rule on the facts and on other settings, `fn(&FactView) -> SettingValue`; the `Default` of the set holds the rule's value on a machine that tells nothing, or the `Default` of the field's type when the rule gives a value of another kind (the type implements `Default`); a family, its `*` last, reads every fact and setting whose name starts with what comes before it and a dot, so `frame.family.*` reads each key of `frame.family.*.budget_permille`; a read with a `*` elsewhere (`frame.family.*.budget_permille`) is refused at compile time, as a name outside the grammar |
 //! | `machine = none` | the right value does not depend on the machine (DEC-105) |
 //! | `origin = "<kind>: <text>"` | `measure`, `trillion3d`, `standard`, `fact`, `reasoning` or `to_measure`, required |
 //! | `sources = "project, platform, scene, user, session"` | the sources that may give a value, one at least, required; none, and refused, for a setting fixed by the build (`takes_effect = build(…)`), which no file sets |
