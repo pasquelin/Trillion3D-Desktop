@@ -17,8 +17,6 @@ use t3dd_settings::{DeclIndex, FileLayer, ParsedSettingsFile, RegistrySettings};
 
 use super::error::{self, EngineError};
 
-/// The folder of the settings of a project.
-const SETTINGS_FOLDER: &str = "settings";
 /// The file of the project.
 const PROJECT_FILE: &str = "settings/project.toml";
 /// The folder of the files of the platforms.
@@ -125,20 +123,19 @@ impl Reader<'_> {
             .map_err(|refused| error::fact(format!("{path}: {refused}")))
     }
 
-    /// Checks that the folder of the project can be read: the folder of its settings is listed
-    /// through the storage.
+    /// Checks, through the storage, that the folder of the project exists and is a folder that
+    /// can be read, before any file of it is read.
     ///
     /// # Errors
     ///
-    /// `engine.project_unreadable`.
+    /// `engine.project_unreadable`, the folder named.
     pub fn check_project(&self, project: &Path) -> Result<(), EngineError> {
-        let Some(path) = StoragePath::new(StorageRoot::Project, SETTINGS_FOLDER) else {
-            return Ok(());
-        };
-        StorageCalls::immediate(self.storage)
-            .list(&path)
-            .map(drop)
-            .map_err(|refused| error::project(&project.display().to_string(), &refused.cause))
+        let named = project.display().to_string();
+        match StorageCalls::immediate(self.storage).root_exists(StorageRoot::Project) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(error::project(&named, "it is not a folder that exists")),
+            Err(refused) => Err(error::project(&named, &refused.cause)),
+        }
     }
 
     /// The files of the author in the folder `folder` of the project, by the order of their

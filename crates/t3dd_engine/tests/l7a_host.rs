@@ -316,6 +316,43 @@ fn key_declared_twice_names_both_sets() {
 }
 
 #[test]
+fn a_project_folder_absent_is_refused_at_start() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let refused = |folder: &Path| {
+        let named = folder.display().to_string();
+        match start(project.launching(&["--project", &named], &[])) {
+            Ok(_) => None,
+            Err(error) => Some(t3dd_engine::error_text(&error)),
+        }
+    };
+    let absent = project.root.join("absent");
+    let said = refused(&absent).unwrap_or_default();
+    assert!(said.contains("engine.project_unreadable"), "{said}");
+    assert!(
+        said.contains(&absent.display().to_string()),
+        "the folder is named: {said}"
+    );
+    let file = project.root.join("a-file");
+    if let Err(error) = std::fs::write(&file, b"not a folder") {
+        panic!("the file of the test is written: {error}");
+    }
+    assert!(
+        refused(&file).is_some(),
+        "a file in the place of the folder"
+    );
+    let empty = project.root.join("empty");
+    if let Err(error) = std::fs::create_dir_all(&empty) {
+        panic!("the folder of the test is made: {error}");
+    }
+    assert_eq!(
+        refused(&empty),
+        None,
+        "an empty folder is a project without files"
+    );
+}
+
+#[test]
 fn command_line_wins_over_files() {
     let _alone = alone();
     let project = Project::new(Some(
