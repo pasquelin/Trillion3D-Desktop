@@ -1967,12 +1967,14 @@ mod tests {
     }
 
     /// Amendment 26 point 22 (f): the most searchers of a family, a part of a count of workers,
-    /// round up, as before the lot: at the declared ratio, 5 workers give 3, 13 give 7, 8 give
-    /// 4; one at least.
+    /// round up, on every size of family: at the declared ratio, 3 workers give 2, 5 give 3,
+    /// 7 give 4, 13 give 7, 8 give 4; one at least.
     #[test]
     fn the_searchers_of_a_family_round_up() {
         let ratio = crate::commands::TaskSettings::default().max_searching_ratio;
+        assert_eq!(searchers_of(3, ratio), 2);
         assert_eq!(searchers_of(5, ratio), 3);
+        assert_eq!(searchers_of(7, ratio), 4);
         assert_eq!(searchers_of(13, ratio), 7);
         assert_eq!(searchers_of(8, ratio), 4);
         assert_eq!(searchers_of(1, ratio), 1);
