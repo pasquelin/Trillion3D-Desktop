@@ -284,15 +284,17 @@ pub(crate) struct LevelMeasure {
     /// A measure is asked (a reread changed a fact).
     pending: AtomicBool,
     /// Tests only: a launch is held once its number is taken, before it writes the fields
-    /// of its measure, while this is set; `held_launch` says it is.
+    /// of its measure, while this is set.
     #[cfg(test)]
     hold_launch: AtomicBool,
+    /// Tests only: a launch is held at its point now.
     #[cfg(test)]
     held_launch: AtomicBool,
     /// Tests only: a closer is held once it found a measure due, before it closes it, while
-    /// this is set; `held_close` says it is.
+    /// this is set.
     #[cfg(test)]
     hold_close: AtomicBool,
+    /// Tests only: a closer is held at its point now.
     #[cfg(test)]
     held_close: AtomicBool,
     /// Not before this instant, in `Nanos`.
