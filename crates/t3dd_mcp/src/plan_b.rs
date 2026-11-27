@@ -589,11 +589,14 @@ impl Watcher<'_> {
             }
             self.reads = Some(reads);
         }
-        // The thread holds the other end as long as the loop gives it reads.
-        if let Some(reads) = &self.reads {
-            let _given = reads.send(read);
+        // The thread holds the other end as long as the loop gives it reads; should it be gone,
+        // the read comes back, as for a thread that never started.
+        match &self.reads {
+            Some(reads) => reads
+                .send(read)
+                .map_err(|std::sync::mpsc::SendError(read)| (read, None)),
+            None => Err((read, None)),
         }
-        Ok(())
     }
 }
 
