@@ -12,22 +12,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use t3dd_base::noise::real;
+use t3dd_base::{KIB, MIB};
 
 use crate::description::{
     AbsentFact, CapacitySource, CpuQuota, DomainDescription, LevelDescription, LevelLabel,
     TopologyDescription, TopologyFact, UnitDescription,
 };
 use crate::units::UnitSet;
-
-/// Two cores whose capacities (or highest frequencies) are within this ratio of each other
-/// belong to one level: the kernel spreads the cores of one level by a few hundredths (the
-/// favoured cores of a processor), while the levels of a hybrid processor stand a quarter
-/// apart or more. A rule of the reading, not a setting.
-pub(crate) const SAME_LEVEL_RATIO: f64 = 0.9;
-
-/// Kibibytes and mebibytes, for the sizes of the caches the kernel writes (`32768K`).
-const KIB: u64 = 1024;
-const MIB: u64 = KIB * KIB;
 
 /// The label of the level of the large cores of a hybrid processor, by the name the kernel
 /// gives their list.
@@ -153,6 +144,18 @@ fn cpu_of(sample: &SysfsSample, unit: u16) -> Option<&SysfsCpu> {
     sample.cpus.get(at)
 }
 
+/// Fixed (format): the numbers that name a core in the files of the kernel: its package, its
+/// die, its cluster and its own.
+const CORE_NUMBERS: usize = 4;
+
+/// Fixed (format): the level of the second cache, as the kernel numbers the levels of the
+/// caches (`cache/index*/level`).
+const SECOND_CACHE_LEVEL: u64 = 2;
+
+/// Fixed (format): the fields of a line of `/proc/self/cgroup`, separated by colons: the
+/// number of the hierarchy, its controllers, the path of the group.
+const CGROUP_LINE_FIELDS: usize = 3;
+
 /// What tells the physical core of a logical processor apart.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum CoreKey {
@@ -160,7 +163,7 @@ enum CoreKey {
     Siblings(u16),
     /// Package, die, cluster and core numbers: the core number alone repeats in each cluster
     /// on ARM (the package is 0 there, the core numbered again in each cluster).
-    Numbers([u64; 4]),
+    Numbers([u64; CORE_NUMBERS]),
     /// Nothing tells it: the logical processor is a core of its own.
     Alone(u16),
 }
@@ -191,9 +194,12 @@ fn core_key(cpu: Option<&SysfsCpu>, unit: u16) -> CoreKey {
 }
 
 /// The levels of values `values` (one per unit, all present), from the largest: values
-/// within `SAME_LEVEL_RATIO` of the one above them join its level. The level of each unit,
-/// and the mean value of each level relative to the mean of level 0 (1 for level 0).
-fn levels_by_value(values: &[u64]) -> (Vec<u8>, Vec<f32>) {
+/// within `same_level_ratio` of the one above them join its level (the setting
+/// `task.topology.same_level_ratio`: the kernel spreads the cores of one level by a few
+/// hundredths, the favoured cores of a processor, while the levels of a hybrid processor
+/// stand a quarter apart or more). The level of each unit, and the mean value of each level
+/// relative to the mean of level 0 (1 for level 0).
+fn levels_by_value(values: &[u64], same_level_ratio: f64) -> (Vec<u8>, Vec<f32>) {
     let mut distinct: Vec<u64> = values.to_vec();
     distinct.sort_unstable_by(|a, b| b.cmp(a));
     distinct.dedup();
@@ -203,7 +209,7 @@ fn levels_by_value(values: &[u64]) -> (Vec<u8>, Vec<f32>) {
     let mut above: Option<u64> = None;
     for &value in &distinct {
         if let Some(above) = above
-            && real(value) < real(above) * SAME_LEVEL_RATIO
+            && real(value) < real(above) * same_level_ratio
         {
             rank = rank.saturating_add(1);
         }
@@ -243,10 +249,12 @@ fn levels_by_value(values: &[u64]) -> (Vec<u8>, Vec<f32>) {
 }
 
 /// The level of each unit, the capacity of each level, how they were told apart, and the
-/// reason the capacity is absent, by the chain of §3.23 point 2.
+/// reason the capacity is absent, by the chain of §3.23 point 2; `same_level_ratio` as
+/// `levels_by_value` reads it.
 fn tell_levels(
     sample: &SysfsSample,
     units: &[u16],
+    same_level_ratio: f64,
 ) -> (
     Vec<u8>,
     Vec<Option<f32>>,
@@ -270,7 +278,7 @@ fn tell_levels(
         ),
     ] {
         if let Some(values) = all_of(field) {
-            let (levels, means) = levels_by_value(&values);
+            let (levels, means) = levels_by_value(&values, same_level_ratio);
             return (levels, means.into_iter().map(Some).collect(), source, None);
         }
     }
@@ -336,11 +344,13 @@ fn cache_of(cpu: &SysfsCpu, level: u64, kind: &str) -> Option<(u64, Vec<u16>)> {
 }
 
 /// The description a sample gives; `None` when its list of online processors cannot be
-/// read. The mask, the quota and the bound are the reader's to add.
+/// read. The mask, the quota and the bound are the reader's to add; `same_level_ratio` tells
+/// the levels apart (`levels_by_value`).
 pub(crate) fn describe(
     sample: &SysfsSample,
     line_bytes: u32,
     page_bytes: u32,
+    same_level_ratio: f64,
 ) -> Option<TopologyDescription> {
     let mut online = parse_list(&sample.online)?;
     online.sort_unstable();
@@ -381,7 +391,8 @@ pub(crate) fn describe(
     }
     // The core of a unit, by halving in the sorted online list.
     let core_of = |unit: u16| online.binary_search(&unit).ok().map(|at| cores[at]);
-    let (levels_of_units, capacities, source, no_capacity) = tell_levels(sample, &online);
+    let (levels_of_units, capacities, source, no_capacity) =
+        tell_levels(sample, &online, same_level_ratio);
     if let Some(reason) = no_capacity {
         absent.push(AbsentFact {
             fact: TopologyFact::LevelCapacity,
@@ -417,7 +428,7 @@ pub(crate) fn describe(
         let threads = u8::try_from(units_count.div_ceil(level_cores.len().max(1))).unwrap_or(1);
         let first_cpu = cpu(online[first]);
         let l1d = first_cpu.and_then(|c| cache_of(c, 1, "Data"));
-        let l2 = first_cpu.and_then(|c| cache_of(c, 2, "Unified"));
+        let l2 = first_cpu.and_then(|c| cache_of(c, SECOND_CACHE_LEVEL, "Unified"));
         let cores_per_l2 = l2.as_ref().map_or(0, |(_, shared)| {
             let mut shared_cores: Vec<u32> = shared.iter().filter_map(|&u| core_of(u)).collect();
             shared_cores.sort_unstable();
@@ -509,7 +520,7 @@ pub(crate) struct CgroupPaths<'a> {
 pub(crate) fn cgroup_paths(text: &str) -> CgroupPaths<'_> {
     let mut paths = CgroupPaths::default();
     for line in text.lines() {
-        let mut fields = line.splitn(3, ':');
+        let mut fields = line.splitn(CGROUP_LINE_FIELDS, ':');
         let (Some(id), Some(controllers), Some(path)) =
             (fields.next(), fields.next(), fields.next())
         else {
@@ -678,7 +689,7 @@ const LOW_POWER_PROFILE: &str = "low-power";
 /// energy there; one that offers `low-power` too names by them a noise or a heat the user
 /// chose.
 #[cfg(any(target_os = "linux", test))]
-const SAVING_PROFILES_WITHOUT_LOW_POWER: [&str; 2] = ["quiet", "cool"];
+const SAVING_PROFILES_WITHOUT_LOW_POWER: &[&str] = &["quiet", "cool"];
 
 /// Whether `profile`, the text of `/sys/firmware/acpi/platform_profile`, says the low power
 /// mode; `choices` the text of `platform_profile_choices`, the profiles offered, separated by
@@ -729,9 +740,6 @@ const CORE_LIST: &str = "sys/devices/cpu_core/cpus";
 const ATOM_LIST: &str = "sys/devices/cpu_atom/cpus";
 /// The folder of the memory nodes.
 const NODE_FOLDER: &str = "sys/devices/system/node";
-/// The most caches of one processor the reading looks for (`index0` to `index15`): the
-/// kernel numbers them from 0 without gaps, and a processor has a handful.
-const MOST_CACHE_INDICES: u32 = 16;
 
 /// The list of the online processors under `root`.
 pub(crate) fn online_under(root: &Path) -> Option<String> {
@@ -768,7 +776,9 @@ pub(crate) fn turbo_under(root: &Path) -> TurboState {
 fn read_cpu(cpus: &Path, id: u16) -> SysfsCpu {
     let base = cpus.join(format!("cpu{id}"));
     let mut caches = Vec::new();
-    for index in 0..MOST_CACHE_INDICES {
+    // The kernel numbers the caches of a processor from `index0`, without gaps: the reading
+    // stops at the first that is missing.
+    for index in 0..=u32::MAX {
         let cache = base.join("cache").join(format!("index{index}"));
         if !cache.exists() {
             break;
@@ -849,11 +859,13 @@ pub(crate) trait KernelFiles {
     fn bounds(&self) -> (Option<UnitSet>, Result<Option<CpuQuota>, ()>);
 }
 
-/// What the structure was read for: the online list and the turbo.
+/// What the structure was read for: the online list, the turbo, and the ratio that tells
+/// the levels apart (as its bits), so that a new ratio reads the structure again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StructureKey {
     online: String,
     turbo: TurboState,
+    same_level_ratio: u64,
 }
 
 /// What a topology is built from.
@@ -882,13 +894,19 @@ const QUOTA_UNREAD: &str = "the control groups of the process cannot be read: th
 
 /// What a reading reads every time: the online list, the turbo, the mask and the quota;
 /// `None` when the online list does not read.
-fn read_inputs(files: &dyn KernelFiles, line_bytes: u32, page_bytes: u32) -> Option<Inputs> {
+fn read_inputs(
+    files: &dyn KernelFiles,
+    line_bytes: u32,
+    page_bytes: u32,
+    same_level_ratio: f64,
+) -> Option<Inputs> {
     let online = files.online()?;
     let (mask, quota) = files.bounds();
     Some(Inputs {
         structure: StructureKey {
             online,
             turbo: files.turbo(),
+            same_level_ratio: same_level_ratio.to_bits(),
         },
         mask,
         quota,
@@ -928,15 +946,16 @@ fn bounded(mut description: TopologyDescription, inputs: &Inputs) -> TopologyDes
 /// Reads the topology from `files` (amendment 3, point 15): the online list, the turbo, the
 /// mask and the quota every time; when they, the line and the page are those of the last
 /// topology and the reader `kept` it, `Unchanged`, nothing rebuilt; the structure read again
-/// only when the online list or the turbo changed.
+/// only when the online list, the turbo or `same_level_ratio` changed.
 pub(crate) fn read_with<K>(
     files: &dyn KernelFiles,
     cache: &mut KernelCache,
     line_bytes: u32,
     page_bytes: u32,
+    same_level_ratio: f64,
     kept: Option<K>,
 ) -> super::SystemReading<K> {
-    let Some(inputs) = read_inputs(files, line_bytes, page_bytes) else {
+    let Some(inputs) = read_inputs(files, line_bytes, page_bytes, same_level_ratio) else {
         cache.last = None;
         return super::SystemReading::Read {
             description: super::one_level(line_bytes, page_bytes, NO_KERNEL_LIST),
@@ -953,7 +972,7 @@ pub(crate) fn read_with<K>(
         Some((seen, structure)) if seen.structure == inputs.structure => Some(structure),
         _ => files
             .sample(inputs.structure.online.clone())
-            .and_then(|sample| describe(&sample, line_bytes, page_bytes)),
+            .and_then(|sample| describe(&sample, line_bytes, page_bytes, same_level_ratio)),
     };
     let Some(structure) = structure else {
         return super::SystemReading::Read {
@@ -971,13 +990,15 @@ pub(crate) fn read_once(
     files: &dyn KernelFiles,
     line_bytes: u32,
     page_bytes: u32,
+    same_level_ratio: f64,
 ) -> TopologyDescription {
-    let structure = read_inputs(files, line_bytes, page_bytes).and_then(|inputs| {
-        let structure = files
-            .sample(inputs.structure.online.clone())
-            .and_then(|sample| describe(&sample, line_bytes, page_bytes))?;
-        Some(bounded(structure, &inputs))
-    });
+    let structure =
+        read_inputs(files, line_bytes, page_bytes, same_level_ratio).and_then(|inputs| {
+            let structure = files
+                .sample(inputs.structure.online.clone())
+                .and_then(|sample| describe(&sample, line_bytes, page_bytes, same_level_ratio))?;
+            Some(bounded(structure, &inputs))
+        });
     structure.unwrap_or_else(|| super::one_level(line_bytes, page_bytes, NO_KERNEL_LIST))
 }
 
@@ -999,8 +1020,8 @@ pub(crate) mod live {
     const PROCESS_CGROUPS: &str = "/proc/self/cgroup";
     /// The root of the control groups.
     const CGROUP_ROOT: &str = "/sys/fs/cgroup";
-    /// Where version 1 mounts the processor controller, under either name: the first that
-    /// exists is read.
+    /// Fixed (format): where version 1 of the control groups mounts the processor controller,
+    /// under either of its two names: the first that exists is read.
     const CGROUP_V1_MOUNTS: [&str; 2] = ["/sys/fs/cgroup/cpu,cpuacct", "/sys/fs/cgroup/cpu"];
     /// Where version 1 mounts the cpuset controller.
     const CPUSET_V1_MOUNT: &str = "/sys/fs/cgroup/cpuset";
@@ -1065,6 +1086,9 @@ pub(crate) mod live {
 mod tests {
     use super::*;
     use crate::topology::CpuTopology;
+
+    /// The ratio of one level the design declares (`task.topology.same_level_ratio`).
+    const SAME_LEVEL: f64 = 0.9;
 
     /// A cache of a sample.
     fn cache(level: &str, kind: &str, size: &str, shared: &str) -> SysfsCache {
@@ -1152,7 +1176,7 @@ mod tests {
 
     #[test]
     fn domains_read_from_sample_sysfs() {
-        let Some(description) = describe(&two_complexes(), 64, 4096) else {
+        let Some(description) = describe(&two_complexes(), 64, 4096, SAME_LEVEL) else {
             panic!("the sample is readable");
         };
         let Ok(topology) = CpuTopology::from_description(&description) else {
@@ -1186,7 +1210,7 @@ mod tests {
             cpu.caches.clear();
         }
         bare.nodes.clear();
-        let Some(bare) = describe(&bare, 64, 4096) else {
+        let Some(bare) = describe(&bare, 64, 4096, SAME_LEVEL) else {
             panic!("the bare sample is readable");
         };
         let Ok(bare) = CpuTopology::from_description(&bare) else {
@@ -1231,7 +1255,7 @@ mod tests {
     #[test]
     fn capacity_fallback_chain_on_sample_sysfs() {
         let read = |sample: &SysfsSample| {
-            let Some(description) = describe(sample, 64, 4096) else {
+            let Some(description) = describe(sample, 64, 4096, SAME_LEVEL) else {
                 panic!("the sample is readable");
             };
             match CpuTopology::from_description(&description) {
@@ -1306,7 +1330,7 @@ mod tests {
     #[test]
     fn clusters_of_arm_keep_their_cores_apart() {
         for siblings in [true, false] {
-            let Some(description) = describe(&clusters(siblings), 64, 4096) else {
+            let Some(description) = describe(&clusters(siblings), 64, 4096, SAME_LEVEL) else {
                 panic!("the sample is readable");
             };
             let Ok(topology) = CpuTopology::from_description(&description) else {
@@ -1331,7 +1355,7 @@ mod tests {
         for cpu in &mut only_siblings.cpus {
             cpu.cluster_id = None;
         }
-        let Some(description) = describe(&only_siblings, 64, 4096) else {
+        let Some(description) = describe(&only_siblings, 64, 4096, SAME_LEVEL) else {
             panic!("the sample is readable");
         };
         let Ok(topology) = CpuTopology::from_description(&description) else {
@@ -1455,7 +1479,7 @@ mod tests {
         };
         let mut cache = KernelCache::default();
         let read = |cache: &mut KernelCache, kept: bool| {
-            read_with(&kernel, cache, 64, 4096, kept.then_some(()))
+            read_with(&kernel, cache, 64, 4096, SAME_LEVEL, kept.then_some(()))
         };
         assert!(matches!(
             read(&mut cache, false),
@@ -1554,7 +1578,7 @@ mod tests {
         let Some(sample) = sample_under(tree.root(), online) else {
             panic!("the tree reads");
         };
-        let Some(description) = describe(&sample, 64, 4096) else {
+        let Some(description) = describe(&sample, 64, 4096, SAME_LEVEL) else {
             panic!("the tree is a machine");
         };
         let domains = &description.domains;
@@ -1576,7 +1600,7 @@ mod tests {
         let Some(sample) = sample_under(tree.root(), "0-7".to_owned()) else {
             panic!("the tree reads");
         };
-        let Some(description) = describe(&sample, 64, 4096) else {
+        let Some(description) = describe(&sample, 64, 4096, SAME_LEVEL) else {
             panic!("the tree is a machine");
         };
         assert_eq!(description.domains.len(), 1);
@@ -1591,7 +1615,7 @@ mod tests {
         let Some(sample) = sample_under(tree.root(), "0-7".to_owned()) else {
             panic!("the tree reads");
         };
-        let Some(description) = describe(&sample, 64, 4096) else {
+        let Some(description) = describe(&sample, 64, 4096, SAME_LEVEL) else {
             panic!("the tree is a machine");
         };
         assert!(
@@ -1613,7 +1637,7 @@ mod tests {
         let Some(sample) = sample_under(tree.root(), "0-7".to_owned()) else {
             panic!("the tree reads");
         };
-        let Some(description) = describe(&sample, 64, 4096) else {
+        let Some(description) = describe(&sample, 64, 4096, SAME_LEVEL) else {
             panic!("the tree is a machine");
         };
         assert!(description.domains.is_empty());
@@ -1665,11 +1689,11 @@ mod tests {
         assert_eq!((turbo.no_turbo, turbo.boost), (None, None));
         let mut cache = KernelCache::default();
         assert!(matches!(
-            read_with(&kernel, &mut cache, 64, 4096, None::<()>),
+            read_with(&kernel, &mut cache, 64, 4096, SAME_LEVEL, None::<()>),
             SystemReading::Read { .. }
         ));
         assert!(matches!(
-            read_with(&kernel, &mut cache, 64, 4096, Some(())),
+            read_with(&kernel, &mut cache, 64, 4096, SAME_LEVEL, Some(())),
             SystemReading::Unchanged(())
         ));
         assert_eq!(kernel.samples.get(), 1);
@@ -1679,18 +1703,31 @@ mod tests {
             "2400000\n",
         );
         assert!(matches!(
-            read_with(&kernel, &mut cache, 64, 4096, Some(())),
+            read_with(&kernel, &mut cache, 64, 4096, SAME_LEVEL, Some(())),
             SystemReading::Read { .. }
         ));
         assert_eq!(kernel.samples.get(), 2);
+        // A new ratio of one level reads the structure again, to tell its levels anew.
+        assert!(matches!(
+            read_with(&kernel, &mut cache, 64, 4096, SAME_LEVEL / 2.0, Some(())),
+            SystemReading::Read { .. }
+        ));
+        assert_eq!(kernel.samples.get(), 3);
         // A reading once keeps nothing and gives the same description.
         let SystemReading::Read {
             description: kept, ..
-        } = read_with(&kernel, &mut KernelCache::default(), 64, 4096, None::<()>)
+        } = read_with(
+            &kernel,
+            &mut KernelCache::default(),
+            64,
+            4096,
+            SAME_LEVEL,
+            None::<()>,
+        )
         else {
             panic!("a fresh cache reads");
         };
-        assert_eq!(read_once(&kernel, 64, 4096), kept);
+        assert_eq!(read_once(&kernel, 64, 4096, SAME_LEVEL), kept);
     }
 
     #[test]
@@ -1724,8 +1761,17 @@ mod tests {
         assert_eq!(v1.map(CpuQuota::whole_processors), Some(1));
         assert_eq!(tighter(quota, v1), v1);
         assert_eq!(tighter(None, quota), quota);
-        let (levels, means) = levels_by_value(&[1024, 1014, 840, 400, 1024]);
+        let (levels, means) = levels_by_value(&[1024, 1014, 840, 400, 1024], SAME_LEVEL);
         assert_eq!(levels, [0, 0, 1, 2, 0]);
         assert_eq!(means.len(), 3);
+    }
+
+    /// `task.topology.same_level_ratio` decides which cores share a level: a lower ratio
+    /// joins what the default parts.
+    #[test]
+    fn the_ratio_of_one_level_tells_the_levels_apart() {
+        let values = [1024, 1014, 840, 400, 1024];
+        assert_eq!(levels_by_value(&values, SAME_LEVEL).0, [0, 0, 1, 2, 0]);
+        assert_eq!(levels_by_value(&values, 0.5).0, [0, 0, 0, 1, 0]);
     }
 }

@@ -41,14 +41,17 @@ mod wake_model;
 
 pub use commands::{
     AudioFallback, AutoOff, AutoOnOff, CODE_LISTS, DedicatedClass, EditorClass, FrameClass,
-    FrameHelps, GraphTableSettings, OnPanic, PauseAtThermal, PinWorkers, SYSTEM_RESUMED,
-    ServiceClass, ServiceHelps, SimulateArgs, SimulatedLevel, TASK_MODULE, TASK_SET, THROTTLED,
-    TaskBackgroundSettings, TaskDedicatedClassSettings, TaskDedicatedStackSettings,
-    TaskEditorSettings, TaskEventWords, TaskEvents, TaskPanicSettings, TaskPerfHintSettings,
-    TaskPortsSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
-    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskStackSettings, TaskStealSettings,
-    TaskTestSettings, TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings,
-    ThrottleEvents, UNTHROTTLED, WakeChoice, declare_sets, service_class_rule, task_codes,
+    FrameHelps, GraphTableSettings, JOB_SLOTS_LEAST, JOB_SLOTS_MOST, OnPanic, PauseAtThermal,
+    PinWorkers, REREAD_INTERVAL_LEAST_MS, SYSTEM_RESUMED, ServiceClass, ServiceHelps, SimulateArgs,
+    SimulatedLevel, TASK_MODULE, TASK_SET, THROTTLED, TaskBackgroundSettings,
+    TaskDedicatedClassSettings, TaskDedicatedStackSettings, TaskEditorSettings, TaskEventWords,
+    TaskEvents, TaskFixedTaskSlotsSettings, TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings,
+    TaskNoiseSettings, TaskPanicSettings, TaskPerfHintSettings, TaskPortsSettings,
+    TaskRuleSettings, TaskServiceSettings, TaskSettingSets, TaskSettings,
+    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskSpinSettings, TaskStackSettings,
+    TaskStealSettings, TaskTestSettings, TaskThrottleSettings, TaskTimerSettings,
+    TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WakeChoice, declare_sets,
+    service_class_rule, task_codes,
 };
 pub use counters::Counter;
 pub use diagnostics::{
@@ -67,22 +70,17 @@ pub use graph::{
     RunTicket, SuspendedSystem, TaskFault, VersionBase, WorkPlan, codes as graph_codes,
 };
 pub use job::{
-    JOB_SLOTS_LEAST, JOB_SLOTS_MAX, JOB_SLOTS_MIN, JOB_SLOTS_PER_PARTICIPANT, JobConfig, JobHandle,
-    JobRunner, JobSpawner, JobStatus, JobTraits, PAUSE_AT_THERMAL_LEAST, STEP_OVERRUNS_LEAST,
-    STEP_OVERRUNS_MOST, SteppedJob, SteppedJobState,
+    JobConfig, JobHandle, JobRunner, JobSpawner, JobStatus, JobTraits, PAUSE_AT_THERMAL_LEAST,
+    SteppedJob, SteppedJobState,
 };
-pub use lane::{Lane, LaneClosed, LaneConfig, LaneReading, LaneSpec, MAX_LANES_MOST};
+pub use lane::{Lane, LaneClosed, LaneConfig, LaneReading, LaneSpec};
 pub use local::WorkerLocal;
 pub use output::{BlockCase, BlockOutput, OutputError};
 pub use participant::{
     ApplyReport, AttachedId, AttachedRole, AttachedThread, CalibrationReport, Choice, Count,
-    DEFAULT_FACTOR_MARGIN, DEFAULT_FRAME_PERIOD, DEFAULT_LEVEL_CALIBRATION,
-    DEFAULT_REREAD_INTERVAL, DEFAULT_REREAD_INTERVAL_MS, FIXED_TASKS_MIN,
-    FIXED_TASKS_PER_PARTICIPANT, Family, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
-    GLOBAL_SLOTS_PER_PARTICIPANT, Hysteresis, LevelMeasureReport, NoPerfHint, NodeRank, OsThreadId,
-    PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN, PROBE_AGE_INTERVALS, PROBE_AGE_LEAST_MS,
-    PROBE_AGE_MOST_MS, ParticipantIndex, PerfHintSink, PerfHintState, ProbeValue, PumpReport,
-    RunWait, Scheduler, SchedulerConfig, SchedulerStatus, SpinCalibration, StopReport, TaskContext,
+    Family, FrameHelpsBackground, Hysteresis, LevelMeasureReport, NoPerfHint, NodeRank, OsThreadId,
+    ParticipantIndex, PerfHintSink, PerfHintState, ProbeValue, PumpReport, ReserveRule, RunWait,
+    Scheduler, SchedulerConfig, SchedulerStatus, SpinCalibration, StopReport, TaskContext,
     TaskError, TaskHandle, ThrottleConfig, ThrottleReading, WaitReport, WakePolicy, WorkerCounts,
     codes, probe_age_rule_ms,
 };
@@ -90,12 +88,12 @@ pub use participant::{
 pub use probe::install_allocation_probe;
 pub use probe::{ProbeStatus, ProbedTask};
 pub use queue::Band;
-pub use sleep::SPIN_CALIBRATION_MAX;
+pub use sleep::{
+    SPIN_CLOCK_READ_EVERY, SPIN_CLOCK_READ_EVERY_DEFAULT, SPIN_CLOCK_READ_EVERY_LEAST,
+    SPIN_CLOCK_READ_EVERY_MOST,
+};
 pub use threads::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, NativeThreads,
     NoThreads, PinState, ThreadKind, ThreadProvider, ThreadRecord, ThreadState,
 };
-pub use timer::{
-    MAX_TIMERS_MOST, TIMER_SLACK_US_MOST, TOLERANCE_FRACTION_MOST, TimerConfig, TimerHandle,
-    TimerReading, TimerSpec, TimerStatus,
-};
+pub use timer::{TimerConfig, TimerHandle, TimerReading, TimerSpec, TimerStatus};

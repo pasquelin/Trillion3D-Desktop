@@ -5,6 +5,8 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use crate::commands::GraphTableSettings;
+
 /// What a panic in a system does (`task.panic.on_system`, §3.24 point 1).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum PanicPolicy {
@@ -55,31 +57,8 @@ pub struct GraphConfig {
     pub shuffle_seed: Option<u64>,
 }
 
-impl Default for GraphConfig {
-    /// The defaults of §9.
-    fn default() -> Self {
-        Self {
-            graphs_initial: 32,
-            graphs_limit: MOST_GRAPHS,
-            ports_max: 16,
-            inline_plans_max: 64,
-            batches_per_participant: 4,
-            min_blocks_per_batch: 1,
-            chain_exclusive: true,
-            wake_worth_ratio: 2.0,
-            cost_learning_weight: 1.0 / 8.0,
-            cost_sample_period: 64,
-            // `by_host(development = true, shipped = false)`: the facade sets it by host.
-            node_timing: true,
-            panic_on_system: PanicPolicy::Suspend,
-            capture_backtrace: true,
-            shuffle_seed: None,
-        }
-    }
-}
-
-/// The most living graphs: what the 14 bits of slot of a reference of a task hold (§9,
-/// constant of structure).
+/// Fixed (structure): the most living graphs, what the 14 bits of slot of a reference of a
+/// task hold (§9); the high bound and the default of `task.graphs.limit` read it.
 pub const MOST_GRAPHS: u32 = 1 << 14;
 
 /// The values a change of setting moves while graphs run: read by the workers, one relaxed
@@ -125,11 +104,14 @@ impl GraphTunables {
         tunables
     }
 
-    /// Applies the values that change at once.
+    /// Applies the values that change at once, within the bounds of their declarations.
     pub(crate) fn apply(&self, config: &GraphConfig) {
         let relaxed = Ordering::Relaxed;
-        self.graphs_limit
-            .store(config.graphs_limit.clamp(2, MOST_GRAPHS), relaxed);
+        let limits = GraphTableSettings::LIMIT_RANGE;
+        self.graphs_limit.store(
+            config.graphs_limit.clamp(*limits.start(), *limits.end()),
+            relaxed,
+        );
         self.inline_plans_max
             .store(config.inline_plans_max.max(1), relaxed);
         self.batches_per_participant

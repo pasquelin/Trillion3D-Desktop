@@ -26,13 +26,18 @@ pub(crate) struct Found {
     pub(crate) blocking: bool,
 }
 
-/// The multiplier of the generator of a participant's random starts: one step of a
+/// Fixed (math): the shifts of the generator of a participant's random starts: one step of a
 /// sequence of Marsaglia (xorshift), whose shifts are its definition, not a setting.
 const XORSHIFT: (u32, u32, u32) = (13, 7, 17);
 
-/// A non-zero seed added to the place of a participant, so that no generator starts at 0
-/// (where xorshift stays): the fractional part of the golden ratio, in 64 bits.
+/// Fixed (math): a non-zero seed added to the place of a participant, so that no generator
+/// starts at 0 (where xorshift stays): the fractional part of the golden ratio, in 64 bits.
 const SEED_MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// Fixed (structure): the rule of the tail never takes the last task of a queue (amendment 5
+/// point 8, amendment 10 point 2): a queue gives one to a slow helper only when it holds two
+/// at least.
+const TAIL_LEAST: usize = 2;
 
 /// What a participant needs to search: its place, what it is, its generator.
 pub(crate) struct Seeker {
@@ -253,7 +258,7 @@ fn try_victim(
     counting: bool,
 ) -> Option<TaskRef> {
     let queue = &shared.slots.get(victim)?.queues[band.index()];
-    if tail && queue.len() < 2 {
+    if tail && queue.len() < TAIL_LEAST {
         return None;
     }
     for _ in 0..=retries {
@@ -321,7 +326,7 @@ fn band_has_for(shared: &Shared, band: Band, tail: bool) -> bool {
     if !tail {
         return band_has(shared, band);
     }
-    band_queues_hold(shared, band, 2) || shared.globals.len(Shelf::Band(band)) > 1
+    band_queues_hold(shared, band, TAIL_LEAST) || shared.globals.len(Shelf::Band(band)) > 1
 }
 
 /// After a post of a frame band, whether a slow helper under the tail rule takes a task now
@@ -333,7 +338,7 @@ fn band_has_for(shared: &Shared, band: Band, tail: bool) -> bool {
 pub(crate) fn helper_takes_after_post(shared: &Shared, band: Band, queue: Option<usize>) -> bool {
     queue
         .and_then(|place| shared.slots.get(place))
-        .is_some_and(|slot| slot.queues[band.index()].len() >= 2)
+        .is_some_and(|slot| slot.queues[band.index()].len() >= TAIL_LEAST)
         || shared.globals.len(Shelf::Band(band)) > 1
 }
 

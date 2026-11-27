@@ -257,12 +257,16 @@ const QUEUE_SLOTS: u32 = 64;
 /// Lots reported between two waits for the owner of the session: fewer than half its queue,
 /// so that none is dropped.
 const LOTS_PER_BURST: u64 = 16;
+/// The period of the image the facade gives at start in the test of the performance hint.
+const INITIAL_PERIOD: NanoDuration = NanoDuration(8_333_333);
 
 #[test]
 fn perf_hint_receives_targets_and_actuals() {
     within(|| {
         let mut config = quiet_config();
         config.perf_hint_queue_slots = QUEUE_SLOTS;
+        // The period the facade gives from the rate of the main track.
+        config.initial_frame_period = Some(INITIAL_PERIOD);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let received = Arc::new(Received::default());
         let second = Arc::new(Received::default());
@@ -272,10 +276,7 @@ fn perf_hint_receives_targets_and_actuals() {
             || scheduler.status().perf_hint == PerfHintState::Active
         ));
         assert_eq!(received.threads.load(Ordering::Acquire), 3);
-        assert_eq!(
-            received.target.load(Ordering::Acquire),
-            t3dd_tasks::DEFAULT_FRAME_PERIOD.0
-        );
+        assert_eq!(received.target.load(Ordering::Acquire), INITIAL_PERIOD.0);
         scheduler.set_target_frame_period(NanoDuration(16_666_667));
         assert!(until(
             || received.target.load(Ordering::Acquire) == 16_666_667

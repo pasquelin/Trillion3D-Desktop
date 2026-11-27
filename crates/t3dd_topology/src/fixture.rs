@@ -5,6 +5,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// The values of the rule of the workers the design declares (`task.rule.*`).
+pub(crate) const DESIGN_RULES: crate::rule::WorkerRules = crate::rule::WorkerRules {
+    frame_min_share: 0.5,
+    service_min_share: 1.0 / 16.0,
+    fast_level_min_capacity: 0.6,
+    blocking_share: 0.5,
+    count_hardware_threads: false,
+};
+
 /// The trees made by this process, to keep their names apart.
 static TREES: AtomicU64 = AtomicU64::new(0);
 

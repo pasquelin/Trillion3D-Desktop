@@ -5,7 +5,7 @@
 
 use crate::graph::GraphWork;
 
-/// The bits below the form.
+/// Fixed (structure): the bits below the form, in the format of a reference of a task (§9).
 const FORM_SHIFT: u32 = 62;
 
 /// The form of a task of the reserve: the low 32 bits are its slot in the reserve. Its free
@@ -14,33 +14,36 @@ const FORM_SHIFT: u32 = 62;
 const FORM_POOLED: u64 = 0;
 /// A node of a graph: a range of its blocks, or the whole node (exclusive, bound).
 const FORM_NODE: u64 = 1;
-/// The successors of a node of a graph to release and plan: a range of its list.
+/// Fixed (structure): the successors of a node of a graph to release and plan: a range of its
+/// list.
 const FORM_RELEASE: u64 = 2;
-/// A child of a node of a graph: the low 32 bits are its slot in the reserve.
+/// Fixed (structure): a child of a node of a graph: the low 32 bits are its slot in the reserve.
 const FORM_CHILD: u64 = 3;
 
-/// The bits of the slot of a graph.
+/// Fixed (structure): the bits of the slot of a graph.
 const SLOT_SHIFT: u32 = 48;
 /// The width of the slot of a graph: 14 bits.
 const SLOT_MASK: u64 = (1 << 14) - 1;
-/// The bits of half a word of 64 bits: where the high half of a word starts.
+/// Fixed (structure): the bits of half a word of 64 bits: where the high half of a word
+/// starts.
 pub(crate) const HALF_WORD: u32 = 32;
 /// The bits of the node.
 const NODE_SHIFT: u32 = HALF_WORD;
 /// The width of a node, of a start and of an end: 16 bits.
 const HALF_MASK: u64 = (1 << START_SHIFT) - 1;
-/// The bits of the start of a range.
+/// Fixed (structure): the bits of the start of a range.
 pub(crate) const START_SHIFT: u32 = 16;
 
-/// The bits of the kind of a token, under the form: 0 for a task of the reserve.
+/// Fixed (structure): the bits of the kind of a token, under the form: 0 for a task of the
+/// reserve.
 const TOKEN_SHIFT: u32 = 60;
-/// The width of the kind of a token: 2 bits.
+/// Fixed (structure): the width of the kind of a token: 2 bits.
 const TOKEN_KIND_MASK: u64 = 0b11;
 /// A token of a step of a job.
 const TOKEN_JOB: u64 = 1;
-/// A token of a drain of a lane.
+/// Fixed (structure): a token of a drain of a lane.
 const TOKEN_LANE: u64 = 2;
-/// The bits of the place of a token.
+/// Fixed (structure): the bits of the place of a token.
 const TOKEN_PLACE_SHIFT: u32 = 40;
 /// The width of the place of a token: 20 bits, more than the most places of jobs and lanes
 /// (§9: 65 536 places of each reserve of jobs, 4 096 lanes).

@@ -7,13 +7,14 @@
 //! runs the participants (lot L2); nothing here starts a thread.
 
 use t3dd_base::NanoDuration;
-use t3dd_base::noise::{Gap, median_and_range, noise_gap, real};
+use t3dd_base::noise::{Gap, NoiseRule, median_and_range, noise_gap, real};
 use t3dd_math::transcendental::ln;
 
 use crate::topology::CpuTopology;
 
 /// How the interrupted loops are told (`task.throttle.level_interrupt_factor`,
-/// `task.throttle.level_least_durations`).
+/// `task.throttle.level_least_durations`), and the slowest group told from the fastest
+/// (`task.noise.*`).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct LevelRatioRule {
     /// Past this many times the duration expected, a loop was interrupted.
@@ -21,7 +22,12 @@ pub struct LevelRatioRule {
     /// The fewest durations a participant must keep for its median to set the duration
     /// expected.
     pub least_durations: u32,
+    /// The rule of the noise the two groups must part beyond.
+    pub noise: NoiseRule,
 }
+
+/// Fixed (structure): a ratio compares two groups at least, the fastest and the slowest.
+const LEAST_GROUPS: usize = 2;
 
 /// Why the ratio is absent; every reason is kept, none overwritten by another.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -130,7 +136,9 @@ pub fn read_level_ratio(
     }
     kept.sort_unstable();
     reading.durations_kept = u64::try_from(kept.len()).unwrap_or(u64::MAX);
-    let groups = usize::try_from(levels_read.max(2)).unwrap_or(2);
+    let groups = usize::try_from(levels_read)
+        .unwrap_or(usize::MAX)
+        .max(LEAST_GROUPS);
     let Some(bounds) = optimal_groups(&kept, groups) else {
         reading.absent.push(LevelRatioAbsence::GroupsNotParted);
         return reading;
@@ -144,7 +152,7 @@ pub fn read_level_ratio(
     };
     reading.fastest_median_ns = Some(fast.0);
     reading.slowest_median_ns = Some(slow.0);
-    if noise_gap(fast, slow, Some(real(clock_resolution.0))) != Gap::FirstLower {
+    if noise_gap(&rule.noise, fast, slow, Some(real(clock_resolution.0))) != Gap::FirstLower {
         reading.absent.push(LevelRatioAbsence::GroupsNotParted);
     }
     if reading.absent.is_empty() {
@@ -169,7 +177,7 @@ fn optimal_groups(sorted: &[u64], groups: usize) -> Option<Vec<usize>> {
         }
     }
     let points = distinct.len();
-    if points < 2 {
+    if points < LEAST_GROUPS {
         return None;
     }
     let groups = groups.min(points);
@@ -182,7 +190,7 @@ fn optimal_groups(sorted: &[u64], groups: usize) -> Option<Vec<usize>> {
     }
     let mut previous: Vec<f64> = (0..=points).map(|end| sums.cost(0, end)).collect();
     let mut cuts: Vec<Vec<usize>> = Vec::with_capacity(groups.saturating_sub(1));
-    for group in 2..=groups {
+    for group in LEAST_GROUPS..=groups {
         let mut current = vec![f64::INFINITY; points + 1];
         let mut arg = vec![0_usize; points + 1];
         let mut solver = Solver {
@@ -262,7 +270,7 @@ impl Solver<'_> {
         if low > high {
             return;
         }
-        let middle = low + (high - low) / 2;
+        let middle = low.midpoint(high);
         let first = cut_low.max(self.group - 1);
         let last = cut_high.min(middle - 1);
         let mut best = (f64::INFINITY, first);

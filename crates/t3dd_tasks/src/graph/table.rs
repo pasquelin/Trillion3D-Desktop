@@ -23,12 +23,17 @@ use super::error::GraphError;
 use super::run::{CompletionPort, RunOutcome};
 use super::spec::RunInput;
 use crate::atomics::{AtomicWord, Atomics, Hardware};
+use crate::commands::GraphTableSettings;
 use crate::participant::{Occupant, Shared, lock, put_cell};
 use crate::queue::Band;
 
-/// The segments the table may ever have (§9, constant of structure): 32 segments doubled from
+/// Fixed (structure): the segments the table may ever have (§9): 32 segments doubled from
 /// two slots already pass what a reference of a task holds.
 const SEGMENTS: usize = 32;
+
+/// Fixed (structure): a write of an outcome moves its sequence by two: odd while it writes,
+/// even once written.
+const SEQUENCE_STEP: u64 = 2;
 
 /// A port that is none.
 pub(crate) const NO_PORT: u32 = u32::MAX;
@@ -140,6 +145,7 @@ pub(crate) struct OutcomeWords {
 /// The kinds of `OutcomeWords`.
 const DONE: u32 = 0;
 const ENDED: u32 = 1;
+/// Fixed (structure): the kind of an outcome that failed.
 const FAILED: u32 = 2;
 
 impl OutcomeWords {
@@ -232,7 +238,7 @@ impl<A: Atomics> KeptOutcome<A> {
         self.node.store(words.node, Ordering::Relaxed);
         self.detail.store(words.detail, Ordering::Relaxed);
         self.sequence
-            .store(sequence.wrapping_add(2), Ordering::Release);
+            .store(sequence.wrapping_add(SEQUENCE_STEP), Ordering::Release);
     }
 
     /// The generation and the words of the last outcome written, read whole.
@@ -388,7 +394,7 @@ pub(crate) struct GraphRuntime {
 fn locate(index: u32, initial: u32) -> (usize, usize) {
     let initial = u64::from(initial.max(1));
     let step = u64::from(index) / initial + 1;
-    let segment = 63 - step.leading_zeros();
+    let segment = step.ilog2();
     let first = initial * ((1_u64 << segment) - 1);
     (
         segment as usize,
@@ -405,9 +411,14 @@ fn segment_size(segment: usize, initial: u32) -> usize {
 impl GraphRuntime {
     /// The table of `config`, for `places` places of participant; its first segment made now.
     pub(crate) fn new(config: &GraphConfig, places: usize) -> Self {
-        let initial = config.graphs_initial.clamp(2, MOST_GRAPHS);
-        let retired = NonZeroUsize::new(config.graphs_limit.clamp(2, MOST_GRAPHS) as usize)
-            .unwrap_or(NonZeroUsize::MIN);
+        let initials = GraphTableSettings::INITIAL_RANGE;
+        let limits = GraphTableSettings::LIMIT_RANGE;
+        let initial = config
+            .graphs_initial
+            .clamp(*initials.start(), *initials.end());
+        let retired =
+            NonZeroUsize::new(config.graphs_limit.clamp(*limits.start(), *limits.end()) as usize)
+                .unwrap_or(NonZeroUsize::MIN);
         let runtime = Self {
             segments: core::array::from_fn(|_| OnceLock::new()),
             initial,
@@ -496,7 +507,7 @@ impl GraphRuntime {
                 book.made += 1;
                 // The slots of every segment up to this one: `initial` doubled each time.
                 // Never past what a reference of a task holds (amendment 18 point 7).
-                let slots = (u64::from(self.initial) * ((2_u64 << segment) - 1))
+                let slots = (u64::from(self.initial) * ((1_u64 << (segment + 1)) - 1))
                     .min(u64::from(MOST_GRAPHS));
                 self.made.fetch_max(
                     u32::try_from(slots).unwrap_or(MOST_GRAPHS),

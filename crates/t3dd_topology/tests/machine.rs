@@ -15,9 +15,21 @@ use t3dd_topology::{
 const LINE: u32 = 128;
 const PAGE: u32 = 16_384;
 
+/// The ratio of one level the design declares (`task.topology.same_level_ratio`).
+const SAME_LEVEL: f64 = 0.9;
+
+/// The values of the rule the design declares (`task.rule.*`).
+const RULES: WorkerRules = WorkerRules {
+    frame_min_share: 0.5,
+    service_min_share: 1.0 / 16.0,
+    fast_level_min_capacity: 0.6,
+    blocking_share: 0.5,
+    count_hardware_threads: false,
+};
+
 /// The topology of this machine.
 fn this_machine() -> CpuTopology {
-    match read_topology(LINE, PAGE) {
+    match read_topology(LINE, PAGE, SAME_LEVEL) {
         Ok(topology) => topology,
         Err(error) => panic!("{error}"),
     }
@@ -39,7 +51,7 @@ fn the_machine_is_read_with_every_unit_the_process_may_use() {
         let bound = usize::try_from(bound).unwrap_or(usize::MAX);
         assert!(bound >= counted, "a bound of {bound} for {counted} counted");
     }
-    let plan = plan_workers(&topology, 0, &WorkerRules::default());
+    let plan = plan_workers(&topology, 0, &RULES);
     assert!(plan.frame >= 1 && plan.service >= 1);
     assert!(topology.units_max() >= topology.permitted_units().len());
 }
@@ -118,7 +130,7 @@ fn the_levels_of_macos_are_those_of_the_kernel_keys() {
             .is_some()
     );
     // The rule on the levels read: every fast core to the frame, the rest to the service.
-    let plan = plan_workers(&topology, 0, &WorkerRules::default());
+    let plan = plan_workers(&topology, 0, &RULES);
     let units: u32 = levels
         .iter()
         .map(|level| u32::from(level.cores_permitted))
@@ -136,17 +148,17 @@ fn the_levels_of_macos_are_those_of_the_kernel_keys() {
 #[test]
 fn a_rereading_of_the_same_machine_rebuilds_nothing() {
     let mut reader = TopologyReader::new();
-    match reader.read(LINE, PAGE) {
+    match reader.read(LINE, PAGE, SAME_LEVEL) {
         Ok(read) => assert!(read.changed),
         Err(error) => panic!("{error}"),
     }
-    let Ok(again) = reader.read(LINE, PAGE) else {
+    let Ok(again) = reader.read(LINE, PAGE, SAME_LEVEL) else {
         panic!("the machine reads again");
     };
     // The same machine: the topology kept, not changed.
     assert!(!again.changed);
     // Another line and page are another topology.
-    let Ok(other) = reader.read(LINE / 2, PAGE) else {
+    let Ok(other) = reader.read(LINE / 2, PAGE, SAME_LEVEL) else {
         panic!("the machine reads again");
     };
     assert!(other.changed);

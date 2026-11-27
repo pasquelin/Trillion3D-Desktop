@@ -10,6 +10,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use t3dd_alloc::rules::{DEFAULT_ARENA_INITIAL_PAGES, arena_initial_rule};
+use t3dd_alloc::settings::{ArenaPolicy, arena_policy_in_force};
 use t3dd_alloc::{CacheAligned, declare_account};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
@@ -25,12 +26,11 @@ use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
 use super::worker::spawn_worker;
 use super::{
-    AttachedId, Choice, Count, CreationRules, FIXED_TASKS_MIN, FIXED_TASKS_PER_PARTICIPANT, Family,
-    FrameHelpsBackground, GLOBAL_SLOTS_MIN, GLOBAL_SLOTS_PER_PARTICIPANT, Occupant,
-    PERF_HINT_QUEUE_SLOTS_MAX, PERF_HINT_QUEUE_SLOTS_MIN, ParticipantSlot, SchedulerConfig, Shared,
-    StartRules, TaskError, Tunables, WakePolicy, class_index, fraction_of, lock, placement_code,
-    real_of,
+    AttachedId, Choice, Count, CreationRules, Family, FrameHelpsBackground, Occupant,
+    ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
+    WakePolicy, class_index, fraction_of, lock, placement_code, real_of,
 };
+use crate::commands::TaskPerfHintSettings;
 use crate::counters::Counter;
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
 use crate::job::{JobRunner, JobSpawner, JobStatus};
@@ -40,8 +40,8 @@ use crate::sleep::{
     Sleep, calibrate_as_pinger, notify, prewake, refresh_spin, wake_all, wake_one_after_write,
 };
 use crate::threads::{
-    CoreOccupancy, DedicatedContext, DedicatedSpec, DedicatedThread, MOST_DEDICATED_THREADS,
-    NativeThreads, ThreadProvider, ThreadRecord, ThreadRegistry,
+    CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, NativeThreads,
+    ThreadProvider, ThreadRecord, ThreadRegistry, most_dedicated_threads,
 };
 use crate::timer::{TimerHandle, TimerReading, TimerSpec, TimerStatus};
 
@@ -107,9 +107,9 @@ pub struct SchedulerStatus {
     /// The workers alive.
     pub live_workers: u32,
     /// The workers asleep, per family.
-    pub asleep: [u32; 2],
+    pub asleep: [u32; Family::COUNT],
     /// The workers searching, per family.
-    pub searching: [u32; 2],
+    pub searching: [u32; Family::COUNT],
     /// Each counter, summed over the participants, in the order of `Counter::ALL`.
     pub counters: [u64; Counter::ALL.len()],
     /// The slots of the reserve in use, and its size.
@@ -189,11 +189,11 @@ fn resolve(count: Count, auto: u32) -> u32 {
     }
 }
 
-/// `count` of per participant over `places` places, at least `least`.
-fn per_place(count: Count, places: usize, per: u32, least: u32) -> NonZeroUsize {
+/// `count`, or the places `rule` gives over `places` places.
+fn per_place(count: Count, places: usize, rule: ReserveRule) -> NonZeroUsize {
     let places = u32::try_from(places).unwrap_or(u32::MAX);
-    let wanted = resolve(count, places.saturating_mul(per).max(least));
-    NonZeroUsize::new(wanted as usize).unwrap_or(NonZeroUsize::MIN)
+    let wanted = resolve(count, rule.places(places));
+    NonZeroUsize::new(usize::try_from(wanted).unwrap_or(usize::MAX)).unwrap_or(NonZeroUsize::MIN)
 }
 
 /// A choice: `Auto` gives `rule`.
@@ -225,15 +225,16 @@ struct Resolved {
     placement: Placement,
 }
 
-/// Resolves `config` on `topology`, with `occupying` threads that occupy a core and a
-/// provider that gives `threads` threads.
+/// Resolves `config` on `topology` by the values of the rule `rules`, read at start, with
+/// `occupying` threads that occupy a core and a provider that gives `threads` threads.
 fn resolve_all(
     config: &SchedulerConfig,
+    rules: &WorkerRules,
     topology: &CpuTopology,
     occupying: u32,
     threads: u32,
 ) -> Resolved {
-    let plan = plan_workers(topology, occupying, &WorkerRules::default());
+    let plan = plan_workers(topology, occupying, rules);
     let (frame, service) = if threads == 0 {
         (0, 0)
     } else {
@@ -245,7 +246,7 @@ fn resolve_all(
     let blocking = resolve(config.max_blocking, plan.blocking).max(1);
     let service_helps = choose(
         config.service_helps_frame,
-        crate::commands::service_helps_on(topology),
+        crate::commands::service_helps_on(topology, rules.fast_level_min_capacity),
     );
     let rule = placement_rule(SystemKind::current(), topology);
     let placement = config.pin_workers.unwrap_or(rule);
@@ -265,11 +266,11 @@ fn resolve_all(
         service_helps,
         tail_fast_only: choose(
             config.tail_fast_only,
-            service_helps && topology.levels_in_use() >= 2,
+            service_helps && topology.levels_in_use() > 1,
         ),
         domain_first: choose(
             config.steal_domain_first,
-            topology.domains().len() >= 2 && placement != Placement::Off,
+            topology.domains().len() > 1 && placement != Placement::Off,
         ),
         placement,
         plan,
@@ -326,6 +327,12 @@ fn tune(tunables: &Tunables, config: &SchedulerConfig, resolved: &Resolved) {
     tunables
         .max_dedicated
         .store(config.max_dedicated_threads, Ordering::Relaxed);
+    tunables
+        .spins_before_yield
+        .store(config.spins_before_yield, Ordering::Relaxed);
+    tunables
+        .same_level_ratio
+        .store(config.same_level_ratio.to_bits(), Ordering::Relaxed);
     let classes = [config.frame_class, resolved.service_class];
     let mut changed = false;
     for family in Family::ALL {
@@ -357,27 +364,55 @@ fn set_wanted(tunables: &Tunables, family: Family, size: u32, config: &Scheduler
 }
 
 /// The places of the queue of the performance hint (`task.perf_hint.queue_slots`), within
-/// the bounds of its setting.
+/// the bounds of its setting, read from its declaration.
 fn perf_hint_queue_slots(config: &SchedulerConfig) -> NonZeroUsize {
+    let bounds = TaskPerfHintSettings::QUEUE_SLOTS_RANGE;
     let slots = config
         .perf_hint_queue_slots
-        .clamp(PERF_HINT_QUEUE_SLOTS_MIN, PERF_HINT_QUEUE_SLOTS_MAX);
-    NonZeroUsize::new(slots as usize).unwrap_or(NonZeroUsize::MIN)
+        .clamp(*bounds.start(), *bounds.end());
+    NonZeroUsize::new(usize::try_from(slots).unwrap_or(usize::MAX)).unwrap_or(NonZeroUsize::MIN)
 }
 
-/// What threads are made with, from `config`.
+/// The reports in a queue of `slots` places that wake the owner of the session:
+/// `task.perf_hint.wake_fill_fraction` of them, rounded up.
+fn perf_hint_wake_at(slots: NonZeroUsize, fraction: f64) -> usize {
+    let places = u64::try_from(slots.get()).unwrap_or(u64::MAX);
+    let fill = super::whole_of((t3dd_base::noise::real(places) * fraction).ceil());
+    usize::try_from(fill).unwrap_or(usize::MAX)
+}
+
+/// What threads are made with, from `config`: each role of a dedicated thread with its own
+/// class and stack (amendment 26 point 10).
 fn creation_rules(config: &SchedulerConfig) -> CreationRules {
     CreationRules {
-        dedicated: config.dedicated_class,
-        peripheral: config.peripheral_class,
-        peripheral_clock: config.peripheral_clock_class,
+        dedicated_classes: DedicatedRole::ALL.map(|role| match role {
+            DedicatedRole::Service => config.dedicated_class,
+            DedicatedRole::Peripheral { clock: false } => config.peripheral_class,
+            DedicatedRole::Peripheral { clock: true } => config.peripheral_clock_class,
+        }),
         audio_fallback: config.realtime_audio_fallback_class,
-        stack_bytes_dedicated: config.stack_bytes_dedicated,
+        // Only the role of the link has a stack of its own declared
+        // (`task.stack_bytes.dedicated.link`): the peripheral roles take it until theirs are.
+        dedicated_stacks: DedicatedRole::ALL.map(|_| config.stack_bytes_dedicated),
         stack_bytes: [config.stack_bytes_frame, config.stack_bytes_service],
         inbox_slots: config.attached_inbox_slots,
         service_timer_slack_us: crate::timer::bounded_timer_slack(
             config.timers.service_timer_slack_us,
         ),
+    }
+}
+
+/// Fixed (structure): the threads the list keeps per place of participant: the thread that
+/// holds the place, and one attached thread that holds none (a conductor).
+const THREADS_PER_PLACE: usize = 2;
+
+/// The policy of the arenas of the workers from `config` (`memory.arena.retention`,
+/// `memory.arena.high_water_window_s`), with the prefault and the page in force.
+fn arena_policy(config: &SchedulerConfig) -> ArenaPolicy {
+    ArenaPolicy {
+        retention: config.arena_retention,
+        high_water_window: config.arena_high_water_window,
+        ..arena_policy_in_force()
     }
 }
 
@@ -428,8 +463,8 @@ pub(crate) fn worker_ready(shared: &Shared, family: Family) {
     }
 }
 
-/// The two halves of the roles of the calibration.
-const ROLE_SHIFT: u32 = 32;
+/// The two halves of the roles of the calibration: the pinger in the high half of the word.
+const ROLE_SHIFT: u32 = crate::queue::HALF_WORD;
 
 /// The pinger and the ponger of the calibration, while one is asked.
 fn calibration_pair(shared: &Shared) -> Option<(usize, usize)> {
@@ -459,6 +494,7 @@ pub(crate) fn calibrate(shared: &Shared, ponger: usize) {
         shared.rules.round_trips,
         shared.rules.max_dispersion,
         shared.rules.fallback_percentile,
+        shared.rules.max_duration,
     );
     shared.calibration_roles.store(0, Ordering::Release);
     wake_waiter(shared);
@@ -499,7 +535,13 @@ impl Scheduler {
         topology: &CpuTopology,
         provider: Box<dyn ThreadProvider>,
     ) -> Result<Scheduler, TaskError> {
-        let resolved = resolve_all(config, topology, 0, provider.max_threads());
+        let resolved = resolve_all(
+            config,
+            &config.worker_rules,
+            topology,
+            0,
+            provider.max_threads(),
+        );
         let counts = resolved.counts;
         let workers = resolve(config.max_participants, topology.units_max())
             .max(counts.frame + counts.service)
@@ -517,6 +559,7 @@ impl Scheduler {
         // The table of the lanes first: the reserves of the jobs are sized on its bound.
         let lanes = crate::lane::LaneTable::new(&config.lanes);
         let lane_cases = lanes.cases();
+        let perf_hint_slots = perf_hint_queue_slots(config);
         let shared = Arc::new(Shared {
             clock: MonotonicClock::start(),
             provider,
@@ -529,22 +572,11 @@ impl Scheduler {
             globals: GlobalQueues::new(per_place(
                 config.global_queue_slots,
                 places,
-                GLOBAL_SLOTS_PER_PARTICIPANT,
-                GLOBAL_SLOTS_MIN,
+                config.global_queue_rule,
             )),
             pool: TaskPool::new(
-                per_place(
-                    config.fixed_task_slots,
-                    places,
-                    FIXED_TASKS_PER_PARTICIPANT,
-                    FIXED_TASKS_MIN,
-                ),
-                per_place(
-                    config.boxed_task_slots,
-                    places,
-                    GLOBAL_SLOTS_PER_PARTICIPANT,
-                    GLOBAL_SLOTS_MIN,
-                ),
+                per_place(config.fixed_task_slots, places, config.fixed_task_rule),
+                per_place(config.boxed_task_slots, places, config.global_queue_rule),
             ),
             sleep: Sleep::new(places),
             tunables: Tunables {
@@ -562,7 +594,11 @@ impl Scheduler {
                 step_fraction: AtomicU64::new(0),
                 batch_budget_ns: AtomicU64::new(0),
                 step_budget_ns: AtomicU64::new(0),
-                frame_period_ns: AtomicU64::new(config.initial_frame_period.0),
+                // No period given: unknown (0), and the budgets that are fractions of it do
+                // not apply until the conductor gives one (amendment 26 point 9).
+                frame_period_ns: AtomicU64::new(
+                    config.initial_frame_period.map_or(0, |period| period.0),
+                ),
                 counters: AtomicBool::new(true),
                 perf_hint: AtomicBool::new(false),
                 max_blocking: AtomicU32::new(1),
@@ -573,17 +609,24 @@ impl Scheduler {
                 placement: AtomicU8::new(0),
                 placement_epoch: AtomicU64::new(0),
                 wanted: core::array::from_fn(|_| AtomicU32::new(0)),
+                spins_before_yield: AtomicU32::new(config.spins_before_yield),
+                arena_epoch: AtomicU64::new(0),
+                same_level_ratio: AtomicU64::new(0),
             },
             // Workers and attached threads with their places, the conductors, and the most
             // dedicated threads the setting admits.
-            threads: ThreadRegistry::new(places * 2 + MOST_DEDICATED_THREADS),
+            threads: ThreadRegistry::new(places * THREADS_PER_PLACE + most_dedicated_threads()),
             throttle: Throttle::new(config.throttle, places),
             perf_hint: {
                 let session = BoundedQueue::new(NonZeroUsize::MIN);
                 let _ = session.push(PerfHintSession::empty());
                 session
             },
-            perf_hint_inbox: BoundedQueue::new(perf_hint_queue_slots(config)),
+            perf_hint_inbox: BoundedQueue::new(perf_hint_slots),
+            perf_hint_wake_at: perf_hint_wake_at(
+                perf_hint_slots,
+                config.perf_hint_wake_fill_fraction,
+            ),
             perf_hint_sink: BoundedQueue::new(NonZeroUsize::MIN),
             perf_hint_switch: AtomicBool::new(false),
             perf_hint_state: AtomicU8::new(PerfHintState::Absent.to_u8()),
@@ -599,6 +642,8 @@ impl Scheduler {
             main_participant: AtomicU64::new(0),
             account,
             arena_initial_bytes,
+            arena_policy: Mutex::new(arena_policy(config)),
+            worker_rules: config.worker_rules,
             creation: Mutex::new(creation_rules(config)),
             topology: Mutex::new(topology.clone()),
             plan: Mutex::new(resolved.plan.clone()),
@@ -609,6 +654,7 @@ impl Scheduler {
                 round_trips: config.spin_round_trips,
                 max_dispersion: config.spin_max_dispersion,
                 fallback_percentile: config.spin_fallback_percentile,
+                max_duration: config.spin_calibration_max,
             },
             graphs: crate::graph::GraphRuntime::new(&config.graph, places),
             lanes,
@@ -659,7 +705,7 @@ impl Scheduler {
         if shared.provider.caller_may_block() {
             park_until(|| shared.ready.load(Ordering::Acquire) >= started);
         }
-        let calibrating = frame.len() >= 2 && shared.rules.round_trips > 0;
+        let calibrating = frame.len() > 1 && shared.rules.round_trips > 0;
         if let [pinger, ponger, ..] = frame[..]
             && calibrating
         {
@@ -804,6 +850,7 @@ impl Scheduler {
         let before = self.worker_counts();
         let resolved = resolve_all(
             config,
+            &shared.worker_rules,
             topology,
             shared.threads.occupying(),
             shared.provider.max_threads(),
@@ -831,6 +878,18 @@ impl Scheduler {
         // at its creation; the classes and the placement at the next rest of each thread;
         // `max_dedicated` and the rest at once.
         *lock(&shared.creation) = creation_rules(config);
+        // The policy of the arenas (core.md amendment 24 point 11): a new one moves the epoch,
+        // and each worker passes it to its arena at its next rest.
+        let policy = arena_policy(config);
+        let policy_changed = {
+            let mut held = lock(&shared.arena_policy);
+            let changed = *held != policy;
+            *held = policy;
+            changed
+        };
+        if policy_changed {
+            shared.tunables.arena_epoch.fetch_add(1, Ordering::AcqRel);
+        }
         // What a sleeper of each family takes, before any setting changes: a family whose
         // work changes is told (amendment 10 point 4), whether by a family gone to zero (its
         // shelf left to the attached threads) or by a setting (more places of blocking task,
@@ -1196,7 +1255,7 @@ impl Scheduler {
         let shared = &self.shared;
         if perf_hint_live(shared) {
             let _ = shared.perf_hint_inbox.push(PerfHintMessage::Actual(work.0));
-            if shared.perf_hint_inbox.len() * 2 >= shared.perf_hint_inbox.capacity() {
+            if shared.perf_hint_inbox.len() >= shared.perf_hint_wake_at {
                 wake_one_after_write(shared, Family::Service, 0);
             }
         }

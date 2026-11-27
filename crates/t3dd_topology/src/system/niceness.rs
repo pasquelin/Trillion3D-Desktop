@@ -7,17 +7,22 @@
 
 use crate::class::ThreadClass;
 
-/// The niceness of `Critical` (§3.4, Linux column).
+/// Fixed (standard): the niceness of `Critical` (§3.4, Linux column): the mapping of the
+/// classes to a niceness that `gdt-cpus` 0.2606.1 poses under Linux, kept under Android so
+/// that the two systems act alike.
 const CRITICAL_NICENESS: i32 = -10;
-/// The niceness of `Prompt`.
+/// Fixed (standard): the niceness of `Prompt`, the default niceness of a thread, in the same
+/// mapping.
 const PROMPT_NICENESS: i32 = 0;
-/// The niceness of `Standard`.
+/// Fixed (standard): the niceness of `Standard`, in the same mapping.
 const STANDARD_NICENESS: i32 = 5;
-/// The niceness of `Economy`.
+/// Fixed (standard): the niceness of `Economy`, in the same mapping.
 const ECONOMY_NICENESS: i32 = 10;
-/// The niceness of `Idle`.
+/// Fixed (standard): the niceness of `Idle`: the weakest `setpriority` takes (POSIX and the
+/// Linux kernel, 19).
 const IDLE_NICENESS: i32 = 19;
-/// The niceness of `FixedRealtime`: the strongest a process may ask.
+/// Fixed (standard): the niceness of `FixedRealtime`: the strongest `setpriority` takes, a
+/// process may ask (−20).
 const FIXED_REALTIME_NICENESS: i32 = -20;
 
 /// The niceness that poses `class`; `None` for the class of the sound, which no niceness

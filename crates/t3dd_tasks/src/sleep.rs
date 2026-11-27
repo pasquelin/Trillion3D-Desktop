@@ -18,7 +18,7 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering, fence};
 
 use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::CacheAligned;
-use t3dd_base::{NanoDuration, Nanos};
+use t3dd_base::{BuildSetting, NanoDuration, Nanos, build_setting};
 use t3dd_collections::BoundedQueue;
 
 use crate::fixed::{TaskKind, TaskPayload};
@@ -28,13 +28,29 @@ use crate::participant::{
 };
 use crate::queue::{ParticipantMask, Within};
 
-/// The longest the calibration of the spinning lasts: an absolute bound of the design
-/// (§3.25 point 5), past which it stops with what it measured.
-pub const SPIN_CALIBRATION_MAX: NanoDuration = NanoDuration(20_000_000);
+/// Setting default (task.spin.clock_read_every): the turns of spinning between two reads of
+/// the clock when the build gives none.
+pub const SPIN_CLOCK_READ_EVERY_DEFAULT: u64 = 64;
 
-/// The iterations of spinning between two reads of the clock: an invariant of the
-/// implementation (§9, constants); the duration of the spinning is a setting.
-pub(crate) const SPINS_PER_CLOCK_READ: u32 = 64;
+/// Setting bound (task.spin.clock_read_every): at least one turn between two reads.
+pub const SPIN_CLOCK_READ_EVERY_LEAST: u64 = 1;
+
+/// Setting bound (task.spin.clock_read_every): at most 65 536 turns between two reads.
+pub const SPIN_CLOCK_READ_EVERY_MOST: u64 = 65_536;
+
+/// The build setting `task.spin.clock_read_every`, read once, at compile time.
+const SPIN_CLOCK_READ_EVERY_SETTING: BuildSetting = build_setting!(
+    "task.spin.clock_read_every",
+    "T3DD_TASK_SPIN_CLOCK_READ_EVERY",
+    SPIN_CLOCK_READ_EVERY_DEFAULT,
+    SPIN_CLOCK_READ_EVERY_LEAST,
+    SPIN_CLOCK_READ_EVERY_MOST
+);
+
+/// The turns of spinning between two reads of the clock this build was compiled with: the
+/// build setting `task.spin.clock_read_every` (amendment 26 point 6), a constant of the loop
+/// of the spinning, read in 32 bits; the duration of the spinning is a setting at run time.
+pub const SPIN_CLOCK_READ_EVERY: u32 = SPIN_CLOCK_READ_EVERY_SETTING.value_u32();
 
 /// No deadline.
 const NO_DEADLINE: u64 = u64::MAX;
@@ -47,18 +63,31 @@ struct Deadline {
     payload: TaskPayload,
 }
 
-/// What the ball of the calibration says.
+/// What the ball of the calibration says: nothing thrown.
 const BALL_IDLE: u32 = 0;
+/// The pinger threw it.
 const BALL_PING: u32 = 1;
+/// Fixed (structure): the ponger sent it back.
 const BALL_PONG: u32 = 2;
+/// Fixed (structure): the pinger is done.
 const BALL_DONE: u32 = 3;
+
+/// Fixed (math): a percentile is a part of a hundred.
+const PERCENT: u64 = 100;
+
+/// Fixed (math): the median, the fiftieth percentile.
+const MEDIAN_PERCENTILE: u64 = 50;
+
+/// Fixed (math): the ninetieth percentile, which `task.spin_calibration.max_dispersion`
+/// divides by the median: part of the definition of that setting (§9).
+const DISPERSION_PERCENTILE: u64 = 90;
 
 /// Sleep and wake of the participants.
 pub(crate) struct Sleep {
     /// Per family, the workers asleep.
-    pub(crate) sleepers: [ParticipantMask; 2],
+    pub(crate) sleepers: [ParticipantMask; Family::COUNT],
     /// Per family, the workers searching for work.
-    searching: [CacheAligned<AtomicU32>; 2],
+    searching: [CacheAligned<AtomicU32>; Family::COUNT],
     /// The keeper of time, plus one; 0 when none.
     keeper: CacheAligned<AtomicU64>,
     /// The worker of service running what was due as the keeper of time, plus one; 0 when
@@ -385,7 +414,7 @@ pub(crate) fn park(shared: &Shared, place: usize, may_keep_time: bool) -> bool {
 }
 
 /// Spins until `has_work` says so or `spin` is spent, reading the clock every
-/// `SPINS_PER_CLOCK_READ` iterations; whether work came, and the time spun.
+/// `SPIN_CLOCK_READ_EVERY` iterations; whether work came, and the time spun.
 #[inline]
 pub(crate) fn spin(
     shared: &Shared,
@@ -403,7 +432,7 @@ pub(crate) fn spin(
         }
         core::hint::spin_loop();
         iterations = iterations.wrapping_add(1);
-        if iterations.is_multiple_of(SPINS_PER_CLOCK_READ) {
+        if iterations.is_multiple_of(SPIN_CLOCK_READ_EVERY) {
             let spent = shared.clock.now().saturating_since(started);
             if spent >= spin {
                 return (false, spent);
@@ -613,27 +642,29 @@ impl Sleep {
 
 /// The pinger of the calibration (§3.9): `round_trips` wakes thrown to `ponger` and back,
 /// each timed; the median (or, too dispersed, the percentile of the setting) is the cost of
-/// a wake on this machine. Off the frame, at start; bounded by `SPIN_CALIBRATION_MAX`.
+/// a wake on this machine. Off the frame, at start; bounded by `max_duration`
+/// (`task.spin_calibration.max_ms`).
 pub(crate) fn calibrate_as_pinger(
     shared: &Shared,
     ponger: usize,
     round_trips: u32,
     max_dispersion: f64,
     fallback_percentile: u32,
+    max_duration: NanoDuration,
 ) {
     let ball = &shared.sleep.ball;
     let started = shared.clock.now();
     let mut samples: Vec<u64> = Vec::with_capacity(round_trips as usize);
     'trips: for _ in 0..round_trips {
         let thrown = shared.clock.now();
-        if thrown.saturating_since(started) > SPIN_CALIBRATION_MAX {
+        if thrown.saturating_since(started) > max_duration {
             break;
         }
         ball.store(BALL_PING, Ordering::Release);
         unpark_participant(shared, ponger);
         while ball.load(Ordering::Acquire) != BALL_PONG {
             let spent = shared.clock.now().saturating_since(started);
-            let Some(left) = SPIN_CALIBRATION_MAX.0.checked_sub(spent.0) else {
+            let Some(left) = max_duration.0.checked_sub(spent.0) else {
                 break 'trips;
             };
             std::thread::park_timeout(core::time::Duration::from_nanos(left));
@@ -647,11 +678,12 @@ pub(crate) fn calibrate_as_pinger(
     samples.sort_unstable();
     let at = |percent: u64| -> u64 {
         let last = samples.len().saturating_sub(1);
-        let index = usize::try_from(u64::try_from(last).unwrap_or(0) * percent / 100).unwrap_or(0);
+        let index =
+            usize::try_from(u64::try_from(last).unwrap_or(0) * percent / PERCENT).unwrap_or(0);
         samples.get(index).copied().unwrap_or(0)
     };
-    let median = at(50);
-    let p90 = at(90);
+    let median = at(MEDIAN_PERCENTILE);
+    let p90 = at(DISPERSION_PERCENTILE);
     let dispersed = t3dd_base::noise::real(p90) > max_dispersion * t3dd_base::noise::real(median);
     let chosen = if dispersed {
         at(u64::from(fallback_percentile))
@@ -885,7 +917,14 @@ mod calibration_tests {
                 else {
                     panic!("the ponger did not attach");
                 };
-                calibrate_as_pinger(shared, ponger_place, ROUND_TRIPS, 1.5, 90);
+                calibrate_as_pinger(
+                    shared,
+                    ponger_place,
+                    ROUND_TRIPS,
+                    1.5,
+                    90,
+                    shared.rules.max_duration,
+                );
                 assert_eq!(shared.sleep.ball.load(Ordering::Acquire), BALL_DONE);
                 let ended = end_receiver.recv_timeout(Duration::from_secs(60)).is_ok();
                 if !ended {

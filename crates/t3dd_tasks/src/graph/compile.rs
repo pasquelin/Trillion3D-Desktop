@@ -16,9 +16,16 @@ use super::error::{GraphError, codes};
 use super::spec::{BindError, Determinism, GraphSpec, NodeKind, NodeSpec, OrderConstraint};
 use crate::queue::Band;
 
-/// The most nodes of a graph: what the 16 bits of node of a reference of a task hold, less the
-/// place of the virtual source of the roots (§9, constant of structure).
+/// Fixed (structure): the most nodes of a graph: what the 16 bits of node of a reference of a
+/// task hold, less the place of the virtual source of the roots (§9, constant of structure).
 pub const MOST_NODES: u32 = (1 << 16) - 2;
+
+/// Fixed (structure): the bits of a word of the sets of reach, one per node.
+const WORD_BITS: usize = u64::BITS as usize;
+
+/// Fixed (structure): the starts of the lists of successors beyond one per node: the virtual
+/// source of the roots, and the end of the last list.
+const SUCCESSOR_STARTS_BEYOND: usize = 2;
 
 /// A graph compiled, not yet bound: never installed (time 1).
 pub struct CompiledGraph {
@@ -126,7 +133,7 @@ struct Reach {
 impl Reach {
     fn new(count: usize) -> Self {
         Self {
-            words: count.div_ceil(64).max(1),
+            words: count.div_ceil(WORD_BITS).max(1),
             rows: (0..count).map(|_| None).collect(),
         }
     }
@@ -146,8 +153,8 @@ impl Reach {
             for (target, value) in row.iter_mut().zip(source.as_deref().unwrap_or(&[])) {
                 *target |= value;
             }
-            if let Some(word) = row.get_mut(from / 64) {
-                *word |= 1 << (from % 64);
+            if let Some(word) = row.get_mut(from / WORD_BITS) {
+                *word |= 1 << (from % WORD_BITS);
             }
         }
         if let Some(slot) = self.rows.get_mut(from) {
@@ -165,7 +172,7 @@ impl Reach {
                 }
                 let bit = bits.trailing_zeros() as usize;
                 bits &= bits - 1;
-                Some(word * 64 + bit)
+                Some(word * WORD_BITS + bit)
             })
         })
     }
@@ -300,8 +307,8 @@ pub(crate) fn compile(spec: GraphSpec) -> Result<CompiledGraph, GraphError> {
             .copied()
             .filter(|next| {
                 through
-                    .get(next / 64)
-                    .is_none_or(|word| word & (1 << (next % 64)) == 0)
+                    .get(next / WORD_BITS)
+                    .is_none_or(|word| word & (1 << (next % WORD_BITS)) == 0)
             })
             .collect();
     }
@@ -406,7 +413,7 @@ fn build(
     }
     let mut by_declaration: Vec<Option<NodeSpec>> = nodes.into_iter().map(Some).collect();
     let mut bodies = Vec::with_capacity(count);
-    let mut succ_start = Vec::with_capacity(count + 2);
+    let mut succ_start = Vec::with_capacity(count + SUCCESSOR_STARTS_BEYOND);
     let mut succs = Vec::new();
     let mut bound: Vec<(usize, Band, u32)> = Vec::new();
     let as_rank = |node: usize| u32::try_from(rank[node]).unwrap_or(u32::MAX);

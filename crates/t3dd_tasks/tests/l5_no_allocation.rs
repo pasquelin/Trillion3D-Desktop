@@ -24,6 +24,8 @@ fn reading(throttled: Option<bool>) -> ThrottleReading {
         main_thread_says: Some(false),
         slowdown_factor: Some(1.25),
         level_ratio: Some(1.0),
+        level_ratio_capped: false,
+        slowdown_factor_capped: false,
         main_thread_rereads: 1,
     }
 }

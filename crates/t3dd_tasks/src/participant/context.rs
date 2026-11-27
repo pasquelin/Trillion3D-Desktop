@@ -144,9 +144,11 @@ impl<'t> TaskContext<'t> {
         if !self.band.is_frame() && self.shared.frame_queued() {
             return true;
         }
+        // A budget of zero: the period of the image is unknown, and no step is cut
+        // (amendment 26 point 9).
         self.started.is_some_and(|started| {
             let budget = NanoDuration(self.shared.tunables.step_budget_ns.load(Ordering::Relaxed));
-            self.shared.clock.now().saturating_since(started) > budget
+            budget.0 > 0 && self.shared.clock.now().saturating_since(started) > budget
         })
     }
 

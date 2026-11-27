@@ -918,7 +918,7 @@ fn a_setting_brought_back_to_its_bounds_is_written_to_the_journal() {
         let expected = format!(
             "task.job_slots = {asked} is out of {} to {}: {} kept",
             t3dd_tasks::JOB_SLOTS_LEAST,
-            t3dd_tasks::JOB_SLOTS_MAX,
+            t3dd_tasks::JOB_SLOTS_MOST,
             t3dd_tasks::JOB_SLOTS_LEAST
         );
         // Only the records written from now on are read.

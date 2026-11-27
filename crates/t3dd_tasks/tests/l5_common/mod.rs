@@ -57,14 +57,15 @@ pub fn given(description: TopologyDescription) -> CpuTopology {
 
 /// The settings of a test: two frame workers, one service worker, the probe off.
 pub fn quiet() -> SchedulerConfig {
+    let defaults = SchedulerConfig::default();
     SchedulerConfig {
         frame_workers: Count::Set(2),
         service_workers: Count::Set(1),
         throttle: ThrottleConfig {
             probe: false,
-            ..ThrottleConfig::default()
+            ..defaults.throttle
         },
-        ..SchedulerConfig::default()
+        ..defaults
     }
 }
 

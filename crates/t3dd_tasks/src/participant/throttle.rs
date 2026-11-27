@@ -36,6 +36,7 @@ use super::post::post_to_inbox;
 use super::scheduler::LevelMeasureReport;
 use super::{ProbeValue, Shared, TaskContext, ThrottleConfig, lock};
 use crate::atomics::{AtomicWord, Atomics, Hardware};
+use crate::commands::TaskThrottleSettings;
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload};
 use crate::queue::Band;
@@ -108,8 +109,22 @@ pub struct ThrottleReading {
     pub slowdown_factor: Option<f64>,
     /// The ratio of the levels in force: measured, posed by the project, or by the rule.
     pub level_ratio: Option<f64>,
+    /// Whether the rule gave a ratio of the levels past the most of `task.throttle.level_ratio`,
+    /// brought to it (amendment 26 point 8, REG-6).
+    pub level_ratio_capped: bool,
+    /// Whether the rule gave a factor past the most of `task.throttle.slowdown_factor`,
+    /// brought to it.
+    pub slowdown_factor_capped: bool,
     /// The rereads of the class of the main thread done.
     pub main_thread_rereads: u64,
+}
+
+/// `value`, brought to `most` when it passes it, and whether it was.
+fn held_to(value: Option<f64>, most: f64) -> (Option<f64>, bool) {
+    match value {
+        Some(value) if value > most => (Some(most), true),
+        other => (other, false),
+    }
 }
 
 /// What `task.topology.get` reads of the probe besides its reading (amendment 25 point 7):
@@ -130,6 +145,10 @@ struct ProbeState {
     blocked: Option<ProbeBlocked>,
     factor: Option<f64>,
     release: Option<f64>,
+    /// The factor of the rule was brought to the most of its setting.
+    factor_capped: bool,
+    /// The ratio of the rule was brought to the most of its setting.
+    level_ratio_capped: bool,
     hysteresis: Hysteresis,
     by_speed: bool,
     last_ratio: Option<f64>,
@@ -138,6 +157,7 @@ struct ProbeState {
 /// The sign of the main thread: unknown, says no, says yes.
 const SIGN_UNKNOWN: u8 = 0;
 const SIGN_NO: u8 = 1;
+/// Fixed (structure): the sign of the main thread says yes.
 const SIGN_YES: u8 = 2;
 
 /// No measure runs.
@@ -272,6 +292,8 @@ impl Throttle {
                 blocked: None,
                 factor: None,
                 release: None,
+                factor_capped: false,
+                level_ratio_capped: false,
                 hysteresis: Hysteresis::default(),
                 by_speed: false,
                 last_ratio: None,
@@ -347,23 +369,37 @@ impl Throttle {
     }
 
     /// The ratio of the levels in force: posed by the project, or the rule (the capacities,
-    /// or the ratio measured).
-    fn level_ratio(&self, shared: &Shared, config: &ThrottleConfig) -> Option<f64> {
-        config
-            .level_ratio
-            .or_rule(|| level_ratio_rule(&lock(&shared.topology), self.measured()))
+    /// or the ratio measured), brought to the most of `task.throttle.level_ratio` when the
+    /// rule passes it (amendment 26 point 8); whether it was.
+    fn level_ratio(&self, shared: &Shared, config: &ThrottleConfig) -> (Option<f64>, bool) {
+        let most = *TaskThrottleSettings::LEVEL_RATIO_RANGE.end();
+        let mut capped = false;
+        let ratio = config.level_ratio.or_rule(|| {
+            let (ratio, was) = held_to(
+                level_ratio_rule(&lock(&shared.topology), self.measured()),
+                most,
+            );
+            capped = was;
+            ratio
+        });
+        (ratio, capped)
     }
 
     /// Recomputes the factor from the ratio of the levels; the factor and the threshold of
-    /// return set by the author win. Without a factor or without a threshold of return, the
-    /// probe is blocked, and why: a value posed empty, or no ratio of the levels (amendment 25
-    /// point 15).
+    /// return set by the author win. A factor the rule gives past the most of
+    /// `task.throttle.slowdown_factor` is brought to it, and the reading says so (amendment
+    /// 26 point 8). Without a factor or without a threshold of return, the probe is blocked,
+    /// and why: a value posed empty, or no ratio of the levels (amendment 25 point 15).
     pub(crate) fn refresh_factor(&self, shared: &Shared) {
         let config = self.settings();
-        let ratio = self.level_ratio(shared, &config);
-        let factor = config
-            .slowdown_factor
-            .or_rule(|| throttle_factor_rule(ratio, config.factor_margin));
+        let (ratio, ratio_capped) = self.level_ratio(shared, &config);
+        let most = *TaskThrottleSettings::SLOWDOWN_FACTOR_RANGE.end();
+        let mut factor_capped = false;
+        let factor = config.slowdown_factor.or_rule(|| {
+            let (factor, was) = held_to(throttle_factor_rule(ratio, config.factor_margin), most);
+            factor_capped = was;
+            factor
+        });
         let release = config
             .release_factor
             .or_rule(|| release_factor_rule(factor));
@@ -383,6 +419,8 @@ impl Throttle {
         let mut state = lock(&self.state);
         state.factor = factor;
         state.release = release;
+        state.factor_capped = factor_capped;
+        state.level_ratio_capped = ratio_capped;
         // A clock too coarse, found by the calibration, stays: no value of the author lifts
         // it, and no other reason takes its place. Any other reason is the one judged now.
         if state.blocked != Some(ProbeBlocked::ClockTooCoarse) {
@@ -401,6 +439,7 @@ impl Throttle {
             min_resolution_multiple: config.min_resolution_multiple,
             least_iterations: config.least_iterations,
             most_iterations: config.most_iterations,
+            calibration_runs: config.calibration_runs,
         };
         let length = calibrate_probe_length(&shared.clock, shared.clock_resolution, &rule);
         let mut state = lock(&self.state);
@@ -530,12 +569,17 @@ impl Throttle {
             SIGN_NO => Some(false),
             _ => None,
         };
-        let (blocked, last_ratio, factor) = {
+        let (blocked, last_ratio, factor, factor_capped) = {
             let state = lock(&self.state);
-            (state.blocked, state.last_ratio, state.factor)
+            (
+                state.blocked,
+                state.last_ratio,
+                state.factor,
+                state.factor_capped,
+            )
         };
         let config = self.settings();
-        let level_ratio = self.level_ratio(shared, &config);
+        let (level_ratio, level_ratio_capped) = self.level_ratio(shared, &config);
         let last = self.last_probe.load(Ordering::Acquire);
         let age = last
             .checked_sub(1)
@@ -552,6 +596,8 @@ impl Throttle {
             main_thread_says,
             slowdown_factor: factor,
             level_ratio,
+            level_ratio_capped,
+            slowdown_factor_capped: factor_capped,
             main_thread_rereads: self.main_rereads.load(Ordering::Relaxed),
         }
     }
@@ -600,7 +646,7 @@ impl Throttle {
     pub(crate) fn measure_needed(&self, shared: &Shared) -> bool {
         self.on.load(Ordering::Relaxed) && {
             let topology = lock(&shared.topology);
-            !topology.capacities_given() && topology.levels_in_use() >= 2
+            !topology.capacities_given() && topology.levels_in_use() > 1
         }
     }
 
@@ -901,6 +947,7 @@ impl Throttle {
             &LevelRatioRule {
                 interrupt_factor: config.level_interrupt_factor,
                 least_durations: config.level_least_durations,
+                noise: config.noise,
             },
         );
         if let Some(ratio) = reading.ratio {

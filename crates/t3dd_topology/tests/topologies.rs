@@ -15,6 +15,15 @@ use t3dd_topology::{
 const LINE: u32 = 64;
 const PAGE: u32 = 4096;
 
+/// The values of the rule the design declares (`task.rule.*`).
+const RULES: WorkerRules = WorkerRules {
+    frame_min_share: 0.5,
+    service_min_share: 1.0 / 16.0,
+    fast_level_min_capacity: 0.6,
+    blocking_share: 0.5,
+    count_hardware_threads: false,
+};
+
 /// One level: label, cores, threads per core, capacity.
 type Level = (&'static str, u16, u8, Option<f32>);
 
@@ -54,7 +63,7 @@ fn built(description: &TopologyDescription) -> CpuTopology {
 fn threads_counted() -> WorkerRules {
     WorkerRules {
         count_hardware_threads: true,
-        ..WorkerRules::default()
+        ..RULES
     }
 }
 
@@ -79,7 +88,7 @@ fn row(
         name,
         description,
         occupying,
-        rules: WorkerRules::default(),
+        rules: RULES,
         expected,
     }
 }
@@ -402,7 +411,7 @@ fn plan_workers_assigns_domains() {
     // slow one.
     let mut apple = machine(&[("performance", 8, 1, None), ("efficiency", 4, 1, None)]);
     apple.domains = domains(12, 4, 3, Some(16 << 20));
-    let plan = plan_workers(&built(&apple), 0, &WorkerRules::default());
+    let plan = plan_workers(&built(&apple), 0, &RULES);
     assert_eq!(plan.frame_domains, [0, 0, 0, 0, 1, 1, 1, 1]);
     assert_eq!(plan.service_domains, [2, 2, 2, 2]);
     // Two domains of one speed, one with a larger cache: the frame family on both.
@@ -413,7 +422,7 @@ fn plan_workers_assigns_domains() {
     else {
         panic!("the row is in the table");
     };
-    let plan = plan_workers(&built(&two_caches.description), 0, &WorkerRules::default());
+    let plan = plan_workers(&built(&two_caches.description), 0, &RULES);
     assert!(plan.frame_domains.contains(&0) && plan.frame_domains.contains(&1));
     // A container that sees one node: the workers all go to its domain.
     let Some(one_node) = rows
@@ -422,7 +431,7 @@ fn plan_workers_assigns_domains() {
     else {
         panic!("the row is in the table");
     };
-    let plan = plan_workers(&built(&one_node.description), 0, &WorkerRules::default());
+    let plan = plan_workers(&built(&one_node.description), 0, &RULES);
     assert!(
         plan.frame_domains
             .iter()
@@ -511,7 +520,7 @@ fn drawn_topologies_keep_the_rule() {
         }
         let occupying = u32::try_from(draw.within(0, 3)).unwrap_or(0);
         let rules = if draw.within(0, 1) == 0 {
-            WorkerRules::default()
+            RULES
         } else {
             threads_counted()
         };
@@ -534,7 +543,7 @@ fn audio_core_kept_free_of_frame_workers() {
         ("efficiency", 4, 1, Some(0.45)),
     ]);
     let topology = built(&linux);
-    let rules = WorkerRules::default();
+    let rules = RULES;
     let without = plan_workers(&topology, 0, &rules);
     let with = plan_workers(&topology, 1, &rules);
     assert!(without.kept_free.is_empty());
@@ -589,7 +598,7 @@ fn fast_is_read_against_the_fastest_level_in_use() {
     assert_eq!(topology.levels()[2].capacity, Some(0.5));
     // The middle level is the fast one, not the closed fastest, and the little one, at half
     // of it, is not: the frame takes the four cores of the middle level.
-    let plan = plan_workers(&topology, 0, &WorkerRules::default());
+    let plan = plan_workers(&topology, 0, &RULES);
     assert_eq!(plan.fast_units, 4, "{plan:?}");
     assert_eq!(plan.frame, 4, "{plan:?}");
 }

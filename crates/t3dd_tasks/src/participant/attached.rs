@@ -125,6 +125,13 @@ pub(crate) fn attach(
         AttachedRole::Participant(name) => name,
     };
     let class = attached_class(shared, role);
+    // Its waits on another thread spin the turns of its scheduler.
+    crate::atomics::take_spins_before_yield(
+        shared
+            .tunables
+            .spins_before_yield
+            .load(core::sync::atomic::Ordering::Relaxed),
+    );
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.to_owned(),
         kind: ThreadKind::Attached(role),
@@ -764,7 +771,7 @@ impl Searching {
 
 /// The families whose sleepers an attached participant joins while it waits: the frame
 /// family always, the service family when it has no worker (the caller serves it).
-fn served_families(shared: &Shared, occupant: Occupant) -> [Option<Family>; 2] {
+fn served_families(shared: &Shared, occupant: Occupant) -> [Option<Family>; Family::COUNT] {
     match occupant {
         Occupant::AttachedParticipant => [
             Some(Family::Frame),

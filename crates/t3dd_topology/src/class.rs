@@ -27,7 +27,7 @@ pub enum ThreadClass {
 }
 
 impl ThreadClass {
-    /// Every class.
+    /// Fixed (structure): every class, in the order of their declaration.
     pub const ALL: [ThreadClass; 7] = [
         Self::Critical,
         Self::Prompt,
@@ -52,19 +52,24 @@ impl ThreadClass {
     }
 
     /// The order of the classes of the system, from `Idle` (0) to `Critical` (4); the two
-    /// classes outside the system's classes rank above them.
-    pub const fn rank(self) -> u8 {
-        match self {
-            Self::Idle => 0,
-            Self::Economy => 1,
-            Self::Standard => 2,
-            Self::Prompt => 3,
-            Self::Critical => 4,
-            Self::FixedRealtime => 5,
-            Self::RealtimeAudio => 6,
-        }
+    /// classes outside the system's classes rank above them: its place in `BY_RANK`.
+    pub fn rank(self) -> u8 {
+        let at = BY_RANK.iter().position(|class| *class == self).unwrap_or(0);
+        u8::try_from(at).unwrap_or(u8::MAX)
     }
 }
+
+/// Fixed (structure): every class from the lowest to the highest, the order `rank` gives:
+/// the five classes of the system from `Idle` to `Critical`, then the two outside them.
+const BY_RANK: [ThreadClass; ThreadClass::ALL.len()] = [
+    ThreadClass::Idle,
+    ThreadClass::Economy,
+    ThreadClass::Standard,
+    ThreadClass::Prompt,
+    ThreadClass::Critical,
+    ThreadClass::FixedRealtime,
+    ThreadClass::RealtimeAudio,
+];
 
 /// What the read back of a class says.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

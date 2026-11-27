@@ -30,16 +30,6 @@ pub struct LaneConfig {
     pub max_lanes: u32,
 }
 
-impl Default for LaneConfig {
-    fn default() -> Self {
-        Self { max_lanes: 64 }
-    }
-}
-
-/// The most cases of the table of the lanes (§9: `task.max_lanes`, 1 to 4 096; a token names
-/// its case on 20 bits).
-pub const MAX_LANES_MOST: u32 = 4_096;
-
 /// What a lane is.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct LaneSpec {
@@ -89,7 +79,7 @@ struct LaneItem {
     after: Option<RunTicket>,
 }
 
-/// The bits of the phase in the word of a case.
+/// Fixed (structure): the bits of the phase in the word of a case.
 const PHASE_BITS: u32 = 2;
 /// The mask of the phase.
 const PHASE_MASK: u64 = (1 << PHASE_BITS) - 1;
@@ -97,9 +87,9 @@ const PHASE_MASK: u64 = (1 << PHASE_BITS) - 1;
 const FREE: u64 = 0;
 /// A case being opened.
 const OPENING: u64 = 1;
-/// A case open.
+/// Fixed (structure): a case open.
 const OPEN: u64 = 2;
-/// A case closed, whose drains leave.
+/// Fixed (structure): a case closed, whose drains leave.
 const CLOSING: u64 = 3;
 
 /// The word of generation `generation` in `phase`.
@@ -113,8 +103,9 @@ const RUNNING_HEAD: u64 = 0;
 /// A lane whose head waits for a prerequisite.
 const STOPPED_HEAD: u64 = 1;
 
-/// The bits of the places in the word of the places, below the generation of the lane.
-const PLACE_BITS: u32 = 32;
+/// The bits of the places in the word of the places, below the generation of the lane: half a
+/// word.
+const PLACE_BITS: u32 = crate::queue::HALF_WORD;
 /// The mask of the places.
 const PLACE_MASK: u64 = (1 << PLACE_BITS) - 1;
 
@@ -219,14 +210,16 @@ impl LaneTable {
     /// The table of `config`, made at start, `task.max_lanes` held to the bounds of §9 (a
     /// value outside written to the journal).
     pub(crate) fn new(config: &LaneConfig) -> Self {
-        let max_lanes = config.max_lanes.clamp(1, MAX_LANES_MOST);
+        let bounds = crate::commands::TaskSettings::MAX_LANES_RANGE;
+        let max_lanes = config.max_lanes.clamp(*bounds.start(), *bounds.end());
         if max_lanes != config.max_lanes {
             t3dd_journal::journal!(
                 warn,
                 "task",
-                "task.max_lanes = {} is out of 1 to {}: {} kept",
+                "task.max_lanes = {} is out of {} to {}: {} kept",
                 config.max_lanes,
-                MAX_LANES_MOST,
+                bounds.start(),
+                bounds.end(),
                 max_lanes
             );
         }

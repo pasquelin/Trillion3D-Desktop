@@ -84,6 +84,14 @@ fn real_word(value: Option<f64>) -> u64 {
     value.map_or(0, f64::to_bits)
 }
 
+/// Fixed (format): the word of the event of the probe that says the class of the main thread
+/// says it is bridled: 0 unknown, 1 not, this.
+const MAIN_THREAD_SAYS_YES: u64 = 2;
+
+/// Fixed (format): the words of a node in the event of a system: its name, its module, its
+/// step of suspension and its longest batch.
+const NODE_WORDS: usize = 4;
+
 /// The words of `task.throttled` and `task.unthrottled` for `reading`.
 pub(crate) fn throttle_words(reading: &ThrottleReading) -> Words {
     [
@@ -94,7 +102,7 @@ pub(crate) fn throttle_words(reading: &ThrottleReading) -> Words {
         match reading.main_thread_says {
             None => 0,
             Some(false) => 1,
-            Some(true) => 2,
+            Some(true) => MAIN_THREAD_SAYS_YES,
         },
         0,
     ]
@@ -158,7 +166,8 @@ enum StateTopic {
     StepOverran,
 }
 
-/// The topics of the pump, with their declarations: a topic renamed is renamed here too.
+/// Fixed (structure): the topics of the pump, with their declarations: a topic renamed is
+/// renamed here too.
 static STATE_TOPICS: [(StateTopic, &TopicDecl); 9] = [
     (
         StateTopic::Signal(Signal::SystemSuspended),
@@ -320,7 +329,7 @@ fn generation(scheduler: &Scheduler, topic: StateTopic, counts: (u64, u64)) -> (
 /// The node of `word`, while the body it names is the one installed and not held by an
 /// installation: the generation of its slot, its name, its module, its step of suspension and
 /// its longest batch. `None` once another body took the slot: the event then names no node.
-fn node_words(scheduler: &Scheduler, word: u64) -> Option<(u64, [u64; 4])> {
+fn node_words(scheduler: &Scheduler, word: u64) -> Option<(u64, [u64; NODE_WORDS])> {
     let (index, version, node) = word_node(word);
     let state = scheduler.shared.graphs.slot(index)?;
     let body = state.body.try_borrow().ok()?;
@@ -350,7 +359,7 @@ fn state_words(scheduler: &Scheduler, topic: StateTopic, count: u64, word: u64) 
             let (slot, _, rank) = word_node(word);
             let named = node_words(scheduler, word);
             let node = if named.is_some() { rank } else { 0 };
-            let (generation, [name, module, step, longest]) = named.unwrap_or((0, [0; 4]));
+            let (generation, [name, module, step, longest]) = named.unwrap_or((0, [0; NODE_WORDS]));
             let last = if topic == StateTopic::Signal(Signal::SystemSuspended) {
                 step
             } else {

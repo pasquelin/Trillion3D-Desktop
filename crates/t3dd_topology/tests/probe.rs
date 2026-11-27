@@ -8,6 +8,7 @@
 
 use core::cell::Cell;
 
+use t3dd_base::noise::NoiseRule;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_topology::{
     CpuTopology, HARDWARE_THREADS_NOT_TOLD, LevelDescription, LevelRatioAbsence, LevelRatioRule,
@@ -18,11 +19,18 @@ use t3dd_topology::{
 };
 
 /// The rule of the length the design declares: a hundred steps of the clock, from 256
-/// iterations to 1 048 576.
+/// iterations to 1 048 576, five runs a length.
 const LENGTH_RULE: ProbeLengthRule = ProbeLengthRule {
     min_resolution_multiple: 100,
     least_iterations: 256,
     most_iterations: 1_048_576,
+    calibration_runs: 5,
+};
+
+/// The rule of the noise the design declares (DEC-103).
+const NOISE: NoiseRule = NoiseRule {
+    iqrs: 2.0,
+    clock_steps: 1.5,
 };
 
 /// The rule of the interrupted loops the design declares: twice the duration expected, 64
@@ -30,6 +38,7 @@ const LENGTH_RULE: ProbeLengthRule = ProbeLengthRule {
 const INTERRUPT_RULE: LevelRatioRule = LevelRatioRule {
     interrupt_factor: 2.0,
     least_durations: 64,
+    noise: NOISE,
 };
 
 /// The margin of the factor the design declares.
@@ -123,6 +132,33 @@ fn probe_length_follows_clock_resolution() {
     // A slower core needs fewer iterations for the same steps of the clock.
     let slow = calibrated(&TestClock::new(10 * PS_PER_NS, 100), 100);
     assert!(slow.iterations < windows.iterations);
+}
+
+/// `task.throttle.calibration_runs`: the runs of each length tried. One run in three loses
+/// its core: five runs a length never let an interruption be the median, one run does, and
+/// the length then stops short.
+#[test]
+fn the_runs_of_a_length_keep_an_interruption_from_deciding() {
+    let interrupted = || TestClock::new(PS_PER_NS, 100).interrupted(3, 100_000);
+    let five = calibrated(&interrupted(), 100);
+    assert_eq!(five.iterations, 16_384);
+    let one = ProbeLengthRule {
+        calibration_runs: 1,
+        ..LENGTH_RULE
+    };
+    let Ok(short) = calibrate_probe_length(&interrupted(), NanoDuration(100), &one) else {
+        panic!("one run a length is calibrated");
+    };
+    assert_eq!(short.iterations, 1_024);
+    // No run asked: nothing is measured, the probe is blocked.
+    let none = ProbeLengthRule {
+        calibration_runs: 0,
+        ..LENGTH_RULE
+    };
+    assert_eq!(
+        calibrate_probe_length(&interrupted(), NanoDuration(100), &none),
+        Err(ProbeBlocked::ClockTooCoarse)
+    );
 }
 
 #[test]
@@ -436,6 +472,15 @@ fn level_ratio_drops_interrupted_loops() {
         })
         .collect();
     let mut kept_all = by_participant.clone();
+    let mut blind_to = by_participant.clone();
+    // `task.noise.iqrs`: a rule of the noise wide enough tells no group from the other.
+    let blind = LevelRatioRule {
+        noise: NoiseRule { iqrs: 1e6, ..NOISE },
+        ..INTERRUPT_RULE
+    };
+    let unparted = read_level_ratio(&mut blind_to, 2, NanoDuration(1), &blind);
+    assert_eq!(unparted.ratio, None);
+    assert_eq!(unparted.absent, [LevelRatioAbsence::GroupsNotParted]);
     let reading = read_level_ratio(&mut by_participant, 2, NanoDuration(1), &INTERRUPT_RULE);
     assert_eq!(reading.loops_interrupted, 12 * interrupted_each);
     let Some(ratio) = reading.ratio else {

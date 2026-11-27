@@ -4,8 +4,8 @@
 
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
-/// The bits of the phase in the word of a place moved by phases (a job, a timer): the
-/// generation above, the phase below.
+/// Fixed (structure): the bits of the phase in the word of a place moved by phases (a job, a
+/// timer): the generation above, the phase below.
 pub(crate) const PHASE_BITS: u32 = 3;
 /// The mask of the phase.
 const PHASE_MASK: u64 = (1 << PHASE_BITS) - 1;
@@ -28,24 +28,47 @@ pub(crate) const fn phase_of(word: u64) -> u64 {
     word & PHASE_MASK
 }
 
-/// The turns a wait on another thread spins before it gives the hand back (amendment 24
-/// point 11): the waits here last a copy or a few writes of the other thread — tens of
-/// nanoseconds —, which 64 turns of `spin_loop` cover on every processor; past them, the other
-/// thread was likely preempted, and spinning on would only hold its core (on a machine of one
-/// core, or under strict priorities, for a whole slice of time).
-const SPINS_BEFORE_YIELD: u32 = 64;
+thread_local! {
+    /// The turns a wait of this thread on another spins before it gives the hand back
+    /// (`task.spins_before_yield`, amendment 26 point 5): the waits here last a copy or a few
+    /// writes of the other thread; past them, the other thread was likely preempted, and
+    /// spinning on would only hold its core. A worker takes the value of its scheduler at its
+    /// rest, an attached thread when it attaches; any other thread keeps the declared default.
+    static SPINS_BEFORE_YIELD: core::cell::Cell<u32> =
+        const { core::cell::Cell::new(crate::commands::TaskSettings::SPINS_BEFORE_YIELD_DEFAULT) };
+}
 
-/// A wait on another thread: `SPINS_BEFORE_YIELD` turns of spinning, then the hand given back
-/// at each turn.
-#[derive(Default)]
-pub(crate) struct Backoff(u32);
+/// This thread spins `spins` turns in a wait on another thread from now on.
+pub(crate) fn take_spins_before_yield(spins: u32) {
+    SPINS_BEFORE_YIELD.set(spins);
+}
+
+/// A wait on another thread: the turns of spinning of this thread
+/// (`task.spins_before_yield`), then the hand given back at each turn.
+pub(crate) struct Backoff {
+    /// The turns spun.
+    spun: u32,
+    /// The turns to spin.
+    most: u32,
+}
+
+impl Default for Backoff {
+    /// A wait of this thread: its turns read once, when the wait begins.
+    #[inline]
+    fn default() -> Self {
+        Self {
+            spun: 0,
+            most: SPINS_BEFORE_YIELD.get(),
+        }
+    }
+}
 
 impl Backoff {
     /// One turn of the wait.
     #[inline]
     pub(crate) fn snooze(&mut self) {
-        if self.0 < SPINS_BEFORE_YIELD {
-            self.0 += 1;
+        if self.spun < self.most {
+            self.spun += 1;
             core::hint::spin_loop();
         } else {
             std::thread::yield_now();

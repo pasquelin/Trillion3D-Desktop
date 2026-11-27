@@ -146,11 +146,11 @@ pub(crate) struct Started {
     pub(crate) run_now: Option<TaskRef>,
 }
 
-/// The band at place `at`.
-/// The bits of the band in the mark of a run armed after another: its slot plus one is in the
-/// high half of the word.
+/// Fixed (structure): the bits of the band in the mark of a run armed after another: its slot
+/// plus one is in the high half of the word.
 const BAND_BITS: u64 = 0xFF;
 
+/// The band at place `at`.
 fn band_at(at: u8) -> Band {
     Band::ALL
         .get(usize::from(at))
@@ -1057,7 +1057,7 @@ impl<'a> Exec<'a> {
         }
         let inline = self.tunables.inline_plans_max.load(Ordering::Relaxed);
         while end - start > inline {
-            let mid = start + (end - start) / 2;
+            let mid = start.midpoint(end);
             self.post_or_spill(
                 GraphWork::Release {
                     slot: self.index,
@@ -1281,7 +1281,7 @@ impl<'a> Exec<'a> {
             // threshold read once, and only when the range is cut.
             let mut fresh: Option<Gather> = None;
             while end - start > batch {
-                let mid = start + (end - start).div_ceil(2);
+                let mid = start + (end - start).div_ceil(HALVES);
                 let upper_kept = seed.is_some_and(|seed| mix(seed ^ u64::from(start)) & 1 == 1);
                 let (kept, given) = if upper_kept {
                     ((mid, end), (start, mid))
@@ -1872,12 +1872,23 @@ fn fit_to_blocks(fit: f64) -> u32 {
     fit.clamp(1.0, f64::from(MOST_BLOCKS)) as u32
 }
 
+/// Fixed (math): the increment of SplitMix64, the fractional part of the golden ratio in 64
+/// bits.
+const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
+/// Fixed (math): the first multiplier of the finaliser of SplitMix64.
+const SPLITMIX_FIRST: u64 = 0xBF58_476D_1CE4_E5B9;
+/// Fixed (math): the second multiplier of the finaliser of SplitMix64.
+const SPLITMIX_SECOND: u64 = 0x94D0_49BB_1331_11EB;
+
+/// Fixed (math): a range is cut in two halves.
+const HALVES: u32 = 2;
+
 /// A step of a mixer of 64 bits (the finaliser of SplitMix64, its constants are its
 /// definition): the mixed orders of `task.test.shuffle_seed`.
 fn mix(value: u64) -> u64 {
-    let mut value = value.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    let mut value = value.wrapping_add(SPLITMIX_GAMMA);
+    value = (value ^ (value >> 30)).wrapping_mul(SPLITMIX_FIRST);
+    value = (value ^ (value >> 27)).wrapping_mul(SPLITMIX_SECOND);
     value ^ (value >> 31)
 }
 

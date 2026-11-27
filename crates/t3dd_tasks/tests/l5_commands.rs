@@ -228,7 +228,10 @@ fn absent_facts_are_reported() {
             "level_ratio_hardware_threads_not_told"
         );
         // The rule of the workers, its constants and what it gives.
-        assert_eq!(topology.rule.frame_min_share, "1/2");
+        assert_eq!(
+            topology.rule.frame_min_share,
+            t3dd_tasks::TaskRuleSettings::FRAME_MIN_SHARE_DEFAULT
+        );
         assert!(topology.rule.units >= 1);
     });
 }
@@ -617,6 +620,8 @@ fn reading(throttled: Option<bool>) -> ThrottleReading {
         main_thread_says: None,
         slowdown_factor: Some(1.7),
         level_ratio: Some(1.36),
+        level_ratio_capped: false,
+        slowdown_factor_capped: false,
         main_thread_rereads: 0,
     }
 }
@@ -753,7 +758,11 @@ fn topology_simulate_plays_the_rule() {
         0,
         0,
     ));
-    let plan = t3dd_topology::plan_workers(&topology, 0, &t3dd_topology::WorkerRules::default());
+    let plan = t3dd_topology::plan_workers(
+        &topology,
+        0,
+        &t3dd_tasks::TaskRuleSettings::default().rules(),
+    );
     assert_eq!(
         (simulated.frame, simulated.service, simulated.blocking),
         (plan.frame, plan.service, plan.blocking)

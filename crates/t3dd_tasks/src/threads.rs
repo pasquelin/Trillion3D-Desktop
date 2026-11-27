@@ -130,6 +130,27 @@ pub enum DedicatedRole {
     },
 }
 
+impl DedicatedRole {
+    /// Fixed (structure): every role, in the order of their places in the tables kept per
+    /// role (`index`).
+    pub const ALL: [DedicatedRole; 3] = [
+        Self::Service,
+        Self::Peripheral { clock: false },
+        Self::Peripheral { clock: true },
+    ];
+
+    /// The roles: the length of every table kept per role.
+    pub const COUNT: usize = Self::ALL.len();
+
+    /// Its place in `ALL`.
+    pub(crate) fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|role| *role == self)
+            .unwrap_or_default()
+    }
+}
+
 /// What a dedicated thread is made with.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct DedicatedSpec {
@@ -221,9 +242,13 @@ pub(crate) struct Enlisted {
     pub(crate) generation: u64,
 }
 
-/// The most dedicated threads: the high bound of `task.max_dedicated_threads` (§9). The
-/// list is sized for it, so that the setting takes effect at once, without growing.
-pub const MOST_DEDICATED_THREADS: usize = 256;
+/// The most dedicated threads: the high bound of `task.max_dedicated_threads`, read from its
+/// declaration. The list is sized for it, so that the setting takes effect at once, without
+/// growing.
+pub(crate) fn most_dedicated_threads() -> usize {
+    let most = *crate::commands::TaskSettings::MAX_DEDICATED_THREADS_RANGE.end();
+    usize::try_from(most).unwrap_or(usize::MAX)
+}
 
 /// The list of the threads of the scheduler (amendment 6, point 1): a fixed table under an
 /// ordinary lock, which serves only off the frame — a thread that starts, changes class or
@@ -395,12 +420,10 @@ pub(crate) fn spawn_dedicated(
         });
     }
     let rules = *lock(&shared.creation);
-    let class = spec.class.unwrap_or(match spec.role {
-        DedicatedRole::Service => rules.dedicated,
-        DedicatedRole::Peripheral { clock: false } => rules.peripheral,
-        DedicatedRole::Peripheral { clock: true } => rules.peripheral_clock,
-    });
-    let stack_bytes = spec.stack_bytes.unwrap_or(rules.stack_bytes_dedicated);
+    // The setting of its own role, never that of another (amendment 26 point 10).
+    let role = spec.role.index();
+    let class = spec.class.unwrap_or(rules.dedicated_classes[role]);
+    let stack_bytes = spec.stack_bytes.unwrap_or(rules.dedicated_stacks[role]);
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: spec.name.to_owned(),
         kind: ThreadKind::Dedicated(spec.role),

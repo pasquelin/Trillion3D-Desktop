@@ -12,13 +12,11 @@ use t3dd_settings::{
     SettingsBuilder, SettingsRegistry, synthetic_machines,
 };
 use t3dd_tasks::{
-    Count, PROBE_AGE_LEAST_MS, PROBE_AGE_MOST_MS, ProbeValue, SchedulerConfig, ServiceClass,
-    ServiceHelps, TaskSettingSets, TaskSettings, TaskThrottleSettings, TaskTopologySettings,
-    ThrottleConfig, declare_sets, probe_age_rule_ms, service_class_rule,
+    Count, ProbeValue, SchedulerConfig, ServiceClass, ServiceHelps, TaskRuleSettings,
+    TaskSettingSets, TaskSettings, TaskThrottleSettings, TaskTopologySettings, ThrottleConfig,
+    declare_sets, probe_age_rule_ms, service_class_rule,
 };
-use t3dd_topology::{
-    CpuTopology, LevelDescription, SystemKind, TopologyDescription, WorkerRules, plan_workers,
-};
+use t3dd_topology::{CpuTopology, LevelDescription, SystemKind, TopologyDescription, plan_workers};
 
 /// A registry of `profile` with every set `task.*` and `facts`.
 fn registry(profile: HostProfile, facts: FactSet) -> SettingsRegistry {
@@ -144,7 +142,7 @@ fn derived_defaults_follow_the_rule_of_the_workers() {
         Ok(topology) => topology,
         Err(error) => panic!("{error}"),
     };
-    let plan = plan_workers(&topology, 0, &WorkerRules::default());
+    let plan = plan_workers(&topology, 0, &TaskRuleSettings::default().rules());
     assert_eq!(
         value(&measure, "task.frame_workers"),
         SettingValue::Unsigned(u64::from(plan.frame))
@@ -291,6 +289,7 @@ fn release_not_below_slowdown_refused() {
 fn an_interval_of_rereading_is_zero_or_long_enough() {
     let mut topology = TaskTopologySettings {
         reread_interval_ms: 100,
+        ..TaskTopologySettings::default()
     };
     assert!(check(TaskTopologySettings::DECL, &topology).is_err());
     topology.reread_interval_ms = 0;
@@ -302,15 +301,6 @@ fn an_interval_of_rereading_is_zero_or_long_enough() {
     assert!(check(TaskSettings::DECL, &task).is_err());
     task.local_queue_slots = 512;
     assert!(check(TaskSettings::DECL, &task).is_ok());
-}
-
-#[test]
-fn defaults_are_those_the_scheduler_runs_with() {
-    // Nothing authored: every rule is left to the scheduler, and every fixed default is the
-    // one the configuration starts from — each default written once.
-    let mut config = SchedulerConfig::default();
-    TaskSettingSets::default().apply_to(&mut config, &|_| false);
-    assert_eq!(config, SchedulerConfig::default());
 }
 
 #[test]
@@ -371,11 +361,9 @@ fn the_age_of_the_probe_stays_within_its_bounds() {
     // of ten intervals stays within the bounds of the setting at both ends, and what the
     // scheduler applies is what `setting.get` shows — one rule for both.
     let ms = |value: u64| NanoDuration(value * 1_000_000);
-    for (interval, age) in [
-        (0, PROBE_AGE_LEAST_MS),
-        (2_000, 20_000),
-        (600_000, PROBE_AGE_MOST_MS),
-    ] {
+    let bounds = TaskThrottleSettings::MAX_PROBE_AGE_MS_RANGE;
+    let (least, most) = (u64::from(*bounds.start()), u64::from(*bounds.end()));
+    for (interval, age) in [(0, least), (2_000, 20_000), (600_000, most)] {
         // What `setting.get` shows: the derived default of the registry.
         let registry = registry_with(
             HostProfile::Development,
@@ -393,7 +381,7 @@ fn the_age_of_the_probe_stays_within_its_bounds() {
         // What the scheduler applies.
         let throttle = ThrottleConfig {
             interval: ms(interval),
-            ..ThrottleConfig::default()
+            ..SchedulerConfig::default().throttle
         };
         assert_eq!(throttle.probe_age_limit(), ms(age), "{interval}");
     }
@@ -406,9 +394,11 @@ fn the_age_of_the_probe_stays_within_its_bounds() {
     assert_eq!(
         declared,
         Some(NumericRange::Unsigned {
-            min: PROBE_AGE_LEAST_MS,
-            max: PROBE_AGE_MOST_MS
+            min: least,
+            max: most
         })
     );
-    assert_eq!(probe_age_rule_ms(2_000), 20_000);
+    assert_eq!(probe_age_rule_ms(2_000, 10), 20_000);
+    // More intervals, an older probe: `task.throttle.max_probe_age_intervals`.
+    assert_eq!(probe_age_rule_ms(2_000, 20), 40_000);
 }
