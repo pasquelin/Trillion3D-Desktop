@@ -1219,17 +1219,16 @@ mod measure_tests {
             !read_half,
             "a measure half launched was closed as an old one"
         );
-        let old = throttle.measure_epoch();
-        assert!(old.is_some(), "the measure launched does not run");
+        let Some(old) = throttle.measure_epoch() else {
+            panic!("the measure launched does not run");
+        };
         // (b) The old measure is due; a closer finds it so, and is held before it closes.
         level.deadline.store(0, Ordering::Release);
         level.hold_close.store(true, Ordering::Release);
         let (relaunched, held, closer_ended) = std::thread::scope(|scope| {
             let closer = scope.spawn(|| throttle.close_if_due(shared));
             let held = until(|| level.held_close.load(Ordering::Acquire));
-            if let Some(old) = old {
-                throttle.close(shared, old);
-            }
+            throttle.close(shared, old);
             let relaunched = throttle.launch_measure(shared, 2);
             level.hold_close.store(false, Ordering::Release);
             let closer_ended = closer.join().is_ok();
@@ -1240,7 +1239,7 @@ mod measure_tests {
         assert!(relaunched, "the new measure was not launched");
         let new = throttle.measure_epoch();
         assert!(
-            new.is_some() && new != old,
+            new.is_some() && new != Some(old),
             "the new measure was closed as the old one"
         );
         Ok(())
