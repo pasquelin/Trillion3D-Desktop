@@ -2728,9 +2728,10 @@ struct Inserting {
     staged: bool,
     /// Whether it is keyed: its value waits in its keyed store.
     keyed: bool,
-    /// Whether it has a switch: a row it held moves with its switch and its mark, then takes
-    /// its value (docs/design/ecs.md amendment 27 point 22 (g)).
-    switched: bool,
+    /// Whether the entity holds it and it has a switch: its row moves with its switch and its
+    /// mark, then takes the value, rather than being dropped and pushed again as at a birth
+    /// (docs/design/ecs.md amendment 27 point 22 (g)).
+    keeps_switch: bool,
     /// Its record: `Add`, `Replace`, or none for a value replaced that writes none.
     kind: Option<StructureKind>,
 }
@@ -2790,7 +2791,7 @@ impl AddValues<'_, '_> {
                 had,
                 staged: false,
                 keyed: true,
-                switched: false,
+                keeps_switch: false,
                 kind: recorded(had, changes),
             });
             return Ok(());
@@ -2828,7 +2829,7 @@ impl AddValues<'_, '_> {
             had,
             staged: has_store,
             keyed: false,
-            switched: decl.toggle,
+            keeps_switch: had && decl.toggle,
             kind: recorded(had, changes),
         });
         Ok(())
@@ -2861,7 +2862,7 @@ impl AddValues<'_, '_> {
                     had: false,
                     staged: has_store,
                     keyed: false,
-                    switched: false,
+                    keeps_switch: false,
                     kind: Some(StructureKind::Add),
                 });
                 Ok(())
@@ -2950,7 +2951,7 @@ fn place_all(
         // and so does any with a switch, which keeps its switch and its mark.
         let replaced = inserting
             .iter()
-            .find(|inserted| inserted.staged && inserted.had && !inserted.switched)
+            .find(|inserted| inserted.staged && inserted.had && !inserted.keeps_switch)
             .map(|inserted| inserted.key);
         let moved = change.move_held_row(
             RowAt {
