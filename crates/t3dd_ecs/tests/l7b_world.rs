@@ -898,17 +898,46 @@ static LONE_SPOTS: t3dd_ecs::deferred::QueryFilter =
 fn the_points_of_hold_allocate_nothing_once_warm() -> Outcome {
     let moves = Arc::new(AtomicUsize::new(0));
     let (mut world, writer) = world_with(&types()?, Box::new(CountedMoves(Arc::clone(&moves))))?;
-    let spot = key::<Spot>(&world)?;
-    let mark = key::<Mark>(&world)?;
+    let [spot, mark, plain, lamp, shelf, leash, keyed_leash] = [
+        key::<Spot>(&world)?,
+        key::<Mark>(&world)?,
+        key::<Plain>(&world)?,
+        key::<Lamp>(&world)?,
+        key::<Shelf>(&world)?,
+        key::<Leash>(&world)?,
+        key::<KeyedLeash>(&world)?,
+    ];
     let base: Vec<EntityHandle> = (0..40)
-        .map(|at| world.create_now(&mut ReflectedValues(&[(Anchor::DECL, &Anchor(at))])))
+        .map(|at| {
+            world.create_now(&mut ReflectedValues(&[
+                (Anchor::DECL, &Anchor(at)),
+                (KeyedAnchor::DECL, &KeyedAnchor(at)),
+            ]))
+        })
         .collect::<Result<_, _>>()?;
+    // A lamp switched off, two shelves switched off, and an entity whose leashes are written
+    // by key.
+    let lit = world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp(0))]))?;
+    world.set_enabled_now(lit, lamp, false)?;
+    let shelved_now = world.create_now(&mut ReflectedValues(&[(Shelf::DECL, &Shelf(0))]))?;
+    let shelved_later = world.create_now(&mut ReflectedValues(&[(Shelf::DECL, &Shelf(0))]))?;
+    for entity in [shelved_now, shelved_later] {
+        world.set_enabled_now(entity, shelf, false)?;
+    }
+    let leashed = world.create_now(&mut ReflectedValues(&[
+        (Leash::DECL, &Leash::default()),
+        (KeyedLeash::DECL, &KeyedLeash::default()),
+    ]))?;
+    let mut to = t3dd_base::FieldPath::EMPTY;
+    to.push(0)?;
     // A cycle of each path the lot writes, each taken at every round: a companion given at
     // birth, by an insertion and by an insertion of several types, at once and by the writer
-    // (the spot and its mark both removed after); a replacement that changes its bits, at
-    // once and by the writer (each writes other bits than the one before); several types in
-    // one move; a change of group; the moves given to an observer that asks. What the round
-    // creates it destroys: the world is the same at the end of each round.
+    // (the spot and its mark both removed after); a replacement that changes its bits, dense
+    // and keyed, at once and by the writer (each writes other bits than the one before); a
+    // reference written by key, dense and keyed, to an entity born in the round; several types
+    // in one move, a switch kept among them; a change of group, a key with a switch among
+    // them, at once and by the writer; the moves given to an observer that asks. What the
+    // round creates it destroys: the world is the same at the end of each round.
     let cycle = |world: &mut World, round: u32| -> Result<(), EcsError> {
         let mut born = [EntityHandle::DANGLING; 16];
         for (slot, at) in born.iter_mut().zip(0_u32..) {
@@ -920,6 +949,7 @@ fn the_points_of_hold_allocate_nothing_once_warm() -> Outcome {
         for (&entity, at) in base.iter().zip(0_u16..) {
             world.insert_now(entity, Spot(u32::from(at)))?;
             world.insert_now(entity, Anchor(2 * round + u32::from(at)))?;
+            world.insert_now(entity, KeyedAnchor(2 * round + u32::from(at)))?;
             world.insert_all_now(
                 entity,
                 &mut ReflectedValues(&[(Plain::DECL, &Plain(round)), (Band::DECL, &Band(at % 3))]),
@@ -940,13 +970,26 @@ fn the_points_of_hold_allocate_nothing_once_warm() -> Outcome {
         for &entity in &born {
             world.destroy_now(entity)?;
         }
+        // The lamp switched off given again with a type it lacks, then left as it was; the
+        // shelf given another group than the round before.
+        world.insert_all_now(
+            lit,
+            &mut ReflectedValues(&[(Lamp::DECL, &Lamp(round)), (Plain::DECL, &Plain(round))]),
+        )?;
+        world.remove_now(lit, plain)?;
+        let group = u16::try_from(round % 2).map_err(|_| EcsError::Full)?;
+        world.insert_now(shelved_now, Shelf(group))?;
         world.begin_writes(writer, 1)?;
         world.write_deferred(writer, 0, 0, &mut |deferred| {
             for (&entity, at) in base.iter().zip(0_u32..) {
                 deferred.insert(entity, Spot(at));
                 deferred.insert(entity, Anchor(2 * round + at + 1));
+                deferred.insert(entity, KeyedAnchor(2 * round + at + 1));
             }
-            deferred.create(&mut ReflectedValues(&[(Spot::DECL, &Spot(round))]));
+            deferred.insert(shelved_later, Shelf(group));
+            let made = deferred.create(&mut ReflectedValues(&[(Spot::DECL, &Spot(round))]));
+            deferred.set_ref(leashed, leash, to, made);
+            deferred.set_ref(leashed, keyed_leash, to, made);
         })?;
         world.write_queued_now()?;
         world.begin_writes(writer, 1)?;
@@ -970,9 +1013,14 @@ fn the_points_of_hold_allocate_nothing_once_warm() -> Outcome {
     let allocations = allocation_counter::measure(|| outcome = cycle(&mut world, 3)).count_total;
     outcome?;
     assert_eq!(allocations, 0);
-    // The cycle measured did move rows, and gave them; the world is as it was.
+    // The cycle measured did move rows, and gave them; the world is as it was, the switches
+    // kept off.
     assert!(moves.load(Ordering::Relaxed) > before);
     assert_eq!(world.status()?.entities, live);
+    assert!(!world.is_enabled(lit, lamp)?);
+    for entity in [shelved_now, shelved_later] {
+        assert!(!world.is_enabled(entity, shelf)?);
+    }
     Ok(())
 }
 
