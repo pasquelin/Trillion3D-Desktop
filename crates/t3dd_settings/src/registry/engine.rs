@@ -217,7 +217,7 @@ impl SettingsRegistry {
                 // The name read leaves to be freed off the frame.
                 match request.what {
                     ClearWhat::One(SettingTarget::Name(name)) | ClearWhat::Prefix(name) => {
-                        release(SettingValue::Text(name), out);
+                        release_into(SettingValue::Text(name), &mut out.released_values);
                     }
                     ClearWhat::One(SettingTarget::Ref(..)) | ClearWhat::All => {}
                 }
@@ -235,7 +235,7 @@ impl SettingsRegistry {
             SettingsEntry::Read(request) => {
                 let read = self.read(&request, out);
                 if let SettingTarget::Name(name) = request.target {
-                    release(SettingValue::Text(name), out);
+                    release_into(SettingValue::Text(name), &mut out.released_values);
                 }
                 ReplyOutcome::Read(read)
             }
@@ -855,7 +855,7 @@ impl SettingsRegistry {
             let moved = held.position != fresh.position;
             let source_changed = held.position.source() != fresh.position.source();
             if !value_changed && !moved && held.clamped == fresh.clamped {
-                self.release_value(fresh.value);
+                release_into(fresh.value, &mut self.leaving);
                 continue;
             }
             let previous = core::mem::replace(&mut held.value, fresh.value);
@@ -875,7 +875,7 @@ impl SettingsRegistry {
             if value_changed || source_changed {
                 self.mark_profile_change(key, ctx, &previous);
             }
-            self.release_value(previous);
+            release_into(previous, &mut self.leaving);
         }
     }
 
@@ -972,7 +972,7 @@ impl SettingsRegistry {
                 .and_then(|(_, tried)| tried.iter_mut().find(|(tried_key, _)| *tried_key == key));
             match back {
                 Some((_, after)) => after.value = value,
-                None => self.release_value(value),
+                None => release_into(value, &mut self.leaving),
             }
         }
         self.judging.held = held;
@@ -1124,7 +1124,7 @@ impl SettingsRegistry {
                 said: self.judging.errors.len() - 1,
             });
         } else if let EntryValue::Value(value) = entry.value {
-            self.release_value(value);
+            release_into(value, &mut self.leaving);
         }
         Some(Removed {
             key,
@@ -1232,7 +1232,7 @@ impl SettingsRegistry {
         }
         let (key, ctx) = withdrawn.or(came_back)?;
         for value in released {
-            self.release_value(value);
+            release_into(value, &mut self.leaving);
         }
         let members = self.sets.get(set).map(|state| state.members.clone())?;
         for &member in &members {
@@ -1608,7 +1608,7 @@ impl SettingsRegistry {
         if restore && let Some(former) = self.take_stashed(key) {
             if matches!(line, Line::Profile(..)) {
                 if let EntryValue::Value(value) = former.value {
-                    self.release_value(value);
+                    release_into(value, &mut self.leaving);
                 }
             } else {
                 self.put_line(key, ctx, line, former, 0);
@@ -1660,7 +1660,7 @@ impl SettingsRegistry {
             ..
         }) = former
         {
-            self.release_value(value);
+            release_into(value, &mut self.leaving);
         }
     }
 
@@ -1749,11 +1749,6 @@ impl SettingsRegistry {
             }),
             FileLayer::EngineProfiles | FileLayer::ProjectProfiles => None,
         }
-    }
-
-    /// A value done with: one that holds the heap leaves to be freed off the frame.
-    fn release_value(&mut self, value: SettingValue) {
-        release_into(value, &mut self.leaving);
     }
 
     /// Puts `value` in the field of `key` in the reference of `set` for `ctx`, the former
@@ -1921,10 +1916,10 @@ impl SettingsRegistry {
         );
         // Taken by the write, the value is `auto`, which holds nothing.
         if let EntryValue::Value(value) = value {
-            release(value, out);
+            release_into(value, &mut out.released_values);
         }
         if let SettingTarget::Name(name) = target {
-            release(SettingValue::Text(name), out);
+            release_into(SettingValue::Text(name), &mut out.released_values);
         }
         written
     }
@@ -3140,7 +3135,7 @@ impl SettingsRegistry {
                     invocation,
                 });
                 self.touch(pending.key, pending.ctx);
-                release(pending.running, out);
+                release_into(pending.running, &mut out.released_values);
                 applied += 1;
             } else {
                 at += 1;
@@ -3257,7 +3252,7 @@ impl SettingsRegistry {
         self.judging.imposing = false;
         while let Some(kept) = self.judging.withdrawn.pop() {
             if let EntryValue::Value(value) = kept.entry.value {
-                self.release_value(value);
+                release_into(value, &mut self.leaving);
             }
         }
         // Nothing kept since the last series: no world is read.
@@ -3292,7 +3287,7 @@ impl SettingsRegistry {
             let value_changed = held.value != fresh.value;
             let source_changed = held.position.source() != fresh.position.source();
             if !value_changed && held.position == fresh.position && held.clamped == fresh.clamped {
-                release(fresh.value, out);
+                release_into(fresh.value, &mut out.released_values);
                 continue;
             }
             let previous = core::mem::replace(&mut held.value, fresh.value);
@@ -3372,7 +3367,7 @@ impl SettingsRegistry {
             if value_changed {
                 self.settle_running(key, ctx, (previous, invocation), out);
             } else {
-                release(previous, out);
+                release_into(previous, &mut out.released_values);
             }
         }
     }
@@ -3437,7 +3432,7 @@ impl SettingsRegistry {
         out: &mut VersionOut,
     ) {
         let Some(after) = self.resolved_at(key, ctx) else {
-            release(previous, out);
+            release_into(previous, &mut out.released_values);
             return;
         };
         let target = self.effect_for(key, ctx, Some(after.position));
@@ -3461,8 +3456,8 @@ impl SettingsRegistry {
                     target: pending.target,
                     invocation,
                 });
-                release(pending.running, out);
-                release(previous, out);
+                release_into(pending.running, &mut out.released_values);
+                release_into(previous, &mut out.released_values);
                 if decided == WaitAfter::Ends {
                     self.touch(key, ctx);
                 }
@@ -3483,9 +3478,9 @@ impl SettingsRegistry {
                     target,
                 });
             }
-            (WaitAfter::Keeps, _) => release(previous, out),
+            (WaitAfter::Keeps, _) => release_into(previous, &mut out.released_values),
             (WaitAfter::Runs | WaitAfter::Ends | WaitAfter::Back, _) => {
-                release(previous, out);
+                release_into(previous, &mut out.released_values);
                 self.touch(key, ctx);
             }
         }
@@ -3813,9 +3808,9 @@ impl SettingsRegistry {
                         );
                     }
                 }
-                release(value, out);
+                release_into(value, &mut out.released_values);
             }
-            _ if self.born_after(ctx, entry) => release(value, out),
+            _ if self.born_after(ctx, entry) => release_into(value, &mut out.released_values),
             _ => self.push_delta(
                 ctx,
                 (set, decl, field, key_slot),
@@ -4369,7 +4364,7 @@ impl SettingsRegistry {
             self.judging.imposed_kept = true;
         } else {
             for (_, value) in former {
-                self.release_value(value);
+                release_into(value, &mut self.leaving);
             }
         }
         for key in keys {
@@ -4871,11 +4866,6 @@ fn reads_platform(decl: &crate::decl::SettingDecl) -> bool {
     }
 }
 
-/// A value that leaves the registry: a text or a list goes to be freed off the frame.
-fn release(value: SettingValue, out: &mut VersionOut) {
-    release_into(value, &mut out.released_values);
-}
-
 /// An entry that leaves a source: its text or list goes to be freed off the frame.
 fn release_entry(entry: Option<SourceEntry>, out: &mut VersionOut) {
     if let Some(SourceEntry {
@@ -4883,7 +4873,7 @@ fn release_entry(entry: Option<SourceEntry>, out: &mut VersionOut) {
         ..
     }) = entry
     {
-        release(value, out);
+        release_into(value, &mut out.released_values);
     }
 }
 
