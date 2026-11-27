@@ -1929,11 +1929,13 @@ impl SettingsRegistry {
 
     /// The verdict of a write and what it would read back, with nothing posed and no number
     /// taken: what a dry run answers (`docs/design/reglages.md` §3.8, amendment 16, point 7;
-    /// amendment 19, points 56 (a) and 57 (a), (d)). The same admission and the same checks
-    /// as the write itself; the check of its set is made on the structure the write would
-    /// resolve (the resolved values, those that wait for a reload included, and the value
-    /// written where the resolution puts it), here on a copy of the set this call makes and
-    /// frees. A value a stronger source masks is not judged: it is done, and masked.
+    /// amendment 19, points 56 (a), 57 (a), (d) and 58 (a), (b)). The same admission and the
+    /// same checks as the write itself; the check of its set is made on the structure the
+    /// write would resolve (the resolved values, those that wait for a reload included, and the
+    /// value written where the resolution puts it, an `auto` by the value its rule gives), here
+    /// on copies of the set this call makes and frees: in its context, and, for a common value,
+    /// in each context that holds a copy of the set, as the series judges it. A value a
+    /// stronger source masks is not judged: it is done, and masked.
     ///
     /// The same verdict as the write: admitted or refused alike, with the same code,
     /// `setting.invalid_combination`. The form of a refusal differs: the write answers the

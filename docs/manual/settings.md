@@ -194,7 +194,8 @@ platform file or a file of profiles edits only the lines it changes, keeps the c
 order of the file, and keeps the former version (`backup.restore` gives it back). Its value is
 checked by the registry before anything is written, as a dry run checks it: in its place among
 the sources, with the other values in effect, so that a value the session masks is not refused,
-and each set once however many of its settings the command writes. A value for a platform file
+`auto` by the value its rule gives, and each set once however many of its settings the command
+writes. A value for a platform file
 that does not apply on this machine takes no part in the values in effect here: only its kind
 and its bounds are checked, and its combination is judged on the machines where that file
 applies. If the file was changed by hand and not read
@@ -206,8 +207,9 @@ the files of the author never run at the same time: the second waits for the fir
 **A dry run** of any of them answers what the call would do and writes nothing, files
 included. A dry run of `setting.set` gives the verdict of the write: admitted or refused alike,
 with the same code. Its check of a combination uses the values the write would put in effect,
-values waiting for a reload included, and a value a stronger source masks is answered done and
-masked. A refusal differs only in its form: the write names the lines that left, the dry run
+values waiting for a reload included, and `auto` by the value its rule gives; a common value is
+checked in each world, output or user profile that keeps its own copy of the settings, as the
+write is. A value a stronger source masks is answered done and masked. A refusal differs only in its form: the write names the lines that left, the dry run
 the error of the check, since nothing left. Two things it does not play again, which only the
 write decides: another line that would leave in place of the one written, and a rule of a
 default that reads the setting written.
