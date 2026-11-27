@@ -320,6 +320,14 @@ strip = false
 inherits = "release"
 panic = "unwind"
 
+# The tests of allocation of the boundary crates (docs/design/gpu.md, amendment 2, line 23),
+# run by the step `bridge-alloc` of tools/check.sh: without debug assertions, under which objc2
+# checks the signature of every message and allocates to do it. The ordinary tests keep that
+# check.
+[profile.bridge-alloc]
+inherits = "dev"
+debug-assertions = false
+
 # web-release: the web export (DEC-211, DEC-215, docs/design/workspace.md §15.18).
 # WebAssembly does not unwind by default: a panic stops the page or the game module, and
 # nothing in the engine relies on recovering from it. Kept apart from `game-release`.
