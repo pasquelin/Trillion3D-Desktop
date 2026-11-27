@@ -28,7 +28,7 @@ use crate::fact::FactValue;
 use crate::file::{FileEdit, FileSection};
 use crate::index::SettingKey;
 use crate::registry::types::Refusal;
-use crate::registry::{Ctx, SettingsRegistry};
+use crate::registry::SettingsRegistry;
 use crate::source::{ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot};
 use crate::value::SettingValue;
 
@@ -64,7 +64,7 @@ pub(crate) enum Posed {
 
 /// The value `text` of `name` checked by the registry for a file of `source`, as a command
 /// would write it (`docs/design/reglages.md` §3.8): a common value, the source admits it, the
-/// build does not fix it, and what `checked_entry` checks.
+/// build does not fix it, and what `checked_entries` checks.
 pub(crate) fn checked_value(
     registry: &mut SettingsRegistry,
     name: &str,
@@ -98,23 +98,6 @@ fn checked_entries(
     entries: &mut [(SettingKey, EntryValue)],
     posed: Posed,
 ) -> Result<(), CommandError> {
-    let refused = |registry: &SettingsRegistry, key: SettingKey, refusal: &Refusal| {
-        let name = String::from(registry.name(key));
-        refusal_error(registry, &name, refusal)
-    };
-    let platform = match posed {
-        Posed::InProfile => {
-            for (key, entry) in entries.iter_mut() {
-                if let EntryValue::Value(value) = entry {
-                    registry
-                        .check_value(*key, Ctx::Common, value, false)
-                        .map_err(|refusal| refused(registry, *key, &refusal))?;
-                }
-            }
-            return Ok(());
-        }
-        Posed::InFile(platform) => platform,
-    };
     let mut values: Vec<(SettingKey, SettingValue)> = entries
         .iter_mut()
         .filter_map(|(key, entry)| match entry {
@@ -122,7 +105,11 @@ fn checked_entries(
             EntryValue::Auto => None,
         })
         .collect();
-    let at = registry.posed_in(source, platform);
+    // A value of a profile has no place among the sources: checked alone, as its file reads it.
+    let at = match posed {
+        Posed::InProfile => None,
+        Posed::InFile(platform) => registry.posed_in(source, platform),
+    };
     let checked = registry.check_for_file(at, &mut values);
     // The values, in their canonical form, back to their entries, in their order.
     let mut values = values.into_iter();
@@ -133,7 +120,7 @@ fn checked_entries(
             *value = checked;
         }
     }
-    checked.map_err(|(key, refusal)| refused(registry, key, &refusal))
+    checked.map_err(|(key, refusal)| refusal_error(registry, registry.name(key), &refusal))
 }
 
 /// The setting `name`, which a file of `source` may write: a common value, the source admits

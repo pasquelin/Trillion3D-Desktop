@@ -494,19 +494,19 @@ impl SettingsRegistry {
     // points 56 (a), (b) and 57): the resolved values, those that wait for a reload included,
     // and, for each setting tried, the value its tried resolution gives. One logic gives the
     // verdict, `dry_values` then `dry_verdict`, on two supports: the reference itself where the
-    // caller holds the registry to write (`judge_tried`, in the buffer the judgment keeps, with
-    // nothing copied nor allocated for scalars), a copy where it only reads it
+    // caller holds the registry to write (`judge_tried`, through `check_posed`, the check of the
+    // judgment, with nothing copied nor allocated for scalars), a copy where it only reads it
     // (`judge_tried_on_copy`, for `try_write`). What it does not play again, and leaves to the
     // judgment of the series: another line that would leave in place of the one written, and
     // the derived defaults that read the setting written.
 
-    /// The values the check of `set` in `ctx` is given for a dry run, each to `pose`: every
-    /// member whose resolved value differs from the running one, and, for each setting of
+    /// The values the check of `set` in `ctx` is given, each to `pose`: every member whose
+    /// resolved value differs from the running one, and, for a dry run, for each setting of
     /// `tried` the resolution puts in force at `posed`, the value it gives.
     fn dry_values(
         &self,
         (set, ctx): (usize, Ctx),
-        (posed, tried): (Position, &[(SettingKey, Resolved)]),
+        tried: Option<(Position, &[(SettingKey, Resolved)])>,
         pose: &mut dyn FnMut(SettingKey, &SettingValue),
     ) {
         let members = self
@@ -514,7 +514,9 @@ impl SettingsRegistry {
             .get(set)
             .map_or(&[][..], |state| &state.members[..]);
         for &member in members {
-            if let Some((_, after)) = tried.iter().find(|(key, _)| *key == member) {
+            if let Some((posed, tried)) = tried
+                && let Some((_, after)) = tried.iter().find(|(key, _)| *key == member)
+            {
                 if after.position == posed {
                     pose(member, &after.value);
                 }
@@ -563,11 +565,9 @@ impl SettingsRegistry {
         }
     }
 
-    /// The verdict of a dry run on `set` in `ctx`, in place: the reference of the set holds the
-    /// structure `dry_values` gives for its check, then takes its running values back, in the
-    /// buffer the judgment keeps (`check_resolved`): nothing is copied, and nothing allocated
-    /// for scalars once the buffer has its room. Nothing is judged when no setting of `tried`
-    /// is in force at `posed`.
+    /// The verdict of a dry run on `set` in `ctx`, in place: the check of the judgment
+    /// (`check_posed`) on the structure `dry_values` gives. Nothing is judged when no setting
+    /// of `tried` is in force at `posed`.
     fn judge_tried(
         &mut self,
         (set, ctx): (usize, Ctx),
@@ -579,41 +579,7 @@ impl SettingsRegistry {
         if !self.dry_in_force(set, posed, tried) {
             return Ok(());
         }
-        let mut held = core::mem::take(&mut self.judging.held);
-        held.clear();
-        self.dry_values((set, ctx), (posed, tried), &mut |key, value| {
-            held.push((key, value.clone()));
-        });
-        // Posed in the reference, the values posed first in the buffer: a value that does not
-        // go in stays after them, never taken back.
-        let mut posed_count = 0;
-        for at in 0..held.len() {
-            let Some((key, value)) = held.get_mut(at) else {
-                continue;
-            };
-            let key = *key;
-            let put = self.put_in_reference(set, ctx, key, value);
-            debug_assert!(put, "a resolved value fits its field");
-            if put {
-                held.swap(at, posed_count);
-                posed_count += 1;
-            }
-        }
-        let refused = self
-            .reference(set, ctx)
-            .and_then(|reference| check(reference).err());
-        // The reference takes its running values back, in the reverse order.
-        for at in (0..posed_count).rev() {
-            if let Some((key, value)) = held.get_mut(at) {
-                let key = *key;
-                let back = self.put_in_reference(set, ctx, key, value);
-                debug_assert!(back, "a field held takes a value of its kind back");
-            }
-        }
-        for (_, value) in held.drain(..) {
-            self.release_value(value);
-        }
-        self.judging.held = held;
+        let refused = self.check_posed((set, ctx), Some((posed, tried)), check);
         self.dry_verdict(set, (posed, tried), refused)
     }
 
@@ -634,7 +600,7 @@ impl SettingsRegistry {
         if !self.dry_in_force(set, posed, tried) {
             return Ok(());
         }
-        self.dry_values((set, ctx), (posed, tried), &mut |key, value| {
+        self.dry_values((set, ctx), Some((posed, tried)), &mut |key, value| {
             if let Some(info) = self.info(key) {
                 let written = put_at(&mut *copy, info.field, info.key_slot, value, leaving);
                 debug_assert!(written.is_ok(), "a resolved value fits its field");
@@ -649,8 +615,9 @@ impl SettingsRegistry {
     /// points 56 (b), 57 (b), (c)): each its kind, its width, its caps, the profile it names,
     /// its bounds and the limit of the device, in its canonical form; then each set they touch
     /// judged once, in place, on the structure they would give together. Without a place (a
-    /// platform that is not the one the program runs on), each value is checked alone, as its
-    /// file reads it: the set is judged where the file is read. The setting refused, and why.
+    /// value of a profile, or of a platform that is not the one the program runs on), each
+    /// value is checked alone, as its file reads it: the set is judged where the file is read.
+    /// The setting refused, and why.
     #[cfg(feature = "author-files")]
     pub(crate) fn check_for_file(
         &mut self,
@@ -719,14 +686,13 @@ impl SettingsRegistry {
     }
 
     /// Where a value written to the file of `source` stands in the resolution, for
-    /// `check_posed`: the project, or the platform `platform` when it applies; `None` for a
+    /// `check_for_file`: the project, or the platform `platform` when it applies; `None` for a
     /// platform that does not apply, or that no file declares yet, whose values take no part.
     /// The files of the author alone are written by such a command.
     #[cfg(feature = "author-files")]
     pub(crate) fn posed_in(&self, source: Source, platform: Option<NameKey>) -> Option<Position> {
-        let common = Position::direct(source, false);
         if source != Source::Platform {
-            return Some(common);
+            return Some(Position::direct(source, false));
         }
         let platform = platform?;
         let state = self
@@ -734,20 +700,11 @@ impl SettingsRegistry {
             .iter()
             .filter_map(|&at| self.platforms.get(at))
             .find(|state| state.name == platform)?;
-        let rank = state.rank?;
-        Some(match common {
-            Position::Direct {
-                source,
-                addressed,
-                auto,
-                ..
-            } => Position::Direct {
-                source,
-                addressed,
-                platform: rank,
-                auto,
-            },
-            other => other,
+        Some(Position::Direct {
+            source,
+            addressed: false,
+            platform: state.rank?,
+            auto: false,
         })
     }
 
@@ -881,7 +838,7 @@ impl SettingsRegistry {
             self.context(ctx)?;
             self.catch_up_copy(ctx);
         }
-        let Some(error) = self.check_resolved(set, ctx, check) else {
+        let Some(error) = self.check_posed((set, ctx), None, check) else {
             self.judging.mended(set, ctx);
             return None;
         };
@@ -917,48 +874,47 @@ impl SettingsRegistry {
         message.into_boxed_str()
     }
 
-    /// The check of `set` on its resolved structure in `ctx`, all sources in place: the
-    /// reference holds the running values; a value that waits for a reload takes its place
-    /// for the check, then goes back. The refusal, if any.
-    fn check_resolved(
+    /// The check of `set` on its resolved structure in `ctx`, all sources in place, or, for a
+    /// dry run, on the structure `tried` would give (`dry_values`): the reference holds the
+    /// running values; a value that waits for a reload, or a value tried, takes its place for
+    /// the check, then goes back, in the buffer the judgment keeps: nothing is copied, and
+    /// nothing allocated for scalars once the buffer has its room. The refusal, if any.
+    fn check_posed(
         &mut self,
-        set: usize,
-        ctx: Ctx,
+        (set, ctx): (usize, Ctx),
+        tried: Option<(Position, &[(SettingKey, Resolved)])>,
         check: crate::decl::SetCheck,
     ) -> Option<CombinationError> {
         let mut held = core::mem::take(&mut self.judging.held);
         held.clear();
-        let members = self.sets.get(set).map_or(0, |state| state.members.len());
-        for at in 0..members {
-            let Some(key) = self
-                .sets
-                .get(set)
-                .and_then(|state| state.members.get(at))
-                .copied()
-            else {
+        self.dry_values((set, ctx), tried, &mut |key, value| {
+            held.push((key, value.clone()));
+        });
+        // Posed in the reference, the values posed first in the buffer: a value that does not
+        // go in stays after them, never taken back.
+        let mut posed_count = 0;
+        for at in 0..held.len() {
+            let Some((key, value)) = held.get_mut(at) else {
                 continue;
             };
-            let at_ctx = self.ctx_for(key, ctx);
-            let Some(resolved) = self.resolved_at(key, at_ctx) else {
-                continue;
-            };
-            if self.running_at(key, at_ctx) == Some(&resolved.value) {
-                continue;
-            }
-            let mut value = resolved.value.clone();
-            if self.put_in_reference(set, ctx, key, &mut value) {
-                held.push((key, value));
-            } else {
-                self.release_value(value);
+            let key = *key;
+            if self.put_in_reference(set, ctx, key, value) {
+                held.swap(at, posed_count);
+                posed_count += 1;
             }
         }
         let refused = self
             .reference(set, ctx)
             .and_then(|reference| check(reference).err());
         // The reference takes its running values back, in the reverse order.
-        while let Some((key, mut value)) = held.pop() {
-            let back = self.put_in_reference(set, ctx, key, &mut value);
-            debug_assert!(back, "a field held takes a value of its kind back");
+        for at in (0..posed_count).rev() {
+            if let Some((key, value)) = held.get_mut(at) {
+                let key = *key;
+                let back = self.put_in_reference(set, ctx, key, value);
+                debug_assert!(back, "a field held takes a value of its kind back");
+            }
+        }
+        for (_, value) in held.drain(..) {
             self.release_value(value);
         }
         self.judging.held = held;
@@ -3281,14 +3237,8 @@ impl SettingsRegistry {
             return;
         }
         let mut leaving = core::mem::take(&mut self.leaving);
-        // The values leave to be freed off the frame; the buffer stays with its world.
         for context in &mut self.tracks {
-            context.before_kept = false;
-            for (_, value) in context.imposed_before.drain(..) {
-                if !value.is_scalar() {
-                    leaving.push(value);
-                }
-            }
+            give_up_imposed_before(context, &mut leaving);
         }
         self.leaving = leaving;
     }
@@ -4406,19 +4356,24 @@ impl SettingsRegistry {
         let former = core::mem::take(&mut context.imposed);
         context.authority = None;
         context.apply_at = None;
-        // The values leave to be freed off the frame, as at the end of a series; the buffer
-        // stays with its world.
-        context.before_kept = false;
-        for (_, value) in context.imposed_before.drain(..) {
-            if !value.is_scalar() {
-                leaving.push(value);
-            }
-        }
+        // As at the end of a series.
+        give_up_imposed_before(context, &mut leaving);
         self.leaving = leaving;
         for (key, _) in former {
             self.mark(key, ctx);
         }
         self.dirty = true;
+    }
+}
+
+/// The imposition of before the series that `context` keeps, given up: its values leave to be
+/// freed off the frame, into `leaving`; the buffer stays with its world.
+fn give_up_imposed_before(context: &mut Context, leaving: &mut Vec<SettingValue>) {
+    context.before_kept = false;
+    for (_, value) in context.imposed_before.drain(..) {
+        if !value.is_scalar() {
+            leaving.push(value);
+        }
     }
 }
 
