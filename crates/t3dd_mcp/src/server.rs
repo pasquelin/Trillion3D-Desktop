@@ -213,6 +213,8 @@ pub struct McpServer {
     page_builds: u64,
     /// The lists served so far: the number of the last one, which its cursors carry.
     listings: u64,
+    /// The lists of resources served so far: the number of the last one.
+    resource_listings: u64,
     /// The subscriptions to the events, and their watch.
     subscriptions: Subscriptions,
     /// The calls that launched a job, oldest first: the identifier of the request and the job.
@@ -434,10 +436,7 @@ pub(crate) fn watch(host: &dyn McpHost, pace: &WatchPace, read: &WatchRead) -> O
         return None;
     }
     let _zone = t3dd_profiling::cpu_zone!("mcp.events_watch");
-    catch_unwind(AssertUnwindSafe(|| {
-        host.call(&HostCall::new(EVENT_READ, &read.args))
-    }))
-    .ok()
+    catch_unwind(AssertUnwindSafe(|| read.make(host))).ok()
 }
 
 /// The error of a call the host never answered: its call panicked, or its thread failed.
@@ -549,6 +548,7 @@ impl McpServer {
             unreadable: None,
             page_builds: 0,
             listings: 0,
+            resource_listings: 0,
             subscriptions: Subscriptions::default(),
             followed: VecDeque::new(),
             forgotten: 0,
@@ -671,8 +671,7 @@ impl McpServer {
     fn listing_of(&self, generation: u64) -> u64 {
         match &self.catalogue {
             Some(served)
-                if served.generation == generation
-                    && served.held.listing == self.settings.pages_in_session().listing =>
+                if served.generation == generation && served.held.listing.is_of(&self.settings) =>
             {
                 served.listing
             }
@@ -702,21 +701,26 @@ impl McpServer {
         // (amendment 30, F6).
         if !self.stale(fetched.generation)
             || self.host.generation() != fetched.generation
-            || fetched.pages != self.settings.pages_in_session()
+            || !fetched.pages.are_of(&self.settings)
             || fetched.listing != self.listing_of(fetched.generation)
         {
             return Ok(Changed::default());
         }
         match fetched.built {
-            Ok(catalogue) => {
+            Ok(mut catalogue) => {
                 self.listings = self.listings.max(catalogue.listing);
-                let changed = self
-                    .catalogue
+                let former = self.catalogue.as_mut();
+                let generation = former.as_ref().map(|former| former.generation);
+                let tools = former
                     .as_ref()
-                    .map_or(Changed::default(), |former| Changed {
-                        tools: former.listing != catalogue.listing,
-                        resources: former.generation != catalogue.generation,
-                    });
+                    .is_some_and(|former| former.listing != catalogue.listing);
+                let fresh = self.resource_listings + 1;
+                let resources = catalogue.follow(former, fresh) && generation.is_some();
+                self.resource_listings = self.resource_listings.max(catalogue.resource_listing());
+                if generation.is_some_and(|generation| generation != catalogue.generation) {
+                    self.subscriptions.generation_changed();
+                }
+                let changed = Changed { tools, resources };
                 self.catalogue = Some(catalogue);
                 self.unreadable = None;
                 self.pages_stale = false;
@@ -915,7 +919,11 @@ impl McpServer {
             resources_list_changed: false,
             tools_list_changed: false,
         };
-        self.opening(id, opening, false)
+        let opened = self.opening(id, opening, false)?;
+        if let Opened::Read(_) = opened {
+            self.subscriptions.subscribing(uri);
+        }
+        Ok(opened)
     }
 
     /// The opening `opening` of the request `id`: the first read of its topics, or, when it
@@ -938,7 +946,8 @@ impl McpServer {
     }
 
     /// `resources/unsubscribe` (revision `2025-11-25`): the subscription to its resource ends,
-    /// nothing kept of it; a resource not subscribed to is answered alike.
+    /// nothing kept of it, and one whose first read is out is not opened; a resource not
+    /// subscribed to is answered alike.
     pub(crate) fn unsubscribe(&mut self, params: &Value) -> Result<Value, RpcError> {
         let uri = subscribed_uri(params, "resources/unsubscribe")?;
         self.subscriptions.unsubscribe(uri);
@@ -1122,10 +1131,19 @@ impl McpServer {
         call: &PreparedCall,
         answered: Option<Vec<u8>>,
     ) -> Completion {
+        // A `resources/subscribe` withdrawn while its first read was out opens nothing.
+        let withdrawn = match &call.reply {
+            Reply::Opening(opening) if opening.stream == Stream::Subscribed => opening
+                .uris
+                .first()
+                .is_some_and(|(uri, _)| self.subscriptions.withdrawn(uri)),
+            _ => false,
+        };
         if self.end(call) {
             return Completion::Cancelled(answered.as_deref().and_then(launched_job));
         }
         Completion::Answer(match answered {
+            Some(_) if withdrawn => Ok(opened_outcome(None)),
             Some(answered) => self.finish(call, &answered),
             None => Err(call_failed()),
         })
@@ -1213,8 +1231,10 @@ impl McpServer {
     }
 
     /// The contents of the resource `uri` of `topic`, read by `call`, from `envelope`: the
-    /// page of `event.read` as JSON; the subscriptions of the topic watch it again after its
-    /// last event. A topic the host no longer knows is a resource unknown.
+    /// page of `event.read` as JSON; the subscriptions of the topic watch it again after the
+    /// last event the client read: the level of the topic for a read of its newest, the last
+    /// event of the page for one after a number (never the number asked, which may pass the
+    /// level). A topic the host no longer knows is a resource unknown.
     fn finish_read(
         &mut self,
         call: &PreparedCall,
@@ -1226,8 +1246,15 @@ impl McpServer {
             return Err(refused_read(envelope, uri, call.latest));
         }
         let page = &envelope["result"];
+        let read_up_to = match topic_of(uri) {
+            Some((_, Some(_))) => page["events"]
+                .as_array()
+                .and_then(|events| events.last())
+                .and_then(|event| number_of(&event["seq"])),
+            _ => number_of(&page["last"]),
+        };
         self.subscriptions
-            .read(topic, number_of(&page["last"]).unwrap_or_default());
+            .read(topic, read_up_to.unwrap_or_default());
         let mut result = json!({"contents": [{"uri": uri, "mimeType": EVENTS_MIME_TYPE,
                                               "text": page.to_string()}]});
         if call.latest {
@@ -1921,6 +1948,23 @@ pub(crate) mod tests {
             .map_err(|error| error.message)?;
         assert_eq!(server.open_subscriptions(), 0);
         assert!(server.next_watch().is_none());
+        // Unsubscribed while its first read is out: answered, and nothing opened.
+        let Opened::Read(mut call) = server
+            .prepare_subscribe(&Value::from(3), &subscribe)
+            .map_err(|error| error.message)?
+        else {
+            return Err("a first read to make".to_owned());
+        };
+        server.begin(&mut call);
+        server
+            .unsubscribe(&subscribe)
+            .map_err(|error| error.message)?;
+        let answered = served(&EmptyTopics, &call, ());
+        match server.complete(&call, answered) {
+            Completion::Answer(Ok(Outcome::Result(result))) => assert_eq!(result, json!({})),
+            _ => return Err("the subscription answered".to_owned()),
+        }
+        assert_eq!(server.open_subscriptions(), 0, "a withdrawn subscription");
         Ok(())
     }
 

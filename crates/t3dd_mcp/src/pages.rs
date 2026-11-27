@@ -85,6 +85,10 @@ pub(crate) struct Catalogue {
     pub(crate) held: PagesInSession,
     pub(crate) commands: Vec<CommandView>,
     pages: Vec<Page>,
+    /// The number of the list of resources, which the cursors of `resources/list` carry: its
+    /// own, since its topics change with the generation alone, and its cut with the size of a
+    /// page alone; another list of tools keeps it.
+    resource_listing: u64,
     /// The pages of `resources/list`, once the host listed the topics of this generation: the
     /// catalogue of the host does not hold them, and reading it never calls the host.
     resource_pages: Option<Vec<Page>>,
@@ -135,20 +139,56 @@ impl Catalogue {
             listing,
             held: settings.pages_in_session(),
             pages: pages_of(ListKind::Tools, listing, tools, settings)?,
+            resource_listing: listing,
             resource_pages: None,
             commands: views,
         })
     }
 
+    /// Takes from `former`, the catalogue served before, its list of resources when this one
+    /// makes the same (the same generation, so the same topics, and the same size of a page):
+    /// its number, and its pages when they hold the same freshness, so that the host is not
+    /// asked its topics again. Another list takes the number `fresh`. Whether the list of
+    /// resources is another one.
+    pub(crate) fn follow(&mut self, former: Option<&mut Self>, fresh: u64) -> bool {
+        match former {
+            Some(former) if former.generation == self.generation => {
+                let (same_list, same_pages) = self.held.resources_as(&former.held);
+                if !same_list {
+                    self.resource_listing = fresh;
+                    return true;
+                }
+                self.resource_listing = former.resource_listing;
+                if same_pages {
+                    self.resource_pages = former.resource_pages.take();
+                }
+                false
+            }
+            _ => {
+                self.resource_listing = fresh;
+                true
+            }
+        }
+    }
+
+    /// The number of its list of resources.
+    pub(crate) fn resource_listing(&self) -> u64 {
+        self.resource_listing
+    }
+
     /// Serializes the pages of `resources/list` of the topics of events the host listed
     /// (`listed`, the envelope of `event.list_topics`; no topic when it is not one), under the
-    /// settings its tools were paged with.
+    /// settings its tools were paged with. Serialized from values made here, it cannot fail;
+    /// should it ever, no page is kept, and the next `resources/list` lists the topics again.
     pub(crate) fn list_topics(&mut self, listed: &Value, settings: &McpSettings) {
         let resources = resources_of(listed);
-        // Serialized from values made here: it cannot fail; an empty list if it ever did.
-        self.resource_pages = Some(
-            pages_of(ListKind::Resources, self.listing, resources, settings).unwrap_or_default(),
-        );
+        self.resource_pages = pages_of(
+            ListKind::Resources,
+            self.resource_listing,
+            resources,
+            settings,
+        )
+        .ok();
     }
 
     /// The rank of the page of the list `kind` at `cursor`: the first one without.
@@ -159,7 +199,11 @@ impl Catalogue {
         let (listing, rank) = cursor.split_once(kind.separator()).ok_or(UnknownCursor)?;
         let listing = u64::from_str_radix(listing, 16).map_err(|_| UnknownCursor)?;
         let rank: usize = rank.parse().map_err(|_| UnknownCursor)?;
-        if listing != self.listing || rank == 0 {
+        let current = match kind {
+            ListKind::Tools => self.listing,
+            ListKind::Resources => self.resource_listing,
+        };
+        if listing != current || rank == 0 {
             return Err(UnknownCursor);
         }
         Ok(rank)

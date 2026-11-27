@@ -166,6 +166,30 @@ pub(crate) struct Listing {
     list_page_size: u32,
 }
 
+impl PagesInSession {
+    /// Whether these are what `settings` hold, nothing copied.
+    pub(crate) fn are_of(&self, settings: &McpSettings) -> bool {
+        self.list_ttl_ms == settings.list_ttl_ms && self.listing.is_of(settings)
+    }
+
+    /// Whether the list of resources these page is the one `other` pages (the same size of a
+    /// page), and whether its pages are the same bytes (the same freshness too).
+    pub(crate) fn resources_as(&self, other: &Self) -> (bool, bool) {
+        let list = self.listing.list_page_size == other.listing.list_page_size;
+        (list, list && self.list_ttl_ms == other.list_ttl_ms)
+    }
+}
+
+impl Listing {
+    /// Whether this is the list `settings` make, nothing copied.
+    pub(crate) fn is_of(&self, settings: &McpSettings) -> bool {
+        self.exposure == settings.exposure
+            && self.pinned == settings.pinned
+            && self.domains == settings.domains
+            && self.list_page_size == settings.list_page_size
+    }
+}
+
 /// A value of a setting outside what its declaration admits: a number out of its range, a
 /// list longer than its length, a name outside its form.
 #[derive(Clone, Debug, PartialEq)]

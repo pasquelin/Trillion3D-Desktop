@@ -179,6 +179,9 @@ struct Watch {
     after: u64,
     /// Told, and not read since: no longer watched.
     told: bool,
+    /// Its topic is no longer one the host knows: not watched until a new generation of the
+    /// catalogue.
+    vanished: bool,
     /// The call that opened it, and whether the answer of that call was written: a topic is
     /// watched only after it, so that the acknowledgment of a stream is its first message.
     opened_by: u64,
@@ -203,16 +206,41 @@ struct Subscription {
 /// A read that watches the topics of the open subscriptions, given to a thread out of the
 /// reading loop.
 pub(crate) struct WatchRead {
-    /// The arguments of `event.read`.
-    pub(crate) args: String,
+    /// The arguments of `event.read`, when it reads all its topics at once.
+    args: String,
     /// The topics it reads.
     topics: Vec<Box<str>>,
+    /// The number it reads after: the least each of its topics knows.
+    after: u64,
+    /// It reads each topic apart, without a wait: the host refused a read of them all, as one
+    /// is no longer a topic it knows.
+    apart: bool,
     /// The read before brought nothing: this one waits for its period ([`WatchPace`]).
     pub(crate) paced: bool,
     /// It asks the host to wait for an event, for its period.
     waits: bool,
     /// Its period, `mcp.event_watch_ms`.
     pub(crate) period: Duration,
+}
+
+impl WatchRead {
+    /// Makes it through `host`: one read of all its topics, its envelope; or, apart, one read
+    /// of each, their envelopes as one array of JSON, in the order of its topics.
+    pub(crate) fn make(&self, host: &dyn McpHost) -> Vec<u8> {
+        if !self.apart {
+            return host.call(&HostCall::new(EVENT_READ, &self.args));
+        }
+        let mut answered = vec![b'['];
+        for (rank, topic) in self.topics.iter().enumerate() {
+            if rank > 0 {
+                answered.push(b',');
+            }
+            let args = json!({"topics": [topic], "after": self.after});
+            answered.extend(host.call(&HostCall::new(EVENT_READ, &args.to_string())));
+        }
+        answered.push(b']');
+        answered
+    }
 }
 
 /// When the read that watches may start: one that follows a read that brought nothing waits
@@ -297,6 +325,12 @@ pub(crate) struct Subscriptions {
     /// The topics watched changed since the read that watches left (a subscription answered, a
     /// topic told read again): that read, waiting for its period, is woken.
     woken: bool,
+    /// The host refused the last read of all the topics, one being no longer a topic it knows:
+    /// the next one reads each apart, to know which.
+    apart: bool,
+    /// The resources of a `resources/subscribe` whose first read is out, each with whether a
+    /// `resources/unsubscribe` of it came meanwhile: that subscription is then not opened.
+    subscribing: Vec<(String, bool)>,
 }
 
 impl Default for Subscriptions {
@@ -308,6 +342,8 @@ impl Default for Subscriptions {
             brought: true,
             waits: true,
             woken: false,
+            apart: false,
+            subscribing: Vec::new(),
         }
     }
 }
@@ -446,8 +482,26 @@ impl Subscriptions {
         }
     }
 
-    /// Ends the subscription of `resources/subscribe` to `uri`; nothing is kept of the last.
+    /// The first read of a `resources/subscribe` of `uri` is out.
+    pub(crate) fn subscribing(&mut self, uri: &str) {
+        self.subscribing.push((uri.to_owned(), false));
+    }
+
+    /// The first read of a `resources/subscribe` of `uri` ended, however it ended: whether a
+    /// `resources/unsubscribe` of it came meanwhile, and the subscription is not to open.
+    pub(crate) fn withdrawn(&mut self, uri: &str) -> bool {
+        self.subscribing
+            .iter()
+            .position(|(subscribing, _)| subscribing == uri)
+            .is_some_and(|rank| self.subscribing.swap_remove(rank).1)
+    }
+
+    /// Ends the subscription of `resources/subscribe` to `uri`, and withdraws one whose first
+    /// read is out; nothing is kept of the last.
     pub(crate) fn unsubscribe(&mut self, uri: &str) {
+        for (subscribing, withdrawn) in &mut self.subscribing {
+            *withdrawn |= subscribing == uri;
+        }
         if let Some(rank) = self.subscribed_rank() {
             let watches = &mut self.open[rank].watches;
             watches.retain(|watch| watch.uri != uri);
@@ -477,7 +531,7 @@ impl Subscriptions {
         }
         let mut after = u64::MAX;
         let mut topics: Vec<Box<str>> = Vec::new();
-        for watch in self.watches().filter(|watch| watch.answered && !watch.told) {
+        for watch in self.watches().filter(|watch| watch.watched()) {
             after = after.min(watch.after);
             if !topics.contains(&watch.topic) {
                 topics.push(watch.topic.clone());
@@ -492,11 +546,18 @@ impl Subscriptions {
             0
         };
         self.watching = true;
+        let apart = std::mem::take(&mut self.apart);
         Some(WatchRead {
-            args: json!({"topics": topics, "after": after, "wait_ms": wait_ms}).to_string(),
+            args: if apart {
+                String::new()
+            } else {
+                json!({"topics": topics, "after": after, "wait_ms": wait_ms}).to_string()
+            },
             topics,
+            after,
+            apart,
             paced: !self.brought,
-            waits: self.waits,
+            waits: self.waits && !apart,
             period,
         })
     }
@@ -512,8 +573,12 @@ impl Subscriptions {
     /// What the host answered to the read `read` (`None` when its call failed, or was not
     /// made): each topic of it that has news for a subscription not told yet is told to it
     /// once, in `out`; every topic of the read is then known up to the last event read, the
-    /// level it was told. A read that brought no event, `pending`, or a failure, paces the
-    /// next one; after `pending`, the next one asks no wait, after events, it asks one.
+    /// level it was told. Only the watches the read covers are taken: one known below the
+    /// number it read after is left to the next read, and a gap (events a ring let go) is news
+    /// only to a watch known no further than that number. A topic the host no longer knows is
+    /// no longer watched; when it refused a read of several topics, the next one reads each
+    /// apart. A read that brought nothing new, `pending`, or a failure, paces the next one;
+    /// after `pending`, the next one asks no wait, after something new, it asks one.
     pub(crate) fn watched(
         &mut self,
         read: &WatchRead,
@@ -521,57 +586,129 @@ impl Subscriptions {
         out: &mut Vec<Vec<u8>>,
     ) {
         self.watching = false;
-        self.brought = false;
-        let envelope: Value = answered
+        let answer: Value = answered
             .and_then(|answered| serde_json::from_slice(answered).ok())
             .unwrap_or_default();
-        if envelope["status"] == "pending" {
+        let envelopes: Vec<(Option<&str>, &Value)> = match &answer {
+            Value::Array(envelopes) => read
+                .topics
+                .iter()
+                .map(|topic| Some(&**topic))
+                .zip(envelopes)
+                .collect(),
+            envelope => vec![(None, envelope)],
+        };
+        let (mut brought, mut done, mut pending) = (false, false, false);
+        for (alone, envelope) in envelopes {
+            if envelope["status"] == "done" {
+                done = true;
+                brought |= self.take_page(read, alone, &envelope["result"], out);
+            } else if envelope["status"] == "pending" {
+                pending = true;
+            } else if envelope["error"]["code"] == codes::NOT_FOUND.as_str() {
+                match alone {
+                    Some(topic) => self.vanished(topic),
+                    None if read.topics.len() > 1 => self.apart = true,
+                    None => read.topics.iter().for_each(|topic| self.vanished(topic)),
+                }
+            }
+        }
+        self.brought = brought;
+        if pending {
             self.waits = false;
+        } else if done && !read.apart {
+            self.waits = read.waits;
         }
-        if envelope["status"] != "done" {
-            return;
-        }
-        let page = &envelope["result"];
+        self.waits |= brought;
+    }
+
+    /// Takes the page `page` of the read `read`, of the topic `alone` when it read each apart:
+    /// the notifications it makes, in `out`. Whether it brought something new to a watch.
+    fn take_page(
+        &mut self,
+        read: &WatchRead,
+        alone: Option<&str>,
+        page: &Value,
+        out: &mut Vec<Vec<u8>>,
+    ) -> bool {
         let last = number_of(&page["last"]).unwrap_or_default();
-        // The newest event of each topic of the page; a gap is news whatever its number.
-        let mut newest: Vec<(&str, u64)> = Vec::new();
+        // The newest event of each topic of the page, and whether the page said a gap of it.
+        let mut newest: Vec<(&str, u64, bool)> = Vec::new();
         let events = page["events"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|event| Some((event["topic"].as_str()?, number_of(&event["seq"])?)));
+            .filter_map(|event| Some((event["topic"].as_str()?, number_of(&event["seq"])?, false)));
         let gaps = page["gaps"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|gap| Some((gap.as_str()?.split_once(": ")?.0, u64::MAX)));
-        for (topic, seq) in events.chain(gaps) {
-            match newest.iter_mut().find(|(known, _)| *known == topic) {
-                Some((_, newest)) => *newest = (*newest).max(seq),
-                None => newest.push((topic, seq)),
+            .filter_map(|gap| Some((gap.as_str()?.split_once(": ")?.0, 0, true)));
+        for (topic, seq, gap) in events.chain(gaps) {
+            match newest.iter_mut().find(|(known, _, _)| *known == topic) {
+                Some((_, newest, gapped)) => {
+                    *newest = (*newest).max(seq);
+                    *gapped |= gap;
+                }
+                None => newest.push((topic, seq, gap)),
             }
         }
-        self.brought = !newest.is_empty();
-        self.waits = read.waits || self.brought;
+        let mut brought = false;
         for subscription in &mut self.open {
             let Subscription {
                 stream, watches, ..
             } = subscription;
-            for watch in watches
-                .iter_mut()
-                .filter(|watch| watch.answered && !watch.told && read.topics.contains(&watch.topic))
-            {
+            for watch in watches.iter_mut().filter(|watch| {
+                watch.watched()
+                    && watch.after >= read.after
+                    && alone.is_none_or(|alone| *watch.topic == *alone)
+                    && read.topics.contains(&watch.topic)
+            }) {
                 let news = newest
                     .iter()
-                    .find(|(topic, _)| *topic == &*watch.topic)
-                    .is_some_and(|(_, seq)| *seq > watch.after);
+                    .find(|(topic, _, _)| *topic == &*watch.topic)
+                    .is_some_and(|(_, seq, gap)| {
+                        *seq > watch.after || (*gap && watch.after <= read.after)
+                    });
                 if news {
                     watch.told = true;
                     out.push(updated(stream, &watch.uri));
                 }
+                brought |= news || last > watch.after;
                 watch.after = watch.after.max(last);
             }
         }
+        brought
+    }
+
+    /// The host no longer knows `topic`: its watches are no longer read, and say nothing more,
+    /// until a new generation of the catalogue.
+    fn vanished(&mut self, topic: &str) {
+        for watch in self
+            .open
+            .iter_mut()
+            .flat_map(|subscription| &mut subscription.watches)
+            .filter(|watch| *watch.topic == *topic)
+        {
+            watch.vanished = true;
+        }
+    }
+
+    /// A new generation of the catalogue: the registry of the host may be new, its events
+    /// numbered from the start again. Every watch starts again from the start of the numbering
+    /// (at most one notification of more), its topic watched again even if it had vanished.
+    pub(crate) fn generation_changed(&mut self) {
+        for watch in self
+            .open
+            .iter_mut()
+            .flat_map(|subscription| &mut subscription.watches)
+        {
+            watch.after = 0;
+            watch.told = false;
+            watch.vanished = false;
+        }
+        self.apart = false;
+        self.woken |= !self.open.is_empty();
     }
 
     /// The client read the resource of `topic` up to the event `last`: what each subscription
@@ -623,8 +760,16 @@ fn watch(uri: &str, topic: &str, level: u64, number: u64) -> Watch {
         topic: Box::from(topic),
         after: level,
         told: false,
+        vanished: false,
         opened_by: number,
         answered: false,
+    }
+}
+
+impl Watch {
+    /// Whether the read that watches reads it: answered, not told, its topic one the host knows.
+    fn watched(&self) -> bool {
+        self.answered && !self.told && !self.vanished
     }
 }
 
@@ -803,6 +948,100 @@ mod tests {
         Ok(())
     }
 
+    /// The subscriptions `topics` of one stream, answered, at `levels`.
+    fn watching(topics: &[&str], levels: &[u64]) -> Result<Subscriptions, String> {
+        let mut subscriptions = Subscriptions::default();
+        let levels: Vec<Option<u64>> = levels.iter().copied().map(Some).collect();
+        let number = 1;
+        subscriptions
+            .open(
+                &opening(1, topics),
+                number,
+                &levels,
+                &McpSettings::default(),
+            )
+            .map_err(|error| error.message)?;
+        subscriptions.answered(number);
+        Ok(subscriptions)
+    }
+
+    #[test]
+    fn a_read_takes_only_the_watches_it_covers() -> Result<(), String> {
+        let period = Duration::from_millis(u64::from(McpSettings::default().event_watch_ms()));
+        // One topic known far ahead (read by its client), one behind.
+        let mut subscriptions = watching(&["job.progress", "job.finished"], &[40, 10])?;
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(args_of(&read)?["after"], 10);
+        // A gap of the topic known ahead is no news to it: what it lost, it had read.
+        let gapped = json!({"status": "done", "result": {"events": [], "last": 10,
+                                                            "gaps": ["job.progress: 3"]}});
+        let mut out = Vec::new();
+        subscriptions.watched(&read, Some(gapped.to_string().as_bytes()), &mut out);
+        assert!(out.is_empty(), "{out:?}");
+        // A gap of the topic known no further than the read is news.
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        let gapped = json!({"status": "done", "result": {"events": [], "last": 10,
+                                                            "gaps": ["job.finished: 3"]}});
+        subscriptions.watched(&read, Some(gapped.to_string().as_bytes()), &mut out);
+        assert_eq!(out.len(), 1, "{out:?}");
+        // A watch answered while a read from further was out is left to the next read.
+        let mut subscriptions = watching(&["job.finished"], &[40])?;
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        subscriptions
+            .open(
+                &opening(2, &["job.finished"]),
+                2,
+                &[Some(5)],
+                &McpSettings::default(),
+            )
+            .map_err(|error| error.message)?;
+        subscriptions.answered(2);
+        subscriptions.watched(&read, Some(&page(&[("job.finished", 41)], 41)), &mut out);
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(
+            args_of(&read)?["after"],
+            5,
+            "the later watch, from its own level"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_vanished_topic_is_found_apart_and_back_at_a_new_generation() -> Result<(), String> {
+        let period = Duration::from_millis(u64::from(McpSettings::default().event_watch_ms()));
+        let mut subscriptions = watching(&["job.finished", "gone.topic"], &[0, 0])?;
+        let refused = br#"{"status": "failed", "error": {"code": "command.not_found"}}"#;
+        let mut out = Vec::new();
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        subscriptions.watched(&read, Some(refused), &mut out);
+        // The next read reads each topic apart, to know which one the host no longer knows.
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert!(read.apart);
+        let apart = format!(
+            "[{},{}]",
+            String::from_utf8_lossy(&page(&[("job.finished", 1)], 1)),
+            String::from_utf8_lossy(refused)
+        );
+        subscriptions.watched(&read, Some(apart.as_bytes()), &mut out);
+        assert_eq!(out.len(), 1, "the other topic still told: {out:?}");
+        // Read again by its client: the vanished topic alone is no longer read.
+        subscriptions.read("job.finished", 1);
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert!(!read.apart);
+        assert_eq!(args_of(&read)?["topics"], json!(["job.finished"]));
+        subscriptions.watched(&read, Some(&page(&[], 1)), &mut out);
+        // A new generation: every topic watched again, from the start of the numbering.
+        subscriptions.generation_changed();
+        assert!(subscriptions.take_woken());
+        let read = subscriptions.next_watch(period).ok_or("a read")?;
+        assert_eq!(
+            args_of(&read)?["topics"],
+            json!(["job.finished", "gone.topic"])
+        );
+        assert_eq!(args_of(&read)?["after"], 0);
+        Ok(())
+    }
+
     #[test]
     fn a_host_that_holds_no_wait_is_read_without_one_in_its_period() -> Result<(), String> {
         let settings = McpSettings::default();
@@ -857,6 +1096,8 @@ mod tests {
                 let read = WatchRead {
                     args: String::new(),
                     topics: Vec::new(),
+                    after: 0,
+                    apart: false,
                     paced,
                     waits: true,
                     period,
