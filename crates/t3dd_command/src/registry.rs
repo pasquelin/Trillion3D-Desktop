@@ -249,8 +249,8 @@ pub struct Registry {
     /// slices, the starts held and the commands waiting for a retry, how many of their
     /// elements carry the mark `Envelope::counted`. Read and written by node S2 only.
     pub(crate) left_counted: [AtomicUsize; crate::boundary::LEFT_LISTS],
-    /// What wakes the conductor when global work comes (`set_service_waker`): none by
-    /// default.
+    /// What wakes the service when work comes for it, a call deposited included
+    /// (`set_service_waker`): none by default.
     pub(crate) service_waker: OnceLock<Box<dyn ServiceWaker>>,
     /// The reader of the record of the global commands, set when its ring is opened
     /// (`open_global_record`); read by the commands of the session, never by a frame.
@@ -310,11 +310,17 @@ pub trait OutboundWaker: Send + Sync {
     fn wake(&self);
 }
 
-/// What the registry calls to tell the conductor that global work waits for node S2: an end
-/// of a job entered the global queue, or room was made for what waits for it. Installed by
-/// the frame; lock-free, never allocates.
+/// What the registry calls to tell the service that work waits for it, so that a host at
+/// rest (a host without a track, an editor standing still) answers at once instead of at its
+/// next deadline. It goes after each call the gate deposits in the queue of a track, whichever
+/// it is (a global command enters the queue of the main track), never after a deposit
+/// refused; after each end of a job that enters the queue of its track or the global queue;
+/// and when room was made for what node S2 keeps waiting for it. Whoever is woken decides
+/// what to do (the conductor, the loop of a host without a track). Installed once by the host;
+/// called on the thread of the caller, on the path of every command: lock-free, never
+/// allocates, never blocks.
 pub trait ServiceWaker: Send + Sync {
-    /// Wakes the conductor.
+    /// Wakes the service.
     fn wake(&self);
 }
 
@@ -1352,13 +1358,14 @@ impl Registry {
         }
     }
 
-    /// Installs what wakes the conductor when global work comes for node S2; once, `false`
-    /// after.
+    /// Installs what wakes the service when work comes for it (`ServiceWaker` says when);
+    /// once, `false` after.
     pub fn set_service_waker(&self, waker: Box<dyn ServiceWaker>) -> bool {
         self.service_waker.set(waker).is_ok()
     }
 
-    /// Wakes the conductor, when the frame installed its waker: global work came.
+    /// Wakes the service, when the host installed its waker: work came. One read of the
+    /// waker set, without a lock; nothing more when none is.
     pub(crate) fn wake_service(&self) {
         if let Some(waker) = self.service_waker.get() {
             waker.wake();

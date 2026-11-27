@@ -1501,10 +1501,10 @@ impl Registry {
         match queue.push(envelope) {
             Ok(()) => {
                 self.wake();
-                // An end for node S2: the conductor runs the service lot for it.
-                if decl.scope == crate::decl::Scope::Global {
-                    self.wake_service();
-                }
+                // An end for a boundary or for node S2: the service runs for it, a host at
+                // rest included (the main track of a host without a track has no step that
+                // would come by itself).
+                self.wake_service();
                 JobPoll::Parked
             }
             Err(envelope) => {

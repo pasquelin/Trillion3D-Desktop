@@ -1733,17 +1733,88 @@ impl crate::registry::ServiceWaker for CountingWaker {
     }
 }
 
-/// Installs a counting waker of the conductor on `host`: the count of its wakes.
-fn count_service_wakes(host: &Prepared3) -> std::sync::Arc<core::sync::atomic::AtomicUsize> {
+/// Installs a counting waker of the conductor on `registry`: the count of its wakes.
+fn count_service_wakes(registry: &Registry) -> std::sync::Arc<core::sync::atomic::AtomicUsize> {
     let wakes = std::sync::Arc::new(core::sync::atomic::AtomicUsize::new(0));
-    host.registry
-        .set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes))));
+    registry.set_service_waker(Box::new(CountingWaker(std::sync::Arc::clone(&wakes))));
     wakes
 }
 
 /// How many times the conductor was woken.
 fn wakes_of(wakes: &core::sync::atomic::AtomicUsize) -> usize {
     wakes.load(core::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn deposit_wakes_the_service() -> Outcome {
+    let places = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    let registry = registry_with(
+        &settings_with(|values| values.inbound_capacity = places),
+        host(true),
+        |builder| builder.add_set(&GI_SET_OF).map(|_| ()),
+    )?;
+    let _main = Track::open(&registry, MAIN)?;
+    let other = TrackId::from_raw(1);
+    let _other = Track::open(&registry, other)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    let mut set = |value: u32, track: TrackId, name: &str| {
+        registry.call(
+            &mut source,
+            CallRequest::json(name, &format!("{{\"value\":{value}}}")).on(track),
+        )
+    };
+    // A call of a track other than the main one.
+    queued(set(0, other, "demo.set"))?;
+    assert_eq!(wakes_of(&wakes), 1);
+    // A call of the main track.
+    queued(set(1, MAIN, "demo.set"))?;
+    assert_eq!(wakes_of(&wakes), 2);
+    // A global command, called on another track: it enters the queue of the main track.
+    queued(set(2, other, "gi.set"))?;
+    assert_eq!(wakes_of(&wakes), 3);
+    // The queue of the main track filled, one wake per call deposited.
+    for value in 3..=places {
+        queued(set(value, MAIN, "demo.set"))?;
+    }
+    let filled = wakes_of(&wakes);
+    assert_eq!(filled, 1 + usize::try_from(places)?);
+    // A call refused, the queue full, wakes nobody.
+    let refused = set(0, MAIN, "demo.set")
+        .ready()
+        .ok_or("the call past the capacity is answered at once")?;
+    assert_eq!(refused.error_code(), Some(codes::BUSY));
+    assert_eq!(wakes_of(&wakes), filled);
+    Ok(())
+}
+
+#[test]
+fn deposit_without_waker_costs_nothing() -> Outcome {
+    let registry = registry()?;
+    let _main = Track::open(&registry, MAIN)?;
+    let decl = registry
+        .find("demo.set")
+        .and_then(|command| registry.decl(command))
+        .ok_or("demo.set")?;
+    // The allocations of one deposit in the queue of the main track, its envelope made
+    // before.
+    let deposit = || {
+        let envelope = filler();
+        let mut queued = false;
+        let allocations = allocation_counter::measure(|| {
+            queued = matches!(
+                registry.dispatch(envelope, decl, None, 0),
+                CallTicket::Queued(_)
+            );
+        })
+        .count_total;
+        (queued, allocations)
+    };
+    assert_eq!(deposit(), (true, 0), "without a waker");
+    let wakes = count_service_wakes(&registry);
+    assert_eq!(deposit(), (true, 0), "with a waker");
+    assert_eq!(wakes_of(&wakes), 1);
+    Ok(())
 }
 
 #[test]
@@ -1821,21 +1892,23 @@ fn pass_with_a_start_held_allocates_nothing() -> Outcome {
 #[test]
 fn room_made_brings_the_service_lot_for_a_start_held() -> Outcome {
     let mut host = host_with_one_place_out(&WITNESSES_UNCOUNTED)?;
-    let wakes = count_service_wakes(&host);
+    let wakes = count_service_wakes(&host.registry);
     fill_the_place_out(&host)?;
     let ticket = host
         .registry
         .call(&mut host.source, CallRequest::json("gi.save_as", "{}"));
     let call = queued(ticket)?;
+    // The call deposited woke the service once.
+    assert_eq!(wakes_of(&wakes), 1);
     // The boundary of the main track hands the call to S2: its job waits for room.
     host.lot();
     assert_eq!(host.registry.held_starts.len(), 1);
     // The queue full, nothing to do: no lot, no wake.
     assert!(!conduct(&mut host));
-    assert_eq!(wakes_of(&wakes), 0);
+    assert_eq!(wakes_of(&wakes), 1);
     // The reader takes an envelope: the conductor is woken, once, and runs the lot.
     host.registry.take_outbound().ok_or("the filler")?;
-    assert_eq!(wakes_of(&wakes), 1);
+    assert_eq!(wakes_of(&wakes), 2);
     assert!(conduct(&mut host));
     let mut answers = answers_of(&drain(&host.registry), call);
     host.runner.run_once(&host.registry);
@@ -1848,8 +1921,10 @@ fn room_made_brings_the_service_lot_for_a_start_held() -> Outcome {
 #[test]
 fn end_in_slices_brings_the_service_lot_until_it_is_over() -> Outcome {
     let mut host = Prepared3::new()?;
-    let wakes = count_service_wakes(&host);
+    let wakes = count_service_wakes(&host.registry);
     let call = host.save(SLICED, false)?;
+    // The call deposited woke the service once.
+    assert_eq!(wakes_of(&wakes), 1);
     host.lot();
     assert_eq!(
         answer_of(&drain(&host.registry), call)?.status,
@@ -1858,7 +1933,7 @@ fn end_in_slices_brings_the_service_lot_until_it_is_over() -> Outcome {
     assert!(!conduct(&mut host));
     // The job ends: its end enters the global queue, and the conductor is woken.
     host.runner.run_once(&host.registry);
-    assert_eq!(wakes_of(&wakes), 1);
+    assert_eq!(wakes_of(&wakes), 2);
     // No lot run by hand: the conductor runs one for the end, its first slice.
     assert!(conduct(&mut host));
     // What the first slice put in the global queue taken away: the slice that goes on is
@@ -2442,7 +2517,7 @@ fn start_held_left_by_the_deadline_with_room_brings_the_next_pass() -> Outcome {
         true,
         &WITNESSES_UNCOUNTED,
     )?;
-    let wakes = count_service_wakes(&host);
+    let wakes = count_service_wakes(&host.registry);
     fill_the_place_out(&host)?;
     fill_the_place_out(&host)?;
     let call = |host: &mut Prepared3| {
@@ -2453,18 +2528,20 @@ fn start_held_left_by_the_deadline_with_room_brings_the_next_pass() -> Outcome {
     };
     let first = call(&mut host)?;
     let second = call(&mut host)?;
+    // Each call deposited woke the service once.
+    assert_eq!(wakes_of(&wakes), 2);
     host.lot();
     assert_eq!(host.registry.held_starts.len(), 2);
     // Room for both: the reader wakes the conductor once.
     host.registry.take_outbound().ok_or("a filler")?;
     host.registry.take_outbound().ok_or("a filler")?;
-    assert_eq!(wakes_of(&wakes), 1);
+    assert_eq!(wakes_of(&wakes), 3);
     // Past the deadline, the first start goes, the second waits with room left for it: the
     // pass says so itself, one wake.
     let report = host.late_lot();
     assert_eq!(report.deferred_by_budget, 1);
     assert_eq!(host.registry.held_starts.len(), 1);
-    assert_eq!(wakes_of(&wakes), 2);
+    assert_eq!(wakes_of(&wakes), 4);
     assert!(conduct(&mut host));
     assert!(host.registry.held_starts.is_empty());
     let out = drain(&host.registry);
