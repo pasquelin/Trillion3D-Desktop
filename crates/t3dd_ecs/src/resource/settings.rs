@@ -56,7 +56,7 @@ impl SettingsPublisher for World {
             t3dd_journal::journal!(
                 warn,
                 "ecs",
-                "world.settings_refused: the rules of the world were refused: {}",
+                "{}: the rules of the world drawn from its settings were refused, the world left as it was",
                 refused.code().as_str()
             );
         }

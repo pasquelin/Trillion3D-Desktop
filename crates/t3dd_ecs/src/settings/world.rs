@@ -1521,6 +1521,41 @@ mod tests {
         Ok(())
     }
 
+    /// The rules the world draws from the copies of its sets when a delta changed one of them
+    /// (`World::apply_settings_delta`): a set read back from the rules then overwritten by its
+    /// copy gives the rules of the copies, field by field (amendment 25 point 31 (b)).
+    #[test]
+    fn the_rules_drawn_from_the_copies_are_those_given() -> Outcome {
+        let mut running = EcsSettings::default();
+        running.chunk.target_bytes *= 2;
+        running.chunk.spare_per_column = 3;
+        running.entity.max = *EcsEntitySettings::MAX_RANGE.start();
+        running.apply.world_batch_rows_per_step = 64;
+        running.log.retained_ticks = Some(100);
+        running.archetype.warn_tail_min_bytes = 0;
+        running.events.retention_steps = 4;
+        running.authority.check = AuthorityCheck::Remote;
+        let rules = EcsRules::from_settings(&running, facts());
+        // Read back from the rules alone: the same rules.
+        let back = EcsSettings::of_rules(&rules);
+        assert_eq!(EcsRules::from_settings(&back, facts()), rules);
+        // A copy of a set written over them: its fields, and only them, move.
+        let mut values = EcsSettings::of_rules(&rules);
+        let mut chunk = running.chunk.clone();
+        chunk.spare_per_column = 5;
+        assert!(values.take_copy(&chunk)?);
+        let drawn = EcsRules::from_settings(&values, facts());
+        assert_eq!(drawn.chunk_spare_per_column, 5);
+        assert_eq!(
+            EcsRules {
+                chunk_spare_per_column: 3,
+                ..drawn
+            },
+            rules
+        );
+        Ok(())
+    }
+
     /// A new rate of the track moves the budget of the batches of a service and the window
     /// `auto` of the log (amendment 25 point 2, `frame.md` amendment 11).
     #[test]
