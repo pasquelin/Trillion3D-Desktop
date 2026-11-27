@@ -23,7 +23,6 @@
 //! A slot carries only the low 32 bits of the identity, its [`DeviceTag`]; for that tag to stay
 //! unique, the boundary refuses to open a device past 2³² openings in one process (P3 of the
 //! audit).
-//!
 
 use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -682,6 +681,20 @@ mod tests {
         // The last identity is given, then nothing more.
         assert_eq!(identity_after(LAST_DEVICE_ID), Some(LAST_DEVICE_ID + 1));
         assert_eq!(identity_after(LAST_DEVICE_ID + 1), None);
+    }
+
+    /// The owners move as the design says: the device is shared by every thread; the service
+    /// point, the watcher, a pool and a batch move between threads, one owner at a time.
+    #[test]
+    fn the_owners_move_between_threads_as_they_should() {
+        fn shared<T: Send + Sync>() {}
+        fn moved<T: Send>() {}
+        shared::<BridgeDevice>();
+        moved::<ServicePoint>();
+        moved::<Watcher>();
+        moved::<crate::encode::CommandPool>();
+        moved::<crate::encode::NativeBatch>();
+        moved::<crate::encode::SpentBatch>();
     }
 
     #[test]
