@@ -978,33 +978,40 @@ fn a_toggle_declared_off_is_off_at_birth() -> Outcome {
     let (mut world, seen, writer) = world()?;
     let lamp = key::<Lamp>(&world)?;
     let flag = key::<Flag>(&world)?;
-    // Born at once, in a creation and by an addition; then by the writer.
+    // Born at once, in a creation, by an addition and by an addition of several types; then
+    // by the writer, by an addition and in a creation (the last row).
     let made = world.create_now(&mut ReflectedValues(&[
         (Lamp::DECL, &Lamp(1)),
         (Flag::DECL, &Flag(1)),
     ]))?;
-    let added = world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp(2))]))?;
+    let [added, added_all, added_later] =
+        [2, 3, 4].map(|at| world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp(at))])));
+    let [added, added_all, added_later] = [added?, added_all?, added_later?];
     world.insert_now(added, Flag(2))?;
+    world.insert_all_now(added_all, &mut ReflectedValues(&[(Flag::DECL, &Flag(3))]))?;
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(added_later, Flag(4));
         deferred.create(&mut ReflectedValues(&[
-            (Lamp::DECL, &Lamp(3)),
-            (Flag::DECL, &Flag(3)),
+            (Lamp::DECL, &Lamp(5)),
+            (Flag::DECL, &Flag(5)),
         ]));
     })?;
     taken(&seen);
     world.write_queued_now()?;
-    let mut born = vec![made, added];
+    let mut born = vec![made, added, added_all, added_later];
     born.extend(created(&seen));
-    assert_eq!(born.len(), 3);
+    assert_eq!(born.len(), 5);
     for &entity in &born {
         assert!(!world.is_enabled(entity, flag)?, "a flag is off at birth");
         assert!(world.is_enabled(entity, lamp)?, "a lamp is on at birth");
     }
-    // Switched on, it is on; a row born after a row left takes a bit cleared.
-    world.set_enabled_now(made, flag, true)?;
-    assert!(world.is_enabled(made, flag)?);
-    world.destroy_now(made)?;
+    // Switched on, it is on. The last row of the chunk, switched on, then destroyed: the row
+    // born next takes its place, and finds its bit cleared.
+    let last = born.last().copied().ok_or("born")?;
+    world.set_enabled_now(last, flag, true)?;
+    assert!(world.is_enabled(last, flag)?);
+    world.destroy_now(last)?;
     let again = world.create_now(&mut ReflectedValues(&[
         (Lamp::DECL, &Lamp(4)),
         (Flag::DECL, &Flag(4)),
