@@ -460,9 +460,7 @@ pub fn bump(
     walls.for_each(|_| seen += 1)?;
     let mut received = Vec::new();
     healths.for_each_chunk(|view| received.extend_from_slice(view.entities()))?;
-    for _ in &received {
-        seen += 1;
-    }
+    seen += u32::try_from(received.len()).map_err(|_| EcsError::Full)?;
     let mut found = 0_u32;
     for &entity in &received {
         found += u32::from(healths.get(entity).is_ok());
@@ -602,18 +600,15 @@ impl<D: Declared> t3dd_ecs::__support::SystemBody for Hand<D> {
         <&'static mut DeferredWriter<'static> as SystemNeed>::build(need)
     }
 
-    fn plan(states: &mut Self::States, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
-        let _ = (states, plan);
+    fn plan(_states: &mut Self::States, _plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
         Ok(())
     }
 
-    fn gate(states: &Self::States, plan: &NeedPlan<'_>) -> bool {
-        let _ = (states, plan);
+    fn gate(_states: &Self::States, _plan: &NeedPlan<'_>) -> bool {
         true
     }
 
-    fn run(states: &Self::States, ctx: &RunCtx<'_, '_>) -> Result<(), EcsError> {
-        let _ = (states, ctx);
+    fn run(_states: &Self::States, _ctx: &RunCtx<'_, '_>) -> Result<(), EcsError> {
         Ok(())
     }
 }

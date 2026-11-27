@@ -222,8 +222,7 @@ same bits everywhere. A call of the closed list (`sin`, `cos`, `tan`, `asin`, `a
 `powi`, `cbrt`, `hypot`, `mul_add` and the hyperbolic functions) in its body is refused when
 your code compiles, with the function to call instead. Written by the path of a float
 (`f64::sin(x)`, `<f64>::sin(x)`), the call is refused as the maths of the platform. Written as a
-method
-(`x.log(2.0)`), the type of its receiver is not seen, so the name is refused whatever the
+method (`x.log(2.0)`), the type of its receiver is not seen, so the name is refused whatever the
 receiver: if it is not a float, write the call by the path of its type
 (`Journal::log(&journal, …)`), which passes. The check reads the body of the system and the
 macros it calls, nothing more: a function it calls, a call through a trait
@@ -290,8 +289,8 @@ Every parameter may shut its system's door at a step (`SystemNeed::gate`): the q
 off its cadence or when it gives nothing. The door is read first, before anything else, so a
 system off its cadence costs one read and runs no block. A step it asked for with `WakeAt` that
 passes while its door is shut does not wake the graph at each step: the system keeps it, and
-runs when its door opens again. What a quota does not serve waits for
-the next step: serve the rows in the order of the walk, from a cursor kept in a resource of
+runs when its door opens again. What a quota does not serve waits for the next step: serve the
+rows in the order of the walk, from a cursor kept in a resource of
 your module (`predicted` when the family is, so that a rewind puts it back). The order of a
 walk depends neither on the size of the chunks nor on the machine, so the same rows are served
 everywhere.

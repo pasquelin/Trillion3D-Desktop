@@ -4,14 +4,12 @@
 //! predicted there, those that only read see the whole world; and the filter of the engine
 //! takes no place of the author's.
 
-use t3dd_ecs::{
-    AuthorityCheck, Component, EcsError, Predicted, ReflectedValues, SystemSetup, TestWorld,
-};
+use t3dd_ecs::{AuthorityCheck, Component, EcsError, Predicted, SystemSetup, TestWorld};
 use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner, Shape};
 use crate::support::{
-    BUMP, Body, GAUGE, Health, Idle, OVERGAUGE, Outcome, Probe, Wall, duel, values,
+    BUMP, Body, GAUGE, Health, Idle, OVERGAUGE, Outcome, Probe, Wall, create, duel, values,
 };
 
 /// A world of four bodies predicted here, two whose switch `Predicted` is off (marked
@@ -24,29 +22,29 @@ fn scene() -> Result<TestWorld, Box<dyn std::error::Error>> {
         .key_of::<Predicted>()
         .ok_or(EcsError::UnknownType)?;
     let body = Body { x: 0.0 };
-    for _ in 0..4 {
-        world.create_now(&mut ReflectedValues(&[
-            (Body::DECL, &body),
-            (Predicted::DECL, &Predicted),
-        ]))?;
-    }
-    for _ in 0..2 {
-        let idle = world.create_now(&mut ReflectedValues(&[
+    create(
+        &mut world,
+        4,
+        &[(Body::DECL, &body), (Predicted::DECL, &Predicted)],
+    )?;
+    let idle = create(
+        &mut world,
+        2,
+        &[
             (Body::DECL, &body),
             (Predicted::DECL, &Predicted),
             (Idle::DECL, &Idle(0)),
-        ]))?;
-        world.set_enabled_now(idle, switch, false)?;
+        ],
+    )?;
+    for entity in idle {
+        world.set_enabled_now(entity, switch, false)?;
     }
-    for _ in 0..3 {
-        world.create_now(&mut ReflectedValues(&[
-            (Body::DECL, &body),
-            (Health::DECL, &Health(1)),
-        ]))?;
-    }
-    for _ in 0..3 {
-        world.create_now(&mut ReflectedValues(&[(Wall::DECL, &Wall { x: 0.0 })]))?;
-    }
+    create(
+        &mut world,
+        3,
+        &[(Body::DECL, &body), (Health::DECL, &Health(1))],
+    )?;
+    create(&mut world, 3, &[(Wall::DECL, &Wall { x: 0.0 })])?;
     Ok(world)
 }
 
