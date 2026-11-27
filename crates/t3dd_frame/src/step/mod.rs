@@ -75,7 +75,8 @@ pub mod codes {
 
 /// The errors of the graph of a step, built off the frame.
 pub(crate) mod errors {
-    use t3dd_base::{EngineError, ErrorCode, message};
+    use t3dd_base::{EngineError, ErrorCode, HasErrorCode, message};
+    use t3dd_ecs::EcsError;
 
     use super::codes;
     use crate::track::FrameError;
@@ -119,6 +120,23 @@ pub(crate) mod errors {
             message!("the family {family} has several passes, and its systems {first} and {second} declare two phases", family = family, first = first, second = second;
                      hint = "declare every system of a family of sub-steps in one phase"),
         )
+    }
+
+    /// A system the world refused to build or to gather in the graph of the step: the refusal
+    /// of a quota outside a family says why, for the author of the system; any other its code.
+    pub(crate) fn of_system(error: EcsError, system: &'static str) -> FrameError {
+        match error {
+            EcsError::DeclarationRefused { reason, .. }
+                if reason == crate::family::QUOTA_WANTS_A_FAMILY =>
+            {
+                EngineError::new(
+                    error.code(),
+                    message!("the graph of the step could not be made: the system {system} takes a StepQuota, which only a member of a family takes", system = system;
+                             hint = "declare the system in a family (family = \"…\"), or take the quota away"),
+                )
+            }
+            other => of_code(other.code(), system),
+        }
     }
 
     /// An error of the world or of the scheduler, by its code, while a graph of the step is

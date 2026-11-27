@@ -410,10 +410,10 @@ impl Placing<'_, '_> {
         let built = system
             .decl
             .build_for(&setup)
-            .map_err(|error| errors::of_code(error.code(), system.decl.name))?;
+            .map_err(|error| errors::of_system(error, system.decl.name))?;
         self.gathered
             .add(rank, system.decl, &built)
-            .map_err(|error| errors::of_code(error.code(), system.decl.name))?;
+            .map_err(|error| errors::of_system(error, system.decl.name))?;
         if built.left_out() {
             return Ok(None);
         }

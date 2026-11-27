@@ -30,8 +30,8 @@ use crate::settings::FrameFamilySettings;
 const LEAST_QUOTA: u32 = 1;
 
 /// Fixed (format): why a system that takes `StepQuota` without being a member of a family is
-/// refused when it is built.
-const QUOTA_WANTS_A_FAMILY: &str =
+/// refused when it is built; the error of the step that meets it says it in full.
+pub(crate) const QUOTA_WANTS_A_FAMILY: &str =
     "it takes a `StepQuota`, which only a member of a family takes (`family = \"…\"`)";
 
 /// Fixed (structure): no copy of a set of settings in the world at this step, kept in an atomic
@@ -688,17 +688,18 @@ impl<'w> SystemNeed for StepQuota<'w> {
         'b: 'a;
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
-        let key = need
-            .types()
-            .resources()
-            .key_of::<FamilySteps>()
-            .ok_or(EcsError::UnknownType)?;
+        // Outside a family first: said as such even in a world without the resources of a step.
         if need.family().is_none() {
             return Err(EcsError::DeclarationRefused {
                 ty: need.system(),
                 reason: QUOTA_WANTS_A_FAMILY,
             });
         }
+        let key = need
+            .types()
+            .resources()
+            .key_of::<FamilySteps>()
+            .ok_or(EcsError::UnknownType)?;
         let rank = usize::try_from(need.rank().0).map_err(|_| EcsError::UnknownType)?;
         need.accesses()
             .push(AccessKey::Resource(key), AccessMode::Read);
@@ -748,12 +749,10 @@ mod tests {
     use core::num::NonZeroU32;
 
     use t3dd_base::{MonotonicClock, NameKey, Rate, TickIndex};
-    use t3dd_ecs::{EcsError, SystemSetup, system};
-    use t3dd_tasks::NodeRank;
+    use t3dd_ecs::system;
 
     use super::{
-        DueRule, FamilyNode, FamilyNodes, FamilySteps, LEAST_QUOTA, QUOTA_WANTS_A_FAMILY,
-        RateOpening, next_quota,
+        DueRule, FamilyNode, FamilyNodes, FamilySteps, LEAST_QUOTA, RateOpening, next_quota,
     };
 
     use crate::clock::{SimClock, SimInstant};
@@ -1048,20 +1047,23 @@ mod tests {
     }
 
     #[test]
-    fn step_quota_outside_a_family_says_it_wants_one() -> Result<(), Box<dyn std::error::Error>> {
+    fn quota_outside_a_family_says_why_at_assembly() -> Result<(), Box<dyn std::error::Error>> {
         let probe = world(0)?;
-        let setup = SystemSetup::new(probe.id(), probe.types(), NodeRank(1));
-        let Err(error) = LONELY.build_for(&setup) else {
+        let systems = [StepSystem {
+            decl: &LONELY,
+            presence: None,
+        }];
+        let refused = StepTemplate::ordinary().assemble(&StepTarget::of(&probe), &systems);
+        let Err(error) = refused else {
             return Err("a quota outside a family is refused".into());
         };
-        assert_eq!(
-            error,
-            EcsError::DeclarationRefused {
-                ty: "frame_test.lonely",
-                reason: QUOTA_WANTS_A_FAMILY,
-            }
+        // The author of the game reads the system and why, not a code alone.
+        assert_eq!(error.code, t3dd_ecs::codes::DECLARATION_REFUSED);
+        let text = error.to_string();
+        assert!(
+            text.contains("frame_test.lonely") && text.contains("only a member of a family"),
+            "{text}"
         );
-        assert!(error.to_string().contains("family"), "{error}");
         Ok(())
     }
 }

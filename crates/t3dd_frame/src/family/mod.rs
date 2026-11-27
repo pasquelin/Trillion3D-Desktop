@@ -26,7 +26,7 @@
 
 mod quota;
 
-pub(crate) use quota::{FamilyNode, FamilyNodes, FamilyReads};
+pub(crate) use quota::{FamilyNode, FamilyNodes, FamilyReads, QUOTA_WANTS_A_FAMILY};
 pub use quota::{FamilySteps, QuotaNeed, StepQuota};
 
 use core::num::NonZeroU32;
