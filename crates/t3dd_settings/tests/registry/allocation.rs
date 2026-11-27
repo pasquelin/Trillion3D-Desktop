@@ -479,3 +479,61 @@ fn a_dry_run_of_a_text_frees_nothing_in_the_task() {
         }
     }
 }
+
+/// A count whose rule gives a text, of another kind, when its switch is on: a fault of the
+/// rule, whose value the registry refuses for the declared default.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "odd.settings", version = 1, default)]
+#[settings(domain = "odd", group = none)]
+pub struct OddSettings {
+    /// The switch the rule reads.
+    #[setting(default = false, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub flip: bool,
+    /// The count its rule derives.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(odd_count, reads = ["odd.flip"]), origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub count: u32,
+}
+
+/// One when the switch is off; a text, of another kind, when it is on.
+fn odd_count(view: &t3dd_settings::FactView<'_>) -> SettingValue {
+    match view.setting("odd.flip") {
+        Some(SettingValue::Bool(true)) => SettingValue::Text(Box::from("odd")),
+        _ => SettingValue::Unsigned(1),
+    }
+}
+
+#[test]
+fn a_rule_of_another_kind_frees_nothing_in_the_task() {
+    // Each round turns the switch, so the task derives the count again; on, its rule gives a
+    // text the registry refuses for the declared default: the text leaves with the values
+    // released, freed off the frame, never in the task.
+    let mut start = builder(HostProfile::Development);
+    if let Err(error) = start.add_set(ModuleName("odd"), OddSettings::DECL) {
+        panic!("the set is declared: {error}");
+    }
+    let mut registry = freeze(start);
+    let mut batch = SettingsBatch::new();
+    let mut out = VersionOut::new();
+    // The first rounds make the buffers; the later ones reuse them.
+    for round in 0..6 {
+        batch.push(
+            round,
+            scalar_write(
+                OddSettings::FLIP,
+                Address::Common,
+                SettingValue::Bool(round % 2 == 0),
+            ),
+        );
+        let task = allocation_counter::measure(|| {
+            registry.apply_batch(&mut batch, &mut out);
+        });
+        out.free_released();
+        if round > 2 {
+            let freed = i128::from(task.count_total) - i128::from(task.count_current);
+            assert_eq!(freed, 0, "round {round}: nothing freed in the task");
+        }
+    }
+}

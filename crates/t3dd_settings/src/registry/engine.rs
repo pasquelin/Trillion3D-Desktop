@@ -27,8 +27,8 @@ use crate::registry::types::{
 };
 use crate::registry::{
     CandidateRef, Context, ContextName, Ctx, ImposedValues, Limit, Pending, Resolved,
-    SettingsError, SettingsRegistry, WaitingFact, beyond, copies_for, put_at, read_at, running_of,
-    sorted_get, write_at,
+    SettingsError, SettingsRegistry, WaitingFact, beyond, copies_for, put_at, read_at,
+    release_into, running_of, sorted_get, write_at,
 };
 use crate::source::{
     ConditionTest, EntryValue, FileError, FileLayer, PreparedSource, SourceEntry, SourceSnapshot,
@@ -4837,14 +4837,6 @@ fn reads_platform(decl: &crate::decl::SettingDecl) -> bool {
 /// A value that leaves the registry: a text or a list goes to be freed off the frame.
 fn release(value: SettingValue, out: &mut VersionOut) {
     release_into(value, &mut out.released_values);
-}
-
-/// A value done with, into `released`, when it holds the heap (a text, a list): freed off the
-/// frame, never in it; a scalar holds nothing to free.
-fn release_into(value: SettingValue, released: &mut Vec<SettingValue>) {
-    if !value.is_scalar() {
-        released.push(value);
-    }
 }
 
 /// An entry that leaves a source: its text or list goes to be freed off the frame.
