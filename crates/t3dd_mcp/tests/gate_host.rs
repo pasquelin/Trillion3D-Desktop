@@ -1288,11 +1288,13 @@ fn no_line_written_is_a_request() -> Outcome {
 #[test]
 fn the_least_concurrent_calls_read_is_the_least_admitted() -> Outcome {
     let least = u32::try_from(least_unsigned(McpSettings::CONCURRENT_CALLS)?)?;
-    assert!(McpSettings::default().with_concurrent_calls(least).is_ok());
-    if let Some(fewer) = least.checked_sub(1) {
-        assert!(McpSettings::default().with_concurrent_calls(fewer).is_err());
-    }
     assert_eq!(least, 1, "the tests of a cancelled call rest on one place");
+    assert!(McpSettings::default().with_concurrent_calls(least).is_ok());
+    assert!(
+        McpSettings::default()
+            .with_concurrent_calls(least - 1)
+            .is_err()
+    );
     Ok(())
 }
 
@@ -1602,7 +1604,7 @@ fn gate_host_close_answers_the_calls_waiting_for_a_place() -> Outcome {
     boundary.apply(&registry, places)?;
     // Every call more asleep, waiting for a place, before the close: none finds it closed on
     // its way, without needing a wake.
-    let more = usize::try_from(places + 2)?;
+    let more = callers.len() - usize::try_from(places)?;
     until("the calls more, asleep waiting for a place", || {
         gate.calls_waiting_for_a_place() == more
     })?;

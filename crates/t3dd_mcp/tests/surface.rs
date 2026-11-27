@@ -2216,33 +2216,21 @@ impl CatalogueReadings {
     /// the catalogue next to them, on their own thread: looks off the thread of the server that
     /// are part of no reading.
     fn looks_out_of_a_reading(&self, serving: ThreadId) -> Vec<ThreadId> {
-        let mut out = Vec::new();
-        let mut threads: Vec<ThreadId> = Vec::new();
-        for (thread, _) in &self.seen {
-            if *thread != serving && !threads.contains(thread) {
-                threads.push(*thread);
-            }
-        }
-        for thread in threads {
-            let on_it: Vec<Seen> = self
-                .seen
-                .iter()
-                .filter(|(seen_on, _)| *seen_on == thread)
-                .map(|(_, seen)| *seen)
-                .collect();
-            for (rank, seen) in on_it.iter().enumerate() {
-                let next_to_a_reading = rank
-                    .checked_sub(1)
-                    .and_then(|before| on_it.get(before))
+        let seen = &self.seen;
+        seen.iter()
+            .enumerate()
+            .filter(|(_, (thread, what))| *thread != serving && *what == Seen::Look)
+            .filter(|(rank, (thread, _))| {
+                let on_it = |(seen_on, _): &&(ThreadId, Seen)| seen_on == thread;
+                let before = seen.iter().take(*rank).rev().find(on_it);
+                let after = seen.iter().skip(rank + 1).find(on_it);
+                !before
                     .into_iter()
-                    .chain(on_it.get(rank + 1))
-                    .any(|beside| *beside == Seen::Reading);
-                if *seen == Seen::Look && !next_to_a_reading {
-                    out.push(thread);
-                }
-            }
-        }
-        out
+                    .chain(after)
+                    .any(|(_, beside)| *beside == Seen::Reading)
+            })
+            .map(|(_, (thread, _))| *thread)
+            .collect()
     }
 }
 

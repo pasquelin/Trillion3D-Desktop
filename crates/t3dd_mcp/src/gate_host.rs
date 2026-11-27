@@ -188,21 +188,27 @@ impl Answers {
     /// Only a call that finds no place counts itself among those waiting for one.
     fn reserve(&self) -> Option<usize> {
         let mut table = self.table();
-        if let Some(asked) = take_place(&mut table) {
-            return asked;
-        }
-        table.waiting_for_place += 1;
-        let asked = loop {
-            table = self
-                .room
-                .wait(table)
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(asked) = take_place(&mut table) {
-                break asked;
+        let asked = match take_place(&mut table) {
+            Some(asked) => asked,
+            None => {
+                table.waiting_for_place += 1;
+                let asked = loop {
+                    table = self
+                        .room
+                        .wait(table)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    if let Some(asked) = take_place(&mut table) {
+                        break asked;
+                    }
+                };
+                table.waiting_for_place -= 1;
+                asked
             }
         };
-        table.waiting_for_place -= 1;
-        asked
+        match asked {
+            Asked::Taken(rank) => Some(rank),
+            Asked::Closed => None,
+        }
     }
 
     /// Gives back the place `rank`, to a call that waits for one, woken only when one does. No
@@ -448,18 +454,26 @@ impl Answers {
     }
 }
 
-/// What a call that asks a place of `table` gets now: a free place, taken (`Some(Some(rank))`);
-/// `Some(None)` once the gate closed; `None` when it must wait for one.
-fn take_place(table: &mut Table) -> Option<Option<usize>> {
+/// What a call that asked a place of the table got.
+enum Asked {
+    /// The place `rank`, taken.
+    Taken(usize),
+    /// None: the gate closed.
+    Closed,
+}
+
+/// What a call that asks a place of `table` gets now; `None` when every place is taken, and it
+/// must wait for one.
+fn take_place(table: &mut Table) -> Option<Asked> {
     if table.closed {
-        return Some(None);
+        return Some(Asked::Closed);
     }
     let rank = table
         .slots
         .iter()
         .position(|slot| matches!(slot, Slot::Free))?;
     table.slots[rank] = Slot::Reserved;
-    Some(Some(rank))
+    Some(Asked::Taken(rank))
 }
 
 /// The source, when no call holds it; a poisoned lock is taken as it is.
