@@ -957,8 +957,9 @@ mod tests {
         }
     }
 
-    /// The field after `field` in `EcsRules`: a `match` without a default arm, so that a field
-    /// added stops the compilation here until its place is said.
+    /// The field after `field`, in the order the fields of `EcsRules` are written: a `match`
+    /// without a default arm, so that a variant added stops the compilation here until its
+    /// place is said.
     const fn next_field(field: RuleField) -> Option<RuleField> {
         use RuleField as F;
         match field {
@@ -1012,6 +1013,28 @@ mod tests {
     /// bit in the mask of a `RuleFields`.
     #[test]
     fn every_field_of_the_rules_is_listed_in_order() {
+        // `EcsRules` unpacked whole, without `..`, in the order of `next_field`: a field added
+        // to the rules stops the compilation here until its variant is written.
+        let EcsRules {
+            chunk_target_bytes: _,
+            chunk_l1_fraction: _,
+            chunk_min_rows: _,
+            chunk_max_rows: _,
+            chunk_spare_per_column: _,
+            chunk_unread_l1d_bytes: _,
+            entity_max: _,
+            entity_block_entries: _,
+            apply_batch_budget_fraction: _,
+            world_batch_rows_per_step: _,
+            world_batch_bytes_per_step: _,
+            log_max_bytes: _,
+            log_retained_ticks: _,
+            log_retained_ticks_written: _,
+            log_retained_backlog_factor: _,
+            archetype_warn_tail_fraction: _,
+            events_retention_steps: _,
+            facts: _,
+        } = EcsRules::with_rules(unread_cache_facts());
         let mut chain = vec![RuleField::ChunkTargetBytes];
         while let Some(next) = chain.last().copied().and_then(next_field) {
             chain.push(next);

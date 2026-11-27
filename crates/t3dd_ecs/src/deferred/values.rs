@@ -160,17 +160,12 @@ impl<T: Reflected> ValueQueue for Values<T> {
 /// Whether a value of each type of `types` may hold a reference to an entity (a field of the
 /// kind `entity_ref`, at any depth), by key: only such values are walked to replace pending
 /// entities. One walk for every type of the world, so that a description several types share
-/// is walked once (docs/design/ecs.md amendment 25 point 29 (a)).
+/// is walked once (docs/design/ecs.md amendment 25 point 29 (a)). A type may then be answered
+/// « no », exactly, where a walk of its own would have said « may hold one » from the depth
+/// alone (a part walked to its end for an earlier type); never the reverse, never a « no » that
+/// is wrong (point 27).
 pub(crate) fn references_by_key(types: &FrozenTypes) -> Box<[bool]> {
-    let mut walk = ReferenceWalk::down_to(REFERENCE_DEPTH);
-    types
-        .keys()
-        .map(|key| {
-            types
-                .decl(key)
-                .is_ok_and(|decl| walk.holds_at(decl.desc, 0))
-        })
-        .collect()
+    ReferenceWalk::down_to(REFERENCE_DEPTH).by_key(types)
 }
 
 /// Whether `path`, in a value of the type `desc`, leads to a reference to an entity: checked on
@@ -304,6 +299,19 @@ impl ReferenceWalk {
             #[cfg(test)]
             walked: 0,
         }
+    }
+
+    /// Whether a value of each type of `types` may hold a reference to an entity, by key, all
+    /// answered by this walk and its one table.
+    fn by_key(&mut self, types: &FrozenTypes) -> Box<[bool]> {
+        types
+            .keys()
+            .map(|key| {
+                types
+                    .decl(key)
+                    .is_ok_and(|decl| self.holds_at(decl.desc, 0))
+            })
+            .collect()
     }
 
     /// Whether a value of `desc`, met at `depth`, may hold a reference to an entity.
@@ -649,27 +657,70 @@ mod tests {
         components: &[First::DECL, Second::DECL, Third::DECL],
     };
 
-    /// One walk serves every type (amendment 25 point 29 (a)): the part the three components
-    /// share is walked once, where a walk per type walked it three times; every type answers
-    /// as a walk of its own does.
+    /// The frozen types of the socle and of the module `share`.
+    fn share_types() -> Result<FrozenTypes, EcsError> {
+        let mut registry = TypeRegistry::new();
+        registry.declare(&SHARE_TYPES);
+        registry.freeze()
+    }
+
+    /// The distinct descriptions the types of `types` reach, down to any depth, a reference
+    /// ending the way: what one walk for every type walks, each once, when no type is cut by
+    /// the depth.
+    fn distinct_descriptions(types: &FrozenTypes) -> usize {
+        let mut seen = std::collections::HashSet::new();
+        let mut ahead: Vec<&'static TypeDesc> = types
+            .keys()
+            .filter_map(|key| types.decl(key).ok().map(|decl| decl.desc))
+            .collect();
+        while let Some(desc) = ahead.pop() {
+            if matches!(desc.value_kind, ValueKind::EntityHandle)
+                || !seen.insert(core::ptr::from_ref(desc).addr())
+            {
+                continue;
+            }
+            let fields = desc.fields.iter().chain(
+                desc.variants
+                    .iter()
+                    .flat_map(|variant| variant.fields.iter()),
+            );
+            ahead.extend(fields.map(|field| (field.kind)()));
+        }
+        seen.len()
+    }
+
+    /// One walk serves every type of a world (amendment 25 point 29 (a)), through the method
+    /// the creation of a world calls: each distinct description is walked once, the part the
+    /// three components share among them, where a walk per type walked it three times. No type
+    /// here is deep enough to be cut by the depth, so each answers as a walk of its own does.
     #[test]
-    fn one_walk_serves_every_type() {
+    fn one_walk_serves_every_type() -> Result<(), EcsError> {
+        let types = share_types()?;
+        let mut shared = ReferenceWalk::down_to(REFERENCE_DEPTH);
+        let by_key = shared.by_key(&types);
+        let distinct = distinct_descriptions(&types);
+        assert_eq!(shared.walked, u64::try_from(distinct).unwrap_or(u64::MAX));
+        let mut alone_walked = 0;
+        for key in types.keys() {
+            let mut alone = ReferenceWalk::down_to(REFERENCE_DEPTH);
+            let holds = types
+                .decl(key)
+                .is_ok_and(|decl| alone.holds_at(decl.desc, 0));
+            assert_eq!(by_key.get(key.index()), Some(&holds));
+            alone_walked += alone.walked;
+        }
+        // The common part and its number walked once for three components, not three times.
+        assert!(
+            alone_walked >= shared.walked + 4,
+            "{alone_walked} alone, {}",
+            shared.walked
+        );
+        // Walked again, the types are answered from the table, without an allocation.
         let components = [
             <First as Reflected>::TYPE_DESC,
             <Second as Reflected>::TYPE_DESC,
             <Third as Reflected>::TYPE_DESC,
         ];
-        let mut shared = ReferenceWalk::down_to(REFERENCE_DEPTH);
-        let mut alone_walked = 0;
-        for desc in components {
-            let mut alone = ReferenceWalk::down_to(REFERENCE_DEPTH);
-            assert_eq!(shared.holds_at(desc, 0), alone.holds_at(desc, 0));
-            alone_walked += alone.walked;
-        }
-        // Alone: each component, its common part and the number of that part, 3 × 3. Shared:
-        // the three components, the common part and its number once.
-        assert_eq!((alone_walked, shared.walked), (9, 5));
-        // Walked again, the types are answered from the table, without an allocation.
         let mut again = [false; 3];
         let allocations = allocation_counter::measure(|| {
             for (answer, desc) in again.iter_mut().zip(components) {
@@ -679,14 +730,15 @@ mod tests {
         .count_total;
         assert_eq!(allocations, 0);
         assert_eq!(again, [false, false, true]);
+        Ok(())
     }
 
-    /// The answers by key that the creation of a world takes are those of a walk per type.
+    /// The answers by key that the creation of a world takes are those of a walk per type, for
+    /// types too shallow to be cut by the depth (a deeper one may be answered « no », exactly,
+    /// where a walk of its own says « may hold one »).
     #[test]
     fn the_answers_by_key_are_those_of_a_walk_per_type() -> Result<(), EcsError> {
-        let mut registry = TypeRegistry::new();
-        registry.declare(&SHARE_TYPES);
-        let types = registry.freeze()?;
+        let types = share_types()?;
         let by_key = references_by_key(&types);
         let alone: Vec<bool> = types
             .keys()
