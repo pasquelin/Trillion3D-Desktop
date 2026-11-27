@@ -15,7 +15,7 @@ use crate::host::{HostCall, McpHost, TraceContext};
 use crate::pages::{Catalogue, UnknownCursor};
 use crate::places::Places;
 use crate::result::{Bounded, ToolAnswer, mirror};
-use crate::settings::McpSettings;
+use crate::settings::{McpSettings, TextMirror};
 
 /// The revision of MCP this server aims at: sessionless, `server/discover`, metadata in each
 /// request.
@@ -209,6 +209,9 @@ pub(crate) struct PreparedCall {
     pub(crate) latest: bool,
     /// Whether its arguments ask for a wait.
     pub(crate) waits: bool,
+    /// What the text block of its result copies (`mcp.text_mirror`), taken when its request
+    /// was read: a call in flight ends with the settings it started with.
+    mirror: TextMirror,
     /// Its number in the table of the calls in flight, once it is there.
     number: u64,
     /// Whether its client cancelled it, shared with the table.
@@ -226,7 +229,8 @@ impl PreparedCall {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    /// Marks it cancelled by its client.
+    /// Marks it cancelled by its client (the server on `rmcp`).
+    #[cfg(feature = "rmcp")]
     pub(crate) fn mark_cancelled(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
@@ -430,6 +434,42 @@ impl McpServer {
         &self.settings
     }
 
+    /// Takes, of `settings` (the copy the registry of settings published), the settings
+    /// `mcp.*` that change while a session stays open (docs/design/commandes.md, amendment 32
+    /// point 20, amendment 33 point 11 (b)): `mcp.list_ttl_ms`, whose pages are made again here,
+    /// once, from the catalogue served, and `mcp.text_mirror`, which the calls read after this
+    /// one take. A call in flight ends with the settings it started with; every other setting
+    /// keeps the value the server started with, until the next launch of the host. Nothing is
+    /// made again when nothing changes.
+    pub fn apply_settings(&mut self, settings: &McpSettings) {
+        let applied = self.settings.with_changed_in_session(settings);
+        if applied == self.settings {
+            return;
+        }
+        let pages_change = applied.list_ttl_ms() != self.settings.list_ttl_ms();
+        self.settings = applied;
+        if pages_change {
+            self.make_pages_again();
+        }
+    }
+
+    /// The pages of the catalogue served, made again under the settings of the server, the
+    /// catalogue read once from the host; none before a first catalogue. A catalogue the host
+    /// gives unreadable now leaves the pages served as they were, until its next generation.
+    fn make_pages_again(&mut self) {
+        let Some(generation) = self
+            .catalogue
+            .as_ref()
+            .map(|catalogue| catalogue.generation)
+        else {
+            return;
+        };
+        if let Ok(catalogue) = fetch(self.host.as_ref(), generation, &self.settings).built {
+            self.catalogue = Some(catalogue);
+            self.page_builds += 1;
+        }
+    }
+
     /// The host, for a call served out of the reading loop.
     pub(crate) fn host(&self) -> Arc<dyn McpHost> {
         Arc::clone(&self.host)
@@ -450,7 +490,9 @@ impl McpServer {
     }
 
     /// Whether the catalogue of the host is the one served (or one found unreadable): the
-    /// check of every request, under the lock, without reading the catalogue.
+    /// check of every request, under the lock, without reading the catalogue (the server on
+    /// `rmcp`).
+    #[cfg(any(feature = "rmcp", test))]
     pub(crate) fn fresh(&self) -> bool {
         !self.stale(self.host.generation())
     }
@@ -578,6 +620,7 @@ impl McpServer {
             asked,
             latest,
             waits,
+            mirror: self.settings.text_mirror(),
             number: 0,
             cancelled: Arc::default(),
         })
@@ -706,12 +749,7 @@ impl McpServer {
             .as_ref()
             .and_then(|catalogue| catalogue.command(call.called()))
             .map(|command| &command.result_schema);
-        let text = mirror(
-            &envelope,
-            &call.name,
-            result_schema,
-            self.settings.text_mirror(),
-        );
+        let text = mirror(&envelope, &call.name, result_schema, call.mirror);
         let progress = call.progress_token.as_ref().and_then(|token| {
             progress_of(&envelope).map(|(done, total)| (token.clone(), done, total))
         });

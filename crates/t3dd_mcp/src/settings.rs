@@ -294,7 +294,7 @@ pub struct McpSettings {
     #[setting(default = SettingList::of(&[GrantedScope::Observe]), machine = none,
               origin = "reasoning: a connection of MCP is an agent of AI, read-only by default (DEC-210, DEC-216); what changes something goes through mcp.confirm_classes",
               sources = "user, session", writer = author,
-              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+              takes_effect = reload(host, reason = "the scopes of a connection are set when it opens: the gate applies those of its source, which the host gives once, and the list says those"))]
     #[reflect(length(0..=GRANTED_SCOPE_CHOICES))]
     grants: SettingList<GrantedScope>,
 
@@ -306,7 +306,7 @@ pub struct McpSettings {
               machine = none,
               origin = "reasoning: each change an agent of AI asks is confirmed by a person (DEC-210); a person who wants an autonomous agent takes classes out here, or launches the host with --grant",
               sources = "user, session", writer = author,
-              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+              takes_effect = reload(host, reason = "the scopes of a connection are set when it opens: the gate applies those of its source, which the host gives once, and the list says those"))]
     #[reflect(length(0..=CONFIRMED_CLASS_CHOICES))]
     confirm_classes: SettingList<ConfirmedClass>,
 
@@ -347,7 +347,7 @@ pub struct McpSettings {
     #[setting(default = 3_600_000, machine = none,
               origin = "reasoning: the catalogue only changes at a hot reload, which notifies",
               sources = "user", writer = author,
-              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+              takes_effect = next_boundary)]
     list_ttl_ms: u64,
 
     /// What the text block of a result copies, for a client that does not read
@@ -355,7 +355,7 @@ pub struct McpSettings {
     #[setting(default = TextMirror::Json, machine = none,
               origin = "standard: MCP 2026-07-28, Structured Content",
               sources = "user", writer = author,
-              takes_effect = reload(host, reason = "the server reads it when it starts"))]
+              takes_effect = next_boundary)]
     text_mirror: TextMirror,
 
     /// The jobs a connection follows: the calls that launched a job, which a
@@ -666,6 +666,18 @@ impl McpSettings {
     pub fn text_mirror(&self) -> TextMirror {
         self.text_mirror
     }
+
+    /// The settings that change while a session stays open (`McpServer::apply_settings`):
+    /// `mcp.list_ttl_ms` and `mcp.text_mirror`, declared to take effect at the next lot of the
+    /// host (when it publishes them), taken from `newer`; every other one as these hold it,
+    /// until the next launch of the host.
+    pub(crate) fn with_changed_in_session(&self, newer: &McpSettings) -> McpSettings {
+        McpSettings {
+            list_ttl_ms: newer.list_ttl_ms,
+            text_mirror: newer.text_mirror,
+            ..self.clone()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -744,22 +756,45 @@ mod tests {
         SettingValue::List(vec![SettingValue::Text(Box::from(name)); count].into_boxed_slice())
     }
 
+    /// The settings `McpSettings::with_changed_in_session` takes.
+    const CHANGED_IN_SESSION: [SettingRef; 2] =
+        [McpSettings::LIST_TTL_MS, McpSettings::TEXT_MIRROR];
+
     #[test]
-    fn each_setting_takes_effect_when_the_server_starts() {
+    fn each_setting_takes_effect_as_the_server_reads_it() {
+        let in_session: Vec<&str> = CHANGED_IN_SESSION
+            .iter()
+            .map(|setting| name_of(*setting))
+            .collect();
         for setting in McpSettings::DECL.settings {
-            assert!(
+            let expected = if in_session.contains(&setting.name) {
+                matches!(setting.takes_effect, TakesEffect::NextBoundary)
+            } else {
                 matches!(
                     setting.takes_effect,
                     TakesEffect::Reload {
                         target: ReloadTarget::Host,
                         ..
                     }
-                ),
-                "{}: {:?}",
-                setting.name,
-                setting.takes_effect
-            );
+                )
+            };
+            assert!(expected, "{}: {:?}", setting.name, setting.takes_effect);
         }
+        // What `with_changed_in_session` takes is what the declaration says.
+        let newer = McpSettings::default()
+            .with_text_mirror(TextMirror::Summary)
+            .with_list_ttl_ms(1)
+            .and_then(|settings| settings.with_concurrent_calls(1))
+            .unwrap_or_default()
+            .with_exposure(Exposure::All);
+        let taken = McpSettings::default().with_changed_in_session(&newer);
+        assert_eq!(taken.text_mirror(), TextMirror::Summary);
+        assert_eq!(taken.list_ttl_ms(), 1);
+        assert_eq!(
+            taken.concurrent_calls(),
+            McpSettings::default().concurrent_calls()
+        );
+        assert_eq!(taken.exposure(), McpSettings::default().exposure());
     }
 
     #[test]

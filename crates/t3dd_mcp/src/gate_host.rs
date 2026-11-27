@@ -13,6 +13,14 @@
 //! `job.status`, and is counted. At rest, the router sleeps. When the host stops serving its
 //! registry, [`GateHost::close`] answers `link.interrupted` to every call that waits, and to
 //! every call that comes after: never a silence (§3.9.3).
+//!
+//! A call its client cancels gets nothing written: its place is given back when its envelope
+//! comes, at the next boundary of the host, or at the close, and the envelope is dropped by the
+//! server (amendment 33 point 11 (c)). A wait (`job.wait`, `event.read` with a duration)
+//! answers `pending` at once: the gate does not hold the call until its answer of end, which,
+//! when it comes, finds no call waiting, stays with the registry and is counted; the agent reads
+//! the result by `job.status`, or calls again (amendment 33 point 11 (d); the real wait is the
+//! lot `commandes-L4e`).
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,6 +28,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::Thread;
 
 use serde_json::{Value, json};
+use t3dd_base::ErrorCode;
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, Envelope, InvocationId, OutboundWaker, RESULT_FORMAT,
     Registry, Status,
@@ -33,9 +42,12 @@ use crate::settings::McpSettings;
 const ROUTER_THREAD: &str = "t3dd-mcp-answers";
 
 /// Fixed (format): the code of a call the gate of the host will not answer, its connection gone
-/// (docs/design/commandes.md §3.5.3, a code of the module `link`): the caller calls again with
-/// the same key of request.
-const LINK_INTERRUPTED: &str = "link.interrupted";
+/// (docs/design/commandes.md §3.5.3): the caller calls again with the same key of request. A code
+/// of the module `link`, which `t3dd_command` does not declare (its codes are those of the
+/// domain `command`, `t3dd_command::codes`): declared here, by the grammar of the codes of the
+/// foundation, until the lot `commandes-L4e` gives an envelope of refusal a public constructor
+/// (amendment 33 point 11 (e)).
+const LINK_INTERRUPTED: ErrorCode = ErrorCode::declare("link.interrupted");
 
 /// The text of a call answered `link.interrupted`.
 const INTERRUPTED_MESSAGE: &str = "the host stopped serving its commands before this call was \
@@ -468,23 +480,22 @@ impl GateHost {
     }
 }
 
-/// The envelope of a call the gate will not answer: `link.interrupted`, retryable, with the
-/// invocation of the call when the gate gave one.
+/// The envelope of a call the gate will not answer: `link.interrupted`, retryable, of the
+/// invocation of the call when the gate gave one, of no call otherwise; the members the schema
+/// of the envelope requires (`t3dd_command::envelope_schema`).
 fn interrupted(invocation: Option<InvocationId>) -> Vec<u8> {
-    let mut envelope = json!({
+    let envelope = json!({
         "format": RESULT_FORMAT,
         "status": Status::Failed.as_str(),
         "result": Value::Null,
         "error": {
-            "code": LINK_INTERRUPTED,
+            "code": LINK_INTERRUPTED.as_str(),
             "message": INTERRUPTED_MESSAGE,
             "retryable": true,
             "details": {},
         },
+        "invocation": {"id": invocation.unwrap_or(InvocationId::NONE).to_string()},
     });
-    if let Some(invocation) = invocation {
-        envelope["invocation"] = json!({"id": invocation.to_string()});
-    }
     serde_json::to_vec(&envelope).unwrap_or_default()
 }
 

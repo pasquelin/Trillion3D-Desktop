@@ -3,7 +3,7 @@
 //! registry whose main track a boundary of the tests applies.
 
 use std::any::{Any, TypeId};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{self, BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -14,10 +14,11 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex};
 use t3dd_command::{
-    AuthorKind, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin, CallRequest, CallSource,
-    Capabilities, CommandSettingsValues, Effect, Grants, HistoryBounds, HistoryStore, HostFacts,
-    MAIN_TRACK, OpenDocuments, PlayLimits, PlayerTable, Registry, RegistryBuilder, ShippedOutput,
-    TrackCommands, WorldAccess, WorldRead, command_args, command_result, command_set,
+    AuthorKind, BackgroundRunner, BoundaryBudget, BoundaryInput, BoundaryReads, CallOrigin,
+    CallRequest, CallSource, Capabilities, CommandSettingsValues, Effect, Grants, HistoryBounds,
+    HistoryStore, HostFacts, JobPoll, JobTask, MAIN_TRACK, OpenDocuments, PlayLimits, PlayerTable,
+    Registry, RegistryBuilder, ShippedOutput, SpawnRefused, TrackCommands, WorldAccess, WorldRead,
+    command_args, command_result, command_set,
 };
 use t3dd_mcp::{
     GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, StdThreads, serve_lines_on,
@@ -46,7 +47,7 @@ pub struct Relayed {
 /// The module `relay`: a value given back at once, and one given back at the boundary.
 #[command_set(module = "relay")]
 pub mod relay {
-    use t3dd_command::{CommandError, ControlCtx, ObserveCtx, Plan};
+    use t3dd_command::{CommandError, ControlCtx, JobCtx, JobStep, ObserveCtx, Plan};
 
     use super::{Relayed, ValueArgs};
 
@@ -86,6 +87,18 @@ pub mod relay {
     fn later_plan(_args: &ValueArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan::default())
     }
+
+    /// Give the value back in a job, stepped by the test.
+    #[command(name = "relay.value.run", effect = observe, phase = background,
+              example(args = r#"{"value": 1}"#))]
+    fn work(
+        args: &ValueArgs,
+        result: &mut Relayed,
+        _ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        result.value = args.value;
+        Ok(JobStep::Done)
+    }
 }
 
 /// What holds the next call of `relay.gate.wait` in the gate: it says it is inside, then waits
@@ -124,7 +137,21 @@ fn registry() -> Result<(Arc<Registry>, Boundary), Box<dyn std::error::Error>> {
     builder.add_set(&relay::SET)?;
     let registry = Arc::new(builder.freeze()?);
     let boundary = Boundary::open(&registry, &settings)?;
+    registry.set_runner(Box::new(HeldJobs(Arc::clone(&boundary.jobs))));
     Ok((registry, boundary))
+}
+
+/// The runner of the jobs of the tests: it keeps them for the test to step.
+struct HeldJobs(Arc<Mutex<VecDeque<JobTask>>>);
+
+impl BackgroundRunner for HeldJobs {
+    fn spawn(&self, job: JobTask) -> Result<(), Box<SpawnRefused>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(job);
+        Ok(())
+    }
 }
 
 /// The world of the main track: what its boundary reads.
@@ -173,6 +200,8 @@ struct Boundary {
     limits: PlayLimits,
     budget: BoundaryBudget,
     tick: u64,
+    /// The jobs the registry started, for the test to step.
+    jobs: Arc<Mutex<VecDeque<JobTask>>>,
 }
 
 impl Boundary {
@@ -203,7 +232,25 @@ impl Boundary {
             limits,
             budget: BoundaryBudget::with_defaults(1_000_000_000 / u64::from(STEPS_PER_SECOND)),
             tick: 0,
+            jobs: Arc::default(),
         })
+    }
+
+    /// Steps every job started until it is over.
+    fn run_jobs(&self, registry: &Registry) {
+        loop {
+            let next = self
+                .jobs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pop_front();
+            let Some(mut task) = next else {
+                return;
+            };
+            while let JobPoll::Continue(again) = registry.step_job(task) {
+                task = again;
+            }
+        }
     }
 
     /// One boundary: the calls applied.
@@ -450,6 +497,69 @@ fn gate_host_closes_while_a_call_is_in_the_gate() -> Outcome {
     let answer = json_of(&held.join().map_err(|_| "the caller panicked")?)?;
     assert_eq!(answer["status"], "done", "{answer}");
     assert_eq!(answer["result"]["value"], 5, "{answer}");
+    Ok(())
+}
+
+#[test]
+fn a_wait_through_the_gate_answers_pending_at_once() -> Outcome {
+    let (registry, boundary) = registry()?;
+    let gate = gate(&registry)?;
+    let launched = json_of(&gate.call(&HostCall::new("relay.value.run", &value_args(8))))?;
+    assert_eq!(launched["status"], "pending", "{launched}");
+    let job = launched["job"].as_str().ok_or("a job")?.to_owned();
+    // A wait asked of the gate, the job not stepped: `pending` at once, the call not held
+    // (amendment 33 point 11 (d)).
+    let wait = json!({"id": job, "wait_ms": 60_000}).to_string();
+    let waited = json_of(&gate.call(&HostCall::new("job.wait", &wait)))?;
+    assert_eq!(waited["status"], "pending", "{waited}");
+    assert_eq!(gate.unclaimed_envelopes(), 0);
+    // The job ends: its answer of end finds no call waiting, stays with the registry, counted.
+    boundary.run_jobs(&registry);
+    while gate.unclaimed_envelopes() == 0 {
+        std::thread::yield_now();
+    }
+    assert_eq!(gate.unclaimed_envelopes(), 1);
+    // The agent reads the result by `job.status`.
+    let id = json!({"id": job}).to_string();
+    let status = json_of(&gate.call(&HostCall::new("job.status", &id)))?;
+    assert_eq!(status["status"], "done", "{status}");
+    Ok(())
+}
+
+#[test]
+fn link_interrupted_reads_as_an_envelope() -> Outcome {
+    let (registry, _boundary) = registry()?;
+    let gate = gate(&registry)?;
+    gate.close();
+    let answer = json_of(&gate.call(&HostCall::new("relay.value.get", &value_args(1))))?;
+    // The form of an envelope as `t3dd_command` describes it, for a command whose result is an
+    // object: every member it requires, each of its type.
+    let schema = t3dd_command::envelope_schema(json!({"type": "object"}));
+    let validator = jsonschema::validator_for(&schema).map_err(|error| error.to_string())?;
+    let faults: Vec<String> = validator
+        .iter_errors(&answer)
+        .map(|error| format!("{error} at {}", error.instance_path()))
+        .collect();
+    assert!(faults.is_empty(), "{faults:#?}\n{answer}");
+    // A code of the grammar of the codes of the foundation, retryable.
+    let code = answer["error"]["code"].as_str().ok_or("a code")?;
+    assert_eq!(code, "link.interrupted");
+    assert!(t3dd_base::is_valid_error_code(code));
+    assert_eq!(answer["error"]["retryable"], true);
+    // Read by the server as any envelope: the result of a tool that failed.
+    let mut server = McpServer::new(Box::new(gate.clone()), McpSettings::default());
+    let mut written = Vec::new();
+    let line = format!("{}\n", call(1, "relay.value.get", json!({"value": 1})));
+    serve_lines_on(
+        &mut server,
+        Box::new(io::Cursor::new(line.into_bytes())),
+        &mut written,
+        &StdThreads,
+    )?;
+    let result: Value = serde_json::from_slice(&written)?;
+    let result = &result["result"];
+    assert_eq!(result["isError"], true, "{result}");
+    assert_eq!(result["structuredContent"]["error"]["code"], code);
     Ok(())
 }
 
@@ -931,7 +1041,7 @@ fn no_line_written_is_a_request() -> Outcome {
 }
 
 #[test]
-fn a_call_cancelled_while_it_waits_for_its_envelope_gets_nothing() -> Outcome {
+fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let settings =
         McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
@@ -948,9 +1058,11 @@ fn a_call_cancelled_while_it_waits_for_its_envelope_gets_nothing() -> Outcome {
     // Answered after the cancellation was read: the server knows the call is cancelled.
     serving.send(&request(2, "ping", json!({})))?;
     let before = serving.until_answer(2)?;
-    // The envelope comes after the cancellation.
+    // The envelope comes after the cancellation: handed to the call that waits in its place,
+    // which gives the place back then; the server drops it, nothing written (amendment 33
+    // point 11 (c)).
     go.send(())?;
-    // The place of the cancelled call is free: the next call is served, and answered.
+    // The place given back: the next call is served, and answered.
     serving.send(&call(3, "relay.value.set", json!({"value": 3})))?;
     boundary.apply(&registry, 1);
     let after = serving.until_answer(3)?;
@@ -960,6 +1072,8 @@ fn a_call_cancelled_while_it_waits_for_its_envelope_gets_nothing() -> Outcome {
     for line in before.iter().chain(&after).chain(&rest) {
         assert_ne!(line["id"], 1, "an answer to a cancelled call: {line}");
     }
+    // Its envelope went to the call that waited for it, not left as no one's.
+    assert_eq!(gate.unclaimed_envelopes(), 0);
     assert_eq!(
         after
             .last()

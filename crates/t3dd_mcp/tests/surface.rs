@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
 use t3dd_mcp::{
     Exposure, HostCall, HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, McpHost,
-    McpServer, McpSettings, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http,
+    McpServer, McpSettings, TextMirror, TraceContext, UNTRUSTED_CLOSE, UNTRUSTED_OPEN, answer_http,
     finish_http, serve_lines,
 };
 use t3dd_reflect::{NumericRange, Reflected};
@@ -2024,5 +2024,68 @@ fn the_ping_of_the_end_past_the_greatest_rank() -> Outcome {
             "{served:?}: {answer}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn mcp_list_ttl_ms_taken_while_the_session_stays_open() -> Outcome {
+    let settings = McpSettings::default();
+    let (mut server, _host) = mcp_over(&["garden"], settings.clone())?;
+    let list = request(1, "tools/list", json!({"_meta": meta_latest()}));
+    let before = plan_b_exchange(&mut server, &list)?;
+    let before = &answer_of(&before)?["result"];
+    assert_eq!(before["ttlMs"], settings.list_ttl_ms());
+    let builds = server.page_builds();
+    // The same copy but for its value: its value alone changes what the server says.
+    let ttl = settings.list_ttl_ms() / 2;
+    let newer = settings.clone().with_list_ttl_ms(ttl)?;
+    server.apply_settings(&newer);
+    // The pages are made again once, when the settings are applied, never at a request.
+    assert_eq!(server.page_builds(), builds + 1);
+    let after = plan_b_exchange(&mut server, &list)?;
+    // The same tools: no list changed to tell, only the answer, of the new freshness.
+    assert_eq!(after.len(), 1, "{after:?}");
+    let after = &answer_of(&after)?["result"];
+    assert_eq!(after["ttlMs"], ttl);
+    assert_eq!(after["tools"], before["tools"]);
+    let discover = request(2, "server/discover", json!({"_meta": meta_latest()}));
+    let discovered = plan_b_exchange(&mut server, &discover)?;
+    assert_eq!(answer_of(&discovered)?["result"]["ttlMs"], ttl);
+    assert_eq!(server.page_builds(), builds + 1);
+    // The same copy again: nothing is made again.
+    server.apply_settings(&newer);
+    assert_eq!(server.page_builds(), builds + 1);
+    Ok(())
+}
+
+/// The text block of the result an answer of HTTP carries.
+fn text_block(reply: &HttpReply) -> Result<String, Box<dyn std::error::Error>> {
+    let answer: Value = serde_json::from_slice(&reply.body)?;
+    Ok(answer["result"]["content"][0]["text"]
+        .as_str()
+        .ok_or_else(|| format!("a text block: {answer}"))?
+        .to_owned())
+}
+
+#[test]
+fn mcp_text_mirror_taken_while_the_session_stays_open() -> Outcome {
+    let settings = McpSettings::default();
+    assert_eq!(settings.text_mirror(), TextMirror::Json);
+    let (mut server, _host) = mcp_over(&["garden"], settings.clone())?;
+    let body = call_latest(1, "session.info", json!({})).to_string();
+    // A call in flight when the settings change ends with those it started with.
+    let in_flight = answer_http(&mut server, &post(body.as_bytes()));
+    assert!(matches!(in_flight, HttpStep::Call(_)));
+    // The same copy but for its value: its value alone changes what the server writes.
+    server.apply_settings(&settings.clone().with_text_mirror(TextMirror::Summary));
+    let started = answered_http(in_flight, &mut server);
+    let copied: Value = serde_json::from_str(&text_block(&started)?)?;
+    assert_eq!(copied["status"], "done");
+    // A call after: one line, the command and its status.
+    let next = answered_http(
+        answer_http(&mut server, &post(body.as_bytes())),
+        &mut server,
+    );
+    assert_eq!(text_block(&next)?, "session.info done");
     Ok(())
 }
