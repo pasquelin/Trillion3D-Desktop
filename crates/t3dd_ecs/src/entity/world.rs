@@ -52,8 +52,8 @@ use crate::registry::rules::{EcsRules, RuleField, RuleFields, RulesApplied};
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::resource::{NodeResources, ResourceCells, SettingsCopies, first_draw_key};
 use crate::storage::{
-    BlockIndex, Change, ChunkExclusive, LayoutsGuard, RowAt, RowTarget, StoreGuard, Stores,
-    TakeOutAll,
+    BlockIndex, Change, ChunkExclusive, LayoutsGuard, RowAt, RowMove, RowTarget, StoreGuard,
+    Stores, TakeOutAll,
 };
 
 /// The memory account of the data of the components: the chunks of the columns and the pages
@@ -946,15 +946,8 @@ impl World {
                             .is_some_and(|held| changes_bits(decl, held, &source));
                     let replaced = store.insert(entity, source)?;
                     change.touch(&[key]);
-                    let kind = if !replaced {
-                        Some(StructureKind::Add)
-                    } else if changes {
-                        Some(StructureKind::Replace)
-                    } else {
-                        None
-                    };
                     Inserted {
-                        kind,
+                        kind: recorded(replaced, changes),
                         companion: None,
                     }
                 }
@@ -2431,19 +2424,36 @@ fn move_entity(
     if let Some(key) = companion {
         change.push_staged(key, to, to_row)?;
     }
-    entities.relocate(
+    relocate_moved(
+        &mut entities,
         entity,
         Location {
             archetype: to,
             row: to_row,
         },
-    )?;
+        location.archetype,
+        moved,
+        moved_list,
+    )
+}
+
+/// Writes where `entity` is after its move, `at`, and where the entity whose row took its old
+/// one in `left` is, if a row moved: both noted in the moves.
+fn relocate_moved(
+    entities: &mut EntityTable,
+    entity: EntityHandle,
+    at: Location,
+    left: ArchetypeId,
+    moved: Option<RowMove>,
+    moved_list: &mut MovedEntities,
+) -> Result<(), EcsError> {
+    entities.relocate(entity, at)?;
     moved_list.note(entity);
     if let Some(moved) = moved {
         entities.relocate(
             moved.entity,
             Location {
-                archetype: location.archetype,
+                archetype: left,
                 row: moved.to,
             },
         )?;
@@ -2882,7 +2892,7 @@ fn place_all(
         let from_archetype = graph.get(from)?;
         let to_archetype = graph.get(to)?;
         let mut entities = cells.entities_mut()?;
-        // The columns of the archetype left are held since the start (`hold_from`).
+        // The columns of the archetype left are held since the start (`World::insert_all`).
         let to_row = if to == from {
             change.allocate_held_row(to, to_archetype.columns(), group, entity)?
         } else {
@@ -2915,24 +2925,17 @@ fn place_all(
                 change.push_staged(inserted.key, to, to_row)?;
             }
         }
-        entities.relocate(
+        relocate_moved(
+            &mut entities,
             entity,
             Location {
                 archetype: to,
                 row: to_row,
             },
+            from,
+            moved,
+            moved_list,
         )?;
-        moved_list.note(entity);
-        if let Some(moved) = moved {
-            entities.relocate(
-                moved.entity,
-                Location {
-                    archetype: from,
-                    row: moved.to,
-                },
-            )?;
-            moved_list.note(moved.entity);
-        }
     }
     for inserted in inserting.iter().filter(|inserted| inserted.keyed) {
         cells

@@ -146,19 +146,17 @@ impl<T> ChunkWrite<'_, T> {
     /// write for a whole chunk. For a run where the author knows every row changes (a counter
     /// raised everywhere); never by default.
     pub fn write_all(&mut self) -> &mut [T] {
+        let marks = self.marks.marks_mut();
         if self.whole {
-            self.marks.marks_mut().mark_whole(self.version);
+            marks.mark_whole(self.version);
         } else if !self.rows.is_empty() {
             // One offset for the run, set in one fill.
-            if self.marks.marks_mut().by_row() {
-                let offset = self.marks.marks_mut().offset_for(self.version);
+            if marks.by_row() {
+                let offset = marks.offset_for(self.version);
                 let end = self.start.saturating_add(self.rows.len());
-                self.marks
-                    .marks_mut()
-                    .offsets_mut(self.start, end)
-                    .fill(offset);
+                marks.offsets_mut(self.start, end).fill(offset);
             }
-            self.marks.marks_mut().note_changed(self.version);
+            marks.note_changed(self.version);
         }
         self.rows
     }
@@ -167,10 +165,11 @@ impl<T> ChunkWrite<'_, T> {
     /// first when the version is past the span of its offsets; `None` when nothing changes, so
     /// that a chunk written with its own values is never touched.
     fn offset(&mut self, changes: impl FnOnce(&[T]) -> bool) -> Option<u32> {
-        if self.marks.marks_mut().rebases_at(self.version) && !changes(self.rows) {
+        let marks = self.marks.marks_mut();
+        if marks.rebases_at(self.version) && !changes(self.rows) {
             return None;
         }
-        Some(self.marks.marks_mut().offset_for(self.version))
+        Some(marks.offset_for(self.version))
     }
 
     /// Notes a change of the chunk when `any` row changed.
@@ -189,7 +188,7 @@ impl<T: Copy + SameBits> ChunkWrite<'_, T> {
     /// set: one pass, its chunk marked when a row changed.
     pub fn write_tracked(&mut self, f: impl Fn(&T) -> T) {
         let mut any = false;
-        if !self.marks.marks_mut().by_row() {
+        if !self.marks.marks().by_row() {
             for value in self.rows.iter_mut() {
                 let new = f(value);
                 any |= !new.same_bits(value);
@@ -218,7 +217,7 @@ impl<T: Copy + SameBits> ChunkWrite<'_, T> {
     /// `other` are left as they are.
     pub fn write_tracked_with<U>(&mut self, other: &[U], f: impl Fn(&T, &U) -> T) {
         let mut any = false;
-        if !self.marks.marks_mut().by_row() {
+        if !self.marks.marks().by_row() {
             for (value, other) in self.rows.iter_mut().zip(other) {
                 let new = f(value, other);
                 any |= !new.same_bits(value);
