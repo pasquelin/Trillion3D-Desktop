@@ -954,7 +954,12 @@ fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
         Some(codes::INVALID_COMBINATION),
         "{refused:?}"
     );
-    assert!(format!("{refused:?}").contains("ridge.cap"), "{refused:?}");
+    let said = format!("{refused:?}");
+    assert!(said.contains("ridge.cap"), "{refused:?}");
+    assert!(
+        said.contains("the high bound must stay at most the cap"),
+        "{refused:?}"
+    );
     assert_eq!(host.file(&project_path(PROJECT_FILE)), None);
     let written = host.run(
         "setting.project.set",
