@@ -4,10 +4,19 @@
 
 use t3dd_base::EngineError;
 use t3dd_project::{
-    CommandClass, ListFilter, OnlyIn, SceneTypeScanner, Suggestion, codes, command,
+    BuildMarkSettings, CommandClass, ListFilter, OnlyIn, ProjectSettings, SceneTypeScanner,
+    Suggestion, codes, command,
 };
 
 use crate::support::{DiskWriter, Fixture, Outcome};
+
+/// The settings of a project whose list holds one build mark.
+fn one_build_mark() -> ProjectSettings {
+    ProjectSettings {
+        build_mark: BuildMarkSettings { max_variants: 1 },
+        ..ProjectSettings::default()
+    }
+}
 
 /// Reads the types of the scenes of the tests: one `type = <name>` per line.
 struct TypeLines;
@@ -482,8 +491,7 @@ fn a_failed_change_gives_back_the_manifest_and_the_lock_file() -> Outcome {
     let (manifest_before, lock_before) = (std::fs::read(&manifest)?, std::fs::read(&lock)?);
     // Cargo resolves the new manifest, and writes its lock file, before the list is
     // refused: one build mark allowed, three outputs.
-    let mut project = fixture.project(&game)?;
-    project.max_build_variants = 1;
+    let project = fixture.project_with(&game, &one_build_mark())?;
     let refused = project
         .add_module("sky", None, false, &mut DiskWriter::default())
         .err()
@@ -662,14 +670,57 @@ fn a_failed_change_of_a_member_gives_back_the_lock_of_its_workspace() -> Outcome
         !game.join("Cargo.lock").exists(),
         "the lock is the workspace's"
     );
-    let mut project = fixture.project(&game)?;
-    project.max_build_variants = 1;
+    let project = fixture.project_with(&game, &one_build_mark())?;
     let refused = project
         .add_module("sky", None, false, &mut DiskWriter::default())
         .err()
         .ok_or("one build mark allowed")?;
     assert_eq!(refused.code, codes::TOO_MANY_BUILD_VARIANTS);
     assert_eq!(std::fs::read(&lock)?, before);
+    Ok(())
+}
+
+#[test]
+fn a_dependency_the_workspace_renames_is_given_its_texts_by_generate() -> Outcome {
+    let fixture = Fixture::new("member-renamed")?;
+    workspace_listing(fixture.directory.path(), &["member"])?;
+    let (game, _) = fixture.create_game("member", Some(&["scene"]))?;
+    // Edited by hand: the facade taken from the workspace, which renames it, without the
+    // line that turns its texts on.
+    let workspace = fixture.directory.path().join("Cargo.toml");
+    let mut listed = std::fs::read_to_string(&workspace)?;
+    listed.push_str(
+        "\n[workspace.dependencies]\neng = { package = \"t3dd_engine\", path = \"engine/crates/t3dd_engine\" }\n",
+    );
+    std::fs::write(&workspace, listed)?;
+    let manifest = game.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)?;
+    let facade = text
+        .lines()
+        .find(|line| line.starts_with("t3dd_engine = "))
+        .ok_or("the dependency on the facade")?
+        .to_owned();
+    let edited = text
+        .replace(&facade, "eng = { workspace = true }")
+        .replace("\"t3dd_engine/descriptions\",", "");
+    std::fs::write(&manifest, edited)?;
+    // The check, from Cargo's description of the game, names what is missing; the
+    // generation writes it; both then agree.
+    let project = fixture.project(&game)?;
+    let refused = project
+        .check()
+        .err()
+        .ok_or("the line of the texts is missing")?;
+    assert!(
+        refused.to_string().contains("lacks eng/descriptions"),
+        "{refused}"
+    );
+    let generated = project.generate(&mut DiskWriter::default())?;
+    assert!(generated.manifest_written);
+    assert!(std::fs::read_to_string(&manifest)?.contains("\"eng/descriptions\","));
+    project.check()?;
+    let again = project.generate(&mut DiskWriter::default())?;
+    assert!(!again.manifest_written && !again.written);
     Ok(())
 }
 
@@ -830,6 +881,7 @@ fn check_says_every_gap_at_once() -> Outcome {
         &catalog,
         &fixture.tools,
         &fixture.target,
+        &fixture.settings,
     )?;
     let refused = project.check().err().ok_or("three gaps")?;
     assert_eq!(refused.code, codes::LIST_STALE, "the list first");

@@ -11,12 +11,7 @@ use t3dd_base::{EngineError, MessageTemplate};
 
 use crate::codes;
 use crate::error::{fail, io_failed, path, text};
-
-/// The default of `project.cargo.program`: Cargo, found on the search path.
-pub const DEFAULT_CARGO_PROGRAM: &str = "cargo";
-
-/// The default of `project.rustc.program`: the compiler, found on the search path.
-pub const DEFAULT_RUSTC_PROGRAM: &str = "rustc";
+use crate::settings::{CargoSettings, RustcSettings};
 
 /// The version of Cargo's description format this crate reads.
 const METADATA_FORMAT_VERSION: &str = "1";
@@ -35,9 +30,10 @@ const TARGET_SPECIFICATION_EXTENSION: &str = "json";
 /// features, each part closed by `|`.
 pub(crate) const TREE_LINE_FORMAT: &str = "{p}|{f}|";
 
-/// The programs of the Rust toolchain the tool runs, from the settings the `t3dd` tool
-/// declares (docs/design/core.md §9, amendment 14). Each is run in the directory of the
-/// game, so that the toolchain the game pins is the one asked.
+/// The programs of the Rust toolchain the tool runs, from the settings `project.cargo.*` and
+/// `project.rustc.*` this crate declares (docs/design/core.md §9, amendment 24, point 13).
+/// Each is run in the directory of the game, so that the toolchain the game pins is the one
+/// asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RustTools {
     /// Cargo: `project.cargo.program`.
@@ -46,12 +42,20 @@ pub struct RustTools {
     pub rustc: PathBuf,
 }
 
-impl Default for RustTools {
-    fn default() -> Self {
+impl RustTools {
+    /// The programs the settings name.
+    pub fn from_settings(cargo: &CargoSettings, rustc: &RustcSettings) -> Self {
         Self {
-            cargo: PathBuf::from(DEFAULT_CARGO_PROGRAM),
-            rustc: PathBuf::from(DEFAULT_RUSTC_PROGRAM),
+            cargo: PathBuf::from(&cargo.program),
+            rustc: PathBuf::from(&rustc.program),
         }
+    }
+}
+
+impl Default for RustTools {
+    /// The programs the defaults of the settings name.
+    fn default() -> Self {
+        Self::from_settings(&CargoSettings::default(), &RustcSettings::default())
     }
 }
 
@@ -384,5 +388,22 @@ mod tests {
         assert_eq!(target_name(&whole), "console");
         assert_eq!(whole_target("aarch64-apple-ios")?, "aarch64-apple-ios");
         Ok(())
+    }
+
+    #[test]
+    fn the_programs_are_those_the_settings_name() {
+        let cargo = CargoSettings {
+            program: String::from("/opt/rust/bin/cargo"),
+        };
+        let rustc = RustcSettings {
+            program: String::from("rustc-nightly"),
+        };
+        let tools = RustTools::from_settings(&cargo, &rustc);
+        assert_eq!(tools.cargo, Path::new("/opt/rust/bin/cargo"));
+        assert_eq!(tools.rustc, Path::new("rustc-nightly"));
+        // The defaults are those of the declarations: the programs found on the search path.
+        let default = RustTools::default();
+        assert_eq!(default.cargo, Path::new(&CargoSettings::default().program));
+        assert_eq!(default.rustc, Path::new(&RustcSettings::default().program));
     }
 }
