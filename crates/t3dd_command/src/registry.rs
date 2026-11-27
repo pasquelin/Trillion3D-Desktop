@@ -227,7 +227,9 @@ pub struct Registry {
     /// each holds one.
     pub(crate) held_starts: BoundedQueue<crate::jobs::HeldStart>,
     /// The ends of global jobs applied in several slices, going on at the next pass of node
-    /// S2: a place per job of the table, so that one is never lost to a full global queue.
+    /// S2, and the ends that found the global queue full, served first at that pass: a place
+    /// per job of the table, so that one is never lost to a full global queue, nor waits for
+    /// a lot nobody asks for.
     pub(crate) poses: BoundedQueue<Box<Envelope>>,
     /// Node S2 left something that waits for room in the outbound queue (a start held, an
     /// envelope in its waiting table): written at the end of each of its passes, read by the
@@ -327,7 +329,8 @@ pub trait OutboundWaker: Send + Sync {
 ///
 /// When it goes: after a call the gate deposits in the queue of a track, whichever it is (a
 /// global command enters the queue of the main track), never after a deposit refused; after
-/// an end of a job that enters the queue of its track, or the global queue; when a boundary
+/// an end of a job that enters the queue of its track, or the global queue, or, that queue
+/// full, the ends node S2 serves first; when a boundary
 /// ends with calls left that
 /// the next lot goes on with; and when room was made for what node S2 or a boundary keeps
 /// waiting for it. The call is in its queue before the wake goes.

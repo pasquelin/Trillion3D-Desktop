@@ -1518,9 +1518,27 @@ impl Registry {
                 self.wake_service_on(read_by);
                 JobPoll::Parked
             }
-            Err(envelope) => {
-                // The queue is full: the job sleeps until the next boundary of the track,
-                // never a turn for nothing.
+            Err(mut envelope) => {
+                // The global queue full: the end joins the ends node S2 serves first, which
+                // hold a place per job, and the service is asked for it. Sleeping until the
+                // next boundary of the main track would not do: that boundary comes before
+                // node S2 empties the queue, and on a host at rest nothing else would come.
+                if decl.scope == crate::decl::Scope::Global {
+                    envelope.counted = false;
+                    match self.poses.push(envelope) {
+                        Ok(()) => {
+                            self.wake();
+                            self.wake_service();
+                            return JobPoll::Parked;
+                        }
+                        // A place per job: refused only if more ends went on than the table
+                        // holds jobs; the end then sleeps as the end of a track does.
+                        Err(back) => envelope = back,
+                    }
+                }
+                // The queue of its track full: the job sleeps until the next boundary of the
+                // track, which that boundary, having left calls, asks for; never a turn for
+                // nothing.
                 let next = self
                     .track(read_by)
                     .map_or(0, |inbound| inbound.next_tick.load(Ordering::Acquire));

@@ -1933,6 +1933,31 @@ fn a_track_job_end_wakes_the_service() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn a_global_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+    let mut waiting = VecDeque::new();
+    let mut source = interface();
+    start_job(&registry, &mut source, "gi.run")?;
+    // The global queue full when the job ends.
+    while registry.global_queue.push(filler()).is_ok() {}
+    let wakes = count_service_wakes(&registry);
+    while runner.run_once(&registry) > 0 {}
+    // The service is asked for it at once, nothing else coming.
+    assert_eq!(wakes_of(&wakes), 1);
+    // The lot it asked for applies the end and answers the call.
+    service_lot(&registry, &mut main, &mut lent, &mut waiting, None);
+    let out = drain(&registry);
+    assert!(
+        out.iter()
+            .any(|envelope| envelope.job.is_some() && envelope.status == Status::Done),
+        "{out:?}"
+    );
+    Ok(())
+}
+
 /// Fills the outbound queue with envelopes that only take a place.
 fn fill_the_outbound_queue(registry: &Registry) {
     while registry.outbound.push(filler()).is_ok() {}
