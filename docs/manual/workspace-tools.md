@@ -985,7 +985,8 @@ by token, and every number in it is refused unless the list admits it.
 The result says, for each literal refused, its `file`, its `line`, its `column`, the `literal`
 as written and its `reason`; the `files` read and the `test_files` left out; and the
 `setting_constants`, each with its `file`, its `line`, its `kind` (`default` or `bound`), its
-`key` and its `path`. It is
+`key` and its `path`; and the `build_settings`, each call of `build_setting!` whose key and
+variable are written as texts, with its `file`, its `line`, its `key` and its `variable`. It is
 blocking: one literal refused fails the command (`dev.hardcoded.literals_refused`, status `1`),
 and with it the step `hardcoded` and the CI. A file that does not read as Rust fails it too
 (`dev.hardcoded.read_failed`): it is never read as « nothing found ». So is a path that names no
@@ -1065,7 +1066,10 @@ synthetic machine. The command, in four points, each the event
    freezes the declarations of `t3dd_settings`; the declarations of the other crates are joined
    once the game registers them. Until the game exists, the constants not joined are said
    unverified (`unverified_setting_constants`, `<key> (<kind>) <- <path> (<file>:<line>)`),
-   without a failure; once the game exists, a constant not joined fails the point;
+   without a failure; once the game exists, a constant not joined fails the point. The same
+   point fails when two keys of build settings give the same variable of the build (`a.b_c`
+   and `a_b.c` both give `T3DD_A_B_C`): it compares the variables written beside the keys in
+   the calls of `build_setting!`, which the compilation checks are those of their keys;
 4. it writes the dated report, `settings-coverage.json` (format `t3dd.settings-coverage.v1`: the
    date, the verdict of the test and what it printed, what the point of the game said, the
    constants unverified), in the

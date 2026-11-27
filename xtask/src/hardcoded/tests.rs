@@ -137,6 +137,41 @@ fn the_setting_constants_are_listed_with_their_path() -> Result<()> {
     Ok(())
 }
 
+/// Each call of `build_setting!` whose key and variable are written as texts is listed, by any
+/// path to the macro, with its line; the code of tests is left out.
+#[test]
+fn the_build_settings_are_listed_with_their_variable() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-build-settings")?;
+    directory.write(
+        "crates/t3dd_a/src/lib.rs",
+        "const A: BuildSetting =\n    build_setting!(\"a.b_c\", \"T3DD_A_B_C\", D, L, M);\n\
+         const B: BuildSetting = t3dd_base::build_setting!(\n    \"a_b.c\",\n    \"T3DD_A_B_C\",\n    D,\n    L,\n    M\n);\n\
+         const C: BuildSetting = build_setting!(KEY, VARIABLE, D, L, M);\n\
+         #[cfg(test)]\nconst T: BuildSetting = build_setting!(\"t.t\", \"T3DD_T_T\", D, L, M);\n",
+    )?;
+    let report = checked(directory.path(), &["crates/*/src"])?;
+    let listed: Vec<(&str, &str, &str, usize)> = report
+        .build_settings
+        .iter()
+        .map(|listed| {
+            (
+                listed.file.as_str(),
+                listed.setting.key.as_str(),
+                listed.setting.variable.as_str(),
+                listed.setting.line,
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("crates/t3dd_a/src/lib.rs", "a.b_c", "T3DD_A_B_C", 2),
+            ("crates/t3dd_a/src/lib.rs", "a_b.c", "T3DD_A_B_C", 3),
+        ]
+    );
+    Ok(())
+}
+
 /// The path of a constant in its crate, from the place of its file.
 #[test]
 fn the_path_of_a_constant_follows_its_module() {

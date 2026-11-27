@@ -1,7 +1,8 @@
 //! The reading of one file of Rust: every numeric literal in the position of an expression that
 //! the rule of the hard-coded values refuses (docs/design/reglages.md §3.15, amendment 19), the
-//! constants of a default or a bound of a setting it holds, and the modules of tests the file
-//! declares in other files, which the check leaves out.
+//! constants of a default or a bound of a setting it holds, the numeric build settings it
+//! declares (each call of `build_setting!`, its key and its variable), and the modules of tests
+//! the file declares in other files, which the check leaves out.
 //!
 //! What is admitted, in the order of §3.15 and of amendment 19: the attributes (a declaration
 //! of a setting, of a range, of a length, and the name of a constant they read, point 9), never
@@ -88,6 +89,10 @@ const PATTERN_MACROS: &[&str] = &["matches", "assert_matches"];
 /// The macro that defines macros, whose bodies are read.
 const MACRO_RULES: &str = "macro_rules";
 
+/// The macro that declares a numeric build setting, its key then its variable written first
+/// (reglages.md, amendment 19, point 34): each call is listed.
+const BUILD_SETTING_MACRO: &str = "build_setting";
+
 /// What a fragment of a body of a macro is named as, before its name, so that the body reads as
 /// Rust.
 const FRAGMENT_PREFIX: &str = "__fragment_";
@@ -162,6 +167,18 @@ pub struct SettingConstant {
     pub owner: Option<String>,
 }
 
+/// A numeric build setting declared by `build_setting!`: its key and its variable, as written.
+/// The compilation checks that the variable is the one of the key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuildSettingRead {
+    /// The key of the setting.
+    pub key: String,
+    /// The variable of the build that gives it.
+    pub variable: String,
+    /// The line of the call, from 1.
+    pub line: usize,
+}
+
 /// What a file holds for the check.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Read {
@@ -171,6 +188,8 @@ pub struct Read {
     pub test_modules: Vec<TestModule>,
     /// The public constants of settings, in their order in the file.
     pub setting_constants: Vec<SettingConstant>,
+    /// The numeric build settings declared, in their order in the file.
+    pub build_settings: Vec<BuildSettingRead>,
 }
 
 /// Reads the tree `file` against the list admitted `allowed`.
@@ -637,6 +656,30 @@ impl Reader<'_> {
         }
     }
 
+    /// Lists the build setting the call `mac` of `build_setting!` declares, when its key and its
+    /// variable, its first two `arguments`, are written as texts.
+    fn build_setting(&mut self, mac: &Macro, arguments: &Punctuated<Expr, Token![,]>) {
+        let text = |argument: Option<&Expr>| match argument {
+            Some(Expr::Lit(ExprLit {
+                lit: Lit::Str(text),
+                ..
+            })) => Some(text.value()),
+            _ => None,
+        };
+        let mut written = arguments.iter();
+        if let (Some(key), Some(variable)) = (text(written.next()), text(written.next())) {
+            self.read.build_settings.push(BuildSettingRead {
+                key,
+                variable,
+                line: mac
+                    .path
+                    .segments
+                    .last()
+                    .map_or(0, |segment| segment.ident.span().start().line),
+            });
+        }
+    }
+
     /// Reads the expressions a macro takes, when its arguments read as some, and the bodies of
     /// the rules of a `macro_rules!`.
     fn macro_arguments(&mut self, mac: &Macro) {
@@ -671,6 +714,9 @@ impl Reader<'_> {
         }
         if let Ok(arguments) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated)
         {
+            if name == BUILD_SETTING_MACRO {
+                self.build_setting(mac, &arguments);
+            }
             for argument in &arguments {
                 self.visit_expr(argument);
             }

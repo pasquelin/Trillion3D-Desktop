@@ -110,6 +110,24 @@ pub struct SettingConstantEntry {
     pub path: String,
 }
 
+/// A numeric build setting declared by `build_setting!` (reglages.md, amendment 19, point 34).
+#[command_result]
+#[reflect(name = "dev.hardcoded_build_setting", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BuildSettingEntry {
+    /// The file, relative to the root of the repository.
+    #[reflect(untrusted)]
+    pub file: String,
+    /// The line of the call, from 1.
+    pub line: u32,
+    /// The key of the setting.
+    #[reflect(untrusted)]
+    pub key: String,
+    /// The variable of the build that gives it.
+    #[reflect(untrusted)]
+    pub variable: String,
+}
+
 /// What `dev.hardcoded.check` found.
 #[command_result]
 #[reflect(name = "dev.hardcoded_report", default)]
@@ -126,6 +144,9 @@ pub struct HardcodedReport {
     /// The public constants of a default or a bound of a setting, which the coverage of the
     /// settings joins to the declarations.
     pub setting_constants: Vec<SettingConstantEntry>,
+    /// The numeric build settings declared, whose variables the coverage of the settings
+    /// checks are all different.
+    pub build_settings: Vec<BuildSettingEntry>,
 }
 
 impl HardcodedReport {
@@ -140,6 +161,16 @@ impl HardcodedReport {
                 .setting_constants
                 .iter()
                 .map(SettingConstantEntry::of)
+                .collect(),
+            build_settings: report
+                .build_settings
+                .iter()
+                .map(|listed| BuildSettingEntry {
+                    file: listed.file.clone(),
+                    line: count(listed.setting.line),
+                    key: listed.setting.key.clone(),
+                    variable: listed.setting.variable.clone(),
+                })
                 .collect(),
             refused: report
                 .findings

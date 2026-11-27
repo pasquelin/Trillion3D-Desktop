@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::error::{Error, Result};
 
-pub use reader::{Refused, SettingConstant, TestModule};
+pub use reader::{BuildSettingRead, Refused, SettingConstant, TestModule};
 
 /// The extension of a file of Rust.
 const RUST_EXTENSION: &str = "rs";
@@ -83,6 +83,18 @@ pub struct Report {
     /// The public constants of a default or a bound of a setting, by file, then in their order
     /// in the file (reglages.md, amendment 19, points 7, 10 and 16).
     pub setting_constants: Vec<ListedConstant>,
+    /// The numeric build settings declared, by file, then in their order in the file
+    /// (reglages.md, amendment 19, point 34).
+    pub build_settings: Vec<ListedBuildSetting>,
+}
+
+/// A numeric build setting, in its file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedBuildSetting {
+    /// The file, relative to the root, its parts separated by `/`.
+    pub file: String,
+    /// What the file declares there.
+    pub setting: BuildSettingRead,
 }
 
 /// A public constant of a setting, in its file and its crate.
@@ -198,6 +210,17 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
                         file: shown.clone(),
                         path: constant_path(root, file, &constant),
                         constant,
+                    }),
+            );
+        report
+            .build_settings
+            .extend(
+                outcome
+                    .build_settings
+                    .into_iter()
+                    .map(|setting| ListedBuildSetting {
+                        file: shown.clone(),
+                        setting,
                     }),
             );
         report

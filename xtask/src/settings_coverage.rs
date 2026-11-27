@@ -15,9 +15,10 @@
 //!    never passes in silence over a game it did not read;
 //! 3. the join of the public constants of a default or a bound of a setting
 //!    (`Setting default (<key>):`, `Setting bound (<key>):`, listed by `dev.hardcoded.check`)
-//!    to the declarations of the game (reglages.md, amendment 19, point 16): until the game
-//!    exists, the constants are said `unverified_setting_constants`, without a failure; once it
-//!    exists, the join fails until it is written;
+//!    to the constants the declarations name, as the test of point 1 prints them (reglages.md,
+//!    amendment 19, point 16): until the game exists, the constants not joined are said
+//!    `unverified_setting_constants`, without a failure; once it exists, one not joined fails
+//!    the point. Two keys of numeric build settings that give the same variable fail it too;
 //! 4. the dated report, written in the folder of `dev.settings_coverage.report_dir` (ignored by
 //!    git), never over one that exists, for the report of the work package to copy.
 //!
@@ -267,6 +268,44 @@ pub fn constants_point(
     Ok(unverified)
 }
 
+/// The check of the variables of the numeric build settings `settings`: two keys never give the
+/// same variable (`a.b_c` and `a_b.c` both give `T3DD_A_B_C`), each build of a game reading one
+/// variable per setting. The variables compared are those written beside each key, which the
+/// compilation checks are the ones of their keys.
+pub fn variables_point(settings: &[crate::hardcoded::ListedBuildSetting]) -> Result<()> {
+    let mut by_variable: Vec<&crate::hardcoded::ListedBuildSetting> = settings.iter().collect();
+    by_variable.sort_unstable_by(|left, right| left.setting.variable.cmp(&right.setting.variable));
+    // Sorted by variable, a variable given by two keys has two neighbours of different keys.
+    let shared: Vec<String> = by_variable
+        .iter()
+        .zip(by_variable.iter().skip(1))
+        .filter(|(left, right)| {
+            left.setting.variable == right.setting.variable && left.setting.key != right.setting.key
+        })
+        .map(|(left, right)| {
+            format!(
+                "`{}` ({}:{}) and `{}` ({}:{}) both give `{}`",
+                left.setting.key,
+                left.file,
+                left.setting.line,
+                right.setting.key,
+                right.file,
+                right.setting.line,
+                left.setting.variable
+            )
+        })
+        .collect();
+    if shared.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Failed {
+        message: format!(
+            "two build settings give the same variable of the build: {}; rename one of the keys",
+            shared.join("; ")
+        ),
+    })
+}
+
 /// The lines the test printed, from what `cargo test --show-output` wrote: those between its
 /// heading `---- <test> stdout ----` and the next line that holds nothing.
 pub fn printed_lines(output: &[String], test: &str) -> Vec<String> {
@@ -389,7 +428,7 @@ fn ignored_by_git(root: &Path, file: &Path) -> bool {
 mod tests {
     use super::{
         GamePoint, NAMED_HEADING, NamedConstant, REPORT_FILE, constants_point, declared_names,
-        game_point, printed_lines, report_of, write_report,
+        game_point, printed_lines, report_of, variables_point, write_report,
     };
     use crate::error::{Error, Result};
     use crate::test_support::{TemporaryDirectory, commit};
@@ -538,6 +577,35 @@ mod tests {
         assert!(unjoined([other_kind, pools()]));
         Ok(())
     }
+    /// Two keys of build settings that give the same variable fail the point, whatever the
+    /// order of their files; one key declared twice, or keys of their own variables, pass.
+    #[test]
+    fn two_build_settings_never_give_one_variable() {
+        let setting =
+            |file: &str, key: &str, variable: &str| crate::hardcoded::ListedBuildSetting {
+                file: file.to_owned(),
+                setting: crate::hardcoded::BuildSettingRead {
+                    key: key.to_owned(),
+                    variable: variable.to_owned(),
+                    line: 4,
+                },
+            };
+        let first = setting("crates/t3dd_a/src/lib.rs", "a.b_c", "T3DD_A_B_C");
+        let second = setting("crates/t3dd_b/src/lib.rs", "a_b.c", "T3DD_A_B_C");
+        let other = setting("crates/t3dd_b/src/lib.rs", "a.d", "T3DD_A_D");
+        for settings in [
+            [first.clone(), other.clone(), second.clone()],
+            [second.clone(), first.clone(), other.clone()],
+        ] {
+            assert!(matches!(
+                variables_point(&settings),
+                Err(Error::Failed { message }) if message.contains("`a.b_c`") && message.contains("`a_b.c`")
+            ));
+        }
+        assert!(variables_point(&[first.clone(), first, other]).is_ok());
+        assert!(variables_point(&[]).is_ok());
+    }
+
     /// The constants of settings are unverified while the game does not exist; once it
     /// exists, the join that is not written fails rather than pass them in silence.
     #[test]
