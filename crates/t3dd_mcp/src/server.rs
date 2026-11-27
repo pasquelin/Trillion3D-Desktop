@@ -1107,6 +1107,70 @@ pub(crate) mod tests {
         assert!(server.fresh());
     }
 
+    /// A copy of `settings` that differs in the setting `name` alone, for a setting that
+    /// changes in a session; `None` for one this test does not know how to change yet.
+    fn changed_in_session(settings: &McpSettings, name: &str) -> Option<McpSettings> {
+        let named = |setting: t3dd_settings::SettingRef| {
+            setting.decl().is_some_and(|decl| decl.name == name)
+        };
+        if named(McpSettings::LIST_TTL_MS) {
+            return settings
+                .clone()
+                .with_list_ttl_ms(settings.list_ttl_ms() / 2)
+                .ok();
+        }
+        if named(McpSettings::TEXT_MIRROR) {
+            let other = match settings.text_mirror() {
+                crate::settings::TextMirror::Summary => crate::settings::TextMirror::Json,
+                _ => crate::settings::TextMirror::Summary,
+            };
+            return Some(settings.clone().with_text_mirror(other));
+        }
+        None
+    }
+
+    /// Each setting its declaration says changes in a session (at the next boundary) is taken
+    /// by `with_changed_in_session`, and changes what `pages_in_session` gives exactly when it
+    /// changes the pages: a setting of the pages made to change in a session without
+    /// `pages_in_session` fails here.
+    #[test]
+    fn what_the_pages_hold_of_a_session_follows_each_setting_of_a_session() -> Result<(), String> {
+        let settings = McpSettings::default();
+        let full = br#"{"commands": [{"name": "session.info", "title": "session.info",
+            "effect": "observe", "undo": "none", "input_schema": {"type": "object"},
+            "result_schema": {"type": "object"}}]}"#;
+        let pages = |settings: &McpSettings| -> Result<Arc<[u8]>, String> {
+            Catalogue::build(1, full, settings)
+                .map_err(|error| error.to_string())?
+                .page(None)
+                .map_err(|UnknownCursor| "the first page".to_owned())
+        };
+        let before = pages(&settings)?;
+        let in_session = McpSettings::DECL.settings.iter().filter(|setting| {
+            matches!(
+                setting.takes_effect,
+                t3dd_settings::TakesEffect::NextBoundary
+            )
+        });
+        let mut seen = 0;
+        for setting in in_session {
+            let name = setting.name;
+            let changed = changed_in_session(&settings, name)
+                .ok_or_else(|| format!("{name} changes in a session: tell this test how"))?;
+            assert_eq!(
+                settings.with_changed_in_session(&changed),
+                changed,
+                "{name}"
+            );
+            let pages_change = pages(&changed)? != before;
+            let held_change = changed.pages_in_session() != settings.pages_in_session();
+            assert_eq!(held_change, pages_change, "{name}");
+            seen += 1;
+        }
+        assert!(seen > 0, "no setting changes in a session");
+        Ok(())
+    }
+
     #[test]
     fn a_catalogue_read_while_a_setting_out_of_its_pages_changed_is_put_in_place()
     -> Result<(), crate::settings::OutOfBounds> {

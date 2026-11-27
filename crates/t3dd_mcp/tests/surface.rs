@@ -2185,23 +2185,70 @@ struct CatalogueReadings {
     begun: u32,
     /// Whether a reading waits for the word of the test.
     held: bool,
-    /// The thread of each look at the generation of the catalogue, in order.
-    looks: Vec<ThreadId>,
+    /// What the host saw, in order, each on its thread: a look at the generation of the
+    /// catalogue, or a reading of the catalogue.
+    seen: Vec<(ThreadId, Seen)>,
     /// The looks on the thread the test marked, when it marked them.
     marked: usize,
+}
+
+/// What a host whose readings of the catalogue the test holds saw, once.
+#[cfg(feature = "rmcp")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    /// A look at the generation of the catalogue.
+    Look,
+    /// A reading of the catalogue.
+    Reading,
 }
 
 #[cfg(feature = "rmcp")]
 impl CatalogueReadings {
     /// The looks at the generation on `thread`.
     fn looks_on(&self, thread: ThreadId) -> usize {
-        self.looks.iter().filter(|look| **look == thread).count()
+        self.seen
+            .iter()
+            .filter(|seen| **seen == (thread, Seen::Look))
+            .count()
+    }
+
+    /// The looks at the generation made on another thread than `serving` with no reading of
+    /// the catalogue next to them, on their own thread: looks off the thread of the server that
+    /// are part of no reading.
+    fn looks_out_of_a_reading(&self, serving: ThreadId) -> Vec<ThreadId> {
+        let mut out = Vec::new();
+        let mut threads: Vec<ThreadId> = Vec::new();
+        for (thread, _) in &self.seen {
+            if *thread != serving && !threads.contains(thread) {
+                threads.push(*thread);
+            }
+        }
+        for thread in threads {
+            let on_it: Vec<Seen> = self
+                .seen
+                .iter()
+                .filter(|(seen_on, _)| *seen_on == thread)
+                .map(|(_, seen)| *seen)
+                .collect();
+            for (rank, seen) in on_it.iter().enumerate() {
+                let next_to_a_reading = rank
+                    .checked_sub(1)
+                    .and_then(|before| on_it.get(before))
+                    .into_iter()
+                    .chain(on_it.get(rank + 1))
+                    .any(|beside| *beside == Seen::Reading);
+                if *seen == Seen::Look && !next_to_a_reading {
+                    out.push(thread);
+                }
+            }
+        }
+        out
     }
 }
 
 /// A host whose catalogue (`session.info` alone) is read, counted, and held while the test holds
-/// it; which records the thread of each look at its generation; whose calls are answered at
-/// once.
+/// it; which records the thread of each look at its generation and of each reading; whose calls
+/// are answered at once.
 #[cfg(feature = "rmcp")]
 #[derive(Clone, Default)]
 struct HeldCatalogue(Arc<(Mutex<CatalogueReadings>, Condvar)>);
@@ -2257,7 +2304,9 @@ impl HeldCatalogue {
 #[cfg(feature = "rmcp")]
 impl McpHost for HeldCatalogue {
     fn generation(&self) -> u64 {
-        self.readings().looks.push(std::thread::current().id());
+        self.readings()
+            .seen
+            .push((std::thread::current().id(), Seen::Look));
         self.0.1.notify_all();
         1
     }
@@ -2265,6 +2314,9 @@ impl McpHost for HeldCatalogue {
     fn catalog(&self) -> Vec<u8> {
         let mut readings = self.readings();
         readings.begun += 1;
+        readings
+            .seen
+            .push((std::thread::current().id(), Seen::Reading));
         self.0.1.notify_all();
         // Bounded: it only counts when a test fails.
         let _let_go = self
@@ -2279,11 +2331,6 @@ impl McpHost for HeldCatalogue {
         done(json!({}))
     }
 }
-
-/// The looks at the generation of the catalogue a reading of it makes, on its thread of
-/// blocking: one before it reads, one when it puts what it read in place.
-#[cfg(feature = "rmcp")]
-const LOOKS_PER_READING: usize = 2;
 
 #[cfg(feature = "rmcp")]
 #[test]
@@ -2337,8 +2384,12 @@ fn calls_that_find_the_pages_stale_together_read_the_catalogue_once() -> Outcome
     let readings = host.readings();
     assert_eq!(readings.begun, 2);
     // The call that waited for its turn found the catalogue fresh on the thread of the server:
-    // no look on a thread of blocking but those of the two readings.
-    let blocking = readings.looks.len() - readings.looks_on(serving);
-    assert_eq!(blocking, 2 * LOOKS_PER_READING, "{:?}", readings.looks);
+    // no look at the generation on another thread but within a reading of the catalogue.
+    assert_eq!(
+        readings.looks_out_of_a_reading(serving),
+        Vec::<ThreadId>::new(),
+        "{:?}",
+        readings.seen
+    );
     Ok(())
 }
