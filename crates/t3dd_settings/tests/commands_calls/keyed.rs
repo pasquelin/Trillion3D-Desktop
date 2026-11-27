@@ -378,7 +378,8 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
     }
     // A value of the command line past its bounds, or beyond the limit a platform file gives
     // the device: the greatest value the device allows, one under the end of the bounds, and
-    // the end of the bounds past it.
+    // the end of the bounds past it; or a value of a name no setting has, with the names close
+    // to it.
     let device_most = u64::from(*LaneSettings::WEIGHT_RANGE.end()) - 1;
     let refusals = [
         (
@@ -406,6 +407,20 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
             format!(
                 "argument 1 refused: setting.beyond_device_limit: beyond the limit of this \
                  device (- to {device_most}); setting.platform.list says which file sets it",
+            ),
+        ),
+        (
+            launch_lanes(
+                &[&lane_keys()],
+                &[&LANE_SET],
+                &Launch {
+                    command_line: &[("lane.slow.weigth", SettingValue::Unsigned(device_most))],
+                    ..Launch::default()
+                },
+            ),
+            String::from(
+                "argument 1 refused: setting.unknown: no setting of this name; close names: \
+                 lane.slow.weight",
             ),
         ),
     ];
