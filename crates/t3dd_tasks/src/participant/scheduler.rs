@@ -218,9 +218,11 @@ fn choose(choice: Choice, rule: bool) -> bool {
     }
 }
 
-/// The most searchers of a family of `size` workers.
+/// The most searchers of a family of `size` workers: `ratio` of them, a part of a count of
+/// workers, rounded up as the workers of a part are (`whole_rounded_up`), and one at least
+/// (amendment 26 point 22 (f)). Not the rounding of a duration (`fraction_of`).
 fn searchers_of(size: u32, ratio: f64) -> u32 {
-    fraction_of(NanoDuration(u64::from(size)), ratio)
+    t3dd_base::noise::whole_rounded_up(t3dd_base::noise::real(u64::from(size)) * ratio)
         .max(1)
         .try_into()
         .unwrap_or(u32::MAX)
@@ -1486,7 +1488,7 @@ mod tests {
     use t3dd_base::NanoDuration;
     use t3dd_topology::ThreadClass;
 
-    use super::{Scheduler, perf_hint_wake_at};
+    use super::{Scheduler, perf_hint_wake_at, searchers_of};
     use crate::participant::{Count, Family, SchedulerConfig, given_machine, lock};
     use crate::threads::{DedicatedRole, NoThreads};
 
@@ -1835,6 +1837,19 @@ mod tests {
             );
             std::thread::sleep(core::time::Duration::from_millis(1));
         }
+    }
+
+    /// Amendment 26 point 22 (f): the most searchers of a family, a part of a count of workers,
+    /// round up, as before the lot: at the declared ratio, 5 workers give 3, 13 give 7, 8 give
+    /// 4; one at least.
+    #[test]
+    fn the_searchers_of_a_family_round_up() {
+        let ratio = crate::commands::TaskSettings::default().max_searching_ratio;
+        assert_eq!(searchers_of(5, ratio), 3);
+        assert_eq!(searchers_of(13, ratio), 7);
+        assert_eq!(searchers_of(8, ratio), 4);
+        assert_eq!(searchers_of(1, ratio), 1);
+        assert_eq!(searchers_of(0, ratio), 1);
     }
 
     /// `task.perf_hint.wake_fill_fraction` (amendment 26 point 4): the owner of the session is
