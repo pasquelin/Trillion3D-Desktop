@@ -189,7 +189,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn each_mode_exposes_the_same_tools() {
+    fn each_mode_lists_its_tools() {
         let pinned = ["job.wait".to_owned()];
         let domains = ["garden".to_owned()];
         let settings = |exposure: Exposure| {
