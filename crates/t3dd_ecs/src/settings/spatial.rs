@@ -8,6 +8,11 @@
 //! - `ecs.spatial.shear_tolerance`: under it, the columns of a global placement count as
 //!   orthogonal, and the placement is published as a position, a rotation and a scale; above
 //!   it, the placement is sheared.
+//! - `ecs.spatial.calibration_nodes`, `calibration_children`, `calibration_rounds`: the shape
+//!   of the tree the calibration times at start, and how many times it times each form
+//!   (docs/design/ecs.md amendment 27 point 9).
+//! - `ecs.spatial.depth_passes`: the passes the propagation by depths is compiled in: one per
+//!   depth, the last one doing the deeper depths one after the other (amendment 27 point 1).
 //!
 //! The reader is `SpatialRules`: the values a world reads, taken from its published copy of
 //! the set when the world reads it, from the defaults of the declaration otherwise.
@@ -42,6 +47,44 @@ pub struct EcsSpatialSettings {
               origin = "to_measure: against the image; a numeric tolerance on normed columns, which does not depend on the machine",
               sources = "project", writer = author)]
     pub shear_tolerance: f64,
+
+    /// The nodes of the tree the calibration of the propagation times: "a few thousand nodes"
+    /// (§3.12); at four children per parent they fill the depths 0 to 6, those of the loads of
+    /// `bench/ecs-hierarchie`.
+    #[reflect(range(64..=262_144), unit = "count(nodes)")]
+    #[setting(default = 4_096, machine = none,
+              origin = "to_measure: bench/ecs-hierarchie (the calibrated choice is beaten by no form past the noise); a size of trial, not a value of the machine",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("propagation_costs"), reason = "the calibration reads it when it runs: at start and when the topology of the machine changes"))]
+    pub calibration_nodes: u32,
+
+    /// The children of each parent of the tree the calibration times: its depth (log₄ 4 096 =
+    /// 6) covers those of the bench.
+    #[reflect(range(1..=256), unit = "count(children)")]
+    #[setting(default = 4, machine = none,
+              origin = "reasoning: the depth of the tree of trial covers those of bench/ecs-hierarchie",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("propagation_costs"), reason = "the calibration reads it when it runs: at start and when the topology of the machine changes"))]
+    pub calibration_children: u32,
+
+    /// The timed runs of each form the calibration keeps the fastest of: three set a
+    /// preemption aside, for three times the cost of one run.
+    #[reflect(range(1..=64), unit = "count(runs)")]
+    #[setting(default = 3, machine = none,
+              origin = "reasoning: the fastest of three runs sets a preemption aside, for three times the cost of one",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("propagation_costs"), reason = "the calibration reads it when it runs: at start and when the topology of the machine changes"))]
+    pub calibration_rounds: u32,
+
+    /// The passes of the propagation by depths: pass d does the depth d, the last one the
+    /// deeper depths one after the other. Deeper trees stay exact; a pass without work costs a
+    /// plan.
+    #[reflect(range(2..=64), unit = "count(passes)")]
+    #[setting(default = 8, machine = none,
+              origin = "to_measure: bench/ecs-hierarchie (a world deeper than the passes); the loads of the bench go to the depth 6, which 8 passes all do in parallel, with one to spare; a shape of the graph, not a value of the machine",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("step_graph"), reason = "the passes are nodes of the compiled step graph"))]
+    pub depth_passes: u32,
 }
 
 /// What the placement and the hierarchy read of the settings: the values of `ecs.spatial.*` a
@@ -52,6 +95,14 @@ pub struct SpatialRules {
     pub level_pass_margin: f64,
     /// `ecs.spatial.shear_tolerance`.
     pub shear_tolerance: f64,
+    /// `ecs.spatial.calibration_nodes`.
+    pub calibration_nodes: u32,
+    /// `ecs.spatial.calibration_children`.
+    pub calibration_children: u32,
+    /// `ecs.spatial.calibration_rounds`.
+    pub calibration_rounds: u32,
+    /// `ecs.spatial.depth_passes`.
+    pub depth_passes: u32,
 }
 
 impl SpatialRules {
@@ -60,6 +111,10 @@ impl SpatialRules {
         Self {
             level_pass_margin: values.level_pass_margin,
             shear_tolerance: values.shear_tolerance,
+            calibration_nodes: values.calibration_nodes,
+            calibration_children: values.calibration_children,
+            calibration_rounds: values.calibration_rounds,
+            depth_passes: values.depth_passes,
         }
     }
 }
