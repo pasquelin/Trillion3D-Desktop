@@ -7,8 +7,8 @@ use serde_json::json;
 use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::Status;
 use t3dd_reflect::{Reflect, Reflected};
-use t3dd_settings::commands::SettingsSearch;
 use t3dd_settings::commands::forms::{CoverageResult, Description, GetResult, ProvenanceResult};
+use t3dd_settings::commands::{SettingsCatalog, SettingsSearch, settings_manual};
 use t3dd_settings::{
     ClearRequest, ClearWhat, DeclaredKey, DefaultRule, EntryValue, FactView, KeyDefault,
     KeySetFault, SettingChoice, SettingDecl, SettingSetDecl, SettingTarget, SettingType,
@@ -75,6 +75,39 @@ fn described(
     ))
 }
 
+/// The origin of the default of `name` and its kind, as the schema of the catalogue says them,
+/// then the reason the manual drawn from that schema gives.
+fn schema_and_manual_origin(
+    host: &mut Host,
+    name: &str,
+) -> Result<(String, String, String), Box<dyn std::error::Error>> {
+    let catalog = SettingsCatalog::freeze(host.lent.service().registry());
+    let schema: serde_json::Value = serde_json::from_slice(&catalog.schema().full)?;
+    let def = schema
+        .get("$defs")
+        .and_then(|defs| defs.get(name))
+        .ok_or("its schema")?;
+    let said = |field: &str| {
+        def.get(field)
+            .and_then(serde_json::Value::as_str)
+            .map(String::from)
+            .ok_or("its annotation")
+    };
+    let manual = settings_manual(&catalog);
+    let note = manual
+        .lines()
+        .find(|line| line.starts_with(&format!("- `{name}`:")))
+        .ok_or("its note in the manual")?;
+    let (_, why) = note
+        .split_once("Why this default: ")
+        .ok_or("the reason of its default")?;
+    Ok((
+        said("x-t3dd-default-origin")?,
+        said("x-t3dd-default-origin-kind")?,
+        String::from(why),
+    ))
+}
+
 /// The value and the origin of the position of the default of `name`, as
 /// `setting.source.list` gives it for the common value.
 fn default_row(
@@ -115,6 +148,17 @@ fn keyed_default_per_key_is_explained() -> Outcome {
     assert_eq!(
         described(&mut host, SLOW)?,
         (declared.clone(), String::new(), String::from("a test."))
+    );
+    // The schema and the manual drawn from it say the same origin, with its kind.
+    let constant = String::from("crate::host::FAST_LANE_WEIGHT");
+    assert_eq!(
+        schema_and_manual_origin(&mut host, FAST)?,
+        (constant.clone(), String::from("constant"), constant)
+    );
+    let reason = String::from("a test.");
+    assert_eq!(
+        schema_and_manual_origin(&mut host, SLOW)?,
+        (reason.clone(), String::from("reasoning"), reason)
     );
     // The provenance says where the default comes from.
     assert_eq!(

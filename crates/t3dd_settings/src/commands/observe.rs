@@ -265,9 +265,6 @@ pub(crate) fn describe(
     let value_of = |value: &Option<SettingValue>, texts: &mut ValueTexts<'_>| {
         value.as_ref().map(|value| texts.value(key, value))
     };
-    // A key whose module gives its default: its origin is the constant that gives it, whose
-    // documentation says why; the reason of the declaration is not that of this value.
-    let given = registry.decl_index().key_default(key);
     Ok(Description {
         name: String::from(registry.name(key)),
         kind: kind_text(info.kind),
@@ -276,10 +273,7 @@ pub(crate) fn describe(
             .get("x-t3dd-default")
             .map(ToString::to_string)
             .unwrap_or_default(),
-        default_origin: given.map_or_else(
-            || text("x-t3dd-default-origin"),
-            |default| String::from(default.text),
-        ),
+        default_origin: text("x-t3dd-default-origin"),
         default_reads: match decl.default {
             crate::decl::DefaultRule::Derived { reads, .. } => {
                 reads.iter().map(|read| String::from(*read)).collect()
@@ -320,7 +314,10 @@ pub(crate) fn describe(
             .decl_index()
             .module(key)
             .map_or_else(String::new, |module| String::from(module.0)),
-        default_module: given.map_or_else(String::new, |default| String::from(default.module.0)),
+        default_module: registry
+            .decl_index()
+            .key_default(key)
+            .map_or_else(String::new, |default| String::from(default.module.0)),
         module_on: registry.module_on(info.set),
         since: decl.since.map(String::from),
         renamed_from: decl
