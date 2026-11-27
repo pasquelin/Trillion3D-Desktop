@@ -17,7 +17,10 @@ use crate::step::lot_of;
 /// Node S1, the intake of the settings service: the lot begins, the buffers the tracks and the
 /// stages applied go back to the service (the main track's own list, those the conductor
 /// exchanged at launch, and those the route kept for a target gone), then the entries waiting
-/// are applied.
+/// are applied. The saves due (`start_due_saves`) are frame-L3b's: until then a write of the
+/// source `user` would leave the deadline of the service in the past, and the conductor would
+/// launch a lot of service of the main track at each cycle; no track of the engine receives
+/// one outside the tests (amendment 13 point 86).
 pub(crate) struct SettingsIntake {
     pub(crate) commands: Arc<Registry>,
     pub(crate) clock: MonotonicClock,
@@ -64,7 +67,8 @@ impl ExclusiveTask for SettingsIntake {
 /// version at most; each of its buffers goes on the route, a track's dated at the first step
 /// the track had not planned when the lot left (step 0 for a track the conductor does not
 /// know yet: born in this lot); a profile's goes back to the service at once, no owner holding
-/// copies per profile in P1; then the shell of the version goes back.
+/// copies per profile in P1; then the shell of the version goes back. The global writes
+/// (`apply_global_writes`), before the pass closes, are frame-L3b's (amendment 13 point 86).
 pub(crate) struct SettingsPublication {
     pub(crate) commands: Arc<Registry>,
 }
@@ -163,7 +167,7 @@ fn trim_world(world: &mut t3dd_ecs::World) {
         Err(error) => t3dd_journal::journal!(
             warn,
             "frame",
-            "the trim of the world failed ({}): it is asked again at the next trim",
+            "the trim of the world failed ({}): the world keeps it until a trim is asked again",
             error.code().as_str()
         ),
     }

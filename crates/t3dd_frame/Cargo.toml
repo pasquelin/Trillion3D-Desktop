@@ -46,8 +46,9 @@ rollback = ["t3dd_ecs/rollback", "t3dd_command/rollback"]
 # `#[derive(Settings)]` writes names, for the sets of settings `frame.*`. Each later lot
 # adds what it uses (DEC-234).
 [dependencies]
-# t3dd_alloc through the trim of the world at node S5 (`TrimScope`, `TrimReport`), which stays
-# inside the crate (frame.md §10, amendment 12 point 70 (b)).
+# t3dd_alloc through the trim of the world at node S5 (`TrimScope`, `TrimReport`), and the
+# lines of cache the reports of a family keep alone (`CacheAligned`); both stay inside the
+# crate (frame.md §10, amendment 12 point 70 (b)).
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
 t3dd_collections = { path = "../t3dd_collections" }

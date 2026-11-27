@@ -16,7 +16,10 @@
 //!   main track only: only its lot carries the service. The nodes of the modules and of the
 //!   scene (S3, S4) belong to their lots. S5 trims the world of the track (`World::trim`) when
 //!   the demand of the lot carries the trim, and only then; the parallel nodes per store are
-//!   frame-L3b's, the modules served core-L6's, the room of the slots frame-L4's.
+//!   frame-L3b's, the modules served core-L6's, the room of the slots frame-L4's. The saves
+//!   due at S1 and the global writes at S2 are frame-L3b's: until then a write of the source
+//!   `user` would launch a lot of service of the main track at each cycle (amendment 13
+//!   point 86).
 //! - **Lent without a lock.** The settings service travels boxed in the lot of the main track
 //!   (`MainServiceLoad::settings`): each node reaches it through the owned input, in `&mut`.
 //! - **Nothing is published in the lot**: the conductor delivers the route into the mailboxes

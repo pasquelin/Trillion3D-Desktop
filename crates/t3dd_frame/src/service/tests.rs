@@ -133,11 +133,11 @@ fn service_at_rest_allocates_nothing() -> Outcome {
     Ok(())
 }
 
-/// Fixed (structure): the versions the return of the buffers is counted over (amendment 7).
+/// The size of the test: the versions the return of the buffers is counted over (amendment 7).
 const VERSIONS: u32 = 1_000;
 
 #[test]
-fn applied_settings_go_back_to_the_service() -> Outcome {
+fn applied_settings_go_back_without_allocation() -> Outcome {
     // A settings service of `frame.reload.*`, the world of the main track born in it.
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
     builder.add_set(FRAME_MODULE, FrameReloadSettings::DECL)?;

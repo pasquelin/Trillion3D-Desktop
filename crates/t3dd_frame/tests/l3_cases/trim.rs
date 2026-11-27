@@ -1,15 +1,17 @@
 //! The trim of the world at node S5 (`docs/design/frame.md` §3.8, amendment 12 point 70 (b)):
-//! asked by the demand of the lot of service, and only then.
+//! asked by the demand of the lot of service, and only then. What the world still gives back
+//! after a lot is read by trimming it again from the test, never from the journal.
 
+use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::TrackId;
-use t3dd_ecs::{Component, ReflectedValues};
+use t3dd_ecs::{Component, ReflectedValues, World};
 use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
 use t3dd_frame::service::ServiceTemplate;
 
 use super::trial::{Mark, SECOND, add_served_track, core, service_graph};
 use crate::l2_common::{Rig, wait_for, within};
 
-/// Fixed (structure): the entities made then destroyed, so that the world keeps emptied
+/// The size of the test: the entities made then destroyed, so that the world keeps emptied
 /// chunks well past its spare ones.
 const ENTITIES: u64 = 100_000;
 
@@ -41,50 +43,36 @@ impl ServiceSource for TrimOnce {
     fn give_back(&mut self, _bundle: ServiceBundle) {}
 }
 
-/// The bytes each line of the trim of a world says it gave back, after the record `after`.
-struct Trimmed(Vec<u64>);
-
-impl t3dd_journal::JournalSink for Trimmed {
-    fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-        let mut message = String::new();
-        if entry.write_message(&mut message).is_ok()
-            && let Some(rest) = message.strip_prefix("frame.service_trimmed: the world gave back ")
-            && let Some(bytes) = rest.split(' ').next().and_then(|text| text.parse().ok())
-        {
-            self.0.push(bytes);
+/// Makes then destroys `ENTITIES` entities: chunks emptied, which the world keeps until it is
+/// trimmed.
+fn leave_room(world: &mut World) {
+    let mut made = Vec::new();
+    for value in 0..ENTITIES {
+        match world.create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })])) {
+            Ok(entity) => made.push(entity),
+            Err(error) => panic!("an entity: {error}"),
         }
     }
-
-    fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
+    for entity in made {
+        assert!(world.destroy_now(entity).is_ok());
+    }
 }
 
-/// The lines of the trim of a world after the record `after`, once what was written is
-/// drained into the history.
-fn trimmed_after(after: u64) -> Vec<u64> {
-    let filter = t3dd_journal::JournalFilter {
-        channel: Some("frame"),
-        ..t3dd_journal::JournalFilter::ALL
+/// What the world of `track` still gives back when the test trims it.
+fn still_given_back(rig: &mut Rig, track: TrackId) -> u64 {
+    let Some(lot) = rig.conductor.track_lot(track) else {
+        panic!("the track is home");
     };
-    let _ = t3dd_journal::drain();
-    let mut found = Trimmed(Vec::new());
-    let _ = t3dd_journal::read_after(after, &filter, &mut found);
-    found.0
+    let mut report = TrimReport::new();
+    assert!(lot.world.trim(TrimScope::All, &mut report).is_ok());
+    report.total_bytes()
 }
 
-/// The last record of the journal so far.
-fn journal_mark() -> u64 {
-    struct Last(u64);
-    impl t3dd_journal::JournalSink for Last {
-        fn record(&mut self, entry: &t3dd_journal::JournalEntry<'_>) {
-            self.0 = self.0.max(entry.sequence());
-        }
-
-        fn gap(&mut self, _: &t3dd_journal::JournalGap) {}
-    }
-    let _ = t3dd_journal::drain();
-    let mut last = Last(0);
-    let _ = t3dd_journal::read_after(0, &t3dd_journal::JournalFilter::ALL, &mut last);
-    last.0
+/// The lots of service `track` played.
+fn service_lots(rig: &Rig, track: TrackId) -> u64 {
+    rig.conductor
+        .track_lots(track)
+        .map_or(0, |(lots, _)| lots[1])
 }
 
 #[test]
@@ -93,29 +81,20 @@ fn world_trimmed_only_when_the_demand_asks_it() {
         let mut rig = Rig::new(2, &FrameSettings::default());
         let service = service_graph(&rig, ServiceTemplate::track());
         let (track, _) = add_served_track(&mut rig, "l3.trim", &[core(&SECOND)], false, service);
-        // Chunks emptied, which the world keeps until it is trimmed.
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track is home");
-        };
-        let mut made = Vec::new();
-        for value in 0..ENTITIES {
-            match lot
-                .world
-                .create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })]))
-            {
-                Ok(entity) => made.push(entity),
-                Err(error) => panic!("an entity: {error}"),
-            }
-        }
-        for entity in made {
-            assert!(lot.world.destroy_now(entity).is_ok());
-        }
-        let mark = journal_mark();
         let start = rig.conductor.time();
-        // A lot of service without the trim: the world keeps its chunks.
+        // A lot of service without the trim, played: the world keeps its room.
+        if let Some(lot) = rig.conductor.track_lot(track) {
+            leave_room(&mut lot.world);
+        }
+        let before = service_lots(&rig, track);
         rig.ask_service(track);
         rig.settle(start);
-        // A lot of service with the trim.
+        assert_eq!(service_lots(&rig, track), before + 1);
+        assert!(still_given_back(&mut rig, track) > 0);
+        // A lot of service with the trim: the world gave its room back, nothing is left.
+        if let Some(lot) = rig.conductor.track_lot(track) {
+            leave_room(&mut lot.world);
+        }
         let mut facade = TrimOnce { track: Some(track) };
         wait_for("the lot of the trim came back", || {
             if let Err(error) = rig.conductor.cycle(&rig.scheduler, &mut facade, start) {
@@ -123,13 +102,7 @@ fn world_trimmed_only_when_the_demand_asks_it() {
             }
             facade.track.is_none() && rig.conductor.in_flight() == 0
         });
-        wait_for("the trim is in the journal", || {
-            !trimmed_after(mark).is_empty()
-        });
-        // One trim only, the one asked, and it gave the chunks back: had the lot without the
-        // trim trimmed, there would be two lines, the second with nothing left to give.
-        let lines = trimmed_after(mark);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(lines.iter().all(|&bytes| bytes > 0), "{lines:?}");
+        assert_eq!(service_lots(&rig, track), before + 2);
+        assert_eq!(still_given_back(&mut rig, track), 0);
     });
 }
