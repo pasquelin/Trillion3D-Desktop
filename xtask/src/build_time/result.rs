@@ -23,7 +23,8 @@ pub(super) const RESULT_FORMAT: &str = "t3dd.build-time.v2";
 /// What the paths of a result are relative to, said in the result itself.
 const PATH_ANCHOR: &str = "workspace root";
 
-/// The number of the first trial: trials are numbered from one.
+/// Fixed (format): the number of the first trial, as the result writes it: trials are
+/// numbered from one.
 const FIRST_TRIAL: usize = 1;
 
 /// What a trial compiled.

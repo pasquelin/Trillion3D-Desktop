@@ -93,22 +93,24 @@ pub static SETS: &[&CommandSet] = &[
     &events::topics::SET,
 ];
 
-/// The seed of the identities a command creates: the tool creates none.
+/// Fixed (structure): the seed of the identities a command creates: the tool creates none.
 const SESSION_SEED: u64 = 0;
 
-/// The steps per second of a track: the tool has no frame and no track, and the registry asks
-/// for a rate only to advise a delay when a queue of a track is full, which the tool has not.
+/// Fixed (structure): the steps per second of a track: the tool has no frame and no track, and
+/// the registry asks for a rate only to advise a delay when a queue of a track is full, which
+/// the tool has not.
 const STEPS_PER_SECOND: u32 = 1;
 
-/// The fingerprint of the project a checkpoint belongs to: the tool writes no checkpoint (its
-/// storage is in memory), so it resumes none.
+/// Fixed (structure): the fingerprint of the project a checkpoint belongs to: the tool writes
+/// no checkpoint (its storage is in memory), so it resumes none.
 const PROJECT_FINGERPRINT: u64 = 0;
 
-/// The memory allowed to the process, from which the registry bounds its history of undo: the
-/// tool keeps no document, hence no history; the registry takes its lower bound.
+/// Fixed (structure): the memory allowed to the process, from which the registry bounds its
+/// history of undo: the tool keeps no document, hence no history; the registry takes its lower
+/// bound.
 const MEMORY_ALLOWED_BYTES: u64 = 0;
 
-/// The number of the one source of calls of the process.
+/// Fixed (structure): the number of the one source of calls of the process.
 const SOURCE_NUMBER: u32 = 1;
 
 /// The facts of the tool as the host of its registry.
