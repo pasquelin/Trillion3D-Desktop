@@ -564,7 +564,7 @@ impl HierarchyTable {
             if up == ancestor {
                 return (true, walked);
             }
-            up = self.nodes.get(index(up)).map_or(NONE, |entry| entry.parent);
+            up = self.parent_of(up);
         }
         (false, walked)
     }

@@ -1218,15 +1218,14 @@ fn walk_dirty_subtrees<'s>(
                 let at = usize::from(above);
                 if frames
                     .get(at)
-                    .copied()
-                    .flatten()
-                    .is_none_or(|held| held.owner != parent)
+                    .and_then(Option::as_ref)
+                    .is_none_or(|own| own.owner != parent)
                 {
                     let parent_slot = table.slot_of(parent).ok_or(EcsError::NoSuchRow)?;
                     let place = place_of(trees, parent_slot)?;
                     let frame = read_global(stores, place, held.get(at))?.as_parent();
-                    if let Some(slot) = frames.get_mut(at) {
-                        *slot = Some(OwnedFrame {
+                    if let Some(cell) = frames.get_mut(at) {
+                        *cell = Some(OwnedFrame {
                             owner: parent,
                             frame,
                         });
@@ -1262,14 +1261,15 @@ fn compute_slot<'s>(
     let depth = slot.depth;
     let parent = usize::from(depth)
         .checked_sub(1)
-        .and_then(|above| frames.get(above).copied().flatten())
-        .map(|held| held.frame);
+        .and_then(|above| frames.get(above))
+        .and_then(Option::as_ref)
+        .map(|own| &own.frame);
     let place = place_of(task.3, slot)?;
     let kept = held
         .get_mut(usize::from(depth))
         .ok_or(EcsError::NoSuchRow)?;
     let local = read_placement(task, place, &mut kept.placement)?;
-    let global = compose(parent.as_ref(), &local);
+    let global = compose(parent, &local);
     if write_global(task, place, global, &mut kept.global)? {
         ran.written = ran.written.saturating_add(1);
     }

@@ -407,15 +407,14 @@ fn a_new_tree_queues_no_group_for_nothing() -> Outcome {
     }
     checked(&world)?;
     world.resource_mut::<HierarchyTable>()?.set_deepest(3);
-    let refused = world.hierarchy_status()?.links_refused;
-    let (nodes, roots) = {
-        let status = world.hierarchy_status()?;
-        (status.nodes, status.trees)
-    };
+    let before = world.hierarchy_status()?;
     tree(&mut world, 6, 1)?;
     let status = world.hierarchy_status()?;
-    assert_eq!(status.links_refused, refused + 1);
-    assert_eq!((status.nodes, status.trees), (nodes + 6, roots + 2));
+    assert_eq!(status.links_refused, before.links_refused + 1);
+    assert_eq!(
+        (status.nodes, status.trees),
+        (before.nodes + 6, before.trees + 2)
+    );
     checked(&world)?;
     propagate(&mut world)?;
     let all = walk(&world)?;
