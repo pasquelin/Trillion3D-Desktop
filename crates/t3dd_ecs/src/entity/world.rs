@@ -539,8 +539,6 @@ impl World {
             tail_fragmented: false,
             tail_fragmented_warnings: 0,
         };
-        // The mode of authority of its settings, before any graph is prepared for it.
-        world.hooks.authority = rules.authority_check;
         // The seed of the world, a resource of the foundation, made with it; the conductor
         // sets it from the seed of the session (`set_world_seed`).
         world.insert_resource(WorldSeed([0, 0]))?;
@@ -610,7 +608,7 @@ impl World {
         self.cells.bindings.fetch_add(1, Ordering::Relaxed);
         Ok(StorageBinding {
             cells: Arc::clone(&self.cells),
-            authority: self.hooks.authority,
+            authority: self.rules.authority_check,
         })
     }
 
@@ -1400,11 +1398,10 @@ impl World {
         self.follow_log_window(&taken)?;
         self.batch_bounds_waiting = !applied.next_step.is_empty();
         // The mode of authority, while a graph is bound, waits: the graph was built for the
-        // mode it binds with.
+        // mode it binds with; with none bound, `taken` carries the new one.
         if self.graph_bound() {
             taken.authority_check = self.rules.authority_check;
         } else if applied.at_graph_reload.contains(RuleField::AuthorityCheck) {
-            self.hooks.authority = rules.authority_check;
             applied.at_graph_reload = applied.at_graph_reload.without(RuleField::AuthorityCheck);
             applied.now = applied.now.with(RuleField::AuthorityCheck);
         }

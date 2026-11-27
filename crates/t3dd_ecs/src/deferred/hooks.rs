@@ -111,11 +111,10 @@ pub trait RemovedRowSink: Send + Sync {
     fn on_destroy(&mut self, entity: EntityHandle) -> IndexFate;
 }
 
-/// What the world keeps of its hooks, read by the node of plan.
+/// What the world keeps of its hooks, read by the node of plan; the mode of authority is a
+/// rule of the world (`EcsRules::authority_check`).
 #[derive(Default)]
 pub(crate) struct Hooks {
-    /// The mode of authority.
-    pub(crate) authority: AuthorityCheck,
     /// The machine of the world.
     pub(crate) machine: MachineId,
     /// The check of the records, if one is plugged.
@@ -141,7 +140,7 @@ impl World {
 
     /// The mode of authority of the world.
     pub fn authority_check(&self) -> AuthorityCheck {
-        self.hooks.authority
+        self.rules.authority_check
     }
 
     /// Sets the mode of authority of the world at once: refused (`AuthorityWhileBound`, under
@@ -153,7 +152,6 @@ impl World {
         if self.graph_bound() {
             return Err(EcsError::AuthorityWhileBound);
         }
-        self.hooks.authority = mode;
         self.rules.authority_check = mode;
         self.given.authority_check = mode;
         Ok(())

@@ -968,11 +968,10 @@ impl Change<'_> {
         match (first.get_mut(low), rest.first_mut()) {
             (Some(one), Some(other)) if one.shift() == other.shift() => {
                 // Each keeps the bytes of its own rows: the sums move only when they differ.
-                tails.moved_whole(one.tail(), Tail::default());
-                tails.moved_whole(other.tail(), Tail::default());
+                let before = (one.tail(), other.tail());
                 one.exchange_rows(other);
-                tails.moved_whole(Tail::default(), one.tail());
-                tails.moved_whole(Tail::default(), other.tail());
+                tails.moved_whole(before.0, one.tail());
+                tails.moved_whole(before.1, other.tail());
                 Ok(())
             }
             (Some(_), Some(_)) => Err(EcsError::WrongType),

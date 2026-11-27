@@ -381,7 +381,7 @@ impl World {
             .writers
             .try_borrow()
             .map_err(|_| EcsError::Busy)?;
-        let remote = matches!(hooks.authority, AuthorityCheck::Remote);
+        let remote = matches!(rules.authority_check, AuthorityCheck::Remote);
         let inline = Inline {
             stable: cells.stable_key,
             authority: remote.then(|| cells.types.key_of::<Authority>()).flatten(),
@@ -906,7 +906,7 @@ impl Planner<'_> {
     fn foreign(&mut self, location: Location) -> Result<bool, EcsError> {
         let (Some(authority), true) = (
             self.inline.authority,
-            matches!(self.hooks.authority, AuthorityCheck::Remote),
+            matches!(self.rules.authority_check, AuthorityCheck::Remote),
         ) else {
             return Ok(false);
         };
@@ -2137,7 +2137,8 @@ impl Planner<'_> {
         filter: &'static QueryFilter,
     ) -> Result<(), EcsError> {
         self.matching(filter)?;
-        let fast = !self.hooks.any_sink && matches!(self.hooks.authority, AuthorityCheck::Off);
+        let fast =
+            !self.hooks.any_sink && matches!(self.rules.authority_check, AuthorityCheck::Off);
         let list = core::mem::take(&mut self.st.list);
         let spans = core::mem::take(&mut self.st.spans);
         let mut start = 0;
@@ -2204,7 +2205,7 @@ impl Planner<'_> {
         let cells = self.cells;
         let decl = cells.types.decl(key)?;
         let marker = decl.in_archetype() && !cells.stores.has_store(key);
-        let fast = marker && matches!(self.hooks.authority, AuthorityCheck::Off);
+        let fast = marker && matches!(self.rules.authority_check, AuthorityCheck::Off);
         let list = core::mem::take(&mut self.st.list);
         let spans = core::mem::take(&mut self.st.spans);
         let mut start = 0;
