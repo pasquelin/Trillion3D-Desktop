@@ -10,17 +10,21 @@ use t3dd_command::{
     ShippedOutput,
 };
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
-use t3dd_frame::service::{FrameReloadSettings, ServiceTemplate};
-use t3dd_frame::step::place_step_hooks;
+use t3dd_frame::service::ServiceTemplate;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     EntryValue, FieldIndex, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, Source,
     WriteRequest,
 };
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use t3dd_ecs::{EcsError, World, system};
+use t3dd_frame::step::StepSystem;
+
 use super::trial::{SECOND, add_served_track, core};
 use crate::l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, key};
-use crate::l2_common::{Rig, STEP_120, within};
+use crate::l2_common::{Rig, STEP_120, wait_for, within};
 
 /// The facts of the host of the tests.
 fn host() -> HostFacts {
@@ -125,15 +129,15 @@ fn weight(rig: &mut Rig, track: TrackId) -> SettingValue {
 /// A rig with a main track and a second track, both born in a settings service that the
 /// conductor holds, with `entries` waiting in it.
 fn two_tracks(entries: Vec<SettingsEntry>) -> (Rig, TrackId, TrackId) {
+    two_tracks_of(entries, &[core(&SECOND)])
+}
+
+/// As `two_tracks`, the second track playing `systems`.
+fn two_tracks_of(entries: Vec<SettingsEntry>, systems: &[StepSystem]) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
-    assert!(place_step_hooks(&mut rig.conductor));
     let registry = Arc::new(commands());
-    let service = match ServiceTemplate::main(
-        Arc::clone(&registry),
-        rig.scheduler.clock(),
-        &FrameReloadSettings::default(),
-    )
-    .bound(&rig.scheduler)
+    let service = match ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock())
+        .bound(&rig.scheduler)
     {
         Ok(graph) => graph,
         Err(error) => panic!("the graph of service: {error}"),
@@ -143,7 +147,7 @@ fn two_tracks(entries: Vec<SettingsEntry>) -> (Rig, TrackId, TrackId) {
         Ok(graph) => graph,
         Err(error) => panic!("the graph of service: {error}"),
     };
-    let (other, _) = add_served_track(&mut rig, "l3.other", &[core(&SECOND)], false, service);
+    let (other, _) = add_served_track(&mut rig, "l3.other", systems, false, service);
     let mut settings = Box::new(settings());
     for (track, name) in [(main, "main"), (other, "other")] {
         let copies = settings
@@ -247,5 +251,74 @@ fn applied_settings_go_back_to_the_service() {
                 .main_service_load()
                 .is_some_and(|load| load.returned.iter().all(|list| list.is_empty()))
         );
+    });
+}
+
+/// While set, the step of `trial.holder` waits: its lot stays in flight.
+static HOLD: AtomicBool = AtomicBool::new(false);
+
+/// Set when `trial.holder` began a step held.
+static ENTERED: AtomicBool = AtomicBool::new(false);
+
+/// Holds its step while `HOLD` is set.
+#[system(module = "trial", exclusive)]
+fn holder(_world: &mut World) -> Result<(), EcsError> {
+    if HOLD.load(Ordering::Acquire) {
+        ENTERED.store(true, Ordering::Release);
+    }
+    while HOLD.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+    Ok(())
+}
+
+#[test]
+fn version_dated_at_first_unplanned_step_of_a_track_in_flight() {
+    within(|| {
+        let (mut rig, main, other) =
+            two_tracks_of(vec![write("trial.track.weight@other", 7)], &[core(&HOLDER)]);
+        let start = rig.conductor.time();
+        for step in 0..3 {
+            rig.settle(Nanos(start.0 + step * STEP_120));
+        }
+        // The second track takes a lot of three steps, 3 to 5, and is held in its first.
+        HOLD.store(true, Ordering::Release);
+        let now = Nanos(start.0 + 5 * STEP_120);
+        rig.cycle(now);
+        wait_for("the lot of the second track is in flight", || {
+            ENTERED.load(Ordering::Acquire)
+        });
+        // The main track serves while the second is in flight.
+        wait_for("the main track is home", || {
+            rig.cycle(now);
+            rig.conductor.track_lot(main).is_some()
+        });
+        rig.ask_service(main);
+        wait_for("the lot of service came back", || {
+            rig.cycle(now);
+            rig.conductor.track_lot(main).is_some()
+                && rig.conductor.main_service_load().is_some()
+                && rig.conductor.in_flight() == 1
+        });
+        HOLD.store(false, Ordering::Release);
+        rig.settle(now);
+        // Dated at the first step the lot in flight had not planned: 6, never 3.
+        let next = rig
+            .conductor
+            .tracks()
+            .get(other)
+            .map(|sim| sim.clock.next_tick());
+        assert_eq!(next, Some(TickIndex(6)));
+        let dated = rig
+            .conductor
+            .track_lot(other)
+            .map(|lot| waiting(&mut lot.mailbox));
+        assert_eq!(
+            dated.map(|seen| seen.iter().map(|(_, at)| *at).collect::<Vec<_>>()),
+            Some(vec![TickIndex(6)])
+        );
+        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(0));
+        rig.settle(Nanos(start.0 + 6 * STEP_120));
+        assert_eq!(weight(&mut rig, other), SettingValue::Unsigned(7));
     });
 }

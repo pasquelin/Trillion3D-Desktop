@@ -10,10 +10,13 @@
 //!   tracks and stages applied given back, `apply_waiting`), S2 (the pass closed: one version
 //!   at most for the whole lot, `close_pass`, its buffers on the route dated at the first step
 //!   not planned of their track, those of a profile given back at once, the shell of the
-//!   version given back), S5 (what the service released freed, the world trimmed when the host
-//!   asks it) and S6 (the deadline of the settings service, `next_due`, written in the return
-//!   of the lot). S1 and S2 are in the graph of the main track only: only its lot carries the
-//!   service. The nodes of the modules and of the scene (S3, S4) belong to their lots.
+//!   version given back), the hook of the service lot (the swap of the game code), S5 (what
+//!   the settings service released is freed) and S6 (the deadline of the settings service,
+//!   `next_due`, written in the return of the lot). S1, S2 and the hook are in the graph of the
+//!   main track only: only its lot carries the service. The nodes of the modules and of the
+//!   scene (S3, S4) belong to their lots. S5 does not trim the world yet: `World::trim` takes
+//!   the scope and the report of `t3dd_alloc`, which this crate does not depend on; the nodes
+//!   per store are frame-L3b's, the modules served core-L6's.
 //! - **Lent without a lock.** The settings service travels boxed in the lot of the main track
 //!   (`MainServiceLoad::settings`): each node reaches it through the owned input, in `&mut`.
 //! - **Nothing is published in the lot**: the conductor delivers the route into the mailboxes
@@ -25,7 +28,7 @@ mod template;
 #[cfg(test)]
 mod tests;
 
-pub use swap::{CodeSwap, FrameReloadSettings, ServiceContext, ServiceHook, ServiceHooks};
+pub use swap::{CodeSwap, ServiceContext, ServiceHook, SwapReport};
 pub use template::ServiceTemplate;
 
 use t3dd_collections::SequencedRing;

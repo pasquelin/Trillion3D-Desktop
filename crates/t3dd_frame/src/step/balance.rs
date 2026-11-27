@@ -16,12 +16,13 @@ use super::codes;
 use super::on_world::lot_of;
 use crate::conductor::{FrameConductor, LotKind, TrackLot};
 
-/// Node 10 of the graph of a step: the nodes of the graph, which the write summary reads.
-pub(crate) struct BalanceNode {
+/// Node 10 of the graph of a step, which closes it: the nodes of the graph that may write,
+/// which the write summary reads.
+pub(crate) struct ClosingNode {
     pub(crate) executed: NodeSet,
 }
 
-impl ExclusiveTask for BalanceNode {
+impl ExclusiveTask for ClosingNode {
     fn run(
         &self,
         ctx: &TaskContext<'_>,
@@ -37,7 +38,8 @@ impl ExclusiveTask for BalanceNode {
             let _wrote = lot.world.written_in(step, &self.executed);
         }
         if let Some(slot) = lot.slot.as_mut() {
-            // The end of the step's segment in the lanes: the lanes the publication fills.
+            // The end of the step's segment in the lanes: the lanes the publication fills. The
+            // exchange of the block outputs against the lanes, before it, is frame-L4's.
             let end = slot.segment_ends().last().copied().unwrap_or(0);
             slot.close_tick(end).map_err(|_| TaskFault {
                 code: codes::SEGMENT_INDEX_FULL,
@@ -71,7 +73,8 @@ pub fn step_run_end(input: &mut dyn RunInput, outcome: &RunOutcome) {
     }
 }
 
-/// Places the hooks of the lots of steps on `conductor`: once, `false` when one is placed.
+/// Places the hooks of the lots of steps on `conductor`, which the host calls once, before `run`:
+/// `false` when one is placed.
 pub fn place_step_hooks(conductor: &mut FrameConductor) -> bool {
     conductor.set_run_end_hook(LotKind::Step, step_run_end)
 }

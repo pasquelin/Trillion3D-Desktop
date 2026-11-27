@@ -9,7 +9,7 @@ use t3dd_command::Registry;
 use t3dd_tasks::{BoundGraph, ExclusiveTask, GraphSpec, NodeKind, NodeOrigin, NodeSpec, Scheduler};
 
 use super::nodes::{ServiceEnd, ServiceTrim, SettingsIntake, SettingsPublication};
-use super::swap::{FrameReloadSettings, ServiceHookNode};
+use super::swap::ServiceHookNode;
 use crate::step::{FRAME_MODULE, errors};
 use crate::track::FrameError;
 
@@ -33,7 +33,6 @@ const END_NODE: &str = "frame.service.end";
 struct MainService {
     commands: Arc<Registry>,
     clock: MonotonicClock,
-    max_pause_steps: u32,
 }
 
 /// The template of the graph of service of a track.
@@ -48,19 +47,11 @@ impl ServiceTemplate {
     }
 
     /// The graph of service of the main track, whose lot carries the settings service and the
-    /// hooks: `commands` is the registry of the commands, `clock` the engine's, `reload` the
-    /// cap of a swap of the code.
-    pub fn main(
-        commands: Arc<Registry>,
-        clock: MonotonicClock,
-        reload: &FrameReloadSettings,
-    ) -> Self {
+    /// hook of the service lot: `commands` is the registry of the commands, `clock` the
+    /// engine's.
+    pub fn main(commands: Arc<Registry>, clock: MonotonicClock) -> Self {
         Self {
-            main: Some(MainService {
-                commands,
-                clock,
-                max_pause_steps: reload.max_pause_steps,
-            }),
+            main: Some(MainService { commands, clock }),
         }
     }
 
@@ -86,10 +77,7 @@ impl ServiceTemplate {
             push_after(
                 &mut spec,
                 HOOK_NODE,
-                Box::new(ServiceHookNode {
-                    clock: main.clock,
-                    max_pause_steps: main.max_pause_steps,
-                }),
+                Box::new(ServiceHookNode { clock: main.clock }),
             );
         }
         push_after(&mut spec, TRIM_NODE, Box::new(ServiceTrim));

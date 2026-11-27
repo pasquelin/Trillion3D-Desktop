@@ -29,6 +29,7 @@ use crate::clock::{ClockMode, Due, LotPlan, StepMode};
 use crate::clock_source::{ClockSourceState, ExternalClockFeed, ExternalClockSource, SourceChange};
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
+use crate::service::ServiceHook;
 use crate::track::{FrameError, SimTrack, TrackSpec, TrackState, TrackTable};
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
@@ -297,6 +298,9 @@ pub struct FrameConductor {
     entries: Vec<Option<TrackEntry>>,
     main_track: Option<TrackId>,
     main_load: Option<Box<MainServiceLoad>>,
+    /// The hook of the service lot placed while the main service state was out in a lot:
+    /// placed in it when it comes back (frame-L3, amendment 12 point 65).
+    kept_service_hook: Option<Option<ServiceHook>>,
     service_due: Option<Nanos>,
     stages: Vec<StageEntry>,
     master: Option<(OutputId, bool)>,
@@ -499,6 +503,7 @@ impl FrameConductor {
             entries: Vec::with_capacity(settings.tracks_initial),
             main_track: None,
             main_load: Some(Box::new(MainServiceLoad::new(owners))),
+            kept_service_hook: None,
             service_due: None,
             stages: Vec::new(),
             master: None,
@@ -518,6 +523,26 @@ impl FrameConductor {
             stop: Arc::new(AtomicBool::new(false)),
             status: ConductorStatus::default(),
         })
+    }
+
+    /// Places the hook of the service lot of the main track: at once when the main service
+    /// state is at home, otherwise kept and placed when it comes back (frame-L3).
+    pub(crate) fn place_service_hook(&mut self, hook: Option<ServiceHook>) {
+        match self.main_load.as_deref_mut() {
+            Some(load) => {
+                load.hook = hook;
+                self.kept_service_hook = None;
+            }
+            None => self.kept_service_hook = Some(hook),
+        }
+    }
+
+    /// The main service state comes home: a hook placed while it was out is placed in it.
+    fn home_main_load(&mut self, mut load: Box<MainServiceLoad>) {
+        if let Some(hook) = self.kept_service_hook.take() {
+            load.hook = hook;
+        }
+        self.main_load = Some(load);
     }
 
     /// The time of the last cycle, or of the start: what a track added now is anchored at.
@@ -1785,7 +1810,7 @@ impl FrameConductor {
             // Tracks or stages added while it was in flight: the lists reserved then, in
             // exchange for its own (amendment 9, point 30).
             load.exchange_room(&mut self.spare_owner_lists);
-            self.main_load = Some(load);
+            self.home_main_load(load);
         }
     }
 
@@ -2188,7 +2213,11 @@ impl FrameConductor {
                     if let Some(bundle) = lot.service.bundle.take() {
                         services.give_back(bundle);
                     }
-                    if let Some(load) = lot.service.main.take() {
+                    if let Some(mut load) = lot.service.main.take() {
+                        // A hook placed meanwhile is placed in it, as at the return of a lot.
+                        if let Some(hook) = self.kept_service_hook.take() {
+                            load.hook = hook;
+                        }
                         self.main_load = Some(load);
                     }
                 }

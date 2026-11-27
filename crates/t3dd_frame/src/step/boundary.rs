@@ -12,6 +12,7 @@ use t3dd_ecs::{World, WorldId};
 use t3dd_settings::SettingsPublisher;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
+use super::codes;
 use super::on_world::lot_of;
 use super::variant::ActionSource;
 use crate::clock::SimClock;
@@ -57,8 +58,14 @@ impl ExclusiveTask for BoundaryNode {
             feed.feed(&mut lot.world, tick)?;
         }
         // Step 1c: what is due at this step, in the order it was dated; each buffer applied
-        // goes back with the lot. The list of returns holds twice the mailbox, so it has room.
-        while lot.returns.free() > 0 {
+        // goes back with the lot. The list of returns holds twice the mailbox, so it has room:
+        // a full one is a fault, never a version put off in silence.
+        while lot.queue.next_at().is_some_and(|at| at <= tick) {
+            if lot.returns.free() == 0 {
+                return Err(TaskFault {
+                    code: codes::RETURNS_FULL,
+                });
+            }
             let Some(entry) = lot.queue.pop_due(tick) else {
                 break;
             };
@@ -84,10 +91,8 @@ impl ExclusiveTask for BoundaryNode {
         lot.world.open_step(step).map_err(fault)?;
         let clock = lot.plan.clock(0);
         write_clock(&mut lot.world, clock);
-        if self.families
-            && let Ok(mut steps) = lot.world.resource_mut::<FamilySteps>()
-        {
-            steps.begin_step(clock, lot.plan.step.duration_ns);
+        if self.families {
+            FamilySteps::open_in(&mut lot.world, clock, lot.plan.step.duration_ns);
         }
         Ok(ExclusiveOutcome::Continue)
     }

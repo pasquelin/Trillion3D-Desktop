@@ -293,13 +293,24 @@ A `cosmetic` system reads predicted types freely: the cloth follows the body.
 A family groups systems that do not run in full at every step: the decisions of the
 characters one step in four, a search cut by a budget, the physics in several passes per step.
 The module declares the family, its cadence and its budget to the template of the step
-(`SystemFamily` in `Families`, a name taken twice refused with `frame.family_duplicate`), which
-gives its systems a quota parameter (`StepQuota`, of the frame): a system of a family takes it.
-The cadence is every step, one step in n (each system of the family at its own step of the n, so
-that they do not all run together), a rate of its own, or n passes per step. The quota of a
-step is the budget of the family, a fraction of the step, divided by the mean time of a unit of
-work over the steps before: the system serves `StepQuota::units()` units and says how many it
-served with `StepQuota::served`. A family named by a system but declared by no module is refused
+(`SystemFamily` in `Families`; a name taken twice is refused with `frame.family_duplicate`, a
+default budget out of `FAMILY_BUDGET_PERMILLE` with `setting.out_of_range`), which gives its
+systems a quota parameter (`StepQuota`, of the frame): a system of a family takes it.
+
+The cadence is every step, one step in n, a rate of its own, or up to n passes per step. One
+step in n is spread **entity by entity**: the door stays open at each step, and
+`StepQuota::is_due(entity)` says whether an entity is due at this step — each entity once every n
+steps, at its own step, the same on a replay. A walk skips the rows not due with one comparison
+each, no division. A family at a rate of its own keeps its door shut off its rate.
+
+The quota is the **family's**, not each system's: at the opening of the step, the budget of the
+family, a fraction of the step, divided by the mean time of a unit of work of the family over
+the steps before (`frame.family.quota_weight` weighs each new measure), is shared among the
+nodes of the family in the step — its systems times its passes — in the order of their ranks,
+the remainder to the first. Each node has one unit at least. A system serves
+`StepQuota::units()` units, its share, and says how many it served with `StepQuota::served`
+(for a family of one step in n, the entities due it served). The share never depends on which
+worker runs first: the same step makes the same world. A family named by a system but declared by no module is refused
 when the step is assembled (`frame.family_unknown`). A system joins a family with
 `#[system(family = "npc_decide")]`; an exclusive system cannot (`ecs.family_on_exclusive`,
 refused when your code compiles, and when a declaration written by hand is built): it is a
@@ -321,7 +332,12 @@ other. A pass sees what the one before wrote. The entities created and destroyed
 are changed once, at the end of the last pass, in the order of the passes: the template of the
 step places every pass inside its phase, and the point where the phase's changes are applied
 after the last. A pass the step
-does not make (fewer passes than compiled) runs nothing, its door shut by the quota. Each pass reads its inboxes and the
+does not make (fewer passes than compiled) runs nothing, its door shut by the quota. The graph
+is compiled for the bound of the cadence (`SubSteps(n)`); the passes of a step are the module's
+own setting when it gives one with its family (`FamilyPasses`, the set and the reading of the
+value), read again at the boundary of a step when its copy changes; a value past the bound
+compiled is said in the journal, and the passes before stay. `StepQuota::passes()` gives the
+passes of the step, `StepQuota::sub_step_ns()` the duration of one. Each pass reads its inboxes and the
 rows added as a system of its own: a system that reads events in each of four passes sees
 them four times. To handle them once, read them at the pass 0 only: a parameter of your own
 reads its pass when it is built (`NeedBuild::pass`) and its family (`NeedBuild::family`), as

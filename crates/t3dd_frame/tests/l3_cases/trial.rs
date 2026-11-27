@@ -4,15 +4,23 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use t3dd_base::{Rate, TrackId};
+use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey, Rate, TickIndex, TrackId};
+use t3dd_collections::ContentHash;
 use t3dd_ecs::{
     Component, ComponentSet, EcsError, EcsFacts, EcsRules, TypeRegistry, World, WorldId,
     component_set, system,
 };
 use t3dd_frame::clock::{SimClock, StepMode};
 use t3dd_frame::conductor::TrackGraphs;
-use t3dd_frame::step::{STEP_RESOURCES, StepGraph, StepSystem, StepTemplate, StepVariant};
+use t3dd_frame::step::{
+    STEP_RESOURCES, StepGraph, StepSystem, StepTarget, StepTemplate, StepVariant, place_step_hooks,
+};
 use t3dd_reflect::Reflect;
+use t3dd_settings::{
+    EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, PublishTarget,
+    SettingSetDecl, SettingTarget, SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry,
+    SettingsRegistry, Source, SourceSnapshot, VersionOut, WriteRequest, prepare_source,
+};
 use t3dd_tasks::BoundGraph;
 
 use crate::l2_common::{Rig, idle_service, locked, spec};
@@ -137,7 +145,7 @@ pub fn trial_world() -> World {
 
 /// The graph of the steps of `world` with `systems`, in `variant`.
 pub fn assemble(world: &World, systems: &[StepSystem], variant: StepVariant) -> StepGraph {
-    match StepTemplate::new(variant).assemble(world, systems) {
+    match StepTemplate::new(variant).assemble(&StepTarget::of(world), systems) {
         Ok(graph) => graph,
         Err(error) => panic!("the step is assembled: {error}"),
     }
@@ -150,7 +158,7 @@ pub fn bound_step(
     template: StepTemplate,
     systems: &[StepSystem],
 ) -> BoundGraph {
-    let graph = match template.assemble(world, systems) {
+    let graph = match template.assemble(&StepTarget::of(world), systems) {
         Ok(graph) => graph,
         Err(error) => panic!("the step is assembled: {error}"),
     };
@@ -203,6 +211,9 @@ pub fn add_track_of(
     paused: bool,
     service: BoundGraph,
 ) -> (TrackId, WorldId) {
+    // The hook of end of the lots of steps, as the host places it once (a second placing is
+    // refused, and changes nothing).
+    let _ = place_step_hooks(&mut rig.conductor);
     let mut world = trial_world();
     let id = world.id();
     let step = bound_step(rig, &mut world, template, systems);
@@ -215,5 +226,111 @@ pub fn add_track_of(
     match rig.conductor.add_track(&rig.scheduler, spec, world, graphs) {
         Ok(track) => (track, id),
         Err(error) => panic!("the track was not added: {error}"),
+    }
+}
+
+/// A registry of settings of the sets a test gives, which makes versions and puts their
+/// buffers in the mailbox of a track at home, as the route of a lot of service would.
+pub struct TestSettings {
+    registry: SettingsRegistry,
+    batch: SettingsBatch,
+    out: VersionOut,
+    invocation: u64,
+}
+
+impl TestSettings {
+    /// A registry of `sets`, each with the module that declares it.
+    pub fn new(sets: &[(&'static str, &'static SettingSetDecl)]) -> Self {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        for (module, set) in sets {
+            if let Err(error) = builder.add_set(ModuleName(module), set) {
+                panic!("a set of the tests: {error}");
+            }
+        }
+        match builder.freeze() {
+            Ok((registry, _)) => Self {
+                registry,
+                batch: SettingsBatch::new(),
+                out: VersionOut::new(),
+                invocation: 0,
+            },
+            Err(error) => panic!("the registry of settings freezes: {error}"),
+        }
+    }
+
+    /// The world of `track`, at home, is born `name`: its copies installed.
+    pub fn born(&mut self, rig: &mut Rig, track: TrackId, name: &str) {
+        let key = match NameKey::new(name) {
+            Ok(key) => key,
+            Err(error) => panic!("{name}: {error:?}"),
+        };
+        let copies = self.registry.track_born(track, Some(key), None);
+        let Some(lot) = rig.conductor.track_lot(track) else {
+            panic!("the track is home");
+        };
+        assert!(lot.world.install_settings(copies).is_ok());
+    }
+
+    /// Writes `value` to `name` (with its address) in the session, and puts the buffer of
+    /// `track` in its mailbox, dated at its next step.
+    pub fn write(&mut self, rig: &mut Rig, track: TrackId, name: &str, value: SettingValue) {
+        let entry = SettingsEntry::Write(WriteRequest {
+            target: SettingTarget::Name(Box::from(name)),
+            value: EntryValue::Value(value),
+            source: Source::Session,
+            dry_run: false,
+        });
+        self.publish(rig, track, name, entry);
+    }
+
+    /// Writes `value` to `name` in the file of the project, swapped in, as `write` does.
+    pub fn write_project(
+        &mut self,
+        rig: &mut Rig,
+        track: TrackId,
+        name: &str,
+        value: SettingValue,
+    ) {
+        let path = "settings/project.toml";
+        let mut file = ParsedSettingsFile::new(FileOrigin {
+            layer: FileLayer::Project,
+            path: Box::from(path),
+            content: ContentHash::of(name.as_bytes()),
+        });
+        file.push_value(
+            self.registry.decl_index(),
+            name,
+            EntryValue::Value(value),
+            FilePosition { line: 1, column: 1 },
+        );
+        let prepared = prepare_source(&SourceSnapshot::default(), file);
+        self.publish(
+            rig,
+            track,
+            name,
+            SettingsEntry::SwapSource(Box::new(prepared)),
+        );
+    }
+
+    /// Applies `entry`, and puts the buffer of `track` in its mailbox, dated at its next step.
+    fn publish(&mut self, rig: &mut Rig, track: TrackId, name: &str, entry: SettingsEntry) {
+        self.invocation += 1;
+        self.batch.push(self.invocation, entry);
+        let Some(mut version) = self.registry.apply_batch(&mut self.batch, &mut self.out) else {
+            panic!("a version for {name}: {:?}", self.out.replies);
+        };
+        let Some(delta) = version.take_delta(PublishTarget::Track(track)) else {
+            panic!("a buffer for the track");
+        };
+        self.batch.give_back_version(version);
+        let at = rig
+            .conductor
+            .tracks()
+            .get(track)
+            .map_or(TickIndex(0), |sim| sim.clock.next_tick());
+        let Some(lot) = rig.conductor.track_lot(track) else {
+            panic!("the track is home");
+        };
+        assert!(lot.mailbox.push(delta, at).is_ok());
     }
 }

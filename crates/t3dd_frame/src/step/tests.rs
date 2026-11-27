@@ -5,22 +5,34 @@ use core::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Instant;
 
-use t3dd_base::{NanoDuration, Rate, TickIndex, TrackId};
-use t3dd_collections::BoundedQueue;
+use core::num::NonZeroU32;
+
+use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration, Rate, TickIndex, TrackId};
+use t3dd_collections::{BoundedQueue, ContentHash};
+use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
+use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
-    Component, ComponentSet, EcsError, EcsFacts, EcsRules, Query, ReflectedValues, TypeRegistry,
-    World, component_set, system,
+    AuthorityCheck, Component, ComponentSet, EcsError, EcsFacts, EcsRules, Query, ReflectedValues,
+    TypeRegistry, World, WorldId, component_set, system,
+};
+use t3dd_settings::{
+    EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, PublishTarget,
+    SettingValue, SettingsBatch, SettingsBuilder, SettingsEntry, SettingsRegistry, SourceSnapshot,
+    TrackDelta, VersionOut, prepare_source,
 };
 use t3dd_tasks::{
-    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, PortId, RunInput,
-    RunOutcome, RunReport, Scheduler, SchedulerConfig, VersionBase,
+    AttachedRole, AttachedThread, Band, CompletionPort, CoreOccupancy, Count, NodeRank, PortId,
+    RunInput, RunOutcome, RunReport, Scheduler, SchedulerConfig, VersionBase,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
-use super::{STEP_RESOURCES, StepSystem, StepTemplate};
+use super::template::FRAME_MODULE;
+use super::{STEP_GRAPH, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use crate::clock::{LotPlan, RateAnchor, SimClock, SimStep};
 use crate::conductor::{LotKind, TrackLot};
+use crate::family::{Families, FamilyCadence, FamilySteps, StepQuota, SystemFamily};
 use crate::ring::FrameSlot;
+use crate::settings::FrameFamilySettings;
 
 /// A value the system of the test reads.
 #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, Component)]
@@ -89,13 +101,9 @@ pub(crate) fn scheduler() -> Outcome<(Scheduler, AttachedThread, PortId, Arc<Kee
 }
 
 /// A world of the test's types that declares the resources of the step, with `entities`
-/// marks.
-pub(crate) fn world(entities: u64) -> Outcome<World> {
-    let mut types = TypeRegistry::new();
-    types.declare(&TEST_TYPES);
-    types.declare_resources(&STEP_RESOURCES);
-    let types = types.freeze()?;
-    let rules = EcsRules::with_rules(EcsFacts {
+/// The rules of the worlds of the tests.
+fn test_rules() -> EcsRules {
+    EcsRules::with_rules(EcsFacts {
         l1d_bytes: Some(128 * 1024),
         page_bytes: 4 * 1024,
         allowed_bytes: 16 << 30,
@@ -103,8 +111,16 @@ pub(crate) fn world(entities: u64) -> Outcome<World> {
         memory_budget_bytes: 8 << 30,
         max_backlog_ticks: 16,
         step_nanos: 8_333_333,
-    });
-    let mut world = World::new(&types, &rules)?;
+    })
+}
+
+/// marks.
+pub(crate) fn world(entities: u64) -> Outcome<World> {
+    let mut types = TypeRegistry::new();
+    types.declare(&TEST_TYPES);
+    types.declare_resources(&STEP_RESOURCES);
+    let types = types.freeze()?;
+    let mut world = World::new(&types, &test_rules())?;
     for value in 0..entities {
         world.create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })]))?;
     }
@@ -158,16 +174,24 @@ pub(crate) fn lot_in(input: &mut dyn RunInput) -> Outcome<&mut TrackLot> {
         .ok_or_else(|| "the input of a lot of steps".into())
 }
 
-#[test]
-fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
+/// What runs around a lot of a test, off the count: the versions of the settings its node 1
+/// applies, made before it, given back after it.
+type AroundLot<'a> = dyn FnMut(&mut TrackLot, TickIndex) -> Outcome + 'a;
+
+/// Plays lots of `ticks` steps of `systems` in `world`, with `template`, and asserts that the
+/// lots after the first two allocate nothing; `before` runs before each lot, `after` after
+/// it, both off the count. The lot comes back.
+fn counted_lots(
+    world: World,
+    template: StepTemplate,
+    systems: &[StepSystem],
+    before: &mut AroundLot<'_>,
+    after: &mut AroundLot<'_>,
+) -> Outcome<Box<dyn RunInput>> {
     let (scheduler, mut me, port, keep) = scheduler()?;
-    let mut world = world(1_000)?;
-    let systems = [StepSystem {
-        decl: &LOOK,
-        presence: None,
-    }];
-    let compiled = StepTemplate::ordinary()
-        .assemble(&world, &systems)?
+    let mut world = world;
+    let compiled = template
+        .assemble(&StepTarget::of(&world), systems)?
         .compile(&scheduler, None)?;
     let bound = compiled
         .bind(&mut world)
@@ -201,6 +225,7 @@ fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
     // Warm: the first lots reserve what they keep; the next allocate nothing.
     for round in 0..4 {
         arm(&mut *input, first, ticks)?;
+        before(lot_in(&mut *input)?, first)?;
         let mut back = None;
         let counted = allocation_counter::measure(|| {
             back = Some(play(&mut me, port, &keep, slot, base, input));
@@ -214,12 +239,10 @@ fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
         assert_eq!(back.report.steps + 1, ticks);
         base = back.report.version_base_end;
         input = back.input;
+        after(lot_in(&mut *input)?, first)?;
         first = TickIndex(first.0 + u64::from(ticks));
         if round >= 2 {
-            assert_eq!(
-                counted.count_total, 0,
-                "a lot of steps where nothing changes"
-            );
+            assert_eq!(counted.count_total, 0, "a lot of steps, round {round}");
         }
     }
     let lot = lot_in(&mut *input)?;
@@ -229,5 +252,279 @@ fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
     assert_eq!(clock.tick, TickIndex(first.0 - 1));
     assert_eq!(lot.plan.ticks, 0);
     scheduler.release_graph_slot(slot)?;
+    Ok(input)
+}
+
+/// Nothing to do around a lot.
+fn nothing(_: &mut TrackLot, _: TickIndex) -> Outcome {
+    Ok(())
+}
+
+#[test]
+fn steps_where_nothing_changes_allocate_nothing() -> Outcome {
+    let systems = [StepSystem {
+        decl: &LOOK,
+        presence: None,
+    }];
+    counted_lots(
+        world(1_000)?,
+        StepTemplate::ordinary(),
+        &systems,
+        &mut nothing,
+        &mut nothing,
+    )?;
+    Ok(())
+}
+
+/// Serves the marks due at this step, in a family of one step in four.
+#[system(module = "frame_test", family = "frame_test_crowd")]
+fn crowd(quota: StepQuota<'_>, mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    let mut served = 0;
+    marks.for_each_chunk(|view| {
+        for &entity in view.entities() {
+            served += u32::from(quota.is_due(entity));
+        }
+    })?;
+    quota.served(served);
+    Ok(())
+}
+
+/// Two passes of a family of sub-steps.
+#[system(module = "frame_test", family = "frame_test_solve")]
+fn solve(quota: StepQuota<'_>) {
+    quota.served(quota.units().min(quota.passes()));
+}
+
+/// The families of the tests: one step in four, and two sub-steps.
+fn test_families() -> Outcome<Families> {
+    let mut families = Families::new();
+    families.declare(SystemFamily {
+        name: NameKey::new("frame_test_crowd")?,
+        cadence: FamilyCadence::OneIn(NonZeroU32::MIN.saturating_add(3)),
+        default_budget_permille: 100,
+        passes: None,
+    })?;
+    families.declare(SystemFamily {
+        name: NameKey::new("frame_test_solve")?,
+        cadence: FamilyCadence::SubSteps(NonZeroU32::MIN.saturating_add(1)),
+        default_budget_permille: 100,
+        passes: None,
+    })?;
+    Ok(families)
+}
+
+/// The settings of the tests, `frame.family.*`, which make a version per lot.
+struct Versions {
+    registry: SettingsRegistry,
+    batch: SettingsBatch,
+    out: VersionOut,
+    made: u64,
+}
+
+impl Versions {
+    fn new() -> Outcome<Self> {
+        let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        builder.add_set(FRAME_MODULE, FrameFamilySettings::DECL)?;
+        let (registry, _) = builder.freeze().map_err(|error| error.to_string())?;
+        Ok(Self {
+            registry,
+            batch: SettingsBatch::new(),
+            out: VersionOut::new(),
+            made: 0,
+        })
+    }
+
+    /// The copies of the world of `track`.
+    fn born(&mut self, world: &mut World, track: TrackId) -> Outcome {
+        let copies = self
+            .registry
+            .track_born(track, Some(NameKey::new("crowd")?), None);
+        world.install_settings(copies)?;
+        Ok(())
+    }
+
+    /// A new value of `frame.family.quota_weight` in the file of the project: the buffer of
+    /// `track`.
+    fn next(&mut self, track: TrackId) -> Outcome<TrackDelta> {
+        self.made += 1;
+        let weight = if self.made.is_multiple_of(2) {
+            0.25
+        } else {
+            0.5
+        };
+        let mut file = ParsedSettingsFile::new(FileOrigin {
+            layer: FileLayer::Project,
+            path: Box::from("settings/project.toml"),
+            content: ContentHash::of(&self.made.to_le_bytes()),
+        });
+        file.push_value(
+            self.registry.decl_index(),
+            "frame.family.quota_weight",
+            EntryValue::Value(SettingValue::Float(weight)),
+            FilePosition { line: 1, column: 1 },
+        );
+        let prepared = prepare_source(&SourceSnapshot::default(), file);
+        self.batch
+            .push(self.made, SettingsEntry::SwapSource(Box::new(prepared)));
+        let mut version = self
+            .registry
+            .apply_batch(&mut self.batch, &mut self.out)
+            .ok_or("a version")?;
+        let delta = version
+            .take_delta(PublishTarget::Track(track))
+            .ok_or("a buffer for the track")?;
+        self.batch.give_back_version(version);
+        Ok(delta)
+    }
+}
+
+#[test]
+fn families_and_versions_applied_allocate_nothing() -> Outcome {
+    let systems = [
+        StepSystem {
+            decl: &CROWD,
+            presence: None,
+        },
+        StepSystem {
+            decl: &SOLVE,
+            presence: None,
+        },
+    ];
+    let track = TrackId::from_raw(0);
+    let mut world = world(1_000)?;
+    let versions = core::cell::RefCell::new(Versions::new()?);
+    versions.borrow_mut().born(&mut world, track)?;
+    let template = StepTemplate::ordinary().with_families(test_families()?);
+    // Each lot applies a version at its first step, made off the count, and gives the buffer
+    // back after it.
+    let mut before = |lot: &mut TrackLot, first: TickIndex| -> Outcome {
+        let delta = versions.borrow_mut().next(track)?;
+        lot.queue.push_settings(delta, first);
+        Ok(())
+    };
+    let mut after = |lot: &mut TrackLot, _: TickIndex| -> Outcome {
+        let mut back = 0;
+        while let Some(delta) = lot.returns.pop() {
+            versions.borrow_mut().batch.give_back(delta);
+            back += 1;
+        }
+        assert_eq!(back, 1, "the version applied goes back");
+        Ok(())
+    };
+    let mut input = counted_lots(world, template, &systems, &mut before, &mut after)?;
+    let lot = lot_in(&mut *input)?;
+    let steps = lot.world.resource::<FamilySteps>()?;
+    // The fourth version, read by node 1.
+    assert_eq!(steps.quota_weight(), 0.25);
+    assert_eq!(steps.passes("frame_test_solve"), Some(2));
+    Ok(())
+}
+
+#[test]
+fn step_graph_compiles_for_a_reserved_world() -> Outcome {
+    let (scheduler, _me, _port, _keep) = scheduler()?;
+    let existing = world(0)?;
+    let types = existing.types().clone();
+    let reserved = WorldId::reserve();
+    // Compiled before the world is made: its identity reserved, its types, its mode.
+    let target = StepTarget {
+        world: reserved.id(),
+        types: &types,
+        authority: AuthorityCheck::Off,
+    };
+    let systems = [StepSystem {
+        decl: &LOOK,
+        presence: None,
+    }];
+    let compiled = StepTemplate::ordinary()
+        .assemble(&target, &systems)?
+        .compile(&scheduler, None)?;
+    // A world of another identity refuses the graph.
+    let mut other = world(0)?;
+    let refused = match compiled.bind(&mut other) {
+        Ok(_) => return Err("a world of another identity took the graph".into()),
+        Err(refused) => refused,
+    };
+    // The world made then, of the identity reserved, takes it.
+    let mut born = World::with_reserved_id(reserved, &types, &test_rules())?;
+    if let Err(refused) = refused.step.bind(&mut born) {
+        return Err(refused.error.to_string().into());
+    }
+    Ok(())
+}
+
+/// Writes the marks, in a family of two passes.
+#[system(module = "frame_test", family = "frame_test_solve")]
+fn push(mut marks: Query<'_, &mut Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[test]
+fn written_in_same_for_every_node_and_for_nodes_run() -> Outcome {
+    let systems = [
+        StepSystem {
+            decl: &LOOK,
+            presence: None,
+        },
+        StepSystem {
+            decl: &PUSH,
+            presence: None,
+        },
+    ];
+    let probe = world(1)?;
+    let graph = StepTemplate::ordinary()
+        .with_families(test_families()?)
+        .assemble(&StepTarget::of(&probe), &systems)?;
+    let count = u32::try_from(graph.spec().nodes.len())?;
+    let place = |name: &str, nth: usize| {
+        graph
+            .spec()
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, node)| node.name == name)
+            .nth(nth)
+            .and_then(|(at, _)| u32::try_from(at).ok().map(NodeRank))
+    };
+    let first_pass = place("frame_test.push", 0).ok_or("the first pass")?;
+    let second_pass = place("frame_test.push", 1).ok_or("the second pass")?;
+    let written = graph.written_nodes();
+    // Every node, but the second pass, whose writes are those of the first.
+    assert_eq!(written.len(), usize::try_from(count - 1)?);
+    assert!(written.contains(first_pass));
+    assert!(!written.contains(second_pass));
+    let mut ran = NodeSet::for_graph(STEP_GRAPH, count);
+    for rank in 0..count {
+        ran.insert(NodeRank(rank));
+    }
+    // A step where a pass writes, or where none does: the summary over the nodes of the
+    // template says what the summary over every node that ran says.
+    for writer in [None, Some(first_pass), Some(second_pass)] {
+        let mut said = Vec::new();
+        for set in [written, &ran] {
+            let mut world = world(1)?;
+            // The same graph, assembled for this world.
+            let mine = StepTemplate::ordinary()
+                .with_families(test_families()?)
+                .assemble(&StepTarget::of(&world), &systems)?;
+            world.prepare_systems(STEP_GRAPH, mine.systems())?;
+            let start = world.version().0 + 1;
+            let step = VersionRange {
+                start: WorldVersion(start),
+                end: WorldVersion(start + u64::from(count)),
+            };
+            world.open_step(step)?;
+            if let Some(rank) = writer {
+                world.enter_node(WorldVersion(start + u64::from(rank.0)))?;
+                let mut state = QueryState::<&mut Mark>::new(world.types())?;
+                let since = world.version();
+                world
+                    .query(&mut state, since)?
+                    .for_each(|mut mark| mark.value += 1)?;
+            }
+            said.push(world.written_in(step, set));
+        }
+        assert_eq!(said, vec![writer.is_some(); 2], "writer {writer:?}");
+    }
     Ok(())
 }

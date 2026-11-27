@@ -44,27 +44,28 @@ pub enum PublishPolicy {
 
 /// A variant of the template, chosen when the graph is compiled: the source of the actions of
 /// node 1, the nodes beside the publication, whether the closing node decides the sleep of
-/// the track, and when the step publishes.
-#[derive(Default)]
+/// the track, and when the step publishes. Its default is the ordinary step.
 pub struct StepVariant {
     /// The source of the actions of node 1.
     pub actions: ActionSource,
     /// The nodes beside the publication.
     pub side_nodes: SideNodes,
     /// Whether the closing node decides the sleep of the track: false for a burst, whose
-    /// steps replay what was already decided.
+    /// steps replay what was already decided. Read by the decision of the sleep, frame-L5's.
     pub sleep_decided: bool,
-    /// When the step publishes.
+    /// When the step publishes. Read by the publication of the template, frame-L4's.
     pub publish: PublishPolicy,
 }
 
-impl StepVariant {
-    /// The ordinary step: the surfaces, no side node, the sleep decided, a publication at
-    /// each step.
-    pub fn ordinary() -> Self {
+impl Default for StepVariant {
+    /// The ordinary step: the surfaces, no side node, the sleep decided, a publication at each
+    /// step.
+    fn default() -> Self {
         Self {
+            actions: ActionSource::Surfaces,
+            side_nodes: SideNodes::default(),
             sleep_decided: true,
-            ..Self::default()
+            publish: PublishPolicy::EveryStep,
         }
     }
 }

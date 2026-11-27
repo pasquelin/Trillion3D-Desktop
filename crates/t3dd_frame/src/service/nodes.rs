@@ -113,7 +113,8 @@ impl ExclusiveTask for SettingsPublication {
 }
 
 /// Node S5, the trim: what the settings service released is freed, off the frame of the
-/// track's steps.
+/// track's steps. The trim of the world, when the demand asks it, is not called yet (see the
+/// module).
 pub(crate) struct ServiceTrim;
 
 impl ExclusiveTask for ServiceTrim {

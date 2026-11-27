@@ -3,15 +3,17 @@
 //! the step opens, the step a failed run leaves, and the systems of a module absent.
 
 use t3dd_base::{Nanos, TickIndex};
+use t3dd_ecs::query::{QueryState, RowsChanged};
+use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, World, system};
 use t3dd_frame::conductor::FrameSettings;
-use t3dd_frame::step::{SideNodes, StepVariant, codes, place_step_hooks};
+use t3dd_frame::step::{SideNodes, StepVariant, codes};
 use t3dd_frame::track::TrackState;
 use t3dd_settings::{FieldIndex, PublishTarget, SettingValue};
 use t3dd_tasks::{ExclusiveOutcome, ModulePresence, NodeKind, NodeSpec};
 
 use super::trial::{
-    BREAK, BREAKER, BROKE, FIRST, SECOND, SENDER, STRAY, THIRD, add_track, assemble, core, order,
-    ran, trial_world,
+    BREAK, BREAKER, BROKE, FIRST, Mark, SECOND, SENDER, STRAY, THIRD, add_track, assemble, core,
+    order, ran, trial_world,
 };
 use crate::l2_common::settings::{TRIAL_TRACK_SET, TrialSettings};
 use crate::l2_common::{Excl, MODULE, Rig, STEP_120, locked, wait_for, within};
@@ -27,16 +29,16 @@ fn step_order_is_fixed() {
         let systems = [core(&FIRST), core(&SECOND), core(&THIRD)];
         let a = trial_world();
         let b = trial_world();
-        let first = names(&assemble(&a, &systems, StepVariant::ordinary()));
+        let first = names(&assemble(&a, &systems, StepVariant::default()));
         // The same systems give the same graph in another world, and in another order.
         let reversed = [core(&THIRD), core(&SECOND), core(&FIRST)];
         assert_eq!(
             first,
-            names(&assemble(&b, &reversed, StepVariant::ordinary()))
+            names(&assemble(&b, &reversed, StepVariant::default()))
         );
         let at = |name: &str| first.iter().position(|node| *node == name);
         assert_eq!(first.first().copied(), Some("frame.step.boundary"));
-        assert_eq!(first.last().copied(), Some("frame.step.balance"));
+        assert_eq!(first.last().copied(), Some("frame.step.close"));
         // The phases in their order; a constraint of order inside the phase.
         assert!(at("trial.second") < at("trial.first"));
         assert!(at("trial.first") < at("ecs.apply.simulate.plan"));
@@ -44,7 +46,6 @@ fn step_order_is_fixed() {
         assert!(at("trial.third") < at("ecs.apply.react.plan"));
         // Played: the same order at each step of each lot.
         let mut rig = Rig::new(2, &FrameSettings::default());
-        assert!(place_step_hooks(&mut rig.conductor));
         let (_, world) = add_track(&mut rig, "l3.order", &systems, false);
         let start = rig.conductor.time();
         for step in 0..3 {
@@ -60,11 +61,11 @@ fn step_order_is_fixed() {
 fn send_phase_has_no_node_without_net() {
     within(|| {
         let world = trial_world();
-        let without = assemble(&world, &[core(&SECOND)], StepVariant::ordinary());
+        let without = assemble(&world, &[core(&SECOND)], StepVariant::default());
         let with = assemble(
             &world,
             &[core(&SECOND), core(&SENDER)],
-            StepVariant::ordinary(),
+            StepVariant::default(),
         );
         // Without a system that sends, the phase has no node: one node less, and nothing
         // between the reactions' point of application and the closing node.
@@ -78,7 +79,8 @@ fn send_phase_has_no_node_without_net() {
             .position(|name| *name == "ecs.apply.react.entities");
         assert_eq!(react_end, Some(without_names.len() - 2));
         // A phase the template does not have is refused, with its code.
-        let refused = t3dd_frame::step::StepTemplate::ordinary().assemble(&world, &[core(&STRAY)]);
+        let refused = t3dd_frame::step::StepTemplate::ordinary()
+            .assemble(&t3dd_frame::step::StepTarget::of(&world), &[core(&STRAY)]);
         assert!(matches!(refused, Err(error) if error.code == codes::UNKNOWN_PHASE));
     });
 }
@@ -88,7 +90,7 @@ fn hooks_cost_nothing_when_empty() {
     within(|| {
         let world = trial_world();
         let systems = [core(&FIRST), core(&SECOND), core(&THIRD)];
-        let ordinary = names(&assemble(&world, &systems, StepVariant::ordinary()));
+        let ordinary = names(&assemble(&world, &systems, StepVariant::default()));
         // The graph of no variant is the graph of the template, node for node: two nodes of
         // its own, the systems, the two points of application; no node for a hook.
         let empty = names(&assemble(&world, &systems, StepVariant::default()));
@@ -108,7 +110,7 @@ fn hooks_cost_nothing_when_empty() {
         );
         let variant = StepVariant {
             side_nodes: SideNodes(vec![side]),
-            ..StepVariant::ordinary()
+            ..StepVariant::default()
         };
         let sided = names(&assemble(&world, &systems, variant));
         assert_eq!(sided.len(), ordinary.len() + 1);
@@ -120,7 +122,6 @@ fn hooks_cost_nothing_when_empty() {
 fn paused_run_never_opens_step() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
-        assert!(place_step_hooks(&mut rig.conductor));
         let (track, world) = add_track(&mut rig, "l3.paused", &[core(&SECOND)], true);
         let mut settings = TrialSettings::new();
         let copies = settings.track_born(track, "paused");
@@ -165,9 +166,6 @@ fn paused_run_never_opens_step() {
 fn failed_step_closed_before_world_returns() {
     within(|| {
         let mut rig = Rig::new(2, &FrameSettings::default());
-        assert!(place_step_hooks(&mut rig.conductor));
-        // A second placing is refused: the hook of the lots of steps is placed once.
-        assert!(!place_step_hooks(&mut rig.conductor));
         let (track, world) = add_track(&mut rig, "l3.failed", &[core(&BREAKER)], false);
         locked(&BREAK).push(world);
         let start = rig.conductor.time();
@@ -199,15 +197,14 @@ fn disabled_module_has_no_node() {
         let with = names(&assemble(
             &world,
             &[core(&SECOND), core(&THIRD)],
-            StepVariant::ordinary(),
+            StepVariant::default(),
         ));
-        let without = names(&assemble(&world, &[core(&SECOND)], StepVariant::ordinary()));
+        let without = names(&assemble(&world, &[core(&SECOND)], StepVariant::default()));
         assert!(with.contains(&"trial.third"));
         assert!(!without.contains(&"trial.third"));
         assert_eq!(with.len(), without.len() + 1);
         // A module stopped in a running graph: its node ends on the spot, never runs.
         let mut rig = Rig::new(2, &FrameSettings::default());
-        assert!(place_step_hooks(&mut rig.conductor));
         let stopped = ModulePresence::new_absent();
         let systems = [
             core(&SECOND),
@@ -226,5 +223,108 @@ fn disabled_module_has_no_node() {
         stopped.set_present();
         rig.settle(Nanos(start.0 + 2 * STEP_120));
         assert_eq!(ran(world, "trial.third"), vec![2]);
+    });
+}
+
+/// While set, `trial.toucher` writes every mark once, then clears it.
+static TOUCH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// While set, `trial.fail_once` fails its step once, then clears it.
+static FAIL: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The rows changed `trial.seer` saw, at each of its runs.
+static SEEN_CHANGED: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+/// Writes every mark, once, when `TOUCH` is set.
+#[system(module = "trial", exclusive)]
+fn toucher(world: &mut World) -> Result<(), EcsError> {
+    if !TOUCH.swap(false, core::sync::atomic::Ordering::AcqRel) {
+        return Ok(());
+    }
+    let mut state = QueryState::<&mut Mark>::new(world.types())?;
+    let since = world.version();
+    world
+        .query(&mut state, since)?
+        .for_each(|mut mark| mark.value += 1)
+}
+
+/// Counts the marks changed since its last run: what a reader of changes keeps between steps.
+#[system(module = "trial", phase = "send")]
+fn seer(mut marks: Query<'_, &Mark, RowsChanged<Mark>>) -> Result<(), EcsError> {
+    let mut changed = 0;
+    marks.for_each(|_| changed += 1)?;
+    locked(&SEEN_CHANGED).push(changed);
+    Ok(())
+}
+
+/// Fails its step once when `FAIL` is set: after the last point of application.
+#[system(module = "trial", exclusive, phase = "send", after = "trial.seer")]
+fn fail_once(_world: &mut World) -> Result<(), EcsError> {
+    if FAIL.swap(false, core::sync::atomic::Ordering::AcqRel) {
+        return Err(EcsError::Full);
+    }
+    Ok(())
+}
+
+#[test]
+fn failed_step_gives_systems_back_their_state() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let systems = [core(&TOUCHER), core(&SEER), core(&FAIL_ONCE)];
+        let (track, _) = add_track(&mut rig, "l3.given_back", &systems, false);
+        let Some(lot) = rig.conductor.track_lot(track) else {
+            panic!("the track is home");
+        };
+        for value in 0..3 {
+            let made = lot
+                .world
+                .create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })]));
+            assert!(made.is_ok());
+        }
+        let start = rig.conductor.time();
+        // Step 0: the first run of the reader starts its cursor, nothing changed since.
+        rig.settle(start);
+        // Step 1: the marks written are seen, then the step fails after the last point of
+        // application.
+        TOUCH.store(true, core::sync::atomic::Ordering::Release);
+        FAIL.store(true, core::sync::atomic::Ordering::Release);
+        let next = Nanos(start.0 + STEP_120);
+        rig.settle(next);
+        assert!(matches!(
+            rig.conductor.tracks().get(track).map(|sim| sim.state),
+            Some(TrackState::Paused { .. })
+        ));
+        // Step 1 again: the reader of changes took back its state of before its plan, and sees
+        // the changes of the step left again.
+        if let Some(sim) = rig.conductor.tracks_mut().get_mut(track) {
+            sim.resume(next);
+        }
+        rig.settle(next);
+        assert_eq!(locked(&SEEN_CHANGED).clone(), vec![0, 3, 3]);
+        assert_eq!(rig.conductor.track_steps(track), Some(2));
+    });
+}
+
+/// Must run after a reaction, from the simulation: an order the phases contradict.
+#[system(module = "trial", exclusive, after = "trial.third")]
+fn early(_world: &mut World) -> Result<(), EcsError> {
+    Ok(())
+}
+
+#[test]
+fn order_across_phases_that_cannot_hold_is_refused() {
+    within(|| {
+        let world = trial_world();
+        let refused = t3dd_frame::step::StepTemplate::ordinary().assemble(
+            &t3dd_frame::step::StepTarget::of(&world),
+            &[core(&THIRD), core(&EARLY)],
+        );
+        assert!(matches!(refused, Err(error) if error.code == codes::ORDER_CYCLE));
+        // After a system of an earlier phase: the order of the phases holds it.
+        let held = t3dd_frame::step::StepTemplate::ordinary().assemble(
+            &t3dd_frame::step::StepTarget::of(&world),
+            &[core(&FIRST), core(&SECOND), core(&THIRD)],
+        );
+        assert!(held.is_ok());
     });
 }

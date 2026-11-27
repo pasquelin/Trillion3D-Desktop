@@ -23,6 +23,7 @@ use super::port::LotKind;
 use super::service::ServiceBundle;
 use crate::clock::{LotPlan, RateAnchor, SimStep};
 use crate::ring::FrameSlot;
+use crate::service::ServiceHook;
 use crate::track::DatedQueue;
 
 /// What the last step of a lot says of the track's sleep (§3.10), read by the conductor when
@@ -173,6 +174,12 @@ pub struct MainServiceLoad {
     pub first_unplanned: Vec<(TrackId, TickIndex)>,
     /// The deadline of the settings service, written at node S6.
     pub due: ServiceDue,
+    /// The hook of the service lot (frame-L3): the swap of the game code, between two steps.
+    pub hook: Option<ServiceHook>,
+    /// The swaps of the game code the hook ran (read by `frame.status`, frame-L6).
+    pub swaps: u64,
+    /// The swaps whose pause or photo passed its cap (read by `frame.status`, frame-L6).
+    pub swaps_overran: u64,
 }
 
 impl MainServiceLoad {
@@ -185,6 +192,9 @@ impl MainServiceLoad {
             returned: Vec::with_capacity(owners),
             first_unplanned: Vec::with_capacity(owners),
             due: ServiceDue(None),
+            hook: None,
+            swaps: 0,
+            swaps_overran: 0,
         }
     }
 
