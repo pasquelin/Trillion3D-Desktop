@@ -1,13 +1,17 @@
 # Following the engine from an AI agent (MCP resources)
 
-An AI agent connected to the engine over MCP (`t3dd mcp`, or a host that serves MCP on its own
-standard input and output) reaches every command as a tool. It can also **follow what happens
-in the engine** without asking again and again: each topic of events is a resource the agent
-lists, reads, and subscribes to; the server tells the agent when the resource changed, and the
-agent reads it again.
+An AI agent connected to the engine over MCP, on the standard input and output of the server,
+reaches the commands of the engine as tools; in the mode `search` of `mcp.exposure`, the
+default, through three meta-tools: `command.search` finds a command, `command.describe` gives
+its schema, `command.call` calls it. It can also **follow what happens in the engine** without
+asking again and again: each topic of events is a resource the agent lists, reads, and
+subscribes to; the server tells the agent when the resource has something new, and the agent
+reads it again.
 
 Both revisions of MCP are served, `2026-07-28` and `2025-11-25`, by both servers (the one on
-`rmcp` and the minimal one of the engine), with the same messages.
+`rmcp` and the minimal one of the engine), with the same messages. Each revision has its one
+way to subscribe: `subscriptions/listen` at `2026-07-28`, `resources/subscribe` at
+`2025-11-25`; the method of the other revision is refused (`-32601`).
 
 ## The resources
 
@@ -33,8 +37,8 @@ A resource that is not a topic is refused with `-32602` at `2026-07-28` and `-32
 `2025-11-25`; the server never answers it with empty contents.
 
 At `2026-07-28`, every result carries `resultType`, `ttlMs` and `cacheScope`: the lists last
-`mcp.list_ttl_ms`, a read of a topic `mcp.event_read_ttl_ms` (0 by default: a page of events is
-not worth keeping, the topic changes at each event). At `2025-11-25`, none of the three.
+`mcp.list_ttl_ms`, a read of a topic `mcp.event_read_ttl_ms` (by default, a page of events is
+not kept: the topic changes at each event). At `2025-11-25`, none of the three.
 
 ## Subscribing at 2026-07-28
 
@@ -75,8 +79,8 @@ server keeps nothing.
 
 Over HTTP, which this server serves one exchange at a time, the three methods of a stream,
 `subscriptions/listen`, `resources/subscribe` and `resources/unsubscribe`, are refused
-(`-32601`), and `server/discover` announces neither `subscribe` nor `listChanged` for the
-resources: they are listed and read only.
+(`-32601`), and neither `initialize` nor `server/discover` announces `subscribe` or
+`listChanged` for the resources: they are listed and read only.
 
 ## Subscribing at 2025-11-25
 
@@ -84,6 +88,9 @@ After `initialize`, `resources/subscribe` with the `uri` subscribes to one resou
 `resources/unsubscribe` ends that subscription; both answer `{}`. Subscribing twice to the same
 resource changes nothing. The notification `notifications/resources/updated` carries the `uri`
 alone, with the same rule: one waits per resource until you read it.
+
+All the `resources/subscribe` of a connection make **one** subscription together: they count
+for one in `mcp.open_subscriptions`, and their resources share `mcp.subscription_uris`.
 
 ## How the server watches
 
@@ -98,26 +105,36 @@ watch. A client that only listens to its stream, and sends nothing, is told with
 `mcp.event_watch_ms` of an event.
 
 At rest, the watch costs one call of the host per period and per connection that has a
-subscription; nothing without a subscription.
+subscription; nothing without a subscription. It ends with its connection.
 
-A change of the list of resources or tools is told when the server reads the catalogue again:
-at your next request, or after a read that watches. At `2026-07-28` it goes only on a stream
-that asked it (`resourcesListChanged`, `toolsListChanged`), after its acknowledgment, never
-outside a stream; at `2025-11-25`, `notifications/tools/list_changed` and
-`notifications/resources/list_changed` go on the connection.
+When the catalogue of the host changes (a module reloaded), the events may be numbered from
+the start again: every subscription is watched again from the start of the new numbering, at
+the price of one notification of more at most. A topic the catalogue no longer has is no
+longer watched, and the other topics of the connection are still told.
+
+A change of the list of resources or tools is told when the server reads the catalogue again,
+at your next request or after a read that watches; it is never lost. At `2026-07-28` it goes
+only on a stream that asked it (`resourcesListChanged`, `toolsListChanged`), after its
+acknowledgment, never outside a stream; at `2025-11-25`, `notifications/tools/list_changed`
+and `notifications/resources/list_changed` go on the connection, before the answer of your
+next request.
 
 ## Settings
 
-| Setting | Default | What it does |
-|---------|---------|--------------|
-| `mcp.event_read_ttl_ms` | 0 | how long a read of a topic stays fresh (`ttlMs`) |
-| `mcp.event_watch_ms` | 1000 | the period of the watch: how long one read that watches waits for an event, and the least time between two reads when nothing comes |
-| `mcp.open_subscriptions` | 16 | the subscriptions a connection holds open at once; one more is refused |
-| `mcp.subscription_uris` | 64 | the resources one subscription names; more are refused |
+Set by the user.
+
+| Setting | Default | Bounds | What it does |
+|---------|---------|--------|--------------|
+| `mcp.event_read_ttl_ms` | 0 | 0 to 86400000 | how long a read of a topic stays fresh (`ttlMs`), in milliseconds |
+| `mcp.event_watch_ms` | 1000 | 10 to 60000 | the period of the watch, in milliseconds: how long one read that watches waits for an event, and the least time between two reads when nothing comes |
+| `mcp.open_subscriptions` | 16 | 1 to 256 | the subscriptions a connection holds open at once (all its `resources/subscribe` count for one); one more is refused |
+| `mcp.subscription_uris` | 64 | 1 to 4096 | the resources one subscription names; more are refused |
 
 A refusal past a bound is the error `-32602`, whose `data` names the code
 `command.limit_exceeded`, the setting and its value. These settings, like `mcp.exposure`,
 `mcp.pinned`, `mcp.domains`, `mcp.list_page_size`, `mcp.list_ttl_ms` and `mcp.text_mirror`,
-take effect while the session stays open. A new value of the first four makes a new list of
-tools: it is told changed (`notifications/tools/list_changed`, as above), and a cursor of the
-list before is refused (`-32602`): list again from the start.
+take effect while the session stays open. A new value of `mcp.exposure`, `mcp.pinned`,
+`mcp.domains` or `mcp.list_page_size` makes a new list of tools: it is told changed
+(`notifications/tools/list_changed`, as above), and a cursor of the list before is refused
+(`-32602`): list again from the start. A new `mcp.list_page_size` makes a new list of resources
+too; the other three leave it as it was, its cursors still good.

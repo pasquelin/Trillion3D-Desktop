@@ -10,6 +10,7 @@
 
 mod common;
 
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 #[cfg(feature = "rmcp")]
 use std::thread::ThreadId;
@@ -19,7 +20,7 @@ use common::{
     FACT_WAIT, MODULES, Outcome, PLANT_NAME, RegistryHost, Served, Step, answer_of, answer_to,
     approve_every_waiting, bytes_then_closed, cancel, catalogue_of, done, every_tool, input_of,
     least_unsigned, lines_of, meta_latest, plan_b_exchange, registry, request, session,
-    session_unwaited, steps, written_bytes, written_then_closed,
+    session_unwaited, steps, unsigned_bounds, written_bytes, written_then_closed,
 };
 use serde_json::{Value, json};
 use t3dd_command::{envelope_schema, grammar::domain_of};
@@ -364,11 +365,13 @@ fn a_changed_list_is_told_even_when_the_call_fails() -> Outcome {
                     json!({"name": "session.info", "arguments": {}, "requestState": "forged",
                            "_meta": meta_latest()}),
                 )),
+                Step::Send(request(6, "ping", json!({}))),
             ],
         )?;
         assert_eq!(answer_of(&lines[4])?["error"]["code"], -32602, "{served:?}");
-        let told = notices(&lines, "notifications/tools/list_changed");
-        assert_eq!(told.len(), 1, "{served:?}: {told:?}");
+        // Told as the call that fails is served: before the answer of the request after it.
+        let told = notices(&lines[..=5], "notifications/tools/list_changed");
+        assert_eq!(told.len(), 1, "{served:?}: {lines:?}");
         assert_eq!(
             stream_of(told[0]),
             5,
@@ -2402,6 +2405,8 @@ fn calls_that_find_the_pages_stale_together_read_the_catalogue_once() -> Outcome
 const FINISHED: &str = "job.finished";
 /// Another topic of events of the foundation.
 const PROGRESS: &str = "job.progress";
+/// A topic of events of the module `weather`, gone once the module is.
+const CLOUDS: &str = "weather.cloud.formed";
 /// The number of another reader of the topics in the engine (the interface): with it, the
 /// topics of the tests keep their events.
 const OTHER_READER: u32 = 999;
@@ -2411,21 +2416,28 @@ fn uri(topic: &str) -> String {
     format!("t3dd://events/{topic}")
 }
 
+/// Something the host of the tests does in the middle of a call; its failure is kept.
+type HostWork = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
 /// What a host of the tests of the events shares with the test: the one sorter of its
-/// registry, the publications, which wake a read that waits, the reads that asked to wait, and
-/// what the test does at the first read of the level of topics.
+/// registry, the publications, which wake a read that waits, the reads that watch, the
+/// listings of the topics, and what the test does at the first read of the level of topics.
 #[derive(Default)]
 struct Published {
     sorter: Mutex<Option<t3dd_command::EventSorter>>,
     count: Mutex<u64>,
     woken: Condvar,
-    /// The reads of events that asked to wait, the reads that watch: when each came, and its
-    /// topics.
+    /// The reads that watch (those that say how long they may wait, a client's read never
+    /// does): when each came, and its topics.
     watched: Mutex<Vec<(Instant, Vec<String>)>>,
     /// One more read that watches came.
     watched_more: Condvar,
+    /// The calls of `event.list_topics`.
+    topics_listed: AtomicUsize,
     /// Done at the first read of the level of topics (`newest`), before it is answered.
-    at_first_level: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    at_first_level: Mutex<Option<HostWork>>,
+    /// Why that work failed, when it did.
+    failed: Mutex<Option<String>>,
 }
 
 /// How a host of the tests answers a read of events that asks to wait.
@@ -2465,28 +2477,48 @@ impl EventHost {
         settings: &McpSettings,
         waits: Waits,
     ) -> Result<(McpServer, Self), Box<dyn std::error::Error>> {
-        let inner = RegistryHost::new(registry(present, None)?, settings);
-        let published = Arc::new(Published::default());
-        {
-            let held = inner.held();
-            let topics: Vec<t3dd_command::TopicId> = [FINISHED, PROGRESS]
-                .iter()
-                .filter_map(|name| held.registry.topic(name))
-                .collect();
-            held.registry
-                .subscribe(t3dd_command::SourceId::live(OTHER_READER), &topics)
-                .ok_or("another reader of the topics")?;
-            *lock(&published.sorter) = held.registry.event_sorter();
-        }
         let host = Self {
-            inner,
-            published,
+            inner: RegistryHost::new(registry(present, None)?, settings),
+            published: Arc::default(),
             waits,
         };
+        host.keep_topics()?;
         Ok((
             McpServer::new(Box::new(host.clone()), settings.clone()),
             host,
         ))
+    }
+
+    /// Makes the topics of the tests that its registry has keep their events (another reader
+    /// of them), and takes the sorter of that registry.
+    fn keep_topics(&self) -> Result<(), String> {
+        let held = self.inner.held();
+        let topics: Vec<t3dd_command::TopicId> = [FINISHED, PROGRESS, CLOUDS]
+            .iter()
+            .filter_map(|name| held.registry.topic(name))
+            .collect();
+        held.registry
+            .subscribe(t3dd_command::SourceId::live(OTHER_READER), &topics)
+            .ok_or("another reader of the topics")?;
+        *lock(&self.published.sorter) = held.registry.event_sorter();
+        Ok(())
+    }
+
+    /// Reloads the registry as a hot reload does, with the foundation and `present`: a new
+    /// generation, its events numbered from the start; its topics kept as before.
+    fn reload(&self, present: &[&str]) -> Result<(), String> {
+        {
+            let mut held = self.inner.held();
+            held.registry =
+                registry(present, Some(&held.registry)).map_err(|error| error.to_string())?;
+        }
+        self.keep_topics()
+    }
+
+    /// A step that reloads the registry with the foundation and `present`.
+    fn step_reload(&self, present: &'static [&'static str]) -> Step {
+        let host = self.clone();
+        Step::Do(Box::new(move || host.reload(present)))
     }
 
     /// Publishes `count` events of `topic`, sorted: what a frame of the engine does.
@@ -2518,33 +2550,64 @@ impl EventHost {
         Step::Do(Box::new(move || host.publish(topic, count)))
     }
 
-    /// The reads that watched `topic` so far.
-    fn reads_of(&self, topic: &str) -> usize {
-        lock(&self.published.watched)
-            .iter()
-            .filter(|(_, topics)| topics.iter().any(|read| read == topic))
-            .count()
+    /// The reads that watched `topic` so far, or every one with `None`.
+    fn reads_of(&self, topic: Option<&str>) -> usize {
+        reads_of(&lock(&self.published.watched), topic)
     }
 
-    /// When each read that watched came, once `count` came (a fact, waited for at most
-    /// `FACT_WAIT`).
-    fn await_reads(&self, count: usize) -> Result<Vec<Instant>, String> {
+    /// When each read that watched came, once `count` of them read `topic` (every one with
+    /// `None`): a fact, waited for at most `FACT_WAIT`.
+    fn await_reads(&self, topic: Option<&str>, count: usize) -> Result<Vec<Instant>, String> {
         let watched = lock(&self.published.watched);
         let (watched, _timeout) = self
             .published
             .watched_more
-            .wait_timeout_while(watched, FACT_WAIT, |watched| watched.len() < count)
+            .wait_timeout_while(watched, FACT_WAIT, |watched| {
+                reads_of(watched, topic) < count
+            })
             .unwrap_or_else(PoisonError::into_inner);
-        if watched.len() < count {
-            return Err(format!("{} reads that watch, not {count}", watched.len()));
+        let seen = reads_of(&watched, topic);
+        if seen < count {
+            return Err(format!("{seen} reads that watch {topic:?}, not {count}"));
         }
         Ok(watched.iter().map(|(came, _)| *came).collect())
     }
 
-    /// Does `work` at the first read of the level of topics, before it is answered.
-    fn at_first_level(&self, work: impl FnOnce() + Send + 'static) {
+    /// A step that waits for `more` reads that watch `topic` after the step, the first of them
+    /// ended: a read that watches made after what the steps before did.
+    fn step_reads_after(&self, topic: &'static str, more: usize) -> Step {
+        let host = self.clone();
+        Step::Do(Box::new(move || {
+            let seen = host.reads_of(Some(topic));
+            host.await_reads(Some(topic), seen + more).map(drop)
+        }))
+    }
+
+    /// How many times the topics were listed (`event.list_topics`).
+    fn topics_listed(&self) -> usize {
+        self.published
+            .topics_listed
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Does `work` at the first read of the level of topics, before it is answered; its failure
+    /// is kept ([`EventHost::first_level_failed`]).
+    fn at_first_level(&self, work: impl FnOnce() -> Result<(), String> + Send + 'static) {
         *lock(&self.published.at_first_level) = Some(Box::new(work));
     }
+
+    /// Why the work done at the first read of the level failed, when it did.
+    fn first_level_failed(&self) -> Option<String> {
+        lock(&self.published.failed).clone()
+    }
+}
+
+/// Of the reads that watched, `watched`, how many read `topic` (every one with `None`).
+fn reads_of(watched: &[(Instant, Vec<String>)], topic: Option<&str>) -> usize {
+    watched
+        .iter()
+        .filter(|(_, topics)| topic.is_none_or(|topic| topics.iter().any(|read| read == topic)))
+        .count()
 }
 
 /// `mutex`, a poisoned lock taken as it is.
@@ -2562,17 +2625,25 @@ impl McpHost for EventHost {
     }
 
     fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+        if call.name == "event.list_topics" {
+            self.published
+                .topics_listed
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        }
         let mut args: Value = serde_json::from_str(call.args).unwrap_or_default();
-        if call.name == "event.read"
-            && args["newest"] == true
-            && let Some(work) = lock(&self.published.at_first_level).take()
-        {
-            work();
+        if call.name == "event.read" && args["newest"] == true {
+            let work = lock(&self.published.at_first_level).take();
+            if let Some(Err(failed)) = work.map(|work| work()) {
+                *lock(&self.published.failed) = Some(failed);
+            }
         }
-        let wait = args["wait_ms"].as_u64().unwrap_or_default();
-        if call.name != "event.read" || wait == 0 {
+        // A read that watches says how long it may wait, even 0; a read of a client never does.
+        let Some(wait) = args["wait_ms"]
+            .as_u64()
+            .filter(|_| call.name == "event.read")
+        else {
             return self.inner.call(call);
-        }
+        };
         {
             let topics = args["topics"]
                 .as_array()
@@ -2582,6 +2653,9 @@ impl McpHost for EventHost {
                 .collect();
             lock(&self.published.watched).push((Instant::now(), topics));
             self.published.watched_more.notify_all();
+        }
+        if wait == 0 {
+            return self.inner.call(call);
         }
         args["wait_ms"] = Value::from(0);
         let now = args.to_string();
@@ -2719,6 +2793,11 @@ fn events_listed_as_resources() -> Outcome {
             ]);
             let offset = usize::from(!latest);
             let lines = steps(served, server, script)?;
+            assert_eq!(
+                host.topics_listed(),
+                1,
+                "{served:?}: the topics listed once"
+            );
             let listed = answer_of(&lines[offset])?;
             let resource = listed_resource(listed, &uri(FINISHED))
                 .ok_or_else(|| format!("{served:?}: the resource of a topic: {listed}"))?;
@@ -2796,14 +2875,26 @@ fn resources_announced_and_subscribed_by_stream_alone() -> Outcome {
         request(1, "server/discover", json!({"_meta": meta_latest()})),
     )?;
     assert_eq!(discovered["result"]["capabilities"]["resources"], json!({}));
+    let initialized = reply(&mut server, initialize())?;
+    assert_eq!(
+        initialized["result"]["capabilities"]["resources"],
+        json!({}),
+        "{initialized}"
+    );
     let read = reply(&mut server, read_resource(2, &uri(FINISHED), true))?;
     assert_eq!(
         read["result"]["contents"][0]["uri"],
         uri(FINISHED),
         "{read}"
     );
-    let listened = reply(&mut server, listen(json!(3), &[uri(FINISHED)], json!({})))?;
-    assert_eq!(listened["error"]["code"], -32601, "{listened}");
+    for stream in [
+        listen(json!(3), &[uri(FINISHED)], json!({})),
+        on_resource(4, "resources/subscribe", &uri(FINISHED)),
+        on_resource(5, "resources/unsubscribe", &uri(FINISHED)),
+    ] {
+        let refused = reply(&mut server, stream)?;
+        assert_eq!(refused["error"]["code"], -32601, "{refused}");
+    }
     Ok(())
 }
 
@@ -2830,28 +2921,36 @@ fn resource_update_notified_on_both_revisions() -> Outcome {
         );
         assert_eq!(updated["params"]["uri"], uri(FINISHED));
         assert_eq!(stream_of(updated), 7, "{updated}");
-        // 2025-11-25: `resources/subscribe`, answered, then told.
+        // 2025-11-25: `resources/subscribe`, answered, then told; what its topic held before
+        // is no news to it: the first told is the other topic, published after.
         let (server, host) = EventHost::over(&[], &settings)?;
         let lines = steps(
             served,
             server,
             vec![
+                host.step_publish(FINISHED, 1),
                 Step::Send(initialize()),
                 Step::Send(on_resource(2, "resources/subscribe", &uri(FINISHED))),
-                host.step_publish(FINISHED, 1),
+                Step::Send(on_resource(3, "resources/subscribe", &uri(PROGRESS))),
+                host.step_publish(PROGRESS, 1),
                 Step::Await(1),
             ],
         )?;
-        assert_eq!(answer_of(&lines[1])?["result"], json!({}), "{served:?}");
-        let updated = &lines[3][0];
+        assert_eq!(answer_of(&lines[2])?["result"], json!({}), "{served:?}");
+        let updated = &lines[5][0];
         assert_eq!(
             updated["method"], "notifications/resources/updated",
             "{served:?}"
         );
         assert_eq!(
             updated["params"],
-            json!({"uri": uri(FINISHED)}),
+            json!({"uri": uri(PROGRESS)}),
             "{updated}"
+        );
+        assert_eq!(
+            updates_of(&lines, &uri(FINISHED)),
+            0,
+            "{served:?}: {lines:?}"
         );
     }
     Ok(())
@@ -2863,7 +2962,12 @@ fn listen_acknowledged_first_with_its_id() -> Outcome {
     for served in BOTH {
         for id in [json!("listen-1"), json!(4)] {
             let (server, host) = EventHost::over(&[], &settings)?;
-            let asked = [uri(FINISHED), uri("nowhere.topic"), "file:///x".to_owned()];
+            let asked = [
+                uri(FINISHED),
+                uri("nowhere.topic"),
+                "file:///x".to_owned(),
+                uri(PROGRESS),
+            ];
             let more = json!({"resourcesListChanged": true, "promptsListChanged": true});
             let lines = steps(
                 served,
@@ -2871,6 +2975,10 @@ fn listen_acknowledged_first_with_its_id() -> Outcome {
                 vec![
                     host.step_publish(FINISHED, 1),
                     Step::Post(listen(id.clone(), &asked, more)),
+                    Step::Await(1),
+                    // The other topic, published after: the first told, the event before the
+                    // acknowledgment being no news.
+                    host.step_publish(PROGRESS, 1),
                     Step::Await(1),
                 ],
             )?;
@@ -2883,12 +2991,22 @@ fn listen_acknowledged_first_with_its_id() -> Outcome {
             assert_eq!(stream_of(first), &id);
             assert_eq!(
                 first["params"]["notifications"],
-                json!({"resourceSubscriptions": [uri(FINISHED)], "resourcesListChanged": true}),
+                json!({"resourceSubscriptions": [uri(FINISHED), uri(PROGRESS)],
+                       "resourcesListChanged": true}),
                 "{served:?}"
+            );
+            assert_eq!(
+                lines[4][0]["params"]["uri"],
+                uri(PROGRESS),
+                "{served:?}: {lines:?}"
             );
             // The event before the acknowledgment is no news to the stream; its end answers it.
             let last = lines.last().ok_or("the end")?;
-            assert!(notices(&lines, "notifications/resources/updated").is_empty());
+            assert_eq!(
+                updates_of(&lines, &uri(FINISHED)),
+                0,
+                "{served:?}: {lines:?}"
+            );
             let end = answer_to(last, &id)?;
             assert_eq!(end["result"]["resultType"], "complete", "{served:?}: {end}");
             assert_eq!(end["result"]["_meta"][STREAM_ID], id);
@@ -3010,7 +3128,7 @@ fn busy_subject_keeps_one_pending_update() -> Outcome {
                 Step::Await(1),
                 // Told once: the topic is no longer read while its client has not read it.
                 Step::Do(Box::new(move || {
-                    *lock(&kept) = counting.reads_of(FINISHED);
+                    *lock(&kept) = counting.reads_of(Some(FINISHED));
                     Ok(())
                 })),
                 host.step_publish(FINISHED, busy),
@@ -3020,7 +3138,7 @@ fn busy_subject_keeps_one_pending_update() -> Outcome {
                 host.step_publish(PROGRESS, 1),
                 Step::Await(1),
                 Step::Do(Box::new(move || {
-                    let (told, now) = (*lock(&known), checking.reads_of(FINISHED));
+                    let (told, now) = (*lock(&known), checking.reads_of(Some(FINISHED)));
                     if now == told {
                         Ok(())
                     } else {
@@ -3029,18 +3147,27 @@ fn busy_subject_keeps_one_pending_update() -> Outcome {
                         ))
                     }
                 })),
-                // Read, all it kept: told again for what comes after alone.
+                // Read, all it kept: told again for what comes after alone. The other topic,
+                // read and published again, is told first: nothing of the first came between.
                 Step::Send(read_resource(2, &uri(FINISHED), true)),
+                Step::Send(read_resource(3, &uri(PROGRESS), true)),
+                host.step_publish(PROGRESS, 1),
+                Step::Await(1),
                 host.step_publish(FINISHED, 1),
                 Step::Await(1),
             ],
         )?;
         assert_eq!(
+            lines[13][0]["params"]["uri"],
+            uri(PROGRESS),
+            "{served:?}: {lines:?}"
+        );
+        assert_eq!(
             (
                 updates_of(&lines, &uri(FINISHED)),
                 updates_of(&lines, &uri(PROGRESS))
             ),
-            (2, 1),
+            (2, 2),
             "{served:?}: {lines:?}"
         );
         assert!(*lock(&told_after) > 0);
@@ -3048,11 +3175,16 @@ fn busy_subject_keeps_one_pending_update() -> Outcome {
     Ok(())
 }
 
+/// What a ring keeps by default, far more than a page of a read.
+fn ring_capacity() -> u64 {
+    u64::from(t3dd_command::settings::defaults::EVENT_RING_CAPACITY)
+}
+
 #[test]
 fn rereading_a_full_topic_notifies_nothing_new() -> Outcome {
     let settings = watching_settings()?;
-    // Twice what a ring keeps by default, and far more than a page of a read.
-    let busy = 1_000;
+    // A ring full, and one more, each sorted before its queue fills: nothing lost.
+    let full = ring_capacity() + 1;
     for served in BOTH {
         let (server, host) = EventHost::over(&[], &settings)?;
         let lines = steps(
@@ -3061,18 +3193,26 @@ fn rereading_a_full_topic_notifies_nothing_new() -> Outcome {
             vec![
                 Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
                 Step::Await(1),
-                host.step_publish(FINISHED, busy),
-                host.step_publish(FINISHED, busy),
+                host.step_publish(FINISHED, ring_capacity()),
+                host.step_publish(FINISHED, 1),
                 Step::Await(1),
-                // Read three times, nothing published: nothing new to tell.
+                // Read three times, nothing published: nothing new to tell, even once the topic
+                // was watched again twice after.
                 Step::Send(read_resource(2, &uri(FINISHED), true)),
                 Step::Send(read_resource(3, &uri(FINISHED), true)),
                 Step::Send(read_resource(4, &uri(FINISHED), true)),
+                host.step_reads_after(FINISHED, 2),
+                Step::Send(request(5, "ping", json!({}))),
                 // Then one event: told once.
                 host.step_publish(FINISHED, 1),
                 Step::Await(1),
             ],
         )?;
+        assert_eq!(
+            updates_of(&lines[..=9], &uri(FINISHED)),
+            1,
+            "{served:?}: {lines:?}"
+        );
         assert_eq!(
             updates_of(&lines, &uri(FINISHED)),
             2,
@@ -3087,10 +3227,47 @@ fn rereading_a_full_topic_notifies_nothing_new() -> Outcome {
             page["last"].to_string(),
             "{page}"
         );
+        // The last published, the newest of all: never the oldest the ring keeps.
+        assert_eq!(newest["seq"], full.to_string(), "{served:?}: {newest}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_gap_of_a_read_topic_notifies_nothing() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::over(&[], &settings)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                // Two topics: one past a full ring, then read by the client; the other calm, known
+                // from further back, so that the read that watches reads both from there.
+                Step::Post(listen(json!(1), &[uri(FINISHED), uri(PROGRESS)], json!({}))),
+                Step::Await(1),
+                host.step_publish(FINISHED, ring_capacity() + 1),
+                Step::Await(1),
+                Step::Send(read_resource(2, &uri(FINISHED), true)),
+                // What the ring let go of the first, the client read: the next told is the other.
+                host.step_publish(PROGRESS, 1),
+                Step::Await(1),
+                host.step_publish(FINISHED, 1),
+                Step::Await(1),
+            ],
+        )?;
         assert_eq!(
-            newest["tick"],
-            (busy - 1).to_string(),
-            "{served:?}: {newest}"
+            lines[6][0]["params"]["uri"],
+            uri(PROGRESS),
+            "{served:?}: {lines:?}"
+        );
+        assert_eq!(
+            (
+                updates_of(&lines, &uri(FINISHED)),
+                updates_of(&lines, &uri(PROGRESS))
+            ),
+            (2, 1),
+            "{served:?}: {lines:?}"
         );
     }
     Ok(())
@@ -3102,8 +3279,11 @@ fn an_idle_watch_reads_once_per_period() -> Outcome {
     let period = Duration::from_millis(u64::from(settings.event_watch_ms()));
     // Enough reads that a loop which never waits makes them within one period.
     let reads = 5;
-    for served in BOTH {
-        let (server, host) = EventHost::answering(&[], &settings, Waits::AtOnce)?;
+    for (served, waits) in BOTH
+        .into_iter()
+        .flat_map(|served| [(served, Waits::AtOnce), (served, Waits::Pending)])
+    {
+        let (server, host) = EventHost::answering(&[], &settings, waits)?;
         let came = Arc::new(Mutex::new(Vec::new()));
         let (counted, seen) = (host.clone(), Arc::clone(&came));
         steps(
@@ -3113,7 +3293,7 @@ fn an_idle_watch_reads_once_per_period() -> Outcome {
                 Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
                 Step::Await(1),
                 Step::Do(Box::new(move || {
-                    *lock(&seen) = counted.await_reads(reads)?;
+                    *lock(&seen) = counted.await_reads(None, reads)?;
                     Ok(())
                 })),
             ],
@@ -3128,7 +3308,7 @@ fn an_idle_watch_reads_once_per_period() -> Outcome {
         let periods = span.as_nanos().div_ceil(period.as_nanos());
         assert!(
             u128::try_from(came.len())? <= periods + 1,
-            "{served:?}: {} reads over {span:?}, a period of {period:?}",
+            "{served:?}, {waits:?}: {} reads over {span:?}, a period of {period:?}",
             came.len()
         );
     }
@@ -3167,13 +3347,8 @@ fn the_acknowledgement_is_first_on_both_servers() -> Outcome {
     for served in BOTH {
         let (server, host) = EventHost::over(&[], &settings)?;
         // The catalogue frozen again while the stream reads the level of its topics.
-        let reloading = host.inner.clone();
-        host.at_first_level(move || {
-            let mut held = reloading.held();
-            if let Ok(newer) = registry(&["garden"], Some(&held.registry)) {
-                held.registry = newer;
-            }
-        });
+        let reloading = host.clone();
+        host.at_first_level(move || reloading.reload(&["garden"]));
         let asked = json!({"resourcesListChanged": true, "toolsListChanged": true});
         let lines = steps(
             served,
@@ -3184,6 +3359,7 @@ fn the_acknowledgement_is_first_on_both_servers() -> Outcome {
                 Step::Await(3),
             ],
         )?;
+        assert_eq!(host.first_level_failed(), None, "{served:?}");
         let stream: Vec<&str> = lines
             .iter()
             .flatten()
@@ -3315,6 +3491,328 @@ fn closed_subscription_keeps_nothing() -> Outcome {
         );
     }
     Ok(())
+}
+
+#[test]
+fn watches_go_on_after_a_hot_reload() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::over(&[], &settings)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
+                Step::Await(1),
+                host.step_publish(FINISHED, 5),
+                Step::Await(1),
+                Step::Send(read_resource(2, &uri(FINISHED), true)),
+                // A hot reload: the events of the new registry are numbered from the start.
+                host.step_reload(&[]),
+                host.step_publish(FINISHED, 1),
+                Step::Await(1),
+            ],
+        )?;
+        assert_eq!(
+            lines[7][0]["params"]["uri"],
+            uri(FINISHED),
+            "{served:?}: {lines:?}"
+        );
+        assert_eq!(
+            updates_of(&lines, &uri(FINISHED)),
+            2,
+            "{served:?}: {lines:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_vanished_topic_silences_only_itself() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::over(&["weather"], &settings)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(listen(json!(1), &[uri(FINISHED), uri(CLOUDS)], json!({}))),
+                Step::Await(1),
+                // The module of one topic goes: the other is still told.
+                host.step_reload(&[]),
+                host.step_publish(FINISHED, 1),
+                Step::Await(1),
+            ],
+        )?;
+        assert_eq!(
+            lines[1][0]["params"]["notifications"]["resourceSubscriptions"],
+            json!([uri(FINISHED), uri(CLOUDS)]),
+            "{served:?}"
+        );
+        assert_eq!(
+            lines[4][0]["params"]["uri"],
+            uri(FINISHED),
+            "{served:?}: {lines:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_topic_that_appears_is_watched_once_listened_to_again() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::over(&[], &settings)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                // Not a topic yet: left out of what is accepted.
+                Step::Post(listen(json!(1), &[uri(CLOUDS), uri(FINISHED)], json!({}))),
+                Step::Await(1),
+                host.step_reload(&["weather"]),
+                Step::Post(listen(json!(2), &[uri(CLOUDS)], json!({}))),
+                Step::Await(1),
+                host.step_publish(CLOUDS, 1),
+                Step::Await(1),
+            ],
+        )?;
+        let accepted = |rank: usize| lines[rank][0]["params"]["notifications"].clone();
+        assert_eq!(
+            accepted(1),
+            json!({"resourceSubscriptions": [uri(FINISHED)]})
+        );
+        assert_eq!(accepted(4), json!({"resourceSubscriptions": [uri(CLOUDS)]}));
+        let updated = &lines[6][0];
+        assert_eq!(
+            updated["params"]["uri"],
+            uri(CLOUDS),
+            "{served:?}: {updated}"
+        );
+        assert_eq!(stream_of(updated), 2);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_connection_closed_with_a_notification_on_its_way_ends() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::over(&[], &settings)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(listen(json!(1), &[uri(FINISHED)], json!({}))),
+                Step::Await(1),
+                // Published, and the input ends before its notification is waited for.
+                host.step_publish(FINISHED, 1),
+            ],
+        )?;
+        let end = lines.last().ok_or("the end")?;
+        let complete = answer_to(end, &json!(1))?;
+        assert_eq!(complete["result"]["resultType"], "complete", "{served:?}");
+        // Nothing of the stream after its end.
+        let after = end
+            .iter()
+            .skip_while(|line| line.get("id") != Some(&json!(1)))
+            .skip(1)
+            .count();
+        assert_eq!(after, 0, "{served:?}: {end:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_list_change_seen_by_a_watch_is_still_told() -> Outcome {
+    let settings = watching_settings()?;
+    for served in BOTH {
+        let (server, host) = EventHost::over(&[], &settings)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Send(initialize()),
+                Step::Send(on_resource(2, "resources/subscribe", &uri(FINISHED))),
+                // A module reloaded, and seen by the read that watches before any request.
+                host.step_reload(&["weather"]),
+                host.step_reads_after(FINISHED, 2),
+                Step::Send(request(3, "tools/list", json!({}))),
+            ],
+        )?;
+        let told: Vec<&str> = lines[4]
+            .iter()
+            .take_while(|line| line.get("id").is_none())
+            .filter_map(|line| line["method"].as_str())
+            .collect();
+        assert!(
+            told.contains(&"notifications/tools/list_changed")
+                && told.contains(&"notifications/resources/list_changed"),
+            "{served:?}: {:?}",
+            lines[4]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn each_revision_has_its_one_way_to_subscribe() -> Outcome {
+    let settings = watching_settings()?
+        .with_open_subscriptions(least_u32(McpSettings::OPEN_SUBSCRIPTIONS)?)?;
+    let latest = |id: u64, method: &str| {
+        request(id, method, at_revision(json!({"uri": uri(FINISHED)}), true))
+    };
+    let listen_of_2025 = request(
+        6,
+        "subscriptions/listen",
+        json!({"notifications": {"resourceSubscriptions": [uri(FINISHED)]}}),
+    );
+    for served in BOTH {
+        let (server, _host) = EventHost::over(&[], &settings)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                // `resources/subscribe` and `resources/unsubscribe` are of `2025-11-25`.
+                Step::Send(latest(1, "resources/subscribe")),
+                Step::Send(latest(2, "resources/unsubscribe")),
+                Step::Post(listen(json!(3), &[uri(FINISHED)], json!({}))),
+                Step::Await(1),
+                // A subscription of `2025-11-25` beside it is one more: past the bound.
+                Step::Send(on_resource(4, "resources/subscribe", &uri(PROGRESS))),
+                // `subscriptions/listen` is of `2026-07-28`.
+                Step::Send(listen_of_2025.clone()),
+            ],
+        )?;
+        for rank in [0, 1, 5] {
+            let refused = answer_of(&lines[rank])?;
+            assert_eq!(refused["error"]["code"], -32601, "{served:?}: {refused}");
+        }
+        let past = answer_of(&lines[4])?;
+        assert_eq!(past["error"]["code"], -32602, "{served:?}: {past}");
+        assert_eq!(past["error"]["data"]["setting"], "mcp.open_subscriptions");
+    }
+    Ok(())
+}
+
+/// A host of the tests that says when it is dropped: the server that held it is gone.
+#[cfg(feature = "rmcp")]
+struct Dropped(EventHost, std::sync::mpsc::Sender<()>);
+
+#[cfg(feature = "rmcp")]
+impl McpHost for Dropped {
+    fn generation(&self) -> u64 {
+        self.0.generation()
+    }
+
+    fn catalog(&self) -> Vec<u8> {
+        self.0.catalog()
+    }
+
+    fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+        self.0.call(call)
+    }
+}
+
+#[cfg(feature = "rmcp")]
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        // The test may have stopped waiting: nothing to tell then.
+        let _heard = self.1.send(());
+    }
+}
+
+/// An output that fails once `broken` holds, as a client that went away.
+#[cfg(feature = "rmcp")]
+struct Breaking {
+    inner: tokio::io::DuplexStream,
+    broken: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(feature = "rmcp")]
+impl tokio::io::AsyncWrite for Breaking {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        bytes: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        if this.broken.load(std::sync::atomic::Ordering::Acquire) {
+            return std::task::Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+        }
+        std::pin::Pin::new(&mut this.inner).poll_write(context, bytes)
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_flush(context)
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_shutdown(context)
+    }
+}
+
+/// The bytes a pipe of a test of the server on `rmcp` holds.
+#[cfg(feature = "rmcp")]
+const PIPE_BYTES: usize = 1 << 20;
+
+#[cfg(feature = "rmcp")]
+#[test]
+fn the_watch_ends_with_its_connection() -> Outcome {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let settings = watching_settings()?;
+    let (_unused, host) = EventHost::over(&[], &settings)?;
+    let (gone, dropped) = std::sync::mpsc::channel();
+    let server = McpServer::new(Box::new(Dropped(host, gone)), settings.clone());
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(settings.blocking_threads())
+        .enable_all()
+        .build()?
+        .block_on(async move {
+            let (mut to_server, server_in) = tokio::io::duplex(PIPE_BYTES);
+            let (server_out, from_server) = tokio::io::duplex(PIPE_BYTES);
+            let broken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let output = Breaking {
+                inner: server_out,
+                broken: Arc::clone(&broken),
+            };
+            let mut serving = tokio::spawn(t3dd_mcp::serve_rmcp(
+                server,
+                Box::new(server_in),
+                Box::new(output),
+            ));
+            let mut from_server = tokio::io::BufReader::new(from_server).lines();
+            let line = |value: &Value| format!("{value}\n").into_bytes();
+            to_server
+                .write_all(&line(&listen(json!(1), &[uri(FINISHED)], json!({}))))
+                .await?;
+            // Its acknowledgment: the stream is open, and watched.
+            tokio::time::timeout(FACT_WAIT, from_server.next_line())
+                .await??
+                .ok_or("the acknowledgment")?;
+            // The output fails: the service of the connection ends on an error.
+            broken.store(true, std::sync::atomic::Ordering::Release);
+            let list = line(&request(2, "tools/list", json!({})));
+            let served = tokio::time::timeout(FACT_WAIT, async {
+                loop {
+                    if serving.is_finished() || to_server.write_all(&list).await.is_err() {
+                        return (&mut serving).await;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await??;
+            assert!(served.is_err(), "{served:?}");
+            // The task that watched held the server, and its host: both gone.
+            tokio::task::spawn_blocking(move || dropped.recv_timeout(FACT_WAIT)).await??;
+            Ok(())
+        })
 }
 
 // The settings of the list taken while a session stays open (amendment 33 point 12 (b)).
@@ -3454,6 +3952,97 @@ fn mcp_list_page_size_taken_while_the_session_stays_open() -> Outcome {
         // A cursor of the list before is refused, never answered by a page of the new one.
         let refused = answer_of(&lines[3])?;
         assert_eq!(refused["error"]["code"], -32602, "{served:?}: {refused}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_list_is_told_on_the_stream_that_asked_it() -> Outcome {
+    let least = least_u32(McpSettings::LIST_PAGE_SIZE)?;
+    let older = all_by(least)?;
+    let list = |id: u64, cursor: &Value| {
+        let mut params = json!({"_meta": meta_latest()});
+        if !cursor.is_null() {
+            params["cursor"] = cursor.clone();
+        }
+        request(id, "tools/list", params)
+    };
+    for served in BOTH {
+        // The cursor of the first page of the first list.
+        let first = steps(
+            served,
+            mcp_over(&["garden", "weather"], older.clone())?.0,
+            vec![Step::Send(list(1, &Value::Null))],
+        )?;
+        let cursor = answer_of(&first[0])?["result"]["nextCursor"].clone();
+        let (server, _host) = mcp_over(&["garden", "weather"], older.clone())?;
+        let inbox = server.settings_inbox();
+        let newer = older.clone().with_list_page_size(least + 1)?;
+        let lines = steps(
+            served,
+            server,
+            vec![
+                Step::Post(listen(json!(9), &[], json!({"toolsListChanged": true}))),
+                Step::Await(1),
+                Step::Send(list(1, &Value::Null)),
+                Step::Do(Box::new(move || {
+                    inbox.post(&newer);
+                    Ok(())
+                })),
+                Step::Send(list(2, &Value::Null)),
+                // A cursor of the list before is refused at `2026-07-28` too.
+                Step::Send(list(3, &cursor)),
+            ],
+        )?;
+        let refused = answer_of(&lines[5])?;
+        assert_eq!(refused["error"]["code"], -32602, "{served:?}: {refused}");
+        let told = notices(&lines, "notifications/tools/list_changed");
+        assert_eq!(told.len(), 1, "{served:?}: {lines:?}");
+        assert_eq!(stream_of(told[0]), 9, "{served:?}: never out of a stream");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_manual_table_matches_the_declarations() -> Outcome {
+    let manual = include_str!("../../../docs/manual/mcp.md");
+    let defaults = McpSettings::default();
+    for (setting, default) in [
+        (McpSettings::EVENT_READ_TTL_MS, defaults.event_read_ttl_ms()),
+        (
+            McpSettings::EVENT_WATCH_MS,
+            u64::from(defaults.event_watch_ms()),
+        ),
+        (
+            McpSettings::OPEN_SUBSCRIPTIONS,
+            u64::from(defaults.open_subscriptions()),
+        ),
+        (
+            McpSettings::SUBSCRIPTION_URIS,
+            u64::from(defaults.subscription_uris()),
+        ),
+    ] {
+        let name = setting
+            .decl()
+            .map(|decl| decl.name)
+            .ok_or("a declaration")?;
+        let head = format!("| `{name}` |");
+        let row = manual
+            .lines()
+            .find(|line| line.starts_with(&head))
+            .ok_or_else(|| format!("{name}: a row of the table of the manual"))?;
+        let cells: Vec<&str> = row.split('|').map(str::trim).collect();
+        let (least, most) = unsigned_bounds(setting)?;
+        assert_eq!(
+            cells.get(2).copied(),
+            Some(default.to_string().as_str()),
+            "{row}"
+        );
+        assert_eq!(
+            cells.get(3).copied(),
+            Some(format!("{least} to {most}").as_str()),
+            "{row}"
+        );
     }
     Ok(())
 }

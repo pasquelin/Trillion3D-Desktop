@@ -21,7 +21,9 @@ pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 mod lines;
 
 use lines::ChannelOutput;
-pub use lines::{FACT_WAIT, cancel, catalogue_of, done, least_unsigned, meta_latest, request};
+pub use lines::{
+    FACT_WAIT, cancel, catalogue_of, done, least_unsigned, meta_latest, request, unsigned_bounds,
+};
 
 /// The arguments of a move.
 #[command_args]
@@ -109,7 +111,7 @@ pub mod garden {
     }
 }
 
-/// The module `weather`: one read.
+/// The module `weather`: one read, and one topic of events.
 #[command_set(module = "weather")]
 pub mod weather {
     use t3dd_command::{CommandError, NoArgs, ObserveCtx};
@@ -122,6 +124,10 @@ pub mod weather {
     fn clouds(_args: &NoArgs, _ctx: &ObserveCtx<'_>) -> Result<Count, CommandError> {
         Ok(Count::default())
     }
+
+    /// A cloud formed: a topic of events of a module, gone once the module is.
+    #[event_topic(name = "weather.cloud.formed")]
+    type CloudFormed = Count;
 }
 
 /// The module `archive`: a write of files and a destruction.
@@ -723,6 +729,7 @@ fn plan_b_steps(
 ) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
     let (feed, messages) = std::sync::mpsc::channel::<Vec<u8>>();
     let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (ended, end) = std::sync::mpsc::channel::<()>();
     let serving = std::thread::spawn(move || {
         let mut server = server;
         let input = ChannelInput {
@@ -734,7 +741,11 @@ fn plan_b_steps(
             lines,
             line: Vec::new(),
         };
-        t3dd_mcp::serve_lines(&mut server, Box::new(input), &mut output).map_err(|e| e.to_string())
+        let served = t3dd_mcp::serve_lines(&mut server, Box::new(input), &mut output)
+            .map_err(|e| e.to_string());
+        // The test waits for this, at most `FACT_WAIT`: a server that never stops fails it.
+        let _heard = ended.send(());
+        served
     });
     let mut out = Vec::new();
     for step in script {
@@ -778,6 +789,8 @@ fn plan_b_steps(
         }
     }
     drop(feed);
+    end.recv_timeout(FACT_WAIT)
+        .map_err(|_| "the server did not stop at the end of its input")?;
     serving.join().map_err(|_| "the server panicked")??;
     // What the server wrote once the input ended, as one more step.
     let mut last = Vec::new();
