@@ -592,6 +592,7 @@ mod tests {
     use super::*;
     use crate::change::{VersionRange, WorldVersion};
     use crate::deferred::SystemId;
+    use crate::entity::EntityHandle;
     use crate::entity::world::StorageBinding;
     use crate::registry::rules::rows_per_chunk_rule;
     use crate::registry::rules::{RuleField, RulesApplied};
@@ -1631,18 +1632,33 @@ mod tests {
         Ok(())
     }
 
-    /// The allocations of `steps` steps opened and closed in `world`, measured.
-    fn allocations_of_steps(world: &mut World, steps: u32) -> Result<u64, EcsError> {
-        let mut closed = Ok(());
+    /// The allocations of `steps` steps of `world`, measured: before each, a spark destroyed
+    /// and another made at the boundary (a segment of the boundary, then that of the step, in
+    /// the structure log); the records made room for first, as a loader does. Returns the spark
+    /// left.
+    fn allocations_of_steps(
+        world: &mut World,
+        mut spark: EntityHandle,
+        steps: u32,
+    ) -> Result<(u64, EntityHandle), EcsError> {
+        let per_step = 2;
+        world.reserve_log(steps.saturating_mul(per_step))?;
+        let mut done = Ok(());
         let allocations = allocation_counter::measure(|| {
             for _ in 0..steps {
-                if closed.is_ok() {
-                    closed = close_a_step(world);
+                if done.is_ok() {
+                    done = world.destroy_now(spark).and_then(|()| {
+                        spark = world.create_now(&mut ReflectedValues(&[(
+                            Spark::DECL,
+                            &Spark { heat: 1.0 },
+                        )]))?;
+                        close_a_step(world)
+                    });
                 }
             }
         })
         .count_total;
-        closed.map(|()| allocations)
+        done.map(|()| (allocations, spark))
     }
 
     /// A window of the log grown while the world runs, by its rules then by the facts of the
@@ -1651,28 +1667,32 @@ mod tests {
     #[test]
     fn a_window_grown_while_running_opens_its_steps_without_allocating() -> Outcome {
         let made = EcsSettings::default();
+        let spark = |world: &mut World| {
+            world.create_now(&mut ReflectedValues(&[(Spark::DECL, &Spark { heat: 1.0 })]))
+        };
         // By the rules: the window written, twice the one the world runs with.
         let mut world = world_of(&made)?;
         let first = world.log_window;
-        allocations_of_steps(&mut world, first.saturating_mul(2))?;
+        let made_spark = spark(&mut world)?;
+        let (_, kept) = allocations_of_steps(&mut world, made_spark, first.saturating_mul(2))?;
         let mut running = made.clone();
         running.log.retained_ticks = Some(first.saturating_mul(2));
         world.apply_rules(&EcsRules::from_settings(&running, facts()))?;
         let grown = world.log_window;
         assert_eq!(grown, first.saturating_mul(2));
-        assert_eq!(
-            allocations_of_steps(&mut world, grown.saturating_mul(2))?,
-            0
-        );
+        let (allocations, _) = allocations_of_steps(&mut world, kept, grown.saturating_mul(2))?;
+        assert_eq!(allocations, 0);
         // By the facts: the window `auto`, on a backlog doubled.
         let mut auto = world_of(&made)?;
-        allocations_of_steps(&mut auto, first.saturating_mul(2))?;
+        let made_spark = spark(&mut auto)?;
+        let (_, kept) = allocations_of_steps(&mut auto, made_spark, first.saturating_mul(2))?;
         let step = NanoDuration(auto.rules().facts.step_nanos);
         let backlog = auto.rules().facts.max_backlog_ticks.saturating_mul(2);
         auto.apply_step_facts(step, backlog)?;
         let grown = auto.log_window;
         assert_eq!(grown, first.saturating_mul(2));
-        assert_eq!(allocations_of_steps(&mut auto, grown.saturating_mul(2))?, 0);
+        let (allocations, _) = allocations_of_steps(&mut auto, kept, grown.saturating_mul(2))?;
+        assert_eq!(allocations, 0);
         Ok(())
     }
 
