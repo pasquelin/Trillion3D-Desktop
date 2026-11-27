@@ -23,9 +23,20 @@ fn wait_for(what: &str, fact: impl Fn() -> bool) {
     panic!("{what} does not come");
 }
 
+/// The folder of the test, removed at its end, failed or not.
+struct Folder(std::path::PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn a_record_wakes_the_loop_asleep_and_is_drained_off_its_lots() {
-    let root = std::env::temp_dir().join(format!("t3dd-l7a-journal-{}", std::process::id()));
+    let folder =
+        Folder(std::env::temp_dir().join(format!("t3dd-l7a-journal-{}", std::process::id())));
+    let root = &folder.0;
     if let Err(error) = std::fs::create_dir_all(root.join("project/settings")) {
         panic!("the folder of the test is made: {error}");
     }
@@ -76,5 +87,4 @@ fn a_record_wakes_the_loop_asleep_and_is_drained_off_its_lots() {
     if serving.join().is_err() {
         panic!("the loop ends");
     }
-    let _removed = std::fs::remove_dir_all(&root);
 }
