@@ -22,6 +22,7 @@ use t3dd_topology::{
 use super::attached::{AttachedRole, AttachedThread, attach};
 use super::perf_hint::{PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState};
 use super::post::{Placed, Poster, post, post_to_inbox};
+use super::rest::{at_rest, write_stop};
 use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
 use super::worker::spawn_worker;
@@ -30,6 +31,7 @@ use super::{
     ParticipantSlot, ReserveRule, SchedulerConfig, Shared, StartRules, TaskError, Tunables,
     WakePolicy, class_index, fraction_of, lock, placement_code, real_of,
 };
+use crate::atomics::Hardware;
 use crate::counters::Counter;
 use crate::fixed::{BoxedBody, PooledTask, Posted, TaskKind, TaskPayload, TaskPool, TaskTraits};
 use crate::job::{JobRunner, JobSpawner, JobStatus};
@@ -1455,11 +1457,10 @@ impl Scheduler {
         if !self.stopped {
             self.stopped = true;
             begin_waiting(shared);
-            shared.stopping.store(true, Ordering::SeqCst);
+            write_stop::<Hardware>(&shared.stopping);
             shared.gate_open.store(true, Ordering::Release);
             // The stop written, then what the workers show: before the wakes below, which
             // empty the sets of sleepers.
-            core::sync::atomic::fence(Ordering::SeqCst);
             let unwaited = unwaited_workers(shared);
             wake_all(shared);
             for place in 0..shared.worker_places {
@@ -1488,7 +1489,7 @@ fn unwaited_workers(shared: &Shared) -> Vec<bool> {
         .iter()
         .take(shared.worker_places)
         .map(|slot| {
-            slot.occupant() == Occupant::ServiceWorker && slot.state.resting.load(Ordering::Acquire)
+            slot.occupant() == Occupant::ServiceWorker && at_rest::<Hardware>(&slot.state.resting)
         })
         .collect()
 }

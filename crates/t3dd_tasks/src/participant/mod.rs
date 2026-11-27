@@ -10,6 +10,7 @@ mod context;
 mod error;
 mod perf_hint;
 mod post;
+mod rest;
 mod scheduler;
 mod take;
 mod throttle;

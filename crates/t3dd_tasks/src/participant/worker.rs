@@ -13,9 +13,10 @@ use t3dd_topology::{WorkerPlacement, place_current_thread, worker_placement};
 
 use super::perf_hint::{perf_hint_pending, serve_perf_hint};
 use super::post::notify_shelf;
+use super::rest::{back_from_rest, go_to_rest};
 use super::take::{Found, has_work};
 use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
-use crate::atomics::take_spins_before_yield;
+use crate::atomics::{Hardware, take_spins_before_yield};
 use crate::counters::Counter;
 use crate::fixed::PooledTask;
 use crate::queue::{Band, Shelf, Token};
@@ -383,7 +384,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         }
         // Nothing found: it goes to rest. Once per rest, never per task.
         if family == Family::Service {
-            slot.state.resting.store(true, Ordering::Release);
+            go_to_rest::<Hardware>(&slot.state.resting);
         }
         if shared.counting() {
             slot.counters.add(Counter::EmptySearches, 1);
@@ -542,15 +543,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     leave(shared, place, start.thread_place);
 }
 
-/// A worker of service leaves its rest for work: its mark of rest taken off, then the stop
-/// read, both in the total order of the stop, which writes the stop, then reads the marks
-/// (`Scheduler::stop`, amendment 26 point 17). Whether it must leave instead: the stop may
-/// not have waited for it, and it runs nothing more. One write and one read per return from
-/// rest, never per task.
+/// A worker of service leaves its rest for work (`rest::back_from_rest`): whether it must
+/// leave instead, the stop not waiting for it, having run nothing (amendment 26 point 17). A
+/// write, a barrier and a read per return from rest, never per task.
 #[inline]
 fn leaves_rest_into_stop(shared: &Shared, slot: &super::ParticipantSlot) -> bool {
-    slot.state.resting.store(false, Ordering::SeqCst);
-    shared.stopping.load(Ordering::SeqCst)
+    back_from_rest::<Hardware>(&slot.state.resting, &shared.stopping)
 }
 
 /// What a rest ended with.
