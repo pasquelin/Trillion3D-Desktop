@@ -2689,16 +2689,6 @@ mod tests {
         Ok(())
     }
 
-    /// An envelope that only takes a place.
-    fn filler() -> Box<Envelope> {
-        Box::new(Envelope::new(
-            crate::ids::InvocationId::NONE,
-            crate::tests::MAIN,
-            CallOrigin::Local,
-            crate::ids::Author::FIRST_PERSON,
-        ))
-    }
-
     #[test]
     fn element_begun_has_a_place_for_its_answer() -> Result<(), Box<dyn std::error::Error>> {
         let mut values = crate::tests::settings();
@@ -2710,9 +2700,9 @@ mod tests {
         // an answer during a pass.
         let mut waiting = VecDeque::with_capacity(room);
         while waiting.len() < room {
-            waiting.push_back(filler());
+            waiting.push_back(crate::tests::filler());
         }
-        while registry.outbound.push(filler()).is_ok() {}
+        while registry.outbound.push(crate::tests::filler()).is_ok() {}
         registry.take_outbound().ok_or("a place made")?;
         let limits = PlayLimits::with_rules(crate::tests::STEPS_NONZERO);
         let mut lent = crate::tests::TestWorld::new(&limits, crate::tests::LEAST_INBOUND_PLACES);
@@ -2743,8 +2733,8 @@ mod tests {
             refused_by_room: false,
         };
         // Another track takes the last place out between the look and the deposit.
-        let other = filler();
-        let answer = filler();
+        let other = crate::tests::filler();
+        let answer = crate::tests::filler();
         let counted = allocation_counter::measure(|| {
             if pass.may_begin() {
                 let _ = registry.outbound.push(other);

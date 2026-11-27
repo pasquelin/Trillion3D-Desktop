@@ -8,10 +8,9 @@ use super::*;
 use crate::boundary::{GlobalCommands, SentCommandSink, apply_global_writes, run_sent_erased};
 use crate::codes;
 use crate::decl::{CommandId, PlayArgs};
-use crate::endpoint::Grants;
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
-use crate::ids::{AuthorKind, CallOrigin, InvocationId, SourceId};
+use crate::ids::{CallOrigin, InvocationId, SourceId};
 use crate::play::{BoundaryHook, ChangeRoute, PlayStamp, PlayerChange};
 
 /// What a hook of test saw, its tables reserved before the boundary.
@@ -72,30 +71,9 @@ impl BoundaryHook for RecordingHook {
 
 /// An agent's source linked through the tool, bound to `player` on the main track.
 fn agent(number: u32, player: u32) -> CallSource {
-    let mut source = CallSource::new(
-        number,
-        CallOrigin::Link,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Agent, number),
-        false,
-    );
+    let mut source = linked_agent(number);
     source.bindings.set(MAIN, PlayerId::from_raw(player));
     source
-}
-
-/// Queues a move of `dx` from `source`; its invocation.
-fn moved(
-    registry: &Registry,
-    source: &mut CallSource,
-    dx: i32,
-) -> Result<InvocationId, Box<dyn std::error::Error>> {
-    match registry.call(
-        source,
-        CallRequest::json("demo.move", &format!("{{\"dx\":{dx}}}")),
-    ) {
-        CallTicket::Queued(invocation) => Ok(invocation),
-        CallTicket::Ready(envelope) => Err(format!("{envelope:?}").into()),
-    }
 }
 
 /// A track of `players` players, its first boundary passed (what a first call makes is made).
@@ -447,18 +425,62 @@ fn ranks_at(registry: &Registry, tick: u64) -> Vec<RankedCall> {
     ranks
 }
 
+/// One step played on a fresh registry: the commands of the systems, then a game action of
+/// an agent and a call of the interface.
+struct PlayedStep {
+    registry: Registry,
+    track: Track,
+    ui: CallSource,
+    player: CallSource,
+    /// The step played.
+    tick: u64,
+    /// The identity a system drew through the sink.
+    drawn: StableId,
+}
+
+impl PlayedStep {
+    fn play() -> Result<Self, Box<dyn std::error::Error>> {
+        let registry = registry()?;
+        let mut track = track_of(&registry, 1)?;
+        let mut ui = interface();
+        let mut player = agent(60, 0);
+        let _ = registry.call(&mut ui, CallRequest::json("demo.set", "{\"value\":2}"));
+        moved(&registry, &mut player, 1)?;
+        let tick = track.tick;
+        // (a) the commands of the systems, then (a′) and (b) at the same boundary.
+        let drawn = send_from_systems(&registry, &mut track);
+        track.step_with(&registry, None);
+        Ok(Self {
+            registry,
+            track,
+            ui,
+            player,
+            tick,
+            drawn,
+        })
+    }
+
+    /// What a replay must give again: the ranks of the step, the identity a system drew, the
+    /// identity the track draws next.
+    fn outcome(&mut self) -> (Vec<RankedCall>, StableId, StableId) {
+        (
+            ranks_at(&self.registry, self.tick),
+            self.drawn,
+            self.track.commands.ids.next(),
+        )
+    }
+}
+
 #[test]
 fn sent_commands_rank_before_surface_calls() -> Outcome {
-    let registry = registry()?;
-    let mut track = track_of(&registry, 1)?;
-    let mut ui = interface();
-    let mut player = agent(60, 0);
-    let _ = registry.call(&mut ui, CallRequest::json("demo.set", "{\"value\":2}"));
-    moved(&registry, &mut player, 1)?;
-    let tick = track.tick;
-    // (a) the commands of the systems, then (a′) and (b) at the same boundary.
-    send_from_systems(&registry, &mut track);
-    track.step_with(&registry, None);
+    let PlayedStep {
+        registry,
+        mut track,
+        mut ui,
+        player,
+        tick,
+        ..
+    } = PlayedStep::play()?;
     let ranks = ranks_at(&registry, tick);
     let numbers: Vec<u32> = ranks.iter().map(|(rank, ..)| *rank).collect();
     assert_eq!(numbers, [0, 1, 2, 3], "one order, no rank twice: {ranks:?}");
@@ -480,27 +502,12 @@ fn sent_commands_rank_before_surface_calls() -> Outcome {
     Ok(())
 }
 
-/// One step on a fresh registry: the commands of the systems, a game action, a call of the
-/// interface. Its ranks, the identity a system drew, the identity the track draws next.
-fn one_step_played() -> Result<(Vec<RankedCall>, StableId, StableId), Box<dyn std::error::Error>> {
-    let registry = registry()?;
-    let mut track = track_of(&registry, 1)?;
-    let mut ui = interface();
-    let mut player = agent(60, 0);
-    let _ = registry.call(&mut ui, CallRequest::json("demo.set", "{\"value\":2}"));
-    moved(&registry, &mut player, 1)?;
-    let tick = track.tick;
-    let drawn = send_from_systems(&registry, &mut track);
-    track.step_with(&registry, None);
-    Ok((ranks_at(&registry, tick), drawn, track.commands.ids.next()))
-}
-
 #[test]
 fn same_ranks_and_identities_on_replay() -> Outcome {
-    let played = one_step_played()?;
+    let played = PlayedStep::play()?.outcome();
     assert_eq!(played.0.len(), 4);
     // Played again from the start: the same ranks, sources, stamps, identities.
-    assert_eq!(one_step_played()?, played);
+    assert_eq!(PlayedStep::play()?.outcome(), played);
     Ok(())
 }
 
@@ -531,64 +538,37 @@ fn sent_calls_allocate_nothing() -> Outcome {
     Ok(())
 }
 
-/// The identities the systems of a fresh track draw through its sink, then the one its
-/// boundary draws next.
-fn drawn_by_systems() -> Result<(Vec<StableId>, StableId), Box<dyn std::error::Error>> {
+/// Four identities of a fresh track: the first three drawn by its systems through the sink
+/// (or, `through_sink` false, by its boundary), the last by its boundary.
+fn drawn_on_a_fresh_track(through_sink: bool) -> Result<Vec<StableId>, Box<dyn std::error::Error>> {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
     let tick = TickIndex(track.tick);
-    let drawn = {
+    let mut drawn: Vec<StableId> = if through_sink {
         let mut sink = track
             .commands
             .sent_calls(&registry, tick, MAIN, &mut track.history);
         (0..3).map(|_| sink.ids().next()).collect()
+    } else {
+        (0..3).map(|_| track.commands.ids.next()).collect()
     };
-    Ok((drawn, track.commands.ids.next()))
+    drawn.push(track.commands.ids.next());
+    Ok(drawn)
 }
 
 #[test]
 fn sent_calls_draw_track_identities() -> Outcome {
-    let (drawn, next) = drawn_by_systems()?;
+    let drawn = drawn_on_a_fresh_track(true)?;
     // Replayed: the same identities, in the same order.
-    assert_eq!(drawn_by_systems()?, (drawn.clone(), next));
+    assert_eq!(drawn_on_a_fresh_track(true)?, drawn);
     // They are the track's own: the same as its boundary would draw, and it goes on after.
-    let registry = registry()?;
-    let mut track = Track::open(&registry, MAIN)?;
-    let own: Vec<StableId> = (0..4).map(|_| track.commands.ids.next()).collect();
-    assert_eq!(own[..3], drawn[..]);
-    assert_eq!(own[3], next);
+    assert_eq!(drawn_on_a_fresh_track(false)?, drawn);
     Ok(())
 }
 
-/// A global command of test: sets the value of what the service lot lends.
-fn global_set(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
-    let value = value_as::<ValueArgs>(raw)
-        .ok_or_else(crate::gate::internal)?
-        .value;
-    world_of(ctx.world()?)?.value = value;
-    value_as_mut::<ValueResult>(out)
-        .ok_or_else(crate::gate::internal)?
-        .value = value;
-    Ok(Applied::Done)
-}
-
-static GLOBAL_SET: CommandDecl = CommandDecl::new(
-    "gi.set",
-    "Set the value every track shares.",
-    desc!(ValueArgs),
-    desc!(ValueResult),
-    Entry::Control(global_set),
-)
-.examples(&[Example {
-    args: "{\"value\":1}",
-    result: None,
-}])
-.plan(plan)
-.global();
-
 static GLOBAL_SET_OF: CommandSet = CommandSet {
     module: Some(ModuleName("gi")),
-    commands: &[&GLOBAL_SET],
+    commands: &[&GI_SET],
     topics: &[],
 };
 
@@ -734,16 +714,6 @@ fn set_values(out: &[Box<Envelope>]) -> Vec<i64> {
     out.iter()
         .filter_map(|envelope| envelope.result_as::<ValueResult>().map(|set| set.value))
         .collect()
-}
-
-/// An envelope that only takes a place in the outbound queue.
-fn filler() -> Box<Envelope> {
-    Box::new(Envelope::new(
-        InvocationId::NONE,
-        MAIN,
-        CallOrigin::Local,
-        crate::ids::Author::FIRST_PERSON,
-    ))
 }
 
 #[test]

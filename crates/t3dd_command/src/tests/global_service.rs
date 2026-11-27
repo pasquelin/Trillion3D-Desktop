@@ -36,27 +36,8 @@ fn gi_describe(
     Ok(Applied::Done)
 }
 
-/// The value of the state lent, read.
-fn lent_value(world: Option<&dyn WorldRead>) -> Result<i64, CommandError> {
-    world
-        .and_then(|world| world.as_any().downcast_ref::<TestWorld>())
-        .map(|world| world.value)
-        .ok_or_else(crate::context::no_world)
-}
-
 fn gi_get(_raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ObserveCtx<'_>) -> HandlerResult {
     let value = lent_value(ctx.world())?;
-    value_as_mut::<ValueResult>(out)
-        .ok_or_else(crate::gate::internal)?
-        .value = value;
-    Ok(Applied::Done)
-}
-
-fn gi_set(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
-    let value = value_as::<ValueArgs>(raw)
-        .ok_or_else(crate::gate::internal)?
-        .value;
-    world_of(ctx.world()?)?.value = value;
     value_as_mut::<ValueResult>(out)
         .ok_or_else(crate::gate::internal)?
         .value = value;
@@ -70,19 +51,6 @@ fn gi_remove(
 ) -> HandlerResult {
     world_of(ctx.world()?)?.value = 0;
     Ok(Applied::Done)
-}
-
-/// The plan of `gi.set`: what the value is now, read on what the lot lends, and what it
-/// would become.
-fn gi_set_plan(raw: &dyn Reflect, ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
-    let value = value_as::<ValueArgs>(raw)
-        .ok_or_else(crate::gate::internal)?
-        .value;
-    let now = lent_value(ctx.world())?;
-    Ok(Plan {
-        summary: format!("{now} to {value}"),
-        ..Plan::default()
-    })
 }
 
 static GI_DESCRIBE: CommandDecl = CommandDecl::new(
@@ -103,19 +71,6 @@ static GI_GET: CommandDecl = CommandDecl::new(
     Entry::Observe(gi_get),
 )
 .examples(ONE)
-.global();
-static GI_SET: CommandDecl = CommandDecl::new(
-    "gi.set",
-    "Set the value every track shares.",
-    desc!(ValueArgs),
-    desc!(ValueResult),
-    Entry::Control(gi_set),
-)
-.examples(&[Example {
-    args: "{\"value\":1}",
-    result: None,
-}])
-.plan(gi_set_plan)
 .global();
 static GI_REMOVE: CommandDecl = CommandDecl::new(
     "gi.remove",
@@ -552,13 +507,7 @@ fn gi_write_apply(
             // Jobs ending on their threads fill the global queue meanwhile.
             let registry = ctx.site().registry();
             while !registry.global_queue.is_full() {
-                let filler = Box::new(Envelope::new(
-                    crate::ids::InvocationId::NONE,
-                    MAIN,
-                    crate::ids::CallOrigin::Local,
-                    crate::ids::Author::FIRST_PERSON,
-                ));
-                if registry.global_queue.push(filler).is_err() {
+                if registry.global_queue.push(filler()).is_err() {
                     break;
                 }
             }
@@ -1636,15 +1585,9 @@ static WITNESSES_DROPPED_HELD: core::sync::atomic::AtomicUsize =
 fn prepared_job_starts_once_its_pending_is_out() -> Outcome {
     let mut host = host_with_one_place_out(&WITNESSES_DROPPED_HELD)?;
     // The one place of the outbound queue is taken when S2 would start the job.
-    let filler = Box::new(Envelope::new(
-        crate::ids::InvocationId::NONE,
-        MAIN,
-        crate::ids::CallOrigin::Local,
-        crate::ids::Author::FIRST_PERSON,
-    ));
     host.registry
         .outbound
-        .push(filler)
+        .push(filler())
         .map_err(|_| "a place out")?;
     let call = queued(
         host.registry
@@ -1739,15 +1682,9 @@ fn unknown_command_in_the_global_queue_is_answered() -> Outcome {
 
 /// The one place of the outbound queue, taken.
 fn fill_the_place_out(host: &Prepared3) -> Outcome {
-    let filler = Box::new(Envelope::new(
-        crate::ids::InvocationId::NONE,
-        MAIN,
-        crate::ids::CallOrigin::Local,
-        crate::ids::Author::FIRST_PERSON,
-    ));
     host.registry
         .outbound
-        .push(filler)
+        .push(filler())
         .map_err(|_| "a place out")?;
     Ok(())
 }
