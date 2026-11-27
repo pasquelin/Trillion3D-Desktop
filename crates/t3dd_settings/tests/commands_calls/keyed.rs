@@ -238,6 +238,8 @@ fn key_given_twice_is_refused() {
                 DeclaredKey::with_default(key("fast"), other),
             ],
             (Some(SWIFT_MODULE), Some(LANE_MODULE)),
+            "the set of keys `lane_kinds`: the key `fast` is given twice, with a default of \
+             the module `swift`, then of the module `lane`",
         ),
         // Once with a default, once without.
         (
@@ -246,9 +248,11 @@ fn key_given_twice_is_refused() {
                 DeclaredKey::plain(key("fast")),
             ],
             (Some(SWIFT_MODULE), None),
+            "the set of keys `lane_kinds`: the key `fast` is given twice, first with a default \
+             of the module `swift`, then without",
         ),
     ];
-    for (keys, (first, second)) in cases {
+    for (keys, (first, second), said) in cases {
         let error = freeze_lanes(&[&keys], &[&LANE_SET]).err();
         assert_eq!(
             error,
@@ -261,6 +265,7 @@ fn key_given_twice_is_refused() {
                 },
             })
         );
+        assert_eq!(error.map(|error| error.to_string()).as_deref(), Some(said));
     }
 }
 

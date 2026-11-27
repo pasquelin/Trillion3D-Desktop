@@ -145,15 +145,24 @@ impl fmt::Display for KeySetFault {
         match self {
             Self::KeyTwice { key, first, second } => {
                 write!(f, "the key `{}` is given twice", key.as_str())?;
-                let named: Vec<&str> = [first, second]
-                    .into_iter()
-                    .flatten()
-                    .map(|module| module.0)
-                    .collect();
-                if !named.is_empty() {
-                    write!(f, " (defaults of the modules `{}`)", named.join("`, `"))?;
+                match (first, second) {
+                    (Some(first), Some(second)) => write!(
+                        f,
+                        ", with a default of the module `{}`, then of the module `{}`",
+                        first.0, second.0
+                    ),
+                    (Some(first), None) => write!(
+                        f,
+                        ", first with a default of the module `{}`, then without",
+                        first.0
+                    ),
+                    (None, Some(second)) => write!(
+                        f,
+                        ", first without a default, then with one of the module `{}`",
+                        second.0
+                    ),
+                    (None, None) => Ok(()),
                 }
-                Ok(())
             }
             Self::DeclaredTwiceDifferently => f.write_str("it is declared twice, differently"),
             Self::DefaultOnRule { setting, key } => write!(

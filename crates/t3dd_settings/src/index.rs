@@ -93,7 +93,7 @@ pub struct KeyDefault {
 }
 
 /// The default a module gives one key, from one constant: its value and its path, taken from
-/// the same tokens (`key_default!(ModuleName("npc"), t3dd_npc::DECIDE_BUDGET_PERMILLE)`).
+/// the same tokens (`key_default!(ModuleName("your_module"), your_crate::YOUR_KEY_DEFAULT)`).
 #[macro_export]
 macro_rules! key_default {
     ($module:expr, $constant:path) => {
