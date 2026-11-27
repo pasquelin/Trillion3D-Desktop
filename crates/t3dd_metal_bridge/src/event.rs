@@ -25,9 +25,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLDevice, MTLSharedEvent, MTLSharedEventListener};
 
-use crate::BridgeError;
 use crate::device::DeviceId;
 use crate::queue::NativeQueue;
+use crate::{BridgeError, keep_forever};
 
 /// The shared events of the native queues of a device, one per queue. `objc2-metal` marks the
 /// events `Send` and `Sync` itself.
@@ -67,6 +67,13 @@ impl QueueEvents {
         queue: NativeQueue,
     ) -> Option<Retained<ProtocolObject<dyn MTLSharedEvent>>> {
         self.events.get(queue.index()).cloned()
+    }
+
+    /// Keeps every event until the end of the process (P4).
+    pub(crate) fn keep(&self) {
+        for event in self.events.iter() {
+            keep_forever(event);
+        }
     }
 
     fn all_retained(&self) -> Box<[Retained<ProtocolObject<dyn MTLSharedEvent>>]> {

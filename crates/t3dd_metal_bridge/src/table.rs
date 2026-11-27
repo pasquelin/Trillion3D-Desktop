@@ -323,6 +323,17 @@ impl<T> NativeTable<T> {
         self.slots.len()
     }
 
+    /// Keeps every object of the table until the end of the process: a count of each is taken
+    /// and never given back. For the destruction of a device while the GPU works (P4); never on
+    /// the path of an image.
+    pub(crate) fn keep_all(&self) {
+        for object in self.objects.iter() {
+            if let Some(object) = object.load_full() {
+                let _kept: *const T = Arc::into_raw(object);
+            }
+        }
+    }
+
     /// The slots whose generations are spent, never taken again.
     pub(crate) fn exhausted(&self) -> u64 {
         self.exhausted.load(Ordering::Relaxed)

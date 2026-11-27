@@ -384,6 +384,14 @@ impl BridgeDevice {
         &self.bind
     }
 
+    /// Whether the GPU reached the last value submitted on every queue: nothing is in flight.
+    fn all_done(&self) -> bool {
+        (0..self.timelines.count()).all(|index| {
+            let queue = NativeQueue::from_index(index);
+            self.events.completed(queue) >= self.timelines.submitted(queue)
+        })
+    }
+
     pub(crate) fn queue_object(&self, queue: NativeQueue) -> Result<&QueueObject, BridgeError> {
         self.queues
             .get(queue.index())
@@ -512,6 +520,27 @@ impl BridgeDevice {
     }
 }
 
+impl Drop for BridgeDevice {
+    /// Destroys the device (F3, P4): once the GPU reached every value submitted on every queue,
+    /// every object goes. If it did not (a device destroyed while the GPU works), what the GPU may
+    /// still read or write (the objects of the table, the readback slots, the table of
+    /// resources, the events and the queues) is kept until the end of the process, never given
+    /// back under it. One message per queue to its event. The bounded wait of the end that P4
+    /// asks first waits for its setting, which §9 of the design does not have.
+    fn drop(&mut self) {
+        if self.all_done() {
+            return;
+        }
+        self.table.keep_all();
+        self.readback.keep_memory();
+        self.bind.keep();
+        self.events.keep();
+        for queue in self.queues.iter() {
+            queue.keep();
+        }
+    }
+}
+
 impl TimelineValues for BridgeDevice {
     fn submitted(&self, queue: NativeQueue) -> u64 {
         self.timelines.submitted(queue)
@@ -621,6 +650,16 @@ mod tests {
             paths.push(ApiPath::Metal4);
         }
         paths
+    }
+
+    /// Waits until `object` is gone: Metal lets go of a command buffer once it has seen it
+    /// complete, a little after its event. The delay only bounds the failure.
+    fn assert_gone<T: objc2::Message>(object: &objc2::rc::Weak<T>, api: ApiPath) {
+        let start = std::time::Instant::now();
+        while object.load().is_some() {
+            assert!(start.elapsed() < FAULT_DELAY, "{api:?}: an object is held");
+            std::thread::yield_now();
+        }
     }
 
     /// Waits until `queue` reached `value`, by the watcher; the delay only bounds a fault.
@@ -1229,15 +1268,123 @@ mod tests {
                     };
                     drop(read);
                 }
-                // Metal lets go of a command buffer once it has seen it complete, a little after
-                // its event: each object is awaited until it goes; the delay only bounds the
-                // failure, where the thread's pool would hold them for good.
-                let start = std::time::Instant::now();
-                while watched.iter().any(|object| object.load().is_some()) {
-                    assert!(start.elapsed() < FAULT_DELAY, "{api:?}: objects held");
-                    std::thread::yield_now();
+                // Each object is awaited until it goes; were it in the thread's pool, it would
+                // be held for good.
+                for object in &watched {
+                    assert_gone(object, api);
                 }
             });
+        }
+    }
+
+    /// `destroy_while_in_flight_keeps_objects` (P4): a device destroyed while the GPU runs a batch
+    /// that copies its buffers keeps them until the end of the process; destroyed once the GPU is
+    /// done, it gives them back. On each path of the machine.
+    #[test]
+    fn destroy_while_in_flight_keeps_objects() {
+        for api in paths() {
+            for in_flight in [false, true] {
+                let mut opened = open_on(api);
+                let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+                // Placed buffers: no residency set names them, so only the table holds them.
+                let heap = opened
+                    .device
+                    .create_heap(&HeapDesc {
+                        bytes: 1 << 20,
+                        kind: MemoryKind::Device,
+                    })
+                    .must();
+                let mut creator = opened.service.make_resident(&opened.device, heap).must();
+                let desc = BufferDesc {
+                    bytes: 256,
+                    kind: MemoryKind::Device,
+                    usage,
+                };
+                let device = &opened.device;
+                let from = device.place_buffer(&mut creator, &desc, 0).must();
+                let align = 1 << 16;
+                let to = device.place_buffer(&mut creator, &desc, align).must();
+                let watched = device
+                    .table()
+                    .with_object(from.rank(), |object| match object {
+                        Some(NativeObject::Buffer(buffer)) => {
+                            Some(objc2::rc::Weak::new(&*buffer.native.0))
+                        }
+                        _ => None,
+                    })
+                    .must();
+                let queue = device.queue(0).must();
+                let mut pool = device.create_pool(queue, 1, 1).must();
+                let mut batch = device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
+                let held = in_flight.then(|| batch.hold_on_gpu(device));
+                batch
+                    .copy_buffer(
+                        device,
+                        &BufferCopy {
+                            source: from,
+                            source_offset: 0,
+                            destination: to,
+                            destination_offset: 0,
+                            bytes: 256,
+                        },
+                    )
+                    .must();
+                let submitted = device.submit(batch).must();
+                if !in_flight {
+                    wait_done(&opened, queue, submitted.value);
+                }
+                drop((submitted, pool));
+                drop(opened);
+                if in_flight {
+                    // The heap stays with the objects kept, which the GPU still reads.
+                    let _kept: &mut HeapCreator = Box::leak(Box::new(creator));
+                    assert!(watched.load().is_some(), "{api:?}");
+                } else {
+                    assert_gone(&watched, api);
+                }
+                if let Some(held) = held {
+                    held.setSignaledValue(1);
+                }
+            }
+        }
+    }
+
+    /// `pool_destroyed_in_flight_keeps_its_commands` (P4): the parts of a batch the GPU has not
+    /// finished, let go with their pool or with their spent batch, keep their command buffer and,
+    /// under Metal 4, their allocator, until the end of the process; once the GPU is done, they
+    /// go.
+    #[test]
+    fn pool_destroyed_in_flight_keeps_its_commands() {
+        for api in paths() {
+            for (in_flight, through_pool) in [(false, true), (true, true), (true, false)] {
+                let opened = open_on(api);
+                let device = &opened.device;
+                let queue = device.queue(0).must();
+                let mut pool = device.create_pool(queue, 1, 1).must();
+                let batch = device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
+                let held = in_flight.then(|| batch.hold_on_gpu(device));
+                let submitted = device.submit(batch).must();
+                if !in_flight {
+                    wait_done(&opened, queue, submitted.value);
+                }
+                let watched = submitted.spent.watch();
+                if through_pool {
+                    pool.recycle(submitted.spent).must();
+                    drop(pool);
+                } else {
+                    drop(submitted);
+                }
+                for object in &watched {
+                    if in_flight {
+                        assert!(object.load().is_some(), "{api:?}");
+                    } else {
+                        assert_gone(object, api);
+                    }
+                }
+                if let Some(held) = held {
+                    held.setSignaledValue(1);
+                }
+            }
         }
     }
 

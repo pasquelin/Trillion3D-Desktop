@@ -33,7 +33,6 @@ use objc2_metal::{
     MTLSharedEvent, MTLSize, MTLStoreAction, MTLTexture,
 };
 
-use crate::BridgeError;
 use crate::device::{BridgeDevice, DeviceId};
 use crate::epoch::{BatchKind, EpochGuard, Epochs, KeptObjects, KeptVerifyError};
 use crate::event::QueueEvents;
@@ -43,6 +42,7 @@ use crate::memory::{
 use crate::queue::{NOTHING_SUBMITTED, NativeQueue, NativeWait, QueueObject};
 use crate::readback::{Marks, ReadSlot};
 use crate::table::NativeSlot;
+use crate::{BridgeError, keep_forever};
 
 /// Fixed (standard): the multiple of bytes the offsets and the sizes of a copy between buffers keep
 /// (the copy commands of the blit encoder, on macOS; A12, not read word for word today, read by
@@ -252,9 +252,25 @@ impl BatchParts {
 }
 
 impl Drop for BatchParts {
-    /// The parts of a batch thrown away: it is ended, never committed.
+    /// The parts of a batch thrown away: it is ended, never committed. The parts of a batch the
+    /// GPU has not finished (a spent batch let go, or the pool that holds them destroyed, while
+    /// it runs): its command buffer and, under Metal 4, its allocator, which holds its commands,
+    /// are kept until the end of the process (P4), never given back under the GPU. One message to
+    /// the queue's event.
     fn drop(&mut self) {
-        self.discard();
+        if self.open {
+            self.discard();
+        } else if !self.lease.reached(self.value) {
+            match &self.native.parts {
+                Parts::Metal4 {
+                    allocator, buffer, ..
+                } => {
+                    keep_forever(allocator);
+                    keep_forever(buffer);
+                }
+                Parts::Metal3 { buffer, .. } => keep_forever(buffer),
+            }
+        }
     }
 }
 

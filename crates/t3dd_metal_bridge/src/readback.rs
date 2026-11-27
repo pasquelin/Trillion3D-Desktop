@@ -34,10 +34,10 @@ use std::sync::Arc;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLBuffer;
 
-use crate::BridgeError;
 use crate::device::DeviceId;
 use crate::memory::SharedBuffer;
 use crate::queue::{NativeQueue, TimelineValues};
+use crate::{BridgeError, keep_forever};
 
 /// The memory of the slots: one buffer, `slot_bytes` bytes per slot, one after the other.
 #[derive(Debug)]
@@ -146,6 +146,13 @@ impl ReadbackSlots {
                 })
                 .collect(),
         })
+    }
+
+    /// Keeps the buffer of the slots until the end of the process (P4).
+    pub(crate) fn keep_memory(&self) {
+        if let Some(memory) = &self.memory {
+            keep_forever(&memory.buffer.0);
+        }
     }
 
     /// The offset of `slot` in the buffer of the slots, and its room in bytes.

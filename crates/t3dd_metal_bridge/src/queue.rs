@@ -19,7 +19,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTL4CommandQueue, MTLCommandQueue, MTLDevice, MTLResidencySet};
 
-use crate::BridgeError;
+use crate::{BridgeError, keep_forever};
 
 /// The path of the API a device was opened on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +59,16 @@ impl QueueObject {
                 queue.addResidencySet(residency);
                 Ok(Self::Metal3(queue))
             }
+        }
+    }
+}
+
+impl QueueObject {
+    /// Keeps the queue until the end of the process (P4).
+    pub(crate) fn keep(&self) {
+        match self {
+            Self::Metal4(queue) => keep_forever(queue),
+            Self::Metal3(queue) => keep_forever(queue),
         }
     }
 }

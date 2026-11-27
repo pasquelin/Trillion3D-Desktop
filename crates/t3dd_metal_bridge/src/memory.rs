@@ -27,8 +27,8 @@ use objc2_metal::{
     MTLTextureDescriptor, MTLTextureType, MTLTextureUsage,
 };
 
-use crate::BridgeError;
 use crate::table::NativeSlot;
+use crate::{BridgeError, keep_forever};
 
 /// Fixed (format): the bytes of one case of the table of resources: the identifier of a texture
 /// (`MTLResourceID`) or the address of a buffer (`MTLGPUAddress`), 64 bits each.
@@ -681,6 +681,12 @@ impl BindTable {
             table.write(case, neutral_texture);
         }
         Ok(table)
+    }
+
+    /// Keeps the buffer of the cases and the neutral texture until the end of the process (P4).
+    pub(crate) fn keep(&self) {
+        keep_forever(&self.buffer.0);
+        keep_forever(&self.neutral_object.0);
     }
 
     /// The allocation of the buffer of the cases, for the residency set.

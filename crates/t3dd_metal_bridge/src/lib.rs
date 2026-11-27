@@ -102,6 +102,18 @@ pub mod residency;
 ))]
 pub mod table;
 
+/// Keeps a native object until the end of the process: a count of it is taken and never given
+/// back. For what the GPU may still read or write when its owner dies (P4).
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub(crate) fn keep_forever<T: objc2::Message>(object: &objc2::rc::Retained<T>) {
+    let _kept: *mut T = objc2::rc::Retained::into_raw(objc2::rc::Retained::clone(object));
+}
+
 /// A refusal of the boundary: the call was not made, nothing native was touched.
 ///
 /// Each refusal has a stable code, the one the engine reports.
