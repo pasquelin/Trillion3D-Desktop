@@ -744,9 +744,12 @@ mod tests {
     use super::{
         DueRule, FamilyNode, FamilyNodes, FamilySteps, LEAST_QUOTA, RateOpening, next_quota,
     };
+    use t3dd_ecs::system;
+
     use crate::clock::{SimClock, SimInstant};
-    use crate::family::{Families, FamilyCadence, SystemFamily};
+    use crate::family::{Families, FamilyCadence, StepQuota, SystemFamily};
     use crate::step::tests::world;
+    use crate::step::{StepSystem, StepTarget, StepTemplate};
 
     /// The nominal step of the test, at 120 steps a second.
     const STEP_NS: u64 = 8_333_333;
@@ -796,9 +799,10 @@ mod tests {
         }
     }
 
-    /// The shares of the nodes of ranks 3 to 8 in the family at 0, by their places.
-    fn shares_by_rank(steps: &FamilySteps) -> Vec<u32> {
-        (3..9_usize)
+    /// The shares of the nodes of `ranks` in the family at 0, by their places.
+    fn shares_by_rank(steps: &FamilySteps, ranks: impl IntoIterator<Item = usize>) -> Vec<u32> {
+        ranks
+            .into_iter()
             .map(|rank| {
                 steps.place(rank).map_or(0, |place| {
                     steps
@@ -855,17 +859,17 @@ mod tests {
         steps.begin_step(clock(0), STEP_NS);
         report(&mut steps, 10, 100_000);
         steps.begin_step(clock(1), STEP_NS);
-        assert_eq!(shares_by_rank(&steps).iter().sum::<u32>(), 83);
+        assert_eq!(shares_by_rank(&steps, 3..9).iter().sum::<u32>(), 83);
         // n lowered to 2 after the share was made: the four nodes left share the whole quota.
         steps.set_passes(0, Some(Some(2)));
         report(&mut steps, 10, 100_000);
         steps.begin_step(clock(2), STEP_NS);
-        assert_eq!(shares_by_rank(&steps), vec![21, 21, 21, 20, 0, 0]);
+        assert_eq!(shares_by_rank(&steps, 3..9), vec![21, 21, 21, 20, 0, 0]);
         // n raised back to 3: the six nodes share it, never more.
         steps.set_passes(0, Some(Some(3)));
         report(&mut steps, 10, 100_000);
         steps.begin_step(clock(3), STEP_NS);
-        assert_eq!(shares_by_rank(&steps), vec![14, 14, 14, 14, 14, 13]);
+        assert_eq!(shares_by_rank(&steps, 3..9), vec![14, 14, 14, 14, 14, 13]);
         Ok(())
     }
 
@@ -881,7 +885,7 @@ mod tests {
         steps.set_passes(0, Some(Some(2)));
         report(&mut steps, 10, 100_000);
         steps.begin_step(clock(0), STEP_NS);
-        let shares = shares_by_rank(&steps);
+        let shares = shares_by_rank(&steps, 3..9);
         // The four nodes of the passes 0 and 1 share the whole quota; those of the pass 2
         // nothing.
         assert_eq!(shares, vec![21, 21, 21, 20, 0, 0]);
@@ -970,6 +974,60 @@ mod tests {
         assert!(!opened.is_empty());
         let mut opening = RateOpening::after(rate, 0);
         assert!(!opening.opens(STEP_NS));
+        Ok(())
+    }
+
+    /// A member of the family of one pass of the tests.
+    #[system(module = "frame_test", family = "frame_test_single")]
+    fn single_a(quota: StepQuota<'_>) {
+        quota.served(quota.units());
+    }
+
+    /// A member of the family of one pass of the tests.
+    #[system(module = "frame_test", family = "frame_test_single")]
+    fn single_b(quota: StepQuota<'_>) {
+        quota.served(quota.units());
+    }
+
+    /// A member of the family of one pass of the tests.
+    #[system(module = "frame_test", family = "frame_test_single")]
+    fn single_c(quota: StepQuota<'_>) {
+        quota.served(quota.units());
+    }
+
+    #[test]
+    fn single_pass_family_shares_its_quota_among_its_members()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let systems = [&SINGLE_A, &SINGLE_B, &SINGLE_C].map(|decl| StepSystem {
+            decl,
+            presence: None,
+        });
+        let probe = world(0)?;
+        let graph = StepTemplate::ordinary()
+            .with_families(one("frame_test_single", FamilyCadence::EveryStep)?)
+            .assemble(&StepTarget::of(&probe), &systems)?;
+        let of = graph.layout().first().ok_or("the family")?;
+        // Three members, each its own place in the one pass.
+        assert_eq!(of.members, 3);
+        let members: Vec<u32> = of.nodes.iter().map(|node| node.member).collect();
+        assert_eq!(members, vec![0, 1, 2]);
+        let families = one("frame_test_single", FamilyCadence::EveryStep)?;
+        let mut steps =
+            FamilySteps::new(&families, graph.layout(), MonotonicClock::start(), &probe);
+        steps.begin_step(clock(0), STEP_NS);
+        // Units of 10 µs reported: the budget of a tenth of the step holds 83 units, which three
+        // places share as 28, 28 and 27; three members at one place would take 28 each.
+        report(&mut steps, 10, 100_000);
+        steps.begin_step(clock(1), STEP_NS);
+        let quota = steps.quota("frame_test_single").ok_or("the quota")?;
+        assert_eq!(quota, 83);
+        let ranks = of
+            .nodes
+            .iter()
+            .filter_map(|node| usize::try_from(node.rank).ok());
+        let shares = shares_by_rank(&steps, ranks);
+        assert_eq!(shares, vec![28, 28, 27]);
+        assert_eq!(shares.iter().sum::<u32>(), quota);
         Ok(())
     }
 }

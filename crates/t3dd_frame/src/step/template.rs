@@ -661,6 +661,12 @@ impl StepGraph {
         &self.written
     }
 
+    /// Where the nodes of each family are: read by the tests of the shares.
+    #[cfg(test)]
+    pub(crate) fn layout(&self) -> &[FamilyNodes] {
+        &self.layout
+    }
+
     /// The nodes of the graph, in their ranks.
     pub fn spec(&self) -> &GraphSpec {
         &self.spec

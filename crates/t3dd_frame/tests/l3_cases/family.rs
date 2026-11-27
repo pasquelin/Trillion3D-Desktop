@@ -461,54 +461,11 @@ fn family_share_served_once_whatever_the_cut() {
     });
 }
 
-#[system(module = "trial", family = "trial_single")]
-fn single_a(quota: StepQuota<'_>) {
-    saw("single.a", &quota);
-}
-
-#[system(module = "trial", family = "trial_single")]
-fn single_b(quota: StepQuota<'_>) {
-    saw("single.b", &quota);
-}
-
 /// The share of the slot `slot` among `nodes` nodes of a family whose quota is `quota`,
 /// counted here, apart from the engine: the quota shared evenly, the remainder one unit each to
 /// the first slots in the order of their ranks.
 fn share_counted_apart(quota: u32, nodes: u32, slot: u32) -> u32 {
     quota / nodes + u32::from(slot < quota % nodes)
-}
-
-#[test]
-fn single_pass_family_shares_its_quota_among_its_members() {
-    within(|| {
-        let declared = family("trial_single", FamilyCadence::EveryStep, None);
-        let (mut rig, track) = track(&[core(&SINGLE_A), core(&SINGLE_B)], declared);
-        let start = rig.conductor.time();
-        for step in 0..6 {
-            play(&mut rig, start, step, step + 1);
-            let quota =
-                steps_of(&mut rig, track, |steps| steps.quota("trial_single")).unwrap_or_default();
-            let shares: Vec<u32> = ["single.a", "single.b"]
-                .into_iter()
-                .map(|name| {
-                    seen(name)
-                        .iter()
-                        .find(|(_, tick, _, _)| *tick == step)
-                        .map_or(0, |(_, _, _, share)| *share)
-                })
-                .collect();
-            // Two members, each its own place: the quota shared, never given to both.
-            assert_eq!(shares.iter().sum::<u32>(), quota, "step {step}: {shares:?}");
-            assert_eq!(
-                shares,
-                vec![
-                    share_counted_apart(quota, 2, 0),
-                    share_counted_apart(quota, 2, 1)
-                ],
-                "step {step}"
-            );
-        }
-    });
 }
 
 #[system(module = "trial", family = "trial_left")]
