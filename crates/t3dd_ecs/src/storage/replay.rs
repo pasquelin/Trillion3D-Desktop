@@ -181,12 +181,13 @@ impl Change<'_> {
     /// Replays `op` at once on the store of `key`, held by the change: the stores the plan
     /// reads while it plans (the stable identities, and the authority of the entities in a
     /// world in `remote`), kept in step with the layouts.
+    /// Returns whether a reference it wrote named another entity than the one held.
     pub(crate) fn replay_now(
         &mut self,
         key: ComponentKey,
         op: StoreOp,
         source: &mut dyn ReplaySource,
-    ) -> Result<(), EcsError> {
+    ) -> Result<bool, EcsError> {
         let version = self.version;
         let store = held_store(&mut self.held, self.stores, key)?;
         let mut refs = RefTally::default();
@@ -194,16 +195,17 @@ impl Change<'_> {
         if refs.written > 0 {
             self.touch(&[key]);
         }
-        Ok(())
+        Ok(refs.changed > 0)
     }
 }
 
 /// The references a replay was to set: written, or left because the value has no such field
-/// now.
+/// now; and those written that named another entity than the one held.
 #[derive(Clone, Copy, Default)]
 struct RefTally {
     written: u32,
     skipped: u32,
+    changed: u32,
 }
 
 /// Replays `op` on `store`, the store of `key`.
@@ -275,11 +277,13 @@ fn replay_op(
             // The plan checked the path on the type; a field the value does not have now (an
             // enumeration in another variant, a list too short, an optional value empty) is
             // left, the row unchanged, and counted refused at the end of the application.
-            if set_entity(value, &path, handle) {
-                store.mark_row(archetype, row, version)?;
-                refs.written = refs.written.saturating_add(1);
-            } else {
-                refs.skipped = refs.skipped.saturating_add(1);
+            match set_entity(value, &path, handle) {
+                Some(held) => {
+                    store.mark_row(archetype, row, version)?;
+                    refs.written = refs.written.saturating_add(1);
+                    refs.changed = refs.changed.saturating_add(u32::from(held != handle));
+                }
+                None => refs.skipped = refs.skipped.saturating_add(1),
             }
         }
         StoreOp::Clear { archetype } => store.clear_column(archetype),
@@ -289,18 +293,18 @@ fn replay_op(
 }
 
 /// Writes `handle` in the field at `path` of `value`, a field of the kind `entity_ref` (the
-/// plan checked the path on the type: `leads_to_entity`). `false` when the value does not
-/// have that field now (an enumeration in another variant, a list too short, an optional
-/// value empty): nothing is written.
-pub(crate) fn set_entity(value: &mut dyn Reflect, path: &FieldPath, handle: EntityHandle) -> bool {
-    let Ok(field) = resolve_mut(value, path) else {
-        return false;
-    };
-    let Some(slot) = value_as_mut::<EntityHandle>(field) else {
-        return false;
-    };
-    *slot = handle;
-    true
+/// plan checked the path on the type: `leads_to_entity`), and returns the entity it held: one
+/// walk of the path to compare and to write. `None` when the value does not have that field
+/// now (an enumeration in another variant, a list too short, an optional value empty):
+/// nothing is written.
+pub(crate) fn set_entity(
+    value: &mut dyn Reflect,
+    path: &FieldPath,
+    handle: EntityHandle,
+) -> Option<EntityHandle> {
+    let field = resolve_mut(value, path).ok()?;
+    let slot = value_as_mut::<EntityHandle>(field)?;
+    Some(core::mem::replace(slot, handle))
 }
 
 /// A sink of removed rows and the detached column it reads them in: the slot of one store.
