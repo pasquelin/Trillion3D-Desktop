@@ -666,7 +666,8 @@ mod tests {
     fn a_fact_written_reads_back() {
         // Every kind of fact, written by its writer, read back by its reader, the same: a fact
         // absent, a text that looks like a number or holds what JSON escapes, a real that is
-        // a whole number, the levels of cores with every key.
+        // a whole number, the levels of cores with every key; a text with a backslash, an accent
+        // that combines, a line break and quotes.
         let Ok(big) = NameKey::new("big") else {
             panic!("a valid level name");
         };
@@ -693,7 +694,7 @@ mod tests {
             ("os", FactValue::Text(Box::from("null"))),
             (
                 "os.user_config_dir",
-                FactValue::Text(Box::from("C:\\Users\\Zoe\u{308}\n\"x\"")),
+                FactValue::Text(Box::from("a\\b\\Zoe\u{308}\n\"x\"")),
             ),
         ] {
             let given = format!("{name}={}", fact_text(&value));
