@@ -479,8 +479,8 @@ fn measured_run(
 /// What the resource parameters of a system give when they read and write by the key found
 /// at their plan: the same values, the version of the node of the writer, and no allocation
 /// beyond what a run alone makes by itself. A read by the type would give the same, without
-/// allocating either: that the parameters read by their key is not seen here, but in the code
-/// of their fetch and by the bench of the boundary.
+/// allocating either: that the parameters read by their key is not seen here, only in the
+/// code of their fetch (`src/stage/need.rs`).
 #[test]
 fn system_resource_parameters_read_by_key() -> Outcome {
     let mut world = TestWorld::new(&[], &[&GAME_RESOURCES], &rules())?;
