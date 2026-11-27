@@ -78,7 +78,7 @@ each, `<topic> <field>=<value>…`:
 | `dev.bench.waiting` | `waited_seconds`, `load_percent`, `limit_percent` | a series waits for a quiet machine |
 | `dev.bench.project_done` | `project`, `projects`, `verdict` (0 verified, 1 not verified, 2 failed) | a project of `bench/` was checked |
 | `dev.check.step_done` | `step`, `steps` (the steps of the run, the default ones counted when none is named), `passed` (1 or 0), `milliseconds` | a step of `tools/check.sh` ended |
-| `dev.settings_coverage.step_done` | `point` (1 the test, 2 the game, 3 the constants of settings, 4 the report), `passed` (1 or 0) | a point of the coverage of the settings ended |
+| `dev.settings_coverage.step_done` | `point` (1 the test, 2 the games, 3 the constants of settings, 4 the report), `passed` (1 passed, 0 failed, 2 not run: the point of the games, until a game is read) | a point of the coverage of the settings ended |
 
 ## The settings of the tooling
 
@@ -1071,7 +1071,8 @@ synthetic machine. The command, in four points, each the event
 `dev.settings_coverage.step_done`:
 
 1. it runs the test `settings_coverage` of `t3dd_settings` alone (`cargo test --package
-   t3dd_settings --locked --test commands_coverage -- --ignored --exact settings_coverage`):
+   t3dd_settings --locked --test commands_coverage -- --ignored --exact settings_coverage
+   --show-output`):
    the test is kept out of a plain `cargo test`, so that the step `test` does not run it a
    second time. It checks the declarations present by the one rule of `setting.coverage.check`,
    and prints the settings checked, the defaults still to measure, and the settings said not to
@@ -1079,9 +1080,11 @@ synthetic machine. The command, in four points, each the event
    again, and, after the line `constants named by the declarations, for the join of
    dev.settings_coverage.check:`, each constant its declarations name, one per line,
    `<setting> (<kind>) <- <path written>`;
-2. it checks the game `game` (`examples/p1-simulation` by default) with `setting.coverage.check`,
-   through the tool `t3dd`, without a window. Until the game and the tool exist in the
-   workspace, the point says it was not run, and why (`game_said`); once both exist, the point
+2. it checks the game `game`, or, when the call names none, the games of the workspace (the
+   setting `dev.crate_graph.game_workspaces`, which the project file may change), with
+   `setting.coverage.check`, through the tool `t3dd`, without a window. Until a game and the
+   tool exist in the workspace, the point says it was not run, and why for each game
+   (`game_said`), and its event says « not run », never « passed »; once both exist, the point
    fails until the call is written, so that the check never passes over a game it did not read;
 3. it joins the constants of settings that `dev.hardcoded.check` lists (`Setting default
    (<key>):`, `Setting bound (<key>):`, under `dev.hardcoded.paths`) to the constants the
@@ -1109,17 +1112,18 @@ synthetic machine. The command, in four points, each the event
    and `a_b.c` both give `T3DD_A_B_C`): it compares the variables written beside the keys in
    the calls of `build_setting!`, which the compilation checks are those of their keys;
 4. it writes the dated report, `settings-coverage.json` (format `t3dd.settings-coverage.v1`: the
-   date, the verdict of the test and what it printed, what the point of the game said, the
-   constants unverified), in the
+   date, whether the test ran, whether it passed and what it printed, the games and what their
+   point said, the constants unverified), in the
    folder of `dev.settings_coverage.report_dir`, never over a report that exists (status `3`,
    `result_exists`), never in a folder git sees (status `3`, `results_dir_seen_by_git`). The
    report of a work package copies it.
 
-The result says whether the coverage is whole (`passed`), whether the test passed, what it
-printed, what the point of the game said, the constants unverified, and the file of the
-report. A coverage that is not
-whole fails the command (`dev.settings_coverage.incomplete`, status `1`), and the step
-`settings-coverage` with it. The step writes the report in a temporary folder, outside the
+The result says whether the coverage is whole (`passed`), whether the test ran (`test_ran`),
+what it printed, the `games` and what their point said, the constants unverified, and the file
+of the report. A coverage that is not whole fails the command
+(`dev.settings_coverage.incomplete`, status `1`), and the step `settings-coverage` with it; the
+message says whether the test failed (its output names each setting incomplete) or did not run
+(not built, or not found by its whole path). The step writes the report in a temporary folder, outside the
 repository, and removes it once the call ends: ten runs of the step leave nothing on the disk,
 the result printed holding what the report holds. A report to keep is written by a call by hand,
 in the folder of `dev.settings_coverage.report_dir`.

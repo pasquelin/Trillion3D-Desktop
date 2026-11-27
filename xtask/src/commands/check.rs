@@ -64,6 +64,20 @@ const SCRIPT_HELP_WORD: &str = "help";
 /// ran.
 const ONE_PASSED: &str = "test result: ok. 1 passed";
 
+/// What `cargo test` writes before it runs exactly one test: the test was built and found.
+const ONE_RUNNING: &str = "running 1 test";
+
+/// What one run of an ignored test gave.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IgnoredTestRun {
+    /// Whether the test was built, found and run.
+    pub ran: bool,
+    /// Whether it ran and passed.
+    pub passed: bool,
+    /// The lines Cargo and the test wrote, when they were asked to be kept.
+    pub lines: Vec<String>,
+}
+
 /// The arguments of `dev.check.run`.
 #[command_args]
 #[reflect(name = "dev.check_run_args", default)]
@@ -432,24 +446,34 @@ pub fn run_steps(
 pub fn run_ignored_test(
     root: &Path,
     arguments: &IgnoredTestArgs,
+    test_arguments: &[&str],
+    keep: bool,
     echo: &mut dyn Write,
-) -> Result<bool> {
+) -> Result<IgnoredTestRun> {
     let mut command = process::cargo();
     command
         .current_dir(root)
         .args(["test", "--package", &arguments.package, "--locked"])
         .args(&arguments.cargo_args)
-        .args(["--", "--ignored", "--exact", &arguments.test]);
-    let (ran, status) = run_merged(&mut command, |lines| {
-        let mut ran = false;
+        .args(["--", "--ignored", "--exact", &arguments.test])
+        .args(test_arguments);
+    let (run, status) = run_merged(&mut command, |lines| {
+        let mut run = IgnoredTestRun::default();
         for line in lines.lines() {
             let line = line.map_err(Error::io("read", "the lines of the test"))?;
-            ran |= line.starts_with(ONE_PASSED);
+            run.ran |= line.starts_with(ONE_RUNNING);
+            run.passed |= line.starts_with(ONE_PASSED);
             let _echoed = writeln!(echo, "{line}").is_ok();
+            if keep {
+                run.lines.push(line);
+            }
         }
-        Ok(ran)
+        Ok(run)
     })?;
-    Ok(ran && status.success())
+    Ok(IgnoredTestRun {
+        passed: run.passed && status.success(),
+        ..run
+    })
 }
 
 /// The commands of the checks.
@@ -573,8 +597,9 @@ pub mod commands {
     ) -> HandlerResult {
         refuse_unnamed(args)?;
         let root = start_root()?;
-        result.passed = run_ignored_test(&root, args, &mut io::stderr())
-            .map_err(|error| command_error(&error, NOT_RUN))?;
+        result.passed = run_ignored_test(&root, args, &[], false, &mut io::stderr())
+            .map_err(|error| command_error(&error, NOT_RUN))?
+            .passed;
         if result.passed {
             Ok(t3dd_command::Applied::Done)
         } else {

@@ -26,7 +26,7 @@
 //! The coverage is 100 % when the test passed and no point failed.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use bench_runner::serde_json::{self, Value, json};
@@ -62,12 +62,27 @@ pub const REPORT_FILE: &str = "settings-coverage.json";
 /// The format of the report.
 const REPORT_FORMAT: &str = "t3dd.settings-coverage.v1";
 
-/// What `cargo test` writes when exactly one test passed: the proof that the test ran.
-const ONE_PASSED: &str = "test result: ok. 1 passed";
+/// The option of `cargo test` that names the target of the test.
+const TEST_TARGET_OPTION: &str = "--test";
+
+/// The option of the test that keeps what it printed, even when it passes.
+const SHOW_OUTPUT: &str = "--show-output";
 
 /// Fixed (format): the number of the point of the test, in the payload of the event
 /// `dev.settings_coverage.step_done`, as the manual writes it.
 pub const TEST_POINT: u64 = 1;
+
+/// Fixed (format): a point that failed, in the payload of the event, as the manual writes it.
+pub const FAILED: u64 = 0;
+/// Fixed (format): a point that passed, in the payload of the event.
+pub const PASSED: u64 = 1;
+/// Fixed (format): a point not run, and why the result says, in the payload of the event.
+pub const NOT_RUN: u64 = 2;
+
+/// The outcome of a point that ran, as the payload of the event writes it.
+pub fn outcome(passed: bool) -> u64 {
+    if passed { PASSED } else { FAILED }
+}
 /// Fixed (format): the number of the point of the game, in the payload of the event.
 pub const GAME_POINT: u64 = 2;
 /// Fixed (format): the number of the point of the constants of settings, in the payload of the
@@ -91,6 +106,13 @@ impl GamePoint {
         }
     }
 
+    /// The outcome of the point, as the payload of the event writes it.
+    pub fn outcome(&self) -> u64 {
+        match self {
+            Self::NotRun(_) => NOT_RUN,
+        }
+    }
+
     /// The constants the declarations of the game name, for the join of the constants of
     /// settings, once the point has read them: none while it is not run. The point that reads
     /// the game (`core-LT6`) gives them here; from then on, a constant they do not join fails
@@ -100,6 +122,23 @@ impl GamePoint {
             Self::NotRun(_) => None,
         }
     }
+}
+
+/// The point of the games `games`, in the repository at `root`: not run while none of them can
+/// be read, and why for each.
+pub fn games_point(root: &Path, games: &[String]) -> Result<GamePoint> {
+    if games.is_empty() {
+        return Ok(GamePoint::NotRun(
+            "no game is named: dev.crate_graph.game_workspaces is empty".to_owned(),
+        ));
+    }
+    let mut reasons = Vec::new();
+    for game in games {
+        match game_point(root, game)? {
+            GamePoint::NotRun(reason) => reasons.push(reason),
+        }
+    }
+    Ok(GamePoint::NotRun(reasons.join("; ")))
 }
 
 /// The point of the game `game`, in the repository at `root`.
@@ -387,41 +426,40 @@ fn printed_lines(output: &[String], test: &str) -> Vec<String> {
         .collect()
 }
 
+/// What the run of the test of the coverage gave.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TestRun {
+    /// Whether it was built, found and run.
+    pub ran: bool,
+    /// Whether it ran and passed.
+    pub passed: bool,
+    /// What it printed.
+    pub printed: Vec<String>,
+}
+
 /// Runs the test of the coverage alone in the repository at `root`, what Cargo writes echoed
-/// on `echo`: whether it ran and passed, and what it printed.
-pub fn run_test(root: &Path, echo: &mut dyn Write) -> Result<(bool, Vec<String>)> {
-    let mut command = process::cargo();
-    command
-        .current_dir(root)
-        .args([
-            "test",
-            "--package",
-            TEST_PACKAGE,
-            "--locked",
-            "--test",
-            TEST_TARGET,
-        ])
-        .args(["--", "--ignored", "--exact", TEST_NAME, "--show-output"]);
-    let (output, status) = crate::commands::check::run_merged(&mut command, |lines| {
-        let mut output = Vec::new();
-        for line in lines.lines() {
-            let line = line.map_err(Error::io("read", "the lines of the test"))?;
-            let _echoed = writeln!(echo, "{line}").is_ok();
-            output.push(line);
-        }
-        Ok(output)
-    })?;
-    let ran = output.iter().any(|line| line.starts_with(ONE_PASSED));
-    Ok((ran && status.success(), printed_lines(&output, TEST_NAME)))
+/// on `echo`: whether it ran, whether it passed, and what it printed.
+pub fn run_test(root: &Path, echo: &mut dyn Write) -> Result<TestRun> {
+    let arguments = crate::commands::check::IgnoredTestArgs {
+        package: TEST_PACKAGE.to_owned(),
+        test: TEST_NAME.to_owned(),
+        cargo_args: vec![TEST_TARGET_OPTION.to_owned(), TEST_TARGET.to_owned()],
+    };
+    let run =
+        crate::commands::check::run_ignored_test(root, &arguments, &[SHOW_OUTPUT], true, echo)?;
+    Ok(TestRun {
+        ran: run.ran,
+        passed: run.passed,
+        printed: printed_lines(&run.lines, TEST_NAME),
+    })
 }
 
 /// The report of the coverage, made on `stamp` for the game `game`: the verdict of the test and
 /// what it printed, what the point of the game said.
 pub fn report_of(
     stamp: &str,
-    game: &str,
-    test_passed: bool,
-    test_lines: &[String],
+    games: &[String],
+    test: &TestRun,
     point: &GamePoint,
     unverified: &[String],
 ) -> Value {
@@ -432,16 +470,16 @@ pub fn report_of(
             "package": TEST_PACKAGE,
             "target": TEST_TARGET,
             "name": TEST_NAME,
-            "passed": test_passed,
-            "printed": test_lines,
+            "ran": test.ran,
+            "passed": test.passed,
+            "printed": test.printed,
         },
-        "game": {
-            "path": game,
+        "games": {
+            "paths": games,
             "checked": false,
             "said": point.said(),
         },
         "unverified_setting_constants": unverified,
-        "passed": test_passed,
     })
 }
 
@@ -493,8 +531,9 @@ fn ignored_by_git(root: &Path, file: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        GamePoint, NAMED_HEADING, NamedConstant, REPORT_FILE, constants_point, declared_names,
-        game_point, printed_lines, report_of, variables_point, write_report,
+        GamePoint, NAMED_HEADING, NOT_RUN, NamedConstant, REPORT_FILE, constants_point,
+        declared_names, game_point, games_point, printed_lines, report_of, variables_point,
+        write_report,
     };
     use crate::error::{Error, Result};
     use crate::test_support::{TemporaryDirectory, commit};
@@ -742,6 +781,21 @@ mod tests {
         Ok(())
     }
 
+    /// A point of the games not run says so in its event, never « passed », and why: no game
+    /// named, or each game missing.
+    #[test]
+    fn the_point_of_the_games_not_run_is_said_not_run() -> Result<()> {
+        let root = TemporaryDirectory::create("coverage-games-point")?;
+        let none = games_point(root.path(), &[])?;
+        assert_eq!(none.outcome(), NOT_RUN);
+        assert!(none.said().contains("dev.crate_graph.game_workspaces"));
+        let games = ["examples/a".to_owned(), "examples/b".to_owned()];
+        let missing = games_point(root.path(), &games)?;
+        assert_eq!(missing.outcome(), NOT_RUN);
+        assert!(missing.said().contains("examples/a") && missing.said().contains("examples/b"));
+        Ok(())
+    }
+
     #[test]
     fn the_game_point_says_what_is_missing() -> Result<()> {
         let root = TemporaryDirectory::create("coverage-game")?;
@@ -764,11 +818,15 @@ mod tests {
         let root = TemporaryDirectory::create("coverage-report")?;
         root.write(".gitignore", "ignored/\n")?;
         commit(&root)?;
+        let test = super::TestRun {
+            ran: true,
+            passed: true,
+            printed: vec!["settings checked: 1".to_owned()],
+        };
         let report = report_of(
             "20261126T000000Z",
-            "examples/game",
-            true,
-            &["settings checked: 1".to_owned()],
+            &["examples/game".to_owned()],
+            &test,
             &GamePoint::NotRun("absent".to_owned()),
             &["memory.budget_bytes (default) <- t3dd_alloc::BUDGET (a.rs:3)".to_owned()],
         );
@@ -786,8 +844,10 @@ mod tests {
                 source,
             })?;
         assert_eq!(read["format"], super::REPORT_FORMAT);
+        assert_eq!(read["test"]["ran"], true);
         assert_eq!(read["test"]["passed"], true);
-        assert_eq!(read["game"]["said"], "not run: absent");
+        assert_eq!(read["games"]["paths"][0], "examples/game");
+        assert_eq!(read["games"]["said"], "not run: absent");
         assert_eq!(
             read["unverified_setting_constants"][0],
             "memory.budget_bytes (default) <- t3dd_alloc::BUDGET (a.rs:3)"

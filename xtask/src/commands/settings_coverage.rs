@@ -4,16 +4,17 @@
 
 use t3dd_command::{command_args, command_result, command_set};
 
-use crate::settings::{Session, SettingsCoverageSettings};
+use crate::settings::{CrateGraphSettings, Resolved, Session, SettingsCoverageSettings};
 
 /// The arguments of `dev.settings_coverage.check`.
 #[command_args]
 #[reflect(name = "dev.settings_coverage_args", default)]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct CoverageArgs {
-    /// The game whose settings the tool `t3dd` checks, relative to the root of the repository.
+    /// The game whose settings the tool `t3dd` checks, relative to the root of the repository:
+    /// the games of the workspace (the setting `dev.crate_graph.game_workspaces`), when absent.
     #[reflect(path)]
-    pub game: String,
+    pub game: Option<String>,
     /// The folder of the dated report, relative to the root of the repository, outside what
     /// git sees, `<date>` standing for the date of the call (the setting
     /// `dev.settings_coverage.report_dir`): the value of the project, or the default of the
@@ -22,16 +23,18 @@ pub struct CoverageArgs {
     pub report_dir: Option<String>,
 }
 
-impl Default for CoverageArgs {
-    fn default() -> Self {
-        Self {
-            game: crate::settings_coverage::DEFAULT_GAME.to_owned(),
-            report_dir: None,
+impl CoverageArgs {
+    /// The games the call checks: the one named, or those of the workspace.
+    fn games(&self, resolved: &Resolved) -> Vec<String> {
+        match &self.game {
+            Some(game) => vec![game.clone()],
+            None => {
+                let held: CrateGraphSettings = resolved.set();
+                crate::settings::texts(&held.game_workspaces)
+            }
         }
     }
-}
 
-impl CoverageArgs {
     /// The values these arguments give the settings.
     fn session(&self) -> Session {
         let mut session = Session::new();
@@ -48,17 +51,17 @@ impl CoverageArgs {
 #[reflect(name = "dev.settings_coverage_report", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CoverageReport {
-    /// Whether the coverage is whole (C-9, 100 %): the test passed, and no point failed.
+    /// Whether the coverage is whole (C-9, 100 %): the test ran and passed, and no point failed.
     pub passed: bool,
-    /// Whether the test `settings_coverage` ran and passed.
-    pub test_passed: bool,
+    /// Whether the test `settings_coverage` was built, found and run.
+    pub test_ran: bool,
     /// What the test printed: the settings checked, those whose default is still to measure,
     /// the `machine = none` whose origin is a measure, to read again (DEC-105).
     #[reflect(untrusted)]
     pub test_printed: Vec<String>,
-    /// The game.
+    /// The games.
     #[reflect(untrusted)]
-    pub game: String,
+    pub games: Vec<String>,
     /// What the point of the game said: `not run`, and why, until the game and the tool `t3dd`
     /// exist in the workspace.
     #[reflect(untrusted)]
@@ -86,7 +89,8 @@ pub mod commands {
     use crate::error::Error;
     use crate::settings::{self, PROJECT_FILE_INVALID, SettingsCoverageSettings};
     use crate::settings_coverage::{
-        self as coverage, CONSTANTS_POINT, GAME_POINT, REPORT_POINT, TEST_POINT, game_point,
+        self as coverage, CONSTANTS_POINT, GAME_POINT, REPORT_POINT, TEST_POINT, games_point,
+        outcome,
     };
 
     t3dd_base::error_code!(
@@ -119,25 +123,32 @@ pub mod commands {
         let site = ctx.site();
         let invocation = site.invocation();
         let registry = site.registry();
-        let done = |point: u64, passed: bool| {
+        let done = |point: u64, outcome: u64| {
             events::announce(
                 registry,
                 invocation,
                 &topics::COVERAGE_STEP_DONE,
-                [point, u64::from(passed)],
+                [point, outcome],
             );
         };
         let incomplete = |error: &Error| command_error(error, INCOMPLETE);
         let stamp = bench_runner::utc_stamp()
             .map_err(Error::from)
             .map_err(|error| incomplete(&error))?;
-        let (test_passed, test_printed) =
+        let test =
             coverage::run_test(&root, &mut io::stderr()).map_err(|error| incomplete(&error))?;
-        done(TEST_POINT, test_passed);
-        let point = game_point(&root, &args.game).map_err(|error| incomplete(&error));
-        done(GAME_POINT, point.is_ok());
+        done(TEST_POINT, outcome(test.passed));
+        let games = args.games(&resolved);
+        let point = games_point(&root, &games).map_err(|error| incomplete(&error));
+        // A point not run says so: never passed.
+        done(
+            GAME_POINT,
+            point
+                .as_ref()
+                .map_or(outcome(false), |point| point.outcome()),
+        );
         let point = point?;
-        let constants = coverage::declared_names(test_passed, &test_printed)
+        let constants = coverage::declared_names(test.passed, &test.printed)
             .and_then(|named| {
                 // The coverage alone reads the bounds the checks of the sets name.
                 let options = crate::hardcoded::Options {
@@ -162,26 +173,19 @@ pub mod commands {
                 )
             })
             .map_err(|error| incomplete(&error));
-        done(CONSTANTS_POINT, constants.is_ok());
+        done(CONSTANTS_POINT, outcome(constants.is_ok()));
         let unverified = constants?;
-        let report = coverage::report_of(
-            &stamp,
-            &args.game,
-            test_passed,
-            &test_printed,
-            &point,
-            &unverified,
-        );
+        let report = coverage::report_of(&stamp, &games, &test, &point, &unverified);
         let folder = root.join(settings::dated(&held.report_dir, &stamp));
         let written =
             coverage::write_report(&root, &folder, &report).map_err(|error| incomplete(&error));
-        done(REPORT_POINT, written.is_ok());
+        done(REPORT_POINT, outcome(written.is_ok()));
         let written = written?;
         *result = CoverageReport {
-            passed: test_passed,
-            test_passed,
-            test_printed,
-            game: args.game.clone(),
+            passed: test.passed,
+            test_ran: test.ran,
+            test_printed: test.printed,
+            games,
             game_said: point.said(),
             unverified_setting_constants: unverified,
             report: crate::build_time::series::shown_result(&written, &root),
@@ -189,11 +193,20 @@ pub mod commands {
         if result.passed {
             Ok(Applied::Done)
         } else {
-            Err(CommandError::new(
-                INCOMPLETE,
-                t3dd_base::message!("the coverage of the settings is not whole: the test settings_coverage failed"; hint = "its output, above, names each setting incomplete"),
-            ))
+            Err(not_whole(result.test_ran))
         }
+    }
+
+    /// Why the coverage is not whole, its test having run (`ran`) or not: a test that failed
+    /// names the settings it found incomplete; one that did not run was not built, or not
+    /// found.
+    pub(super) fn not_whole(ran: bool) -> CommandError {
+        let message = if ran {
+            t3dd_base::message!("the coverage of the settings is not whole: the test {test} failed", test = coverage::TEST_NAME; hint = "its output, above, names each setting incomplete")
+        } else {
+            t3dd_base::message!("the coverage of the settings is not whole: the test {test} did not run", test = coverage::TEST_NAME; hint = "it was not built, or not found by its whole path: the output of Cargo, above, says which")
+        };
+        CommandError::new(INCOMPLETE, message)
     }
 
     /// What `dev.settings_coverage.check` would do: its settings are resolved as the call
@@ -205,15 +218,62 @@ pub mod commands {
         let held: SettingsCoverageSettings = resolved.set();
         Ok(Plan {
             summary: format!(
-                "runs the test {} of {} alone, checks the game {}, and writes {} in {}",
+                "runs the test {} of {} alone, checks the games {}, and writes {} in {}",
                 coverage::TEST_NAME,
                 coverage::TEST_PACKAGE,
-                args.game,
+                args.games(&resolved).join(", "),
                 coverage::REPORT_FILE,
                 held.report_dir
             ),
             changes: vec![format!("{}: a new file", coverage::REPORT_FILE)],
             ..Plan::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CoverageArgs;
+    use super::commands::not_whole;
+    use crate::settings::{PROJECT_FILE, Session, resolve};
+    use crate::settings_coverage::TEST_NAME;
+    use crate::test_support::TemporaryDirectory;
+
+    /// The games checked are the one named, or those of the workspace, which the project file
+    /// may change.
+    #[test]
+    fn the_games_checked_follow_the_games_of_the_workspace() -> crate::error::Result<()> {
+        let root = TemporaryDirectory::create("coverage-games")?;
+        root.write(
+            PROJECT_FILE,
+            "format = \"t3dd.settings.v1\"\n\n[values]\n\"dev.crate_graph.game_workspaces\" = [\"examples/other\"]\n",
+        )?;
+        let resolved =
+            resolve(root.path(), &Session::new()).map_err(|error| crate::error::Error::Failed {
+                message: error.to_string(),
+            })?;
+        assert_eq!(CoverageArgs::default().games(&resolved), ["examples/other"]);
+        let named = CoverageArgs {
+            game: Some("examples/named".to_owned()),
+            ..CoverageArgs::default()
+        };
+        assert_eq!(named.games(&resolved), ["examples/named"]);
+        Ok(())
+    }
+
+    /// A test that failed and a test that did not run are told apart, the test named by its
+    /// constant.
+    #[test]
+    fn the_coverage_not_whole_says_whether_its_test_ran() {
+        let failed = not_whole(true).to_string();
+        let not_run = not_whole(false).to_string();
+        assert!(
+            failed.contains(TEST_NAME) && failed.contains("failed"),
+            "{failed}"
+        );
+        assert!(
+            not_run.contains(TEST_NAME) && not_run.contains("did not run"),
+            "{not_run}"
+        );
     }
 }
