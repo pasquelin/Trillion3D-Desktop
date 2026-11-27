@@ -18,13 +18,14 @@ use crate::ring::MIN_RING_SLOTS;
 /// Setting bound (frame.sim.max_ticks_per_job): the most steps one lot plays, and the most
 /// nominal steps of a variable step (`frame.sim.variable.max_step_ticks`), whose rule `auto`
 /// is `max_ticks_per_job`: one bound for both, so that the rule never gives a value past the
-/// bound of the setting it fills.
-pub(crate) const MAX_TICKS_PER_JOB_MOST: u32 = 64;
+/// bound of the setting it fills. Public in a module the crate does not export: seen by the
+/// crate only.
+pub const MAX_TICKS_PER_JOB_MOST: u32 = 64;
 
 /// Setting bound (frame.sim.max_backlog_ticks): the most steps due and not begun, and the
 /// most steps pending (`frame.pipeline.max_pending_ticks`), whose rule `auto` is
-/// `max_backlog_ticks`: one bound for both.
-pub(crate) const MAX_BACKLOG_TICKS_MOST: u32 = 4096;
+/// `max_backlog_ticks`: one bound for both. Seen by the crate only, as the bound above.
+pub const MAX_BACKLOG_TICKS_MOST: u32 = 4096;
 
 /// The settings `frame.*` of the clock of every track.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
