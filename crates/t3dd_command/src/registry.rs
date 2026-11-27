@@ -332,10 +332,9 @@ pub trait OutboundWaker: Send + Sync {
 /// When it goes: after a call the gate deposits in the queue of a track, whichever it is (a
 /// global command enters the queue of the main track), never after a deposit refused; after
 /// an end of a job that enters the queue of its track, or the global queue, or, that queue
-/// full, the ends node S2 serves first; when a boundary
-/// ends with calls left that
-/// the next lot goes on with; and when room was made for what node S2 or a boundary keeps
-/// waiting for it. The call is in its queue before the wake goes.
+/// full, the ends node S2 serves first; when a boundary ends with calls left that the next
+/// lot goes on with; and when room was made for what node S2 or a boundary keeps waiting for
+/// it. The call is in its queue before the wake goes.
 /// The registry gathers the wakes itself: for each track, what enters the queues its
 /// boundary reads calls `wake` once at most between two reads, however many deposits come
 /// between, so that a burst or a batch of commands costs one wake, never one per command; a

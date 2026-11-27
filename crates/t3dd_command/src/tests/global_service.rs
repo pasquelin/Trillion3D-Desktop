@@ -3381,7 +3381,7 @@ fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
     host.registry.later.push(waits).map_err(|_| "a place")?;
     // The outbound queue full, the table two places from its reserve; what the end
     // applied writes, reserved.
-    while host.registry.outbound.push(filler()).is_ok() {}
+    fill_the_outbound_queue(&host.registry);
     while host.waiting.len() + 2 < room {
         host.waiting.push_back(filler());
     }
