@@ -348,8 +348,9 @@ fn a_heavy_pattern_with_a_space_is_read_by_git_as_written() -> Outcome {
     let (game, _) = create_game(&fixture, "quoted", Some(true), &settings, &git)?;
     // What git itself gives each path: the pattern with a space is one pattern, and its
     // second word never becomes an attribute of its first.
-    let asked = std::process::Command::new(&git.program)
-        .args([
+    let said = git_says(
+        &game,
+        &[
             "check-attr",
             "filter",
             "sketch.psd",
@@ -357,11 +358,8 @@ fn a_heavy_pattern_with_a_space_is_read_by_git_as_written() -> Outcome {
             "my sketch.psd",
             "my",
             "a.png",
-        ])
-        .current_dir(&game)
-        .output()?;
-    assert!(asked.status.success(), "{asked:?}");
-    let said = String::from_utf8(asked.stdout)?;
+        ],
+    )?;
     let lines: Vec<&str> = said.lines().collect();
     assert_eq!(
         lines,
@@ -386,13 +384,8 @@ fn a_heavy_pattern_that_starts_as_a_comment_is_read_by_git_as_a_pattern() -> Out
     };
     let git = GitProgram::new(&settings);
     let (game, _) = create_game(&fixture, "commented", Some(true), &settings, &git)?;
-    let asked = std::process::Command::new(&git.program)
-        .args(["check-attr", "filter", "--", "#notes.bin"])
-        .current_dir(&game)
-        .output()?;
-    assert!(asked.status.success(), "{asked:?}");
     assert_eq!(
-        String::from_utf8(asked.stdout)?,
+        git_says(&game, &["check-attr", "filter", "--", "#notes.bin"])?,
         "#notes.bin: filter: lfs\n"
     );
     Ok(())
