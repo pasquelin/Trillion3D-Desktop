@@ -145,7 +145,11 @@ pub mod commands {
                     &crate::commands::hardcoded::options(&resolved),
                 )?;
                 coverage::variables_point(&found.build_settings)?;
-                coverage::constants_point(&root, &args.game, &found.setting_constants, &named)
+                coverage::constants_point(
+                    &found.setting_constants,
+                    &named,
+                    point.declarations_named(),
+                )
             })
             .map_err(|error| incomplete(&error));
         done(CONSTANTS_POINT, constants.is_ok());

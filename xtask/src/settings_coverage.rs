@@ -16,9 +16,10 @@
 //! 3. the join of the public constants of a default or a bound of a setting
 //!    (`Setting default (<key>):`, `Setting bound (<key>):`, listed by `dev.hardcoded.check`)
 //!    to the constants the declarations name, as the test of point 1 prints them (reglages.md,
-//!    amendment 19, point 16): until the game exists, the constants not joined are said
-//!    `unverified_setting_constants`, without a failure; once it exists, one not joined fails
-//!    the point. Two keys of numeric build settings that give the same variable fail it too;
+//!    amendment 19, points 16 and 59 (c)), and to those the declarations of the game name once
+//!    point 2 reads them: until then, the constants not joined are said
+//!    `unverified_setting_constants`, without a failure; from then on, one not joined fails the
+//!    point. Two keys of numeric build settings that give the same variable fail it too;
 //! 4. the dated report, written in the folder of `dev.settings_coverage.report_dir` (ignored by
 //!    git), never over one that exists, for the report of the work package to copy.
 //!
@@ -85,6 +86,16 @@ impl GamePoint {
     pub fn said(&self) -> String {
         match self {
             Self::NotRun(reason) => format!("not run: {reason}"),
+        }
+    }
+
+    /// The constants the declarations of the game name, for the join of the constants of
+    /// settings, once the point has read them: none while it is not run. The point that reads
+    /// the game (`core-LT6`) gives them here; from then on, a constant they do not join fails
+    /// the join (reglages.md, amendment 19, point 59 (c)).
+    pub fn declarations_named(&self) -> Option<&[NamedConstant]> {
+        match self {
+            Self::NotRun(_) => None,
         }
     }
 }
@@ -220,27 +231,29 @@ fn crate_of(listed: &crate::hardcoded::ListedConstant) -> Option<&str> {
     listed.path.split(PATH_SEPARATOR).next()
 }
 
-/// The point of the constants of settings `constants` and the game `game`, in the repository at
-/// `root`: a constant is joined when the declaration of the setting it cites names it, for what
-/// it holds, by any path that names it (`named`, the texts of the declarations, reglages.md
-/// amendment 19 points 15 and 16); each other one as `<key> (<kind>) <- <path> (<file>:<line>)`,
-/// unverified while the game does not exist; a failure once it exists and a constant is not
-/// joined.
+/// The point of the constants of settings `constants`: a constant is joined when the
+/// declaration of the setting it cites names it, for what it holds, by any path that names it
+/// (`named`, the texts of the declarations the test reads, and `game_named`, those of the game
+/// once its declarations are read; reglages.md amendment 19 points 15, 16 and 59 (c)); each
+/// other one as `<key> (<kind>) <- <path> (<file>:<line>)`, unverified while the declarations
+/// of the game are not read, a failure once they are.
 pub fn constants_point(
-    root: &Path,
-    game: &str,
     constants: &[crate::hardcoded::ListedConstant],
     named: &[NamedConstant],
+    game_named: Option<&[NamedConstant]>,
 ) -> Result<Vec<String>> {
     let mut crates: Vec<&str> = constants.iter().filter_map(crate_of).collect();
     crates.sort_unstable();
     crates.dedup();
     let joined = |listed: &crate::hardcoded::ListedConstant| {
-        named.iter().any(|named| {
-            named.key == listed.constant.key
-                && named.kind == listed.constant.kind.word()
-                && names(&named.written, listed, &crates)
-        })
+        named
+            .iter()
+            .chain(game_named.unwrap_or_default())
+            .any(|named| {
+                named.key == listed.constant.key
+                    && named.kind == listed.constant.kind.word()
+                    && names(&named.written, listed, &crates)
+            })
     };
     let unverified: Vec<String> = constants
         .iter()
@@ -256,12 +269,13 @@ pub fn constants_point(
             )
         })
         .collect();
-    if root.join(game).join(GAME_MANIFEST).is_file() && !unverified.is_empty() {
+    if game_named.is_some() && !unverified.is_empty() {
         return Err(Error::Failed {
             message: format!(
-                "the game `{game}` exists, and {} constants of settings are named by no \
-                 declaration of the setting they cite: they are not verified",
-                unverified.len()
+                "the declarations of the game are read, and {} constants of settings are named \
+                 by no declaration of the setting they cite: {}",
+                unverified.len(),
+                unverified.join("; ")
             ),
         });
     }
@@ -515,8 +529,6 @@ mod tests {
     /// (workspace.md, amendment 16, point 6 (d); reglages.md, amendment 19, point 16).
     #[test]
     fn the_join_compares_the_constant_not_the_path() -> Result<()> {
-        let root = TemporaryDirectory::create("coverage-join")?;
-        root.write("examples/game/Cargo.toml", "")?;
         let constant =
             |path: &str, name: &str, owner: Option<&str>| crate::hardcoded::ListedConstant {
                 file: "crates/t3dd_reflect/src/pattern_syntax.rs".to_owned(),
@@ -547,7 +559,7 @@ mod tests {
             ["MOST", "crate::budget::Budget::POOLS"],
         ] {
             assert_eq!(
-                constants_point(root.path(), "examples/game", &both, &read.map(named))?,
+                constants_point(&both, &read.map(named), Some(&[]))?,
                 Vec::<String>::new()
             );
         }
@@ -557,7 +569,7 @@ mod tests {
         // of them unjoined.
         let unjoined = |reads: [NamedConstant; 2]| {
             matches!(
-                constants_point(root.path(), "examples/game", &both, &reads),
+                constants_point(&both, &reads, Some(&[])),
                 Err(Error::Failed { .. })
             )
         };
@@ -577,6 +589,7 @@ mod tests {
         assert!(unjoined([other_kind, pools()]));
         Ok(())
     }
+
     /// Two keys of build settings that give the same variable fail the point, whatever the
     /// order of their files; one key declared twice, or keys of their own variables, pass.
     #[test]
@@ -606,46 +619,50 @@ mod tests {
         assert!(variables_point(&[]).is_ok());
     }
 
-    /// The constants of settings are unverified while the game does not exist; once it
-    /// exists, the join that is not written fails rather than pass them in silence.
+    /// The constants of settings not joined are unverified while the declarations of the game
+    /// are not read, whatever is on the disk; once they are read, the constants they name are
+    /// joined, and one left unjoined fails the join rather than pass in silence.
     #[test]
-    fn the_constants_of_settings_are_unverified_until_the_game_exists() -> Result<()> {
+    fn the_join_fails_only_once_the_declarations_of_the_game_are_read() -> Result<()> {
         let root = TemporaryDirectory::create("coverage-constants")?;
-        let listed = crate::hardcoded::ListedConstant {
+        let listed = |name: &str| crate::hardcoded::ListedConstant {
             file: "crates/t3dd_alloc/src/lib.rs".to_owned(),
-            path: "t3dd_alloc::BUDGET".to_owned(),
+            path: format!("t3dd_alloc::{name}"),
             constant: crate::hardcoded::SettingConstant {
                 kind: crate::hardcoded::reader::SettingConstantKind::Bound,
                 key: "memory.budget_bytes".to_owned(),
-                name: "BUDGET".to_owned(),
+                name: name.to_owned(),
                 line: 3,
                 within: Vec::new(),
                 owner: None,
             },
         };
-        assert_eq!(
-            constants_point(
-                root.path(),
-                "examples/game",
-                std::slice::from_ref(&listed),
-                &[]
-            )?,
-            ["memory.budget_bytes (bound) <- t3dd_alloc::BUDGET (crates/t3dd_alloc/src/lib.rs:3)"]
-        );
+        let both = [listed("LEAST"), listed("MOST")];
+        // The example of the game on the disk reads no declaration: nothing fails.
         root.write("examples/game/Cargo.toml", "")?;
-        assert!(
-            constants_point(root.path(), "examples/game", &[], &[])
-                .is_ok_and(|said| said.is_empty())
+        let point = game_point(root.path(), "examples/game")?;
+        assert_eq!(
+            constants_point(&both, &[], point.declarations_named())?,
+            [
+                "memory.budget_bytes (bound) <- t3dd_alloc::LEAST (crates/t3dd_alloc/src/lib.rs:3)",
+                "memory.budget_bytes (bound) <- t3dd_alloc::MOST (crates/t3dd_alloc/src/lib.rs:3)",
+            ]
         );
+        // The declarations of the game read, as the point of the game will give them: one of
+        // the two named, the other one fails the join.
+        let game = [NamedConstant {
+            key: "memory.budget_bytes".to_owned(),
+            kind: "bound".to_owned(),
+            written: "t3dd_alloc::LEAST".to_owned(),
+        }];
         assert!(matches!(
-            constants_point(
-                root.path(),
-                "examples/game",
-                std::slice::from_ref(&listed),
-                &[]
-            ),
-            Err(Error::Failed { .. })
+            constants_point(&both, &[], Some(&game)),
+            Err(Error::Failed { message }) if message.contains("t3dd_alloc::MOST") && !message.contains("t3dd_alloc::LEAST")
         ));
+        assert_eq!(
+            constants_point(&both[..1], &[], Some(&game))?,
+            Vec::<String>::new()
+        );
         Ok(())
     }
 

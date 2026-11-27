@@ -1067,10 +1067,12 @@ synthetic machine. The command, in four points, each the event
    re-export at the root of its crate (`t3dd_reflect::MOST`), or a path written from within its
    crate (`crate::forms::PATH_BYTES`, or the name alone) all name it. A test that passed without
    printing the list fails the point: the join never reads an empty list in silence. The test
-   freezes the declarations of `t3dd_settings`; the declarations of the other crates are joined
-   once the game registers them. Until the game exists, the constants not joined are said
-   unverified (`unverified_setting_constants`, `<key> (<kind>) <- <path> (<file>:<line>)`),
-   without a failure; once the game exists, a constant not joined fails the point. The same
+   freezes the declarations of `t3dd_settings` only: today the constants of the other crates
+   are joined by nothing, and are said unverified (`unverified_setting_constants`, `<key>
+   (<kind>) <- <path> (<file>:<line>)`), without a failure. Once the point of the game reads
+   the declarations of the game, which register the sets of every crate, the constants those
+   declarations name are joined too, and from then on a constant not joined fails the point;
+   a manifest of the game on the disk alone fails nothing. The same
    point fails when two keys of build settings give the same variable of the build (`a.b_c`
    and `a_b.c` both give `T3DD_A_B_C`): it compares the variables written beside the keys in
    the calls of `build_setting!`, which the compilation checks are those of their keys;
