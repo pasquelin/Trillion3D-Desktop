@@ -49,7 +49,7 @@ use crate::{BridgeError, keep_forever};
 /// `metal-L1`). Kept on every system, which costs nothing and is never refused by a device.
 pub(crate) const COPY_ALIGNMENT: u64 = 4;
 
-/// Fixed (standard): the colour attachment a clearing pass writes: the first, which every device has.
+/// Fixed (standard): the color attachment a clearing pass writes: the first, which every device has.
 const CLEARED_ATTACHMENT: usize = 0;
 
 /// Fixed (structure): the slice of a 2D texture of this lot, which has one.
@@ -61,11 +61,11 @@ const ONLY_LEVEL: usize = 0;
 /// Fixed (structure): the depth of a 2D texture, in texels.
 const ONE_DEEP: usize = 1;
 
-/// Fixed (format): the channels of a clearing colour: red, green, blue, alpha.
-const COLOUR_CHANNELS: usize = 4;
+/// Fixed (format): the channels of a clearing color: red, green, blue, alpha.
+const COLOR_CHANNELS: usize = 4;
 
-/// A clearing colour: red, green, blue, alpha.
-pub type ClearColour = [f64; COLOUR_CHANNELS];
+/// A clearing color: red, green, blue, alpha.
+pub type ClearColor = [f64; COLOR_CHANNELS];
 
 /// The copy encoder open in a batch: copies follow each other in one encoder.
 #[derive(Debug)]
@@ -670,7 +670,7 @@ impl BatchNative {
 
     /// A pass that clears `texture` to `color` and stores it (F16a, F16i): the pass is opened and
     /// ended at once.
-    fn clear(&mut self, texture: &TextureObject, color: ClearColour) -> Result<(), BridgeError> {
+    fn clear(&mut self, texture: &TextureObject, color: ClearColor) -> Result<(), BridgeError> {
         self.end_encoder();
         let [red, green, blue, alpha] = color;
         let target: &ProtocolObject<dyn MTLTexture> = &texture.native.0;
@@ -762,12 +762,12 @@ impl NativeBatch {
     }
 
     /// Clears the texture of `target` to `color` (F16a, F16i; P40, P57): a live texture of this
-    /// device, a colour render target. One read of the table, held for the pass.
+    /// device, a color render target. One read of the table, held for the pass.
     pub fn clear(
         &mut self,
         device: &BridgeDevice,
         target: NativeSlot,
-        color: ClearColour,
+        color: ClearColor,
     ) -> Result<(), BridgeError> {
         self.check(device)?;
         let read = device.table().read(&self.guard, target)?;
@@ -780,7 +780,10 @@ impl NativeBatch {
 
     /// Copies between two buffers (F16h; P53 to P56): both live, of this device, with the uses,
     /// the ranges inside them and aligned, disjoint in one buffer, the destination never memory
-    /// the processor writes for upload. Two reads of the table, held for the native call.
+    /// the processor writes for upload (invariant 2). Memory of the GPU the processor writes
+    /// directly (`DeviceVisible`) is taken as a destination in this lot, where the processor
+    /// writes no memory yet; the rule for it comes with the writing by the processor (F12,
+    /// amendment 2). Two reads of the table, held for the native call.
     pub fn copy_buffer(
         &mut self,
         device: &BridgeDevice,
@@ -822,7 +825,8 @@ impl NativeBatch {
 
     /// Copies packed rows of a buffer into a whole 2D texture (F16h; P53, P56): the rows at least
     /// as long as the texture's, a multiple of a texel, every row inside the buffer; the texture
-    /// not a depth one. Two reads of the table.
+    /// not a depth one, and never one the processor writes for upload (invariant 2;
+    /// `DeviceVisible`: as for [`NativeBatch::copy_buffer`]). Two reads of the table.
     pub fn copy_buffer_to_texture(
         &mut self,
         device: &BridgeDevice,
@@ -836,6 +840,7 @@ impl NativeBatch {
         if !source.usage.contains(BufferUsage::COPY_SOURCE)
             || !texture.usage.contains(TextureUsage::COPY_DESTINATION)
             || texture.format.is_depth()
+            || texture.kind == MemoryKind::Upload
         {
             return Err(BridgeError::UsageMismatch);
         }
@@ -977,7 +982,7 @@ impl BridgeDevice {
     }
 
     /// Opens a batch in `pool` (F15): refused while a batch of the pool is open, or while the GPU
-    /// has not reached the last value its parts signalled (P38: the allocator is reset only
+    /// has not reached the last value its parts signaled (P38: the allocator is reset only
     /// then; the worker takes a spare pool instead, without waiting). `waits` are the values of
     /// other queues the batch waits for, each already submitted (P74), at most the pool's reserve.
     ///
@@ -1057,8 +1062,8 @@ impl BridgeDevice {
                 let pass = MTL4RenderPassDescriptor::new();
                 // SAFETY: the index of an attachment has no line of the audit yet (P40 speaks of
                 // the targets of a pass; amendment 2 of the design adds it). The index is
-                // `CLEARED_ATTACHMENT`, the first: the array of the colour attachments of a pass
-                // descriptor has an entry at every index below the largest count of colour
+                // `CLEARED_ATTACHMENT`, the first: the array of the color attachments of a pass
+                // descriptor has an entry at every index below the largest count of color
                 // attachments, which is above one on every family of the floor (recalled, not read
                 // again in this lot), so the first is inside it.
                 let attachment = unsafe {
@@ -1083,8 +1088,8 @@ impl BridgeDevice {
                 let pass = MTLRenderPassDescriptor::new();
                 // SAFETY: the index of an attachment has no line of the audit yet (P40 speaks of
                 // the targets of a pass; amendment 2 of the design adds it). The index is
-                // `CLEARED_ATTACHMENT`, the first: the array of the colour attachments of a pass
-                // descriptor has an entry at every index below the largest count of colour
+                // `CLEARED_ATTACHMENT`, the first: the array of the color attachments of a pass
+                // descriptor has an entry at every index below the largest count of color
                 // attachments, which is above one on every family of the floor (recalled, not read
                 // again in this lot), so the first is inside it.
                 let attachment = unsafe {

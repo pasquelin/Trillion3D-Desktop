@@ -591,7 +591,7 @@ fn identity_after(given: u64) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encode::{BufferCopy, ReadSource};
+    use crate::encode::{BufferCopy, BufferToTexture, ReadSource};
     use crate::epoch::{BatchKind, KeptVerifyError};
     use crate::memory::{BufferUsage, MemoryKind, TextureFormat, TextureUsage};
     use crate::queue::NativeWait;
@@ -1612,6 +1612,75 @@ mod tests {
             }
             assert!(last > 0);
         }
+    }
+
+    /// The bounded wait by slices blocks only the bound thread, as the wait does: a watcher moved
+    /// to another thread after its binding is refused there.
+    #[test]
+    fn the_wait_by_slices_is_the_bound_thread_s() {
+        let Some(opened) = metal3() else {
+            return;
+        };
+        let OpenedDevice {
+            device, watcher, ..
+        } = opened;
+        let queue = device.queue(0).must();
+        watcher.bind_to_this_thread().must();
+        assert_eq!(watcher.wait_slice(queue, 0, Duration::ZERO), Ok(true));
+        let elsewhere = std::thread::spawn(move || watcher.wait_slice(queue, 0, Duration::ZERO));
+        assert_eq!(elsewhere.join().must(), Err(BridgeError::WrongThread));
+    }
+
+    /// Invariant 2: a texture the processor writes for upload is never the destination of a copy;
+    /// one private to the GPU is.
+    #[test]
+    fn an_upload_texture_is_never_a_destination() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let device = &opened.device;
+        let usage = TextureUsage::COPY_DESTINATION.with(TextureUsage::SHADER_READ);
+        let texture = |kind| {
+            device
+                .create_texture(&TextureDesc {
+                    width: SIDE,
+                    height: SIDE,
+                    format: TextureFormat::Rgba8Unorm,
+                    usage,
+                    kind,
+                })
+                .must()
+        };
+        let (upload, private) = (texture(MemoryKind::Upload), texture(MemoryKind::Device));
+        let rows = buffer(device, MemoryKind::Device, BufferUsage::COPY_SOURCE);
+        opened.service.service(&opened.device).must();
+        let device = &opened.device;
+        let mut pool = device.create_pool(device.queue(0).must(), 1, 1).must();
+        let mut batch = device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
+        let copy = |destination| BufferToTexture {
+            source: rows,
+            source_offset: 0,
+            bytes_per_row: u64::from(SIDE) * 4,
+            destination,
+        };
+        assert_eq!(
+            batch.copy_buffer_to_texture(device, &copy(upload)),
+            Err(BridgeError::UsageMismatch)
+        );
+        assert_eq!(batch.copy_buffer_to_texture(device, &copy(private)), Ok(()));
+        pool.discard(batch).must();
+    }
+
+    /// A case past the table of resources is refused, never written.
+    #[test]
+    fn a_case_past_the_table_is_refused() {
+        let Some(opened) = metal3() else {
+            return;
+        };
+        let bind = opened.device.bind_table();
+        let cases = options(ApiPath::Metal3).table_cases;
+        assert_eq!(bind.write(cases, 0), Err(BridgeError::OutOfBounds));
+        assert_eq!(bind.write(cases - 1, bind.neutral()), Ok(()));
     }
 
     /// A kept form is checked in the guard of the batch that executes it again: one that names

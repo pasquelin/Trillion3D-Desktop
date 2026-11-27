@@ -223,7 +223,7 @@ pub(crate) struct SubmitToken<'q> {
 /// The value the next submission of a queue signals, taken from its token: the only way to
 /// record a submitted value is to give this back, once.
 #[derive(Debug, PartialEq, Eq)]
-#[must_use = "the value must be signalled by the submission, then recorded"]
+#[must_use = "the value must be signaled by the submission, then recorded"]
 pub(crate) struct SignalValue(u64);
 
 impl SignalValue {
@@ -325,7 +325,7 @@ mod tests {
     }
 
     /// `concurrent_submit_uses_token`: submitters on real threads, many rounds each; every value
-    /// is signalled once, in order, and the count of values is the count of submissions.
+    /// is signaled once, in order, and the count of values is the count of submissions.
     #[test]
     fn concurrent_submit_uses_token() {
         const THREADS: usize = 4;

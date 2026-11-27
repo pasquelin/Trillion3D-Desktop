@@ -170,16 +170,16 @@ impl ServicePoint {
                         Some(allocation) => {
                             set.removeAllocation(allocation);
                             // Given back once the next commit, which leaves it out, is made.
-                            commits + 1
+                            Ok(commits + 1)
                         }
                         None => {
-                            if let Some(case) = object.and_then(NativeObject::case) {
-                                bind.write_null(case);
-                            }
+                            let written = object
+                                .and_then(NativeObject::case)
+                                .map_or(Ok(()), |case| bind.write_null(case));
                             // The epoch read after the write of the empty descriptor: every
                             // batch submitted before the write opened its guard in this epoch
                             // or before.
-                            epochs.current()
+                            written.map(|()| epochs.current())
                         }
                     }
                 });
@@ -187,7 +187,7 @@ impl ServicePoint {
                     self.removed = true;
                 }
                 table
-                    .first_step_done(slot, point)
+                    .first_step_done(slot, point.map_err(ReleaseRefusal::Refused)?)
                     .map_err(ReleaseRefusal::Refused)?;
                 Err(ReleaseRefusal::NotYet(NotYet::StepPoint))
             }

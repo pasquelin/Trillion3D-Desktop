@@ -1,7 +1,7 @@
 //! The shared events of the native queues and their notifications (`docs/design/gpu.md` §3.11;
 //! P80, P81 of the audit; the mark P176 of the `unsafe` of structure).
 //!
-//! Each native queue has its shared event, signalled by each submission with the value the
+//! Each native queue has its shared event, signaled by each submission with the value the
 //! boundary gives (P73); the processor reads it (`signaledValue`). Metal has no wait on "one of
 //! several values": **the first queue that finishes wakes**. Arming a value sets a notification
 //! of that queue's event at that value, with a block made **once per queue, at the opening**,
@@ -31,7 +31,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_metal::{MTLDevice, MTLSharedEvent, MTLSharedEventListener};
 
 use crate::device::DeviceId;
-use crate::queue::NativeQueue;
+use crate::queue::{NOTHING_SUBMITTED, NativeQueue};
 use crate::{BridgeError, keep_forever};
 
 /// The shared events of the native queues of a device, one per queue. `objc2-metal` marks the
@@ -63,7 +63,9 @@ impl QueueEvents {
     /// The value the GPU reached on `queue`: one message to its event.
     #[inline]
     pub(crate) fn completed(&self, queue: NativeQueue) -> u64 {
-        self.event(queue).map_or(0, |event| event.signaledValue())
+        // A queue past this device's has had nothing submitted.
+        self.event(queue)
+            .map_or(NOTHING_SUBMITTED, |event| event.signaledValue())
     }
 
     /// A count of the event of `queue`, for a pool of that queue.
@@ -264,12 +266,21 @@ impl Watcher {
     }
 
     /// The fallback by slices: waits at most `slice` for the event of `queue` to reach `value`
-    /// (P80, bounded). Whether it was reached.
-    pub fn wait_slice(&self, queue: NativeQueue, value: u64, slice: Duration) -> bool {
+    /// (P80, bounded). Whether it was reached. The calling thread must be the bound one, as for
+    /// [`Watcher::wait`]: no other thread blocks on the watcher.
+    pub fn wait_slice(
+        &self,
+        queue: NativeQueue,
+        value: u64,
+        slice: Duration,
+    ) -> Result<bool, BridgeError> {
+        self.bind_to_this_thread()?;
         let milliseconds = u64::try_from(slice.as_millis()).unwrap_or(u64::MAX);
-        self.events
+        let event = self
+            .events
             .get(queue.index())
-            .is_some_and(|event| event.waitUntilSignaledValue_timeoutMS(value, milliseconds))
+            .ok_or(BridgeError::UnknownQueue)?;
+        Ok(event.waitUntilSignaledValue_timeoutMS(value, milliseconds))
     }
 }
 

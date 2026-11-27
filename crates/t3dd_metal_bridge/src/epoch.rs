@@ -676,9 +676,9 @@ pub(crate) mod tests {
     pub(crate) fn submit(timelines: &QueueTimelines, queue: usize) -> u64 {
         let mut token = timelines.take_token(timelines.queue(queue).must()).must();
         let value = token.next_value();
-        let signalled = value.value();
+        let signaled = value.value();
         token.record(value);
-        signalled
+        signaled
     }
 
     #[test]
@@ -711,16 +711,16 @@ pub(crate) mod tests {
         let values = TestValues::new(&timelines);
         // E = 1: a batch of epoch 1 submits on queue 1.
         let guard = epochs.open(BatchKind::Frame);
-        let signalled = submit(&timelines, 1);
+        let signaled = submit(&timelines, 1);
         drop(guard);
         epochs.service(&values).must(); // closes 0, E = 2
         epochs.service(&values).must(); // closes 1, E = 3
         // Epoch 0 had nothing: reached. Epoch 1 waits for queue 1.
         assert_eq!(epochs.reached(), FIRST_EPOCH - 1);
-        values.set_completed(timelines.queue(1).must(), signalled - 1);
+        values.set_completed(timelines.queue(1).must(), signaled - 1);
         epochs.service(&values).must();
         assert_eq!(epochs.reached(), FIRST_EPOCH - 1);
-        values.set_completed(timelines.queue(1).must(), signalled);
+        values.set_completed(timelines.queue(1).must(), signaled);
         epochs.service(&values).must();
         assert!(epochs.reached() >= FIRST_EPOCH);
     }

@@ -122,7 +122,7 @@ pub use device::{
     target_os = "visionos"
 ))]
 pub use encode::{
-    BufferCopy, BufferToTexture, ClearColour, CommandPool, NativeBatch, ReadSource, SpentBatch,
+    BufferCopy, BufferToTexture, ClearColor, CommandPool, NativeBatch, ReadSource, SpentBatch,
     SubmitRefused, Submitted,
 };
 #[cfg(any(

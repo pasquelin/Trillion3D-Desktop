@@ -921,10 +921,10 @@ mod tests {
         assert!(table.retire(again).is_ok());
     }
 
-    /// `wrong_device_is_refused`: a slot of one device is refused by the table of another,
-    /// and so is a guard of another device.
+    /// The table's part of `wrong_device_is_refused` (the device's test): a slot of one device
+    /// is refused by the table of another, and so is a guard of another device.
     #[test]
-    fn wrong_device_is_refused() {
+    fn the_table_refuses_slots_and_guards_of_another_device() {
         let (epochs_a, table_a) = table(1);
         let (epochs_b, table_b) = table(1);
         let slot = create(&table_a);
@@ -985,10 +985,11 @@ mod tests {
         assert_eq!(release(&table, slot), Ok(ReleaseStep::Freed));
     }
 
-    /// `heap_kept_while_resource_placed`: a heap named by a resource placed in it is not given
-    /// back while the resource lives, and a resource cannot be placed in a heap that retires.
+    /// The table's part of `heap_kept_while_resource_placed` (the device's test): a heap named by
+    /// a resource placed in it is not given back while the resource lives, and a resource cannot
+    /// be placed in a heap that retires.
     #[test]
-    fn heap_kept_while_resource_placed() {
+    fn a_heap_anchor_is_held_by_what_is_placed_in_it() {
         let (epochs, table) = table(3);
         let timelines = QueueTimelines::new(1);
         let values = TestValues::new(&timelines);

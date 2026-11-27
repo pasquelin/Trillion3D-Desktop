@@ -169,9 +169,9 @@ const ONE_CHANNEL: usize = 1;
 /// The formats of textures this lot takes; any other is refused before any native call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TextureFormat {
-    /// Four channels of 8 bits, normalised.
+    /// Four channels of 8 bits, normalized.
     Rgba8Unorm,
-    /// Four channels of 8 bits, normalised, in the order of the presentation layer.
+    /// Four channels of 8 bits, normalized, in the order of the presentation layer.
     Bgra8Unorm,
     /// Four channels of 16-bit floats.
     Rgba16Float,
@@ -680,7 +680,7 @@ impl BindTable {
             neutral_object: neutral.native,
         };
         for case in 0..cases {
-            table.write(case, neutral_texture);
+            table.write(case, neutral_texture)?;
         }
         Ok(table)
     }
@@ -722,17 +722,18 @@ impl BindTable {
     }
 
     /// Writes the empty descriptor in `case`: the neutral texture's identifier.
-    pub(crate) fn write_null(&self, case: u32) {
-        self.write(case as usize, self.neutral_texture);
+    pub(crate) fn write_null(&self, case: u32) -> Result<(), BridgeError> {
+        self.write(case as usize, self.neutral_texture)
     }
 
     /// Writes `value` in the case of index `case` (P15): the case is inside the table, and held
-    /// by the caller, which alone writes it.
-    pub(crate) fn write(&self, case: usize, value: u64) {
+    /// by the caller, which alone writes it. A case past the table, or not aligned, is refused
+    /// (`gpu.out_of_bounds`), nothing written.
+    pub(crate) fn write(&self, case: usize, value: u64) -> Result<(), BridgeError> {
         let cases = self.buffer.0.contents().cast::<u64>().as_ptr();
         let target = cases.wrapping_add(case);
         if case >= self.taken.len() || !target.is_aligned() {
-            return;
+            return Err(BridgeError::OutOfBounds);
         }
         // SAFETY: P15 — `case` is inside the table and the case aligned (both compared above),
         // the buffer holding `taken.len()` cases of `CASE_BYTES` bytes; the buffer is in shared memory, its contents pointer valid
@@ -741,6 +742,7 @@ impl BindTable {
         // old or the new identifier, never memory of the processor (P16, not held for a shader
         // that reads a stale index).
         unsafe { target.write_volatile(value) };
+        Ok(())
     }
 
     /// The value in the case of index `case`, for the tests.
@@ -817,7 +819,7 @@ pub(crate) fn new_view(
         _ => return Err(BridgeError::UsageMismatch),
     };
     let case = table.take(desc.case)?;
-    table.write(case, value);
+    table.write(case, value)?;
     Ok(view)
 }
 
