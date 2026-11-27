@@ -182,15 +182,16 @@ fn least_machine() -> Option<CpuTopology> {
     .ok()
 }
 
-/// The cores of the least machine, as `LevelDescription::cores` takes them: one.
+/// Fixed (structure): the cores of the least machine, as `LevelDescription::cores` takes
+/// them: one, the fewest a machine has.
 const LEAST_MACHINE_CORES: u16 = 1;
 
-/// The units of the least machine: its cores, of one thread each.
+/// Fixed (structure): the units of the least machine: its cores, of one thread each.
 const LEAST_MACHINE_UNITS: u32 = LEAST_MACHINE_CORES as u32;
 
-/// The workers of each family, and the blocking tasks at once, that the rule of §3.3 gives
-/// on the least machine: one of each, the frame worker and the service worker sharing the
-/// unit.
+/// Fixed (structure): the workers of each family, and the blocking tasks at once, that the
+/// rule of §3.3 gives on the least machine: one of each, the frame worker and the service
+/// worker sharing the unit.
 const LEAST_MACHINE_WORKERS: u32 = 1;
 
 /// The plan of the least machine, written out for the one case where even its description
@@ -893,14 +894,14 @@ pub struct TaskSettings {
     /// The tasks of fixed payload in flight: `task.fixed_task_slots.per_participant` per
     /// participant counted (`task.max_participants` and `task.attached_participants_max`), at
     /// least `task.fixed_task_slots.least`.
-    #[reflect(range(64..=4194304), unit = "count(tasks)")]
+    #[reflect(range(FIXED_TASK_SLOTS_LEAST..=4194304), unit = "count(tasks)")]
     #[setting(default = derived(fixed_slots_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.fixed_task_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the reserve of tasks is made at start"))]
     pub fixed_task_slots: u32,
 
-    /// The boxed tasks in flight: the rule of the global queues.
-    #[reflect(range(64..=1048576), unit = "count(tasks)")]
+    /// The boxed tasks in flight: the rule of the global queues, within their range.
+    #[reflect(range(GLOBAL_QUEUE_SLOTS_LEAST..=GLOBAL_QUEUE_SLOTS_MOST), unit = "count(tasks)")]
     #[setting(default = derived(boxed_slots_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.global_queue_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the reserve of boxed tasks is made at start"))]
@@ -1253,6 +1254,11 @@ impl TaskRuleSettings {
     }
 }
 
+/// Setting bound (task.fixed_task_slots): the fewest tasks of fixed payload in flight, the
+/// least of `task.fixed_task_slots.least` too. Seen in the crate only: its module is private,
+/// and the crate does not export it.
+pub const FIXED_TASK_SLOTS_LEAST: u32 = 64;
+
 /// Setting bound (task.global_queue_slots): the fewest places of each global queue, the
 /// least of `task.global_queue_slots.least` too. Seen in the crate only: its module is
 /// private, and the crate does not export it.
@@ -1356,7 +1362,7 @@ pub struct TaskFixedTaskSlotsSettings {
     pub per_participant: u32,
 
     /// The fewest tasks in flight, whatever the machine.
-    #[reflect(range(64..=1048576), unit = "count(tasks)")]
+    #[reflect(range(FIXED_TASK_SLOTS_LEAST..=1048576), unit = "count(tasks)")]
     #[setting(default = 4_096, machine = none,
               origin = "to_measure: bench/ordonnanceur, counter task.pool_full",
               sources = "project, platform", writer = author,
@@ -1418,7 +1424,7 @@ pub struct TaskSpinSettings {
     /// (`T3DD_TASK_SPIN_CLOCK_READ_EVERY`); the loop of the spinning reads it as a constant.
     #[reflect(range(SPIN_CLOCK_READ_EVERY_LEAST..=SPIN_CLOCK_READ_EVERY_MOST), unit = "count(turns)")]
     #[setting(default = SPIN_CLOCK_READ_EVERY_DEFAULT, machine = none,
-              origin = "reasoning: a read of the clock every 64 turns costs nothing beside them and keeps the spinning within a few turns of its end",
+              origin = "reasoning: a read of the clock every few tens of turns costs nothing beside them and keeps the spinning within a few turns of its end",
               writer = author,
               takes_effect = build(reason = "the period is a constant of the loop of the spinning"))]
     pub clock_read_every: u64,

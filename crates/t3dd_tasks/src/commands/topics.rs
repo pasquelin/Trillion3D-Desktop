@@ -84,10 +84,11 @@ fn real_word(value: Option<f64>) -> u64 {
     value.map_or(0, f64::to_bits)
 }
 
-/// The word of the event of the probe when the class of the main thread says nothing.
+/// Fixed (format): the word of the event of the probe when the class of the main thread says
+/// nothing.
 const MAIN_THREAD_SAYS_NOTHING: u64 = 0;
-/// The word of the event of the probe when the class of the main thread says it is not
-/// bridled.
+/// Fixed (format): the word of the event of the probe when the class of the main thread says
+/// it is not bridled.
 const MAIN_THREAD_SAYS_NO: u64 = 1;
 /// Fixed (format): the word of the event of the probe that says the class of the main thread
 /// says it is bridled.

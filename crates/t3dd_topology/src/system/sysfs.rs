@@ -148,7 +148,8 @@ fn cpu_of(sample: &SysfsSample, unit: u16) -> Option<&SysfsCpu> {
 /// die, its cluster and its own.
 const CORE_NUMBERS: usize = 4;
 
-/// The level of the first cache, as the kernel numbers the levels of the caches.
+/// Fixed (format): the level of the first cache, as the kernel numbers the levels of the
+/// caches (`cache/index*/level`).
 const FIRST_CACHE_LEVEL: u64 = 1;
 
 /// Fixed (format): the level of the second cache, as the kernel numbers the levels of the

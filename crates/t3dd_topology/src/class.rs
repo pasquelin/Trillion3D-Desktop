@@ -68,9 +68,9 @@ impl ThreadClass {
     }
 }
 
-/// The rank of `Idle`, the lowest.
+/// Fixed (structure): the rank of `Idle`, the lowest.
 const IDLE_RANK: u8 = 0;
-/// The rank of `Economy`.
+/// Fixed (structure): the rank of `Economy`.
 const ECONOMY_RANK: u8 = 1;
 /// Fixed (structure): the rank of `Standard`.
 const STANDARD_RANK: u8 = 2;
