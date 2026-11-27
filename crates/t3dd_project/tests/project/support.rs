@@ -5,8 +5,8 @@
 //! directory, never in the repository: crates of the foundation shaped as the generated
 //! module list names them, a crate of the foundation with the three options of the
 //! multiplayer, the reflection with its option of the texts, which the facade offers, and a
-//! few modules; its crates take their edition from its manifest. None has a dependency outside it, so Cargo resolves and
-//! builds it offline.
+//! few modules; its crates take their edition from its manifest. None has a dependency
+//! outside it, so Cargo resolves and builds it offline.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

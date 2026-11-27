@@ -574,10 +574,13 @@ fn wanted_lines(
         .iter()
         .map(|pattern| format!("{pattern} merge={MERGE_DRIVER_NAME} {MERGED_DOCUMENT_ATTRIBUTES}"))
         .collect();
+    // Read in place: a typed item would be a copy of each pattern before its line.
     attributes.extend(
         settings
             .lfs_patterns
+            .values()
             .iter()
+            .filter_map(|pattern| pattern.as_text())
             .map(|pattern| format!("{pattern} {LFS_ATTRIBUTES}")),
     );
     [
