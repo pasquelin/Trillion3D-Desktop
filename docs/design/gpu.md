@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Chantier** | P2 |
-| **Statut** | SOUMIS |
+| **Statut** | VALIDÉ |
 | **Date** | 2026-11-27 |
 | **Specs d'entrée** | `docs/specs/rhi.md` (relue le 2026-11-27, commit `b6c5c42b`) ; pour ce qu'elles demandent à cette couche : `docs/specs/render-graph.md`, `docs/specs/shaders-et-pipelines.md`, `docs/specs/presentation-et-latence.md` |
 | **Crates concernées** | `t3dd_gpu` (le modèle unique et le module `gpu`), `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12` (les trois réalisations) ; six neuves, demandées par ce design, toutes en couche 2 : `t3dd_metal_bridge`, `t3dd_vulkan_bridge`, `t3dd_d3d12_bridge` (crates-frontière, §10), `t3dd_offload` (le répartiteur processeur et carte graphique, DEC-173, §3.22), `t3dd_gpu_work_graphs` (le module des graphes de travail, §3.3), `t3dd_gpu_kernels` (les noyaux de calcul communs, §3.15 ; son code attend `shaders-et-pipelines.md`) |
@@ -3932,6 +3932,6 @@ Aucun : le design est un brouillon.
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
 
-- Statut :
-- Date :
-- Décision et remarques :
+- Statut : VALIDÉ
+- Date : 2026-11-27
+- Décision et remarques : validé par le mainteneur, questionnaire du 2026-11-27 (DEC-241) ; lignes écrites à sa demande par l'agent qui conduit (DEC-225). Ses réponses aux neuf questions du §13.4, toutes par questionnaire le même jour : 1 (a) `tracel-ash` ; 2 (a) rouvrir et continuer ; 3 (a) les crates-frontière seules avant la porte de P1, sur deux places de plus (DEC-242) ; 4 (a) famille Apple7 au moins, Mac à processeur Intel refusés ; 5 (a) macOS 15 et iOS 18 au moins ; 6 (a) `offload` actif par défaut ; 7 (a) les deux seuils de C-5 ; 8 (b) le contrôle des accès déclarés gardé en production ; 9 (a) le cache du pilote relu. Un amendement porte ces réponses au corps du design. Limites connues du mainteneur à la validation : quatre préconditions non tenues en production (ce qu'un shader fait lui-même sur la carte), sept non vérifiées en attendant leurs lots, aucun gain mesuré avant les bancs.

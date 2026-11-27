@@ -203,7 +203,8 @@ commit ; un chiffre d'une plateforme ne vaut pas pour une autre.
 
 - Coder avant validation du design (hors P0, DEC-013), ou enchaîner deux chantiers. Seule
   exception, décidée par le mainteneur : les designs de P2 s'écrivent pendant la fin de P1
-  (DEC-240) ; son code attend la validation de chaque design.
+  (DEC-240) ; son code attend la validation de chaque design et la porte de P1, sauf celui
+  des crates-frontière de `gpu.md`, qui part dès ce design validé (DEC-242).
 - Remplir un bloc « Validation ».
 - Dévier d'un design validé sans amendement.
 - Faire pareil qu'Unreal, ou donner à quoi que ce soit un nom d'Unreal ; reprendre par

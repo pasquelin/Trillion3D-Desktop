@@ -129,7 +129,8 @@ conformité les relit.
   DEC-106) : l'agent qui conduit le chantier compte ceux qui tournent avant d'en lancer ou
   d'en réveiller un ; au-delà de huit, le suivant attend. Un sous-agent qui en lance lui-même compte pour autant.
   Une neuvième place existe pour les seuls specs et designs de P2 pendant la fin de P1 (DEC-240) : un agent
-  à la fois, qui ne compile rien, jamais pour P1.
+  à la fois, qui ne compile rien, jamais pour P1. Deux places de plus existent pour le code des seules
+  crates-frontière de `gpu.md` (DEC-242) : un auteur, ou une relecture ; jamais pour P1.
 - **`docs/plan/ETAT.md` est modifié par un seul agent à la fois**, à la fin de son étape,
   et jamais dans un arbre de lot : l'implémenteur rend sa mise à jour dans son message.
 - Un agent qui a besoin d'un changement dans le lot d'un autre le demande ; il ne le fait
