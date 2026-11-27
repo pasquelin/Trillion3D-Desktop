@@ -418,9 +418,9 @@ fn a_call_waiting_for_a_place_takes_one_given_back() -> Outcome {
         gate.calls_waiting_for_a_place() == 1
     })?;
     // The calls in their places answered at the boundary: their places given back, the call
-    // that waited takes one, and is answered at the next boundary.
-    boundary.apply(&registry, u32::try_from(places)?)?;
-    boundary.apply(&registry, 1)?;
+    // that waited takes one, and is answered at a boundary after (one boundary applies every
+    // call queued: counted all together).
+    boundary.apply(&registry, u32::try_from(places + 1)?)?;
     for caller in callers {
         let (value, answer) = joined(caller, "the answer of a call")?;
         let answer = json_of(&answer)?;
