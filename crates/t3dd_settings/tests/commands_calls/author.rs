@@ -970,9 +970,9 @@ fn a_project_value_common_to_every_world_is_judged_in_each_world() -> Outcome {
 
 #[test]
 fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
-    // A platform name that is no name, and a value of the session that a platform file takes:
-    // the name is refused before any value is judged (`docs/design/reglages.md`, amendment
-    // 19, point 58 (e)).
+    // A platform name that is no name, for a value of the session that a platform file takes:
+    // the wrong name is said, by its text, once the setting is admitted for such a file
+    // (`docs/design/reglages.md`, amendment 19, point 58 (e)).
     let mut host = two_platforms();
     let set = host.run("setting.set", r#"{"name":"duo.low","value":"2"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
