@@ -36,7 +36,7 @@
 
 use core::marker::PhantomData;
 use core::ops::Deref;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use arc_swap::{ArcSwapOption, Guard};
@@ -76,6 +76,11 @@ const STATUS_MASK: u64 = 0b111;
 /// Fixed (format): the bit of the slot word that says the object is released in two steps: it has
 /// a case in a binding table, or it is in the residency set.
 const TWO_STEPS_BIT: u64 = 0b1000;
+
+/// Fixed (format): the bit of the slot word that says the object may be named by a batch (P180):
+/// at its publication, or once the service point made it resident and committed the residency
+/// set (a resource of its own allocation). Read with the word the encoding reads already.
+const READY_BIT: u64 = 0b1_0000;
 
 /// Fixed (format): where the generation starts in the slot word, and where the tag starts in the
 /// word of the free stack: the high 32 bits.
@@ -218,10 +223,6 @@ struct Slot {
     /// The next slot under this one on the stack of the slots published since the last service
     /// point.
     pending_next: AtomicU32,
-    /// Whether the object may be named by a batch: at once, or once the service point made it
-    /// resident and committed the residency set (a resource of its own allocation, which Metal 4
-    /// reads only through a residency set).
-    ready: AtomicBool,
 }
 
 /// The table of the native objects of one device: the metadata of each slot, and the object it
@@ -294,7 +295,6 @@ impl<T> NativeTable<T> {
                     NO_RANK
                 }),
                 pending_next: AtomicU32::new(NO_RANK),
-                ready: AtomicBool::new(false),
             })
             .collect();
         Ok(Self {
@@ -431,6 +431,16 @@ impl<T> NativeTable<T> {
         guard: &EpochGuard,
         slot: NativeSlot,
     ) -> Result<usize, BridgeError> {
+        self.resolve_word(guard, slot).map(|(rank, _)| rank)
+    }
+
+    /// [`NativeTable::resolve`], with the word read.
+    #[inline]
+    fn resolve_word(
+        &self,
+        guard: &EpochGuard,
+        slot: NativeSlot,
+    ) -> Result<(usize, u64), BridgeError> {
         if guard.device() != self.device {
             return Err(BridgeError::WrongDevice);
         }
@@ -441,7 +451,20 @@ impl<T> NativeTable<T> {
         if Status::of(word) != Status::Live {
             return Err(BridgeError::NotLive);
         }
-        Ok(slot.rank())
+        Ok((slot.rank(), word))
+    }
+
+    /// Whether the object of `slot` may be named by a batch (F11 `is_ready`, P180): live, of its
+    /// generation, and resident. One atomic read.
+    pub(crate) fn is_ready(&self, slot: NativeSlot) -> Result<bool, BridgeError> {
+        let word = self.slot_of(slot)?.state.load(Ordering::Acquire);
+        if generation_of(word) != slot.generation {
+            return Err(BridgeError::StaleHandle);
+        }
+        if Status::of(word) != Status::Live {
+            return Err(BridgeError::NotLive);
+        }
+        Ok(word & READY_BIT != 0)
     }
 
     /// Reads the object of `slot` for one native call of a batch, in the batch's open guard:
@@ -454,10 +477,10 @@ impl<T> NativeTable<T> {
         guard: &'g EpochGuard,
         slot: NativeSlot,
     ) -> Result<NativeRead<'g, T>, BridgeError> {
-        let rank = self.resolve(guard, slot)?;
-        // `Acquire`: pairs with the `Release` of `mark_ready`, after the commit of the residency
-        // set that holds the object.
-        if !self.slots[rank].ready.load(Ordering::Acquire) {
+        // The word is read `SeqCst`, which orders after the `Release` of `mark_ready`, after the
+        // commit of the residency set that holds the object (P180): no read of more.
+        let (rank, word) = self.resolve_word(guard, slot)?;
+        if word & READY_BIT == 0 {
             return Err(BridgeError::NotResidentYet);
         }
         let read = self.objects[rank].load();
@@ -501,10 +524,12 @@ impl<T> NativeTable<T> {
     }
 
     /// Says the object of the slot of rank `rank` may be named by a batch: the service point made
-    /// it resident and committed the residency set. `Release`: pairs with the read.
+    /// it resident and committed the residency set (P180). One `fetch_or` of the bit on the word;
+    /// `Release`: pairs with the read of the word. A slot retired meanwhile keeps the bit until
+    /// its release writes its next word, and no batch names a retired slot.
     pub(crate) fn mark_ready(&self, rank: usize) {
         if let Some(slot) = self.slots.get(rank) {
-            slot.ready.store(true, Ordering::Release);
+            slot.state.fetch_or(READY_BIT, Ordering::Release);
         }
     }
 
@@ -551,13 +576,20 @@ impl<T> NativeTable<T> {
                 _ => BridgeError::AlreadyRetiring,
             });
         }
-        let marked = word(slot.generation, Status::Retiring, two_steps(live));
-        target
-            .state
-            .compare_exchange(live, marked, Ordering::SeqCst, Ordering::Relaxed)
-            .map(|_| ())
-            // Only a retirement moves a live word: another one came first.
-            .map_err(|_| BridgeError::AlreadyRetiring)
+        let mut live = live;
+        loop {
+            let marked = word(slot.generation, Status::Retiring, two_steps(live));
+            match target
+                .state
+                .compare_exchange(live, marked, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return Ok(()),
+                // The service point raised the ready bit meanwhile: the word is still live.
+                Err(now) if now == live | READY_BIT => live = now,
+                // Only a retirement moves a live word otherwise: another one came first.
+                Err(_) => return Err(BridgeError::AlreadyRetiring),
+            }
+        }
     }
 
     /// The third step of a retirement: reads `E` and notes it as `r`. `Release` on the note: it
@@ -760,10 +792,10 @@ impl<T> Reservation<'_, T> {
         let slot = &self.table.slots[self.rank as usize];
         slot.holds
             .store(self.held.unwrap_or(NO_RANK), Ordering::Relaxed);
-        // Published by the `Release` of the word below.
-        slot.ready.store(!resident, Ordering::Relaxed);
+        // Ready at once unless it waits for the residency set (P180).
+        let ready = if resident { 0 } else { READY_BIT };
         slot.state.store(
-            word(self.generation, Status::Live, two_steps),
+            word(self.generation, Status::Live, two_steps) | ready,
             Ordering::Release,
         );
         self.published = true;

@@ -690,6 +690,12 @@ impl BridgeDevice {
         Ok(reservation.publish(Arc::new(view), true, false))
     }
 
+    /// Whether the object of `slot` may be named by a batch (F11 `is_ready`, P180): a resource of
+    /// its own allocation is, from the service point after its creation; any other, at once.
+    pub fn is_ready(&self, slot: NativeSlot) -> Result<bool, BridgeError> {
+        self.table.is_ready(slot)
+    }
+
     /// Retires the object of `slot`, from any thread (F11 `retire`, P28): refused, and nothing
     /// marked, for a slot of another device, stale, or already retiring. It is given back by the
     /// service point once no batch nor the GPU can still name it.
@@ -2111,6 +2117,74 @@ mod tests {
         let cases = options(ApiPath::Metal3).table_cases;
         assert_eq!(bind.write(cases, 0), Err(BridgeError::OutOfBounds));
         assert_eq!(bind.write(cases - 1, bind.neutral()), Ok(()));
+    }
+
+    /// `own_allocation_is_named_from_the_next_image` (P180): a resource of its own allocation is
+    /// not ready, and a batch that names it is refused (`gpu.not_resident_yet`), until the service
+    /// point that commits the residency set with it; a placed one is ready at once.
+    #[test]
+    fn own_allocation_is_named_from_the_next_image() {
+        let Some(mut opened) = metal3() else {
+            return;
+        };
+        let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+        let (from, to) = (
+            buffer(&opened.device, MemoryKind::Device, usage),
+            buffer(&opened.device, MemoryKind::Device, usage),
+        );
+        let heap = opened
+            .device
+            .create_heap(&HeapDesc {
+                bytes: 1 << 20,
+                kind: MemoryKind::Device,
+            })
+            .must();
+        let mut creator = opened.service.make_resident(&opened.device, heap).must();
+        let placed = opened
+            .device
+            .place_buffer(
+                &mut creator,
+                &BufferDesc {
+                    bytes: 256,
+                    kind: MemoryKind::Device,
+                    usage,
+                },
+                0,
+            )
+            .must();
+        assert_eq!(opened.device.is_ready(placed), Ok(true));
+        assert_eq!(opened.device.is_ready(from), Ok(false));
+        let copy = BufferCopy {
+            source: from,
+            source_offset: 0,
+            destination: to,
+            destination_offset: 0,
+            bytes: 256,
+        };
+        let mut pool = opened
+            .device
+            .create_pool(opened.device.queue(0).must(), 1, 1)
+            .must();
+        let mut batch = opened
+            .device
+            .open_batch(&mut pool, BatchKind::Frame, &[])
+            .must();
+        assert_eq!(
+            batch.copy_buffer(&opened.device, &copy),
+            Err(BridgeError::NotResidentYet)
+        );
+        pool.discard(batch).must();
+        opened.service.service(&opened.device).must();
+        assert_eq!(opened.device.is_ready(from), Ok(true));
+        let mut batch = opened
+            .device
+            .open_batch(&mut pool, BatchKind::Frame, &[])
+            .must();
+        assert_eq!(batch.copy_buffer(&opened.device, &copy), Ok(()));
+        pool.discard(batch).must();
+        // Retired, it is not ready any more: no batch names it.
+        opened.device.retire(from).must();
+        assert_eq!(opened.device.is_ready(from), Err(BridgeError::NotLive));
     }
 
     /// A kept form is checked in the guard of the batch that executes it again: one that names
