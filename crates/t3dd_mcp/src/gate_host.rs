@@ -291,20 +291,23 @@ impl Answers {
     /// call holds it: a call on its way through the gate holds it, and wakes the router once it
     /// gave it back. Never a wait of the router.
     fn serve_waits(&self, commands: &Registry, source: &Mutex<CallSource>) {
-        let answered = match source.try_lock() {
-            Ok(mut source) => commands.service_waits(&mut source),
-            Err(TryLockError::Poisoned(poisoned)) => {
-                commands.service_waits(&mut poisoned.into_inner())
-            }
+        let mut source = match source.try_lock() {
+            Ok(source) => source,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(TryLockError::WouldBlock) => {
                 self.waits_due.store(true, Ordering::SeqCst);
                 return;
             }
         };
-        // No call is on its way through the gate: each answer goes to its call, or is counted.
+        let answered = commands.service_waits(&mut source);
+        // Handed while the router holds the source: no call starts its way through the gate
+        // meanwhile (a call takes the source first), so none is held for a deposit and each
+        // answer goes to its call, or is counted. The router holds the source the time of a few
+        // looks at the table, never of a wait.
         for envelope in answered {
             self.route(&mut self.table(), envelope);
         }
+        drop(source);
     }
 
     /// After a call gave the source back: the router woken when it found the source held.

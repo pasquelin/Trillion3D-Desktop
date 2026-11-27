@@ -2098,7 +2098,9 @@ fn a_copy_posted_while_the_server_serves_takes_effect_at_the_next_request() -> O
         let inbox = server.settings_inbox();
         let ttl = settings.list_ttl_ms() / 2;
         let fresher = settings.clone().with_list_ttl_ms(ttl)?;
-        let summed = fresher.clone().with_text_mirror(TextMirror::Summary);
+        let listed_ttl = ttl / 2;
+        let listed = settings.clone().with_list_ttl_ms(listed_ttl)?;
+        let summed = listed.clone().with_text_mirror(TextMirror::Summary);
         let list = |id| request(id, "tools/list", json!({"_meta": meta_latest()}));
         // Posted by the host while the server serves, between two requests.
         let post = |copy: McpSettings| -> Step {
@@ -2114,11 +2116,19 @@ fn a_copy_posted_while_the_server_serves_takes_effect_at_the_next_request() -> O
             vec![
                 Step::Send(list(1)),
                 post(fresher),
+                // Taken at a discovery.
+                Step::Send(request(
+                    2,
+                    "server/discover",
+                    json!({"_meta": meta_latest()}),
+                )),
+                Step::Send(list(3)),
+                post(listed),
                 // Taken at a list.
-                Step::Send(list(2)),
+                Step::Send(list(4)),
                 post(summed),
                 // Taken at a call.
-                Step::Send(call_latest(3, "session.info", json!({}))),
+                Step::Send(call_latest(5, "session.info", json!({}))),
             ],
         )?;
         assert_eq!(
@@ -2127,8 +2137,14 @@ fn a_copy_posted_while_the_server_serves_takes_effect_at_the_next_request() -> O
             "{served:?}"
         );
         assert_eq!(answer_of(&lines[2])?["result"]["ttlMs"], ttl, "{served:?}");
+        assert_eq!(answer_of(&lines[3])?["result"]["ttlMs"], ttl, "{served:?}");
         assert_eq!(
-            answer_of(&lines[4])?["result"]["content"][0]["text"],
+            answer_of(&lines[5])?["result"]["ttlMs"],
+            listed_ttl,
+            "{served:?}"
+        );
+        assert_eq!(
+            answer_of(&lines[7])?["result"]["content"][0]["text"],
             "session.info done",
             "{served:?}"
         );

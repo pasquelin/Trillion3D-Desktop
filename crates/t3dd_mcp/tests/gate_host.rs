@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::ThreadId;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use t3dd_base::{HostKind, HostProfile, HostSet, KnownModule, ModuleName, SessionSeed, TickIndex};
@@ -278,17 +278,32 @@ impl Boundary {
     }
 
     /// Boundaries until `count` calls were applied: each waits for the calls deposited
-    /// meanwhile, a fact, never a time.
-    fn apply(&mut self, registry: &Registry, count: u32) {
+    /// meanwhile, a fact, never a time; past [`FACT_WAIT`], the test fails.
+    fn apply(&mut self, registry: &Registry, count: u32) -> Result<(), String> {
         let mut applied = 0;
-        loop {
+        until(&format!("{count} calls applied at the boundary"), || {
             applied += self.step(registry);
-            if applied >= count {
-                return;
-            }
-            std::thread::yield_now();
-        }
+            applied >= count
+        })
     }
+}
+
+/// How long a test waits for a fact before it fails: wide, it never decides a success (that
+/// is the fact seen); a fault that keeps the fact from coming fails the test instead of holding
+/// it, and a core with it.
+const FACT_WAIT: Duration = Duration::from_secs(30);
+
+/// Looks at `fact` until it holds, the thread yielding between two looks; fails, saying `what`
+/// was waited for, past [`FACT_WAIT`].
+fn until(what: &str, mut fact: impl FnMut() -> bool) -> Result<(), String> {
+    let deadline = Instant::now() + FACT_WAIT;
+    while !fact() {
+        if Instant::now() > deadline {
+            return Err(format!("{what}: not seen within {FACT_WAIT:?}"));
+        }
+        std::thread::yield_now();
+    }
+    Ok(())
 }
 
 /// The source of the connection of the tests: of the origin `link`, made by an agent, with
@@ -325,11 +340,9 @@ fn gate(registry: &Arc<Registry>) -> io::Result<GateHost> {
 }
 
 /// The rounds of the router once it has made its first: what it made by itself, alone.
-fn started(gate: &GateHost) -> u64 {
-    while gate.router_rounds() == 0 {
-        std::thread::yield_now();
-    }
-    gate.router_rounds()
+fn started(gate: &GateHost) -> Result<u64, String> {
+    until("the first round of the router", || gate.router_rounds() > 0)?;
+    Ok(gate.router_rounds())
 }
 
 #[test]
@@ -352,7 +365,7 @@ fn gate_host_answers_each_call_with_its_own_envelope() -> Outcome {
             (value, gate.call(&HostCall::new(name, &value_args(value))))
         }));
     }
-    boundary.apply(&registry, queued);
+    boundary.apply(&registry, queued)?;
     let mut invocations = HashSet::new();
     for caller in callers {
         let (value, answer) = caller.join().map_err(|_| "a caller panicked")?;
@@ -370,7 +383,7 @@ fn gate_host_answers_each_call_with_its_own_envelope() -> Outcome {
 fn gate_host_router_sleeps_at_rest() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let gate = gate(&registry)?;
-    let first = started(&gate);
+    let first = started(&gate)?;
     // Calls answered at once, and a boundary with nothing to apply: nothing wakes the router.
     for value in 0..64 {
         gate.call(&HostCall::new("relay.value.get", &value_args(value)));
@@ -382,7 +395,7 @@ fn gate_host_router_sleeps_at_rest() -> Outcome {
         let gate = gate.clone();
         std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(3))))
     };
-    boundary.apply(&registry, 1);
+    boundary.apply(&registry, 1)?;
     let answer = json_of(&waiting.join().map_err(|_| "the caller panicked")?)?;
     assert_eq!(answer["result"]["value"], 3, "{answer}");
     let woken = gate.router_rounds();
@@ -450,7 +463,7 @@ fn gate_host_close_answers_waiting_calls() -> Outcome {
         })
         .collect();
     // Every call deposited and applied: their envelopes wait for the router, not started.
-    boundary.apply(&registry, queued);
+    boundary.apply(&registry, queued)?;
     let closing = {
         let gate = gate.clone();
         std::thread::spawn(move || gate.close())
@@ -522,9 +535,10 @@ fn a_wait_through_the_gate_answers_pending_at_once() -> Outcome {
     // The job ends: the end of the job, and the answer of end of the wait the router serves,
     // find no call waiting; they stay with the registry, counted.
     boundary.run_jobs(&registry);
-    while gate.unclaimed_envelopes() < 2 {
-        std::thread::yield_now();
-    }
+    until(
+        "the end of the job and the answer of the wait, counted",
+        || gate.unclaimed_envelopes() >= 2,
+    )?;
     assert_eq!(gate.unclaimed_envelopes(), 2);
     // The agent reads the result by `job.status`.
     let id = json!({"id": job}).to_string();
@@ -585,6 +599,30 @@ fn waited(gate: &GateHost, job: &str, wait_ms: u64) -> Result<Value, serde_json:
     json_of(&gate.call(&HostCall::new("job.wait", &args)))
 }
 
+/// Wakes the router (a call answered at a boundary wakes it) until `fact` holds; fails,
+/// saying `what` was waited for, past [`FACT_WAIT`].
+fn wake_until(
+    gate: &GateHost,
+    registry: &Registry,
+    boundary: &mut Boundary,
+    what: &str,
+    mut fact: impl FnMut() -> bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + FACT_WAIT;
+    while !fact() {
+        if Instant::now() > deadline {
+            return Err(format!("{what}: not seen within {FACT_WAIT:?}").into());
+        }
+        let waiting = {
+            let gate = gate.clone();
+            std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(2))))
+        };
+        boundary.apply(registry, 1)?;
+        waiting.join().map_err(|_| "the caller panicked")?;
+    }
+    Ok(())
+}
+
 /// A wait no test outlives.
 const LONG_WAIT_MS: u64 = 600_000;
 
@@ -604,9 +642,10 @@ fn the_router_serves_the_waits_of_its_source() -> Outcome {
     // The jobs end: the router, woken, serves the wait met; its answer of end is counted with
     // the ends of the two jobs, and its place given back.
     boundary.run_jobs(&registry);
-    while gate.unclaimed_envelopes() < 3 {
-        std::thread::yield_now();
-    }
+    until(
+        "the ends of the two jobs and the answer of the wait met, counted",
+        || gate.unclaimed_envelopes() >= 3,
+    )?;
     let third = launched(&gate)?;
     assert_eq!(waited(&gate, &third, 1)?["status"], "pending");
     // A wait whose time is not past yet keeps its place: the next is refused.
@@ -615,17 +654,63 @@ fn the_router_serves_the_waits_of_its_source() -> Outcome {
     // Its time passes: served at a wake after it (a call answered at a boundary wakes the
     // router), its answer of end counted.
     let counted = gate.unclaimed_envelopes();
-    while gate.unclaimed_envelopes() == counted {
-        let waiting = {
-            let gate = gate.clone();
-            std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(2))))
-        };
-        boundary.apply(&registry, 1);
-        waiting.join().map_err(|_| "the caller panicked")?;
-    }
+    wake_until(
+        &gate,
+        &registry,
+        &mut boundary,
+        "the answer of the wait past its time",
+        || gate.unclaimed_envelopes() > counted,
+    )?;
     // Its place given back: the next wait is taken.
     assert_eq!(waited(&gate, &fourth, LONG_WAIT_MS)?["status"], "pending");
     Ok(())
+}
+
+/// The rounds of [`every_answer_of_a_wait_is_counted_while_calls_cross_the_router`]: each one
+/// a chance for a call to start its way through the gate while the router hands the answers of
+/// the waits.
+const CROSSINGS: usize = 100;
+
+#[test]
+fn every_answer_of_a_wait_is_counted_while_calls_cross_the_router() -> Outcome {
+    let (registry, mut boundary) = registry()?;
+    let gate = gate(&registry)?;
+    // Calls through the gate, one after the other, as long as the test runs: each takes the
+    // source, and may come while the router hands the answers of the waits.
+    let stop = Arc::new(AtomicBool::new(false));
+    let crossing = {
+        let (gate, stop) = (gate.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                gate.call(&HostCall::new("relay.value.get", &value_args(0)));
+            }
+        })
+    };
+    let mut rounds = Ok(());
+    for round in 0..CROSSINGS {
+        // Two waits whose time passes at once: answered by one service of the waits, two
+        // answers that no call waits for, each counted.
+        let counted = gate.unclaimed_envelopes();
+        for _ in 0..2 {
+            let job = launched(&gate)?;
+            assert_eq!(waited(&gate, &job, 1)?["status"], "pending");
+        }
+        rounds = wake_until(
+            &gate,
+            &registry,
+            &mut boundary,
+            "two answers counted",
+            || gate.unclaimed_envelopes() >= counted + 2,
+        )
+        .map_err(|error| format!("round {round}: {error}"));
+        if rounds.is_err() {
+            break;
+        }
+        assert_eq!(gate.unclaimed_envelopes(), counted + 2, "round {round}");
+    }
+    stop.store(true, Ordering::Release);
+    crossing.join().map_err(|_| "the crossing calls panicked")?;
+    Ok(rounds?)
 }
 
 #[test]
@@ -663,7 +748,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
         let gate = gate.clone();
         std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(1))))
     };
-    boundary.apply(&registry, 1);
+    boundary.apply(&registry, 1)?;
     waiting.join().map_err(|_| "the caller panicked")?;
     let record = registry.calls_page(MAIN_TRACK, 0, 16);
     let applied = record.calls.first().ok_or("the call recorded")?;
@@ -1118,7 +1203,7 @@ fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() ->
     serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
     // The call deposited and applied: its envelope waits for the router, not started, and the
     // call waits for its envelope.
-    boundary.apply(&registry, 1);
+    boundary.apply(&registry, 1)?;
     serving.send(&cancel(1))?;
     // Answered after the cancellation was read: the server knows the call is cancelled.
     serving.send(&request(2, "ping", json!({})))?;
@@ -1129,7 +1214,7 @@ fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() ->
     go.send(())?;
     // The place given back: the next call is served, and answered.
     serving.send(&call(3, "relay.value.set", json!({"value": 3})))?;
-    boundary.apply(&registry, 1);
+    boundary.apply(&registry, 1)?;
     let after = serving.until_answer(3)?;
     serving.end();
     let (_, rest) = serving.returned()?;
@@ -1157,7 +1242,7 @@ fn the_end_of_the_input_during_a_call_returns_after_its_answer() -> Outcome {
     serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
     serving.end();
     // The call waits for the boundary while the input has ended: the server waits for it.
-    boundary.apply(&registry, 1);
+    boundary.apply(&registry, 1)?;
     let (_, written) = serving.returned()?;
     gate.close();
     let answer = written

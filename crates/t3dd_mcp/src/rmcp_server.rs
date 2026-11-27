@@ -16,10 +16,10 @@ use std::task::Poll;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
-    ClientJsonRpcMessage, ClientRequest, ContentBlock, ErrorCode, GetMeta, Implementation,
-    InitializeResult, InputRequiredResult, JsonRpcMessage, ListToolsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId, ServerCapabilities,
-    ServerConfig,
+    ClientJsonRpcMessage, ClientRequest, ContentBlock, DiscoverResult, ErrorCode, GetMeta,
+    Implementation, InitializeResult, InputRequiredResult, JsonRpcMessage, ListToolsResult,
+    PaginatedRequestParams, ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId,
+    ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::transport::async_rw::AsyncRwTransport;
@@ -220,6 +220,24 @@ impl ServerHandler for Adapter {
 
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
         Cow::Owned(VERSIONS.to_vec())
+    }
+
+    async fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<DiscoverResult, ErrorData> {
+        // A copy of the settings the host posted, applied first (amendment 33 point 12 (e)): the
+        // freshness the discovery says is `mcp.list_ttl_ms`, as on the plan B.
+        let ttl_ms = {
+            let mut server = self.lock();
+            server.take_posted();
+            server.settings().list_ttl_ms()
+        };
+        Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.get_info(),
+        )
+        .with_ttl_ms(ttl_ms))
     }
 
     async fn call_tool(
