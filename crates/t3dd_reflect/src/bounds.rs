@@ -671,6 +671,31 @@ mod tests {
         assert_eq!(patterns.kept_count(), both);
     }
 
+    /// Fixed (standard): what the standard library keeps of the stack of every thread it starts
+    /// on Windows, to handle a stack overflow: `SetThreadStackGuarantee(0x5000)`, in
+    /// `reserve_stack` of `library/std/src/sys/pal/windows/stack_overflow.rs`.
+    #[cfg(windows)]
+    const STD_STACK_GUARANTEE: usize = 0x5000;
+
+    /// Fixed (standard): the guard page of a stack on Windows, the last page of its reserve,
+    /// never given to the thread: a page of 4 KiB, on x86-64 and ARM64.
+    #[cfg(windows)]
+    const STACK_GUARD_PAGE: usize = 0x1000;
+
+    /// What the platform keeps of the stack of a thread, beyond what a check may take: on
+    /// Windows, the guarantee of the standard library and the guard page.
+    #[cfg(windows)]
+    const STACK_KEPT_BY_PLATFORM: usize = STD_STACK_GUARANTEE + STACK_GUARD_PAGE;
+
+    /// What the platform keeps of the stack of a thread, beyond what a check may take: nothing,
+    /// outside Windows.
+    #[cfg(not(windows))]
+    const STACK_KEPT_BY_PLATFORM: usize = 0;
+
+    /// A check at its worst fits the stack room of its build. The room is what a check may
+    /// take, not the whole stack of a thread: the thread is given the room and what the
+    /// platform keeps of a thread stack for itself, so that the test fails only when the check
+    /// takes more than its room.
     #[test]
     fn a_check_at_its_worst_fits_the_stack_room_of_its_build() {
         use crate::pattern::{
@@ -691,7 +716,7 @@ mod tests {
             .collect();
         let text = String::from("b");
         let checks = std::thread::Builder::new()
-            .stack_size(PATTERN_STACK_ROOM_BYTES)
+            .stack_size(PATTERN_STACK_ROOM_BYTES + STACK_KEPT_BY_PLATFORM)
             .spawn(move || {
                 let mut patterns = LazyKeptPatterns::new();
                 for _ in 0..2 {
