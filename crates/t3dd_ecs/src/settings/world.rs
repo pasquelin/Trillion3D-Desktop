@@ -14,7 +14,7 @@
 //! by the rules of the world (`EcsRules::log_window`), on the backlog of its track.
 
 use t3dd_base::{BuildSetting, build_setting};
-use t3dd_reflect::Reflect;
+use t3dd_reflect::{Reflect, ReflectError};
 use t3dd_settings::{
     CombinationError, FactView, FieldIndex, KindMismatch, SettingSetDecl, SettingSetValue,
     SettingValue, Settings,
@@ -22,8 +22,9 @@ use t3dd_settings::{
 
 use crate::deferred::AuthorityCheck;
 use crate::registry::decl::Tracking;
+use crate::registry::error::EcsError;
 use crate::registry::rules::{
-    ENTITY_MAX_MAX, EcsRules, chunk_target_bytes_rule, log_max_bytes_rule,
+    ENTITY_MAX_MAX, EcsFacts, EcsRules, chunk_target_bytes_rule, log_max_bytes_rule,
 };
 
 // ----- the build setting of the walk for references ----------------------------------------
@@ -547,17 +548,54 @@ impl EcsSettings {
     }
 
     /// Writes the published copy `copy` of a set into its own set here, field by field,
-    /// without allocating: `false` for the copy of a set of another domain.
-    pub(crate) fn take_copy(&mut self, copy: &dyn SettingSetValue) -> Result<bool, KindMismatch> {
+    /// without allocating: `false` for the copy of a set of another domain. A field past the
+    /// indices of a set is `ecs.reflect_no_such_field`, a value of another kind
+    /// `ecs.reflect_type_mismatch`: neither comes from a copy of the same declaration.
+    pub(crate) fn take_copy(&mut self, copy: &dyn SettingSetValue) -> Result<bool, EcsError> {
         let decl = copy.decl();
         let Some(own) = self.set_mut(decl) else {
             return Ok(false);
         };
         for at in 0..decl.settings.len() {
-            let field = FieldIndex(u16::try_from(at).map_err(|_| KindMismatch)?);
-            own.write(field, &copy.read(field))?;
+            let field = FieldIndex(
+                u16::try_from(at).map_err(|_| EcsError::Reflect(ReflectError::NoSuchField))?,
+            );
+            own.write(field, &copy.read(field))
+                .map_err(|KindMismatch| EcsError::Reflect(ReflectError::TypeMismatch))?;
         }
         Ok(true)
+    }
+
+    /// The rules of the world drawn from the published copies `copies` of its sets, over the
+    /// rules `given` for a set it holds no copy of, on its `facts` (`World::apply_settings_delta`).
+    /// A size of a chunk left to the rule stays so while the copy gives what the rule gives on
+    /// the values drawn: a copy does not carry where its value comes from, and the rule is
+    /// then what gave it (docs/design/ecs.md amendment 25 point 34 (d)); a size given stays
+    /// given. Nothing allocated.
+    pub(crate) fn rules_of_copies<'c>(
+        given: &EcsRules,
+        facts: EcsFacts,
+        copies: impl Iterator<Item = &'c dyn SettingSetValue>,
+    ) -> Result<EcsRules, EcsError> {
+        let mut values = Self::of_rules(given);
+        let mut chunk_held = false;
+        for copy in copies {
+            let own = values.take_copy(copy)?;
+            chunk_held |= own && core::ptr::eq(copy.decl(), EcsChunkSettings::DECL);
+        }
+        let mut rules = EcsRules::from_settings(&values, facts);
+        if !chunk_held {
+            rules.chunk_target_bytes = given.chunk_target_bytes;
+        } else if given.chunk_target_bytes.is_none() {
+            let by_rule = EcsRules {
+                chunk_target_bytes: None,
+                ..rules
+            };
+            if rules.chunk_target_bytes == Some(by_rule.chunk_target()) {
+                rules.chunk_target_bytes = None;
+            }
+        }
+        Ok(rules)
     }
 
     /// The declarations of the sets, in the order of the fields.
@@ -1427,19 +1465,27 @@ mod tests {
     #[test]
     fn world_rules_change_while_running() -> Outcome {
         let made = EcsSettings::default();
-        let mut world = world_of(&made)?;
+        let mut world = ring_world(&made)?;
         let before = *world.rules();
         let rows_before = spark_rows(&mut world)?;
+        // Every setting of the world, each to another value of its range.
         let mut running = made.clone();
         running.chunk.target_bytes *= 4;
+        running.chunk.l1_fraction = 0.25;
+        running.chunk.min_rows = 32;
+        running.chunk.max_rows = 8_192;
         running.chunk.spare_per_column = 4;
+        running.chunk.unread_l1d_bytes *= 2;
         running.apply.batch_budget_fraction = 0.5;
         running.apply.world_batch_rows_per_step = 64;
+        running.apply.world_batch_bytes_per_step /= 2;
         running.log.max_bytes *= 2;
         running.log.retained_ticks = Some(100);
+        running.log.retained_backlog_factor = 3;
         running.archetype.warn_tail_fraction = 0.5;
         running.archetype.warn_tail_min_bytes = 0;
         running.entity.max = *EcsEntitySettings::MAX_RANGE.start();
+        running.entity.block_entries = *EcsEntitySettings::BLOCK_ENTRIES_RANGE.start();
         running.events.retention_steps = 4;
         running.authority.check = AuthorityCheck::Remote;
         let applied = world.apply_rules(&EcsRules::from_settings(&running, facts()))?;
@@ -1453,14 +1499,27 @@ mod tests {
         assert_eq!(world.log_window, 100);
         assert_eq!(rules.archetype_warn_tail_fraction, 0.5);
         assert_eq!(rules.archetype_warn_tail_min_bytes, 0);
+        assert_eq!(rules.log_retained_backlog_factor, 3);
+        assert!(applied.now.contains(RuleField::LogRetainedBacklogFactor));
         assert_eq!(world.authority_check(), AuthorityCheck::Remote);
         assert!(applied.now.contains(RuleField::AuthorityCheck));
         assert!(applied.now.contains(RuleField::ChunkSparePerColumn));
         // At the next step: the bounds of the batches of the game.
-        assert!(applied.next_step.contains(RuleField::WorldBatchRowsPerStep));
+        for field in [
+            RuleField::WorldBatchRowsPerStep,
+            RuleField::WorldBatchBytesPerStep,
+        ] {
+            assert!(applied.next_step.contains(field), "{field:?}");
+        }
         assert_eq!(
-            rules.world_batch_rows_per_step,
-            before.world_batch_rows_per_step
+            (
+                rules.world_batch_rows_per_step,
+                rules.world_batch_bytes_per_step
+            ),
+            (
+                before.world_batch_rows_per_step,
+                before.world_batch_bytes_per_step
+            )
         );
         assert!(
             world
@@ -1470,20 +1529,64 @@ mod tests {
         );
         close_a_step(&mut world)?;
         assert_eq!(world.rules().world_batch_rows_per_step, 64);
+        assert_eq!(
+            world.rules().world_batch_bytes_per_step,
+            running.apply.world_batch_bytes_per_step
+        );
         // For the archetypes made from now on: the sparks keep their chunks; a new archetype
-        // takes the new size.
-        assert!(applied.new_archetypes.contains(RuleField::ChunkTargetBytes));
+        // takes the new size, from the new target and the new bounds of its rows.
+        for field in [
+            RuleField::ChunkTargetBytes,
+            RuleField::ChunkL1Fraction,
+            RuleField::ChunkMinRows,
+            RuleField::ChunkMaxRows,
+            RuleField::ChunkUnreadL1dBytes,
+        ] {
+            assert!(applied.new_archetypes.contains(field), "{field:?}");
+        }
+        let rules = *world.rules();
+        assert_eq!(
+            (
+                rules.chunk_l1_fraction,
+                rules.chunk_min_rows,
+                rules.chunk_max_rows,
+                rules.chunk_unread_l1d_bytes
+            ),
+            (
+                running.chunk.l1_fraction,
+                running.chunk.min_rows,
+                running.chunk.max_rows,
+                running.chunk.unread_l1d_bytes
+            )
+        );
         assert_eq!(spark_rows(&mut world)?, rows_before);
         assert_eq!(
             world.status()?.chunk_target_bytes,
             running.chunk.target_bytes
         );
+        let ringed = world.create_now(&mut ReflectedValues(&[
+            (Spark::DECL, &Spark { heat: 1.0 }),
+            (Ring::DECL, &Ring { at: 1 }),
+        ]))?;
+        let archetype = world.place(ringed)?.archetype;
+        let rows = world.cells.archetypes()?.get(archetype)?.rows_per_chunk();
+        let row = size_of::<Spark>() + size_of::<Ring>();
+        assert_eq!(rows, rows_of(&running, row));
+        assert_ne!(rows, rows_of(&made, row));
         // Kept waiting for a new world, said so.
-        for field in [RuleField::EntityMax, RuleField::EventsRetentionSteps] {
+        for field in [
+            RuleField::EntityMax,
+            RuleField::EntityBlockEntries,
+            RuleField::EventsRetentionSteps,
+        ] {
             assert!(applied.at_reload.contains(field), "{field:?}");
             assert!(world.status()?.rules_waiting.contains(field), "{field:?}");
         }
         assert_eq!(world.rules().entity_max, before.entity_max);
+        assert_eq!(
+            world.rules().entity_block_entries,
+            before.entity_block_entries
+        );
         assert_eq!(
             world.rules().events_retention_steps,
             before.events_retention_steps
@@ -1748,6 +1851,82 @@ mod tests {
         Ok(())
     }
 
+    /// A world of the sparks and the rings made with `rules`.
+    fn ring_world_of(rules: &EcsRules) -> Result<World, EcsError> {
+        let mut types = TypeRegistry::new();
+        types.declare(&RING_TYPES);
+        World::new(&types.freeze()?, rules)
+    }
+
+    /// The size of a chunk, resolved once when the world is made, is what the rule gave at
+    /// each creation of an archetype before: a size given, a size by the rule on the cache
+    /// read, a size by the rule on the cache unknown (amendment 25 point 34 (e)).
+    #[test]
+    fn the_chunk_size_resolved_once_is_the_one_the_rule_gives() -> Outcome {
+        let given = EcsRules::from_settings(&EcsSettings::default(), facts());
+        let by_rule = EcsRules::with_rules(facts());
+        let unknown = EcsRules::with_rules(EcsFacts {
+            l1d_bytes: None,
+            ..facts()
+        });
+        assert!(!unknown.chunk_rule_read_the_cache());
+        for rules in [given, by_rule, unknown] {
+            let mut world = ring_world_of(&rules)?;
+            let target = rules.chunk_target();
+            assert_eq!(world.status()?.chunk_target_bytes, target);
+            let ringed = world.create_now(&mut ReflectedValues(&[
+                (Spark::DECL, &Spark { heat: 1.0 }),
+                (Ring::DECL, &Ring { at: 1 }),
+            ]))?;
+            let archetype = world.place(ringed)?.archetype;
+            let rows = world.cells.archetypes()?.get(archetype)?.rows_per_chunk();
+            let row = size_of::<Spark>() + size_of::<Ring>();
+            assert_eq!(
+                rows,
+                rows_per_chunk_rule(target, row, rules.chunk_min_rows, rules.chunk_max_rows)
+            );
+        }
+        Ok(())
+    }
+
+    /// A size of a chunk left to the rule stays so when another set of the world changes: the
+    /// copy of the chunks gives what the rule gives, the rules drawn keep it to the rule, and
+    /// `RulesApplied` does not name it; a size given stays given (amendment 25 point 34 (d)).
+    #[test]
+    fn a_chunk_size_left_to_the_rule_stays_so() -> Outcome {
+        let by_rule = EcsRules::with_rules(facts());
+        assert_eq!(by_rule.chunk_target_bytes, None);
+        let mut world = ring_world_of(&by_rule)?;
+        // The copies the registry publishes: the chunks as the rule resolves them, the events
+        // changed.
+        let chunk = EcsSettings::of_rules(&by_rule).chunk;
+        let events = EcsEventsSettings { retention_steps: 4 };
+        let copies: [&dyn SettingSetValue; 2] = [&chunk, &events];
+        let drawn = EcsSettings::rules_of_copies(&by_rule, facts(), copies.into_iter())?;
+        assert_eq!(drawn.chunk_target_bytes, None);
+        let applied = world.apply_rules(&drawn)?;
+        assert!(!applied.fields().contains(RuleField::ChunkTargetBytes));
+        assert!(applied.at_reload.contains(RuleField::EventsRetentionSteps));
+        assert_eq!(world.rules().chunk_target_bytes, None);
+        // A size given stays given, though the rule gives the same.
+        let given = EcsRules {
+            chunk_target_bytes: Some(by_rule.chunk_target()),
+            ..by_rule
+        };
+        let drawn = EcsSettings::rules_of_copies(&given, facts(), copies.into_iter())?;
+        assert_eq!(drawn.chunk_target_bytes, given.chunk_target_bytes);
+        // A copy that gives another size gives it.
+        let mut other = chunk.clone();
+        other.target_bytes = by_rule.chunk_target().saturating_mul(2);
+        let drawn = EcsSettings::rules_of_copies(
+            &by_rule,
+            facts(),
+            [&other as &dyn SettingSetValue].into_iter(),
+        )?;
+        assert_eq!(drawn.chunk_target_bytes, Some(other.target_bytes));
+        Ok(())
+    }
+
     /// The rules the world draws from the copies of its sets when a delta changed one of them
     /// (`World::apply_settings_delta`): a set read back from the rules then overwritten by its
     /// copy gives the rules of the copies, field by field (amendment 25 point 31 (b)).
@@ -1783,10 +1962,11 @@ mod tests {
         Ok(())
     }
 
-    /// A new rate of the track moves the budget of the batches of a service and the window
-    /// `auto` of the log (amendment 25 point 2, `frame.md` amendment 11).
+    /// A new rate of the track moves the step the budget of the batches of a service is drawn
+    /// from (`deferred/batch.rs` reads it at each batch), and the window `auto` of the log
+    /// (amendment 25 point 2, `frame.md` amendment 11).
     #[test]
-    fn step_rate_change_moves_service_budget() -> Outcome {
+    fn step_rate_change_moves_the_step_and_the_window() -> Outcome {
         let mut world = world_of(&EcsSettings::default())?;
         let before = *world.rules();
         assert_eq!(

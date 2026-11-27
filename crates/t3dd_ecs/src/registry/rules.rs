@@ -931,7 +931,7 @@ mod tests {
         /// A change of the rules, and the setting, the value received and the range of its
         /// refusal.
         type Case = (fn(&mut EcsRules), (&'static str, f64, f64, f64));
-        let cases: [Case; 12] = [
+        let cases: [Case; 18] = [
             (
                 |r| r.chunk_target_bytes = Some(1),
                 ("ecs.chunk.target_bytes", 1.0, page, f64::from(1024 * KIB)),
@@ -988,6 +988,72 @@ mod tests {
                     r.chunk_max_rows = 1024;
                 },
                 ("ecs.chunk.min_rows", 4096.0, 1.0, 1024.0),
+            ),
+            // The six fields left, each past its range: a line taken out of `check` fails here.
+            (
+                |r| r.chunk_max_rows = u32::MAX,
+                (
+                    "ecs.chunk.max_rows",
+                    f64::from(u32::MAX),
+                    f64::from(*EcsChunkSettings::MAX_ROWS_RANGE.start()),
+                    f64::from(*EcsChunkSettings::MAX_ROWS_RANGE.end()),
+                ),
+            ),
+            (
+                |r| r.chunk_spare_per_column = u32::MAX,
+                (
+                    "ecs.chunk.spare_per_column",
+                    f64::from(u32::MAX),
+                    f64::from(*EcsChunkSettings::SPARE_PER_COLUMN_RANGE.start()),
+                    f64::from(*EcsChunkSettings::SPARE_PER_COLUMN_RANGE.end()),
+                ),
+            ),
+            (
+                |r| r.chunk_unread_l1d_bytes = u32::MIN,
+                (
+                    "ecs.chunk.unread_l1d_bytes",
+                    f64::from(u32::MIN),
+                    f64::from(*EcsChunkSettings::UNREAD_L1D_BYTES_RANGE.start()),
+                    f64::from(*EcsChunkSettings::UNREAD_L1D_BYTES_RANGE.end()),
+                ),
+            ),
+            (
+                |r| r.entity_block_entries = u32::MIN,
+                (
+                    "ecs.entity.block_entries",
+                    f64::from(u32::MIN),
+                    f64::from(*EcsEntitySettings::BLOCK_ENTRIES_RANGE.start()),
+                    f64::from(*EcsEntitySettings::BLOCK_ENTRIES_RANGE.end()),
+                ),
+            ),
+            (
+                |r| r.log_retained_backlog_factor = u32::MAX,
+                (
+                    "ecs.log.retained_backlog_factor",
+                    f64::from(u32::MAX),
+                    f64::from(*EcsLogSettings::RETAINED_BACKLOG_FACTOR_RANGE.start()),
+                    f64::from(*EcsLogSettings::RETAINED_BACKLOG_FACTOR_RANGE.end()),
+                ),
+            ),
+            (
+                |r| {
+                    r.archetype_warn_tail_min_bytes =
+                        EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_RANGE
+                            .end()
+                            .saturating_add(1);
+                },
+                (
+                    "ecs.archetype.warn_tail_min_bytes",
+                    t3dd_base::noise::real(
+                        EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_RANGE
+                            .end()
+                            .saturating_add(1),
+                    ),
+                    t3dd_base::noise::real(
+                        *EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_RANGE.start(),
+                    ),
+                    t3dd_base::noise::real(*EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_RANGE.end()),
+                ),
             ),
         ];
         for (change, (setting, value, min, max)) in cases {

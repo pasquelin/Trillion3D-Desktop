@@ -1400,8 +1400,12 @@ impl World {
         // At the next step: a batch of the game is cut at the same steps everywhere.
         taken.world_batch_rows_per_step = self.rules.world_batch_rows_per_step;
         taken.world_batch_bytes_per_step = self.rules.world_batch_bytes_per_step;
-        // First, what may fail: the room of the log, the world left whole.
+        // First, what may fail: the room of the log, the world left whole; then the size of a
+        // chunk, resolved once for the archetypes made from now on, when its rule moves.
         self.follow_log_window(&taken)?;
+        if !applied.new_archetypes.is_empty() || applied.now.contains(RuleField::Facts) {
+            self.cells.archetypes_mut()?.take_chunk_target(&taken);
+        }
         // The mode of authority, while a graph is bound, waits: the graph was built for the
         // mode it binds with; with none bound, `taken` carries the new one.
         if self.graph_bound() {
@@ -1509,7 +1513,7 @@ impl World {
             archetypes: u32::try_from(archetypes.len()).unwrap_or(u32::MAX),
             chunks,
             resident_bytes: self.resident_bytes(),
-            chunk_target_bytes: self.rules.chunk_target(),
+            chunk_target_bytes: archetypes.chunk_target(),
             chunk_rule_read_the_cache: self.rules.chunk_rule_read_the_cache(),
             identities: u64::try_from(cells.index()?.len()).unwrap_or(u64::MAX),
             identities_refused: self

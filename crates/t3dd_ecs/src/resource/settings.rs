@@ -18,7 +18,7 @@ use t3dd_base::HasErrorCode;
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
 use crate::registry::rules::{EcsRules, RulesApplied};
-use crate::settings::{EcsChunkSettings, EcsSettings};
+use crate::settings::EcsSettings;
 
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
 /// fields the last version applied changed and the version of each copy: changing one set
@@ -137,19 +137,12 @@ impl World {
         if !own_changed {
             return Ok(None);
         }
-        // The sets of the world as its copies say them; a set without a copy as its rules say.
-        let mut values = EcsSettings::of_rules(&self.given);
-        let mut chunk_held = false;
-        for copy in sets.iter().flatten() {
-            let own = values.take_copy(&**copy).map_err(|_| EcsError::WrongType)?;
-            chunk_held |= own && core::ptr::eq(copy.decl(), EcsChunkSettings::DECL);
-        }
-        let mut rules = EcsRules::from_settings(&values, self.rules.facts);
-        if !chunk_held {
-            // The size of a chunk the world was given, left to its rule or not.
-            rules.chunk_target_bytes = self.given.chunk_target_bytes;
-        }
-        Ok(Some(rules))
+        EcsSettings::rules_of_copies(
+            &self.given,
+            self.rules.facts,
+            sets.iter().flatten().map(|copy| &**copy),
+        )
+        .map(Some)
     }
 }
 
