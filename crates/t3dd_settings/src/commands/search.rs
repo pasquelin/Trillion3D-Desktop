@@ -212,8 +212,19 @@ fn coverage(registry: &SettingsRegistry) -> CoverageResult {
             }
         }
     }
+    // A check that named a setting its set does not hold: a fault of its declaration.
+    for decl in registry.misnamed_checks() {
+        result.incomplete.push(CoverageRow {
+            name: String::from(decl.type_name),
+            lacks: vec![String::from(MISNAMED_CHECK)],
+        });
+    }
     result
 }
+
+/// What a set lacks whose check names a setting it does not hold (`docs/design/reglages.md`,
+/// amendment 19, point 43 (b)).
+const MISNAMED_CHECK: &str = "a check that names the settings of its set by their full names";
 
 /// What a constant of a default is called in `named_constants`, as the listing of
 /// the code calls it (`Setting default (<key>):`).

@@ -941,8 +941,10 @@ fn file_value_refused_by_its_set_check() {
 
 #[test]
 fn profile_value_refused_by_its_set_check() {
-    // The free profile `bench` asks a release past the slowdown: refused when the profile
-    // compiles, said with its place; on, the profile gives nothing for it.
+    // The free profile `bench` asks a release past the slowdown: off, it gives nothing and
+    // nothing is judged; turned on, its value is refused, said with its place, and gives
+    // nothing (`docs/design/reglages.md`, amendment 19, point 40 (b): a selector that changes
+    // a profile is judged).
     let probe = names();
     let mut parsed = ParsedSettingsFile::new(origin(
         FileLayer::ProjectProfiles,
@@ -960,17 +962,29 @@ fn profile_value_refused_by_its_set_check() {
     let Ok((mut registry, report)) = start.freeze() else {
         panic!("the registry freezes");
     };
-    let said: Vec<&str> = report
+    assert!(
+        !report
+            .notes
+            .iter()
+            .any(|note| note.code == codes::INVALID_COMBINATION),
+        "{:?}",
+        report.notes
+    );
+    let (_, _, out) = run(
+        &mut registry,
+        vec![crate::set("render.bench", SettingValue::Bool(true))],
+        0,
+    );
+    let said: Vec<&str> = out
         .notes
         .iter()
         .filter(|note| note.code == codes::INVALID_COMBINATION)
         .map(|note| &*note.message)
         .collect();
-    assert_eq!(said, ["bench (line 1, column 1)"]);
-    run(
-        &mut registry,
-        vec![crate::set("render.bench", SettingValue::Bool(true))],
-        0,
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with("render.bench bench (line 1, column 1): task.throttle.release_factor"),
+        "{said:?}"
     );
     assert_eq!(
         value(&registry, "task.throttle.release_factor"),

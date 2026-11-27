@@ -6,7 +6,8 @@ use core::fmt;
 use std::collections::BinaryHeap;
 
 use t3dd_base::{
-    FieldPath, HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NameKey,
+    FieldPath, HostKind, HostProfile, KnownModule, ModuleName, MonotonicClock, NS_PER_MS,
+    NS_PER_US, NameKey,
 };
 use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, value_as};
 
@@ -19,7 +20,6 @@ use crate::decl::{
 use crate::fact::FactSet;
 use crate::index::{DeclIndex, IndexRefusal, Lookup, SettingKey};
 use crate::own::RegistrySettings;
-use crate::registry::engine::JudgedPlace;
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::profiles::ProfileBook;
 use crate::registry::types::{Note, Position, Refusal};
@@ -399,20 +399,13 @@ impl SettingsBuilder {
         registry.take_command_line(&self.command_line)?;
         step_done("command line");
         registry.settle(&order);
-        // From here every value read passes the check of its set, the files resolved: the
-        // profiles compiled next, and the files swapped in later.
-        registry.checks_sets = true;
         report.notes.extend(registry.reshape());
         step_done("reshape");
         registry.settle(&order);
-        // The profiles judged on the structure each gives where it is chosen, then the files
-        // installed before, each whole; what one refuses is resolved again from the next
-        // source.
-        if registry.judge_profiles(&mut report.notes) {
-            registry.settle(&order);
-        }
         registry.check_command_line()?;
-        registry.judge_installed_sets(&order, &mut report);
+        // From here the sets with a check are judged on their resolved structure: now, all
+        // sources in place, and at each change after the freeze.
+        registry.judge_at_freeze(&order, &mut report);
         step_done("resolution");
         // Said once at the start: a derived default brought within its bounds, a value
         // brought within a limit of the device.
@@ -433,34 +426,42 @@ impl SettingsBuilder {
                 }
             }
         }
-        let spent = clock.now().0 / NS_PER_MS;
-        if spent > u64::from(registry.own.freeze_warn_ms) {
+        step_done("notes");
+        // The whole is the sum of its steps, each measured from the end of the one before.
+        let spent: u64 = steps.iter().map(|(_, ns)| ns).sum();
+        if spent / NS_PER_MS > u64::from(registry.own.freeze_warn_ms) {
             t3dd_journal::journal!(
                 warn,
                 "setting",
                 "{}",
-                freeze_warning(registry.settings.len(), spent, &mut steps)
+                freeze_warning(registry.settings.len(), &mut steps)
             );
         }
         Ok((registry, report))
     }
 }
 
-/// Nanoseconds in a millisecond.
-pub(crate) const NS_PER_MS: u64 = 1_000_000;
-
-/// What the journal says of a freeze of `settings` settings that took `spent` ms: each of its
-/// `steps` and its time, the slowest first.
-fn freeze_warning(settings: usize, spent: u64, steps: &mut [(&'static str, u64)]) -> String {
+/// What the journal says of a freeze of `settings` settings: its time, the sum of its
+/// `steps`, then each step and its time, the slowest first, to the microsecond, so that the
+/// steps add up to the whole as said.
+fn freeze_warning(settings: usize, steps: &mut [(&'static str, u64)]) -> String {
+    let spent: u64 = steps.iter().map(|(_, ns)| ns).sum();
     steps.sort_by_key(|step| core::cmp::Reverse(step.1));
     let steps: Vec<String> = steps
         .iter()
-        .map(|(name, ns)| format!("{name} {} ms", ns / NS_PER_MS))
+        .map(|(name, ns)| format!("{name} {}", milliseconds(*ns)))
         .collect();
     format!(
-        "the freeze of {settings} settings took {spent} ms: {}",
+        "the freeze of {settings} settings took {}: {}",
+        milliseconds(spent),
         steps.join(", ")
     )
+}
+
+/// `ns` nanoseconds in milliseconds, to the microsecond.
+fn milliseconds(ns: u64) -> String {
+    let micros = (ns % NS_PER_MS) / NS_PER_US;
+    format!("{}.{micros:03} ms", ns / NS_PER_MS)
 }
 
 /// Checks one declaration against the rules the derivation enforces; a declaration written by
@@ -556,7 +557,6 @@ impl SettingsRegistry {
             own: RegistrySettings::default(),
             leaving: Vec::new(),
             pass: super::engine::Pass::default(),
-            checks_sets: false,
             judging: crate::registry::engine::JudgeScratch::default(),
         }
     }
@@ -1025,69 +1025,33 @@ impl SettingsRegistry {
         Ok(())
     }
 
-    /// Judges the files installed at the freeze, once shaped and resolved, by the judgment a
-    /// file swapped in passes (`docs/design/reglages.md` §3.8, step 7; amendment 19, points 35
-    /// and 38): each source whole, on the structure it gives, from the strongest down; a line
-    /// refused leaves its source, an error at its place in its file, and the registry resolves
-    /// again before the next source is judged: the next source decides.
-    fn judge_installed_sets(&mut self, order: &[SettingKey], report: &mut FreezeReport) {
-        if !self.judges() {
-            return;
+    /// Opens the judgment of the sets with a check, fixed for the life of the registry, and
+    /// judges each on its resolved structure, every source in place (`docs/design/reglages.md`
+    /// §3.8, step 7; amendment 19, point 40): the judgment that runs at each change after the
+    /// freeze. Here nothing arrives: a refused combination loses the line of its strongest
+    /// source, the last written in it, and the registry resolves again; each refusal is an
+    /// error at its place in its file. A set its defaults alone break is a fault of its
+    /// declaration, said once.
+    fn judge_at_freeze(&mut self, order: &[SettingKey], report: &mut FreezeReport) {
+        self.judging.on = self.sets.iter().any(|state| state.decl.check.is_some());
+        self.note_all_judged(Ctx::Common, None);
+        while self.judge_step().is_some() {
+            self.settle(order);
         }
-        let common = |source| JudgedPlace::common(source, true);
-        let path_of = |origin: Option<&crate::source::FileOrigin>| -> Box<str> {
-            origin.map_or_else(Box::default, |origin| origin.path.clone())
-        };
-        let mut errors = Vec::new();
-        // The session, then the player's file: stores by setting.
-        let mut session = core::mem::take(&mut self.session);
-        let refused = self.judge_store(common(Source::Session), &mut session, &mut errors);
-        self.session = session;
-        self.settle_after(refused, order, Box::default(), &mut errors, report);
-        let mut user = core::mem::take(&mut self.user);
-        let refused = self.judge_store(common(Source::User), &mut user, &mut errors);
-        self.user = user;
-        let path = path_of(self.user_origin.as_ref());
-        self.settle_after(refused, order, path, &mut errors, report);
-        // The platforms that apply, the strongest first, then the project.
-        for at in (0..self.platforms.len()).rev() {
-            let Some(rank) = self
-                .platforms
-                .get(at)
-                .filter(|_| self.applying.contains(&at))
-                .and_then(|platform| platform.rank)
-            else {
+        report.file_errors.append(&mut self.judging.errors);
+        for set in core::mem::take(&mut self.judging.declared) {
+            let Some(decl) = self.sets.get(set).map(|state| state.decl) else {
                 continue;
             };
-            let mut snapshot = core::mem::take(&mut self.platforms[at].snapshot);
-            let refused =
-                self.judge_snapshot(JudgedPlace::platform(rank), &mut snapshot, &mut errors);
-            let path = path_of(snapshot.origin.as_ref());
-            self.platforms[at].snapshot = snapshot;
-            self.settle_after(refused, order, path, &mut errors, report);
-        }
-        let mut project = core::mem::take(&mut self.project);
-        let refused = self.judge_snapshot(common(Source::Project), &mut project, &mut errors);
-        let path = path_of(project.origin.as_ref());
-        self.project = project;
-        self.settle_after(refused, order, path, &mut errors, report);
-    }
-
-    /// After the judgment of one source: its errors go to the report, under `path`, and the
-    /// registry resolves again when a line left.
-    fn settle_after(
-        &mut self,
-        refused: bool,
-        order: &[SettingKey],
-        path: Box<str>,
-        errors: &mut Vec<FileError>,
-        report: &mut FreezeReport,
-    ) {
-        report
-            .file_errors
-            .extend(errors.drain(..).map(|error| (path.clone(), error)));
-        if refused {
-            self.settle(order);
+            report.notes.push(Note {
+                code: codes::INVALID_COMBINATION,
+                key: None,
+                message: format!(
+                    "{}: its defaults break the check of the set, which no line mends",
+                    decl.type_name
+                )
+                .into_boxed_str(),
+            });
         }
     }
 
@@ -1305,16 +1269,19 @@ mod tests {
     fn slow_freeze_names_each_step_and_its_time() {
         let mut steps = [
             ("declarations", 2 * NS_PER_MS),
-            ("files", 80 * NS_PER_MS),
+            ("files", 80 * NS_PER_MS + 250 * NS_PER_US),
             ("first resolution", 3 * NS_PER_MS),
             ("command line", 0),
             ("reshape", NS_PER_MS),
             ("resolution", 15 * NS_PER_MS),
+            ("notes", 0),
         ];
+        // The steps add up to the whole, to the microsecond.
         assert_eq!(
-            freeze_warning(10_000, 101, &mut steps),
-            "the freeze of 10000 settings took 101 ms: files 80 ms, resolution 15 ms, first \
-             resolution 3 ms, declarations 2 ms, reshape 1 ms, command line 0 ms"
+            freeze_warning(10_000, &mut steps),
+            "the freeze of 10000 settings took 101.250 ms: files 80.250 ms, resolution 15.000 \
+             ms, first resolution 3.000 ms, declarations 2.000 ms, reshape 1.000 ms, command \
+             line 0.000 ms, notes 0.000 ms"
         );
     }
 }

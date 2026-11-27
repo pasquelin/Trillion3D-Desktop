@@ -246,9 +246,25 @@ pub struct PublishedCopies {
     /// that rank, without a search. A set the context does not receive has no copy.
     sets: Vec<Option<Box<dyn SettingSetValue>>>,
     changed: Vec<FieldBits>,
+    /// The lines of the file of a context born that the check of their set refused.
+    refused: Vec<crate::source::FileError>,
 }
 
 impl PublishedCopies {
+    /// The lines of the file of the context born (its scene, the file of its user profile)
+    /// that the check of their set refused, each at its place (`docs/design/reglages.md`,
+    /// amendment 19, points 40 (d) and 43 (a)): what a reload of the same file answers. Empty
+    /// in the common case, and then nothing is allocated.
+    pub fn refused(&self) -> &[crate::source::FileError] {
+        &self.refused
+    }
+
+    /// Takes the refusals of a birth, with the path of their file.
+    pub(crate) fn take_refused(&mut self, refused: &mut Vec<(Box<str>, crate::source::FileError)>) {
+        self.refused
+            .extend(refused.drain(..).map(|(_, error)| error));
+    }
+
     /// Places the copy of the set of rank `rank`.
     pub(crate) fn push(&mut self, rank: usize, copy: Box<dyn SettingSetValue>) {
         while self.sets.len() <= rank {

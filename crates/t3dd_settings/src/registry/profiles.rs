@@ -7,11 +7,10 @@ use t3dd_base::NameKey;
 use t3dd_collections::{NameId, intern};
 
 use crate::codes;
-use crate::decl::{GroupName, Selects, Source};
+use crate::decl::{GroupName, Selects};
 use crate::index::SettingKey;
-use crate::registry::engine::{JudgedLine, JudgedLines, JudgedPlace, written_at};
-use crate::registry::types::{Note, Position};
-use crate::registry::{Ctx, SettingsRegistry, sorted_get};
+use crate::registry::types::Note;
+use crate::registry::{SettingsRegistry, sorted_get};
 use crate::source::{EntryValue, FileLayer, ProfileDef, ValueOrigin};
 
 /// A value of a profile.
@@ -34,6 +33,14 @@ impl CompiledProfile {
     /// The value it gives `key`.
     pub(crate) fn get(&self, key: SettingKey) -> Option<&ProfileEntry> {
         sorted_get(&self.values, key)
+    }
+
+    /// Takes out the value it gives `key`, if any.
+    pub(crate) fn take(&mut self, key: SettingKey) -> Option<ProfileEntry> {
+        self.values
+            .binary_search_by_key(&key, |(held, _)| *held)
+            .ok()
+            .map(|at| self.values.remove(at).1)
     }
 
     /// The settings it sets.
@@ -65,6 +72,20 @@ impl ProfileBook {
             .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, None)))
             .ok()
             .and_then(|at| self.profiles.get(at))
+    }
+
+    /// The profile of `selector` named `name` (`None` for a free one), to take a value out of
+    /// it: a value the check of its set refuses (`docs/design/reglages.md`, amendment 19,
+    /// point 40 (c)).
+    pub(crate) fn profile_mut(
+        &mut self,
+        selector: SettingKey,
+        name: Option<NameId>,
+    ) -> Option<&mut CompiledProfile> {
+        self.profiles
+            .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, name)))
+            .ok()
+            .and_then(|at| self.profiles.get_mut(at))
     }
 }
 
@@ -234,101 +255,6 @@ impl SettingsRegistry {
         })
     }
 
-    /// Judges each profile of the book with a value in a set with a check, on the structure
-    /// it gives where its selector chooses it (`docs/design/reglages.md` §3.8, step 7;
-    /// amendment 19, point 38): its values posed together in the place of the profile its
-    /// selector holds now, whichever that is; while the check refuses, its last value written
-    /// leaves, said at its place. Run on the registry once the book is in place, at the freeze
-    /// and when a shape compiled off the frame is swapped in: whether a value left.
-    pub(crate) fn judge_profiles(&mut self, notes: &mut Vec<Note>) -> bool {
-        if !self.judges() {
-            return false;
-        }
-        let mut any = false;
-        for at in 0..self.book.profiles.len() {
-            let Some(profile) = self.book.profiles.get(at) else {
-                continue;
-            };
-            let (selector, name) = (profile.selector, profile.name);
-            if !profile
-                .values
-                .iter()
-                .any(|(key, _)| self.in_checked_set(*key))
-            {
-                continue;
-            }
-            // Out of the book while it is judged: its values judged take its place.
-            let mut values = self
-                .book
-                .profiles
-                .get_mut(at)
-                .map(|profile| core::mem::take(&mut profile.values))
-                .unwrap_or_default();
-            let source = self
-                .resolved_at(selector, Ctx::Common)
-                .map_or(Source::Declared, |held| held.position.source());
-            let place = JudgedPlace {
-                position: Position::Profile { source, selector },
-                ctx: Ctx::Common,
-                replaces: true,
-            };
-            // The values in the order they were written.
-            let mut order = core::mem::take(&mut self.judging.order);
-            order.clear();
-            order.extend(0..values.len());
-            // Unstable, with the rank as the tie-break: the same order, and no buffer allocated.
-            order.sort_unstable_by_key(|&rank| {
-                let written = values.get(rank).map(|(_, entry)| written_at(entry.origin));
-                (written, rank)
-            });
-            let mut refused = core::mem::take(&mut self.judging.refused);
-            refused.clear();
-            self.judge_sets(
-                place,
-                &ProfileLines {
-                    values: &values,
-                    order: &order,
-                },
-                &mut refused,
-            );
-            // The values refused, by their rank in the profile, the last first.
-            for line in &mut refused {
-                *line = order.get(*line).copied().unwrap_or(usize::MAX);
-            }
-            refused.sort_unstable();
-            refused.dedup();
-            for &rank in refused.iter().rev() {
-                if rank >= values.len() {
-                    continue;
-                }
-                let (key, entry) = values.remove(rank);
-                let place = match entry.origin {
-                    ValueOrigin::File(place) => {
-                        format!(" (line {}, column {})", place.line, place.column)
-                    }
-                    _ => String::new(),
-                };
-                notes.push(Note {
-                    code: codes::INVALID_COMBINATION,
-                    key: Some(key),
-                    message: format!("{}{place}", name.as_str()).into_boxed_str(),
-                });
-                if let EntryValue::Value(value) = entry.value
-                    && !value.is_scalar()
-                {
-                    self.leaving.push(value);
-                }
-            }
-            any |= refused.iter().any(|&rank| rank != usize::MAX);
-            self.judging.refused = refused;
-            self.judging.order = order;
-            if let Some(profile) = self.book.profiles.get_mut(at) {
-                profile.values = values;
-            }
-        }
-        any
-    }
-
     /// Why a value of a profile is refused, if it is: outside the group of its selector, a
     /// selector set by a free profile, or a value its setting does not admit.
     fn check_profile_value(
@@ -431,26 +357,4 @@ fn free_order(
         keep
     });
     selectors
-}
-
-/// The values of a profile judged, in the order `order` gives: their ranks, as written.
-struct ProfileLines<'a> {
-    values: &'a [(SettingKey, ProfileEntry)],
-    order: &'a [usize],
-}
-
-impl JudgedLines for ProfileLines<'_> {
-    fn count(&self) -> usize {
-        self.order.len()
-    }
-
-    fn line(&self, at: usize) -> Option<JudgedLine<'_>> {
-        let (key, entry) = self.values.get(*self.order.get(at)?)?;
-        Some(JudgedLine {
-            key: *key,
-            value: &entry.value,
-            origin: entry.origin,
-            removable: true,
-        })
-    }
 }
