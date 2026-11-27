@@ -850,8 +850,6 @@ impl SettingsRegistry {
         // itself leaves (point 50).
         if self.judging.imposing {
             self.judging.withdrawn.push(Withdrawn {
-                set,
-                judged: ctx,
                 key,
                 ctx: at_ctx,
                 line,
@@ -869,10 +867,13 @@ impl SettingsRegistry {
         })
     }
 
-    /// The imposition of `set` in `ctx` leaves, refused by its check when no line can leave
-    /// (`docs/design/reglages.md`, amendment 19, point 50): the values imposed before come
-    /// back, or none; the lines that left for it come back; the refusal is a note of its
-    /// series, with the setting, the value refused and the check. Runs on such a refusal alone.
+    /// The values imposed on `keys` (the settings in cause and the members of `set`, judged in
+    /// `judged`) leave, refused by the check of `set` when no line can leave
+    /// (`docs/design/reglages.md`, amendment 19, points 50, 53 (a), 54): as if they had not been
+    /// posed in this series, the values imposed before come back for those keys, or none, and
+    /// every line kept since the series began comes back, whatever set it left for; the sets
+    /// they touch are judged again with the impositions that stay. The refusal is a note of the
+    /// series, each key with its value and what comes back. Runs on such a refusal alone.
     fn withdraw_imposition(
         &mut self,
         set: usize,
@@ -882,12 +883,15 @@ impl SettingsRegistry {
     ) -> Option<Removed> {
         let type_name = self.sets.get(set).map(|state| state.decl.type_name)?;
         // The setting the refusal is said of: the first whose value imposed leaves, else the
-        // first that comes back.
+        // first that comes back; and what is said of each key.
         let mut withdrawn: Option<(SettingKey, Ctx)> = None;
         let mut came_back: Option<(SettingKey, Ctx)> = None;
         let mut released = Vec::new();
+        let mut said: Vec<String> = Vec::new();
         for &key in keys {
             let ctx = self.ctx_for(key, judged);
+            // Its name, for the note: this runs on a refusal alone.
+            let name = String::from(self.name(key));
             let Some(context) = self.context_mut(ctx) else {
                 continue;
             };
@@ -898,24 +902,37 @@ impl SettingsRegistry {
                     .ok()
                     .map(|at| before.remove(at).1)
             });
-            let refused = match (
+            let (refused, text) = match (
                 context
                     .imposed
                     .binary_search_by_key(&key, |(held, _)| *held),
                 former,
             ) {
                 (Ok(at), Some(value)) => {
-                    Some(core::mem::replace(&mut context.imposed[at].1, value))
+                    let text = format!(
+                        "{name} = {}, back to {value} imposed before",
+                        context.imposed[at].1
+                    );
+                    (
+                        Some(core::mem::replace(&mut context.imposed[at].1, value)),
+                        text,
+                    )
                 }
-                (Ok(at), None) => Some(context.imposed.remove(at).1),
+                (Ok(at), None) => {
+                    let refused = context.imposed.remove(at).1;
+                    let text = format!("{name} = {refused}, none imposed before");
+                    (Some(refused), text)
+                }
                 // A key the former imposition held and the new one no longer does comes back
                 // too (point 53 (b)).
                 (Err(at), Some(value)) => {
+                    let text = format!("{name} released, back to {value} imposed before");
                     context.imposed.insert(at, (key, value));
-                    None
+                    (None, text)
                 }
                 (Err(_), None) => continue,
             };
+            said.push(text);
             match refused {
                 Some(refused) => {
                     released.push(refused);
@@ -928,11 +945,6 @@ impl SettingsRegistry {
             self.mark(key, ctx);
         }
         let (key, ctx) = withdrawn.or(came_back)?;
-        let said = released
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
         for value in released {
             self.release_value(value);
         }
@@ -940,25 +952,14 @@ impl SettingsRegistry {
         for &member in &members {
             self.mark(member, judged);
         }
-        // The lines that left for it come back, and what was said of them goes.
-        let mut at = self.judging.withdrawn.len();
-        while at > 0 {
-            at -= 1;
-            if (
-                self.judging.withdrawn[at].set,
-                self.judging.withdrawn[at].judged,
-            ) != (set, judged)
-            {
-                continue;
-            }
-            let kept = self.judging.withdrawn.remove(at);
+        // Every line kept since the series began comes back, the last first, and what was said
+        // of it goes: its refusal lies after those of the lines kept before it. The sets they
+        // reach are judged again with the impositions that stay, which may take lines out
+        // again. This ends: each withdrawal takes at least one value imposed out, or a value
+        // imposed before, of which there are a finite number.
+        while let Some(kept) = self.judging.withdrawn.pop() {
             if kept.said < self.judging.errors.len() {
                 self.judging.errors.remove(kept.said);
-                for later in &mut self.judging.withdrawn {
-                    if later.said > kept.said {
-                        later.said -= 1;
-                    }
-                }
             }
             let everywhere = !kept.line.is_own();
             self.put_line(kept.key, kept.ctx, kept.line, kept.entry, kept.file);
@@ -974,12 +975,11 @@ impl SettingsRegistry {
                 code: codes::INVALID_COMBINATION,
                 at: Default::default(),
                 message: format!(
-                    "{}: the value imposed by its authority ({said}) breaks the check of \
-                     {type_name}: {}; the imposition leaves, the values imposed before come back \
-                     in {}",
-                    self.name(key),
+                    "{type_name}: its check refuses the values imposed by its authority in {}: {}; \
+                     they leave: {}",
+                    self.context_text(ctx),
                     error.reason,
-                    self.context_text(ctx)
+                    said.join("; ")
                 )
                 .into_boxed_str(),
                 key: Some(key),
@@ -4492,9 +4492,6 @@ pub(crate) struct JudgeScratch {
 /// A line that left in a series of values imposed, kept to come back (point 50).
 #[derive(Debug)]
 struct Withdrawn {
-    /// The set whose judgment took it out, and the context it was judged in.
-    set: usize,
-    judged: Ctx,
     key: SettingKey,
     ctx: Ctx,
     line: Line,

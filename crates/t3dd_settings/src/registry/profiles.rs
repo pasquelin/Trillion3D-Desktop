@@ -91,10 +91,15 @@ impl ProfileBook {
         selector: SettingKey,
         name: Option<NameId>,
     ) -> Option<&CompiledProfile> {
+        let at = self.position(selector, name)?;
+        self.profiles.get(at)
+    }
+
+    /// Where the profile of `selector` named `name` lies in the book.
+    fn position(&self, selector: SettingKey, name: Option<NameId>) -> Option<usize> {
         self.profiles
             .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, name)))
             .ok()
-            .and_then(|at| self.profiles.get(at))
     }
 
     /// The profile of `selector` named `name` (`None` for a free one), to take a value out of
@@ -105,10 +110,8 @@ impl ProfileBook {
         selector: SettingKey,
         name: Option<NameId>,
     ) -> Option<&mut CompiledProfile> {
-        self.profiles
-            .binary_search_by(|profile| (profile.selector, profile.id).cmp(&(selector, name)))
-            .ok()
-            .and_then(|at| self.profiles.get_mut(at))
+        let at = self.position(selector, name)?;
+        self.profiles.get_mut(at)
     }
 }
 
