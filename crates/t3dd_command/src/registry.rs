@@ -238,8 +238,8 @@ pub struct Registry {
     /// Room was made for what waits for it: node S2 has work. Raised by the entry point,
     /// lowered at the start of a pass of node S2.
     pub(crate) room_made: AtomicBool,
-    /// The boundary of a track ended with answers waiting for room in the outbound queue:
-    /// raised by that boundary, lowered by the one take of an envelope that wakes the service
+    /// The boundary or node 2 of a track ended with answers waiting for room in the outbound
+    /// queue: raised by them, lowered by the one take of an envelope that wakes the service
     /// for them (`outbound_room_made`). One wake per take at most, never a lot for nothing.
     pub(crate) tracks_want_room: AtomicBool,
     /// The preparations due again, not played before the deadline of the last pass: played
@@ -1416,12 +1416,27 @@ impl Registry {
     pub(crate) fn wake_service_on(&self, track: TrackId) {
         match self.tracks.get(usize::from(track.to_raw())) {
             Some(inbound) => self.wake_service_for(inbound),
-            None => {
-                if let Some(waker) = self.service_waker.get() {
-                    waker.wake();
-                }
-            }
+            None => self.wake_service_now(),
         }
+    }
+
+    /// Wakes the service as it is, when the host set a waker: for what no mark of a track
+    /// gathers (a track never opened, reads node 2 left, room made for a boundary).
+    fn wake_service_now(&self) {
+        if let Some(waker) = self.service_waker.get() {
+            waker.wake();
+        }
+    }
+
+    /// Answers wait in a table of a track for room in the outbound queue: asks for room, so
+    /// that the take of an envelope wakes the service. Whether the room came meanwhile, and
+    /// the one that asked must ask for the service itself.
+    fn want_room_for_tracks(&self) -> bool {
+        self.tracks_want_room.store(true, Ordering::Relaxed);
+        // Against the entry point, which takes an envelope then reads the flag: one of the two
+        // sees the other.
+        core::sync::atomic::fence(Ordering::SeqCst);
+        !self.outbound.is_full() && self.tracks_want_room.swap(false, Ordering::Relaxed)
     }
 
     /// Wakes the service for a call that entered the queue of `inbound`, once between two
@@ -1470,19 +1485,39 @@ impl Registry {
     /// node 2 plays them in this step, the next lot goes on, the boundary asks now. Nothing
     /// left: no atomic read.
     pub(crate) fn boundary_ended(&self, inbound: &TrackInbound, left: BoundaryLeft) {
-        if left.answers_wait {
-            self.tracks_want_room.store(true, Ordering::Relaxed);
-            // Against the entry point, which takes an envelope then reads the flag: one of the
-            // two sees the other.
-            core::sync::atomic::fence(Ordering::SeqCst);
-            if !self.outbound.is_full() && self.tracks_want_room.swap(false, Ordering::Relaxed) {
-                self.wake_service_for(inbound);
-            }
+        if left.answers_wait && self.want_room_for_tracks() {
+            self.wake_service_for(inbound);
         }
         if left.calls_carried
             || (left.reads_held && !left.answers_wait && !inbound.inbound.is_empty())
         {
             self.wake_service_for(inbound);
+        }
+    }
+
+    /// Node 2 of a track ends (`play_boundary_reads`): what it left asks for the service
+    /// again, as the boundary does. Reads not begun before its deadline: the next lot plays
+    /// them with a deadline of its own, node 2 asks now. Reads finished that found the
+    /// outbound queue full: only a take of an envelope frees it, node 2 asks for room, and
+    /// asks now only if room came meanwhile. Node 2 does not know its track: the service is
+    /// woken as it is, once per node 2 that leaves something. A node 2 that played nothing
+    /// and left nothing: no atomic read; one that played reads: one look at its finished
+    /// table.
+    pub(crate) fn reads_ended(&self, reads_left: bool, answers_wait: bool) {
+        if reads_left || (answers_wait && self.want_room_for_tracks()) {
+            self.wake_service_now();
+        }
+    }
+
+    /// A pass of node S2 ends: what the budget of its lot cut (the global queue, the ends in
+    /// slices, the starts held, a retry of the commands that wait for what a job holds, each
+    /// left at the head of its list and counted under the budget) goes on at the next lot,
+    /// which begins an element whatever its budget: the pass asks now, through the mark of the
+    /// main track, whose boundary node S2 follows. What waits for room is asked by the take
+    /// of an envelope (`wait_for_room`). Nothing left by the budget: no atomic read.
+    pub(crate) fn service_pass_ended(&self, left_by_budget: bool) {
+        if left_by_budget {
+            self.wake_service();
         }
     }
 
@@ -1515,9 +1550,7 @@ impl Registry {
         let for_service = self.room_wanted.load(Ordering::Relaxed)
             && !self.room_made.swap(true, Ordering::AcqRel);
         if for_tracks {
-            if let Some(waker) = self.service_waker.get() {
-                waker.wake();
-            }
+            self.wake_service_now();
         } else if for_service {
             self.wake_service();
         }

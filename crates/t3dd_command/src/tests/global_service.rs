@@ -2122,6 +2122,149 @@ fn a_table_kept_full_runs_no_lot_until_it_is_freed() -> Outcome {
 }
 
 #[test]
+fn reads_left_by_node_2_at_its_deadline_ask_for_the_service_again() -> Outcome {
+    let registry = registry()?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    for _ in 0..2 {
+        queued(registry.call(&mut source, CallRequest::json("demo.get", "{}")))?;
+    }
+    assert_eq!(wakes_of(&wakes), 1);
+    // Node 1 gives the reads to node 2, whose deadline is past before the first: node 2
+    // leaves both, and asks for the next lot.
+    main.step_leaving_reads(&registry);
+    let reads = crate::boundary::boundary_read_count(&main.world);
+    let report = crate::boundary::play_boundary_reads(&registry, &main.world, 0..reads, Nanos(0));
+    assert_eq!((report.played, report.left), (0, 2));
+    assert_eq!(wakes_of(&wakes), 2);
+    // The next lot plays them; nothing left, nothing asked.
+    main.step(&registry);
+    assert_eq!(drain(&registry).len(), 2);
+    assert_eq!(wakes_of(&wakes), 2);
+    Ok(())
+}
+
+#[test]
+fn reads_finished_without_room_wait_for_a_take() -> Outcome {
+    let registry = registry_with(&settings_with(least_queues), host(true), |_| Ok(()))?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    let most = usize::try_from(crate::settings::bounds::OUTBOUND_CAPACITY_LEAST)?;
+    let mut served = 0;
+    fill_the_outbound_queue(&registry);
+    let read = queued(registry.call(&mut source, CallRequest::json("demo.get", "{}")))?;
+    // One lot: node 2 plays the read, its answer finds no room; no lot more until a take.
+    assert_eq!(
+        lots_while_woken(&registry, &mut main, &wakes, &mut served, most),
+        1
+    );
+    assert_eq!(
+        lots_while_woken(&registry, &mut main, &wakes, &mut served, most),
+        0
+    );
+    registry.take_outbound().ok_or("an envelope out")?;
+    assert_eq!(
+        lots_while_woken(&registry, &mut main, &wakes, &mut served, most),
+        1
+    );
+    assert_eq!(
+        lots_while_woken(&registry, &mut main, &wakes, &mut served, most),
+        0
+    );
+    assert!(
+        drain(&registry)
+            .iter()
+            .any(|envelope| envelope.invocation == read)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_global_pass_cut_by_its_deadline_asks_for_the_service_again() -> Outcome {
+    let mut host = Prepared3::new()?;
+    let wakes = count_service_wakes(&host.registry);
+    for value in 1..=3 {
+        host.save(value, false)?;
+    }
+    assert_eq!(wakes_of(&wakes), 1);
+    // Past its deadline, the pass begins the first and leaves the two others in the queue:
+    // it asks for the next lot.
+    let report = host.late_lot();
+    assert_eq!(report.deferred_by_budget, 2);
+    assert_eq!(wakes_of(&wakes), 2);
+    // That lot takes them; nothing left by the budget, nothing asked.
+    let report = host.lot();
+    assert_eq!(report.deferred_by_budget, 0);
+    assert_eq!(wakes_of(&wakes), 2);
+    Ok(())
+}
+
+#[test]
+fn a_retry_cut_by_the_deadline_asks_for_the_service_again() -> Outcome {
+    let mut host = Prepared3::new()?;
+    host.save(1, false)?;
+    host.save(2, false)?;
+    host.lot();
+    assert_eq!(host.registry.later.len(), 1);
+    let wakes = count_service_wakes(&host.registry);
+    // The holder's end enters the global queue, and wakes.
+    host.runner.run_once(&host.registry);
+    assert_eq!(wakes_of(&wakes), 1);
+    // Past its deadline, the pass applies the end, its one element: the retry it made due is
+    // cut, and the pass asks for the next lot.
+    host.late_lot();
+    assert!(
+        host.registry
+            .retry_carried
+            .load(core::sync::atomic::Ordering::SeqCst)
+    );
+    assert_eq!(wakes_of(&wakes), 2);
+    // That lot goes on with the retry; nothing left, nothing asked.
+    host.lot();
+    assert_eq!(host.prepares()?, [1, 2, 2]);
+    assert_eq!(wakes_of(&wakes), 2);
+    Ok(())
+}
+
+#[test]
+fn a_command_held_at_the_head_for_room_is_asked_for_by_a_take() -> Outcome {
+    let settings = settings_with(least_queues);
+    let mut host = Prepared3::with(&settings, true, &WITNESSES_DROPPED)?;
+    let room = host.registry.global_queue.capacity();
+    // The end of a job that gives the tool back, then a prepared command behind it.
+    host.save(1, false)?;
+    host.lot();
+    drain(&host.registry);
+    host.runner.run_once(&host.registry);
+    host.save(0, false)?;
+    host.main.step(&host.registry);
+    // A command waiting for a retry, which answers as soon as it is retried.
+    host.registry
+        .later
+        .push(numbered(90, 1))
+        .map_err(|_| "a place")?;
+    // The outbound queue full, the waiting table two places from its reserve: the end and
+    // the retry it makes due take them, the newer one waits at the head for want of a place
+    // for its answer.
+    fill_the_outbound_queue(&host.registry);
+    while host.waiting.len() + 2 < room {
+        host.waiting.push_back(filler());
+    }
+    let wakes = count_service_wakes(&host.registry);
+    host.lot();
+    assert_eq!(host.registry.global_front.len(), 1);
+    assert_eq!(wakes_of(&wakes), 0, "no place, no lot");
+    // A take makes room: the service is woken for it, once.
+    host.registry.take_outbound().ok_or("an envelope out")?;
+    assert_eq!(wakes_of(&wakes), 1);
+    host.registry.take_outbound().ok_or("an envelope out")?;
+    assert_eq!(wakes_of(&wakes), 1);
+    Ok(())
+}
+
+#[test]
 fn deposit_without_waker_costs_nothing() -> Outcome {
     let registry = registry()?;
     let _main = Track::open(&registry, MAIN)?;

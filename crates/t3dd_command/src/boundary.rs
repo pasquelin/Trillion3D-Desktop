@@ -1516,6 +1516,10 @@ pub fn play_boundary_reads(
                 drop(envelope);
             }
         }
+        registry.reads_ended(
+            report.left > 0,
+            report.played > 0 && !reads.finished.is_empty(),
+        );
     })
     .ok();
     if report.played > 0 {
@@ -1825,6 +1829,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     }
     report.woke = woke;
     wait_for_room(registry, !waiting.is_empty());
+    registry.service_pass_ended(report.deferred_by_budget > 0);
     report
 }
 
