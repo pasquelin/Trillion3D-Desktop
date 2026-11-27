@@ -1172,10 +1172,11 @@ fn job_code(id: JobId) -> u64 {
     (u64::from(raw.index()) << 32) | u64::from(raw.generation().get())
 }
 
-/// The job of a command `id` was cancelled by its registry (amendment 23 point 3): paused for
-/// energy, it is queued again, so that its last step sees the cancel and gives its place back.
-/// Off the frame: it walks the places of the commands. Whether it was found.
-pub(crate) fn command_job_cancelled(shared: &Shared, id: JobId) -> bool {
+/// The job of a command `id` was cancelled by its registry (amendment 23 point 3), which told
+/// the runner (`BackgroundRunner::cancelled`): paused for energy, it is queued again, so that
+/// its last step sees the cancel and gives its place back. Off the frame: it walks the places
+/// of the commands, and stops at the one that holds the job.
+fn command_job_cancelled(shared: &Shared, id: JobId) {
     let table = &shared.jobs;
     let code = job_code(id);
     for (place, held) in (0..table.command_places).zip(table.places.iter()) {
@@ -1192,9 +1193,8 @@ pub(crate) fn command_job_cancelled(shared: &Shared, id: JobId) -> bool {
             table.paused_now.fetch_sub(1, Ordering::AcqRel);
             post_token(shared, place, generation, true);
         }
-        return true;
+        return;
     }
-    false
 }
 
 /// The runner of the jobs of the commands (amendment 21 point 2): it holds the shared state of
@@ -1262,7 +1262,7 @@ impl BackgroundRunner for JobRunner {
     }
 
     /// The registry cancelled `job`: paused for energy, it is queued again, so that its last
-    /// step sees the cancel and gives its place back (`Scheduler::command_job_cancelled`).
+    /// step sees the cancel and gives its place back (`command_job_cancelled`).
     fn cancelled(&self, job: JobId) {
         command_job_cancelled(&self.shared, job);
     }
