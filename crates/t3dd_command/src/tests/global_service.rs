@@ -2857,3 +2857,69 @@ fn start_left_then_served_in_one_pass_is_not_counted() -> Outcome {
     );
     Ok(())
 }
+
+/// A runner of test that keeps the jobs for `run_once`, then refuses each once told to.
+struct RefusingOnceTold {
+    keeps: SharedRunner,
+    refuses: std::sync::Arc<core::sync::atomic::AtomicBool>,
+}
+
+impl crate::jobs::BackgroundRunner for RefusingOnceTold {
+    fn spawn(&self, task: crate::jobs::JobTask) -> Result<(), Box<crate::jobs::SpawnRefused>> {
+        if self.refuses.load(core::sync::atomic::Ordering::SeqCst) {
+            crate::jobs::BackgroundRunner::spawn(&RefusingRunner, task)
+        } else {
+            self.keeps.spawn(task)
+        }
+    }
+}
+
+#[test]
+fn retry_that_changes_the_order_counts_each_wait_once() -> Outcome {
+    let mut host = Prepared3::with(&settings(), false, &WITNESSES_UNCOUNTED)?;
+    let refuses = std::sync::Arc::new(core::sync::atomic::AtomicBool::new(false));
+    host.registry.set_runner(Box::new(RefusingOnceTold {
+        keeps: SharedRunner(std::sync::Arc::clone(&host.runner)),
+        refuses: std::sync::Arc::clone(&refuses),
+    }));
+    // A budget spent by the first call: the boundary of the main track leaves the four
+    // global calls, each counted there once, and marked.
+    let budget = host.main.budget;
+    host.main.budget = BoundaryBudget {
+        budget_permille: 1,
+        ..BoundaryBudget::with_defaults(1)
+    };
+    let _ = host.registry.call(
+        &mut host.source,
+        CallRequest::json("demo.set", "{\"value\":3}"),
+    );
+    host.save(1, false)?;
+    host.save(WAITS_ALWAYS, false)?;
+    host.save(2, false)?;
+    host.save(3, false)?;
+    host.main.step(&host.registry);
+    assert_eq!(deferred(&host.registry), 4);
+    host.main.budget = budget;
+    // The holder takes the tool; the three others wait for a retry, each entering its list
+    // without the mark the track gave it: nothing is counted at S2 yet.
+    host.lot();
+    assert_eq!(host.registry.later.len(), 3);
+    assert_eq!(deferred(&host.registry), 4);
+    // The holder's end, the one element of a pass past its deadline, makes the retry due:
+    // the deadline cuts it before the three, each counted.
+    host.runner.run_once(&host.registry);
+    host.late_lot();
+    assert_eq!(deferred(&host.registry), 7);
+    // The retry goes on: the first, prepared again, waits anew behind the two others, left
+    // again; no new wait left.
+    host.late_lot();
+    assert_eq!(deferred(&host.registry), 7);
+    // Every job refused: the next takes the tool, and the end of its refused job gives it
+    // back. The retry, due again from the first, puts the last behind the one prepared
+    // again, and the deadline cuts it before both: only that one waits anew.
+    refuses.store(true, core::sync::atomic::Ordering::SeqCst);
+    host.late_lot();
+    assert_eq!(host.prepares()?, [1, WAITS_ALWAYS, 2, 3, WAITS_ALWAYS, 2]);
+    assert_eq!(deferred(&host.registry), 8);
+    Ok(())
+}
