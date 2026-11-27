@@ -506,6 +506,38 @@ fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
     Ok(())
 }
 
+/// A root of a thousand leaves destroyed: the keeper writes the leaves as entities alone,
+/// which moves them into chunks of the archetype of the entities alone that the world had not
+/// made, after the keeper looked. It looks again after its writes: the plan of the next step,
+/// which computes those chunks, allocates nothing.
+#[test]
+fn a_block_opened_by_the_keeper_allocates_nothing_at_the_next_plan() -> Result<(), EcsError> {
+    let mut world = world()?;
+    let made = forest(&mut world)?;
+    let root = spawn(&mut world, local(0.0, 0.2), None)?;
+    let mut leaves = Vec::new();
+    for at in 0..1000_u32 {
+        leaves.push(spawn(&mut world, local(f64::from(at), 0.3), Some(root))?);
+    }
+    let keys = keys(&world)?;
+    let share = share_of(&world)?;
+    let mut state = PropagationState::for_keys(keys);
+    let moved: Vec<EntityHandle> = made.iter().chain(&leaves).copied().collect();
+    for costs in [DIRTY_TREES, LEVELS] {
+        world.set_propagation_costs(costs)?;
+        for turn in 0..3 {
+            measured_step(&mut world, &share, &mut state, &moved, turn)?;
+        }
+    }
+    let chunks = world.cells.stores.chunks_made();
+    world.destroy_now(root)?;
+    assert!(world.cells.stores.chunks_made() > chunks);
+    let (allocations, _) = measured_step(&mut world, &share, &mut state, &moved, 9)?;
+    assert_eq!(allocations, 0);
+    assert!(is_exact(&mut world, &moved)?);
+    Ok(())
+}
+
 /// The set of the dirty nodes reads only the words it set: two bits at the two ends of a room of
 /// ten thousand, then of a million, read two words of bits each; the order of the bits, the
 /// clear, and a set used again after it.

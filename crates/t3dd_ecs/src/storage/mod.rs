@@ -166,9 +166,10 @@ pub(crate) struct Stores {
     /// archetypes, alone on their cache line: written once by each change of structure (one
     /// writer) when it ends, read once when a step closes.
     tails: CacheAligned<TailSums>,
-    /// The chunks the layouts of every archetype made, ever: one addition per chunk made, read
-    /// in one load by the keeper of the hierarchy, which makes the room of the plan of the
-    /// propagation again only when it moved (docs/design/ecs.md amendment 29 point 8).
+    /// The chunks the layouts of every archetype made, ever: one addition per chunk made, where
+    /// a slot is born (`ArchetypeLayout::new_slot`), read in one load by the keeper of the
+    /// hierarchy, which makes the room of the plan of the propagation again only when it moved
+    /// (docs/design/ecs.md amendment 29 point 8, amendment 31 point 7).
     chunks_made: AtomicU64,
     /// The writes of the versions of the types, counted for the tests only: one per node and
     /// per type, the version read before it is written (docs/design/ecs.md amendment 24
@@ -330,18 +331,10 @@ impl Stores {
             .ok_or(EcsError::UnknownArchetype)
     }
 
-    /// The chunks the layouts of every archetype made, ever.
+    /// The chunks the layouts of every archetype made, ever. It grows only inside a change of
+    /// structure and is read out of one: the weakest order suffices.
     pub(crate) fn chunks_made(&self) -> u64 {
-        self.chunks_made.load(Ordering::Acquire)
-    }
-
-    /// Counts the chunks a layout made: it held `before` of them, it holds `after`.
-    fn count_made(&self, before: usize, after: usize) {
-        let made = after.saturating_sub(before);
-        if made > 0 {
-            self.chunks_made
-                .fetch_add(u64::try_from(made).unwrap_or(u64::MAX), Ordering::AcqRel);
-        }
+        self.chunks_made.load(Ordering::Relaxed)
     }
 
     /// The count of chunks of `archetype`, used or kept in reserve.
@@ -752,9 +745,7 @@ impl Change<'_> {
         let layout = layouts
             .get_mut(archetype.index())
             .ok_or(EcsError::UnknownArchetype)?;
-        let before = layout.slot_count();
-        let (row, taken) = layout.allocate(group, entity)?;
-        stores.count_made(before, layout.slot_count());
+        let (row, taken) = layout.allocate(group, entity, &stores.chunks_made)?;
         tails.took(layout, matches!(taken, SlotTaken::Chunk(_)));
         if let SlotTaken::Chunk(slot) = taken {
             for &key in columns {
@@ -892,9 +883,7 @@ impl Change<'_> {
     ) -> Result<(Row, Option<u32>), EcsError> {
         let stores = self.stores;
         let (layout, tails) = self.layout_mut(archetype)?;
-        let before = layout.slot_count();
-        let (row, taken) = layout.allocate(group, entity)?;
-        stores.count_made(before, layout.slot_count());
+        let (row, taken) = layout.allocate(group, entity, &stores.chunks_made)?;
         tails.took(layout, matches!(taken, SlotTaken::Chunk(_)));
         Ok(match taken {
             SlotTaken::Chunk(slot) => (row, Some(slot)),
@@ -1039,12 +1028,10 @@ impl Change<'_> {
             .get_mut(archetype.index())
             .ok_or(EcsError::UnknownArchetype)?;
         let chunk_rows = 1_u32 << layout.shift();
-        let before = layout.slot_count();
-        let slots = layout.reserve_chunks(rows.div_ceil(chunk_rows), group)?;
+        let slots = layout.reserve_chunks(rows.div_ceil(chunk_rows), group, &stores.chunks_made)?;
         for &key in columns {
             held_store(held, stores, key)?.reserve_free(archetype, slots);
         }
-        stores.count_made(before, layout.slot_count());
         Ok(())
     }
 

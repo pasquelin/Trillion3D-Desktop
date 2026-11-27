@@ -6,6 +6,8 @@
 //!
 //! Private to the storage.
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use t3dd_alloc::MemoryAccount;
 
 use crate::entity::EntityHandle;
@@ -178,6 +180,7 @@ impl ArchetypeLayout {
         &mut self,
         key: u128,
         entity: EntityHandle,
+        made: &AtomicU64,
     ) -> Result<(Row, SlotTaken), EcsError> {
         let chunk_rows = self.chunk_rows();
         let found = self.group_rank(key);
@@ -193,7 +196,7 @@ impl ArchetypeLayout {
         let needs_chunk = in_group % chunk_rows == 0;
         let position = u32::try_from(chunk_count).map_err(|_| EcsError::ColumnFull)?;
         if needs_chunk && self.free_slots.is_empty() {
-            let slot = self.new_slot()?;
+            let slot = self.new_slot(made)?;
             self.free_slots.push(slot);
         }
         let slot = if needs_chunk {
@@ -257,8 +260,10 @@ impl ArchetypeLayout {
         Ok((row, taken))
     }
 
-    /// A slot never used before, holding no memory yet.
-    fn new_slot(&mut self) -> Result<u32, EcsError> {
+    /// A slot never used before, holding no memory yet, counted in `made` (the chunks made by
+    /// every layout of the world) as soon as it exists: every path that opens a chunk passes
+    /// here (docs/design/ecs.md amendment 31 point 7).
+    fn new_slot(&mut self, made: &AtomicU64) -> Result<u32, EcsError> {
         let slot = u32::try_from(self.slots.len()).map_err(|_| EcsError::ColumnFull)?;
         if Row::from_place(
             RowPlace {
@@ -273,6 +278,9 @@ impl ArchetypeLayout {
         }
         self.slots.push(SlotState::Free);
         self.entities.push(Vec::new());
+        // Grown inside a change of structure, which holds the layouts alone, and read after it:
+        // the borrow of the layouts orders it, no more is needed.
+        made.fetch_add(1, Ordering::Relaxed);
         Ok(slot)
     }
 
@@ -595,21 +603,32 @@ impl ArchetypeLayout {
     /// without a group key): free slots past those already promised, and the room of the
     /// list of chunks of the group, so that the rows they hold are placed later without any
     /// allocation. Returns the free slots promised, which the columns fill.
-    pub(super) fn reserve_chunks(&mut self, chunks: u32, group: u128) -> Result<&[u32], EcsError> {
+    pub(super) fn reserve_chunks(
+        &mut self,
+        chunks: u32,
+        group: u128,
+        made: &AtomicU64,
+    ) -> Result<&[u32], EcsError> {
         let free = u32::try_from(self.free_slots.len()).unwrap_or(u32::MAX);
         let unpromised = free.saturating_sub(self.promised);
-        self.reserve_slots(chunks.saturating_sub(unpromised), chunks, group)?;
+        self.reserve_slots(chunks.saturating_sub(unpromised), chunks, group, made)?;
         self.promised = self.promised.saturating_add(chunks);
         Ok(self.hold_next_free(self.promised))
     }
 
     /// Takes `count` more free slots, and the room of `chunks` more chunks in the group of key
     /// `group`.
-    fn reserve_slots(&mut self, count: u32, chunks: u32, group: u128) -> Result<(), EcsError> {
+    fn reserve_slots(
+        &mut self,
+        count: u32,
+        chunks: u32,
+        group: u128,
+        made: &AtomicU64,
+    ) -> Result<(), EcsError> {
         self.free_slots
             .reserve(usize::try_from(count).map_err(|_| EcsError::ColumnFull)?);
         for _ in 0..count {
-            let slot = self.new_slot()?;
+            let slot = self.new_slot(made)?;
             self.free_slots.push(slot);
         }
         let chunks = usize::try_from(chunks).map_err(|_| EcsError::ColumnFull)?;

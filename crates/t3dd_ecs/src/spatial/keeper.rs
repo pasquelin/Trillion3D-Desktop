@@ -346,7 +346,15 @@ fn follow_records(
         asked
     };
     *recount = true;
-    write_world(world, keys, asked)
+    if write_world(world, keys, asked)? {
+        // The writes move rows into archetypes and chunks the look before them did not see: a
+        // second look, a comparison of two counts, makes the room of the plan for them
+        // (docs/design/ecs.md amendment 31 point 7).
+        let table = world.resource::<HierarchyTable>()?;
+        let mut work = table.work.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+        look(world, &table, &mut work, keys)?;
+    }
+    Ok(())
 }
 
 /// Makes the room of the lists of the plan of the propagation for the world as this application
@@ -1197,8 +1205,8 @@ impl Edit<'_> {
 
 /// Makes the writes of the world the table listed, in order; a write that fails leaves the rest
 /// to the next application, said in the journal. The places of the rows written go back to the
-/// slots of their nodes.
-fn write_world(world: &mut World, keys: SpatialKeys, asked: bool) -> Result<(), EcsError> {
+/// slots of their nodes. Whether a row was written.
+fn write_world(world: &mut World, keys: SpatialKeys, asked: bool) -> Result<bool, EcsError> {
     let (mut writes, mut rows, mut probe) = {
         let table = world.resource::<HierarchyTable>()?;
         let mut work = table.work.try_borrow_mut().map_err(|_| EcsError::Busy)?;
@@ -1250,7 +1258,7 @@ fn write_world(world: &mut World, keys: SpatialKeys, asked: bool) -> Result<(), 
             t3dd_base::HasErrorCode::code(&error)
         );
     }
-    Ok(())
+    Ok(written > 0)
 }
 
 /// What the writes count for the tests: the lookups, and the fault of trial.
