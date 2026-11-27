@@ -224,7 +224,8 @@ fn calibration_settings_shape_the_tree() -> Result<(), EcsError> {
 }
 
 /// On a clock of a tick of a millisecond, far coarser than a run over a tree of 64 nodes, the
-/// calibration reads the tick and repeats its runs: two costs finite and strictly positive,
+/// calibration reads the tick, a whole number of the ticks of that clock whatever the load,
+/// and repeats its runs, each computing the whole tree: two costs finite and strictly positive,
 /// which the world takes.
 #[test]
 fn a_coarse_clock_never_gives_a_zero_cost() -> Result<(), EcsError> {
@@ -233,7 +234,9 @@ fn a_coarse_clock_never_gives_a_zero_cost() -> Result<(), EcsError> {
     let clock = || coarse_clock(&machine);
     let (types, rules) = (world.types(), world.rules());
     let found = calibrate(types, rules, &shape(64, 4, 1, 2), (1, 0.0), &clock)?;
-    assert_eq!(found.tick_ns, COARSE_TICK_NS);
+    assert!(found.tick_ns > 0 && found.tick_ns % COARSE_TICK_NS == 0);
+    assert_eq!(found.in_series.nodes, 64);
+    assert_eq!(found.by_depths.nodes, 64);
     for cost in [found.costs.dirty_trees_ns, found.costs.levels_ns] {
         assert!(cost.is_finite() && cost > 0.0, "{cost}");
     }

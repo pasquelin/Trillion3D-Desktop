@@ -8,9 +8,13 @@
 //! - `ecs.spatial.shear_tolerance`: under it, the columns of a global placement count as
 //!   orthogonal, and the placement is published as a position, a rotation and a scale; above
 //!   it, the placement is sheared.
-//! - `ecs.spatial.calibration_nodes`, `calibration_children`, `calibration_rounds`: the shape
-//!   of the tree the calibration times at start, and how many times it times each form
-//!   (docs/design/ecs.md amendment 27 point 9).
+//! - `ecs.spatial.calibration_nodes`, `calibration_children`, `calibration_rounds`,
+//!   `calibration_min_ticks`: the shape of the tree the calibration times at start, the rounds
+//!   it times each form in, and the ticks of the clock each round covers (docs/design/ecs.md
+//!   amendment 27 point 9, amendment 31 point 10).
+//! - `ecs.spatial.spare_pages`: the emptied pages of the table of the hierarchy a trim keeps.
+//! - `ecs.spatial.page_merge_fill`: the fill under which a page of the table gives its slots
+//!   to a neighbour.
 //! - `ecs.spatial.depth_passes`: the passes the propagation by depths is compiled in: one per
 //!   depth, the last one doing the deeper depths one after the other (amendment 27 point 1).
 //!
@@ -69,11 +73,14 @@ pub struct EcsSpatialSettings {
               takes_effect = reload(resource("propagation_costs"), reason = "the calibration reads it when it runs: at start and when the topology of the machine changes"))]
     pub calibration_children: u32,
 
-    /// The timed runs of each form the calibration keeps the fastest of: three set a
-    /// preemption aside, for three times the cost of one run.
-    #[reflect(range(1..=64), unit = "count(runs)")]
+    /// The rounds of each form the calibration keeps the fastest of, each covering
+    /// `calibration_min_ticks` ticks of the clock; and the gaps of the clock it reads its tick
+    /// in, the smallest kept. Three set a preemption aside. The calibration lasts at least
+    /// 2 forms × rounds × `calibration_min_ticks` ticks, on a worker, out of any frame, the
+    /// propagation in series meanwhile.
+    #[reflect(range(1..=64), unit = "count(rounds)")]
     #[setting(default = 3, machine = none,
-              origin = "reasoning: the fastest of three runs sets a preemption aside, for three times the cost of one",
+              origin = "reasoning: the fastest of three rounds sets a preemption aside; the calibration lasts at least 2 forms × rounds × calibration_min_ticks ticks (at the defaults, 600 ticks: nothing felt on a fine clock, about 0.6 s on a tick of 1 ms, 10 s on a tick of 16.7 ms), on a worker, out of any frame",
               sources = "project", writer = author,
               takes_effect = reload(resource("propagation_costs"), reason = "the calibration reads it when it runs: at start and when the topology of the machine changes"))]
     pub calibration_rounds: u32,
@@ -88,12 +95,14 @@ pub struct EcsSpatialSettings {
               takes_effect = reload(resource("step_graph"), reason = "the passes are nodes of the compiled step graph"))]
     pub depth_passes: u32,
 
-    /// The ticks of the clock each timed run of the calibration covers: the calibration reads
-    /// the tick of the clock first, then repeats a run until it covers this many ticks, so that
-    /// its time is read within one part in this many whatever the fineness of the clock.
+    /// The ticks of the clock each round of the calibration covers: the calibration reads the
+    /// tick of the clock first, then, from a change of the clock, repeats the computation until
+    /// it covers this many ticks, so that its time is read within one tick, one part in this
+    /// many, whatever the fineness of the clock. The calibration lasts at least 2 forms ×
+    /// `calibration_rounds` × this many ticks.
     #[reflect(range(1..=100_000), unit = "count(ticks)")]
     #[setting(default = 100, machine = none,
-              origin = "reasoning: a run that covers 100 ticks reads its time within 1 %, for at most 100 ticks of measure per run (about 0.1 s on a clock of a tick of 1 ms, nothing on a fine clock, which one run covers already); a count of ticks, the clock is measured",
+              origin = "reasoning: a round started on a change of the clock that covers 100 ticks reads its time within one tick, 1 %; in all 2 forms × calibration_rounds × 100 ticks (at the defaults 600 ticks: nothing felt on a fine clock, about 0.6 s on a tick of 1 ms, 10 s on a tick of 16.7 ms), on a worker, out of any frame; to_measure: bench/ecs-hierarchie (the fewest ticks that give the same choice of form)",
               sources = "project", writer = author,
               takes_effect = reload(resource("propagation_costs"), reason = "the calibration reads it when it runs: at start and when the topology of the machine changes"))]
     pub calibration_min_ticks: u32,

@@ -5,10 +5,14 @@
 //! batch (its keeper builds it once: a cost linear in its nodes), and each timed run moves its
 //! root first, so that every row is computed and written.
 //!
-//! It supposes no fineness of the clock: it reads the tick of the clock first (the gap between
-//! two successive changes of its reading), then repeats each timed run until it covers
-//! `ecs.spatial.calibration_min_ticks` ticks, and divides by the repetitions; the cost of a form
-//! is the fastest of `ecs.spatial.calibration_rounds` rounds, none of them a warm-up. A task of
+//! It supposes no fineness of the clock nor a machine at rest: it reads the tick of the clock
+//! first, the smallest of `ecs.spatial.calibration_rounds` gaps between successive changes of
+//! its reading (one gap may hold a pause of the thread); then, from a change of the clock, it
+//! repeats each timed computation until it covers `ecs.spatial.calibration_min_ticks` ticks,
+//! and divides by the repetitions. Only the computation is timed: the plan of the tree is made
+//! once per round, before the clock starts. The cost of a form is the fastest of
+//! `ecs.spatial.calibration_rounds` rounds, none of them a warm-up (docs/design/ecs.md
+//! amendment 31 point 10). In all it lasts at least 2 forms × rounds × ticks. A task of
 //! the frame workers runs it (`core-L7b`), before the first batch and again when the topology
 //! of the machine changes, and the world receives the costs (`World::set_propagation_costs`,
 //! by `frame-L3b`), which refuses a cost that is not finite and strictly positive.
@@ -119,7 +123,7 @@ pub(crate) fn calibrate(
         (nodes, spatial.calibration_children),
         false,
     )?;
-    let tick_ns = tick_of(clock);
+    let tick_ns = tick_of(clock, spatial.calibration_rounds);
     let span = tick_ns.saturating_mul(u64::from(spatial.calibration_min_ticks));
     let mut tally = Tally::default();
     let mut timed = |world: &mut World, form| {
@@ -154,23 +158,34 @@ pub(crate) fn calibrate(
     })
 }
 
-/// The tick of `clock`: the gap between two successive changes of its reading, read after a
-/// first change, so that the gap is a whole tick.
-fn tick_of(clock: &dyn Fn() -> u64) -> u64 {
-    let changed_from = |before: u64| loop {
+/// The first reading of `clock` that is not `before`.
+fn changed_from(clock: &dyn Fn() -> u64, before: u64) -> u64 {
+    loop {
         let now = clock();
         if now != before {
             return now;
         }
-    };
-    let first = changed_from(clock());
-    let second = changed_from(first);
-    second.saturating_sub(first)
+    }
+}
+
+/// The tick of `clock`: the smallest of `gaps` gaps between successive changes of its reading,
+/// read from a first change, so that each gap is whole ticks, and one that held a pause of the
+/// thread is not the one kept.
+fn tick_of(clock: &dyn Fn() -> u64, gaps: u32) -> u64 {
+    let mut last = changed_from(clock, clock());
+    let mut tick = u64::MAX;
+    for _ in 0..gaps.max(1) {
+        let next = changed_from(clock, last);
+        tick = tick.min(next.saturating_sub(last));
+        last = next;
+    }
+    tick
 }
 
 /// The tree of trial: `nodes` nodes, each parent with `children` children, in one creation
 /// batch of one group, applied whole; its nodes below the root recorded from the root down, or
-/// from the last up when `upwards`.
+/// from the last up when `upwards` (the tests alone, for which the lists of that order are
+/// built).
 pub(crate) fn make_tree(
     world: &mut World,
     types: &FrozenTypes,
@@ -185,11 +200,9 @@ pub(crate) fn make_tree(
     let root = batch.section(&[keys.placement, keys.global])?;
     let below = batch.section(&[keys.placement, keys.global, keys.parent])?;
     let global = GlobalPlacement::default();
-    let mut order: Vec<u32> = (0..nodes).collect();
-    if upwards {
-        order.get_mut(1..).unwrap_or_default().reverse();
-    }
-    for &node in &order {
+    let below_root = |rank: u32| if upwards { nodes - rank } else { rank };
+    for rank in 0..nodes {
+        let node = if rank == 0 { 0 } else { below_root(rank) };
         let placement = Placement {
             position: WorldPosition::from_array([f64::from(node); AXES]),
             rotation: Quat::IDENTITY,
@@ -212,14 +225,13 @@ pub(crate) fn make_tree(
                 .push_reflected(&ParentLink { parent: *parent })?;
         }
     }
-    let rows: Vec<EntityHandle> = order
-        .iter()
-        .skip(1)
-        .filter_map(|&node| handles.get(usize::try_from(node).ok()?).copied())
-        .collect();
     batch.use_reserved(root, handles.get(..1).unwrap_or_default())?;
-    batch.use_reserved(below, &rows)?;
-    let rest_rows = u32::try_from(rows.len()).unwrap_or(u32::MAX);
+    let rest = handles.get_mut(1..).unwrap_or_default();
+    if upwards {
+        rest.reverse();
+    }
+    batch.use_reserved(below, rest)?;
+    let rest_rows = u32::try_from(rest.len()).unwrap_or(u32::MAX);
     batch.group(&[(root, 0, 1), (below, 0, rest_rows)])?;
     loop {
         let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
@@ -229,9 +241,10 @@ pub(crate) fn make_tree(
     }
 }
 
-/// The fastest of `rounds` rounds of the trees in `form`, each in a step of its own: the run
-/// repeated until the clock covers `span` nanoseconds, each repetition moving the root first
-/// so that every row is computed and written; the time of one run, and what the last did.
+/// The fastest of `rounds` rounds of the trees in `form`, each in a step of its own: the plan
+/// made once, then, from a change of the clock, the computation repeated until the clock
+/// covers `span` nanoseconds, each repetition moving the root first so that every row is
+/// computed and written; the time of one computation, and what the last did.
 fn time(
     world: &mut World,
     keys: SpatialKeys,
@@ -261,16 +274,22 @@ fn time(
                 version: step.start.0,
                 table: &table,
             };
-            let start = clock();
             let mut repetitions = 0_u32;
-            loop {
+            let move_root = |tally: &mut Tally| {
                 tally.moves = tally.moves.wrapping_add(1);
                 let moved = Placement {
                     position: WorldPosition::from_array([f64::from(tally.moves); AXES]),
                     ..Placement::default()
                 };
-                write_row(&world.cells, keys.placement, root, moved, step.start.0)?;
-                plan_trees(&run, &mut work, form, step.start.0.saturating_sub(1))?;
+                write_row(&world.cells, keys.placement, root, moved, step.start.0)
+            };
+            // The plan sees the root moved in this step, and does not change from one
+            // repetition to the next: the computation leaves it as it is.
+            move_root(tally)?;
+            plan_trees(&run, &mut work, form, step.start.0.saturating_sub(1))?;
+            let start = changed_from(clock, clock());
+            loop {
+                move_root(tally)?;
                 last = Ran::default();
                 run_blocks(&run, &work, 0..1, &mut last)?;
                 repetitions = repetitions.saturating_add(1);
