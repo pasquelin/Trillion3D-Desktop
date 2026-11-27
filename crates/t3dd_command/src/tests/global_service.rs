@@ -1792,6 +1792,148 @@ fn deposit_wakes_the_service() -> Outcome {
 }
 
 #[test]
+fn deposits_between_two_reads_wake_once() -> Outcome {
+    let registry = registry()?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    let mut deposit = |value: u32| {
+        queued(registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        ))
+    };
+    // Several deposits between two reads of the queue: one wake.
+    for value in 0..3 {
+        deposit(value)?;
+    }
+    assert_eq!(wakes_of(&wakes), 1);
+    // The boundary reads the queue: a deposit after it wakes again, once.
+    main.step(&registry);
+    for value in 3..6 {
+        deposit(value)?;
+    }
+    assert_eq!(wakes_of(&wakes), 2);
+    main.step(&registry);
+    // A deposit between the lowering of the mark and the read: read by that pass, and it
+    // wakes too, so that the service reads once more; nothing is lost either way.
+    registry.calls_about_to_be_read(registry.track(MAIN).ok_or("the main track")?);
+    deposit(6)?;
+    assert_eq!(wakes_of(&wakes), 3);
+    assert_eq!(main.step(&registry).applied, 1);
+    Ok(())
+}
+
+/// A waker of the tests that notes, when it is called, how many calls wait in the queue of
+/// the main track and in the global queue.
+struct QueueReadingWaker {
+    registry: std::sync::Weak<Registry>,
+    seen: std::sync::Arc<std::sync::Mutex<Vec<(usize, usize)>>>,
+}
+
+impl crate::registry::ServiceWaker for QueueReadingWaker {
+    fn wake(&self) {
+        let held = self.registry.upgrade().map(|registry| {
+            (
+                registry.track(MAIN).map_or(0, |main| main.inbound.len()),
+                registry.global_queue.len(),
+            )
+        });
+        if let (Some(held), Ok(mut seen)) = (held, self.seen.lock()) {
+            seen.push(held);
+        }
+    }
+}
+
+/// A job of its track whose end is applied at the boundary of the track.
+static GI_TRACK_RUN: CommandDecl = CommandDecl::new(
+    "gi.track.run",
+    "Run a job of its track, then apply what it made at its boundary.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Background {
+        effect: crate::decl::Effect::Edit,
+        run: gi_run_job,
+    },
+)
+.examples(ONE)
+.plan(plan)
+.job(JobPriority::Normal, Resumable::None)
+.applied_at_boundary(gi_run_apply);
+
+/// The jobs whose ends enter a queue: of their track, or the global one.
+static GI_ENDS_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&GI_RUN, &GI_TRACK_RUN],
+    topics: &[],
+};
+
+/// A registry of the jobs whose ends enter a queue, run by the runner of the tests.
+fn ends_registry() -> Result<(Registry, std::sync::Arc<RecordingRunner>), Box<dyn std::error::Error>>
+{
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&GI_ENDS_SET)
+    })?;
+    let runner = std::sync::Arc::new(RecordingRunner::default());
+    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+    Ok((registry, runner))
+}
+
+/// Starts the job of `name`: its envelope says it is pending.
+fn start_job(registry: &Registry, source: &mut CallSource, name: &str) -> Outcome {
+    let started = registry
+        .call(source, CallRequest::json(name, "{}"))
+        .ready()
+        .ok_or("a job answers pending at once")?;
+    assert_eq!(started.status, Status::Pending, "{started:?}");
+    Ok(())
+}
+
+#[test]
+fn the_call_is_queued_before_the_wake() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let registry = std::sync::Arc::new(registry);
+    let mut main = Track::open(&registry, MAIN)?;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    registry.set_service_waker(Box::new(QueueReadingWaker {
+        registry: std::sync::Arc::downgrade(&registry),
+        seen: std::sync::Arc::clone(&seen),
+    }));
+    let seen_now = || seen.lock().map(|seen| seen.clone()).unwrap_or_default();
+    let mut source = interface();
+    // The gate: the call is in the queue of the main track when the wake goes.
+    queued(registry.call(&mut source, CallRequest::json("demo.set", "{\"value\":1}")))?;
+    assert_eq!(seen_now(), [(1, 0)]);
+    main.step(&registry);
+    // The end of a job of the main track: in that queue when the wake goes.
+    start_job(&registry, &mut source, "gi.track.run")?;
+    while runner.run_once(&registry) > 0 {}
+    assert_eq!(seen_now(), [(1, 0), (1, 0)]);
+    main.step(&registry);
+    // The end of a global job: in the global queue when the wake goes.
+    start_job(&registry, &mut source, "gi.run")?;
+    while runner.run_once(&registry) > 0 {}
+    assert_eq!(seen_now(), [(1, 0), (1, 0), (0, 1)]);
+    Ok(())
+}
+
+#[test]
+fn a_track_job_end_wakes_the_service() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let _main = Track::open(&registry, MAIN)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    // Starting the job deposits nothing.
+    start_job(&registry, &mut source, "gi.track.run")?;
+    assert_eq!(wakes_of(&wakes), 0);
+    // Its end enters the queue of its track, the main one, and wakes the service.
+    while runner.run_once(&registry) > 0 {}
+    assert_eq!(registry.track(MAIN).map(|main| main.inbound.len()), Some(1));
+    assert_eq!(wakes_of(&wakes), 1);
+    Ok(())
+}
+
+#[test]
 fn deposit_without_waker_costs_nothing() -> Outcome {
     let registry = registry()?;
     let _main = Track::open(&registry, MAIN)?;
