@@ -6,6 +6,7 @@
 //! participant that waits sees the work another posts; two threads that wait for one task
 //! never hang. Every test ends within a bound of time, or fails.
 
+mod image_period;
 mod l2_common;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -14,7 +15,7 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::thread::ThreadId;
 use std::time::Instant;
 
-use l2_common::{LIMIT, one_level, quiet_config, until, within};
+use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, AttachedThread, Band, CoreOccupancy, Count, Counter, DedicatedRole,
@@ -257,12 +258,16 @@ const QUEUE_SLOTS: u32 = 64;
 /// Lots reported between two waits for the owner of the session: fewer than half its queue,
 /// so that none is dropped.
 const LOTS_PER_BURST: u64 = 16;
+/// The period of the image the facade gives at start in the test of the performance hint.
+const INITIAL_PERIOD: NanoDuration = image_period::IMAGE_PERIOD;
 
 #[test]
 fn perf_hint_receives_targets_and_actuals() {
     within(|| {
         let mut config = quiet_config();
         config.perf_hint_queue_slots = QUEUE_SLOTS;
+        // The period the facade gives from the rate of the main track.
+        config.initial_frame_period = Some(INITIAL_PERIOD);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         let received = Arc::new(Received::default());
         let second = Arc::new(Received::default());
@@ -272,10 +277,7 @@ fn perf_hint_receives_targets_and_actuals() {
             || scheduler.status().perf_hint == PerfHintState::Active
         ));
         assert_eq!(received.threads.load(Ordering::Acquire), 3);
-        assert_eq!(
-            received.target.load(Ordering::Acquire),
-            t3dd_tasks::DEFAULT_FRAME_PERIOD.0
-        );
+        assert_eq!(received.target.load(Ordering::Acquire), INITIAL_PERIOD.0);
         scheduler.set_target_frame_period(NanoDuration(16_666_667));
         assert!(until(
             || received.target.load(Ordering::Acquire) == 16_666_667
@@ -333,7 +335,10 @@ fn perf_hint_receives_targets_and_actuals() {
 #[test]
 fn perf_hint_empty_costs_nothing() {
     within(|| {
-        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        // A period known: a session opens only with its target.
+        let mut config = quiet_config();
+        config.initial_frame_period = Some(INITIAL_PERIOD);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
         let before = Arc::new(Received::default());
         scheduler.set_perf_hint(Box::new(RecordingSink(Arc::clone(&before))));
         assert!(until(
@@ -347,7 +352,7 @@ fn perf_hint_empty_costs_nothing() {
             for lot in 0..LOTS {
                 scheduler.report_lot_duration(NanoDuration(lot));
             }
-            scheduler.set_target_frame_period(NanoDuration(8_333_333));
+            scheduler.set_target_frame_period(image_period::IMAGE_PERIOD);
         });
         assert_eq!(info.count_total, 0);
         Ok::<(), TaskError>(())
@@ -1029,6 +1034,14 @@ fn settles(scheduler: &Scheduler, count: Counter) -> bool {
     })
 }
 
+/// The machine of a test of the tail rule: two levels, where the rule is on by itself — a
+/// configuration may not force it, `task.tail_fast_only` offers `auto` and `off` only. The
+/// service of the standard class: the stop waits for every worker, which the lowest class
+/// may keep off the cores of a loaded machine.
+fn tail_machine() -> t3dd_topology::CpuTopology {
+    levels(&[("Performance", 2), ("Efficiency", 2)])
+}
+
 #[test]
 fn a_slow_worker_does_not_turn_before_a_single_frame_task() {
     within(|| {
@@ -1036,8 +1049,8 @@ fn a_slow_worker_does_not_turn_before_a_single_frame_task() {
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
         config.service_helps_frame = t3dd_tasks::Choice::On;
-        config.tail_fast_only = t3dd_tasks::Choice::On;
-        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        config.service_class = Some(t3dd_topology::ThreadClass::Standard);
+        let scheduler = Scheduler::start(&config, &tail_machine())?;
         let release = Arc::new(AtomicBool::new(false));
         // The frame worker busy; one task of a frame waits: the slow worker of service leaves
         // the last task to the fast family, so it does not take it — nor turns before it.
@@ -1224,8 +1237,8 @@ fn a_single_frame_task_wakes_no_slow_helper() {
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
         config.service_helps_frame = t3dd_tasks::Choice::On;
-        config.tail_fast_only = t3dd_tasks::Choice::On;
-        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        config.service_class = Some(t3dd_topology::ThreadClass::Standard);
+        let scheduler = Scheduler::start(&config, &tail_machine())?;
         let release = Arc::new(AtomicBool::new(false));
         // The frame worker busy, the worker of service asleep.
         let busy = hold(&scheduler, Band::Frame, &release)?;
@@ -1276,8 +1289,8 @@ fn two_frame_tasks_wake_the_helper(own_queue: bool) -> Result<(), TaskError> {
     config.frame_workers = Count::Set(1);
     config.service_workers = Count::Set(1);
     config.service_helps_frame = t3dd_tasks::Choice::On;
-    config.tail_fast_only = t3dd_tasks::Choice::On;
-    let scheduler = Scheduler::start(&config, &one_level(4))?;
+    config.service_class = Some(t3dd_topology::ThreadClass::Standard);
+    let scheduler = Scheduler::start(&config, &tail_machine())?;
     let release = Arc::new(AtomicBool::new(false));
     let busy = hold(&scheduler, Band::Frame, &release)?;
     let service = Family::ALL
@@ -1394,6 +1407,32 @@ fn a_keeper_that_leaves_on_a_reduction_gives_its_timer_back() {
         );
         assert!(scheduler.is_finished(busy));
         assert!(fired, "the keeper left on a reduction and the timer was lost");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// While the period of the image is unknown, the session of the performance hint does not
+/// open; the first period given opens it, with that period as its target (amendment 26 point
+/// 16 (h)).
+#[test]
+fn perf_hint_opens_with_the_first_period() {
+    within(|| {
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let received = Arc::new(Received::default());
+        scheduler.set_perf_hint(Box::new(RecordingSink(Arc::clone(&received))));
+        // The owner at rest a few times: the session stays closed.
+        for _ in 0..LOTS_PER_BURST {
+            let _ = scheduler.spawn_fixed(&NOTE_NOTHING, TaskPayload::default(), Band::Service);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(received.opens.load(Ordering::Acquire), 0);
+        assert_ne!(scheduler.status().perf_hint, PerfHintState::Active);
+        scheduler.set_target_frame_period(INITIAL_PERIOD);
+        assert!(until(
+            || scheduler.status().perf_hint == PerfHintState::Active
+        ));
+        assert_eq!(received.target.load(Ordering::Acquire), INITIAL_PERIOD.0);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

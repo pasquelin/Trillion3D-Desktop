@@ -7,8 +7,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use t3dd_alloc::CacheAligned;
 
-/// Participants in a word.
-const PER_WORD: usize = 64;
+/// Participants in a word: a bit each.
+const PER_WORD: usize = u64::BITS as usize;
 
 /// Which participants a walk of a set visits.
 #[derive(Clone, Copy)]

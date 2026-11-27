@@ -139,7 +139,7 @@ mod set {
     )]
     fn task_topology_simulate(
         args: &SimulateArgs,
-        _ctx: &ObserveCtx<'_>,
+        ctx: &ObserveCtx<'_>,
     ) -> Result<WorkerRuleEntry, CommandError> {
         let levels = args
             .levels
@@ -169,11 +169,22 @@ mod set {
                 ),
             )
         })?;
-        Ok(rule_entry(&plan_workers(
-            &topology,
-            args.occupying,
-            &WorkerRules::default(),
-        )))
+        // The values of the rule the scheduler published applies; without one, those the
+        // registry of the settings resolved (`task.rule.*`), and its declared defaults where
+        // no registry is lent.
+        let rules: WorkerRules = scheduler_of(ctx.registry()).map_or_else(
+            |_| {
+                ctx.with_module_state::<t3dd_settings::commands::SettingsService, _>(|service| {
+                    crate::commands::rules_in(service.registry())
+                })
+                .unwrap_or_else(|_| crate::commands::TaskRuleSettings::default().rules())
+            },
+            |scheduler| scheduler.shared.worker_rules,
+        );
+        Ok(rule_entry(
+            &rules,
+            &plan_workers(&topology, args.occupying, &rules),
+        ))
     }
 
     /// What `task.topology.reread` asked.
