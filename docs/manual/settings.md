@@ -115,7 +115,9 @@ with the domain of the set, with one `*` that holds a whole segment, and ending 
 of the field once the `*` is taken out. Without `name`, the key goes at the end. Any other form
 does not compile, and the error says what to write. A former name of such a setting
 (`renamed_from`) holds its `*` too, wherever it is; its replacement (`deprecated`) holds one,
-or none. A default that follows a rule reads a family by its prefix, its `*` last:
+or none. The schema of the settings shows that replacement as written, its `*` included, on
+the entry of each key: unlike a former name, which a file may still use key by key, it is not
+filled in with the key. A default that follows a rule reads a family by its prefix, its `*` last:
 `game.team.*` reads every setting whose name starts with `game.team.`, each key of
 `game.team.*.max_players` among them; a read with its `*` anywhere else does not compile.
 
