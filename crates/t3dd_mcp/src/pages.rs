@@ -216,4 +216,31 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn mcp_confirm_classes_alone_sets_what_waits_for_a_person() {
+        let tool = |effect: Effect, grants: Grants| {
+            let command = json!({"name": "demo.thing.set", "title": "demo.thing.set",
+                                 "effect": effect.as_str(), "undo": "none"});
+            tool_of(&command, grants, false)["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let confirms = "applied once a person confirms it";
+        // One class to confirm: that one, and no other.
+        let one = McpSettings::default()
+            .with_grants(&[], false, &[Effect::Destroy])
+            .grants();
+        assert!(one.confirms(Effect::Destroy));
+        assert!(!one.confirms(Effect::Control));
+        assert!(tool(Effect::Destroy, one).contains(confirms));
+        assert!(!tool(Effect::Control, one).contains(confirms));
+        // No class to confirm: nothing waits for a person.
+        let none = McpSettings::default().with_grants(&[], false, &[]).grants();
+        for effect in Effect::ALL {
+            assert!(!none.confirms(effect), "{effect:?}");
+            assert!(!tool(effect, none).contains(confirms), "{effect:?}");
+        }
+    }
 }

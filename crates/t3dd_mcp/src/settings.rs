@@ -320,7 +320,7 @@ pub struct McpSettings {
 
     /// The tools always listed, by their names in the catalogue.
     #[setting(default = default_pinned(), machine = none,
-              origin = "reasoning: the meta-tools of the mode search and the reads that orient an agent (§3.12.2); at most 256 names, since the list is sent whole with each tools/list, and past that the mode search loses its point",
+              origin = "reasoning: the meta-tools of the mode search and the reads that orient an agent (§3.12.2); bounded, since the list is sent whole with each tools/list, and past that the mode search loses its point",
               sources = "project, user", writer = author,
               takes_effect = reload(host, reason = "the server reads it when it starts"))]
     #[reflect(length(0..=256))]
@@ -328,7 +328,7 @@ pub struct McpSettings {
 
     /// The domains of the catalogue whose commands are native tools in the mode `domains`.
     #[setting(default = SettingList::new(), machine = none,
-              origin = "reasoning: the default mode, search, needs none; at most 64 names, since a domain is the first segment of the name of a command and the catalogue holds about thirty",
+              origin = "reasoning: the default mode, search, needs none; bounded, since a domain is the first segment of the name of a command and the catalogue holds about thirty",
               sources = "project, user", writer = author,
               takes_effect = reload(host, reason = "the server reads it when it starts"))]
     #[reflect(length(0..=64))]
