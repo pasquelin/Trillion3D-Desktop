@@ -938,10 +938,17 @@ impl Serving {
 
     /// Writes `message`, one line.
     fn send(&self, message: &Value) -> Outcome {
+        self.send_line(message.to_string().as_bytes())
+    }
+
+    /// Writes `line` as it is, then its line break.
+    fn send_line(&self, line: &[u8]) -> Outcome {
+        let mut line = line.to_vec();
+        line.push(b'\n');
         self.feed
             .as_ref()
             .ok_or("the input is closed")?
-            .send(format!("{message}\n").into_bytes())?;
+            .send(line)?;
         Ok(())
     }
 
@@ -1321,48 +1328,209 @@ fn the_end_of_the_input_during_a_call_returns_after_its_answer() -> Outcome {
     Ok(())
 }
 
-/// Threads of a host that start the first thread asked, and refuse every other one.
-struct OneThreadOnly {
-    started: AtomicBool,
+/// Threads of a host that start the first threads asked, as many as it was given, and refuse
+/// every other one.
+struct ThreadsUpTo {
+    left: Mutex<usize>,
 }
 
-impl ServeThreads for OneThreadOnly {
+impl ThreadsUpTo {
+    /// The first `threads` threads asked start.
+    fn new(threads: usize) -> Self {
+        Self {
+            left: Mutex::new(threads),
+        }
+    }
+}
+
+impl ServeThreads for ThreadsUpTo {
     fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
-        if self.started.swap(true, Ordering::AcqRel) {
-            return Err(io::Error::other("no thread more for this host"));
+        {
+            let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some(fewer) = left.checked_sub(1) else {
+                return Err(io::Error::other("no thread more for this host"));
+            };
+            *left = fewer;
         }
         StdThreads.spawn(name, body)
     }
 }
 
+/// Whether `answer` says the server takes no call more: `-32603`, and why.
+fn no_call_more(answer: Option<&Value>) -> Result<bool, String> {
+    let answer = answer.ok_or("an answer")?;
+    Ok(answer["error"]["code"] == -32603
+        && answer["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("no call more")))
+}
+
 #[test]
 fn a_thread_that_does_not_start_leaves_no_request_unanswered() -> Outcome {
     let (server, _callers, _alive) = recorded_server();
-    let threads: Arc<dyn ServeThreads> = Arc::new(OneThreadOnly {
-        started: AtomicBool::new(false),
-    });
     // The reader starts; the thread the first call needs does not.
-    let mut serving = Serving::open(server, threads, None);
+    let mut serving = Serving::open(server, Arc::new(ThreadsUpTo::new(1)), None);
     serving.send(&call(1, "session.info", json!({})))?;
     let refused = serving.until_answer(1)?;
-    // The call that needed the thread hears that the server stops, and so does every request
-    // read after: never a silence.
+    // The call that needed the thread hears that the server takes no call more, and so does
+    // every call read after: never a silence. Any other request is answered as before.
     serving.send(&request(2, "ping", json!({})))?;
-    let after = serving.until_answer(2)?;
-    for answer in [refused.last(), after.last()] {
-        let answer = answer.ok_or("an answer")?;
-        assert_eq!(answer["error"]["code"], -32603, "{answer}");
-        assert!(
-            answer["error"]["message"]
-                .as_str()
-                .is_some_and(|message| message.contains("stops")),
-            "{answer}"
-        );
-    }
+    let pinged = serving.until_answer(2)?;
+    serving.send(&call(3, "session.info", json!({})))?;
+    let after = serving.until_answer(3)?;
+    assert!(no_call_more(refused.last())?, "{refused:?}");
+    assert_eq!(
+        pinged.last().map(|answer| &answer["result"]),
+        Some(&json!({}))
+    );
+    assert!(no_call_more(after.last())?, "{after:?}");
     // At the end of its input, the server returns the error of the thread, none left behind.
     serving.end();
     let returned = joined(serving.serving, "the end of the server")?;
     assert!(returned.is_err(), "{returned:?}");
+    Ok(())
+}
+
+/// The envelope of a job launched, `1v1`.
+const JOB_LAUNCHED: &[u8] =
+    br#"{"format": "t3dd.result.v1", "status": "pending", "result": null, "job": "1v1"}"#;
+
+/// The envelope of a command done.
+const DONE: &[u8] = br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#;
+
+/// A host whose `bake.run` answers at once a job it launched (`1v1`); whose `bake.hold` says it
+/// is inside, waits for the word of the test, then answers the same; which tells the test the
+/// arguments of each `job.cancel`; and which answers any other command at once.
+struct HeldThenJob {
+    inside: Sender<()>,
+    word: Mutex<Receiver<()>>,
+    cancels: Sender<String>,
+}
+
+impl McpHost for HeldThenJob {
+    fn generation(&self) -> u64 {
+        1
+    }
+
+    fn catalog(&self) -> Vec<u8> {
+        let command = |name: &str| {
+            json!({"name": name, "title": name, "effect": "observe", "undo": "none",
+                   "input_schema": {"type": "object"}, "result_schema": {"type": "object"}})
+        };
+        json!({"commands": [command("bake.hold"), command("bake.run"), command("job.cancel"),
+                            command("session.info")]})
+        .to_string()
+        .into_bytes()
+    }
+
+    fn call(&self, call: &HostCall<'_>) -> Vec<u8> {
+        match call.name {
+            "bake.hold" => {
+                let _told = self.inside.send(());
+                // The word of the test, or its bound when the test failed on the way.
+                let _heard = self
+                    .word
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .recv_timeout(FACT_WAIT);
+                JOB_LAUNCHED.to_vec()
+            }
+            "bake.run" => JOB_LAUNCHED.to_vec(),
+            "job.cancel" => {
+                let _told = self.cancels.send(call.args.to_owned());
+                DONE.to_vec()
+            }
+            _ => DONE.to_vec(),
+        }
+    }
+}
+
+/// A plan B over a [`HeldThenJob`] whose reader and one thread of calls start, and no thread
+/// more; what the test reads and says to the host: the word that a hold is inside, the word
+/// that lets it go, the arguments of each `job.cancel`.
+fn served_on_one_thread_of_calls() -> (Serving, Receiver<()>, Sender<()>, Receiver<String>) {
+    let (inside, inside_told) = mpsc::channel();
+    let (word, word_heard) = mpsc::channel();
+    let (cancels, cancelled) = mpsc::channel();
+    let host = HeldThenJob {
+        inside,
+        word: Mutex::new(word_heard),
+        cancels,
+    };
+    let server = McpServer::new(Box::new(host), McpSettings::default());
+    let serving = Serving::open(server, Arc::new(ThreadsUpTo::new(2)), None);
+    (serving, inside_told, word, cancelled)
+}
+
+/// The end of `serving`, its input ended: the error it returns, and every line written that
+/// the test had not read.
+fn ended_with_an_error(mut serving: Serving) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+    serving.end();
+    let Serving {
+        written, serving, ..
+    } = serving;
+    let returned = joined(serving, "the end of the server")?;
+    if returned.is_ok() {
+        return Err("the server returned no error".into());
+    }
+    Ok(written
+        .try_iter()
+        .map(|line| serde_json::from_slice(&line))
+        .collect::<Result<_, _>>()?)
+}
+
+#[test]
+fn a_server_that_takes_no_call_more_serves_every_other_message() -> Outcome {
+    let (serving, inside_told, word, cancelled) = served_on_one_thread_of_calls();
+    serving.send(&call(1, "bake.hold", json!({})))?;
+    inside_told.recv_timeout(FACT_WAIT)?;
+    // A second call needs a thread more: it hears that the server takes no call more.
+    serving.send(&call(2, "session.info", json!({})))?;
+    let refused = serving.until_answer(2)?;
+    assert!(no_call_more(refused.last())?, "{refused:?}");
+    // Then the client cancels the call in flight, and writes a line that is not JSON, a
+    // notification and a request: each served as before.
+    serving.send(&cancel(1))?;
+    serving.send_line(b"not JSON")?;
+    serving.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))?;
+    serving.send(&request(3, "ping", json!({})))?;
+    let served = serving.until_answer(3)?;
+    assert_eq!(served.len(), 2, "{served:?}");
+    assert_eq!(served[0]["id"], Value::Null, "{served:?}");
+    assert_eq!(served[0]["error"]["code"], -32700, "{served:?}");
+    assert_eq!(served[1]["result"], json!({}), "{served:?}");
+    // The call in flight ends: cancelled, it is not answered, and the job it launched is
+    // cancelled, on the thread the group has.
+    word.send(())?;
+    assert_eq!(cancelled.recv_timeout(FACT_WAIT)?, r#"{"id":"1v1"}"#);
+    let rest = ended_with_an_error(serving)?;
+    for line in refused.iter().chain(&served).chain(&rest) {
+        assert_ne!(line["id"], 1, "an answer to a cancelled call: {line}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cancellation_that_needs_a_thread_more_waits_for_the_thread_there_is() -> Outcome {
+    let (serving, inside_told, word, cancelled) = served_on_one_thread_of_calls();
+    // A job launched, its call answered; then a call held on the one thread of calls.
+    serving.send(&call(1, "bake.run", json!({})))?;
+    serving.until_answer(1)?;
+    serving.send(&call(2, "bake.hold", json!({})))?;
+    inside_told.recv_timeout(FACT_WAIT)?;
+    // The client cancels the job of the first call: a thread more would cancel it, which does
+    // not start. The server takes no call more.
+    serving.send(&cancel(1))?;
+    serving.send(&call(3, "session.info", json!({})))?;
+    let after = serving.until_answer(3)?;
+    assert!(no_call_more(after.last())?, "{after:?}");
+    // The one thread of calls is held: nothing cancelled yet.
+    assert!(cancelled.try_recv().is_err());
+    // Let go, the call held is answered, and the same thread cancels the job.
+    word.send(())?;
+    serving.until_answer(2)?;
+    assert_eq!(cancelled.recv_timeout(FACT_WAIT)?, r#"{"id":"1v1"}"#);
+    ended_with_an_error(serving)?;
     Ok(())
 }
 

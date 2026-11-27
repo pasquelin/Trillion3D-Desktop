@@ -277,7 +277,10 @@ fn handle_request(server: &mut McpServer, request: &Value, lines: &mut Vec<Line>
     let params = &request["params"];
     // A notification has no identifier and gets no answer; of those of the client, only a
     // cancellation changes something here.
-    let Some(id) = identifier(request) else {
+    let Some(id) = request
+        .get("id")
+        .filter(|id| id.is_string() || id.is_number())
+    else {
         return (method == "notifications/cancelled")
             .then(|| Work::Cancelled(params["requestId"].clone()));
     };
@@ -481,10 +484,15 @@ impl Group<'_> {
             }
             self.started += 1;
         }
+        self.queue(task);
+        Ok(())
+    }
+
+    /// Puts `task` in the queue of the threads the group has, starting none.
+    fn queue(&mut self, task: Task) {
         self.busy.fetch_add(1, Ordering::AcqRel);
         // The group holds the other end of its queue as long as it lives: a task is never lost.
         let _queued = self.tasks.send(task);
-        Ok(())
     }
 }
 
@@ -494,12 +502,12 @@ struct Refused {
     task: Task,
 }
 
-/// Fixed (format): what a request hears once a thread of the server did not start: it serves no
-/// more, and returns at the end of its input.
-const STOPPING: &str = "this server could not start a thread to serve its calls and stops: \
-close its input";
+/// Fixed (format): what a call hears once a thread of the server did not start: the server takes
+/// no call more, and returns at the end of its input.
+const STOPPING: &str = "this server could not start a thread to serve its calls and takes no \
+call more: close its input";
 
-/// The answer of a request once the server stops serving, to its identifier `id`.
+/// The answer of a call once the server takes no call more, to its identifier `id`.
 fn stopping(id: &Value) -> Line {
     Line::Bytes(answer_error(id, &RpcError::new(INTERNAL_ERROR, STOPPING)))
 }
@@ -568,11 +576,15 @@ pub fn serve_lines(
 ///
 /// It returns once every thread it started has ended, each counted by the last event it sends:
 /// none is left running. A thread that does not start is an error of input and output, returned
-/// at the end of the input (the reading thread is not interrupted without `unsafe`), and no
-/// client is left without an answer meanwhile: the call that needed the thread, and the calls
-/// waiting for a place, hear that the server stops, and so does every request read after; the
-/// calls in flight get their own answers. When the output fails, the server stops at the end of
-/// the input.
+/// at the end of the input (the reading thread is not interrupted without `unsafe`). Meanwhile
+/// the server takes no call more, and leaves no client without an answer: the call that needed
+/// the thread, the calls waiting for a place, and every call read after, hear (`-32603`) that
+/// it takes no call more; every other message is served as before (a request is answered, a
+/// line that is not JSON gets its error, a notification gets nothing), and the calls in flight
+/// end as before: answered, or, cancelled by their client, not answered and their job
+/// cancelled; a job to cancel whose thread does not start waits for one of the threads the
+/// group has. The error returned is that of the first thread that did not start. When the
+/// output fails, the server stops at the end of the input.
 pub fn serve_lines_on(
     server: &mut McpServer,
     input: Box<dyn BufRead + Send>,
@@ -624,7 +636,7 @@ pub fn serve_lines_on(
 
 /// The reading loop of [`serve_lines_on`]: until the input ended and no call is in flight, or an
 /// error of input or output. `gone` counts the threads that ended meanwhile. Once a thread does
-/// not start, the loop stops serving and goes on answering until the end of its input, then
+/// not start, the loop takes no call more and serves the rest until the end of its input, then
 /// returns that error.
 fn serve_loop(
     server: &mut McpServer,
@@ -645,10 +657,10 @@ fn serve_loop(
         let mut refused = None;
         match event {
             Event::Message(message) if message.iter().all(u8::is_ascii_whitespace) => {}
-            Event::Message(message) if stopped.is_some() => {
-                lines.extend(request_id(&message).as_ref().map(stopping));
-            }
             Event::Message(message) => match handle(server, &message, &mut lines) {
+                Some(Work::Call(call)) if stopped.is_some() => {
+                    stopped_call(server, &call, &mut lines);
+                }
                 Some(Work::Call(call)) => waiting.push_back(call),
                 Some(Work::Cancelled(id)) => {
                     if let Some(job) = server.cancel(&id) {
@@ -658,9 +670,7 @@ fn serve_loop(
                 None => {}
             },
             Event::Called(call, answered) => {
-                if let Some(job) = ended(server, &call, answered, &mut lines)
-                    && stopped.is_none()
-                {
+                if let Some(job) = ended(server, &call, answered, &mut lines) {
                     refused = group.give(Task::Cancel(job)).err();
                 }
             }
@@ -673,15 +683,17 @@ fn serve_loop(
             refused = dispatch(server, places, &mut waiting, group).err();
         }
         if let Some(Refused { error, task }) = refused {
-            // Nothing more is served: the call that needed the thread, and those waiting for a
-            // place, hear it now.
-            if let Task::Call(call, _place) = task {
-                stopped_call(server, &call, &mut lines);
+            // No call more is taken: the call that needed the thread, and those waiting for a
+            // place, hear it now. A job to cancel waits for a thread of the group: there is one,
+            // since a job comes of a call one of them served.
+            match task {
+                Task::Call(call, _place) => stopped_call(server, &call, &mut lines),
+                cancel @ Task::Cancel(_) => group.queue(cancel),
             }
             for call in waiting.drain(..) {
                 stopped_call(server, &call, &mut lines);
             }
-            stopped = Some(error);
+            stopped.get_or_insert(error);
         }
         for line in lines.drain(..) {
             line.write_to(output)?;
@@ -692,26 +704,12 @@ fn serve_loop(
     stopped.map_or(Ok(()), Err)
 }
 
-/// Ends `call`, never served, as the server stops: its answer says so, unless its client
-/// cancelled it.
+/// Ends `call`, never served, as the server takes no call more: its answer says so, unless its
+/// client cancelled it.
 fn stopped_call(server: &mut McpServer, call: &PreparedCall, lines: &mut Vec<Line>) {
     if let Completion::Answer(_) = server.complete(call, None) {
         lines.push(stopping(&call.id));
     }
-}
-
-/// The identifier of `message` when it is a request (a method and an identifier).
-fn request_id(message: &[u8]) -> Option<Value> {
-    let request: Value = serde_json::from_slice(message).ok()?;
-    request["method"].as_str()?;
-    identifier(&request).cloned()
-}
-
-/// The identifier of `request`, read as JSON: a text or a number; a notification has none.
-fn identifier(request: &Value) -> Option<&Value> {
-    request
-        .get("id")
-        .filter(|id| id.is_string() || id.is_number())
 }
 
 /// One exchange of MCP over HTTP (`POST /mcp`), as the server of HTTP of the tool hands it.
