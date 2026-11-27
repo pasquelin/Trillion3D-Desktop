@@ -3010,12 +3010,12 @@ impl SettingsRegistry {
                 .position(|waiting| waiting.name == name)
             {
                 let gone = self.waiting_facts.swap_remove(at);
-                out.released_values.push(SettingValue::Text(gone.name));
+                release_into(SettingValue::Text(gone.name), &mut out.released_values);
                 out.released_fact_values.push(gone.value);
             }
             let current = self.facts.get(&name);
             if *current == value {
-                out.released_values.push(SettingValue::Text(name));
+                release_into(SettingValue::Text(name), &mut out.released_values);
                 out.released_fact_values.push(value);
                 continue;
             }
@@ -3034,7 +3034,7 @@ impl SettingsRegistry {
                     out.released_fact_values.push(former);
                 }
                 if let Some(name) = name {
-                    out.released_values.push(SettingValue::Text(name));
+                    release_into(SettingValue::Text(name), &mut out.released_values);
                 }
                 any = true;
                 outcome.applied += 1;
@@ -3063,7 +3063,7 @@ impl SettingsRegistry {
                 out.released_fact_values.push(former);
             }
             if let Some(name) = name {
-                out.released_values.push(SettingValue::Text(name));
+                release_into(SettingValue::Text(name), &mut out.released_values);
             }
             any = true;
         }
