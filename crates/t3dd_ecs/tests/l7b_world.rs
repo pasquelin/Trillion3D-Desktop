@@ -584,6 +584,50 @@ fn companion_costs_no_second_move() -> Outcome {
         ]
     );
     assert_eq!(moves_of(&moved, third), 1);
+    // An entity that holds its companion keeps it, by an insertion of several types and by
+    // the writer; to one without it, a companion given in the same block as its type gives
+    // its value, added once.
+    let [held_now, held_later] = [5, 6].map(|at| {
+        world.create_now(&mut ReflectedValues(&[
+            (Plain::DECL, &Plain(at)),
+            (Mark::DECL, &Mark(at)),
+        ]))
+    });
+    let [held_now, held_later] = [held_now?, held_later?];
+    let given_later = world.create_now(&mut ReflectedValues(&[(Plain::DECL, &Plain(7))]))?;
+    taken(&seen);
+    taken(&moved);
+    world.insert_all_now(
+        held_now,
+        &mut ReflectedValues(&[(Spot::DECL, &Spot(5)), (Anchor::DECL, &Anchor(5))]),
+    )?;
+    assert_eq!(moves_of(&moved, held_now), 1);
+    assert_eq!(read::<Mark>(&world, held_now)?, Mark(5));
+    assert_eq!(
+        taken(&seen),
+        vec![
+            (StructureKind::Add, Some("hold.spot"), held_now),
+            (StructureKind::Add, Some("hold.anchor"), held_now),
+        ]
+    );
+    world.begin_writes(writer, 1)?;
+    world.write_deferred(writer, 0, 0, &mut |deferred| {
+        deferred.insert(held_later, Spot(6));
+        deferred.insert(given_later, Spot(7));
+        deferred.insert(given_later, Mark(9));
+    })?;
+    world.write_queued_now()?;
+    assert_eq!(read::<Mark>(&world, held_later)?, Mark(6));
+    assert_eq!(read::<Mark>(&world, given_later)?, Mark(9));
+    assert_eq!(
+        taken(&seen),
+        vec![
+            (StructureKind::Add, Some("hold.spot"), held_later),
+            (StructureKind::Add, Some("hold.spot"), given_later),
+            (StructureKind::Add, Some("hold.mark"), given_later),
+        ]
+    );
+    assert_eq!(moves_of(&moved, held_later), 1);
     Ok(())
 }
 
