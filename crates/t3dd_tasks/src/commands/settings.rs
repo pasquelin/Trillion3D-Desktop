@@ -453,22 +453,48 @@ fn job_slots_rule(view: &FactView<'_>) -> SettingValue {
     per_participant(view, rule, TaskSettings::JOB_SLOTS_RANGE)
 }
 
-/// The class of the service family on `system` with `levels` levels in use (`service_class_rule`,
-/// TM-1): `standard` on one level; with slower levels, `idle` under macOS, where the measure
-/// read it, `economy` elsewhere (designed, not measured).
+/// The class of the service family of a host that plays images, on `system` with `levels`
+/// levels in use: `service_class_of_host` for such a host.
 pub fn service_class_rule(system: SystemKind, levels: u32) -> ThreadClass {
+    service_class_of_host(system, levels, true)
+}
+
+/// The class of the service family on `system` with `levels` levels in use, for a host that
+/// plays images or not (`plays_images`; TM-1): `standard` on one level; with slower levels,
+/// `economy` for a host that plays no image, on every system — nothing then bounds the wait of
+/// a task of service, and no speed of image is to keep —; for a host that plays images, `idle`
+/// under macOS, where the measure read it, `economy` elsewhere (designed, not measured).
+pub fn service_class_of_host(system: SystemKind, levels: u32, plays_images: bool) -> ThreadClass {
     if levels <= 1 {
         ThreadClass::Standard
-    } else if system == SystemKind::MacOs {
+    } else if plays_images && system == SystemKind::MacOs {
         ThreadClass::Idle
     } else {
         ThreadClass::Economy
     }
 }
 
+/// The fact of the kind of the host.
+const HOST_KIND: &str = "host.kind";
+
+/// Whether the host the facts describe plays images: every kind but `tool` and `server`; a
+/// fact absent reads as a host that plays images.
+fn plays_images(view: &FactView<'_>) -> bool {
+    !view.text(HOST_KIND).is_some_and(|kind| {
+        [HostKind::Tool, HostKind::Server]
+            .into_iter()
+            .any(|without| without.as_str() == kind)
+    })
+}
+
 /// `task.service_class`, on the facts.
 fn service_class_setting_rule(view: &FactView<'_>) -> SettingValue {
-    ServiceClass::of(service_class_rule(system_of(view), levels_in_use(view))).to_value()
+    ServiceClass::of(service_class_of_host(
+        system_of(view),
+        levels_in_use(view),
+        plays_images(view),
+    ))
+    .to_value()
 }
 
 /// Whether the service family steals in the bands of a frame on `topology`: its cores are
@@ -959,9 +985,10 @@ pub struct TaskSettings {
               takes_effect = reload(host, reason = "the table of the lanes is made at start"))]
     pub max_lanes: u32,
 
-    /// The class of the service family: idle under macOS with slower levels (TM-1), economy on
-    /// the other systems with slower levels, standard on one level.
-    #[setting(default = derived(service_class_setting_rule, reads = ["os", "cpu.levels"]),
+    /// The class of the service family: with slower levels, economy for a host that plays no
+    /// image, idle under macOS for one that plays images (TM-1), economy on the other systems;
+    /// standard on one level.
+    #[setting(default = derived(service_class_setting_rule, reads = ["os", "cpu.levels", "host.kind"]),
               origin = "measure: prep-ordonnanceur A, commit 51bdf39, under foreign load; to be remeasured calm (TM-1)",
               sources = "project, platform", writer = author)]
     pub service_class: ServiceClass,
@@ -2427,7 +2454,9 @@ impl TaskSettingSets {
             attached_inbox_slots: task.attached_inbox_slots,
             frame_class: task.frame_class.class(),
             conductor_class: task.conductor_class.class(),
-            service_class: authored_or(authored("task.service_class"), task.service_class.class()),
+            // The class the registry resolved, authored or not: its rule reads the kind of the
+            // host, which the scheduler's own rule does not know.
+            service_class: Some(task.service_class.class()),
             dedicated_class: self.dedicated_class.link.class(),
             peripheral_class: self.dedicated_class.peripheral.class(),
             peripheral_clock_class: self.dedicated_class.peripheral_clock.class(),
@@ -2612,6 +2641,7 @@ mod tests {
         OCCUPIED_UNITS,
         OS,
         LEVEL_RATIO_FACT,
+        HOST_KIND,
     ];
 
     #[test]
@@ -2668,20 +2698,67 @@ mod tests {
 
     #[test]
     fn service_class_follows_system_and_levels() {
+        let systems = [
+            ("macos", SystemKind::MacOs),
+            ("ios", SystemKind::AppleMobile),
+            ("linux", SystemKind::Linux),
+            ("android", SystemKind::Android),
+            ("windows", SystemKind::Windows),
+            ("web", SystemKind::Web),
+        ];
+        for (os, system) in systems {
+            for host in HostKind::ALL {
+                let images = matches!(host, HostKind::Game | HostKind::Editor);
+                let one = facts(vec![level("all", 8, 8)], os)
+                    .with(HOST_KIND, FactValue::Text(host.as_str().into()));
+                let two = facts(vec![level("p", 4, 4), level("e", 4, 4)], os)
+                    .with(HOST_KIND, FactValue::Text(host.as_str().into()));
+                let slower = if images && system == SystemKind::MacOs {
+                    ServiceClass::Idle
+                } else {
+                    ServiceClass::Economy
+                };
+                assert_eq!(
+                    service_class_setting_rule(&FactView::of_facts(&one, READS)),
+                    ServiceClass::Standard.to_value(),
+                    "{os}, {host:?}, one level"
+                );
+                assert_eq!(
+                    service_class_setting_rule(&FactView::of_facts(&two, READS)),
+                    slower.to_value(),
+                    "{os}, {host:?}, two levels"
+                );
+            }
+        }
+        // The kind of the host absent: a host that plays images.
+        let unknown = facts(vec![level("p", 4, 4), level("e", 4, 4)], "macos");
+        assert_eq!(
+            service_class_setting_rule(&FactView::of_facts(&unknown, READS)),
+            ServiceClass::Idle.to_value()
+        );
         assert_eq!(service_class_rule(SystemKind::MacOs, 2), ThreadClass::Idle);
-        assert_eq!(
-            service_class_rule(SystemKind::Linux, 2),
-            ThreadClass::Economy
-        );
-        assert_eq!(
-            service_class_rule(SystemKind::MacOs, 1),
-            ThreadClass::Standard
-        );
-        let hybrid = facts(vec![level("p", 4, 4), level("e", 4, 4)], "windows");
-        assert_eq!(
-            service_class_setting_rule(&FactView::of_facts(&hybrid, READS)),
-            ServiceClass::Economy.to_value()
-        );
+    }
+
+    #[test]
+    fn a_host_without_frames_never_takes_idle() {
+        let systems = [
+            SystemKind::MacOs,
+            SystemKind::AppleMobile,
+            SystemKind::Linux,
+            SystemKind::Android,
+            SystemKind::Windows,
+            SystemKind::Web,
+            SystemKind::Other,
+        ];
+        for system in systems {
+            for levels in 1..=4 {
+                assert_ne!(
+                    service_class_of_host(system, levels, false),
+                    ThreadClass::Idle,
+                    "{system:?}, {levels} levels"
+                );
+            }
+        }
     }
 
     #[test]

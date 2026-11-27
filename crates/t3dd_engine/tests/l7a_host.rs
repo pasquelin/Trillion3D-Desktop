@@ -520,6 +520,33 @@ fn a_stack_under_its_bound_plus_the_pattern_room_is_refused_at_the_write() {
 }
 
 #[test]
+fn a_host_without_frames_puts_no_worker_of_service_at_the_lowest_class() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    let (class, _) = get(&mut host, "task.service_class");
+    assert_ne!(class, "\"idle\"", "the rule of a host of the kind tool");
+    let listed = call(&mut host, &mut person(), "task.thread.list", "{}");
+    let threads = json(&host, &listed)["result"]["threads"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let service: Vec<String> = threads
+        .iter()
+        .filter(|thread| thread["role"] == "worker:service")
+        .map(|thread| thread["requested"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert!(
+        !service.is_empty(),
+        "the host has workers of service: {threads:?}"
+    );
+    assert!(
+        service.iter().all(|requested| requested != "idle"),
+        "{service:?}"
+    );
+}
+
+#[test]
 fn topology_reread_only_when_its_settings_differ() {
     let _alone = alone();
     let reread = |values: &str| {
