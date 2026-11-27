@@ -1504,10 +1504,10 @@ impl Registry {
     /// this boundary applied): the next lot goes on with them, the boundary asks now. Nothing
     /// left: no atomic read.
     pub(crate) fn boundary_ended(&self, inbound: &TrackInbound, left: BoundaryLeft) {
-        if left.answers_wait && self.want_room_for_tracks() {
-            self.wake_service_for(inbound);
-        }
-        if left.calls_carried
+        // One wake at most, whatever its reasons.
+        let room_came = left.answers_wait && self.want_room_for_tracks();
+        if room_came
+            || left.calls_carried
             || (left.read_bounded && !left.answers_wait && !inbound.inbound.is_empty())
         {
             self.wake_service_for(inbound);
