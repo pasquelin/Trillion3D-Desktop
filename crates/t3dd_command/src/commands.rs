@@ -2262,6 +2262,10 @@ mod declared {
     }
 
     /// Add a local player to the world of a track: the next number, never reused.
+    ///
+    /// A change of players passes alone, at the boundary of its track: it cannot be a step of
+    /// `command.run_batch`. In a group of tracks, the answer is `pending`: the change waits for
+    /// the step the group dates it at.
     #[command(
         name = "play.player.add",
         effect = control,
@@ -2291,6 +2295,10 @@ mod declared {
     }
 
     /// Remove a player; its actions still dated are refused.
+    ///
+    /// A change of players passes alone, at the boundary of its track: it cannot be a step of
+    /// `command.run_batch`. In a group of tracks, the answer is `pending`: the change waits for
+    /// the step the group dates it at.
     #[command(name = "play.player.remove", effect = control, example(args = "{\"player\":1}"))]
     fn play_player_remove(
         args: &PlayArgs,
@@ -2517,6 +2525,10 @@ mod declared {
     }
 
     /// Apply several calls at one boundary, in order, all or nothing when atomic; one result.
+    ///
+    /// A change of players (`play.player.add`, `play.player.remove`) cannot be one of its
+    /// steps: it passes alone, at the boundary of its track, and in a group of tracks its answer
+    /// is `pending`.
     #[command(
         name = "command.run_batch",
         effect = edit,
