@@ -86,41 +86,27 @@ pub(crate) fn checked_value(
 }
 
 /// The values `entries` for the file of `source` checked by the registry as `posed` says, in
-/// their canonical form; `auto` passes. A value of a file is checked as a dry run checks it
-/// (`docs/design/reglages.md`, amendment 19, points 56 (b) and 57): its kind, its bounds, the
-/// limits of the device, and the check of its set on the structure the values would give
-/// together, each set once, so that a value the session masks is not refused. A value for a
-/// platform that is not the one the program runs on is checked alone, as its file reads it:
-/// its set is judged where the file is read.
+/// their canonical form. A value of a file is checked as a dry run checks it
+/// (`docs/design/reglages.md`, amendment 19, points 56 (b), 57 and 58): its kind, its bounds,
+/// the limits of the device, and the check of its set on the structure the values would give
+/// together, an `auto` by the value its rule gives, each set once, in the common context and in
+/// each context that holds a copy of it, so that a value the session masks is not refused. A
+/// value for a platform that is not the one the program runs on is checked alone, as its file
+/// reads it: its set is judged where the file is read.
 fn checked_entries(
     registry: &mut SettingsRegistry,
     source: Source,
     entries: &mut [(SettingKey, EntryValue)],
     posed: Posed,
 ) -> Result<(), CommandError> {
-    let mut values: Vec<(SettingKey, SettingValue)> = entries
-        .iter_mut()
-        .filter_map(|(key, entry)| match entry {
-            EntryValue::Value(value) => Some((*key, core::mem::take(value))),
-            EntryValue::Auto => None,
-        })
-        .collect();
     // A value of a profile has no place among the sources: checked alone, as its file reads it.
     let at = match posed {
         Posed::InProfile => None,
         Posed::InFile(platform) => registry.posed_in(source, platform),
     };
-    let checked = registry.check_for_file(at, &mut values);
-    // The values, in their canonical form, back to their entries, in their order.
-    let mut values = values.into_iter();
-    for (_, entry) in entries.iter_mut() {
-        if let EntryValue::Value(value) = entry
-            && let Some((_, checked)) = values.next()
-        {
-            *value = checked;
-        }
-    }
-    checked.map_err(|(key, refusal)| refusal_error(registry, registry.name(key), &refusal))
+    registry
+        .check_for_file(at, entries)
+        .map_err(|(key, refusal)| refusal_error(registry, registry.name(key), &refusal))
 }
 
 /// The setting `name`, which a file of `source` may write: a common value, the source admits
@@ -1072,13 +1058,22 @@ pub(crate) fn save_to_file(
         // `setting.save {to: user}` poses at S2 (`player.rs`), never here.
         SaveTarget::User => return Err(crate::commands::session::internal()),
     };
+    // The platform named, for a platform file: a name it cannot be is refused before any
+    // value is judged (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    let platform = match args.to {
+        SaveTarget::Platform => {
+            let platform = args.platform.as_deref().ok_or_else(|| {
+                failure(
+                    t3dd_command::codes::INVALID_ARGUMENTS,
+                    String::from("`to: platform` names its `platform`"),
+                )
+            })?;
+            Some(name_key(platform)?)
+        }
+        _ => None,
+    };
+    let posed = Posed::InFile(platform);
     let keys = session_keys(service.registry(), args)?;
-    // The platform named, for a platform file; a name it cannot be is refused below.
-    let posed = Posed::InFile(
-        args.platform
-            .as_deref()
-            .and_then(|name| name_key(name).ok()),
-    );
     let mut entries = Vec::with_capacity(keys.len());
     let mut moved = Vec::with_capacity(keys.len());
     for key in &keys {
@@ -1111,17 +1106,9 @@ pub(crate) fn save_to_file(
             value,
         })
         .collect();
-    let file = match args.to {
-        SaveTarget::Platform => {
-            let platform = args.platform.as_deref().ok_or_else(|| {
-                failure(
-                    t3dd_command::codes::INVALID_ARGUMENTS,
-                    String::from("`to: platform` names its `platform`"),
-                )
-            })?;
-            platform_file(registry, name_key(platform)?, change)?
-        }
-        _ => project_file(registry, change)?,
+    let file = match platform {
+        Some(platform) => platform_file(registry, platform, change)?,
+        None => project_file(registry, change)?,
     };
     Ok(AuthorWork::new(service, vec![file])
         .writes(keys)
