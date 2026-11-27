@@ -2,9 +2,6 @@
 //! field of a structure, with its default, its sources, its writer and its scope; the
 //! structure is what the systems read.
 //!
-//! Work package P1, lot L2. Design: `docs/design/reglages.md` (§3.3, §3.17, §3.18, §3.20,
-//! §4, §14; amendments 3 to 11, §15).
-//!
 //! The derivation writes what a person would write by hand with the types of `t3dd_settings`
 //! (as `t3dd_settings` declares its own settings, `setting.*`): a static `SettingSetDecl`, one
 //! `SettingDecl` per field, the `Default` of the set, one `SettingRef` per field, and the
@@ -100,11 +97,13 @@
 //! field `flag_default` beside a field `flag` whose default has its constant); a set without
 //! domain, without group, generic or not a structure with named fields.
 //!
-//! At compile time, by constants: a type outside the closed list (`SettingType`); a number
-//! without `range` or without `unit` in its reflection; a name outside the grammar of the
-//! names of the engine (a name of one segment checked whole: a dot in it is refused). The
-//! registry checks the rest at its freeze: the length of a name,
-//! its uniqueness, the kind of a field behind an alias of its type.
+//! At compile time, by constants: a type outside the closed list (`SettingType`, whose
+//! refusal says what to write: a structure of settings nested in a set is refused so, a group
+//! of settings of its own being a set apart, gathered with the others in an ordinary
+//! structure); a number without `range` or without `unit` in its reflection; a name outside
+//! the grammar of the names of the engine (a name of one segment checked whole: a dot in it is
+//! refused). The registry checks the rest at its freeze: the length of a name, its uniqueness,
+//! the kind of a field behind an alias of its type.
 //!
 //! The texts of the refusals are proven by the tests of this crate (`src/expand/tests.rs`),
 //! on the expansion: this crate may not depend on `t3dd_settings`, even for its tests, since

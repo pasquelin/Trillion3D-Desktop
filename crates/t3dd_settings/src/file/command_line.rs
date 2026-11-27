@@ -180,13 +180,17 @@ fn flag_value<'a>(argument: &'a str, flag: &str) -> Option<Option<&'a str>> {
     if rest.is_empty() {
         return Some(None);
     }
-    rest.strip_prefix('=').map(Some)
+    rest.strip_prefix(ASSIGN).map(Some)
 }
+
+/// What joins a name to its value: `name=value`, on the command line and in the table of the
+/// synthetic machines.
+pub(crate) const ASSIGN: char = '=';
 
 /// `name=value`, split at the first `=`.
 fn split_assignment(given: &str, argument: u32) -> Result<(&str, &str), ArgumentError> {
     given
-        .split_once('=')
+        .split_once(ASSIGN)
         .filter(|(name, _)| !name.is_empty())
         .ok_or_else(|| ArgumentError {
             code: codes::ARGUMENT_INVALID,
@@ -372,7 +376,9 @@ fn read_levels(text: &str) -> Result<FactValue, String> {
     Ok(FactValue::Levels(levels.into_boxed_slice()))
 }
 
-/// Fixed (format): the keys of a level of `cpu.levels`, in the order a refusal says them.
+/// Fixed (format): the keys of a level of `cpu.levels`, in the order a refusal says them. An
+/// array, not a slice: the reading of a level takes it apart, one name per key, so that a key
+/// added here is a key the reading reads (point 29).
 const LEVEL_KEY_NAMES: [&str; 6] = [
     "name",
     "available",

@@ -12,9 +12,11 @@ use crate::fact::FactSet;
 #[cfg(any(test, feature = "author-files"))]
 use crate::fact::known_fact;
 #[cfg(any(test, feature = "author-files"))]
-use crate::file::read_fact;
+use crate::file::{ASSIGN, read_fact};
 
-/// A synthetic machine: its name and its facts.
+/// A synthetic machine: its name and its facts. Built in every build, by the preview of
+/// `setting.get {facts}` too; given out of the crate only with the table, under the option
+/// `author-files`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SyntheticMachine {
     /// What it stands for.
@@ -27,10 +29,11 @@ pub struct SyntheticMachine {
 #[cfg(feature = "author-files")]
 const TABLE: &str = include_str!("../data/synthetic_machines.facts");
 
-/// The machines of the table, read once, at the first call.
+/// The machines of the table, read once, at the first call; or the line that does not read,
+/// kept to be said (`docs/design/reglages.md`, amendment 19, point 55 (d)).
 #[cfg(feature = "author-files")]
-static MACHINES: std::sync::LazyLock<Vec<SyntheticMachine>> =
-    std::sync::LazyLock::new(|| read_machines(TABLE).unwrap_or_default());
+static MACHINES: std::sync::LazyLock<Result<Vec<SyntheticMachine>, TableError>> =
+    std::sync::LazyLock::new(|| read_machines(TABLE));
 
 /// What opens a comment, to the end of its line.
 #[cfg(any(test, feature = "author-files"))]
@@ -44,9 +47,6 @@ const BLOCK_CLOSE: char = ']';
 /// The block of the facts every machine starts from.
 #[cfg(any(test, feature = "author-files"))]
 const EVERY_MACHINE: &str = "*";
-/// What joins the name of a fact to its value.
-#[cfg(any(test, feature = "author-files"))]
-const ASSIGN: char = '=';
 /// What joins the segments of the name of a fact.
 #[cfg(any(test, feature = "author-files"))]
 const SEGMENT: char = '.';
@@ -64,11 +64,32 @@ pub(crate) struct TableError {
 /// The table of synthetic machines of `docs/design/reglages.md` §3.6, with the sound devices
 /// of §3.18 and the facts of the third pass: each fact present and absent, each choice in
 /// two of its values. The table ships checked: `the_table_covers_each_fact_present_and_absent`
-/// fails at the place of a line that does not read, and this gives no machine for such a
-/// table, never a part of it. Read once; each call gives its own copy.
+/// fails at the place of a line that does not read; for such a table this gives no machine,
+/// never a part of it, and `setting.machine.check` says the line and the reason. Read once;
+/// each call gives its own copy.
 #[cfg(feature = "author-files")]
 pub fn synthetic_machines() -> Vec<SyntheticMachine> {
-    MACHINES.clone()
+    MACHINES.as_ref().map_or_else(|_| Vec::new(), Clone::clone)
+}
+
+/// The machines of the table, or why it does not read: its line and the reason, for
+/// `setting.machine.check`; never no machine in silence.
+#[cfg(feature = "author-files")]
+pub(crate) fn machine_table() -> Result<Vec<SyntheticMachine>, String> {
+    table_or_why(&MACHINES)
+}
+
+/// The machines `read` gives, or why the table does not read.
+#[cfg(any(test, feature = "author-files"))]
+fn table_or_why(
+    read: &Result<Vec<SyntheticMachine>, TableError>,
+) -> Result<Vec<SyntheticMachine>, String> {
+    read.clone().map_err(|error| {
+        format!(
+            "the table of the synthetic machines, line {}: {}",
+            error.line, error.message
+        )
+    })
 }
 
 /// The machines of `text`, in the order of their blocks: each starts from the facts of the
@@ -164,22 +185,26 @@ pub(crate) fn read_machines(text: &'static str) -> Result<Vec<SyntheticMachine>,
     Ok(machines)
 }
 
-/// Whether `name` has the form of the name of a fact: segments of lowercase letters, digits
-/// and `_`, each starting with a letter, joined by `.`.
+/// Whether `name` has the form of the name of a fact: segments of a name, joined by `.`.
 #[cfg(any(test, feature = "author-files"))]
 fn is_fact_name(name: &str) -> bool {
-    name.split(SEGMENT).all(|segment| {
-        segment.starts_with(|letter: char| letter.is_ascii_lowercase())
-            && segment.chars().all(|letter| {
-                letter.is_ascii_lowercase() || letter.is_ascii_digit() || letter == '_'
-            })
-    })
+    name.split(SEGMENT).all(t3dd_base::is_name_segment)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fact::FactValue;
+
+    #[test]
+    fn a_table_that_does_not_read_is_said_with_its_line() {
+        // Never no machine in silence: the line and the reason (point 55 (d)).
+        let read = read_machines("[*]\nos=macos\n[a machine]\nnot a fact\n");
+        match table_or_why(&read) {
+            Err(why) => assert!(why.contains("line 4"), "{why}"),
+            Ok(machines) => panic!("refused: {machines:?}"),
+        }
+    }
 
     #[cfg(feature = "author-files")]
     #[test]

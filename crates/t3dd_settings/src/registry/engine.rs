@@ -4,6 +4,7 @@
 //! steady state: the work list, the buffers and the outputs keep their capacity.
 
 use core::cmp::Reverse;
+use core::fmt::Write as _;
 
 use t3dd_base::{NameKey, Nanos, TickIndex, TrackId};
 use t3dd_reflect::{Admitted, Reflect, ReflectError, check_bounds, resolve};
@@ -639,14 +640,14 @@ impl SettingsRegistry {
     /// The sets no line mends at the end of a series, still refused and not said since they
     /// were last found right, each once (`docs/design/reglages.md`, amendment 19, point 53
     /// (d)); the list empties.
-    pub(crate) fn next_unmended(&mut self) -> Option<(usize, Ctx, &'static str)> {
+    pub(crate) fn next_unmended(&mut self) -> Option<(Ctx, &'static str)> {
         while let Some((set, ctx)) = self.judging.declared.pop() {
             if self.judging.said.contains(&(set, ctx)) {
                 continue;
             }
             self.judging.said.push((set, ctx));
             if let Some(state) = self.sets.get(set) {
-                return Some((set, ctx, state.decl.type_name));
+                return Some((ctx, state.decl.type_name));
             }
         }
         None
@@ -850,8 +851,6 @@ impl SettingsRegistry {
         // itself leaves (point 50).
         if self.judging.imposing {
             self.judging.withdrawn.push(Withdrawn {
-                set,
-                judged: ctx,
                 key,
                 ctx: at_ctx,
                 line,
@@ -869,10 +868,13 @@ impl SettingsRegistry {
         })
     }
 
-    /// The imposition of `set` in `ctx` leaves, refused by its check when no line can leave
-    /// (`docs/design/reglages.md`, amendment 19, point 50): the values imposed before come
-    /// back, or none; the lines that left for it come back; the refusal is a note of its
-    /// series, with the setting, the value refused and the check. Runs on such a refusal alone.
+    /// The values imposed on `keys` (the settings in cause and the members of `set`, judged in
+    /// `judged`) leave, refused by the check of `set` when no line can leave
+    /// (`docs/design/reglages.md`, amendment 19, points 50, 53 (a), 54): as if they had not been
+    /// posed in this series, the values imposed before come back for those keys, or none, and
+    /// every line kept since the series began comes back, whatever set it left for; the sets
+    /// they touch are judged again with the impositions that stay. The refusal is a note of the
+    /// series, each key with its value and what comes back. Runs on such a refusal alone.
     fn withdraw_imposition(
         &mut self,
         set: usize,
@@ -882,22 +884,47 @@ impl SettingsRegistry {
     ) -> Option<Removed> {
         let type_name = self.sets.get(set).map(|state| state.decl.type_name)?;
         // The setting the refusal is said of: the first whose value imposed leaves, else the
-        // first that comes back.
+        // first that comes back; and what is said of each key.
         let mut withdrawn: Option<(SettingKey, Ctx)> = None;
         let mut came_back: Option<(SettingKey, Ctx)> = None;
         let mut released = Vec::new();
+        let mut said = String::new();
         for &key in keys {
             let ctx = self.ctx_for(key, judged);
+            // The key is sought first, without a mutable borrow: one imposed neither now nor
+            // before says nothing and costs nothing.
+            let held = self.context(ctx).is_some_and(|context| {
+                context
+                    .imposed
+                    .binary_search_by_key(&key, |(held, _)| *held)
+                    .is_ok()
+                    || (context.before_kept
+                        && context
+                            .imposed_before
+                            .binary_search_by_key(&key, |(held, _)| *held)
+                            .is_ok())
+            });
+            if !held {
+                continue;
+            }
+            if !said.is_empty() {
+                said.push_str("; ");
+            }
+            said.push_str(self.name(key));
             let Some(context) = self.context_mut(ctx) else {
                 continue;
             };
             // The former value of this imposition, taken: the next refusal takes none.
-            let former = context.imposed_before.as_mut().and_then(|before| {
+            let former = if context.before_kept {
+                let before = &mut context.imposed_before;
                 before
                     .binary_search_by_key(&key, |(held, _)| *held)
                     .ok()
                     .map(|at| before.remove(at).1)
-            });
+            } else {
+                None
+            };
+            // Writing in a string does not fail.
             let refused = match (
                 context
                     .imposed
@@ -905,15 +932,26 @@ impl SettingsRegistry {
                 former,
             ) {
                 (Ok(at), Some(value)) => {
+                    let _ = write!(
+                        said,
+                        " = {}, back to {value} imposed before",
+                        context.imposed[at].1
+                    );
                     Some(core::mem::replace(&mut context.imposed[at].1, value))
                 }
-                (Ok(at), None) => Some(context.imposed.remove(at).1),
+                (Ok(at), None) => {
+                    let refused = context.imposed.remove(at).1;
+                    let _ = write!(said, " = {refused}, none imposed before");
+                    Some(refused)
+                }
                 // A key the former imposition held and the new one no longer does comes back
                 // too (point 53 (b)).
                 (Err(at), Some(value)) => {
+                    let _ = write!(said, " released, back to {value} imposed before");
                     context.imposed.insert(at, (key, value));
                     None
                 }
+                // Sought above: it holds one, now or before.
                 (Err(_), None) => continue,
             };
             match refused {
@@ -928,11 +966,6 @@ impl SettingsRegistry {
             self.mark(key, ctx);
         }
         let (key, ctx) = withdrawn.or(came_back)?;
-        let said = released
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
         for value in released {
             self.release_value(value);
         }
@@ -940,25 +973,24 @@ impl SettingsRegistry {
         for &member in &members {
             self.mark(member, judged);
         }
-        // The lines that left for it come back, and what was said of them goes.
-        let mut at = self.judging.withdrawn.len();
-        while at > 0 {
-            at -= 1;
-            if (
-                self.judging.withdrawn[at].set,
-                self.judging.withdrawn[at].judged,
-            ) != (set, judged)
-            {
-                continue;
-            }
-            let kept = self.judging.withdrawn.remove(at);
+        // Every line kept since the series began comes back, the last first, and what was said
+        // of it goes: its refusal lies after those of the lines kept before it. The sets they
+        // reach are judged again with the impositions that stay, which may take lines out
+        // again. This ends: each withdrawal takes at least one value imposed out, or a value
+        // imposed before, of which there are a finite number.
+        while let Some(kept) = self.judging.withdrawn.pop() {
+            // Only two kinds of refusals come in during a series of values imposed, the lines
+            // that leave and the impositions that leave, and none is taken out but here: the
+            // place kept is still that of its refusal.
+            debug_assert!(
+                self.judging
+                    .errors
+                    .get(kept.said)
+                    .is_some_and(|(_, error)| error.key == Some(kept.key)),
+                "the refusal of a line kept lies at its place"
+            );
             if kept.said < self.judging.errors.len() {
                 self.judging.errors.remove(kept.said);
-                for later in &mut self.judging.withdrawn {
-                    if later.said > kept.said {
-                        later.said -= 1;
-                    }
-                }
             }
             let everywhere = !kept.line.is_own();
             self.put_line(kept.key, kept.ctx, kept.line, kept.entry, kept.file);
@@ -974,12 +1006,11 @@ impl SettingsRegistry {
                 code: codes::INVALID_COMBINATION,
                 at: Default::default(),
                 message: format!(
-                    "{}: the value imposed by its authority ({said}) breaks the check of \
-                     {type_name}: {}; the imposition leaves, the values imposed before come back \
-                     in {}",
-                    self.name(key),
+                    "{type_name}: its check refuses the values imposed by its authority in {}: {}; \
+                     they leave: {}",
+                    self.context_text(ctx),
                     error.reason,
-                    self.context_text(ctx)
+                    said
                 )
                 .into_boxed_str(),
                 key: Some(key),
@@ -1208,27 +1239,10 @@ impl SettingsRegistry {
         same && in_context && posed
     }
 
-    /// The strength of `position`, the strongest first: the order the resolution walks the
-    /// positions in (`visit_candidates`).
+    /// The strength of `position`, the strongest first: its place in the walk of the
+    /// resolution (`Place`), then, in one place, the last platform of the order of the project
+    /// or the first free profile of the order of the book.
     fn strength(&self, position: Position) -> (u8, u16) {
-        /// The places of a resolution, from the strongest.
-        enum Tier {
-            Imposed,
-            SessionAimed,
-            Session,
-            SessionProfile,
-            UserAimed,
-            User,
-            UserProfile,
-            Scene,
-            SceneProfile,
-            Platform,
-            PlatformProfile,
-            Project,
-            ProjectProfile,
-            DeclaredProfile,
-            Default,
-        }
         let profile_rank = |selector: SettingKey| {
             let order = &self.book.free_order;
             let at = order
@@ -1237,38 +1251,17 @@ impl SettingsRegistry {
                 .unwrap_or(order.len());
             u16::try_from(at).unwrap_or(u16::MAX)
         };
-        let (tier, rank) = match position {
-            Position::Imposed { .. } => (Tier::Imposed, 0),
+        let rank = match position {
+            // The last platform of the order of the project is the strongest.
             Position::Direct {
-                source,
-                addressed,
+                source: Source::Platform,
                 platform,
                 ..
-            } => match (source, addressed) {
-                (Source::Session, true) => (Tier::SessionAimed, 0),
-                (Source::Session, false) => (Tier::Session, 0),
-                (Source::User, true) => (Tier::UserAimed, 0),
-                (Source::User, false) => (Tier::User, 0),
-                (Source::Scene, _) => (Tier::Scene, 0),
-                // The last platform of the order of the project is the strongest.
-                (Source::Platform, _) => (Tier::Platform, u16::MAX - platform),
-                (Source::Project, _) => (Tier::Project, 0),
-                (Source::Declared, _) => (Tier::Default, 0),
-            },
-            Position::Profile { source, selector } => {
-                let tier = match source {
-                    Source::Session => Tier::SessionProfile,
-                    Source::User => Tier::UserProfile,
-                    Source::Scene => Tier::SceneProfile,
-                    Source::Platform => Tier::PlatformProfile,
-                    Source::Project => Tier::ProjectProfile,
-                    Source::Declared => Tier::DeclaredProfile,
-                };
-                (tier, profile_rank(selector))
-            }
-            Position::Default { .. } => (Tier::Default, 0),
+            } => u16::MAX - platform,
+            Position::Profile { selector, .. } => profile_rank(selector),
+            _ => 0,
         };
-        (tier as u8, rank)
+        (place_of(position) as u8, rank)
     }
 
     /// Takes out the line of `key` in `ctx` that `line` says, and the path of its file. With
@@ -2943,7 +2936,7 @@ impl SettingsRegistry {
         // A set still refused at the end of the series that no line mends (its defaults, a
         // fact its rules read): a note of the series, never silence, once while it lasts
         // (points 51 (a), 53 (d)).
-        while let Some((_, ctx, type_name)) = self.next_unmended() {
+        while let Some((ctx, type_name)) = self.next_unmended() {
             let message = self.unmended_message(type_name, ctx);
             out.notes.push(Note {
                 code: codes::INVALID_COMBINATION,
@@ -2967,8 +2960,10 @@ impl SettingsRegistry {
             return;
         }
         let mut leaving = core::mem::take(&mut self.leaving);
+        // The values leave to be freed off the frame; the buffer stays with its world.
         for context in &mut self.tracks {
-            for (_, value) in context.imposed_before.take().into_iter().flatten() {
+            context.before_kept = false;
+            for (_, value) in context.imposed_before.drain(..) {
                 if !value.is_scalar() {
                     leaving.push(value);
                 }
@@ -3796,7 +3791,8 @@ impl SettingsRegistry {
             session: Vec::new(),
             own,
             imposed: Vec::new(),
-            imposed_before: None,
+            imposed_before: Vec::new(),
+            before_kept: false,
             authority: None,
             apply_at: None,
             references,
@@ -3874,7 +3870,7 @@ impl SettingsRegistry {
             self.judging.own_only = false;
             // A set no line of the world mends is said with the refusals of the birth (point 53
             // (c)).
-            while let Some((_, at_ctx, type_name)) = self.next_unmended() {
+            while let Some((at_ctx, type_name)) = self.next_unmended() {
                 let message = format!(
                     "{type_name}: its check refuses in {}, and no line of its own can leave",
                     self.context_text(at_ctx)
@@ -4044,7 +4040,7 @@ impl SettingsRegistry {
         let Some(context) = self.context_mut(ctx) else {
             return Err(SettingsError::UnknownTrack(track));
         };
-        let former = core::mem::replace(&mut context.imposed, imposed);
+        let mut former = core::mem::replace(&mut context.imposed, imposed);
         context.authority = Some(values.authority);
         context.apply_at = Some(tick);
         let keys: Vec<SettingKey> = former
@@ -4055,8 +4051,12 @@ impl SettingsRegistry {
         // What was imposed before this series comes back when a check refuses the imposition
         // (`docs/design/reglages.md`, amendment 19, point 50): kept, moved, never copied; a
         // second imposition in the same series keeps the first former one.
-        if context.imposed_before.is_none() {
-            context.imposed_before = Some(former);
+        // Moved into the buffer the world keeps: `former`, emptied, is freed here, off the
+        // task, as before the series kept it.
+        if !context.before_kept {
+            context.before_kept = true;
+            context.imposed_before.clear();
+            context.imposed_before.append(&mut former);
             self.judging.imposed_kept = true;
         } else {
             for (_, value) in former {
@@ -4200,53 +4200,60 @@ fn check_on_reference(
 /// new profile of a group (a free profile, once).
 const CHOSEN_PROFILES: usize = 2;
 
-/// The rank of a position in the order the resolution walks them, from the strongest: where
-/// a tried entry of the session or of the user takes its place.
-fn position_rank(position: Position) -> u8 {
-    /// The positions, from the strongest: the rank of each is its place in the walk.
-    #[derive(Clone, Copy)]
-    enum Rank {
-        Imposed,
-        SessionAddressed,
-        Session,
-        SessionProfile,
-        UserAddressed,
-        User,
-        UserProfile,
-        Weaker,
+/// The places of the resolution, from the strongest: the one table of their order, which
+/// `visit_candidates` walks, `strength` ranks the lines by and `position_rank` reads.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Place {
+    Imposed,
+    SessionAimed,
+    Session,
+    SessionProfile,
+    UserAimed,
+    User,
+    UserProfile,
+    Scene,
+    SceneProfile,
+    Platform,
+    PlatformProfile,
+    Project,
+    ProjectProfile,
+    DeclaredProfile,
+    Default,
+}
+
+/// The place of `position` in the walk of the resolution.
+fn place_of(position: Position) -> Place {
+    match position {
+        Position::Imposed { .. } => Place::Imposed,
+        Position::Direct {
+            source, addressed, ..
+        } => match (source, addressed) {
+            (Source::Session, true) => Place::SessionAimed,
+            (Source::Session, false) => Place::Session,
+            (Source::User, true) => Place::UserAimed,
+            (Source::User, false) => Place::User,
+            (Source::Scene, _) => Place::Scene,
+            (Source::Platform, _) => Place::Platform,
+            (Source::Project, _) => Place::Project,
+            (Source::Declared, _) => Place::Default,
+        },
+        Position::Profile { source, .. } => match source {
+            Source::Session => Place::SessionProfile,
+            Source::User => Place::UserProfile,
+            Source::Scene => Place::SceneProfile,
+            Source::Platform => Place::PlatformProfile,
+            Source::Project => Place::ProjectProfile,
+            Source::Declared => Place::DeclaredProfile,
+        },
+        Position::Default { .. } => Place::Default,
     }
-    (match position {
-        Position::Imposed { .. } => Rank::Imposed,
-        Position::Direct {
-            source: Source::Session,
-            addressed: true,
-            ..
-        } => Rank::SessionAddressed,
-        Position::Direct {
-            source: Source::Session,
-            addressed: false,
-            ..
-        } => Rank::Session,
-        Position::Profile {
-            source: Source::Session,
-            ..
-        } => Rank::SessionProfile,
-        Position::Direct {
-            source: Source::User,
-            addressed: true,
-            ..
-        } => Rank::UserAddressed,
-        Position::Direct {
-            source: Source::User,
-            addressed: false,
-            ..
-        } => Rank::User,
-        Position::Profile {
-            source: Source::User,
-            ..
-        } => Rank::UserProfile,
-        _ => Rank::Weaker,
-    }) as u8
+}
+
+/// The rank of a position in the order the resolution walks them, from the strongest: where
+/// a tried entry of the session or of the user takes its place. The places under the user's
+/// are one rank on purpose: such an entry is stronger than all of them alike.
+fn position_rank(position: Position) -> u8 {
+    place_of(position).min(Place::Scene) as u8
 }
 
 /// A clear removes entries of the session or of the user only.
@@ -4465,7 +4472,8 @@ pub(crate) struct JudgeScratch {
     arriving: Option<Arriving>,
     /// Whether only the lines of a context may leave: its birth.
     own_only: bool,
-    /// The settings an import into the session posed.
+    /// The settings the change that arrives posed: the key of a write, the entries an import
+    /// into the session posed, and the selectors a file that replaces another one changes.
     arriving_keys: Vec<SettingKey>,
     /// The entries a change replaced, until the judgment ends.
     stash: Vec<(SettingKey, SourceEntry)>,
@@ -4479,10 +4487,11 @@ pub(crate) struct JudgeScratch {
     imposing: bool,
     /// Whether a world keeps its former imposition since the last series of values imposed.
     imposed_kept: bool,
-    /// The lines kept, to come back if the imposition they left for leaves itself.
+    /// The lines that left in a series of values imposed, all kept to come back when a value
+    /// imposed leaves, whatever set they left for (point 54 (a)); freed at the end of the series.
     withdrawn: Vec<Withdrawn>,
     /// The sets refused in a context that no line mends, in the series.
-    pub(crate) declared: Vec<(usize, Ctx)>,
+    declared: Vec<(usize, Ctx)>,
     /// The same, said since they were last found right: said once while they last.
     said: Vec<(usize, Ctx)>,
     /// The sets whose check named a setting they do not hold.
@@ -4492,9 +4501,6 @@ pub(crate) struct JudgeScratch {
 /// A line that left in a series of values imposed, kept to come back (point 50).
 #[derive(Debug)]
 struct Withdrawn {
-    /// The set whose judgment took it out, and the context it was judged in.
-    set: usize,
-    judged: Ctx,
     key: SettingKey,
     ctx: Ctx,
     line: Line,
@@ -4529,5 +4535,120 @@ fn written_at(origin: ValueOrigin) -> (u32, u32) {
     match origin {
         ValueOrigin::File(at) => (at.line, at.column),
         _ => (0, 0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
+    use t3dd_collections::ContentHash;
+    use t3dd_reflect::Reflect;
+
+    use super::*;
+    use crate::source::{FileOrigin, FilePosition, ParsedSettingsFile, prepare_source};
+    use crate::{Settings, SettingsBatch, SettingsBuilder, SettingsEntry, VersionOut};
+
+    /// A pace per world, imposed by an authority, that every source of a world may give.
+    #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+    #[reflect(name = "walk.settings", version = 1, default)]
+    #[settings(domain = "walk", group = none)]
+    struct WalkSettings {
+        /// The pace.
+        #[reflect(range(0..=64), unit = "none")]
+        #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+                  sources = "project, user, scene, session", writer = player, simulation)]
+        rate: u32,
+    }
+
+    /// A file of `layer` that gives the pace `value`.
+    fn file(registry_index: &crate::DeclIndex, layer: FileLayer, value: u64) -> ParsedSettingsFile {
+        let path = "walk.toml";
+        let mut parsed = ParsedSettingsFile::new(FileOrigin {
+            layer,
+            path: Box::from(path),
+            content: ContentHash::of(path.as_bytes()),
+        });
+        parsed.push_value(
+            registry_index,
+            "walk.rate",
+            EntryValue::Value(SettingValue::Unsigned(value)),
+            FilePosition { line: 1, column: 1 },
+        );
+        parsed
+    }
+
+    /// A write of `source` of the pace, `name` naming where.
+    fn write(name: &str, source: Source, value: u64) -> SettingsEntry {
+        SettingsEntry::Write(crate::WriteRequest {
+            target: crate::SettingTarget::Name(Box::from(name)),
+            value: EntryValue::Value(SettingValue::Unsigned(value)),
+            source,
+            dry_run: false,
+        })
+    }
+
+    #[test]
+    fn the_walk_of_the_resolution_follows_the_table_of_places() {
+        // A pace in every place a world may hold one, a different value in each: the walk
+        // goes through them in the order of `Place`, strongest first. If the walk or the table
+        // changed alone, the places read would be out of order.
+        let mut start = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
+        if let Err(error) = start.add_set(ModuleName("walk"), WalkSettings::DECL) {
+            panic!("the set is declared: {error}");
+        }
+        let index = start.decl_index().clone();
+        start.add_source_file(file(&index, FileLayer::Project, 2));
+        let Ok((mut registry, _)) = start.freeze() else {
+            panic!("the registry freezes");
+        };
+        let track = TrackId::from_raw(0);
+        let Ok(main) = NameKey::new("main") else {
+            panic!("a name");
+        };
+        let scene = prepare_source(
+            &crate::SourceSnapshot::default(),
+            file(&index, FileLayer::Scene(track), 3),
+        );
+        registry.track_born(track, Some(main), Some(scene));
+        let mut batch = SettingsBatch::new();
+        let mut out = VersionOut::new();
+        for (at, entry) in (1..).zip([
+            write("walk.rate", Source::User, 4),
+            write("walk.rate", Source::Session, 5),
+            write("walk.rate@main", Source::Session, 6),
+        ]) {
+            batch.push(at, entry);
+        }
+        registry.apply_batch(&mut batch, &mut out);
+        let Lookup::Found { key, .. } = registry.decl_index().lookup("walk.rate") else {
+            panic!("the pace is declared");
+        };
+        let mut values = ImposedValues::new(TrackId::from_raw(1));
+        values.push(key, SettingValue::Unsigned(7));
+        if let Err(error) = registry.impose(track, &values, TickIndex(0)) {
+            panic!("imposed: {error}");
+        }
+        registry.apply_batch(&mut batch, &mut out);
+        let Some(ctx) = registry.track_ctx(track) else {
+            panic!("the world");
+        };
+        let mut places = Vec::new();
+        registry.visit_candidates(key, ctx, &mut |position, _| {
+            places.push(place_of(position));
+            false
+        });
+        assert_eq!(
+            places,
+            [
+                Place::Imposed,
+                Place::SessionAimed,
+                Place::Session,
+                Place::User,
+                Place::Scene,
+                Place::Project,
+                Place::Default
+            ]
+        );
+        assert!(places.is_sorted(), "{places:?}");
     }
 }

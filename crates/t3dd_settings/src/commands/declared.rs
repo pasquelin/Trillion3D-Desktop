@@ -24,9 +24,9 @@ use crate::value::SettingValue;
 /// domain `setting`, as `SettingsBuilder::new` declares the registry's own set.
 pub const SETTING_MODULE: ModuleName = ModuleName("setting");
 
-/// The folder, in the storage of the user, that holds one file of settings per project for a
-/// host of development (`setting.dev_user_dir`): the tool's own folder. A name of format: the
-/// files already written there are found by it.
+/// Fixed (format): the folder, in the storage of the user, that holds one file of settings per
+/// project for a host of development (`setting.dev_user_dir`): the tool's own folder; the files
+/// already written there are found by it.
 pub const DEV_USER_FOLDER: &str = "t3dd/projects";
 
 /// The fact the places of the files of the user follow: the folder of configuration the system
@@ -47,10 +47,10 @@ pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> 
 /// as their greatest bound.
 pub(crate) const PAGE_SIZE_MAX: u32 = 10_000;
 
-/// A unit of bytes of the base, in the width of the bounds of the bytes of a file: its width
-/// checked at compile time, each constant below being evaluated there.
-const fn in_32_bits(unit: u64) -> u32 {
-    assert!(unit <= u32::MAX as u64, "a unit of bytes holds in 32 bits");
+/// A count of bytes of the base (a unit of the bytes of a file, the bytes of a name), in 32
+/// bits: its width checked at compile time, each constant that calls it being evaluated there.
+pub(crate) const fn in_32_bits(unit: u64) -> u32 {
+    assert!(unit <= u32::MAX as u64, "a count of bytes holds in 32 bits");
     unit as u32
 }
 
@@ -64,10 +64,14 @@ const MIB: u32 = in_32_bits(t3dd_base::MIB);
 const GIB: u32 = in_32_bits(t3dd_base::GIB);
 
 /// Setting bound (setting.file_max_bytes): the smallest file a project may set as the largest,
-/// 64 KiB: a file of the player of some hundreds of settings fits.
+/// 64 KiB: a file of the player of some hundreds of settings fits. Visible in the crate only:
+/// `pub` in this private module, as the check of the values written in code reads a bound, and
+/// given out by no `use` (`docs/design/reglages.md`, amendment 19, point 55 (f)).
 pub const FILE_BYTES_LEAST: u32 = 64 * KIB;
 
 /// Setting bound (setting.file_max_bytes): the greatest, 1 GiB: past any file of settings.
+/// Visible in the crate only, as its neighbour: `pub` in this private module, given out by no
+/// `use`.
 pub const FILE_BYTES_MOST: u32 = GIB;
 
 /// The settings the reading and the writing of the files of settings take.

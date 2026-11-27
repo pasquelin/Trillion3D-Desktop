@@ -40,14 +40,16 @@ check, the choice itself is refused: the former profile stays, and the refused o
 values for a later choice. A value imposed on a world by the one that decides for it wins over
 the lines under it, which leave when they contradict it; when no line is left to leave and the
 check still refuses, the values imposed on the settings of that set or on those in cause (what
-the refusal names, and what the rules of the named settings read) are refused instead: every
-value imposed before comes back, or none, and so do the lines that left for them in the change
-that brought the imposition.
+the refusal names, and what the rules of the named settings read) are refused instead, as if
+they had not been imposed: every value imposed before comes back for them, or none, every line
+that left in the change that brought the imposition comes back, and the sets are checked again
+with the values imposed that stay. The note of the change names each value that leaves, and
+what comes back.
 
 A write whose value leaves answers `setting.invalid_combination`, not `Done`. The refusals of a
 write, a clear, a file read, or a world or profile that comes in are said in the answer of that
-change, with `setting.invalid_combination` and, for a line the change read from a file, the
-file, the line and the column of that line, which may be another file than the one read; a
+change, with `setting.invalid_combination` and, for a line read from a file, the file, the
+line and the column of that line, which may be another file than the one read; a
 value of a profile names the file of its profile, and a line a command wrote, or one an earlier
 import put in the session, names no file. When a command gives a
 source up on its own (the session after a save to the project, the starting values of a new user
@@ -139,8 +141,10 @@ each command; `setting.describe` gives everything about one setting.
 
 **A value is written as on the command line**: JSON when it is JSON (`4`, `true`, `"fast"`,
 `[1, 2]`), a plain text otherwise (`fast`, `24000/1001`), and `auto` for the rule of a default
-that follows the machine. Answers give values back in the same form, as the player's file
-writes them, so an answer can be given back to a command or written in a file as it is.
+that follows the machine. The empty value of a setting that may hold nothing is written
+`null` in a command and in the player's file, and `{}` in a file of the author; `auto` is not
+the empty value. Answers give values back in the same form, as the player's file writes them,
+so an answer can be given back to a command or written in a file as it is.
 
 ```
 t3dd call setting.set --args '{"name": "setting.list_page_size", "value": "50"}'

@@ -229,7 +229,15 @@ impl fmt::Display for KindMismatch {
 impl std::error::Error for KindMismatch {}
 
 /// A type a field of a set of settings may have: the closed list of `docs/design/reglages.md`
-/// §3.3. The derivation writes a field through it; no other type is admitted.
+/// §3.3. The derivation writes a field through it; no other type is admitted, a structure of
+/// settings nested in a set neither (amendment 19, points 45 (a), 55 (e)).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a type a setting may have",
+    label = "a field of a set of settings",
+    note = "a setting is a number, a boolean, a text, a name, a choice, a list, a vector, a rate, \
+            or one of these that may be empty; a group of settings of its own is a set apart, \
+            with its own `#[derive(Settings)]`, gathered with the others in an ordinary structure"
+)]
 pub trait SettingType {
     /// The value of the field.
     fn to_value(&self) -> SettingValue;
