@@ -184,8 +184,19 @@ impl World {
         Ok(())
     }
 
+    /// The highest version at which a copy of the settings of the world changed: a version
+    /// of the settings applied (`apply_delta`) or copies installed (`install_settings`), every
+    /// set together. One atomic read, no borrow of the copies: what a reader compares once per
+    /// step to know whether to read again the copies it follows (`settings_version` then says
+    /// which set moved).
+    pub fn settings_changed_at(&self) -> crate::change::WorldVersion {
+        crate::change::WorldVersion(self.cells.settings_version.load(Ordering::Acquire))
+    }
+
     /// The version of the copy of the settings of `set`: the version of the node that last
-    /// applied a change of it; `None` when the world does not read that set.
+    /// applied a change of it; `None` when the world does not read that set. One set, found
+    /// under a borrow of the copies (`Busy` while they are written); `settings_changed_at`
+    /// gives every set together, by one atomic read.
     pub fn settings_version(
         &self,
         set: &'static SettingSetDecl,
