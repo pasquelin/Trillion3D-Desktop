@@ -277,7 +277,7 @@ step() {
             shown="cargo test --workspace --exclude xtask \$(cargo xtask call dev.features.list --result-text argument)"
             set -- with_permitted_features cargo test --workspace --exclude xtask ;;
         settings-no-default)
-            description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author)"
+            description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author), then its graph without options"
             shown="cargo clippy --all-targets, then cargo test, --package t3dd_settings --no-default-features; then cargo xtask call dev.bare_graph.check (t3dd_settings; toml_edit, toml_parser refused)"
             set -- settings_no_default ;;
         doc)

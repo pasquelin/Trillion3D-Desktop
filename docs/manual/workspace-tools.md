@@ -91,8 +91,10 @@ call reads its settings again, from three sources, the later over the earlier:
    reviewed like the code, when it exists;
 3. the session: the arguments of the call that name the setting.
 
-The steps of `tools/check.sh` and the CI pass no argument for a setting: they read the value
-of the project. An argument is for a trial by hand. A value the setting refuses (out of its
+The steps of `tools/check.sh` and the CI read the value of the project, and pass an argument
+for a setting only where the step itself is the rule: `settings-coverage` gives its report a
+temporary folder, `build-time-tool` asks one trial per measure. Any other argument is for a
+trial by hand. A value the setting refuses (out of its
 bounds, of another type, from a source it does not take) is refused as an argument (status
 `2`, `command.invalid_arguments`, the setting named); a project file that does not read, or an
 entry of it refused (a name no setting has, among them), fails the command
@@ -1125,7 +1127,8 @@ cargo xtask call dev.bare_graph.check --arg package t3dd_settings --arg refused 
 ```
 
 It reads the graph of the normal dependencies of `package` built without its default features
-(`cargo tree --locked --no-default-features --edges normal --package <package>`), and fails
+(`cargo tree --locked --no-default-features --edges normal --prefix none --format {p}
+--package <package>`), and fails
 (`dev.bare_graph.refused_found`, status `1`) when it holds one of the packages `refused`, each
 named in `found`; `dev.bare_graph.read_failed` when Cargo cannot read it; a call without a
 package or without a package to refuse is refused (status `2`). The step `settings-no-default`

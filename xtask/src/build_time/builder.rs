@@ -367,9 +367,9 @@ fn wait_within(mut child: Child, limit: Option<Duration>) -> io::Result<(ExitSta
     status.map(|status| (status, stopped))
 }
 
-/// The last `count` lines of a file, read from its end in pieces of `chunk` bytes: a long log
-/// is not loaded whole.
-fn last_lines(path: &Path, count: usize, chunk: NonZeroU64) -> io::Result<String> {
+/// The last `count` lines of a file, read from its end in pieces of `chunk_bytes` bytes: a
+/// long log is not loaded whole.
+fn last_lines(path: &Path, count: usize, chunk_bytes: NonZeroU64) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut start = file.metadata()?.len();
     // The pieces read, the last of the file first, and the line breaks they hold.
@@ -378,7 +378,7 @@ fn last_lines(path: &Path, count: usize, chunk: NonZeroU64) -> io::Result<String
     // One line more than asked is enough to know where the first one asked starts; a
     // final line break does not start a line.
     while start > 0 && line_breaks <= count {
-        let chunk_start = start.saturating_sub(chunk.get());
+        let chunk_start = start.saturating_sub(chunk_bytes.get());
         let length = usize::try_from(start - chunk_start).map_err(io::Error::other)?;
         let mut chunk = vec![0; length];
         file.seek(SeekFrom::Start(chunk_start))?;

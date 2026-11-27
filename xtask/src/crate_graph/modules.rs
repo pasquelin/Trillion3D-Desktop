@@ -23,13 +23,13 @@ pub const MARKS: [&str; 3] = ["all", "test", "development"];
 /// What joins the segments of the name of a fact.
 pub const FACT_SEPARATOR: char = '.';
 
-/// Fixed (format): the fewest segments of the name of a fact, a domain then a name
-/// (`reglages.md` §3.6).
-pub const FACT_LEAST_SEGMENTS: usize = 2;
+/// The fewest segments of the name of a fact, a domain then a name (`reglages.md` §3.6): those
+/// of a dotted name of the engine, read from its one copy.
+pub const FACT_LEAST_SEGMENTS: usize = t3dd_base::DOTTED_NAME_MIN_SEGMENTS;
 
-/// Fixed (format): the longest name of a fact, in characters, by the grammar of names
-/// (`commandes.md` §9.3).
-pub const FACT_LONGEST_NAME: usize = 64;
+/// The longest name of a fact, in bytes, by the grammar of names (`commandes.md` §9.3), read
+/// from its one copy.
+pub const FACT_LONGEST_NAME: usize = t3dd_base::NAME_MAX_BYTES;
 
 /// Adds what the manifests of the members break to `violations`.
 ///
@@ -255,7 +255,8 @@ fn check_socle(workspace: &Workspace, packages: &[Package], violations: &mut Vec
 }
 
 /// Whether `name` has the grammar of the name of a fact: lowercase ASCII letters, digits
-/// and `_`, in at least two segments joined by `.`, none empty, 64 characters at most.
+/// and `_`, in at least [`FACT_LEAST_SEGMENTS`] segments joined by `.`, none empty,
+/// [`FACT_LONGEST_NAME`] bytes at most.
 fn is_fact_name(name: &str) -> bool {
     name.len() <= FACT_LONGEST_NAME
         && name.split(FACT_SEPARATOR).count() >= FACT_LEAST_SEGMENTS

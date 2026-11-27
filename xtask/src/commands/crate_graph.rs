@@ -109,12 +109,7 @@ pub mod commands {
         let start = start_directory()?;
         let held: CrateGraphSettings =
             settings::resolve(&repository_root(&start)?, &Session::new())?.set();
-        let settings = Settings {
-            game_workspaces: settings::texts(&held.game_workspaces)
-                .into_iter()
-                .map(std::path::PathBuf::from)
-                .collect(),
-        };
+        let settings = Settings::of(&held);
         let report =
             verify_at(&start, &settings).map_err(|error| command_error(&error, CHECK_FAILED))?;
         *result = CrateGraphReport::of(report);

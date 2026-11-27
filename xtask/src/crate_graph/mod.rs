@@ -46,18 +46,23 @@ pub struct Settings {
     pub game_workspaces: Vec<PathBuf>,
 }
 
+impl Settings {
+    /// The settings of the check, from the values `held` of its settings.
+    pub fn of(held: &crate::settings::CrateGraphSettings) -> Self {
+        Self {
+            game_workspaces: crate::settings::texts(&held.game_workspaces)
+                .into_iter()
+                .map(PathBuf::from)
+                .collect(),
+        }
+    }
+}
+
 impl Default for Settings {
     /// The defaults of the settings, read from their declaration
     /// (`crate::settings::CrateGraphSettings`).
     fn default() -> Self {
-        Self {
-            game_workspaces: crate::settings::texts(
-                &crate::settings::CrateGraphSettings::default().game_workspaces,
-            )
-            .into_iter()
-            .map(PathBuf::from)
-            .collect(),
-        }
+        Self::of(&crate::settings::CrateGraphSettings::default())
     }
 }
 
