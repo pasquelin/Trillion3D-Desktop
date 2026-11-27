@@ -413,10 +413,10 @@ pub struct LabelSettings {
 /// The word the check of the label refuses.
 const REFUSED_LABEL: &str = "refused";
 
-/// The label is never the word refused.
+/// The label is never the word refused; read in place, as a check reads a text, without a copy.
 fn label_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    match set.read(LabelSettings::TEXT.field) {
-        SettingValue::Text(text) if &*text == REFUSED_LABEL => Err(CombinationError {
+    match t3dd_reflect::value_as::<LabelSettings>(set) {
+        Some(label) if label.text.as_str() == REFUSED_LABEL => Err(CombinationError {
             settings: &["label.text"],
             reason: "the label is not the word refused",
         }),
@@ -425,11 +425,11 @@ fn label_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 }
 
 #[test]
-fn a_refused_dry_run_frees_nothing_more_in_the_task() {
+fn a_dry_run_of_a_text_frees_nothing_in_the_task() {
     // A dry run of a text, in a pass, that the check of its set refuses, and one it admits:
-    // the refused one frees nothing more in the task than the admitted one. The value it would
-    // read back leaves with the values released, freed off the frame, as on an admission
-    // (`docs/design/reglages.md`, amendment 19, point 58 (d)).
+    // neither frees anything in the task. What they copy, the value it would read back
+    // included, leaves with the values released, freed off the frame (`docs/design/reglages.md`,
+    // amendment 19, point 58 (d)).
     let mut start = builder(HostProfile::Development);
     if let Err(error) = start.add_set(ModuleName("label"), LabelSettings::DECL) {
         panic!("the label is declared: {error}");
@@ -461,8 +461,9 @@ fn a_refused_dry_run_frees_nothing_more_in_the_task() {
             other => panic!("one dry run: {other:?}"),
         };
         out.free_released();
-        let kept = u64::try_from(task.count_current).unwrap_or_default();
-        (task.count_total.saturating_sub(kept), refused)
+        // What is freed: the allocations made, less those still held.
+        let freed = i128::from(task.count_total) - i128::from(task.count_current);
+        (freed, refused)
     };
     // The first rounds make the buffers; the later ones reuse them.
     for round in 0..4 {
@@ -471,8 +472,9 @@ fn a_refused_dry_run_frees_nothing_more_in_the_task() {
         assert_eq!((admitted.1, refused.1), (false, true));
         if round > 1 {
             assert_eq!(
-                refused.0, admitted.0,
-                "round {round}: a refused dry run frees nothing more in the task than an admitted one"
+                (admitted.0, refused.0),
+                (0, 0),
+                "round {round}: a dry run of a text, admitted or refused, frees nothing in the task"
             );
         }
     }

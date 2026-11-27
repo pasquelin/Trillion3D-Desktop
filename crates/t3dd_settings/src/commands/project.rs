@@ -1059,9 +1059,26 @@ pub(crate) fn save_to_file(
         SaveTarget::User => return Err(crate::commands::session::internal()),
     };
     let keys = session_keys(service.registry(), args)?;
+    let mut entries = Vec::with_capacity(keys.len());
+    let mut moved = Vec::with_capacity(keys.len());
+    for key in &keys {
+        let registry = service.registry();
+        let Some(entry) = registry.session.get(key.index()).and_then(Option::as_ref) else {
+            continue;
+        };
+        let held = entry.value.clone();
+        // The setting the file may hold: its source, a build that does not fix it, a game that
+        // is not shipped for a setting of the author; its value is checked by `checked_entries`.
+        writable_key(registry, registry.name(*key), source)?;
+        // The value written is kept to compare at the pose only when it leaves the session.
+        if !args.keep_in_session {
+            moved.push((*key, held.clone()));
+        }
+        entries.push((*key, held));
+    }
     // The platform named, for a platform file: a name it cannot be is refused before any
     // value is judged (`docs/design/reglages.md`, amendment 19, point 58 (e)), after the
-    // settings named, as before.
+    // settings named and what they admit, as before.
     let platform = match args.to {
         SaveTarget::Platform => {
             let platform = args.platform.as_deref().ok_or_else(|| {
@@ -1075,23 +1092,6 @@ pub(crate) fn save_to_file(
         _ => None,
     };
     let posed = Posed::InFile(platform);
-    let mut entries = Vec::with_capacity(keys.len());
-    let mut moved = Vec::with_capacity(keys.len());
-    for key in &keys {
-        let registry = service.registry();
-        let Some(entry) = registry.session.get(key.index()).and_then(Option::as_ref) else {
-            continue;
-        };
-        let held = entry.value.clone();
-        // The checks a value written by a command passes: the source, the build, the author,
-        // the kind and the bounds.
-        writable_key(registry, registry.name(*key), source)?;
-        // The value written is kept to compare at the pose only when it leaves the session.
-        if !args.keep_in_session {
-            moved.push((*key, held.clone()));
-        }
-        entries.push((*key, held));
-    }
     // The values written are those the session holds: in force, judged when the session took
     // them. While the session holds them, the check of their sets before the file finds them
     // masked and adds nothing; what the session gives up after the save is judged by the

@@ -936,15 +936,15 @@ fn a_project_value_wrong_in_a_world_is_refused_before_the_file() -> Outcome {
 
 #[test]
 fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
-    // A platform name that is no name, and a value of the session that no platform file takes:
-    // the name is refused first, before any value is judged (`docs/design/reglages.md`,
-    // amendment 19, point 58 (e)).
+    // A platform name that is no name, and a value of the session that a platform file takes:
+    // the name is refused before any value is judged (`docs/design/reglages.md`, amendment
+    // 19, point 58 (e)).
     let mut host = two_platforms();
-    let set = host.run("setting.set", r#"{"name":"calls.title","value":"saved"}"#);
+    let set = host.run("setting.set", r#"{"name":"duo.low","value":"2"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");
     let refused = host.run(
         "setting.save",
-        r#"{"names":["calls.title"],"to":"platform","platform":"Bad Name"}"#,
+        r#"{"names":["duo.low"],"to":"platform","platform":"Bad Name"}"#,
     );
     assert_eq!(
         refused.error_code(),
@@ -966,5 +966,25 @@ fn a_save_to_a_platform_says_an_unknown_setting_before_the_platform() -> Outcome
         r#"{"names":["calls.unknown"],"to":"platform"}"#,
     );
     assert_eq!(refused.error_code(), Some(codes::UNKNOWN), "{refused:?}");
+    Ok(())
+}
+
+#[test]
+fn a_save_to_a_platform_says_a_source_refused_before_the_platform() -> Outcome {
+    // A setting of the session that no platform file takes, and no platform named: the source
+    // refused is said first, as before the lot; only the judgment of the values waits for the
+    // platform (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    let mut host = two_platforms();
+    let set = host.run("setting.set", r#"{"name":"calls.title","value":"saved"}"#);
+    assert_eq!(set.status, Status::Done, "{set:?}");
+    let refused = host.run(
+        "setting.save",
+        r#"{"names":["calls.title"],"to":"platform"}"#,
+    );
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::SOURCE_NOT_ALLOWED),
+        "{refused:?}"
+    );
     Ok(())
 }
