@@ -795,11 +795,18 @@ fn pace_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 
 /// A registry with the pace and a world `main` whose session caps it at 6.
 fn capped() -> SettingsRegistry {
-    let mut registry = freeze(with(&[("pace", PaceSettings::DECL)]));
+    capped_with(&[])
+}
+
+/// The same, with the sets `more` declared too.
+fn capped_with(more: &[(&'static str, &'static SettingSetDecl)]) -> SettingsRegistry {
+    let mut sets = vec![("pace", PaceSettings::DECL)];
+    sets.extend_from_slice(more);
+    let mut registry = freeze(with(&sets));
     registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
     run(
         &mut registry,
-        vec![set("pace.cap@main", SettingValue::Unsigned(6))],
+        vec![set("pace.cap@main", SettingValue::Unsigned(SESSION_CAP))],
         0,
     );
     registry
@@ -1122,15 +1129,17 @@ fn a_named_field_of_a_derived_default_names_what_its_rule_reads() {
 /// The memory under which the base of `fx` grows over its top.
 const FX_MEMORY: u64 = 1 << 30;
 
-/// A base its rule takes from the memory: small with plenty, over its top with little.
+/// A base its rule takes from the memory: under its top with plenty, over it with little, and
+/// further over with less.
 fn base_of_memory(view: &FactView<'_>) -> SettingValue {
-    let little = view
-        .unsigned("memory.allowed_bytes")
-        .is_some_and(|bytes| bytes < FX_MEMORY);
-    SettingValue::Unsigned(if little {
-        u64::from(FxSettings::TOP_DEFAULT) + 1
+    let bytes = view.unsigned("memory.allowed_bytes").unwrap_or_default();
+    let top = u64::from(FxSettings::TOP_DEFAULT);
+    SettingValue::Unsigned(if bytes >= FX_MEMORY {
+        top - 1
+    } else if bytes >= FX_MEMORY / 2 {
+        top + 1
     } else {
-        u64::from(FxSettings::TOP_DEFAULT) - 1
+        top + 2
     })
 }
 
@@ -1188,6 +1197,18 @@ fn a_set_no_line_mends_is_a_note_of_its_series() {
              rules read, are in cause"
         ]
     );
+    // Less memory still: the base moves and is judged again, still refused: said once while
+    // the state lasts (point 53 (d)).
+    let (_, _, out) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::Facts(memory(FX_MEMORY / 4))],
+        0,
+    );
+    assert_eq!(
+        value(&registry, "fx.base"),
+        SettingValue::Unsigned(u64::from(FxSettings::TOP_DEFAULT) + 2)
+    );
+    assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
 }
 
 /// A pair of the player and the session; the check names the low bound alone.
@@ -1325,3 +1346,332 @@ fn a_birth_without_a_scene_aimed_at_by_the_command_line_is_judged() {
 
 /// A count of `aw` whose base lies over the top of `bw`.
 const AIMED_COUNT: u64 = 3;
+
+// ----- where the imposition that breaks is sought, a set no line mends -----------------------
+
+/// A stride per world its rule takes from the pace: twice it.
+fn stride_of_pace(view: &FactView<'_>) -> SettingValue {
+    twice_setting(view, "pace.rate")
+}
+
+/// A stride that follows the pace of another set, under a limit; the check names the stride.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "gait.settings", version = 1, default)]
+#[settings(domain = "gait", group = none, check = gait_valid)]
+pub struct GaitSettings {
+    /// Twice the pace.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = derived(stride_of_pace, reads = ["pace.rate"]), scope = track,
+              origin = "reasoning: a test", sources = "project, scene, session", writer = player)]
+    pub stride: u32,
+    /// The limit.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = 5, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player)]
+    pub limit: u32,
+}
+
+/// The stride under the limit, naming the stride alone.
+fn gait_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(GaitSettings::STRIDE.field).as_unsigned(),
+        set.read(GaitSettings::LIMIT.field).as_unsigned(),
+        &["gait.stride"],
+    )
+}
+
+/// The stride and the limit of the world `main`.
+fn gait_of_main(registry: &SettingsRegistry) -> (Option<u64>, Option<u64>) {
+    let read = |name: &str| in_world(registry, name, "main").as_unsigned();
+    (read("gait.stride"), read("gait.limit"))
+}
+
+#[test]
+fn a_value_imposed_a_derived_default_reads_leaves() {
+    // The pace imposed passes its own cap, but the stride its rule gives breaks the limit of
+    // another set, whose check names the stride alone: the pace imposed is in cause, and
+    // leaves (point 53 (a)).
+    let mut registry = capped_with(&[("gait", GaitSettings::DECL)]);
+    const { assert!(UNDER_THE_CAP < SESSION_CAP) };
+    assert!(twice_u64(UNDER_THE_CAP) >= u64::from(GaitSettings::LIMIT_DEFAULT));
+    impose_rate(&mut registry, UNDER_THE_CAP);
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert_eq!(
+        noted_refusals(&out),
+        [format!(
+            "pace.rate: the value imposed by its authority ({UNDER_THE_CAP}) breaks the check of \
+             gait.settings: the low bound must stay under the high bound; the imposition leaves, \
+             the values imposed before come back in the world main"
+        )]
+    );
+    let (rate, cap) = pace_of_main(&registry);
+    assert_eq!(rate, Some(u64::from(PaceSettings::RATE_DEFAULT)));
+    let (stride, limit) = gait_of_main(&registry);
+    assert!(under(rate, cap, &[]).is_ok() && under(stride, limit, &[]).is_ok());
+}
+
+/// Twice a count.
+fn twice_u64(count: u64) -> u64 {
+    TWICE * count
+}
+
+/// A pace and a cap both imposed by the authority; the check names the cap alone.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "lean.settings", version = 1, default)]
+#[settings(domain = "lean", group = none, check = lean_valid)]
+pub struct LeanSettings {
+    /// The pace.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = author, simulation)]
+    pub rate: u32,
+    /// The cap.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = author, simulation)]
+    pub cap: u32,
+}
+
+/// The pace under the cap, naming the cap alone.
+fn lean_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(LeanSettings::RATE.field).as_unsigned(),
+        set.read(LeanSettings::CAP.field).as_unsigned(),
+        &["lean.cap"],
+    )
+}
+
+/// Imposes `values` on `main`, by name.
+fn impose_on_main(registry: &mut SettingsRegistry, values: &[(&str, u64)]) {
+    let mut imposed = t3dd_settings::ImposedValues::new(TrackId::from_raw(1));
+    for (name, value) in values {
+        imposed.push(key(registry, name), SettingValue::Unsigned(*value));
+    }
+    if let Err(error) = registry.impose(TrackId::from_raw(0), &imposed, t3dd_base::TickIndex(0)) {
+        panic!("imposed: {error}");
+    }
+}
+
+/// The pace and the cap of `lean` in the world `main`.
+fn lean_of_main(registry: &SettingsRegistry) -> (Option<u64>, Option<u64>) {
+    let read = |name: &str| in_world(registry, name, "main").as_unsigned();
+    (read("lean.rate"), read("lean.cap"))
+}
+
+/// The refusal of the imposition of `lean` that leaves, for the value `rate`.
+fn lean_refused(rate: u64) -> String {
+    format!(
+        "lean.rate: the value imposed by its authority ({rate}) breaks the check of \
+         lean.settings: the low bound must stay under the high bound; the imposition leaves, the \
+         values imposed before come back in the world main"
+    )
+}
+
+#[test]
+fn a_value_imposed_on_a_field_the_refusal_does_not_name_leaves() {
+    // The check names the cap alone, which holds its default; the pace imposed over it is not
+    // named, and still leaves (point 53 (a)): the note says the imposition, not the defaults.
+    let mut registry = capped_with(&[("lean", LeanSettings::DECL)]);
+    impose_on_main(&mut registry, &[("lean.rate", OVER_THE_CAP)]);
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert_eq!(noted_refusals(&out), [lean_refused(OVER_THE_CAP)]);
+    let (rate, cap) = lean_of_main(&registry);
+    assert_eq!(
+        (rate, cap),
+        (
+            Some(u64::from(LeanSettings::RATE_DEFAULT)),
+            Some(u64::from(LeanSettings::CAP_DEFAULT))
+        )
+    );
+    assert!(under(rate, cap, &[]).is_ok());
+}
+
+#[test]
+fn every_key_of_the_former_imposition_comes_back() {
+    // The former imposition holds the pace and the cap; the new one, the pace alone, over the
+    // default cap: it leaves, and both former keys come back (point 53 (b)).
+    let mut registry = capped_with(&[("lean", LeanSettings::DECL)]);
+    let former_cap = OVER_THE_CAP + 1;
+    impose_on_main(
+        &mut registry,
+        &[("lean.rate", UNDER_THE_CAP), ("lean.cap", former_cap)],
+    );
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
+    impose_on_main(&mut registry, &[("lean.rate", OVER_THE_CAP)]);
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert_eq!(noted_refusals(&out), [lean_refused(OVER_THE_CAP)]);
+    let (rate, cap) = lean_of_main(&registry);
+    assert_eq!((rate, cap), (Some(UNDER_THE_CAP), Some(former_cap)));
+    assert!(under(rate, cap, &[]).is_ok());
+}
+
+#[test]
+fn of_two_sets_imposed_together_only_the_one_that_breaks_leaves() {
+    // One imposition gives a pace to each set: that of `pace` passes, that of `lean` breaks
+    // its default cap; only the second leaves. Withdrawing every value imposed on the world
+    // would bring the first pace back to its default.
+    let mut registry = capped_with(&[("lean", LeanSettings::DECL)]);
+    impose_on_main(
+        &mut registry,
+        &[("pace.rate", UNDER_THE_CAP), ("lean.rate", OVER_THE_CAP)],
+    );
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert_eq!(noted_refusals(&out), [lean_refused(OVER_THE_CAP)]);
+    let (pace, pace_cap) = pace_of_main(&registry);
+    assert_eq!((pace, pace_cap), (Some(UNDER_THE_CAP), Some(SESSION_CAP)));
+    let (lean, lean_cap) = lean_of_main(&registry);
+    assert_eq!(lean, Some(u64::from(LeanSettings::RATE_DEFAULT)));
+    assert!(under(pace, pace_cap, &[]).is_ok() && under(lean, lean_cap, &[]).is_ok());
+}
+
+#[test]
+fn two_impositions_before_the_pass_come_back_to_the_one_in_force() {
+    // A pace in force, then two impositions before the next pass, the last over the cap: it
+    // leaves, and the pace in force before the pass comes back, not the one imposed between.
+    // Keeping the former value of the last imposition would bring back the one between.
+    let mut registry = capped();
+    impose_rate(&mut registry, UNDER_THE_CAP);
+    run(&mut registry, vec![], 0);
+    let between = UNDER_THE_CAP + 1;
+    assert!(between < SESSION_CAP);
+    impose_rate(&mut registry, between);
+    impose_over_the_cap(&mut registry);
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert_eq!(noted_refusals(&out), [imposition_refused()]);
+    let (rate, cap) = pace_of_main(&registry);
+    assert_eq!((rate, cap), (Some(UNDER_THE_CAP), Some(SESSION_CAP)));
+    assert!(under(rate, cap, &[]).is_ok());
+}
+
+#[test]
+fn a_birth_no_line_of_its_own_mends_says_so() {
+    // The scene of a world poses a pace over the default cap; the check names the cap alone,
+    // which no line of the world holds: nothing leaves, and the birth says it with its
+    // refusals (point 53 (c)). The combination stays: a fault of the declaration of the check.
+    let mut registry = capped_with(&[("lean", LeanSettings::DECL)]);
+    let born = TrackId::from_raw(2);
+    let scene = file(
+        registry.decl_index(),
+        FileLayer::Scene(born),
+        "scenes/later.toml",
+        &[("lean.rate", SettingValue::Unsigned(OVER_THE_CAP))],
+    );
+    let copies = registry.track_born(born, Some(name_key("later")), Some(*prepared(scene)));
+    let said: Vec<&str> = copies
+        .refused()
+        .iter()
+        .map(|(_, error)| &*error.message)
+        .collect();
+    assert_eq!(
+        said,
+        ["lean.settings: its check refuses in the world later, and no line of its own can leave"]
+    );
+    assert_eq!(
+        refusals(copies.refused()),
+        [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
+    );
+    let read = |name: &str| in_world(&registry, name, "later").as_unsigned();
+    assert!(under(read("lean.rate"), read("lean.cap"), &[]).is_err());
+}
+
+/// What the second set of the chain lowers its floor from.
+const FLOOR_SPAN: u64 = 10;
+
+/// A floor its rule takes from `tx.x`: lower as the count grows.
+fn floor_of_x(view: &FactView<'_>) -> SettingValue {
+    let x = view
+        .setting("tx.x")
+        .and_then(SettingValue::as_unsigned)
+        .unwrap_or_default();
+    SettingValue::Unsigned(FLOOR_SPAN.saturating_sub(x))
+}
+
+/// A count under a bound.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "tx.settings", version = 1, default)]
+#[settings(domain = "tx", group = none, check = tx_valid)]
+pub struct TxSettings {
+    /// The count.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub x: u32,
+    /// Its bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 4, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub y: u32,
+}
+
+/// The count under its bound.
+fn tx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(TxSettings::X.field).as_unsigned(),
+        set.read(TxSettings::Y.field).as_unsigned(),
+        &["tx.x", "tx.y"],
+    )
+}
+
+/// A level under a floor its rule takes from `tx.x`; the check names the level alone, so no
+/// line is in cause.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "vx.settings", version = 1, default)]
+#[settings(domain = "vx", group = none, check = vx_valid)]
+pub struct VxSettings {
+    /// The level.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 5, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub level: u32,
+    /// The floor.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(floor_of_x, reads = ["tx.x"]), origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub floor: u32,
+}
+
+/// The level under the floor, naming the level alone.
+fn vx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(VxSettings::LEVEL.field).as_unsigned(),
+        set.read(VxSettings::FLOOR.field).as_unsigned(),
+        &["vx.level"],
+    )
+}
+
+#[test]
+fn a_set_mended_later_in_the_series_is_not_said() {
+    // A project poses a count that breaks its bound and lowers the floor of the second set
+    // under its level. The second set, judged first, has no line in cause; then the count
+    // leaves for the first set, the floor comes back, and the second set passes: no note says
+    // it refused (point 53 (d)).
+    let mut registry = freeze(with(&[("tx", TxSettings::DECL), ("vx", VxSettings::DECL)]));
+    let count = 8;
+    assert!(count >= u64::from(TxSettings::Y_DEFAULT));
+    assert!(FLOOR_SPAN - count <= u64::from(VxSettings::LEVEL_DEFAULT));
+    let project = file(
+        registry.decl_index(),
+        FileLayer::Project,
+        "settings/project.toml",
+        &[("tx.x", SettingValue::Unsigned(count))],
+    );
+    let (replies, _, out) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::SwapSource(prepared(project))],
+        0,
+    );
+    assert_eq!(
+        crate::swap_refused(&replies),
+        [(
+            String::from("settings/project.toml"),
+            codes::INVALID_COMBINATION,
+            1,
+            1
+        )]
+    );
+    assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
+    let read = |name: &str| value(&registry, name).as_unsigned();
+    assert!(under(read("tx.x"), read("tx.y"), &[]).is_ok());
+    assert!(under(read("vx.level"), read("vx.floor"), &[]).is_ok());
+}

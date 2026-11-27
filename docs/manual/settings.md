@@ -32,20 +32,24 @@ or one that a named setting's rule reads when that setting holds the value its r
 never a right line of a setting out of cause: the one the change just brought, the last written
 in its file, else the one of the strongest source, the last written in it. A value given by
 default alone never leaves: when only defaults, or a fact of the device a rule reads, are in
-cause, the start of the program says so once, and while it runs a note of the change says so.
+cause, the start of the program says so once, a world or a profile that comes in says so with
+its refusals, and while it runs a note says so at the end of the change, once while it lasts.
 
 When the change chooses another profile (a level, a free choice) and that profile breaks the
 check, the choice itself is refused: the former profile stays, and the refused one keeps its
 values for a later choice. A value imposed on a world by the one that decides for it wins over
 the lines under it, which leave when they contradict it; when no line is left to leave and the
-check still refuses, the imposition of that set is refused instead: the values imposed before
-come back, or none, and so do the lines that left for it.
+check still refuses, the values imposed on the settings of that set or on those in cause (what
+the refusal names, and what the rules of the named settings read) are refused instead: every
+value imposed before comes back, or none, and so do the lines that left for them in the change
+that brought the imposition.
 
 A write whose value leaves answers `setting.invalid_combination`, not `Done`. The refusals of a
 write, a clear, a file read, or a world or profile that comes in are said in the answer of that
-change, with `setting.invalid_combination` and, for a line read from a file, the file, the line
-and the column of that line, which may be another file than the one read; a value of a profile
-names the file of its profile, and a line a command wrote names no file. When a command gives a
+change, with `setting.invalid_combination` and, for a line the change read from a file, the
+file, the line and the column of that line, which may be another file than the one read; a
+value of a profile names the file of its profile, and a line a command wrote, or one an earlier
+import put in the session, names no file. When a command gives a
 source up on its own (the session after a save to the project, the starting values of a new user
 profile), what it refuses is in its answer when the answer has a place for it, and a note of
 the change otherwise. The refusals of a fact of the device that changes, or of a value imposed,
