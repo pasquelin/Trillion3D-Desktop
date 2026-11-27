@@ -17,7 +17,7 @@ use crate::format::syntax::scalars::{
 /// No node.
 pub(crate) const NONE: u32 = u32::MAX;
 
-/// The root of every tree: the table of the block.
+/// Fixed (structure): the root of every tree, its first node: the table of the block.
 pub(crate) const ROOT: u32 = 0;
 
 /// What a node holds.
@@ -43,7 +43,8 @@ pub(crate) enum NodeKind {
 
 /// The marks of a node.
 pub(crate) mod flag {
-    /// Defined: by a header, or as the value of an entry; a header may not define it again.
+    /// Fixed (structure): defined, the lowest bit of the marks: by a header, or as the value
+    /// of an entry; a header may not define it again.
     pub(crate) const DEFINED: u8 = 1;
     /// Written inline (an inline table, a list value): closed to headers and dotted keys.
     pub(crate) const INLINE: u8 = 1 << 1;

@@ -377,7 +377,7 @@ fn a_setting_per_key_needs_its_keys() {
         builder.add_set(ModuleName("kit"), &KIT_SET),
         Err(SettingsError::UnknownKeySet("kit.level.*"))
     ));
-    builder.declare_keys(KIT_CHANNELS, &[name_key("audio")]);
+    builder.declare_keys(KIT_CHANNELS, &[name_key("audio").into()]);
     assert!(builder.add_set(ModuleName("kit"), &KIT_SET).is_ok());
 }
 

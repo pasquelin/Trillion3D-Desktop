@@ -1600,6 +1600,7 @@ fn reads_over_budget_wait_next_step() -> Outcome {
             budget: track.budget,
             play_limits: track.limits,
             commands: &mut track.commands,
+            hook: None,
         },
     );
     let ranged = crate::boundary::boundary_read_count(&track.world);

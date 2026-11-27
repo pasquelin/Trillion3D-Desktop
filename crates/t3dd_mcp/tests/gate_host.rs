@@ -290,6 +290,7 @@ impl Boundary {
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.main,
+                hook: None,
             },
         );
         self.tick += 1;

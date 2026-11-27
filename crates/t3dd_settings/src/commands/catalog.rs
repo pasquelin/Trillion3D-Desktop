@@ -520,15 +520,15 @@ fn annotate(
         map.insert("x-t3dd-default-reads".to_owned(), json!(reads));
     }
     // Why the default is what it is, for a person, and the kind of its origin, for a tool:
-    // never a path of a document of work, which the project of the author has not.
-    map.insert(
-        "x-t3dd-default-origin".to_owned(),
-        Value::from(origin_phrase(decl.origin)),
-    );
-    map.insert(
-        "x-t3dd-default-origin-kind".to_owned(),
-        Value::from(origin_kind(decl.origin)),
-    );
+    // never a path of a document of work, which the project of the author has not. A key
+    // whose module gives its default says the constant that gives it, whose documentation
+    // says why: the reason of the declaration is not that of this value.
+    let (origin, kind) = match index.key_default(key) {
+        Some(given) => (String::from(given.text), KEY_DEFAULT_ORIGIN_KIND),
+        None => (origin_phrase(decl.origin), origin_kind(decl.origin)),
+    };
+    map.insert("x-t3dd-default-origin".to_owned(), Value::from(origin));
+    map.insert("x-t3dd-default-origin-kind".to_owned(), Value::from(kind));
     map.insert(
         "x-t3dd-machine".to_owned(),
         Value::from(match decl.machine {
@@ -604,6 +604,9 @@ fn annotate(
         );
     }
 }
+
+/// The kind of the origin of the default a module gives a key: a constant of that module.
+const KEY_DEFAULT_ORIGIN_KIND: &str = "constant";
 
 /// The kind of the origin of a default, as a declaration writes it.
 fn origin_kind(origin: DefaultOrigin) -> &'static str {

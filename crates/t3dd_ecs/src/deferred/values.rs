@@ -456,7 +456,7 @@ mod tests {
             assert!(leads_to_entity(desc, &path(steps)), "{steps:?}");
             let written =
                 crate::storage::set_entity(&mut value, &path(steps), EntityHandle::DANGLING);
-            assert!(written, "{steps:?}");
+            assert!(written.is_some(), "{steps:?}");
         }
         // A value without the field now: nothing written.
         value.many.clear();
@@ -464,7 +464,7 @@ mod tests {
         for steps in [&[2, 7][..], &[3, 1, 0]] {
             let written =
                 crate::storage::set_entity(&mut value, &path(steps), EntityHandle::DANGLING);
-            assert!(!written, "{steps:?}");
+            assert!(written.is_none(), "{steps:?}");
         }
         // A number, a field absent, an optional value (it takes no step: the path ends on
         // it, as the reflection resolves it), a list named whole, a variant named whole, a

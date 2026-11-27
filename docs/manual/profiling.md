@@ -174,6 +174,38 @@ instrumentation-on-demand = ["t3dd_profiling/instrumentation-on-demand"]
 `t3dd_profiling::INSTRUMENTATION_MODE` says how a build records: `Off`, `Full` or
 `OnDemand`; its `label` gives `off`, `full` or `on_demand`, as a command reports it.
 
+### Take a call stack, cut a text: two build settings
+
+Two settings of the profiler are fixed when the program is built, by a variable of the
+build's environment. They are read only with `instrumentation`: without it, the variable
+is not read and any value builds. With it, a value outside the bounds stops the build,
+with a message that gives the range; changing the variable rebuilds the crate.
+
+| Setting | Variable | Default | Bounds | What it does |
+|---------|----------|---------|--------|--------------|
+| `profiling.zone_call_stack_depth` | `T3DD_PROFILING_ZONE_CALL_STACK_DEPTH` | `0`: no call stack | `0` to `62` frames | the frames of the call stack taken when a zone opens |
+| `profiling.zone_text_max_bytes` | `T3DD_PROFILING_ZONE_TEXT_MAX_BYTES` | `1024` bytes | `1` to `65534` bytes | the longest text `CpuZone::attach_text` attaches to a zone; a longer one is cut at the last character boundary before it |
+
+To see where each zone was opened from, build with a depth:
+
+```sh
+T3DD_PROFILING_ZONE_CALL_STACK_DEPTH=16 cargo build --profile profiling --features instrumentation
+```
+
+- **At its default, the call stack costs nothing**: a zone opens exactly as it does
+  without the setting, and nothing is read when it opens. Above `0`, taking the stack
+  costs far more than the zone itself, at every zone: take it for a capture that looks
+  for where a zone comes from, not for timing.
+- **`62` is the deepest stack the profiler's client keeps on every system.**
+- **A stack shows only where the client can walk one**: Windows on the desktop, Linux,
+  Android, Apple's systems and the BSDs. Elsewhere no stack is taken.
+- **The frames are named from the symbols the `profiling` profile keeps**, in the fast
+  mode of the client: a function inlined into another shows as the one it was inlined
+  into, and the names are decoded by the client's own demangler, made for C++.
+
+`t3dd_profiling::ZONE_CALL_STACK_DEPTH_BUILT` and `ZONE_TEXT_MAX_BYTES_BUILT` give the
+values a build was made with, or `None` without `instrumentation`.
+
 ## Good to know
 
 - **An instrumented build is a profiling build, not one to ship.** It keeps what it

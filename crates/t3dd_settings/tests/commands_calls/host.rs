@@ -26,7 +26,8 @@ use t3dd_settings::commands::{
 };
 use t3dd_settings::file::UserFilePlace;
 use t3dd_settings::{
-    CombinationError, FactView, SettingSetValue, SettingValue, Settings, SettingsBuilder,
+    CombinationError, DeclaredKey, FactView, KeyedSetting, SettingDecl, SettingSetDecl,
+    SettingSetValue, SettingValue, Settings, SettingsBuilder,
 };
 
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -266,6 +267,64 @@ pub const RIDGE_MODULE: ModuleName = ModuleName("ridge");
 /// The module of the settings of the tests.
 pub const CALLS_MODULE: ModuleName = ModuleName("calls");
 
+/// The weight of each lane, one per key of [`LANE_KINDS`]. Declared as derived, `lane.weight.*`;
+/// the host takes it renamed by [`LANE_SET`], the key in the middle of the name.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "lane.settings", version = 1, default)]
+#[settings(domain = "lane", group = none)]
+pub struct LaneSettings {
+    /// The weight of a lane.
+    #[reflect(range(1..=50), unit = "none")]
+    #[setting(default = 5, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player, keys = "lane_kinds")]
+    pub weight: KeyedSetting<u32>,
+}
+
+/// The set of keys of the lanes.
+pub const LANE_KINDS: &str = "lane_kinds";
+
+/// The module of the lanes.
+pub const LANE_MODULE: ModuleName = ModuleName("lane");
+
+/// The module that gives the fast lane its default.
+pub const SWIFT_MODULE: ModuleName = ModuleName("swift");
+
+/// Setting default (lane.fast.weight): the fast lane weighs more than the others.
+pub const FAST_LANE_WEIGHT: u32 = 9;
+
+/// The weight of the lanes, as a declaration by hand names it: the key in the middle
+/// (`lane.<kind>.weight`), as `frame.family.*.budget_permille` is.
+static LANE_WEIGHT: [SettingDecl; 1] = [SettingDecl {
+    name: "lane.*.weight",
+    ..LaneSettings::DECL.settings[0]
+}];
+
+/// The set of the lanes the host declares, a global one: its value is that of [`LaneSettings`].
+pub static LANE_SET: SettingSetDecl = SettingSetDecl {
+    settings: &LANE_WEIGHT,
+    ..*LaneSettings::DECL
+};
+
+/// The key of the lane `text`.
+pub fn lane_key(text: &str) -> t3dd_base::NameKey {
+    match t3dd_base::NameKey::new(text) {
+        Ok(key) => key,
+        Err(error) => panic!("{text} is a key: {error:?}"),
+    }
+}
+
+/// The keys of the lanes: `fast`, whose default the module `swift` gives, then `slow`, which
+/// takes the default of the declaration.
+pub fn lane_keys() -> [DeclaredKey; 2] {
+    [
+        DeclaredKey::with_default(
+            lane_key("fast"),
+            t3dd_settings::key_default!(SWIFT_MODULE, crate::host::FAST_LANE_WEIGHT),
+        ),
+        DeclaredKey::plain(lane_key("slow")),
+    ]
+}
+
 /// The file of the project.
 #[cfg(feature = "author-files")]
 pub const PROJECT_FILE: &str = "settings/project.toml";
@@ -479,6 +538,9 @@ pub struct Start {
     pub engine: Option<&'static str>,
     pub user_place: bool,
     pub user_file: Option<&'static str>,
+    /// Whether the host declares the lanes, a setting per key whose keys have defaults of
+    /// their own or not.
+    pub keyed: bool,
 }
 
 /// Where the profiles of the engine of the tests are read from.
@@ -503,6 +565,10 @@ impl Host {
         builder.add_set(DUO_MODULE, DuoSettings::DECL)?;
         builder.add_set(RISE_MODULE, RiseSettings::DECL)?;
         builder.add_set(RIDGE_MODULE, RidgeSettings::DECL)?;
+        if start.keyed {
+            builder.declare_keys(LANE_KINDS, &lane_keys());
+            builder.add_set(LANE_MODULE, &LANE_SET)?;
+        }
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.
         #[cfg(feature = "author-files")]
@@ -652,6 +718,7 @@ impl Host {
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.main,
+                hook: None,
             },
         );
         // Node S2 runs for the step the boundary played, never the next one.

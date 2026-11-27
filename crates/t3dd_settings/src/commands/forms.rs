@@ -195,7 +195,8 @@ pub struct Description {
     /// Its default on this host, or `"auto"` for a rule.
     #[reflect(trusted)]
     pub default: String,
-    /// Where the default comes from.
+    /// Where the default comes from: why the declaration gives it, or, for a key whose module
+    /// gives its default, the path of the constant that gives it.
     #[reflect(trusted)]
     pub default_origin: String,
     /// The facts and settings its rule reads, for a derived default.
@@ -237,6 +238,9 @@ pub struct Description {
     /// Its module.
     #[reflect(trusted)]
     pub module: String,
+    /// The module that gives this key its default; empty when the declaration gives it.
+    #[reflect(trusted)]
+    pub default_module: String,
     /// Whether its module is on.
     pub module_on: bool,
     /// The version that brought it.
