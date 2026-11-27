@@ -235,6 +235,22 @@ const LISTED_DEFAULT: u32 = machine_number(&bench_runner::LISTED);
 /// The default of `dev.bench.thermal_pressure_limit`, that of the machine side.
 const THERMAL_LIMIT_DEFAULT: u32 = machine_number(&bench_runner::THERMAL_LIMIT);
 
+/// The least `least` of a setting of the machine side of the benches, in 32 bits: its width
+/// checked at compile time, so that the conversion never cuts it.
+const fn machine_least(least: u64) -> u32 {
+    assert!(
+        least <= u32::MAX as u64,
+        "a least of the machine side of the benches holds in 32 bits"
+    );
+    least as u32
+}
+
+/// The least of `dev.bench.poll_seconds`, that of the machine side.
+const POLL_LEAST: u32 = machine_least(bench_runner::LEAST_POLL_SECONDS);
+
+/// The least of `dev.bench.listed_processes`, that of the machine side.
+const LISTED_LEAST: u32 = machine_least(bench_runner::LEAST_LISTED_PROCESSES);
+
 /// The default of `dev.conformity.threads`, the constant of the conformity check, in 32 bits:
 /// its width checked at compile time, so that the conversion never cuts it.
 const CONFORMITY_THREADS_DEFAULT: u32 = {
@@ -331,7 +347,7 @@ pub struct BenchSettings {
     pub wait_limit_seconds: u32,
 
     /// The pause between two looks at the load while waiting.
-    #[reflect(range(1..=u32::MAX), unit = "s")]
+    #[reflect(range(POLL_LEAST..=u32::MAX), unit = "s")]
     #[setting(default = POLL_DEFAULT, machine = none,
               origin = "reasoning: the pause of the former command of the bench (bench/shared/README.md)",
               sources = "project, session", writer = author)]
@@ -370,7 +386,7 @@ pub struct BenchSettings {
     pub tools: SettingList<String>,
 
     /// The busiest programs written in the conditions of a result.
-    #[reflect(range(1..=64), unit = "count(programs)")]
+    #[reflect(range(LISTED_LEAST..=u32::MAX), unit = "count(programs)")]
     #[setting(default = LISTED_DEFAULT, machine = none,
               origin = "reasoning: enough to name what kept the machine busy (bench/shared/README.md)",
               sources = "project, session", writer = author)]
@@ -893,6 +909,42 @@ mod tests {
             })
             .count();
         assert_eq!(named, ours, "the table names every setting of the tooling");
+        Ok(())
+    }
+
+    /// The least of a count of the machine side the tool takes is the one the benches take,
+    /// read there: the least accepted on both sides, the value below it refused on both.
+    #[test]
+    fn the_least_counts_of_the_machine_side_are_those_of_the_benches() -> crate::error::Result<()> {
+        let root = bare()?;
+        for (setting, key, least) in [
+            (
+                bench_runner::POLL,
+                BenchSettings::POLL_SECONDS,
+                bench_runner::LEAST_POLL_SECONDS,
+            ),
+            (
+                bench_runner::LISTED,
+                BenchSettings::LISTED_PROCESSES,
+                bench_runner::LEAST_LISTED_PROCESSES,
+            ),
+        ] {
+            for value in [Some(least), least.checked_sub(1)].into_iter().flatten() {
+                let text = value.to_string();
+                let lookup = |name: &str| Ok((name == setting.variable).then(|| text.clone()));
+                let bench_takes = bench_runner::MachineSettings::read(&lookup).is_ok();
+                let mut session = Session::new();
+                session.give(key, u32::try_from(value).ok());
+                let tool_takes = resolve(root.path(), &session).is_ok();
+                assert_eq!(tool_takes, bench_takes, "{} = {value}", setting.variable);
+                assert_eq!(
+                    bench_takes,
+                    value == least,
+                    "{} = {value}",
+                    setting.variable
+                );
+            }
+        }
         Ok(())
     }
 

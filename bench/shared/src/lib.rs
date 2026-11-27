@@ -274,8 +274,12 @@ const TRIAL_OUTPUT: &str = "trial.json";
 const FAILED_OUTPUT: &str = "failed.json";
 /// Where a result that could not be written is kept, in the raw folder of its run.
 const UNWRITTEN_OUTPUT: &str = "unwritten.json";
-/// The shortest pause between two looks at the load: a pause of none would spin.
-const LEAST_POLL_SECONDS: u64 = 1;
+/// The shortest pause between two looks at the load, [`POLL`]: a pause of none would spin.
+/// The build-time tool reads it as the least of the same setting.
+pub const LEAST_POLL_SECONDS: u64 = 1;
+/// The fewest busiest programs written in the conditions, [`LISTED`]: none, a result that
+/// lists no program. The build-time tool reads it as the least of the same setting.
+pub const LEAST_LISTED_PROCESSES: u64 = 0;
 
 /// A setting of the machine side: the variable a bench sets it by, its key among the settings
 /// of the build-time tool (`dev.bench.<key>`), the same setting, and its default, written once
@@ -510,7 +514,7 @@ impl MachineSettings {
             allow_compilers,
             compilers: list_setting(lookup, COMPILERS)?,
             tools: list_setting(lookup, TOOLS)?,
-            listed: usize::try_from(whole_of(LISTED, 0)?)
+            listed: usize::try_from(whole_of(LISTED, LEAST_LISTED_PROCESSES)?)
                 .map_err(|_| Stop::Usage(format!("{} is too large", LISTED.variable)))?,
             thermal_limit: whole_of(THERMAL_LIMIT, 0)?,
         })
