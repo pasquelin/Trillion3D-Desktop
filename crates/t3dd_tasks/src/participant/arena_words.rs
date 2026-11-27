@@ -123,7 +123,8 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 // The writes begin once the reader is about to read: more reads fall among
-                // them; the flag promises no overlap, and `read > 0` holds by the last read.
+                // them; the flag does not promise an overlap, and `read > 0` holds by the last
+                // read.
                 while !reading.load(Ordering::Acquire) {
                     std::thread::yield_now();
                 }

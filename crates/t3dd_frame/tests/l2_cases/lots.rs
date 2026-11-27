@@ -262,13 +262,12 @@ fn conductor_never_runs_the_probe() {
                 .iter()
                 .position(|counter| *counter == Counter::ProbesRun)
                 .map_or(0, |at| status.counters[at]);
-            assert!(reached || probes == 0, "the track played in real time");
+            // What is missing, said before any exit: the probe at the bound, or else the track.
+            assert!(probes > 0 || started.elapsed() < limit, "the probe ran, on the workers");
+            assert!(reached, "the track played in real time");
             if probes > 0 {
                 break;
             }
-            // At the bound, what is missing: the probe, or else the track.
-            assert!(started.elapsed() < limit, "the probe ran, on the workers");
-            assert!(reached, "the track played in real time");
         }
         // The conductor has no place of participant: it runs no task, the probe neither.
         let threads = rig.scheduler.thread_list();
