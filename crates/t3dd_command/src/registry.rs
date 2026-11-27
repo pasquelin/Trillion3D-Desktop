@@ -609,7 +609,11 @@ impl RegistryBuilder {
             .unwrap_or_else(|| Box::new(MemoryStorage::new()));
         // The folder of its checkpoints, its lock created held now, before any job, with the
         // attempts of `persist.lock_attempts`.
-        let checkpoint_token = format!("{:032x}", crate::persist::fresh_token());
+        let checkpoint_token = format!(
+            "{:0width$x}",
+            crate::persist::fresh_token(),
+            width = crate::jobs::FOLDER_TOKEN_DIGITS
+        );
         let checkpoint_folders = std::sync::Mutex::new(crate::jobs::CheckpointFolders::at_freeze(
             storage.as_ref(),
             &checkpoint_token,

@@ -718,11 +718,34 @@ impl CommandSettingsValues {
                 b::SEARCH_FIELD_WEIGHT_MOST,
             )
         });
-        float
+        let outside = float
             .into_iter()
             .chain(weights)
             .find(|(_, value, least, most)| !(least..=most).contains(&value))
-            .map(|(key, value, least, most)| out_of_range_text(key, value, least, most))
+            .map(|(key, value, least, most)| out_of_range_text(key, value, least, most));
+        if outside.is_some() {
+            return outside;
+        }
+        // The paths: a path too long, or not text, is refused here, never left empty in its
+        // cell.
+        [
+            ("persist.backup_dir", &self.persist_backup_dir),
+            ("job.checkpoint_dir", &self.job_checkpoint_dir),
+            ("session.calls_file", &self.session_calls_file),
+        ]
+        .into_iter()
+        .find_map(|(key, path)| {
+            let path = path.as_deref()?;
+            Some(match PathRefusal::of(path)? {
+                PathRefusal::TooLong => format!(
+                    "`{key}` holds {} bytes, a path setting at most {PATH_SETTING_MAX_BYTES}",
+                    path.as_os_str().len()
+                ),
+                PathRefusal::NotText => format!(
+                    "`{key}` is not text: the settings, the files and the messages of the engine are UTF-8"
+                ),
+            })
+        })
     }
 }
 
@@ -906,7 +929,8 @@ impl PathCell {
             stamp: AtomicU64::new(0),
             words: (0..PATH_CELL_WORDS).map(|_| AtomicU64::new(0)).collect(),
         };
-        // A path refused leaves the cell empty: the declaration refused it before.
+        // A path refused leaves the cell empty: the declaration, or the freeze of the
+        // registry, refused it before (`CommandSettingsValues::out_of_range`).
         let _refused = cell.write(path);
         cell
     }
@@ -1367,12 +1391,37 @@ mod tests {
             high.out_of_range()
                 .is_some_and(|text| text.contains("persist.backups_kept"))
         );
-        let mut weight = values;
+        let mut weight = values.clone();
         weight.search.field_weights[1] = -1.0;
         assert!(
             weight
                 .out_of_range()
                 .is_some_and(|text| text.contains("command.search.field_weights"))
         );
+        // A path past its cell is refused with its key and the most a cell holds, never left
+        // empty.
+        let mut long = values.clone();
+        long.job_checkpoint_dir = Some(PathBuf::from("x".repeat(PATH_SETTING_MAX_BYTES + 1)));
+        assert_eq!(
+            long.out_of_range(),
+            Some(format!(
+                "`job.checkpoint_dir` holds {} bytes, a path setting at most {PATH_SETTING_MAX_BYTES}",
+                PATH_SETTING_MAX_BYTES + 1
+            ))
+        );
+        let mut longest = values.clone();
+        longest.session_calls_file = Some(PathBuf::from("x".repeat(PATH_SETTING_MAX_BYTES)));
+        assert_eq!(longest.out_of_range(), None);
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let mut bytes = values;
+            bytes.persist_backup_dir = Some(PathBuf::from(std::ffi::OsStr::from_bytes(&[0xff])));
+            assert!(
+                bytes
+                    .out_of_range()
+                    .is_some_and(|text| text.starts_with("`persist.backup_dir` is not text"))
+            );
+        }
     }
 }

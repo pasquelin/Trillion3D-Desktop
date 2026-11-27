@@ -417,7 +417,9 @@ impl Host {
         let commands = commands.freeze()?;
         let jobs = Arc::new(Jobs::default());
         commands.set_runner(Box::new(SharedJobs(Arc::clone(&jobs))));
-        let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
+        let limits = PlayLimits::with_rules(
+            core::num::NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
+        );
         let main = commands
             .open_track(MAIN_TRACK, &limits)
             .ok_or("the main track opens")?;

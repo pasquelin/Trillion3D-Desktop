@@ -579,6 +579,12 @@ pub(crate) static DIRECTORY: &[KnownModule] = &[
 
 pub(crate) const STEPS_PER_SECOND: u32 = 120;
 pub(crate) const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
+/// The same rate, never zero.
+pub(crate) const STEPS_NONZERO: core::num::NonZeroU32 =
+    match core::num::NonZeroU32::new(STEPS_PER_SECOND) {
+        Some(rate) => rate,
+        None => panic!("a rate of steps is at least one a second"),
+    };
 pub(crate) const MAIN: TrackId = TrackId::from_raw(0);
 
 pub(crate) fn host(caller_may_wait: bool) -> HostFacts {
@@ -650,7 +656,7 @@ impl Track {
         registry: &Registry,
         id: TrackId,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
+        let limits = PlayLimits::with_rules(STEPS_NONZERO);
         let commands = registry.open_track(id, &limits).ok_or("a track opens")?;
         Ok(Self {
             id,

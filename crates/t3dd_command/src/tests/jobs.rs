@@ -90,6 +90,83 @@ fn job_pause_resume_keeps_progress() -> Outcome {
     Ok(())
 }
 
+/// The events of `job.paused` and `job.resumed` of a registry, by topic, as they come.
+struct PauseEvents {
+    topics: [crate::events::TopicId; 2],
+    sorter: crate::events::EventSorter,
+}
+
+impl PauseEvents {
+    fn of(registry: &Registry) -> Result<Self, Box<dyn std::error::Error>> {
+        let topics = [
+            registry.topic("job.paused").ok_or("job.paused")?,
+            registry.topic("job.resumed").ok_or("job.resumed")?,
+        ];
+        registry
+            .subscribe(crate::ids::SourceId::live(1), &topics)
+            .ok_or("subscribed")?;
+        let sorter = registry.event_sorter().ok_or("a sorter")?;
+        Ok(Self { topics, sorter })
+    }
+
+    /// How many of each were said so far: paused, then resumed.
+    fn counts(&mut self, registry: &Registry) -> (usize, usize) {
+        registry.sort_events(&mut self.sorter);
+        let events = registry.read_events(&self.topics, 0, 16).events;
+        let count = |topic: crate::events::TopicId| {
+            events.iter().filter(|event| event.topic == topic.0).count()
+        };
+        (count(self.topics[0]), count(self.topics[1]))
+    }
+}
+
+#[test]
+fn a_late_wake_never_says_a_pause_twice() -> Outcome {
+    let registry = registry()?;
+    let runner = shared_runner(&registry);
+    let mut events = PauseEvents::of(&registry)?;
+    let job = start(&registry)?;
+    runner.run_once(&registry);
+    // Paused, resumed, paused again: the job keeps its task aside, paused.
+    registry.pause_job(job)?;
+    runner.run_once(&registry);
+    registry.resume_job(job)?;
+    registry.pause_job(job)?;
+    runner.run_once(&registry);
+    assert_eq!(events.counts(&registry), (2, 1));
+    // A wake that came late (a sleeper of before the pause, an operation of storage): it
+    // takes the task up, the step sees the pause and keeps it aside again, said once.
+    assert!(registry.wake_job(job));
+    runner.run_once(&registry);
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Paused)
+    );
+    assert_eq!(events.counts(&registry), (2, 1));
+    Ok(())
+}
+
+#[test]
+fn a_resume_while_a_late_wake_holds_the_task_is_said() -> Outcome {
+    let registry = registry()?;
+    let runner = shared_runner(&registry);
+    let mut events = PauseEvents::of(&registry)?;
+    let job = start(&registry)?;
+    runner.run_once(&registry);
+    registry.pause_job(job)?;
+    runner.run_once(&registry);
+    assert_eq!(events.counts(&registry), (1, 0));
+    // The wake takes the task up before the resume, which finds nothing aside: the step
+    // that runs it says the job runs again, once, and the job runs to its end.
+    assert!(registry.wake_job(job));
+    registry.resume_job(job)?;
+    while runner.run_once(&registry) > 0 {}
+    assert_eq!(events.counts(&registry), (1, 1));
+    let info = registry.job_info(job).ok_or("kept")?;
+    assert_eq!((info.state, info.stage), (JobState::Finished, 3));
+    Ok(())
+}
+
 #[test]
 fn job_resumes_from_checkpoint() -> Outcome {
     let registry = registry()?;
@@ -103,6 +180,25 @@ fn job_resumes_from_checkpoint() -> Outcome {
     assert_eq!(checkpoints.len(), 1);
     assert_eq!(checkpoints[0].stage, 2);
     assert!(!checkpoints[0].stale);
+    // The form written, byte for byte: its folder named by 32 hexadecimal digits, its header
+    // ended by an empty line, what follows it the state.
+    let relative = &checkpoints[0].path.relative;
+    let token = relative.split('/').next().ok_or("a folder")?;
+    assert_eq!(token.len(), 32, "{relative}");
+    assert!(token.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let written = StorageCalls::immediate(registry.storage())
+        .read(&checkpoints[0].path)
+        .map_err(|error| error.cause)?;
+    let header = format!(
+        "t3dd.job-checkpoint.v1\ncommand\tdemo.run\ncatalog\t{}\nproject\t{:016x}\nstage\t2\nargs\t{{}}\n\n",
+        registry.fingerprint(),
+        host(true).project_fingerprint
+    );
+    assert!(
+        written.starts_with(header.as_bytes()),
+        "{}",
+        String::from_utf8_lossy(&written)
+    );
     let mut source = interface();
     let args = format!("{{\"id\":\"{}\"}}", checkpoints[0].path.relative);
     let resumed = registry

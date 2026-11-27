@@ -656,7 +656,7 @@ fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
 #[test]
 fn refused_by_quota_may_be_sent_again() -> Outcome {
     use crate::play::Admission;
-    let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
     let mut table = PlayerTable::new(&limits)?;
     let player = table.add(true).unwrap_or(PlayerId::WORLD);
     let stamp = |seq| crate::play::PlayStamp {
@@ -689,7 +689,7 @@ fn refused_by_quota_may_be_sent_again() -> Outcome {
 
 #[test]
 fn player_table_out_of_its_range_refused() {
-    let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
     // Under or past its range, refused with it, never brought back into it.
     for (limits, said) in [
         (
@@ -698,6 +698,13 @@ fn player_table_out_of_its_range_refused() {
                 ..limits
             },
             "`command.play.seq_sources_per_player` is 0, out of its range: 1 to 64",
+        ),
+        (
+            PlayLimits {
+                seq_sources_per_player: crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_MOST + 1,
+                ..limits
+            },
+            "`command.play.seq_sources_per_player` is 65, out of its range: 1 to 64",
         ),
         (
             PlayLimits {

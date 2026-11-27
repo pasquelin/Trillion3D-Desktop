@@ -4,6 +4,8 @@
 //! player, and the order of node 1. Everything here is reserved when a track or a world is
 //! born and written without allocation afterwards.
 
+use core::num::NonZeroU32;
+
 use t3dd_base::{
     MS_PER_SECOND, NS_PER_MS, NameKey, PlayerId, Rate, RationalTime, StableId, TickIndex, Timecode,
     TimecodeFormat, TrackId,
@@ -240,14 +242,10 @@ pub const PLAY_LOG_CAPACITY_MOST: u32 = 1_048_576;
 
 impl PlayLimits {
     /// The rules of the settings: `max_per_tick` = ⌈max_per_second ÷ steps per second⌉, at
-    /// least 1; the table of dated actions = that × players × steps in the lead.
-    ///
-    /// # Panics
-    ///
-    /// When `steps_per_second` is 0: a rate of steps is at least one a second
-    /// (`frame.sim.rate_hz`), and a host of no step is refused when its registry is built.
-    pub fn with_rules(steps_per_second: u32) -> Self {
-        let rate = u64::from(steps_per_second);
+    /// least 1; the table of dated actions = that × players × steps in the lead. A rate of
+    /// steps is at least one a second (`frame.sim.rate_hz`): its type says it.
+    pub fn with_rules(steps_per_second: NonZeroU32) -> Self {
+        let rate = u64::from(steps_per_second.get());
         let max_per_tick = u32::try_from(
             u64::from(defaults::PLAY_MAX_PER_SECOND)
                 .div_ceil(rate)
@@ -266,6 +264,44 @@ impl PlayLimits {
                 .unwrap_or(PLAY_PENDING_CAPACITY_MOST),
             seq_sources_per_player: defaults::PLAY_SEQ_SOURCES_PER_PLAYER,
         }
+    }
+
+    /// The first limit out of its range, said with its setting and its range: the limits a
+    /// table of players or the tables of a track are sized with (`command.play.max_per_tick`,
+    /// `max_players`, `pending_capacity`, `seq_sources_per_player`). Run where those tables
+    /// are reserved, when a world or a track is born, never at a boundary.
+    pub fn out_of_range(&self) -> Option<String> {
+        [
+            (
+                "command.play.max_per_tick",
+                self.max_per_tick,
+                PLAY_MAX_PER_TICK_LEAST,
+                PLAY_MAX_PER_TICK_MOST,
+            ),
+            (
+                "command.play.max_players",
+                self.max_players,
+                PLAY_MAX_PLAYERS_LEAST,
+                PLAY_MAX_PLAYERS_MOST,
+            ),
+            (
+                "command.play.pending_capacity",
+                self.pending_capacity,
+                PLAY_PENDING_CAPACITY_LEAST,
+                PLAY_PENDING_CAPACITY_MOST,
+            ),
+            (
+                "command.play.seq_sources_per_player",
+                self.seq_sources_per_player,
+                PLAY_SEQ_SOURCES_PER_PLAYER_LEAST,
+                PLAY_SEQ_SOURCES_PER_PLAYER_MOST,
+            ),
+        ]
+        .into_iter()
+        .find(|(_, value, least, most)| !(least..=most).contains(&value))
+        .map(|(key, value, least, most)| {
+            crate::settings::out_of_range_text(key, value, least, most)
+        })
     }
 
     /// The most steps ahead an action may aim, for a step of `step_ns`.
@@ -396,30 +432,16 @@ pub enum Admission {
 
 impl PlayerTable {
     /// A table of `limits.max_players` players, every place reserved now, each with
-    /// `limits.seq_sources_per_player` windows. Either out of its range is refused with
-    /// `command.invalid_arguments` and the range, never brought back into it: the limits of
-    /// a world come checked by the registry of settings, code without one may hand any.
+    /// `limits.seq_sources_per_player` windows. A limit out of its range
+    /// (`PlayLimits::out_of_range`) is refused with `command.invalid_arguments` and the range,
+    /// never brought back into it: the limits of a world come checked by the registry of
+    /// settings, code without one may hand any.
     pub fn new(limits: &PlayLimits) -> Result<Self, CommandError> {
-        for (key, value, least, most) in [
-            (
-                "command.play.max_players",
-                limits.max_players,
-                PLAY_MAX_PLAYERS_LEAST,
-                PLAY_MAX_PLAYERS_MOST,
-            ),
-            (
-                "command.play.seq_sources_per_player",
-                limits.seq_sources_per_player,
-                PLAY_SEQ_SOURCES_PER_PLAYER_LEAST,
-                PLAY_SEQ_SOURCES_PER_PLAYER_MOST,
-            ),
-        ] {
-            if !(least..=most).contains(&value) {
-                return Err(crate::error::built(
-                    crate::codes::INVALID_ARGUMENTS,
-                    crate::settings::out_of_range_text(key, value, least, most),
-                ));
-            }
+        if let Some(outside) = limits.out_of_range() {
+            return Err(crate::error::built(
+                crate::codes::INVALID_ARGUMENTS,
+                outside,
+            ));
         }
         let capacity = usize::try_from(limits.max_players).unwrap_or(usize::MAX);
         let per = usize::try_from(limits.seq_sources_per_player).unwrap_or(usize::MAX);
@@ -744,18 +766,23 @@ mod tests {
         assert_eq!(size_of::<PlayStamp>(), 48);
     }
 
+    /// A rate of steps of the tests.
+    fn rate(hz: u32) -> NonZeroU32 {
+        NonZeroU32::new(hz).unwrap_or(NonZeroU32::MIN)
+    }
+
     #[test]
     fn limits_follow_their_rules() {
-        let limits = PlayLimits::with_rules(120);
+        let limits = PlayLimits::with_rules(rate(120));
         assert_eq!(limits.max_per_tick, 5);
         assert_eq!(limits.pending_capacity, 5 * 64 * 30);
-        assert_eq!(PlayLimits::with_rules(60).max_per_tick, 10);
+        assert_eq!(PlayLimits::with_rules(rate(60)).max_per_tick, 10);
         assert_eq!(limits.max_lead_steps(8_333_333), 30);
     }
 
     #[test]
     fn play_duplicates_apply_once() -> Result<(), CommandError> {
-        let mut table = PlayerTable::new(&PlayLimits::with_rules(120))?;
+        let mut table = PlayerTable::new(&PlayLimits::with_rules(rate(120)))?;
         let player = table.add(true);
         assert_eq!(player, Some(PlayerId::FIRST_LOCAL));
         let tick = TickIndex(1);
@@ -775,7 +802,7 @@ mod tests {
 
     #[test]
     fn play_rate_limited_per_player() -> Result<(), CommandError> {
-        let mut table = PlayerTable::new(&PlayLimits::with_rules(120))?;
+        let mut table = PlayerTable::new(&PlayLimits::with_rules(rate(120)))?;
         table.add(true);
         table.add(true);
         let tick = TickIndex(4);
@@ -803,7 +830,7 @@ mod tests {
 
     #[test]
     fn play_source_places_freed_at_end() -> Result<(), CommandError> {
-        let limits = PlayLimits::with_rules(120);
+        let limits = PlayLimits::with_rules(rate(120));
         let mut table = PlayerTable::new(&limits)?;
         table.add(true);
         let tick = TickIndex(1);
@@ -825,7 +852,7 @@ mod tests {
 
     #[test]
     fn removed_player_is_unknown_and_copy_allocates_nothing() -> Result<(), CommandError> {
-        let limits = PlayLimits::with_rules(120);
+        let limits = PlayLimits::with_rules(rate(120));
         let mut table = PlayerTable::new(&limits)?;
         let Some(player) = table.add(true) else {
             panic!("a table of 64 takes a player");

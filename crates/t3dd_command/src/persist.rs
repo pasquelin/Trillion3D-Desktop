@@ -157,6 +157,25 @@ pub struct StorageError {
     pub waiting: bool,
 }
 
+/// `attempts`, a number of files made aside to create a lock, within the range of
+/// `persist.lock_attempts`; outside it, the refusal of `create_locked` on `path`, the range
+/// said. Checked when a lock file is created, never on the path of a call.
+pub(crate) fn lock_attempts_checked(path: &StoragePath, attempts: u32) -> Result<(), StorageError> {
+    use crate::settings::bounds::{PERSIST_LOCK_ATTEMPTS_LEAST, PERSIST_LOCK_ATTEMPTS_MOST};
+    if (PERSIST_LOCK_ATTEMPTS_LEAST..=PERSIST_LOCK_ATTEMPTS_MOST).contains(&attempts) {
+        return Ok(());
+    }
+    Err(StorageError::failed(
+        path,
+        crate::settings::out_of_range_text(
+            "persist.lock_attempts",
+            attempts,
+            PERSIST_LOCK_ATTEMPTS_LEAST,
+            PERSIST_LOCK_ATTEMPTS_MOST,
+        ),
+    ))
+}
+
 impl StorageError {
     /// A failure on `path`, for `cause`.
     fn failed(path: &StoragePath, cause: String) -> Self {
@@ -324,9 +343,10 @@ pub trait StorageBackend: Send + Sync {
     /// Creates the empty file `path` already held by the lock it gives back: there is no
     /// instant when it exists without being held (made aside, locked, then renamed onto its
     /// name). An error when it exists already. Never waits. A file made aside that another
-    /// writer takes first is made again, at most `attempts` times and at least once
-    /// (`persist.lock_attempts`, which the registry reads at the moment of the lock); a
-    /// backend that makes nothing aside has no use for it.
+    /// writer takes first is made again, at most `attempts` times (`persist.lock_attempts`,
+    /// which the registry reads at the moment of the lock); `attempts` out of the range of
+    /// that setting is refused, with the range (`lock_attempts_checked`), whether the
+    /// backend makes files aside or not.
     fn create_locked(&self, path: &StoragePath, attempts: u32)
     -> Result<StorageLock, StorageError>;
     /// The names of the resume records this process knows, kept once listed: `pending/`
@@ -2279,8 +2299,9 @@ impl StorageBackend for MemoryStorage {
     fn create_locked(
         &self,
         path: &StoragePath,
-        _attempts: u32,
+        attempts: u32,
     ) -> Result<StorageLock, StorageError> {
+        lock_attempts_checked(path, attempts)?;
         // The file and its lock in one hold of the files: never seen unheld: nothing made
         // aside, nothing to attempt again.
         let mut files = self.files.lock().map_err(|_| Self::poisoned(path))?;
@@ -2324,6 +2345,7 @@ mod native {
     use super::{
         PendingNames, StorageAnswer, StorageBackend, StorageError, StorageLock, StorageOp,
         StoragePath, StorageResult, StorageRoot, StorageStart, StorageTicket, StorageWake,
+        lock_attempts_checked,
     };
 
     /// The files of the native platforms, each root at a folder given by the host.
@@ -2381,21 +2403,34 @@ mod native {
         _file: File,
     }
 
-    /// Runs `make` until what it makes is held, at most `attempts` times and at least once
-    /// (`persist.lock_attempts`): a try another writer won (`Ok(Err(..))`) is made again, and
-    /// the refusal of the last one is given back; any other failure stops at once.
+    /// What one attempt to hold a file made aside gave.
+    pub(super) enum Aside<T> {
+        /// Made and held.
+        Held(T),
+        /// Taken first by another writer: drawn again, while attempts are left; the last
+        /// one says why.
+        Lost(StorageError),
+    }
+
+    /// Runs `make` until what it makes is held, at most `attempts` times, at least one
+    /// (`persist.lock_attempts`, checked before): an attempt another writer won is made
+    /// again, and the refusal of the last one is given back; any other failure stops at
+    /// once.
     pub(super) fn held_within<T>(
         attempts: u32,
-        mut make: impl FnMut() -> Result<Result<T, StorageError>, StorageError>,
+        mut make: impl FnMut() -> Result<Aside<T>, StorageError>,
     ) -> Result<T, StorageError> {
         let mut made = make()?;
         for _ in 1..attempts {
-            if made.is_ok() {
+            if let Aside::Held(_) = made {
                 break;
             }
             made = make()?;
         }
-        made
+        match made {
+            Aside::Held(held) => Ok(held),
+            Aside::Lost(lost) => Err(lost),
+        }
     }
 
     impl StorageBackend for NativeFiles {
@@ -2436,6 +2471,7 @@ mod native {
             path: &StoragePath,
             attempts: u32,
         ) -> Result<StorageLock, StorageError> {
+            lock_attempts_checked(path, attempts)?;
             let real = self.path(path)?;
             make_parent(&real)?;
             // Made aside under a name no one else draws, locked, then renamed onto its
@@ -2454,8 +2490,8 @@ mod native {
                     .open(&aside)
                     .map_err(|failure| error(&aside, &failure))?;
                 match file.try_lock() {
-                    Ok(()) => Ok(Ok((aside, file))),
-                    Err(std::fs::TryLockError::WouldBlock) => Ok(Err(error(
+                    Ok(()) => Ok(Aside::Held((aside, file))),
+                    Err(std::fs::TryLockError::WouldBlock) => Ok(Aside::Lost(error(
                         &aside,
                         &std::io::Error::from(std::io::ErrorKind::WouldBlock),
                     ))),
@@ -3646,9 +3682,9 @@ mod tests {
             let held = super::native::held_within(attempts, || {
                 tries += 1;
                 Ok(if tries > taken {
-                    Ok(tries)
+                    super::native::Aside::Held(tries)
                 } else {
-                    Err(StorageError::failed(&aside, "taken".to_owned()))
+                    super::native::Aside::Lost(StorageError::failed(&aside, "taken".to_owned()))
                 })
             });
             (held.ok(), tries)
@@ -3656,9 +3692,20 @@ mod tests {
         // Three taken: four attempts hold the fourth file, three give up after the third.
         assert_eq!(made(3, 4), (Some(4), 4));
         assert_eq!(made(3, 3), (None, 3));
-        // Held at once: one attempt, whatever the setting; and always at least one.
+        // Held at once: one attempt, whatever the setting.
         assert_eq!(made(0, 64), (Some(1), 1));
-        assert_eq!(made(0, 0), (Some(1), 1));
+        // Out of the range of the setting, the lock is refused with it, nothing made.
+        let lock = path("held.lock")?;
+        let native = NativeFiles::new(Vec::new());
+        let memory = MemoryStorage::new();
+        for attempts in [0, crate::settings::bounds::PERSIST_LOCK_ATTEMPTS_MOST + 1] {
+            let said = format!("`persist.lock_attempts` is {attempts}, out of its range: 1 to 64");
+            for backend in [&native as &dyn StorageBackend, &memory] {
+                let refused = backend.create_locked(&lock, attempts).err();
+                assert_eq!(refused.map(|error| error.cause), Some(said.clone()));
+            }
+        }
+        assert!(memory.create_locked(&lock, 1).is_ok());
         Ok(())
     }
 

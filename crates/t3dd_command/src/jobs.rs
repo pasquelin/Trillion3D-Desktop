@@ -755,10 +755,11 @@ fn folder_lock_path(token: &str) -> Result<StoragePath, CommandError> {
 
 /// Fixed (format): the hexadecimal digits of the token of a folder of checkpoints, a number
 /// of 128 bits written whole, two digits per byte.
-const FOLDER_TOKEN_DIGITS: usize = 2 * size_of::<u128>();
+pub(crate) const FOLDER_TOKEN_DIGITS: usize = 2 * size_of::<u128>();
 
-/// Fixed (format): what ends the header of a checkpoint, before its state.
-const CHECKPOINT_HEADER_END: &[u8] = b"\n\n";
+/// Fixed (format): what ends the header of a checkpoint, before its state: the end of its
+/// last line, then an empty line.
+const CHECKPOINT_HEADER_END: &str = "\n\n";
 
 /// Whether `token` is the token of a folder: `FOLDER_TOKEN_DIGITS` hexadecimal digits.
 fn is_folder_token(token: &str) -> bool {
@@ -1201,10 +1202,16 @@ impl Registry {
             return self.close_job(slot, task, JobState::Cancelled);
         }
         if slot.pause.load(Ordering::Acquire) {
-            slot.state.store(JobState::Paused as u8, Ordering::Release);
-            self.job_paused_or_resumed(CoreTopic::JobPaused, &task.control);
+            // One atomic change of state: a wake that came late takes up a job paused
+            // already, which says `job.paused` once.
+            if slot.state.swap(JobState::Paused as u8, Ordering::AcqRel) != JobState::Paused as u8 {
+                self.job_paused_or_resumed(CoreTopic::JobPaused, &task.control);
+            }
             return self.park(slot, task, true);
         }
+        // A job paused that runs again, whoever took it up (a resume, or a wake that came
+        // between the pause and the resume): `job.resumed` once, by the change of state.
+        self.resumed(slot, &task.control);
         let (Some(args), Some(mut result)) =
             (task.envelope.args.take(), task.envelope.result.take())
         else {
@@ -1410,8 +1417,7 @@ impl Registry {
             && let Some(task) = slot.parked.pop()
         {
             if resumed {
-                slot.state.store(JobState::Running as u8, Ordering::Release);
-                self.job_paused_or_resumed(CoreTopic::JobResumed, &task.control);
+                self.resumed(slot, &task.control);
             }
             return JobPoll::Continue(task);
         }
@@ -1692,15 +1698,29 @@ impl Registry {
         let slot = self.jobs.slot(id).ok_or_else(unknown_job)?;
         slot.pause.store(false, Ordering::Release);
         if let Some(task) = slot.parked.pop() {
-            let paused =
-                JobState::from_word(slot.state.load(Ordering::Acquire)) == JobState::Paused;
-            slot.state.store(JobState::Running as u8, Ordering::Release);
-            if paused {
-                self.job_paused_or_resumed(CoreTopic::JobResumed, &task.control);
-            }
+            self.resumed(slot, &task.control);
             self.spawn_or_fail(slot, task);
         }
         Ok(JobState::from_word(slot.state.load(Ordering::Acquire)))
+    }
+
+    /// A job paused runs again: its state goes from `Paused` to `Running` by one atomic
+    /// operation, and `job.resumed` is said only by the one that changed it. Acquire and
+    /// release, as every change of the state of a place: a reader of the state sees what was
+    /// written before it.
+    fn resumed(&self, slot: &JobSlot, control: &JobControl) {
+        if slot
+            .state
+            .compare_exchange(
+                JobState::Paused as u8,
+                JobState::Running as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+        {
+            self.job_paused_or_resumed(CoreTopic::JobResumed, control);
+        }
     }
 
     /// `job.paused {job}` or `job.resumed {job}`, under the call that started the job, on
@@ -2183,7 +2203,7 @@ impl Registry {
             .get_or_insert_with(|| t3dd_base::UtcClock::now().0.max(0));
         let path = self.checkpoint_path(control.id, born)?;
         let mut bytes = format!(
-            "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:016x}\nstage\t{stage}\nargs\t{}\n\n",
+            "{CHECKPOINT_FORMAT}\ncommand\t{}\ncatalog\t{}\nproject\t{:016x}\nstage\t{stage}\nargs\t{}{CHECKPOINT_HEADER_END}",
             command.name,
             self.fingerprint(),
             self.host.project_fingerprint,
@@ -2377,7 +2397,7 @@ impl Registry {
     ) -> Option<(Checkpoint, String, Vec<u8>)> {
         let split = bytes
             .windows(CHECKPOINT_HEADER_END.len())
-            .position(|pair| pair == CHECKPOINT_HEADER_END)?;
+            .position(|pair| pair == CHECKPOINT_HEADER_END.as_bytes())?;
         let header = String::from_utf8_lossy(&bytes[..split]);
         let mut lines = header.lines();
         if lines.next() != Some(CHECKPOINT_FORMAT) {
