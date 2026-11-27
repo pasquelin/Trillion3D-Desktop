@@ -772,7 +772,7 @@ n'est appelé au milieu de l'application : rien ne peut y voir un état partiel 
 `etude-debug.md` §4, point 5). Un inspecteur, un abonnement `component.changed`, une vue de
 débogage lisent les changements **sans devenir des lecteurs du jeu** : un observateur garde son
 propre curseur (une version), lit les marques de ligne et le journal de structure au nœud de
-lecture de la frontière (`StorageReadView`, §3.16), en partagé, et n'écrit **rien** — ni marque, ni
+lecture de la frontière (par la part du stockage, §3.16 et amendement 26 point 1), en partagé, et n'écrit **rien** — ni marque, ni
 version de type, ni curseur d'un système. Il ne réveille aucun système, n'en endort aucun, et ne
 change ni l'ordre ni le découpage ; il ne force pas non plus le suivi par ligne d'un type suivi par
 bloc (il voit alors les blocs changés, ce que `component.describe` dit). Test
@@ -1852,9 +1852,10 @@ par `commandes.md` dans `t3dd_command` (la crate des commandes ne dépend pas du
   le nœud 1 de la frontière, l'une après l'autre ;
 - **la vue du nœud de lecture implémente `WorldRead`.** Le nœud 2 de la frontière (« lectures
   de la frontière », construit par `t3dd_frame`) tient une `StorageShare`, prise à la liaison
-  de son graphe (§3.9) ; dans chaque tâche, il bâtit dessus une `StorageReadView`, qui emprunte
+  de son graphe (§3.9) ; dans chaque tâche, il lit par elle (amendement 26 point 1 : la part implémente
+  `WorldRead`, sans type de vue entre les deux), qui emprunte
   en partagé, à la demande et sans attente, les magasins et ressources que la lecture touche, et
-  les rend à sa fin. Son `as_any` rend la vue elle-même, dont les méthodes de lecture
+  les rend à sa fin. Son `as_any` rend la part elle-même, dont les méthodes de lecture
   (`entity.get`, `component.get`, `world.*` en lecture) sont celles de `World` en lecture.
   Plusieurs lectures tournent ainsi **en parallèle**, sans `&World` partagé entre tâches ;
 - **l'accès à une ressource passe par une fermeture** (`with_resource`, `with_resource_mut`), et
@@ -2844,9 +2845,9 @@ pub fn trim_nodes(world: WorldId) -> TrimNodes;   // compiled without the world 
 impl t3dd_settings::SettingsPublisher for World { /* step 1c: field_mut writes, type version, old texts moved out */ }
 impl t3dd_command::WorldRead for World { /* with_resource, as_any (&World) */ }
 impl t3dd_command::WorldAccess for World { /* with_resource_mut, as_any_mut (&mut World) */ }
-/// What the boundary read node builds on its StorageShare, inside one task: shared, checked borrows.
-pub struct StorageReadView<'s> { /* &'s StorageShare, borrows taken on demand, released at drop */ }
-impl t3dd_command::WorldRead for StorageReadView<'_> { /* with_resource, as_any (the view) */ }
+/// What the boundary read node reads through, inside its tasks: shared, checked borrows, never waits
+/// (amendment 26 point 1: the share itself, no view type between).
+impl t3dd_command::WorldRead for StorageShare { /* with_resource, as_any (the share) */ }
 /// The table of boundary reads of a track (commandes.md), kept as a resource of its world.
 pub struct BoundaryReadsResource(pub t3dd_command::BoundaryReads);
 pub enum EcsError { Stale, Reserved, ShareInStep, BindingOpen, NoComponent, UnknownType, ModuleAbsent { module: &'static str }, Reflect(ReflectError),
@@ -2869,7 +2870,7 @@ impl StorageBinding { pub fn share(&mut self) -> StorageShare; }   // one per no
 // `binding.downcast_mut::<StorageBinding>()`, compares its WorldId to the one given at compile time, else BindError { code: ecs.bind_wrong_value }
 impl StorageShare {
     pub fn read_store(&self, key: ComponentKey) -> Result<StoreRead<'_>, EcsError>;   // checked, never waits
-    pub fn with_resource(&self, id: std::any::TypeId, f: &mut dyn FnMut(&dyn std::any::Any)) -> bool;
+    // a resource is read through `WorldRead` (above): no second method of the same signature
 }
 pub trait ErasedStore: std::any::Any + Send + Sync {
     fn replay(&mut self, moves: &StoreMoves, lanes: &DeferredLanes);   // a store node, exclusive on this store
@@ -5601,7 +5602,7 @@ Réglages ajoutés au §9 (`machine = none`, portée moteur, projet) :
 
 | # | Ce qui change | Où |
 |:--:|---------------|----|
-| 1 | (arrêt de l'auteur de `frame-L3`, point 2) **la part du stockage implémente `WorldRead`** : `impl t3dd_command::WorldRead for StorageShare` (`with_resource` par les cellules de la part, emprunt partagé contrôlé, rendu à la fin de la fermeture ; `as_any` rend la part), à côté de l'implémentation de `World` (`src/resource/access.rs`). `StorageReadView` n'est plus écrite : pendant le nœud 2 de la frontière rien n'écrit (le nœud 1 le précède, les systèmes le suivent), une vue qui garderait ses emprunts n'a rien à protéger et demanderait un rangement de gardes. `ecs-L8` écrit sur la part les lectures que ses commandes appellent (`entity.get`, `component.get`, `world.*` en lecture), par `as_any` vers `World` ou vers `StorageShare`. Lot : `ecs-L8a` (neuf), avant `frame-L3b` ; il ne dépend que d'`ecs-L6a` (fusionné) | §3.16, §4, §14 |
+| 1 | (arrêt de l'auteur de `frame-L3`, point 2) **la part du stockage implémente `WorldRead`** : `impl t3dd_command::WorldRead for StorageShare` (`with_resource` par les cellules de la part, emprunt partagé contrôlé, rendu à la fin de la fermeture ; `as_any` rend la part), à côté de l'implémentation de `World` (`src/resource/access.rs`). `StorageReadView` n'est plus écrite : pendant le nœud 2 de la frontière rien n'écrit (le nœud 1 le précède, les systèmes le suivent), une vue qui garderait ses emprunts n'a rien à protéger et demanderait un rangement de gardes. `ecs-L8` écrit sur la part les lectures que ses commandes appellent (`entity.get`, `component.get`, `world.*` en lecture), par `as_any` vers `World` ou vers `StorageShare`. Lot : `ecs-L8a` (neuf), avant `frame-L3b` ; il ne dépend que d'`ecs-L6a` (fusionné) **Précision (relecture complète d'`ecs-L8a`, 2026-11-27)** : la méthode propre `StorageShare::with_resource`, de même signature et que personne n'appelle, part : une ressource se lit par `WorldRead`, écrit une seule fois (exception de fichier : `src/resource/mod.rs`, ce seul retrait) ; un test tient qu'une lecture par la part qui tombe sur une écriture en cours répond « non » sans attendre. | §3.16, §4, §14 |
 | 2 | (arrêt de l'auteur de `frame-L3`, point 7) **l'ensemble que lit `written_in` est celui des nœuds qui peuvent écrire, pas celui des nœuds lancés** : le compilateur du graphe le fait une fois, à l'assemblage ; le résultat est le même (une version de type ne monte que sur une vraie écriture), et aucun nœud n'écrit d'état partagé pendant le pas. « Rempli des nœuds lancés » se lit ainsi | §3.9, §4 |
 | 3 | (précise l'amendement 25 point 34 (c)) le mode d'autorité en attente se lit par `World::authority_check_waiting(&self) -> Option<AuthorityCheck>`, un champ, sans construire l'état du monde ; `world.status` le montre par cette même fonction. Écrit par `levee-ecs-b` avant sa fusion | §4 |
 
