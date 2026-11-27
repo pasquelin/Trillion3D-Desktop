@@ -426,16 +426,23 @@ fn cap(schema: &mut Value, (text, items): (u32, u32)) {
     }
 }
 
-/// The most images per second a rate holds: one per nanosecond, the rule of `Rate`.
-const RATE_WHOLE_MAX: u64 = 1_000_000_000;
-
 /// A 32-bit unsigned term of a rate, above zero, in canonical decimal (no leading zero).
 const RATE_TERM: &str = "(?:[1-9][0-9]{0,8}|[1-3][0-9]{9}|4[01][0-9]{8}|42[0-8][0-9]{7}|429[0-3][0-9]{6}|4294[0-8][0-9]{5}|42949[0-5][0-9]{4}|429496[0-6][0-9]{3}|4294967[01][0-9]{2}|42949672[0-8][0-9]|429496729[0-5])";
 
+/// The pattern of a key of the engine (`NameKey`): a lowercase letter, then lowercase letters,
+/// digits and `_`, as many as a key holds.
+fn name_key_pattern() -> String {
+    format!(
+        "^[a-z][a-z0-9_]{{0,{}}}$",
+        t3dd_base::NAME_KEY_MAX_BYTES - 1
+    )
+}
+
 /// The form a file gives the values whose schema the writer of the commands keeps loose: a
 /// rate is a whole number or the text of a fraction of two terms above zero; the name of a
-/// color space is a key of the engine. What stays unsaid: a fraction whose period is under a
-/// nanosecond (more than 10⁹ images per second), which the validation refuses.
+/// color space and a name key are keys of the engine. What stays unsaid: a fraction whose
+/// period is under a nanosecond (more than 10⁹ images per second), which the validation
+/// refuses.
 fn refine(schema: &mut Value, scalar: ScalarKind) {
     let Value::Object(map) = schema else {
         if let Value::Array(items) = schema {
@@ -449,7 +456,7 @@ fn refine(schema: &mut Value, scalar: ScalarKind) {
     {
         let mut rate = json!({
             "anyOf": [
-                {"type": "integer", "minimum": 1, "maximum": RATE_WHOLE_MAX},
+                {"type": "integer", "minimum": 1, "maximum": t3dd_base::Rate::WHOLE_MAX},
                 {"type": "string", "pattern": format!("^{RATE_TERM}(?:/{RATE_TERM})?$")}
             ],
             "x-t3dd-kind": "rate"
@@ -464,13 +471,10 @@ fn refine(schema: &mut Value, scalar: ScalarKind) {
             .and_then(|properties| properties.get_mut("named"))
             .and_then(Value::as_object_mut)
     {
-        named.insert(
-            "pattern".to_owned(),
-            Value::from(format!(
-                "^[a-z][a-z0-9_]{{0,{}}}$",
-                t3dd_base::NAME_KEY_MAX_BYTES - 1
-            )),
-        );
+        named.insert("pattern".to_owned(), Value::from(name_key_pattern()));
+    }
+    if scalar == ScalarKind::NameKey && map.get("type").and_then(Value::as_str) == Some("string") {
+        map.insert("pattern".to_owned(), Value::from(name_key_pattern()));
     }
     for value in map.values_mut() {
         refine(value, scalar);
@@ -843,6 +847,14 @@ fn type_text(schema: &Value) -> String {
                 .get("items")
                 .map_or_else(|| String::from("values"), type_text)
         ),
+        "string"
+            if schema
+                .get("pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern == name_key_pattern()) =>
+        {
+            String::from("name key")
+        }
         "string" => format!("text{length}"),
         other => format!("{other}{bounds}"),
     }

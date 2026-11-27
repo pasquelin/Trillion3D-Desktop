@@ -2546,6 +2546,31 @@ Ce que l'écriture de LT5 (le contrôle des valeurs en dur, `dev.settings_covera
 5. **Ce que la reprise de LT5 a ajouté, consigné** (rapport de la reprise, `3b2546b2`) : la commande `dev.bare_graph.check {package, refused}`, qui lit le graphe sans options (`cargo tree --no-default-features`) et que l'étape `settings-no-default` appelle sur `t3dd_settings` avec `toml_edit` et `toml_parser` refusés (point 3c), codes `dev.bare_graph.refused_found` et `dev.bare_graph.read_failed` ; la raison de refus `setting-constant-not-public` (une constante `Setting default` ou `Setting bound` doit être publique pour que la façade la nomme) ; le point 4 du rapport `t3dd.settings-coverage.v1` (la jointure des constantes de réglage, `unverified_setting_constants`) ; quatre réglages de l'outil, déclarés dans `xtask/src/settings.rs` avec les défauts qu'avaient les constantes : `dev.build_time.trials` (5), `dev.build_time.failed_log_lines` (20), `dev.build_time.log_read_chunk_bytes` (8 192) et `dev.check.tail_lines` (20). Les défauts textes de `bench_runner` que lisent les réglages `dev.bench.*` vont à `levee-tooling`.
 6. **Ce que les lots de levée demandent au contrôle, à reprendre sur la branche de LT5 avant sa relecture** : (a) le numéro écrit d'une variante est admis quand la documentation de l'énumération commence par `Fixed (<sorte>):` (`reglages.md` amendement 19 point 31), par la même voie que pour une constante ; (b) un chemin donné à la main dans `paths` écarte `tests/` et le code de test comme le passage par défaut (`levee-math` : `paths` sur le dossier d'une crate lisait `tests/` et y refusait des nombres que §3.15 admet) ; (c) le contrôle prend la racine du dépôt du dossier courant et refuse un chemin absolu : le manuel dit comment contrôler un autre arbre de travail ; (d) la liste des constantes `Setting default` et `Setting bound` les nomme par leur module, alors que la déclaration les lira par la réexportation à la racine de la crate : la jointure du point 16 compare la constante, pas le chemin écrit. (e) À `levee-tooling`, après la fusion de LT5 : une étape nommée `build-settings` de `tools/check.sh`, que la CI appelle à chaque porte, recompile et rejoue les tests des crates qui lisent un réglage de build numérique (`reflect.pattern.*`, `scene.query.ancestor_window`, `profiling.zone_text_max_bytes`, ceux de `t3dd_command`) avec une valeur autre que le défaut, prise dans leurs bornes ; raison : sans elle, l'effet d'un réglage de build n'est vérifié qu'à la main (relevé par la conformité de `levee-reflect`), alors que chaque réglage lu a un test où sa valeur change ce qu'il règle.
 
+### Amendement 17 (2026-11-27, validé par DEC-233)
+
+Trouvé en rejouant l'étape `web-target` sur `develop` : elle échoue depuis qu'une crate de macros
+(`t3dd_reflect_macros`, pour lire une règle des noms à un seul endroit) dépend de `t3dd_base`.
+`t3dd_base` est alors compilée deux fois dans cette étape : pour le navigateur, et pour la machine qui
+construit, où son horloge prend à bon droit celle du système ; l'analyse du web jugeait cette seconde
+compilation avec ses listes et refusait trois appels qui ne tournent jamais dans un navigateur.
+
+1. **Les listes du web ne jugent que ce qui tourne sur le web**, sans aucune permission dans le code
+   (la règle « aucun `#[allow]` » reste entière, et une attente `#[expect]` posée à demeure ne serait
+   jamais remplie hors de cette étape) : l'analyse du web dit à la compilation qu'elle est l'analyse du
+   web, par une condition de compilation à elle (`t3dd_web_analysis`, déclarée une fois pour l'espace de
+   travail, que rien d'autre ne pose) ; le code d'une crate de la sélection que la condition de `core.md`
+   exclut de la cible web porte, sous ces deux conditions réunies, une attente écrite avec sa raison
+   (`#[expect(…, reason = "…")]` : ce chemin n'est jamais compilé pour le navigateur), là où il appelle
+   ce que les listes refusent. Dans `t3dd_base` : l'horloge monotone et la date, du côté de l'hôte.
+   Hors de l'analyse du web, l'attribut n'existe pas ; sur la cible web non plus, et ces appels y restent
+   refusés ; une attente qui ne serait plus remplie (l'appel retiré) arrête l'étape.
+2. **L'étape `web-target` ne tourne que nommée** (§15.9) : une fusion ne la voyait pas. L'agent qui
+   conduit le chantier la rejoue sur `develop` après chaque fusion, avec le contrôle complet.
+
+Lot : `base-horloge-hote` (`crates/t3dd_base/src/time.rs`, `src/wall.rs` ; `xtask/src/features.rs`
+pour la condition que l'analyse pose, avec son test ; le `Cargo.toml` de l'espace de travail pour la
+déclarer) ; il passe quand `tools/check.sh web-target` et `tools/check.sh` passent.
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.

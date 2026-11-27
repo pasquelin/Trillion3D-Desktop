@@ -12,7 +12,9 @@ use t3dd_base::ModuleName;
 use t3dd_reflect::Reflect;
 
 use crate::Settings;
-use crate::decl::SettingDecl;
+use crate::commands::edit::project_path_refusal;
+use crate::commands::forms::PATH_CHARS;
+use crate::decl::{CombinationError, SettingDecl, SettingSetValue};
 use crate::fact::FactView;
 use crate::file::{FileLimits, PLAYER_FILE_NAME};
 use crate::registry::{SettingsBuilder, SettingsError};
@@ -22,9 +24,9 @@ use crate::value::SettingValue;
 /// domain `setting`, as `SettingsBuilder::new` declares the registry's own set.
 pub const SETTING_MODULE: ModuleName = ModuleName("setting");
 
-/// The folder, in the storage of the user, that holds one file of settings per project for a
-/// host of development (`setting.dev_user_dir`): the tool's own folder. A name of format: the
-/// files already written there are found by it.
+/// Fixed (format): the folder, in the storage of the user, that holds one file of settings per
+/// project for a host of development (`setting.dev_user_dir`): the tool's own folder; the files
+/// already written there are found by it.
 pub const DEV_USER_FOLDER: &str = "t3dd/projects";
 
 /// The fact the places of the files of the user follow: the folder of configuration the system
@@ -45,10 +47,37 @@ pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> 
 /// as their greatest bound.
 pub(crate) const PAGE_SIZE_MAX: u32 = 10_000;
 
+/// A count of bytes of the base (a unit of the bytes of a file, the bytes of a name), in 32
+/// bits: its width checked at compile time, each constant that calls it being evaluated there.
+pub(crate) const fn in_32_bits(unit: u64) -> u32 {
+    assert!(unit <= u32::MAX as u64, "a count of bytes holds in 32 bits");
+    unit as u32
+}
+
+/// A kibibyte, in 32 bits.
+const KIB: u32 = in_32_bits(t3dd_base::KIB);
+
+/// A mebibyte, likewise.
+const MIB: u32 = in_32_bits(t3dd_base::MIB);
+
+/// A gibibyte, likewise.
+const GIB: u32 = in_32_bits(t3dd_base::GIB);
+
+/// Setting bound (setting.file_max_bytes): the smallest file a project may set as the largest,
+/// 64 KiB: a file of the player of some hundreds of settings fits. Visible in the crate only:
+/// `pub` in this private module, as the check of the values written in code reads a bound, and
+/// given out by no `use` (`docs/design/reglages.md`, amendment 19, point 55 (f)).
+pub const FILE_BYTES_LEAST: u32 = 64 * KIB;
+
+/// Setting bound (setting.file_max_bytes): the greatest, 1 GiB: past any file of settings.
+/// Visible in the crate only, as its neighbour: `pub` in this private module, given out by no
+/// `use`.
+pub const FILE_BYTES_MOST: u32 = GIB;
+
 /// The settings the reading and the writing of the files of settings take.
 #[derive(Clone, PartialEq, Debug, Settings, Reflect)]
 #[reflect(name = "setting.file_settings", version = 1, default)]
-#[settings(domain = "setting", group = none)]
+#[settings(domain = "setting", group = none, check = file_settings_valid)]
 pub struct FileSettings {
     /// Whether a wrong line in a settings file stops the start. Off for a game, which starts
     /// with the other lines; the CI turns it on with `--set`.
@@ -144,8 +173,8 @@ pub struct FileSettings {
     pub file_max_depth: u32,
 
     /// The largest settings file, checked before its text is parsed.
-    #[reflect(range(65_536..=1_073_741_824), unit = "bytes")]
-    #[setting(default = 16 << 20, machine = none,
+    #[reflect(range(FILE_BYTES_LEAST..=FILE_BYTES_MOST), unit = "bytes")]
+    #[setting(default = 16 * MIB, machine = none,
               origin = "reasoning: a file of the player holds some hundreds of settings, tens of \
                         kibibytes; 16 MiB is past any file of settings and keeps a task from \
                         parsing without end",
@@ -166,7 +195,11 @@ pub struct FileSettings {
     pub search_page_size: u32,
 
     /// The schema an author's file (TOML) names on its first line, and where
-    /// `setting.schema.generate` writes it when a call names no path: a path of the project.
+    /// `setting.schema.generate` writes it when a call names no path: a path of the project,
+    /// relative, without a control character, folders separated by `/` alone, none empty nor
+    /// `.` nor `..`, its greatest length counted in bytes too, since its text is written after
+    /// `#:schema` at the head of every new file of the author.
+    #[reflect(length(1..=PATH_CHARS))]
     #[setting(default = String::from(".t3dd/schema/settings.schema.json"), machine = none,
               origin = "reasoning: one schema for every file of the author, kept in the folder \
                         the engine keeps in the project, apart from the files it describes",
@@ -174,13 +207,23 @@ pub struct FileSettings {
     pub schema_path: String,
 }
 
+/// The check of the settings of the files: the path of the schema is a path of the project, the
+/// one check a call of `setting.schema.generate` passes for its own `path`.
+fn file_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let path = set.read(FileSettings::SCHEMA_PATH.field);
+    match path.as_text().and_then(project_path_refusal) {
+        Some(reason) => Err(CombinationError {
+            settings: &["setting.schema_path"],
+            reason,
+        }),
+        None => Ok(()),
+    }
+}
+
 impl FileSettings {
     /// The limits a reader of a file takes from these settings.
     pub fn file_limits(&self) -> FileLimits {
-        FileLimits {
-            max_depth: usize::try_from(self.file_max_depth).unwrap_or(usize::MAX),
-            max_bytes: usize::try_from(self.file_max_bytes).unwrap_or(usize::MAX),
-        }
+        FileLimits::of(self.file_max_depth, self.file_max_bytes)
     }
 }
 

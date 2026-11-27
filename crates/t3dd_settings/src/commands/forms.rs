@@ -16,7 +16,8 @@ pub(crate) use crate::commands::declared::PAGE_SIZE_MAX;
 
 /// Fixed (format): the characters of a name of profile or of platform at most: those of a
 /// `NameKey`, whose characters are ASCII, one byte each.
-pub(crate) const NAME_CHARS: u32 = t3dd_base::NAME_KEY_MAX_BYTES as u32;
+pub(crate) const NAME_CHARS: u32 =
+    crate::commands::declared::in_32_bits(t3dd_base::NAME_KEY_MAX_BYTES as u64);
 
 /// Fixed (format): the characters of a name of setting at most, its address included
 /// (`calls.steps@world`), or of a name of the catalogue that selects some (a prefix, a module,
@@ -38,9 +39,10 @@ pub(crate) const FACT_NAME_CHARS: u32 = 128;
 /// the commands: a few words, never a document.
 pub(crate) const SEARCH_CHARS: u32 = 1024;
 
-/// Fixed (standard): the bytes of a path, `root:path`, at most: `PATH_MAX` of Linux, 4 096
-/// bytes, as the default of `setting.max_text_bytes` (§9). Checked in bytes when the path is
-/// read (`edit::path_fits`): a character takes up to four.
+/// Fixed (standard): the bytes of a path, `root:path`, at most, on every system the engine
+/// aims at: the longest limit of a path among them (4 096 bytes, that of Linux), as the
+/// default of `setting.max_text_bytes` (§9). Checked in bytes when the path is read
+/// (`edit::path_fits`): a character takes up to four.
 pub(crate) const PATH_BYTES: usize = 4096;
 
 /// The same bound in characters, as `length` and the schema count them: never stricter than
@@ -447,6 +449,9 @@ pub struct Written {
     /// What wins over the value written, when it is masked.
     #[reflect(untrusted)]
     pub masked_by: Option<String>,
+    /// The lines of other sources the check of their set refused once the value was written,
+    /// each with its file and its place.
+    pub refused: Vec<RefusedEntry>,
 }
 
 /// What a clear did.
@@ -458,6 +463,9 @@ pub struct Cleared {
     pub removed: u32,
     /// The settings named, and the value that shows again.
     pub states: Vec<SettingState>,
+    /// The lines the check of their set refused once the entries were removed, each with its
+    /// file and its place.
+    pub refused: Vec<RefusedEntry>,
 }
 
 /// A fact given, by name.
@@ -1064,9 +1072,10 @@ pub struct SelectorRow {
     /// The worlds, outputs or profiles that choose another profile.
     #[reflect(untrusted)]
     pub departing: Vec<String>,
-    /// For a group selector inside a group: the profile the level of that group, as chosen
-    /// in common, chooses for it; empty when it belongs to no group or that profile leaves
-    /// it.
+    /// For a selector inside a group, of a group or of a free profile: the value the profile
+    /// the level of that group chooses in common gives it; empty when it belongs to no group
+    /// or that profile leaves it. Only a group selector departs from it
+    /// (`SelectorList::departing_groups`).
     #[reflect(untrusted)]
     pub level_chooses: String,
 }
