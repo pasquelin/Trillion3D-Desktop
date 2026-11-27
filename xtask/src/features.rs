@@ -76,6 +76,23 @@ const ANALYSIS_CONFIGURATION_VARIABLE: &str = "CLIPPY_CONF_DIR";
 /// The lints of the analysis the web configuration feeds, refused.
 const WEB_ANALYSIS_LINTS: [&str; 2] = ["clippy::disallowed_methods", "clippy::disallowed_types"];
 
+/// The option of the compiler that sets a condition of compilation.
+const CONDITION_OPTION: &str = "--cfg";
+
+/// Fixed (structure): the condition of compilation the analysis for the web sets, and nothing
+/// else sets (docs/design/workspace.md, amendment 17). In this analysis a crate of the web
+/// target is compiled for the host too, when a crate of macros depends on it; code the web
+/// target never compiles states under it that it expects what the lists refuse. Declared once,
+/// in the lints of the workspace's manifest.
+const WEB_ANALYSIS_CONDITION: &str = "t3dd_web_analysis";
+
+/// The lint of the compiler that says a stated expectation is not met, refused in the
+/// analysis for the web: an expectation stated under [`WEB_ANALYSIS_CONDITION`] whose code
+/// no longer calls what the lists refuse stops the step. Refusing warnings in the
+/// configuration of Cargo does not do it there: Cargo 1.100 does not fail a build whose
+/// messages it gives as JSON for its warnings.
+const UNMET_EXPECTATION_LINT: &str = "unfulfilled_lint_expectations";
+
 /// What asks Cargo to print what the compiler says as JSON on its standard output, each
 /// message with its rendered text, which the tool writes on its error stream for a person:
 /// Cargo puts in its JSON only the messages it does not render itself.
@@ -230,23 +247,36 @@ fn target_check(
         check.args(&selection);
         run_step(TargetStep::Check, &mut check, &mut outcome, echo)?;
         if web && outcome.failed_step.is_none() {
-            let mut analysis = cargo_for_target(root, TargetStep::Analysis, target);
-            analysis
-                .env(
-                    ANALYSIS_CONFIGURATION_VARIABLE,
-                    root.join(WEB_ANALYSIS_CONFIGURATION),
-                )
-                .arg("--no-deps")
-                .args(&selection)
-                .arg("--");
-            for lint in WEB_ANALYSIS_LINTS {
-                analysis.args(["--deny", lint]);
-            }
+            let mut analysis = web_analysis(root, target, &selection);
             run_step(TargetStep::Analysis, &mut analysis, &mut outcome, echo)?;
         }
         report.targets.push(outcome);
     }
     Ok(report)
+}
+
+/// The Cargo command of the analysis for the web of the crates of `selection` (`--package`
+/// and a name, in turn), run at `root` for `target`: the web configuration, the lints it
+/// feeds refused, the condition of compilation of this analysis set, and an expectation
+/// stated under it that is not met refused.
+fn web_analysis(root: &Path, target: &str, selection: &[&str]) -> process::Command {
+    let mut analysis = cargo_for_target(root, TargetStep::Analysis, target);
+    analysis
+        .env(
+            ANALYSIS_CONFIGURATION_VARIABLE,
+            root.join(WEB_ANALYSIS_CONFIGURATION),
+        )
+        .arg("--no-deps")
+        .args(selection)
+        .arg("--");
+    for lint in WEB_ANALYSIS_LINTS
+        .into_iter()
+        .chain([UNMET_EXPECTATION_LINT])
+    {
+        analysis.args(["--deny", lint]);
+    }
+    analysis.args([CONDITION_OPTION, WEB_ANALYSIS_CONDITION]);
+    analysis
 }
 
 /// The Cargo command of `step`, run at `root` against the lock file, for `target`, its
@@ -541,14 +571,72 @@ mod tests {
         check_targets(directory.path(), web, &mut std::io::stderr())
     }
 
+    /// The analysis for the web sets its condition of compilation among the options it gives
+    /// the compiler, and refuses an expectation not met: nothing else sets the condition.
+    #[test]
+    fn the_web_analysis_sets_its_condition() {
+        let analysis = web_analysis(Path::new("root"), WEB_TARGET, &["--package", "witness"]);
+        let arguments: Vec<&std::ffi::OsStr> = analysis.get_args().collect();
+        let Some(compiler) = arguments
+            .iter()
+            .position(|argument| *argument == "--")
+            .and_then(|separator| arguments.get(separator + 1..))
+        else {
+            panic!("no options for the compiler: {arguments:?}");
+        };
+        for options in [
+            [CONDITION_OPTION, WEB_ANALYSIS_CONDITION],
+            ["--deny", UNMET_EXPECTATION_LINT],
+        ] {
+            assert!(
+                compiler
+                    .windows(options.len())
+                    .any(|given| given == options),
+                "{options:?} in {compiler:?}"
+            );
+        }
+    }
+
     /// Run by the `web-target` step, where the continuous integration installs the target:
     /// a crate of the web target that reads the clock or a file is refused, with the call and
-    /// its line; a clean one passes.
+    /// its line; a clean one passes, and so does one that expects the refusal under the
+    /// condition of the analysis, which reaches the compiler; one that states the expectation
+    /// where it calls nothing is refused.
     #[test]
     #[ignore = "run by the web-target step: needs the wasm32-unknown-unknown target"]
     fn web_target_refuses_what_fails_on_the_web() -> Result<()> {
         let marked = "web-target = true";
         let clean = "/// Twice.\npub fn twice(value: u32) -> u32 {\n    value * 2\n}\n";
+        // The condition declared as the workspace declares it, so that the compilation without
+        // it does not warn of an unknown condition.
+        let declared = format!(
+            "{marked}\n[lints.rust]\n\
+             unexpected_cfgs = {{ level = \"warn\", check-cfg = [\"cfg({WEB_ANALYSIS_CONDITION})\"] }}"
+        );
+        let expectation = format!(
+            "#[cfg_attr({WEB_ANALYSIS_CONDITION}, \
+             expect(clippy::disallowed_methods, reason = \"a witness\"))]"
+        );
+        let expected = format!(
+            "/// Now.\n{expectation}\n\
+             pub fn now() -> std::time::Instant {{\n    std::time::Instant::now()\n}}\n"
+        );
+        let stated = target_check_of("web-expected", true, &declared, &expected)?;
+        assert!(!stated.failed(), "{stated:?}");
+        // The same expectation, on a function that calls nothing the lists refuse.
+        let unmet = format!(
+            "/// Twice.\n{expectation}\npub fn twice(value: u32) -> u32 {{\n    value * 2\n}}\n"
+        );
+        let report = target_check_of("web-unmet", true, &declared, &unmet)?;
+        let [refused] = report.targets.as_slice() else {
+            panic!("one target, not {report:?}");
+        };
+        assert_eq!(
+            refused.failed_step,
+            Some(TargetStep::Analysis),
+            "{refused:?}"
+        );
+        assert_eq!(refused.refused_crates, ["witness"], "{refused:?}");
         let clock = "/// Now.\npub fn now() -> std::time::Instant {\n    \
                      std::time::Instant::now()\n}\n";
         let file = "/// Read.\npub fn read() -> Vec<u8> {\n    \
