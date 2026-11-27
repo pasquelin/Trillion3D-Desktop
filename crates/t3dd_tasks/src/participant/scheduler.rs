@@ -1949,9 +1949,9 @@ mod tests {
         }
     }
 
-    /// Amendment 26 point 22 (g): on a machine past the most places, one value written — more
-    /// service workers than the rule gives — is taken, never refused: the frame workers of the
-    /// rule leave their places to the service workers retained.
+    /// Amendment 26 point 22 (g): on a machine past the most places, a service count written
+    /// alone, more than the rule gives, is taken: the frame workers of the rule leave their
+    /// places to the service workers retained.
     #[test]
     fn a_service_written_past_the_most_places_starts() {
         use crate::commands::TaskSettings;

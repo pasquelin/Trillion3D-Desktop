@@ -780,9 +780,9 @@ fn written_frame_workers_raise_the_participants() {
     assert_eq!((frame, participants), (8, 9));
 }
 
-/// Amendment 26 point 22 (g): on a machine past the most places of participant, more service
-/// workers written than the rule gives are taken, never refused for one value written: the
-/// frame workers of the rule leave them their places.
+/// Amendment 26 point 22 (g): on a machine past the most places of participant, a service
+/// count written alone, more than the rule gives, is taken: the frame workers of the rule
+/// leave it their places.
 #[test]
 fn a_written_service_past_the_most_places_is_taken() {
     let (units, written) = (8_192, 1_024);
