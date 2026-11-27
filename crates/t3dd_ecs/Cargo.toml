@@ -43,6 +43,10 @@ cell-key-128 = []
 # The full photo of the world (`capture_full`, `restore_full`, lot L10), also the photo of a
 # reload of the game code without the option `rollback` (§3.22.6): off by default.
 full-photo = []
+# The build setting `ecs.change.default_tracking` (docs/design/ecs.md §9, amendment 25 point
+# 21 (d)): a type that does not say its marks is marked row by row rather than per chunk. A
+# choice of the build, chosen by the project: off by default (`chunks`).
+row-tracking-default = []
 
 # What the world is built of (docs/design/ecs.md §3.1): the foundation types, the engine's
 # memory (the trim of what the world keeps), its containers (tables, sets of bits, content

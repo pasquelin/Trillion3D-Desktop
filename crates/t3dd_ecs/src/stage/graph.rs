@@ -10,6 +10,7 @@ use std::sync::Arc;
 use t3dd_tasks::NodeRank;
 
 use crate::deferred::{AuthorityCheck, SystemId};
+use crate::entity::world::same_authority;
 use crate::entity::world::{World, WorldId};
 use crate::query::AccessMode;
 use crate::registry::ComponentKey;
@@ -19,7 +20,7 @@ use crate::resource::ResourceKey;
 use crate::stage::access::AccessKey;
 use crate::stage::decl::{BuiltSystem, SharedUse, SystemClasses, SystemDecl};
 use crate::stage::need::deadline_of;
-use crate::stage::node::{ReaderRequest, StageNode, WriterCell, same_authority};
+use crate::stage::node::{ReaderRequest, StageNode, WriterCell};
 
 /// Which graph of a world: the step, the service, the resimulation of a track that predicts…
 /// chosen by who binds. A world plays several graphs whose ranks overlap; the tables of the

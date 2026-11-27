@@ -39,10 +39,31 @@ pub(super) enum SlotTaken {
     Chunk(u32),
 }
 
+/// The bytes of the columns of the chunks that hold rows, and those of the rows they hold
+/// (docs/design/ecs.md amendment 25 points 3 and 31 (i)): the rows left empty in the last
+/// chunks are their difference.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Tail {
+    /// The bytes of the columns of the chunks that hold rows, without those kept in reserve.
+    pub(crate) used: u64,
+    /// The bytes of the columns of the rows living in them.
+    pub(crate) live: u64,
+}
+
+impl Tail {
+    /// The bytes of the rows left empty: the room past the rows of the last chunk of each
+    /// group, the one chunk of a group that is partial.
+    pub(crate) const fn empty(&self) -> u64 {
+        self.used.saturating_sub(self.live)
+    }
+}
+
 /// The layout of the rows of one archetype.
 #[derive(Debug)]
 pub(super) struct ArchetypeLayout {
     shift: u32,
+    /// The bytes of a row in the columns of the archetype: what a row left empty costs.
+    row_bytes: u64,
     groups: Vec<GroupRows>,
     /// The counts of rows of the groups, summed by ranges (a tree of partial sums, by the rank
     /// of the group): the rows of the groups before one, in a logarithmic count of reads, kept
@@ -74,10 +95,12 @@ pub(super) struct ArchetypeLayout {
 }
 
 impl ArchetypeLayout {
-    /// An empty layout of chunks of `1 << shift` rows, its blocks counted in `account`.
-    pub(super) fn new(shift: u32, account: MemoryAccount) -> Self {
+    /// An empty layout of chunks of `1 << shift` rows of `row_bytes` bytes in the columns, its
+    /// blocks counted in `account`.
+    pub(super) fn new(shift: u32, row_bytes: u64, account: MemoryAccount) -> Self {
         Self {
             shift,
+            row_bytes,
             groups: Vec::new(),
             row_sums: PartialSums::default(),
             chunk_sums: PartialSums::default(),
@@ -315,7 +338,12 @@ impl ArchetypeLayout {
 
     /// Frees `row`, `last` (its `last_of_group`, read before the columns did the same) taking
     /// its place: returns that move, if a row moved.
-    pub(super) fn free(&mut self, row: Row, last: Row) -> Result<Option<RowMove>, EcsError> {
+    /// Returns too whether a chunk went to the reserve with it.
+    pub(super) fn free(
+        &mut self,
+        row: Row,
+        last: Row,
+    ) -> Result<(Option<RowMove>, bool), EcsError> {
         let rank = self.group_rank_of(row)?;
         let shift = self.shift;
         let hole = row.place(shift);
@@ -365,7 +393,7 @@ impl ArchetypeLayout {
                 self.chunk_sums.add(rank, false);
             }
         }
-        Ok(moved)
+        Ok((moved, chunk_freed))
     }
 
     /// Makes the partial sums of rows and of chunks again from the groups, when a group comes
@@ -467,6 +495,32 @@ impl ArchetypeLayout {
     /// The chunks that hold rows: the count of chunks of the groups, kept up to date.
     pub(super) fn used_chunks(&self) -> u32 {
         self.used_chunks
+    }
+
+    /// The bytes of a row in its columns.
+    pub(super) fn row_bytes(&self) -> u64 {
+        self.row_bytes
+    }
+
+    /// The bytes of a chunk in its columns.
+    pub(super) fn chunk_bytes(&self) -> u64 {
+        self.row_bytes << self.shift
+    }
+
+    /// The bytes of its chunks that hold rows and of the rows they hold, from the counts kept
+    /// up to date, without a walk: what a reader of each archetype asks for, at its demand.
+    pub(super) fn tail(&self) -> Tail {
+        Tail {
+            used: u64::from(self.used_chunks).saturating_mul(self.chunk_bytes()),
+            live: u64::from(self.len).saturating_mul(self.row_bytes),
+        }
+    }
+
+    /// Exchanges the rows of `self` and `other` (of the same rows per chunk), each keeping the
+    /// bytes of its own rows: the rows of one become those of the other, without a move.
+    pub(super) fn exchange_rows(&mut self, other: &mut Self) {
+        core::mem::swap(self, other);
+        core::mem::swap(&mut self.row_bytes, &mut other.row_bytes);
     }
 
     /// The chunks in the order of the rows from the chunk of rank `first` in that order, with
