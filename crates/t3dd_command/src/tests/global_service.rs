@@ -2264,31 +2264,22 @@ fn a_command_held_at_the_head_for_room_is_asked_for_by_a_take() -> Outcome {
     Ok(())
 }
 
-/// A hook of test that, at the first game action of a boundary (after the start of the
-/// boundary, before its end), fills the queue of the main track, runs the jobs, whose end of a
-/// job of the track then finds no room and sleeps, then takes the calls back out of the queue
-/// as a read of the boundary would.
-struct EndUnderABoundary<'a> {
-    registry: &'a Registry,
-    runner: &'a RecordingRunner,
+/// A hook of test that plays `during` once, at the first game action of a boundary: after
+/// the beginning of the boundary and its read of the queue, before its end.
+struct DuringABoundary<F: FnMut()> {
+    during: F,
     done: bool,
 }
 
-impl crate::play::BoundaryHook for EndUnderABoundary<'_> {
+impl<F: FnMut() + Send> crate::play::BoundaryHook for DuringABoundary<F> {
     fn before_input(
         &mut self,
         _stamp: &crate::play::PlayStamp,
         _command: crate::decl::CommandId,
     ) -> Result<(), CommandError> {
-        if core::mem::replace(&mut self.done, true) {
-            return Ok(());
+        if !core::mem::replace(&mut self.done, true) {
+            (self.during)();
         }
-        let Some(main) = self.registry.track(MAIN) else {
-            return Ok(());
-        };
-        while main.inbound.push(filler()).is_ok() {}
-        self.runner.run_once(self.registry);
-        while main.inbound.pop().is_some() {}
         Ok(())
     }
 
@@ -2309,6 +2300,18 @@ impl crate::play::BoundaryHook for EndUnderABoundary<'_> {
     }
 }
 
+/// The jobs the runner of the tests holds.
+fn jobs_held(runner: &RecordingRunner) -> usize {
+    runner.jobs.lock().map_or(0, |jobs| jobs.len())
+}
+
+/// The ends that wait for room in the queue of `track`.
+fn ends_waiting_room(registry: &Registry, track: TrackId) -> usize {
+    registry
+        .track(track)
+        .map_or(0, |inbound| inbound.ends_waiting_room.len())
+}
+
 #[test]
 fn a_track_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
     let (registry, runner) = ends_registry()?;
@@ -2320,11 +2323,17 @@ fn a_track_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
     drain(&registry);
     start_job(&registry, &mut source, "gi.track.run")?;
     moved(&registry, &mut source, 1)?;
-    // Under the boundary, the end of the job finds the queue full and sleeps; the read that
+    // Under the boundary, the end of the job finds the queue full and sleeps; a read that
     // follows makes room: the end of the boundary takes the job up again.
-    let mut hook = EndUnderABoundary {
-        registry: &registry,
-        runner: &runner,
+    let mut hook = DuringABoundary {
+        during: || {
+            let Some(main) = registry.track(MAIN) else {
+                return;
+            };
+            while main.inbound.push(filler()).is_ok() {}
+            runner.run_once(&registry);
+            while main.inbound.pop().is_some() {}
+        },
         done: false,
     };
     main.step_with(&registry, Some(&mut hook));
@@ -2339,6 +2348,94 @@ fn a_track_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
             .any(|envelope| envelope.job.is_some() && envelope.status == Status::Done),
         "{out:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn two_boundaries_at_once_lose_no_job_end() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let mut main = Track::open(&registry, MAIN)?;
+    let other = TrackId::from_raw(1);
+    let mut second = Track::open(&registry, other)?;
+    let mut source = interface();
+    moved(&registry, &mut source, 0)?;
+    main.step(&registry);
+    drain(&registry);
+    // The end of a job of the main track finds its queue full, behind a game action: it
+    // sleeps in the list of the main track.
+    start_job(&registry, &mut source, "gi.track.run")?;
+    moved(&registry, &mut source, 1)?;
+    let inbound = registry.track(MAIN).ok_or("the main track")?;
+    while inbound.inbound.push(filler()).is_ok() {}
+    runner.run_once(&registry);
+    assert_eq!(ends_waiting_room(&registry, MAIN), 1);
+    assert_eq!(jobs_held(&runner), 0);
+    // Under the boundary of the main track, after its read made room, the boundary of the
+    // other track runs whole, its queue with room: it takes nothing out of the list of the
+    // main track, which only the end of its own boundary empties.
+    let seen = std::sync::Mutex::new((0, 0));
+    let mut hook = DuringABoundary {
+        during: || {
+            second.step(&registry);
+            if let Ok(mut seen) = seen.lock() {
+                *seen = (ends_waiting_room(&registry, MAIN), jobs_held(&runner));
+            }
+        },
+        done: false,
+    };
+    main.step_with(&registry, Some(&mut hook));
+    assert!(hook.done);
+    assert_eq!(
+        seen.lock().map(|seen| *seen).ok(),
+        Some((1, 0)),
+        "the other track left the job alone"
+    );
+    // The end of the boundary of the main track wakes it.
+    assert_eq!(ends_waiting_room(&registry, MAIN), 0);
+    assert_eq!(jobs_held(&runner), 1);
+    Ok(())
+}
+
+#[test]
+fn a_script_asleep_costs_the_end_of_a_boundary_nothing() -> Outcome {
+    let registry = registry()?;
+    let runner = std::sync::Arc::new(RecordingRunner::default());
+    registry.set_runner(Box::new(SharedRunner(std::sync::Arc::clone(&runner))));
+    let mut main = Track::open(&registry, MAIN)?;
+    let mut source = interface();
+    moved(&registry, &mut source, 0)?;
+    main.step(&registry);
+    drain(&registry);
+    // A job kept aside by the registry, as a script that waits for its next line is.
+    let job = registry
+        .call(&mut source, CallRequest::json("demo.run", "{}"))
+        .ready()
+        .and_then(|envelope| envelope.job)
+        .ok_or("a job")?;
+    runner.run_once(&registry);
+    registry.pause_job(job)?;
+    runner.run_once(&registry);
+    assert_eq!(jobs_held(&runner), 0);
+    // Under the boundary of a step, it falls asleep until that step: the end of the
+    // boundary does not look at it.
+    moved(&registry, &mut source, 1)?;
+    let step = TickIndex(main.tick);
+    let mut hook = DuringABoundary {
+        during: || {
+            assert!(registry.sleep_until(job, MAIN, step));
+        },
+        done: false,
+    };
+    main.step_with(&registry, Some(&mut hook));
+    assert!(hook.done);
+    assert_eq!(
+        jobs_held(&runner),
+        0,
+        "the end of the boundary looked at it"
+    );
+    // The beginning of the next boundary wakes it, as before.
+    main.step(&registry);
+    assert_eq!(jobs_held(&runner), 1);
     Ok(())
 }
 

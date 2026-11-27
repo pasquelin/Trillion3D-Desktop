@@ -159,6 +159,11 @@ pub(crate) struct JobTable {
 pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
 
 impl JobTable {
+    /// Its places: one per job running or kept, what a list of one entry per job holds.
+    pub(crate) fn places(&self) -> core::num::NonZeroUsize {
+        core::num::NonZeroUsize::new(self.slots.len()).unwrap_or(core::num::NonZeroUsize::MIN)
+    }
+
     pub(crate) fn new(places: core::num::NonZeroUsize) -> Self {
         Self {
             slots: (0..places.get())
@@ -1539,14 +1544,9 @@ impl Registry {
                         Err(back) => envelope = back,
                     }
                 }
-                // The queue of its track full: the job sleeps until the boundary of the track
-                // reads that queue, never a turn for nothing. Due at the step of the boundary
-                // under way, if one is: its end wakes it, once its read made room
-                // (`wake_sleepers_after_read`); otherwise at the step of the last one, and the
-                // next boundary wakes it as it begins.
-                let next = self
-                    .track(read_by)
-                    .map_or(0, |inbound| inbound.next_tick.load(Ordering::Acquire));
+                // The queue of its track full: the job sleeps in the list of that track until
+                // the end of its boundary, once its read made room (`wake_ends_waiting_room`),
+                // never a turn for nothing.
                 let job = control.id;
                 let task = JobTask {
                     decl,
@@ -1556,17 +1556,21 @@ impl Registry {
                 };
                 // Only a wake that comes from now on takes it again: an old one is spent.
                 slot.forget_storage_wake();
-                if self.sleep_until(job, read_by, t3dd_base::TickIndex(next.saturating_sub(1))) {
-                    // Against the end of the boundary, which reads the queue then looks for
-                    // the jobs asleep: one of the two sees the other. Room made already, the
-                    // job takes itself up again.
-                    fence(Ordering::SeqCst);
-                    if !queue.is_full() {
-                        self.wake_job(job);
-                    }
-                    return self.park(slot, task, false);
+                let Some(inbound) = self.track(read_by) else {
+                    return JobPoll::Continue(task);
+                };
+                if inbound.ends_waiting_room.push(job).is_err() {
+                    // A place per job: never full.
+                    return JobPoll::Continue(task);
                 }
-                JobPoll::Continue(task)
+                // Against the end of the boundary, which reads the queue then looks at this
+                // list: one of the two sees the other. Room made already, the job takes
+                // itself up again.
+                fence(Ordering::SeqCst);
+                if !queue.is_full() {
+                    self.wake_job(job);
+                }
+                self.park(slot, task, false)
             }
         }
     }
@@ -2782,29 +2786,37 @@ impl Registry {
         }
     }
 
-    /// The boundary of `track` at `tick` read its queue: the jobs whose end found that queue
-    /// full and sleep for it are woken, now that it has room, so that such an end never waits
-    /// for a boundary nobody asks for. Nothing asleep: one look at the sleepers, no barrier,
-    /// no write; the queue still full: nothing more either.
+    /// The boundary of the track of `inbound` read its queue: the jobs whose end found that
+    /// queue full, asleep in the list of the track, are woken now that it has room, so that
+    /// such an end never waits for a boundary nobody asks for. Nothing asleep for room: one
+    /// look at that list, no barrier, no write; the queue still full: nothing more either. A
+    /// job asleep until a step (`sleep_until`) is not looked at here: the beginning of the
+    /// boundary wakes it.
     ///
-    /// Why nothing is lost: a job that sleeps registers its sleep, passes a barrier, then
-    /// looks at the room of the queue (`post_job_end`); this boundary took calls out of the
-    /// queue, then looks at the sleepers. The pops of the queue, the registering of a sleep and
-    /// the looks at both queues are their sequentially consistent operations
-    /// (`BoundedQueue` over crossbeam's `ArrayQueue`): if this look misses the job, the job's
-    /// look at the room, after its own, sees the pops, and it takes itself up. A barrier here,
-    /// after a look that found the sleepers empty, would order nothing more; one before that
-    /// look would cost every boundary of every step.
-    pub(crate) fn wake_sleepers_after_read(
-        &self,
-        inbound: &crate::registry::TrackInbound,
-        track: TrackId,
-        tick: t3dd_base::TickIndex,
-    ) {
-        if self.sleepers.is_empty() || inbound.inbound.is_full() {
+    /// Why no end is lost, two tracks at once included. Who adds to the list: the worker of
+    /// the job, whose push to the queue failed: it pushes the job to the list, passes a
+    /// barrier, then looks at the room of the queue (`post_job_end`). Who takes out of it:
+    /// the end of the boundary of this track alone, after its pops of the queue and a look at
+    /// the list; never another track, so that while a job is listed the list is never seen
+    /// empty for it. Every one of these is an operation of a `BoundedQueue`, all in one
+    /// total order between threads (its doc says on what this rests). If the look of the
+    /// boundary misses the job, it comes before the job's push in that order, and the pops
+    /// before it: the job's look at the room, after its push, sees them, and the job takes
+    /// itself up; unless deposits filled the queue again after the pops, and the wake those
+    /// deposits sent brings a boundary whose end finds the job. If the look finds the job,
+    /// the boundary wakes it; a job not kept aside yet finds that wake as it parks (`park`
+    /// reads it again). A boundary that took nothing out leaves the queue full and the job
+    /// listed: it asks for the next lot itself (`boundary_ended`), whose end finds the job.
+    pub(crate) fn wake_ends_waiting_room(&self, inbound: &crate::registry::TrackInbound) {
+        if inbound.ends_waiting_room.is_empty() || inbound.inbound.is_full() {
             return;
         }
-        self.wake_sleepers(track, tick);
+        for _ in 0..inbound.ends_waiting_room.len() {
+            let Some(job) = inbound.ends_waiting_room.pop() else {
+                break;
+            };
+            self.wake_job(job);
+        }
     }
 
     /// Gives a job taken again to the runner (its callers made sure there is one). Refused,

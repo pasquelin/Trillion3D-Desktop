@@ -173,6 +173,11 @@ pub(crate) struct TrackInbound {
     /// wakes, lowered just before the read (`calls_about_to_be_read`). One wake at most
     /// between two reads, whatever the number of deposits.
     pub(crate) wake_asked: AtomicBool,
+    /// The jobs whose end found the queue of the track full, asleep until its boundary has
+    /// read the queue and made room: filled by their workers, emptied by the end of that
+    /// boundary alone (`wake_ends_waiting_room`), never by another track. A place per job of
+    /// the table, reserved with the place of the track, never at a boundary.
+    pub(crate) ends_waiting_room: BoundedQueue<crate::ids::JobId>,
     /// The reader of the record of the track, set at each opening; read by the commands
     /// of the session, never by a frame.
     pub(crate) record:
@@ -1309,6 +1314,7 @@ impl Registry {
                 history_bytes: AtomicU64::new(0),
                 retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
                 wake_asked: AtomicBool::new(false),
+                ends_waiting_room: BoundedQueue::new(self.jobs.places()),
             })?;
         // A track opened again: a wake asked for its old queue, whose calls answer that it
         // closed, is no wake its new boundary owes.
