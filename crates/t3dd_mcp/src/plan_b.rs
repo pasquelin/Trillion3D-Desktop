@@ -277,10 +277,7 @@ fn handle_request(server: &mut McpServer, request: &Value, lines: &mut Vec<Line>
     let params = &request["params"];
     // A notification has no identifier and gets no answer; of those of the client, only a
     // cancellation changes something here.
-    let Some(id) = request
-        .get("id")
-        .filter(|id| id.is_string() || id.is_number())
-    else {
+    let Some(id) = identifier(request) else {
         return (method == "notifications/cancelled")
             .then(|| Work::Cancelled(params["requestId"].clone()));
     };
@@ -707,10 +704,14 @@ fn stopped_call(server: &mut McpServer, call: &PreparedCall, lines: &mut Vec<Lin
 fn request_id(message: &[u8]) -> Option<Value> {
     let request: Value = serde_json::from_slice(message).ok()?;
     request["method"].as_str()?;
+    identifier(&request).cloned()
+}
+
+/// The identifier of `request`, read as JSON: a text or a number; a notification has none.
+fn identifier(request: &Value) -> Option<&Value> {
     request
         .get("id")
         .filter(|id| id.is_string() || id.is_number())
-        .cloned()
 }
 
 /// One exchange of MCP over HTTP (`POST /mcp`), as the server of HTTP of the tool hands it.

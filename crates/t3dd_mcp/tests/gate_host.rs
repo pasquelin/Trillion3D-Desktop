@@ -444,6 +444,19 @@ struct HeldRouter {
     go: Mutex<Option<Receiver<()>>>,
 }
 
+impl HeldRouter {
+    /// The threads, and the word that starts the router.
+    fn held() -> (Sender<()>, Self) {
+        let (go, held) = mpsc::channel();
+        (
+            go,
+            Self {
+                go: Mutex::new(Some(held)),
+            },
+        )
+    }
+}
+
 impl ServeThreads for HeldRouter {
     fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
         let go = self
@@ -473,10 +486,7 @@ fn interrupted(answer: &[u8]) -> Result<bool, serde_json::Error> {
 #[test]
 fn gate_host_close_answers_waiting_calls() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    let (go, held) = mpsc::channel();
-    let threads = HeldRouter {
-        go: Mutex::new(Some(held)),
-    };
+    let (go, threads) = HeldRouter::held();
     let gate = GateHost::new(
         Arc::clone(&registry),
         agent_source(7, false),
@@ -716,7 +726,7 @@ fn every_answer_of_a_wait_is_counted_while_calls_cross_the_router() -> Outcome {
     let gate = gate(&registry)?;
     // Calls through the gate, one after the other, as long as the test runs: each takes the
     // source, and may come while the router hands the answers of the waits.
-    let crossing = Crossing::start(&gate);
+    let mut crossing = Crossing::start(&gate);
     let mut rounds = Ok(());
     for round in 0..CROSSINGS {
         // Two waits whose time passes at once: answered by one service of the waits, two
@@ -768,23 +778,19 @@ impl Crossing {
         }
     }
 
-    /// Stops the calls and waits for their thread.
-    fn stop(mut self) -> Result<(), String> {
+    /// Stops the calls and waits for their thread, once.
+    fn stop(&mut self) -> Result<(), String> {
         self.stop.store(true, Ordering::Release);
-        match self.thread.take() {
-            Some(thread) => joined(thread, "the end of the crossing calls"),
-            None => Ok(()),
-        }
+        self.thread.take().map_or(Ok(()), |thread| {
+            joined(thread, "the end of the crossing calls")
+        })
     }
 }
 
 impl Drop for Crossing {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            // Past its bound, the thread is left: the test has failed already.
-            let _ended = joined(thread, "the end of the crossing calls");
-        }
+        // Past its bound, the thread is left: the test has failed already.
+        let _ended = self.stop();
     }
 }
 
@@ -1257,10 +1263,7 @@ fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() ->
     let settings = McpSettings::default()
         .with_grants(&[Effect::Observe, Effect::Control], false, &[])
         .with_concurrent_calls(least_concurrent_calls()?)?;
-    let (go, held) = mpsc::channel();
-    let router = HeldRouter {
-        go: Mutex::new(Some(held)),
-    };
+    let (go, router) = HeldRouter::held();
     let (mut serving, gate, _inbox) = served_gate_on(&registry, settings, &router)?;
     serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
     // The call deposited and applied: its envelope waits for the router, not started, and the
@@ -1366,10 +1369,7 @@ fn a_thread_that_does_not_start_leaves_no_request_unanswered() -> Outcome {
 #[test]
 fn gate_host_close_answers_the_calls_waiting_for_a_place() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    let (go, held) = mpsc::channel();
-    let threads = HeldRouter {
-        go: Mutex::new(Some(held)),
-    };
+    let (go, threads) = HeldRouter::held();
     let gate = GateHost::new(
         Arc::clone(&registry),
         agent_source(7, false),
@@ -1514,10 +1514,7 @@ fn a_cancelled_call_whose_envelope_comes_only_at_the_close_gets_nothing() -> Out
     let settings = McpSettings::default()
         .with_grants(&[Effect::Observe, Effect::Control], false, &[])
         .with_concurrent_calls(least_concurrent_calls()?)?;
-    let (go, held) = mpsc::channel();
-    let router = HeldRouter {
-        go: Mutex::new(Some(held)),
-    };
+    let (go, router) = HeldRouter::held();
     let (mut serving, gate, _inbox) = served_gate_on(&registry, settings, &router)?;
     serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
     // Deposited and applied: its envelope waits for a router that never hands it.
@@ -1580,10 +1577,7 @@ fn a_copy_posted_while_a_call_is_in_flight_leaves_that_call_as_it_started() -> O
     let (registry, mut boundary) = registry()?;
     let settings =
         McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
-    let (go, held) = mpsc::channel();
-    let router = HeldRouter {
-        go: Mutex::new(Some(held)),
-    };
+    let (go, router) = HeldRouter::held();
     let (mut serving, _gate, inbox) = served_gate_on(&registry, settings.clone(), &router)?;
     serving.send(&call(1, "relay.value.set", json!({"value": 1})))?;
     // In flight: deposited and applied, its envelope not handed yet.
