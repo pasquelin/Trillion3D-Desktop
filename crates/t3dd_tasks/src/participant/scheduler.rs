@@ -1966,23 +1966,12 @@ mod tests {
     fn the_stop_waits_for_no_worker_of_service_asleep() {
         let mut config = alone();
         config.frame_workers = Count::Set(1);
-        config.service_workers = Count::Set(1);
-        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
-            panic!("no topology");
-        };
-        let scheduler = match Scheduler::start(&config, &topology) {
-            Ok(scheduler) => scheduler,
-            Err(error) => panic!("no scheduler: {error}"),
-        };
+        let (scheduler, service) = one_worker_of_service(config);
         let shared = &scheduler.shared;
-        let place_of = |occupant: Occupant| {
-            (0..shared.worker_places).find(|place| shared.slots[*place].occupant() == occupant)
-        };
-        let (Some(frame), Some(service)) = (
-            place_of(Occupant::FrameWorker),
-            place_of(Occupant::ServiceWorker),
-        ) else {
-            panic!("a worker of each family");
+        let Some(frame) = (0..shared.worker_places)
+            .find(|place| shared.slots[*place].occupant() == Occupant::FrameWorker)
+        else {
+            panic!("no worker of frame");
         };
         // Both asleep: the one of service only is left to leave on its own.
         assert!(
