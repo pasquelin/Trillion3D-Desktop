@@ -159,9 +159,9 @@ pub(crate) struct JobTable {
 pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
 
 impl JobTable {
-    pub(crate) fn new(count: u32) -> Self {
+    pub(crate) fn new(places: core::num::NonZeroUsize) -> Self {
         Self {
-            slots: (0..count)
+            slots: (0..places.get())
                 .map(|_| JobSlot {
                     generation: AtomicU32::new(0),
                     state: AtomicU8::new(JobState::Free as u8),

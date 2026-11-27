@@ -1321,6 +1321,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_settings_say_the_paths_their_cells_refused() {
+        let values = CommandSettingsValues::with_rules(None, 8 << 30);
+        let live = LiveSettings::new(&values);
+        let changed = CommandSettingsChanged::default()
+            .with(SettingField::PersistBackupDir)
+            .with(SettingField::JobCheckpointDir);
+        // Paths a cell holds: written, none said refused.
+        let mut held = values.clone();
+        held.persist_backup_dir = Some(PathBuf::from("/data/backup"));
+        held.job_checkpoint_dir = Some(PathBuf::from("/data/checkpoints"));
+        assert_eq!(
+            live.apply(&held, changed),
+            CommandSettingsChanged::default()
+        );
+        assert_eq!(live.persist_backup_dir.read(), held.persist_backup_dir);
+        // A path past its cell, given past the checks of the construction: said refused, its
+        // cell keeps the path before; the other is written.
+        let mut long = values;
+        long.persist_backup_dir = Some(PathBuf::from("/data/backup-2"));
+        long.job_checkpoint_dir = Some(PathBuf::from("x".repeat(PATH_SETTING_MAX_BYTES + 1)));
+        assert_eq!(
+            live.apply(&long, changed),
+            CommandSettingsChanged::default().with(SettingField::JobCheckpointDir)
+        );
+        assert_eq!(live.job_checkpoint_dir.read(), held.job_checkpoint_dir);
+        assert_eq!(live.persist_backup_dir.read(), long.persist_backup_dir);
+    }
+
+    #[test]
     fn path_cell_keeps_the_newest_path() {
         let first = PathBuf::from("/data/t3dd/backup");
         let cell = PathCell::new(Some(&first));

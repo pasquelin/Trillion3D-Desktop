@@ -526,7 +526,8 @@ impl Registry {
 
     /// Subscribes `source` to `topics`: the queue of a topic is allocated at its first
     /// subscriber; nothing is built for a topic nobody reads. `None` when a topic has
-    /// `event.max_subscriptions` already.
+    /// `event.max_subscriptions` already, or when `event.ring_capacity` is 0: a ring of no
+    /// place is never made.
     pub fn subscribe(&self, source: SourceId, topics: &[TopicId]) -> Option<SubscriptionId> {
         let max = LiveSettings::get(&self.live.event_max_subscriptions);
         // The places of the queue and of the ring of a topic, converted once here: 0 refuses

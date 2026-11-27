@@ -1286,6 +1286,19 @@ mod declared {
         // Bound to its connection, which gives it back at its end.
         let source = ctx.site.source.as_deref_mut().ok_or_else(no_source)?;
         let subscription = registry.subscribe(source.id(), &topics).ok_or_else(|| {
+            // Its reason, read on the refusal only: a ring of no place, or the topic full.
+            let ring = crate::settings::LiveSettings::get(&registry.live.event_ring_capacity);
+            if crate::registry::capacity(ring).is_none() {
+                return built(
+                    codes::UNAVAILABLE,
+                    crate::settings::out_of_range_text(
+                        "event.ring_capacity",
+                        ring,
+                        crate::settings::bounds::EVENT_RING_CAPACITY_LEAST,
+                        crate::settings::bounds::EVENT_RING_CAPACITY_MOST,
+                    ),
+                );
+            }
             CommandError::new(
                 codes::LIMIT_EXCEEDED,
                 t3dd_base::message!("too many subscriptions on this topic"),

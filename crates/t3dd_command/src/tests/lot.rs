@@ -352,6 +352,67 @@ fn capacities_of_zero_never_raised_to_one_place() -> Outcome {
             .subscribe(crate::ids::SourceId::live(1), &[topic])
             .is_none()
     );
+    // The command says the true reason: the ring, with its key and its range.
+    let refused = registry
+        .call(
+            &mut interface(),
+            CallRequest::json("event.subscribe", r#"{"topics":["job.paused"]}"#),
+        )
+        .ready()
+        .ok_or("at once")?;
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::UNAVAILABLE),
+        "{refused:?}"
+    );
+    let said = format!(
+        "`event.ring_capacity` is 0, out of its range: {} to {}",
+        b::EVENT_RING_CAPACITY_LEAST,
+        b::EVENT_RING_CAPACITY_MOST
+    );
+    assert!(refused.to_json(&registry).contains(&said), "{said}");
+    Ok(())
+}
+
+#[test]
+fn inbound_queue_of_zero_refused_at_the_freeze_and_at_a_track() -> Outcome {
+    use crate::settings::bounds as b;
+    let said = format!(
+        "`command.inbound_capacity` is 0, out of its range: {} to {}",
+        b::INBOUND_CAPACITY_LEAST,
+        b::INBOUND_CAPACITY_MOST
+    );
+    // At the freeze past the bounds: refused with its key and its range.
+    let refused = registry_past_bounds(
+        &CommandSettingsValues {
+            inbound_capacity: 0,
+            ..settings()
+        },
+        host(true),
+        |_| Ok(()),
+    )
+    .err();
+    assert!(
+        refused.is_some_and(|error| error.to_string().contains(&said)),
+        "{said}"
+    );
+    // At the opening of a track, from a live value of 0: refused the same, nothing opened.
+    let registry = registry()?;
+    registry
+        .live
+        .inbound_capacity
+        .store(0, core::sync::atomic::Ordering::Relaxed);
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    let refused = registry.open_track(MAIN, &limits).err();
+    assert_eq!(
+        refused.as_ref().map(|error| error.code()),
+        Some(codes::INVALID_ARGUMENTS)
+    );
+    assert!(
+        refused.is_some_and(|error| error.to_string().contains(&said)),
+        "{said}"
+    );
+    assert!(registry.track(MAIN).is_none(), "nothing opened");
     Ok(())
 }
 

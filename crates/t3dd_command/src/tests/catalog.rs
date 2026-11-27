@@ -424,11 +424,27 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
 
 #[cfg(feature = "paired-tracks")]
 #[test]
+fn pair_queue_of_no_game_action_is_not_made() -> Outcome {
+    // A registry of the foundation only: no game action, so no lane, and no queue (no ring,
+    // nothing reserved), told at its construction.
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings(), host(true));
+    builder.add_set(&crate::commands::CORE_SET)?;
+    let core = builder.freeze()?;
+    let places = crate::play::PLAY_PAIR_QUEUE_CAPACITY_LEAST;
+    assert!(crate::pair_queue::PairQueue::new(&core, places).is_none());
+    // With a game action, it is made.
+    assert!(crate::pair_queue::PairQueue::new(&registry()?, places).is_some());
+    Ok(())
+}
+
+#[cfg(feature = "paired-tracks")]
+#[test]
 fn pair_queue_input_full_and_slot() -> Outcome {
     let registry = registry()?;
     // The least places a lane holds: each reserved, then the next refused.
     let places = crate::play::PLAY_PAIR_QUEUE_CAPACITY_LEAST;
-    let (mut queue, mut consumer) = crate::pair_queue::PairQueue::new(&registry, places);
+    let (mut queue, mut consumer) =
+        crate::pair_queue::PairQueue::new(&registry, places).ok_or("a queue")?;
     let tool = registry.find("demo.set").ok_or("a tool")?;
     assert_eq!(
         queue.reserve(tool).err().map(|error| error.code()),

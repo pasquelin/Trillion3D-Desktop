@@ -610,11 +610,8 @@ impl RegistryBuilder {
             b::JOB_MAX_RUNNING_LEAST,
             b::JOB_MAX_RUNNING_MOST,
         )?;
-        let job_slots = self
-            .settings
-            .job_max_running
-            .saturating_add(self.settings.job_finished_kept);
-        // The places of the jobs running and of the ends kept, as the table of jobs.
+        // The places of the jobs running and of the ends kept: the table of jobs and the
+        // queues that hold one entry per job.
         let slot_places = running_places
             .saturating_add(usize::try_from(self.settings.job_finished_kept).unwrap_or(usize::MAX));
         let node1_reads = crate::commands::NODE1_READS.map(|name| by_name.get(name).copied());
@@ -673,7 +670,7 @@ impl RegistryBuilder {
             runner: OnceLock::new(),
             storage,
             time_bases: self.time_bases.into_boxed_slice(),
-            jobs: JobTable::new(job_slots),
+            jobs: JobTable::new(slot_places),
             checkpoint_token,
             checkpoint_folders,
             events: EventHub::new(self.sets.iter().flat_map(|set| set.topics.iter().copied())),
