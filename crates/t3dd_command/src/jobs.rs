@@ -1488,17 +1488,15 @@ impl Registry {
         if envelope.status != Status::Failed {
             envelope.status = Status::Pending;
         }
-        let queue = if decl.scope == crate::decl::Scope::Global {
-            Some(&self.global_queue)
+        // The queue, and the track whose boundary reads it: node S2 reads the global queue
+        // after the boundary of the main track, in the same lot.
+        let (queue, read_by) = if decl.scope == crate::decl::Scope::Global {
+            (Some(&self.global_queue), crate::gate::MAIN_TRACK)
         } else {
-            self.track(envelope.track).map(|inbound| &inbound.inbound)
-        };
-        // The track whose boundary reads that queue: node S2 reads the global queue after the
-        // boundary of the main track, in the same lot.
-        let read_by = if decl.scope == crate::decl::Scope::Global {
-            crate::gate::MAIN_TRACK
-        } else {
-            envelope.track
+            (
+                self.track(envelope.track).map(|inbound| &inbound.inbound),
+                envelope.track,
+            )
         };
         let Some(queue) = queue else {
             envelope.fail(crate::gate::unknown_track(envelope.track));
