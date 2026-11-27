@@ -11,15 +11,15 @@
 //! What the crate holds, and how it is held:
 //!
 //! - it owns every native object it creates; none leaves it, the caller only handles slots
-//!   (rank, generation and device tag), and releasing a slot is the only way to free one
-//!   ([`table`]);
+//!   ([`NativeSlot`]: rank, generation and device tag), and releasing a slot is the only way to
+//!   free one;
 //! - an object is given back to the system only once every queue has passed the value at
 //!   which it may have been seen, and once no batch being encoded may still name it (the
-//!   epochs and the retire counter, [`epoch`]);
+//!   epochs and the retire counter);
 //! - a readback slot is read only through a borrow that its writer's completion allows
-//!   ([`readback`]);
+//!   ([`MappedRead`]);
 //! - a native queue is submitted to only by the holder of its submission token, and the value
-//!   a submission signals is given by the crate, never by the caller ([`queue`]).
+//!   a submission signals is given by the crate, never by the caller.
 //!
 //! Every public function is safe. Each precondition of a native call is held by a type, by
 //! ownership, or by a check of this crate, as the audit of the design writes it; what the
@@ -44,63 +44,138 @@
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub mod device;
+mod device;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub mod encode;
+mod encode;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub mod epoch;
+mod epoch;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub mod event;
+mod event;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub mod memory;
+mod memory;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub mod queue;
+mod queue;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub mod readback;
+mod readback;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub mod residency;
+mod residency;
 #[cfg(any(
     target_os = "macos",
     target_os = "ios",
     target_os = "tvos",
     target_os = "visionos"
 ))]
-pub mod table;
+mod table;
+
+// The surface of the crate, F1 to F32 of the audit for this lot, and the types they take and
+// give; nothing else is public.
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use device::{
+    AdapterInfo, AppleFamily, BridgeDevice, DeviceId, FloorVerdict, OpenOptions, OpenedDevice,
+    adapters, open,
+};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use encode::{
+    BufferCopy, BufferToTexture, ClearColour, CommandPool, NativeBatch, ReadSource, SpentBatch,
+    SubmitRefused, Submitted,
+};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use epoch::{BatchKind, KeptObjects, KeptStale, KeptVerifyError, ServiceReport};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use event::{WakeOutcome, Watcher};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use memory::{
+    BufferDesc, BufferUsage, HeapCreator, HeapDesc, MemoryKind, NewHeap, TextureDesc,
+    TextureFormat, TextureUsage, ViewDesc,
+};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use queue::{ApiPath, NativeQueue, NativeWait};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use readback::{MappedRead, ReadOutcome, ReadSlot};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use residency::{ServiceError, ServicePoint};
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "tvos",
+    target_os = "visionos"
+))]
+pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
 
 /// Keeps a native object until the end of the process: a count of it is taken and never given
 /// back. For what the GPU may still read or write when its owner dies (P4).

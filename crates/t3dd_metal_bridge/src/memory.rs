@@ -183,7 +183,7 @@ pub enum TextureFormat {
 
 impl TextureFormat {
     /// The bytes of one texel (each format's definition).
-    pub fn texel_bytes(self) -> u64 {
+    pub(crate) fn texel_bytes(self) -> u64 {
         const fn bytes_of<T>(channels: usize) -> u64 {
             (size_of::<T>() * channels) as u64
         }
@@ -196,7 +196,7 @@ impl TextureFormat {
     }
 
     /// Whether the format is a depth format.
-    pub fn is_depth(self) -> bool {
+    pub(crate) fn is_depth(self) -> bool {
         matches!(self, Self::Depth32Float)
     }
 

@@ -329,12 +329,19 @@ impl CommandPool {
 /// A batch being encoded: its parts (its command buffer, the marks of the readback slots it
 /// writes, the waits it was opened with) and its epoch guard.
 ///
-/// `batch_is_not_sync`: on the Apple systems, where the crate has its code, a batch is `Send` and
-/// not `Sync` (P69), so this does not compile:
+/// `batch_is_not_sync`: on the Apple systems, where the crate has its code (elsewhere the crate
+/// is empty and neither example runs), a batch is `Send`:
+///
+/// ```
+/// fn moved<T: Send>() {}
+/// moved::<t3dd_metal_bridge::NativeBatch>();
+/// ```
+///
+/// and not `Sync` (P69), so this does not compile:
 ///
 /// ```compile_fail
 /// fn shared<T: Sync>() {}
-/// shared::<t3dd_metal_bridge::encode::NativeBatch>();
+/// shared::<t3dd_metal_bridge::NativeBatch>();
 /// ```
 #[derive(Debug)]
 pub struct NativeBatch {

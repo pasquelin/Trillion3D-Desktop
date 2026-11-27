@@ -51,7 +51,8 @@ use crate::epoch::{EpochGuard, Epochs};
 /// the objects read: `DEBT_SLOT_CNT` of `arc-swap` 1.9.5 (`src/debt/fast.rs`, read), not readable
 /// at run time. Past it, a read adds to the object's count, a write shared between the cores;
 /// `encode_never_touches_the_shared_count` checks the value at every change of version.
-pub const ARC_SWAP_FAST_SLOTS: usize = 8;
+#[cfg(test)]
+const ARC_SWAP_FAST_SLOTS: usize = 8;
 
 /// Makes, on the calling thread, what its first use would make on the path of an image: the
 /// node `arc-swap` gives each thread at its first read, by one allocation (`LocalNode::with`,
@@ -265,7 +266,7 @@ pub enum ReleaseRefusal {
 
 /// What an accepted step of a release did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReleaseStep {
+pub(crate) enum ReleaseStep {
     /// The object was given back and the slot is free.
     Freed,
     /// The object is released in two steps: the caller makes the first, then calls

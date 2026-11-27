@@ -76,7 +76,7 @@ pub enum BatchKind {
 
 /// The epochs of one device.
 #[derive(Debug)]
-pub struct Epochs {
+pub(crate) struct Epochs {
     device: DeviceId,
     /// `E`.
     current: AtomicU64,
@@ -97,8 +97,6 @@ pub struct Epochs {
     blocked_since: AtomicU64,
     /// The instant the blocked instants are counted from.
     origin: Instant,
-    /// How many times a closed epoch found the ring full (`gpu.epoch.snapshots_full`).
-    snapshots_full: AtomicU64,
 }
 
 /// The snapshots of the closed epochs whose values the GPU has not reached yet, oldest first.
@@ -178,7 +176,7 @@ impl SnapshotRing {
     }
 }
 
-/// What a call of [`Epochs::service`] did.
+/// What a service point did to the epochs ([`crate::ServicePoint::service`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServiceReport {
     /// `E` after the call.
@@ -201,7 +199,7 @@ pub struct ServiceReport {
 /// A second caller of [`Epochs::service`] while one is in it: it returns at once, having done
 /// nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ServiceBusy;
+pub(crate) struct ServiceBusy;
 
 /// The holder of the right to service the epochs; given back when it dies.
 struct Servicing<'e> {
@@ -218,7 +216,7 @@ impl Drop for Servicing<'_> {
 impl Epochs {
     /// The epochs of the device `device`, with `queues` native queues and a ring of `snapshots`
     /// snapshots (`gpu.epoch.snapshots`). Allocates once, at the opening of the device.
-    pub fn new(
+    pub(crate) fn new(
         device: DeviceId,
         queues: usize,
         snapshots: NonZeroUsize,
@@ -234,13 +232,12 @@ impl Epochs {
             snapshots: SnapshotRing::new(snapshots, queues)?,
             blocked_since: AtomicU64::new(NOT_BLOCKED),
             origin: Instant::now(),
-            snapshots_full: AtomicU64::new(0),
         }))
     }
 
     /// The device the epochs belong to.
     #[inline]
-    pub fn device(&self) -> DeviceId {
+    pub(crate) fn device(&self) -> DeviceId {
         self.device
     }
 
@@ -337,13 +334,8 @@ impl Epochs {
     /// `K`: every object retired at this epoch or before is named by no batch still open, nor by
     /// any work the GPU has not finished.
     #[inline]
-    pub fn reached(&self) -> u64 {
+    pub(crate) fn reached(&self) -> u64 {
         self.reached.load(Ordering::SeqCst)
-    }
-
-    /// How many times a closed epoch found the ring of snapshots full.
-    pub fn snapshots_full(&self) -> u64 {
-        self.snapshots_full.load(Ordering::Relaxed)
     }
 
     /// Advances the epochs, once per service point: closes epoch `E − 1` if its counter is at
@@ -367,7 +359,6 @@ impl Epochs {
             }
             if self.snapshots.len() == self.snapshots.capacity() {
                 full = true;
-                self.snapshots_full.fetch_add(1, Ordering::Relaxed);
             } else {
                 self.close_snapshot(epoch, values);
                 self.close_advance(epoch);
@@ -752,7 +743,6 @@ pub(crate) mod tests {
         assert!(epochs.reached() < FIRST_EPOCH);
         let stuck = epochs.service(&values).must();
         assert!(stuck.snapshots_full && !stuck.advanced);
-        assert!(epochs.snapshots_full() > 0);
         values.finish_all();
         let report = epochs.service(&values).must();
         assert!(report.advanced);

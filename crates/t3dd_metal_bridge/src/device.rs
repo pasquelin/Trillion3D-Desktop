@@ -557,12 +557,12 @@ pub struct DeviceId(u64);
 
 /// The low 32 bits of a [`DeviceId`], carried by every slot of the device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DeviceTag(u32);
+pub(crate) struct DeviceTag(u32);
 
 impl DeviceId {
     /// A new identity, never given before in this process; refused once the process opened as
     /// many devices as a tag can tell apart (`gpu.device_opens_exhausted`).
-    pub fn new() -> Result<Self, BridgeError> {
+    pub(crate) fn new() -> Result<Self, BridgeError> {
         NEXT_DEVICE_ID
             .try_update(Ordering::Relaxed, Ordering::Relaxed, identity_after)
             .map(Self)
@@ -577,7 +577,7 @@ impl DeviceId {
     /// The tag of the identity: its low 32 bits, unique while no identity passes
     /// [`LAST_DEVICE_ID`].
     #[inline]
-    pub fn tag(self) -> DeviceTag {
+    pub(crate) fn tag(self) -> DeviceTag {
         // The identities stop at `LAST_DEVICE_ID`, `u32::MAX`: the cast keeps every bit.
         DeviceTag(self.0 as u32)
     }

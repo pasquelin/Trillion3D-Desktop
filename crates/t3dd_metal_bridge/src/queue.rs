@@ -89,8 +89,8 @@ pub(crate) trait TimelineValues {
     fn completed(&self, queue: NativeQueue) -> u64;
 }
 
-/// A native queue of a device, by its index; only [`QueueTimelines::queue`] makes one, checked
-/// against the count of the device's queues.
+/// A native queue of a device, by its index; only the device makes one
+/// ([`crate::BridgeDevice::queue`]), checked against the count of the device's queues.
 ///
 /// It carries no device identity: an index of another device can only name one of this device's
 /// own queues, which is a wrong wait, never an invalid call (`docs/design/gpu.md` §4).
@@ -133,14 +133,14 @@ struct QueueTimeline {
 
 /// The timelines of the native queues of a device, reserved at the opening.
 #[derive(Debug)]
-pub struct QueueTimelines {
+pub(crate) struct QueueTimelines {
     queues: Box<[QueueTimeline]>,
 }
 
 impl QueueTimelines {
     /// The timelines of `count` native queues, none submitted yet. Allocates once, at the
     /// opening of the device.
-    pub fn new(count: usize) -> Self {
+    pub(crate) fn new(count: usize) -> Self {
         let queues = (0..count)
             .map(|_| QueueTimeline {
                 submitted: AtomicU64::new(NOTHING_SUBMITTED),
@@ -152,13 +152,13 @@ impl QueueTimelines {
 
     /// The number of native queues.
     #[inline]
-    pub fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.queues.len()
     }
 
     /// The queue of index `index`, refused past the device's queues (`gpu.unknown_queue`).
     #[inline]
-    pub fn queue(&self, index: usize) -> Result<NativeQueue, BridgeError> {
+    pub(crate) fn queue(&self, index: usize) -> Result<NativeQueue, BridgeError> {
         if index < self.queues.len() {
             Ok(NativeQueue(index))
         } else {
@@ -174,7 +174,7 @@ impl QueueTimelines {
     ///
     /// A queue past this device's (an index of another device) has had nothing submitted.
     #[inline]
-    pub fn submitted(&self, queue: NativeQueue) -> u64 {
+    pub(crate) fn submitted(&self, queue: NativeQueue) -> u64 {
         self.queues
             .get(queue.0)
             .map_or(NOTHING_SUBMITTED, |timeline| {
@@ -187,7 +187,7 @@ impl QueueTimelines {
     /// comparisons. The limit of the distance between two values that Vulkan has (P74, V) has
     /// no counterpart found for the shared events of Metal: not verified, read by `metal-L1`.
     #[inline]
-    pub fn check_wait(&self, wait: NativeWait) -> Result<(), BridgeError> {
+    pub(crate) fn check_wait(&self, wait: NativeWait) -> Result<(), BridgeError> {
         self.queue(wait.queue.0)?;
         if wait.value > self.submitted(wait.queue) {
             return Err(BridgeError::WaitNotSubmitted);
@@ -203,7 +203,7 @@ impl QueueTimelines {
     /// back, so that its native submission and its recorded value happen before this holder's.
     /// `Relaxed` on failure: nothing is read under a token not taken.
     #[inline]
-    pub fn take_token(&self, queue: NativeQueue) -> Result<SubmitToken<'_>, BridgeError> {
+    pub(crate) fn take_token(&self, queue: NativeQueue) -> Result<SubmitToken<'_>, BridgeError> {
         let timeline = self.queues.get(queue.0).ok_or(BridgeError::UnknownQueue)?;
         timeline
             .token
@@ -216,7 +216,7 @@ impl QueueTimelines {
 /// The submission token of one native queue, held: only its holder submits to the queue, and
 /// only its holder gives the value the submission signals. Given back when it dies.
 #[derive(Debug)]
-pub struct SubmitToken<'q> {
+pub(crate) struct SubmitToken<'q> {
     timeline: &'q QueueTimeline,
 }
 
@@ -224,12 +224,12 @@ pub struct SubmitToken<'q> {
 /// record a submitted value is to give this back, once.
 #[derive(Debug, PartialEq, Eq)]
 #[must_use = "the value must be signalled by the submission, then recorded"]
-pub struct SignalValue(u64);
+pub(crate) struct SignalValue(u64);
 
 impl SignalValue {
     /// The value, for the native call that signals it.
     #[inline]
-    pub fn value(&self) -> u64 {
+    pub(crate) fn value(&self) -> u64 {
         self.0
     }
 }
@@ -238,7 +238,7 @@ impl SubmitToken<'_> {
     /// The value the submission made under this token signals: the next of the queue (P73).
     /// The token's holder alone writes the counter: `Relaxed` reads its own last write.
     #[inline]
-    pub fn next_value(&mut self) -> SignalValue {
+    pub(crate) fn next_value(&mut self) -> SignalValue {
         SignalValue(self.timeline.submitted.load(Ordering::Relaxed) + 1)
     }
 
@@ -247,7 +247,7 @@ impl SubmitToken<'_> {
     /// `Release`: it pairs with the `Acquire` of [`QueueTimelines::submitted`]; the closing of
     /// the epoch guards of the submitted batches follows it (`docs/design/gpu.md` §3.12 point 3).
     #[inline]
-    pub fn record(&mut self, value: SignalValue) {
+    pub(crate) fn record(&mut self, value: SignalValue) {
         self.timeline.submitted.store(value.0, Ordering::Release);
     }
 }

@@ -94,7 +94,7 @@ impl ServicePoint {
         let report = device
             .epochs()
             .service(device)
-            .map_err(ServiceError::Busy)?;
+            .map_err(|ServiceBusy| ServiceError::Busy)?;
         device.readback_slots().reclaim(device);
         let table = device.table();
         let set = &self.residency.0;
@@ -254,7 +254,7 @@ pub enum ServiceError {
     /// The device is not the service point's.
     Refused(BridgeError),
     /// Another caller is servicing the epochs.
-    Busy(ServiceBusy),
+    Busy,
 }
 
 impl NewHeap {
