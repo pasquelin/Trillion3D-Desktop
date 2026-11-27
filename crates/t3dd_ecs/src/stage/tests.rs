@@ -793,7 +793,8 @@ fn the_world_bounds_the_room_of_its_log() -> Result<(), EcsError> {
     assert!(wide > rule);
     assert!(wide <= world.rules.log_max_bytes.saturating_add(rule));
     // Past the bound: refused, the window of the reader before kept. A room that shrinks goes
-    // back only at a trim: trimmed before and after, the room is the same only if the request
+    // back only at a trim, to the room computed last: another reader withdrawing computes it
+    // again from the requests that stand, then a trim; the room is the same only if the request
     // before still stands.
     let mut report = t3dd_alloc::TrimReport::new();
     world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
@@ -805,6 +806,7 @@ fn the_world_bounds_the_room_of_its_log() -> Result<(), EcsError> {
             ..
         })
     ));
+    world.require_log_window(LogReaderId("unit.other"), 0)?;
     world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
     assert_eq!(log_held(&world)?, kept);
     assert!(kept > rule);
