@@ -71,7 +71,7 @@ pub enum RemarkSort {
 }
 
 impl RemarkSort {
-    /// Every sort.
+    /// Fixed (structure): every sort, the four that a caller denies by name.
     pub const ALL: [Self; 4] = [
         Self::Filled,
         Self::Unknown,
@@ -144,7 +144,7 @@ impl<'r> DenyRule<'r> {
 
 /// The codes that fail a validation whatever is denied: a block that is not TOML, and a form
 /// a save would change (said only when asked).
-const ALWAYS_DENIED: [ErrorCode; 2] = [format_codes::PARSE_FAILED, codes::NOT_CANONICAL];
+const ALWAYS_DENIED: &[ErrorCode] = &[format_codes::PARSE_FAILED, codes::NOT_CANONICAL];
 
 /// The outcome of a validation: its remarks, and those that fail it.
 #[derive(Clone, Debug, Default)]
