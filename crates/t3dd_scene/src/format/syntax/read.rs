@@ -14,10 +14,10 @@ use crate::format::syntax::position::{LineCursor, conflict_marker};
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::tree::{LoadMode, Section, SourceTree, Span32, TableKind, ValueShape};
 use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
-use crate::format::syntax::write::is_shard_count;
+use crate::format::syntax::write::{SHARD_COUNT_EXPECTED, is_shard_count};
 
-/// The keys of the header the format reserves for a later use: kept and written again by
-/// this version, which says so (docs/design/scene.md §3.20, §3.22.2, §3.22.7).
+/// Fixed (format): the keys of the header the format reserves for a later use: kept and
+/// written again by this version, which says so (docs/design/scene.md §3.20, §3.22.2, §3.22.7).
 pub const RESERVED_HEAD_KEYS: [&str; 6] = [
     "sublayers",
     "up_axis",
@@ -27,13 +27,14 @@ pub const RESERVED_HEAD_KEYS: [&str; 6] = [
     "thumbnail",
 ];
 
-/// The keys of an `instance_of` the format reserves (§3.20).
+/// Fixed (format): the keys of an `instance_of` the format reserves (§3.20).
 pub const RESERVED_INSTANCE_KEYS: [&str; 2] = ["time_offset", "time_scale"];
 
-/// The kinds of curve this version knows; any other is kept, never evaluated (§3.20).
+/// Fixed (format): the kinds of curve this version knows; any other is kept, never evaluated
+/// (§3.20).
 pub const KNOWN_CURVE_KINDS: [&str; 5] = ["step", "linear", "hermite", "bezier", "event"];
 
-/// The edges of a curve this version knows (`before`, `after`).
+/// Fixed (format): the edges of a curve this version knows (`before`, `after`).
 pub const KNOWN_CURVE_EDGES: [&str; 3] = ["hold", "repeat", "extend"];
 
 /// The kind of curve whose keys trigger named events (§3.22.3).
@@ -42,8 +43,12 @@ const EVENT_CURVE: &str = "event";
 /// What a stable type name and its version are separated by, in the key of a block.
 pub(crate) const VERSION_SEPARATOR: char = '@';
 
-/// The tables of the format at the root of a file: whatever the form they are written in,
-/// they are read as tables, or refused.
+/// Fixed (format): the keys of the table of a component, `object` and its type
+/// (`[object.<type>]`).
+pub(crate) const COMPONENT_PATH_KEYS: usize = 2;
+
+/// Fixed (format): the tables of the format at the root of a file: whatever the form they are
+/// written in, they are read as tables, or refused.
 const FORMAT_TABLES: [&str; 6] = [
     "settings", "include", "variant", "override", "removed", "object",
 ];
@@ -361,7 +366,7 @@ impl Flush<'_> {
                 _ => false,
             };
             if !valid {
-                return Err(self.grammar(node, "`shards` as a power of two from 2 to 65 536"));
+                return Err(self.grammar(node, SHARD_COUNT_EXPECTED));
             }
         }
         self.entry(node);

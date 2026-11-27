@@ -13,7 +13,7 @@ use crate::format::error::{ParseProblem, SceneError};
 use crate::format::syntax::cut::{Blocks, cut_blocks};
 use crate::format::syntax::events::{DriveMode, Driver, Piece, PieceSink, SyntaxEvent};
 use crate::format::syntax::position::{LineCursor, spot_at};
-use crate::format::syntax::read::{component_key, parse_failure};
+use crate::format::syntax::read::{COMPONENT_PATH_KEYS, component_key, parse_failure};
 use crate::format::syntax::tree::Span32;
 use crate::format::syntax::value::to_u32;
 
@@ -73,7 +73,7 @@ impl PieceSink for Headers<'_> {
             Piece::Header { path, array, .. } => {
                 self.at_root = false;
                 self.in_object = array && path.len() == 1 && path.get(0) == "object";
-                (path.len() >= 2 && path.get(0) == "object").then(|| path.get(1))
+                (path.len() >= COMPONENT_PATH_KEYS && path.get(0) == "object").then(|| path.get(1))
             }
             Piece::Entry { path, .. } if self.in_object => Some(path.get(0)),
             Piece::Entry { path, .. } => {
@@ -185,7 +185,8 @@ fn scan_with(file: &[u8], driver: &mut Driver) -> Result<TypesUsed, SceneError> 
     Ok(found)
 }
 
-/// The depth of the keys of an object written inline: inside the list, inside its table.
+/// Fixed (format): the depth of the keys of an object written inline: inside the list, inside
+/// its table.
 const INLINE_OBJECT_DEPTH: u32 = 2;
 
 /// Sorts the types, each named once, by name.
