@@ -27,7 +27,7 @@ use crate::registry::ArchetypeId;
 use crate::resource::{Resource, ResourceDecl};
 use crate::settings::SpatialRules;
 use crate::spatial::placement::GlobalPlacement;
-use crate::spatial::propagate::StepWork;
+use crate::spatial::propagate::{HeldRoom, StepWork};
 use crate::storage::Row;
 
 /// Fixed (structure): the rank of the parent of the root of a segment, which has none.
@@ -214,8 +214,10 @@ pub struct HierarchyTable {
     pub(crate) counters: PropagationCounters,
     /// The decision of the step: written by the plan of the propagation, read by its tasks.
     pub(crate) step: AtomicRefCell<StepWork>,
-    /// The global placements of the subtree the task in series computes.
-    pub(crate) segment: AtomicRefCell<Vec<GlobalPlacement>>,
+    /// The global placements of the subtree the task in series computes, with their depths.
+    pub(crate) segment: AtomicRefCell<Vec<(GlobalPlacement, u16)>>,
+    /// The room of the chunks the task in series keeps, one per depth.
+    pub(crate) held: HeldRoom,
     /// The depths of the nodes of a segment, while a tree is retired.
     depths: Vec<u16>,
     /// The account of the memory of the table.
@@ -257,6 +259,7 @@ impl HierarchyTable {
             counters: PropagationCounters::default(),
             step: AtomicRefCell::new(StepWork::default()),
             segment: AtomicRefCell::new(Vec::new()),
+            held: HeldRoom::default(),
             depths: Vec::new(),
             account,
             counted: 0,
@@ -496,7 +499,8 @@ impl HierarchyTable {
     }
 
     /// Makes the room of the work of the propagation, out of a step: the set of the dirty
-    /// nodes for every node the blocks can hold, the global placements of the biggest tree.
+    /// nodes for every node the blocks can hold, the global placements of the biggest tree, a
+    /// chunk kept per depth.
     pub(crate) fn reserve_work(&mut self) {
         if let Ok(mut step) = self.step.try_borrow_mut()
             && step.dirty.capacity() < self.bits
@@ -507,6 +511,12 @@ impl HierarchyTable {
             && segment.capacity() < self.biggest
         {
             segment.reserve(self.biggest);
+        }
+        let depths = usize::from(self.depth()).saturating_add(1);
+        if let Ok(mut held) = self.held.0.try_borrow_mut()
+            && held.capacity() < depths
+        {
+            held.reserve(depths);
         }
     }
 
