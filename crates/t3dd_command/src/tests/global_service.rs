@@ -1958,6 +1958,40 @@ fn a_global_job_end_left_by_a_full_queue_comes_back_at_rest() -> Outcome {
     Ok(())
 }
 
+#[test]
+fn a_reopened_track_starts_with_its_mark_down() -> Outcome {
+    let registry = registry()?;
+    let _main = Track::open(&registry, MAIN)?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    let mut deposit =
+        || queued(registry.call(&mut source, CallRequest::json("demo.set", "{\"value\":1}")));
+    // A deposit raises the mark; the track closes before any read of its queue.
+    deposit()?;
+    assert_eq!(wakes_of(&wakes), 1);
+    registry.close_track(MAIN);
+    // Opened again, its new boundary owes nothing: the first deposit wakes.
+    let _reopened = Track::open(&registry, MAIN)?;
+    deposit()?;
+    assert_eq!(wakes_of(&wakes), 2);
+    Ok(())
+}
+
+#[test]
+fn a_track_never_opened_wakes_as_is() -> Outcome {
+    let (registry, runner) = ends_registry()?;
+    let wakes = count_service_wakes(&registry);
+    let mut source = interface();
+    // No place for the main track: each end of a global job wakes the service as it is.
+    for _ in 0..2 {
+        start_job(&registry, &mut source, "gi.run")?;
+        while runner.run_once(&registry) > 0 {}
+    }
+    assert_eq!(registry.global_queue.len(), 2);
+    assert_eq!(wakes_of(&wakes), 2);
+    Ok(())
+}
+
 /// Fills the outbound queue with envelopes that only take a place.
 fn fill_the_outbound_queue(registry: &Registry) {
     while registry.outbound.push(filler()).is_ok() {}
