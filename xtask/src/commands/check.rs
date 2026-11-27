@@ -35,10 +35,6 @@ const FAILED_MARK: &str = ": FAILED";
 /// unknown step), its own, written by its line `usage_status=`.
 const SCRIPT_USAGE_STATUS: u8 = 2;
 
-/// What opens the line of the script that writes its status for a command line it does not
-/// understand.
-const SCRIPT_USAGE_LINE: &str = "usage_status=";
-
 /// The value of the setting `dev.check.shell` that asks the tool to find the shell itself: the
 /// first [`SHELL_PROGRAM`] of the `PATH`. Its default (docs/design/workspace.md, amendment 14,
 /// point 10), which the declaration of the setting names (`crate::settings::CheckSettings`).
@@ -646,6 +642,10 @@ pub mod commands {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What opens the line of the script that writes its status for a command line it does not
+    /// understand.
+    const SCRIPT_USAGE_LINE: &str = "usage_status=";
 
     /// The status the tool reads for a command line the script does not understand is the one
     /// the script writes.
