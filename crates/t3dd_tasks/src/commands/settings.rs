@@ -305,19 +305,17 @@ fn blocking_rule(view: &FactView<'_>) -> SettingValue {
 /// rule's —, the range of `task.frame_workers` (amendment 26 point 19 (d)), and the workers of
 /// the two families (point 22 (g)).
 fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
-    let resolved = |name: &str, rule: &dyn Fn() -> u32| {
+    let written = |name: &str| {
         view.setting(name)
             .and_then(SettingValue::as_unsigned)
             .and_then(|count| u32::try_from(count).ok())
-            .unwrap_or_else(rule)
     };
-    let frame = resolved("task.frame_workers", &|| {
+    let frame = written("task.frame_workers").unwrap_or_else(|| {
         let plan = plan_of_facts(view);
         frame_workers_within(plan.frame, service_workers_within(plan.service))
     });
-    let service = resolved("task.service_workers", &|| {
-        service_workers_within(plan_of_facts(view).service)
-    });
+    let service = written("task.service_workers")
+        .unwrap_or_else(|| service_workers_within(plan_of_facts(view).service));
     SettingValue::Unsigned(u64::from(participants_within(
         participants_possible(view),
         frame,
@@ -2067,40 +2065,28 @@ const REREAD_INTERVAL_REASON: &str = {
 const REREAD_REASON_HEAD: &[u8] = b"the interval of rereading is 0, or at least ";
 /// The words of the refusal after the number.
 const REREAD_REASON_TAIL: &[u8] = b" ms";
-/// The digits of a number written in decimal, by their value.
-const DECIMAL_DIGITS: &[u8] = b"0123456789";
 
-/// The digits of `value` written in decimal.
-const fn decimal_digits(value: u64) -> usize {
-    let base = t3dd_base::DECIMAL_BASE as u64;
-    let (mut left, mut digits) = (value / base, 1);
-    while left > 0 {
-        left /= base;
-        digits += 1;
-    }
-    digits
-}
+/// The digits of `REREAD_INTERVAL_LEAST_MS` in decimal, by the one writer of the decimals of
+/// the engine (`t3dd_base::write_unsigned_decimal`).
+const REREAD_LEAST_DIGITS: usize = {
+    let mut digits = [0; t3dd_base::DECIMAL_64_BYTES];
+    t3dd_base::write_unsigned_decimal(REREAD_INTERVAL_LEAST_MS, &mut digits)
+};
 
-/// The bytes of the refusal of a shorter interval: its head, the number, its tail.
-const REREAD_REASON_BYTES: [u8; REREAD_REASON_HEAD.len()
-    + decimal_digits(REREAD_INTERVAL_LEAST_MS)
-    + REREAD_REASON_TAIL.len()] = {
-    let base = t3dd_base::DECIMAL_BASE as u64;
-    let digits = decimal_digits(REREAD_INTERVAL_LEAST_MS);
-    let mut bytes = [0; REREAD_REASON_HEAD.len()
-        + decimal_digits(REREAD_INTERVAL_LEAST_MS)
-        + REREAD_REASON_TAIL.len()];
+/// The bytes of the refusal of a shorter interval.
+const REREAD_REASON_LENGTH: usize =
+    REREAD_REASON_HEAD.len() + REREAD_LEAST_DIGITS + REREAD_REASON_TAIL.len();
+
+/// The refusal of a shorter interval, in bytes: its head, the number, its tail.
+const REREAD_REASON_BYTES: [u8; REREAD_REASON_LENGTH] = {
+    let mut bytes = [0; REREAD_REASON_LENGTH];
     let mut at = 0;
     while at < REREAD_REASON_HEAD.len() {
         bytes[at] = REREAD_REASON_HEAD[at];
         at += 1;
     }
-    let (mut left, mut digit) = (REREAD_INTERVAL_LEAST_MS, digits);
-    while digit > 0 {
-        digit -= 1;
-        bytes[REREAD_REASON_HEAD.len() + digit] = DECIMAL_DIGITS[(left % base) as usize];
-        left /= base;
-    }
+    let (_, number) = bytes.split_at_mut(REREAD_REASON_HEAD.len());
+    let digits = t3dd_base::write_unsigned_decimal(REREAD_INTERVAL_LEAST_MS, number);
     let mut tail = 0;
     while tail < REREAD_REASON_TAIL.len() {
         bytes[REREAD_REASON_HEAD.len() + digits + tail] = REREAD_REASON_TAIL[tail];
