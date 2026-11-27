@@ -1895,18 +1895,22 @@ struct ServicePass<'w> {
 }
 
 impl ServicePass<'_> {
-    /// Whether one more element may begin: never while its answer could find no place, the
-    /// outbound queue full and the waiting table holding as many envelopes as the global
-    /// queue holds calls (`command.inbound_capacity`, what `Registry::open_global` reserves:
-    /// the table never grows past it, and what is left stays in its list, in its order);
-    /// otherwise the first of the pass always, as at the boundary of a track, so that each
-    /// pass moves on, and the others while the budget of the lot lasts.
+    /// Whether one more element may begin: never while the waiting table holds as many
+    /// envelopes as the global queue holds calls (`command.inbound_capacity`, what
+    /// `Registry::open_global` reserves). A full table is first given to the outbound
+    /// queue; only its size decides then, never a look at the outbound queue, which other
+    /// tracks share: an element leaves one envelope at most, so the table never grows past
+    /// its reserve, and what is left stays in its list, in its order. Otherwise the first of
+    /// the pass always, as at the boundary of a track, so that each pass moves on, and the
+    /// others while the budget of the lot lasts.
     fn may_begin(&mut self) -> bool {
-        if self.waiting.len() >= self.registry.global_queue.capacity()
-            && self.registry.outbound.is_full()
-        {
-            self.starved = true;
-            return false;
+        let room = self.registry.global_queue.capacity();
+        if self.waiting.len() >= room {
+            flush_waiting(self.registry, self.waiting, &mut self.woke);
+            if self.waiting.len() >= room {
+                self.starved = true;
+                return false;
+            }
         }
         if self.begun && self.registry.clock.now() >= self.deadline {
             return false;
@@ -2657,6 +2661,73 @@ mod tests {
             reader.join().unwrap_or(u32::MAX)
         });
         assert_eq!(torn, 0);
+        Ok(())
+    }
+
+    /// An envelope that only takes a place.
+    fn filler() -> Box<Envelope> {
+        Box::new(Envelope::new(
+            crate::ids::InvocationId::NONE,
+            crate::tests::MAIN,
+            CallOrigin::Local,
+            crate::ids::Author::FIRST_PERSON,
+        ))
+    }
+
+    #[test]
+    fn element_begun_has_a_place_for_its_answer() -> Result<(), Box<dyn std::error::Error>> {
+        let mut values = crate::tests::settings();
+        values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+        values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+        let registry = crate::tests::registry_with(&values, crate::tests::host(true), |_| Ok(()))?;
+        let room = registry.global_queue.capacity();
+        // The table at its reserve, one place left out: what a reader leaves when it takes
+        // an answer during a pass.
+        let mut waiting = VecDeque::with_capacity(room);
+        while waiting.len() < room {
+            waiting.push_back(filler());
+        }
+        while registry.outbound.push(filler()).is_ok() {}
+        registry.take_outbound().ok_or("a place made")?;
+        let limits = PlayLimits::with_rules(crate::tests::STEPS_NONZERO);
+        let mut lent = crate::tests::TestWorld::new(&limits, crate::tests::LEAST_INBOUND_PLACES);
+        let mut steps = crate::history::NoDocuments;
+        let mut ids = IdSource::new(t3dd_base::SessionSeed(1), 0)?;
+        let mut pass = ServicePass {
+            registry: &registry,
+            lent: &mut lent,
+            steps: &mut steps,
+            tick: TickIndex(0),
+            waiting: &mut waiting,
+            ids: &mut ids,
+            report: BoundaryReport::default(),
+            woke: false,
+            rank: 0,
+            retry_due: false,
+            retry_left: 0,
+            record: None,
+            deadline: Nanos(u64::MAX),
+            number: 1,
+            begun: false,
+            left: core::array::from_fn(|_| LeftAtHead {
+                counted: 0,
+                taken: 0,
+                left: None,
+            }),
+            starved: false,
+        };
+        // Another track takes the last place out between the look and the deposit.
+        let other = filler();
+        let answer = filler();
+        let counted = allocation_counter::measure(|| {
+            if pass.may_begin() {
+                let _ = registry.outbound.push(other);
+                put_out(&registry, pass.waiting, answer, &mut pass.woke);
+            }
+        })
+        .count_total;
+        assert_eq!(counted, 0, "the table never grows past its reserve");
+        assert!(pass.waiting.len() <= room);
         Ok(())
     }
 }
