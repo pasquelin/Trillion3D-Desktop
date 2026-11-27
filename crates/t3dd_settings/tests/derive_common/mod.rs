@@ -8,16 +8,18 @@ use t3dd_settings::{
     ParsedSettingsFile, SettingSetDecl, SettingValue, SettingsBuilder, SettingsRegistry,
 };
 
-/// A registry of a development host with the derived set `set` of `module`, the keys `keys`
-/// of the set of keys `key_set`, and a project file that sets `values`, each by the name
+/// A registry of a development host with the derived set `set` of `module`, each set of keys
+/// of `key_sets` with its keys, and a project file that sets `values`, each by the name
 /// written.
 pub fn registry_with_file(
     (module, set): (&'static str, &'static SettingSetDecl),
-    (key_set, keys): (&'static str, &[DeclaredKey]),
+    key_sets: &[(&'static str, &[DeclaredKey])],
     values: &[(&str, SettingValue)],
 ) -> SettingsRegistry {
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.declare_keys(key_set, keys);
+    for (key_set, keys) in key_sets {
+        builder.declare_keys(key_set, keys);
+    }
     if let Err(error) = builder.add_set(ModuleName(module), set) {
         panic!("the derived set is taken: {error}");
     }

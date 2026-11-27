@@ -536,7 +536,7 @@ fn keyed_former_name_reaches_its_key() {
     // own former name (`shadow.former_bias.<key>`), through the freeze.
     let registry = registry_with_file(
         ("shadow", ShadowSettings::DECL),
-        ("light_kinds", &light_kinds().map(DeclaredKey::from)),
+        &[("light_kinds", &light_kinds().map(DeclaredKey::from))],
         &[("shadow.former_bias.spot", SettingValue::Unsigned(9))],
     );
     assert_eq!(
