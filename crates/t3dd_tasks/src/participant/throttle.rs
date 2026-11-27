@@ -1100,14 +1100,7 @@ mod measure_tests {
     #[test]
     fn a_measure_of_no_length_leaves_no_worker_idle() -> Result<(), TaskError> {
         let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
-        // The class of a machine at rest for the service: the stop still waits for every
-        // worker, which a loaded machine may keep off the cores in the lowest class, until
-        // the stop no longer waits for the workers of service asleep.
-        let config = SchedulerConfig {
-            service_class: Some(t3dd_topology::ThreadClass::Standard),
-            ..SchedulerConfig::default()
-        };
-        let scheduler = Scheduler::start(&config, &topology)?;
+        let scheduler = Scheduler::start(&SchedulerConfig::default(), &topology)?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         lock(&throttle.settings).level_calibration = NanoDuration(0);
