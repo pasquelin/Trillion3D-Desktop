@@ -26,19 +26,76 @@ use t3dd_alloc::CacheAligned;
 /// A record of a fixed number of words, which turns into words and back. It holds no
 /// reference: a text is copied into its words, a site or a module is written by its rank in
 /// a table that only grows.
+///
+/// The record carries the buffer of its words, what the writer and each reader copy it
+/// through on their stack: they reserve and clear its words, no more, and a record may have
+/// as many words as it needs. The number is written once, in `WORDS`:
+///
+/// ```
+/// use t3dd_collections::FixedRecord;
+///
+/// #[derive(Clone, Copy)]
+/// struct Point {
+///     x: u64,
+///     y: u64,
+/// }
+///
+/// impl FixedRecord for Point {
+///     const WORDS: usize = 2;
+///     type Words = [u64; Self::WORDS];
+///     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
+///
+///     fn to_words(&self, out: &mut [u64]) {
+///         out[0] = self.x;
+///         out[1] = self.y;
+///     }
+///
+///     fn from_words(words: &[u64]) -> Self {
+///         Self { x: words[0], y: words[1] }
+///     }
+/// }
+/// # let _ = Point::EMPTY_WORDS;
+/// ```
+///
+/// A buffer of another length than `WORDS` makes the ring of the record refuse to compile:
+///
+/// ```compile_fail
+/// use core::num::NonZeroUsize;
+/// use t3dd_collections::{FixedRecord, SequencedRing};
+///
+/// #[derive(Clone, Copy)]
+/// struct Short(u64);
+///
+/// impl FixedRecord for Short {
+///     const WORDS: usize = 2;
+///     type Words = [u64; 1];
+///     const EMPTY_WORDS: Self::Words = [0];
+///
+///     fn to_words(&self, out: &mut [u64]) {
+///         out[0] = self.0;
+///     }
+///
+///     fn from_words(words: &[u64]) -> Self {
+///         Self(words[0])
+///     }
+/// }
+///
+/// let ring = SequencedRing::<Short>::new(NonZeroUsize::MIN);
+/// # let _ = ring;
+/// ```
 pub trait FixedRecord: Copy {
-    /// The words of the record, at most `MAX_RECORD_WORDS`.
+    /// The words of the record.
     const WORDS: usize;
+    /// The buffer of the words of a record: `[u64; Self::WORDS]`. A ring refuses, when it
+    /// is compiled, a buffer of another size.
+    type Words: Copy + AsRef<[u64]> + AsMut<[u64]>;
+    /// The buffer with every word zero: `[0; Self::WORDS]`.
+    const EMPTY_WORDS: Self::Words;
     /// Writes the record into exactly `WORDS` words.
     fn to_words(&self, out: &mut [u64]);
     /// Reads a record back from exactly `WORDS` words, written whole by `to_words`.
     fn from_words(words: &[u64]) -> Self;
 }
-
-/// Fixed (structure): the most words a record may have, what the writer and each reader copy
-/// through on their stack. A limit of the layout, checked when a ring of a record type is
-/// created; the log's records take 16.
-pub const MAX_RECORD_WORDS: usize = 32;
 
 /// The writing end of the ring, held by its one writer; `reader` gives the reading ends.
 pub struct SequencedRing<R: FixedRecord> {
@@ -80,8 +137,8 @@ impl<R: FixedRecord> SequencedRing<R> {
     pub fn new(capacity: NonZeroUsize) -> Self {
         const {
             assert!(
-                R::WORDS <= MAX_RECORD_WORDS,
-                "a record of a sequenced ring is at most MAX_RECORD_WORDS words"
+                size_of::<R::Words>() == R::WORDS * size_of::<u64>(),
+                "the buffer of a record of a sequenced ring is its WORDS words"
             );
         }
         Self {
@@ -95,8 +152,8 @@ impl<R: FixedRecord> SequencedRing<R> {
     /// Never waits for a reader, never allocates.
     #[inline]
     pub fn push(&mut self, record: R) -> u64 {
-        let mut words = [0_u64; MAX_RECORD_WORDS];
-        let words = &mut words[..R::WORDS];
+        let mut buffer = R::EMPTY_WORDS;
+        let words = buffer.as_mut();
         record.to_words(words);
         self.cursor.push(&self.slots, words)
     }
@@ -133,8 +190,8 @@ impl<R: FixedRecord> RingReader<R> {
 
     /// The record numbered `sequence`, if it is still in the ring.
     pub fn get(&self, sequence: u64) -> RingRead<R> {
-        let mut words = [0_u64; MAX_RECORD_WORDS];
-        let words = &mut words[..R::WORDS];
+        let mut buffer = R::EMPTY_WORDS;
+        let words = buffer.as_mut();
         match self.slots.get(sequence, words) {
             SlotRead::Whole => RingRead::Record(R::from_words(words)),
             SlotRead::NotYet => RingRead::NotYet,
@@ -161,8 +218,8 @@ impl<R: FixedRecord> RingReader<R> {
         after: u64,
         mut visit: impl FnMut(u64, R) -> ControlFlow<()>,
     ) -> ReadAfter {
-        let mut words = [0_u64; MAX_RECORD_WORDS];
-        let words = &mut words[..R::WORDS];
+        let mut buffer = R::EMPTY_WORDS;
+        let words = buffer.as_mut();
         self.slots.read_after(after, words, |sequence, whole| {
             visit(sequence, R::from_words(whole))
         })
@@ -435,6 +492,8 @@ mod tests {
 
     impl FixedRecord for Pair {
         const WORDS: usize = 2;
+        type Words = [u64; Self::WORDS];
+        const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
         fn to_words(&self, out: &mut [u64]) {
             out[0] = self.0;
@@ -449,6 +508,48 @@ mod tests {
 
     fn capacity(slots: usize) -> NonZeroUsize {
         NonZeroUsize::new(slots).unwrap_or(NonZeroUsize::MIN)
+    }
+
+    /// A record of 40 words, past the 32 the ring once took at most: each word says its rank
+    /// and the record's value.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    struct Wide([u64; 40]);
+
+    impl Wide {
+        fn of(value: u64) -> Self {
+            Self(core::array::from_fn(|rank| (value << 8) | rank as u64))
+        }
+    }
+
+    impl FixedRecord for Wide {
+        const WORDS: usize = 40;
+        type Words = [u64; Self::WORDS];
+        const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
+
+        fn to_words(&self, out: &mut [u64]) {
+            out.copy_from_slice(&self.0);
+        }
+
+        fn from_words(words: &[u64]) -> Self {
+            let mut record = Self::EMPTY_WORDS;
+            record.copy_from_slice(words);
+            Self(record)
+        }
+    }
+
+    #[test]
+    fn a_record_of_more_than_32_words_is_written_and_read_back() {
+        let mut ring = SequencedRing::<Wide>::new(capacity(2));
+        let reader = ring.reader();
+        for value in 1..=3 {
+            ring.push(Wide::of(value));
+        }
+        assert_eq!(reader.get(1), RingRead::Overwritten);
+        assert_eq!(reader.get(2), RingRead::Record(Wide::of(2)));
+        assert_eq!(reader.get(3), RingRead::Record(Wide::of(3)));
+        let mut seen = Vec::new();
+        reader.read_after(0, |sequence, record| seen.push((sequence, record)));
+        assert_eq!(seen, [(2, Wide::of(2)), (3, Wide::of(3))]);
     }
 
     #[test]

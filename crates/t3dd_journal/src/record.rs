@@ -108,6 +108,8 @@ const HISTORY_HEADER_WORDS: usize = 3;
 
 impl FixedRecord for HistoryRecord {
     const WORDS: usize = HISTORY_HEADER_WORDS + ENCODED_ARGS_WORDS;
+    type Words = [u64; Self::WORDS];
+    const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
     fn to_words(&self, out: &mut [u64]) {
         out[0] = self.instant.0;
