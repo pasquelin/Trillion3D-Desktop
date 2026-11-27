@@ -62,7 +62,7 @@ fn classed(value: u32) -> u32 {
     match value {
         3 => 0,
         10..=20 => 1,
-        _ if matches!(value, 40 | 41) => 1,
+        _ if matches!(value, 40 | 41 if value != 0) => 1,
         _ => 0,
     }
 }

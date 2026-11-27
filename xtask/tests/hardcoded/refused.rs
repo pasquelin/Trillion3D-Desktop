@@ -123,3 +123,17 @@ const PRIVATE_DEFAULT: u32 = 12; // refused: setting-constant-not-public
 
 /// Setting default (): a constant of a default that names no setting.
 pub const NAMELESS_DEFAULT: u32 = 13; // refused: fixed-constant-without-kind
+
+/// A call of a macro whose contents do not read as expressions is read token by token.
+fn schema() -> serde_json::Value {
+    serde_json::json!({ "minItems": 3 }) // refused: literal-in-expression
+}
+
+thread_local! {
+    static SPARE: std::cell::Cell<u32> = const { std::cell::Cell::new(5) }; // refused: literal-in-expression
+}
+
+/// The guard of a pattern in `matches!` is an expression.
+fn guarded(value: u32) -> bool {
+    matches!(value, 3 if value > 6) // refused: literal-in-expression
+}

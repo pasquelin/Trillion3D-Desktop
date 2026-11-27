@@ -969,8 +969,11 @@ in the position of an expression, but:
 
 A literal in a pattern (`3 =>`, `10..=20`) is not in the position of an expression and is not
 read. The arguments of a macro are read when they read as expressions separated by commas
-(`assert!`, `format!`, `vec!`), or as the `[value; count]` of `vec!`; of `matches!`, the first
-argument only, the second being a pattern. Any other invocation is not read. The body of each
+(`assert!`, `format!`, `vec!`), or as the `[value; count]` of `vec!`; of `matches!`, the value
+and the guard of the pattern (`if …`), the pattern itself not being read. Any other invocation
+(`json!`, `thread_local!`, `quote!`, a macro of a syntax of its own) is read token by token,
+and every number in it is refused unless the list admits it: an invocation is never skipped.
+The body of each
 rule of a `macro_rules!` is read: its fragments named as identifiers and its repetitions
 unrolled once, as statements, or as an expression; a body that reads as neither is read token
 by token, and every number in it is refused unless the list admits it.

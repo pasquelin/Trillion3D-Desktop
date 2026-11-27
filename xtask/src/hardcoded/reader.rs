@@ -24,8 +24,10 @@
 //! array in its type with it; an index is the literal between the brackets, or a bound of the
 //! range between them, never a number inside a computation there (`b[i * 3]`); the arguments
 //! of a macro are read when they read as expressions separated by commas (`assert!`,
-//! `format!`, `vec!`), or as `vec!`'s `[value; count]`, or, for `matches!`, its first
-//! argument; any other invocation is not read. The body of a `macro_rules!` is read with its
+//! `format!`, `vec!`), or as `vec!`'s `[value; count]`, or, for `matches!`, its value and the
+//! guard of its pattern; any other invocation (`json!`, `thread_local!`, `quote!`) is read
+//! token by token, every number in it refused unless the list admits it, never skipped
+//! (reglages.md, amendment 19, point 59 (a)). The body of a `macro_rules!` is read with its
 //! fragments named as identifiers and its repetitions unrolled once, as statements, or as an
 //! expression; a body that reads as neither is read token by token, every number in it
 //! refused unless the list admits it.
@@ -701,14 +703,13 @@ impl Reader<'_> {
             .map(|segment| segment.ident.to_string())
             .unwrap_or_default();
         if PATTERN_MACROS.contains(&name.as_str()) {
-            let first = mac.parse_body_with(|input: syn::parse::ParseStream<'_>| {
-                let expr: Expr = input.parse()?;
-                // The pattern and its guard that follow are not expressions.
-                input.parse::<TokenStream>()?;
-                Ok(expr)
-            });
-            if let Ok(expr) = first {
-                self.visit_expr(&expr);
+            match mac.parse_body_with(pattern_macro) {
+                Ok(expressions) => {
+                    for expr in &expressions {
+                        self.visit_expr(expr);
+                    }
+                }
+                Err(_) => self.tokens(mac.tokens.clone()),
             }
             return;
         }
@@ -728,11 +729,32 @@ impl Reader<'_> {
             let count: Expr = input.parse()?;
             Ok((value, count))
         });
-        if let Ok((value, count)) = repeated {
-            self.visit_expr(&value);
-            self.visit_expr(&count);
+        match repeated {
+            Ok((value, count)) => {
+                self.visit_expr(&value);
+                self.visit_expr(&count);
+            }
+            // A syntax of its own (`json!`, `thread_local!`, `quote!`): never skipped.
+            Err(_) => self.tokens(mac.tokens.clone()),
         }
     }
+}
+
+/// The expressions of a call of `matches!` or `assert_matches!`: the value, the guard of the
+/// pattern when it has one, and what follows (a message). The pattern is not read, as no
+/// pattern is.
+fn pattern_macro(input: syn::parse::ParseStream<'_>) -> syn::Result<Vec<Expr>> {
+    let mut expressions = vec![input.parse::<Expr>()?];
+    input.parse::<Token![,]>()?;
+    Pat::parse_multi_with_leading_vert(input)?;
+    if input.peek(Token![if]) {
+        input.parse::<Token![if]>()?;
+        expressions.push(input.parse()?);
+    }
+    if input.parse::<Option<Token![,]>>()?.is_some() {
+        expressions.extend(Punctuated::<Expr, Token![,]>::parse_terminated(input)?);
+    }
+    Ok(expressions)
 }
 
 /// The text of the numeric literal `lit` as written, its suffix with it.
