@@ -9,15 +9,17 @@ use std::sync::Arc;
 
 use t3dd_tasks::NodeRank;
 
-use crate::deferred::SystemId;
+use crate::deferred::{AuthorityCheck, SystemId};
 use crate::entity::world::{World, WorldId};
+use crate::query::AccessMode;
 use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::resource::ResourceKey;
-use crate::stage::decl::{BuiltSystem, SystemDecl};
+use crate::stage::access::AccessKey;
+use crate::stage::decl::{BuiltSystem, SharedUse, SystemClasses, SystemDecl};
 use crate::stage::need::deadline_of;
-use crate::stage::node::{ReaderRequest, StageNode, WriterCell};
+use crate::stage::node::{ReaderRequest, StageNode, WriterCell, same_authority};
 
 /// Which graph of a world: the step, the service, the resimulation of a track that predicts…
 /// chosen by who binds. A world plays several graphs whose ranks overlap; the tables of the
@@ -37,9 +39,14 @@ impl GraphSlot {
 }
 
 /// What one node of a graph brings: the types and resources it writes, its writer of deferred
-/// changes, the readers of its inboxes and its deadline. Replaced whole when its rank is.
+/// changes, the readers of its inboxes and its deadline, and, for a system, its name, its
+/// classes and the events it reads and emits. Replaced whole when its rank is.
 struct GraphEntry {
     rank: NodeRank,
+    /// The stable name of the system; empty for a node that is not one.
+    name: &'static str,
+    classes: SystemClasses,
+    shared: Vec<SharedUse>,
     writer: Option<WriterCell>,
     components: Vec<ComponentKey>,
     resources: Vec<ResourceKey>,
@@ -54,6 +61,13 @@ pub struct GraphSystems {
     world: WorldId,
     stamp: u64,
     entries: Vec<GraphEntry>,
+    /// The systems of the authority left out of the graph (`BuiltSystem::left_out`), by their
+    /// stable names: they take no place, so the system the compiler places next may be built at
+    /// the rank one of them was built at.
+    left_out: Vec<&'static str>,
+    /// The mode of authority its systems were built for, from the first added: a world of
+    /// another mode refuses the graph (amendment 24 point 37 (a)).
+    authority: Option<AuthorityCheck>,
 }
 
 impl GraphSystems {
@@ -63,6 +77,8 @@ impl GraphSystems {
             world,
             stamp: types.stamp(),
             entries: Vec::new(),
+            left_out: Vec::new(),
+            authority: None,
         }
     }
 
@@ -74,10 +90,22 @@ impl GraphSystems {
         }
     }
 
+    /// Takes back what the rank `rank` holds.
+    pub(crate) fn remove(&mut self, rank: NodeRank) {
+        self.entries.retain(|entry| entry.rank != rank);
+    }
+
     /// Adds the system of `decl`, built as `built`, at the rank of its node: what it writes,
-    /// whether it records deferred changes, the readers of events and the deadline it needs;
-    /// what the rank had before is replaced. `ecs.bind_wrong_value` for a system built for
-    /// another world, other types, another rank or from another declaration.
+    /// whether it records deferred changes, the readers of events and the deadline it needs,
+    /// its classes and its events; a system placed at a rank replaces what the rank had
+    /// before. A system left out of the graph (`BuiltSystem::left_out`) takes no place: it is
+    /// listed once by its name (`left_out`), the compiler of the graph places no node for it,
+    /// and the next system may be built at its rank. `ecs.bind_wrong_value` for a system built
+    /// for another world, other types, another rank or from another declaration; the same code,
+    /// naming both modes (`AuthorityMismatch`), for a system built for another mode of
+    /// authority than the systems added before it; there, its `world` field is the mode the
+    /// system added was built for, not the mode of a world. An exclusive system in a family was refused
+    /// when it was built (`build_exclusive`).
     pub fn add(
         &mut self,
         rank: NodeRank,
@@ -86,10 +114,24 @@ impl GraphSystems {
     ) -> Result<(), EcsError> {
         if built.rank != rank
             || built.name != decl.name
+            || built.classes != decl.classes
             || built.world != self.world
             || built.stamp != self.stamp
         {
             return Err(EcsError::BindWrongValue);
+        }
+        if let Some(mode) = self.authority {
+            same_authority(mode, built.authority)?;
+        }
+        self.authority = Some(built.authority);
+        if built.left_out {
+            // Once, at its first pass, however many passes leave it out. A name left out is
+            // never placed: being left out depends only on its declaration and on the mode,
+            // and every system of one graph has the same mode (checked just above).
+            if !self.left_out.contains(&decl.name) {
+                self.left_out.push(decl.name);
+            }
+            return Ok(());
         }
         let mut components = Vec::new();
         built.accesses.components_written(&mut components);
@@ -103,6 +145,9 @@ impl GraphSystems {
         };
         self.put(GraphEntry {
             rank,
+            name: decl.name,
+            classes: built.classes,
+            shared: built.shared.clone(),
             writer: built.writer.clone(),
             components,
             resources,
@@ -124,6 +169,9 @@ impl GraphSystems {
     ) -> Result<(), EcsError> {
         self.put(GraphEntry {
             rank,
+            name: "",
+            classes: SystemClasses::default(),
+            shared: Vec::new(),
             writer: None,
             components: components.to_vec(),
             resources: resources.to_vec(),
@@ -136,6 +184,50 @@ impl GraphSystems {
     /// The world the graph is compiled for.
     pub fn world(&self) -> WorldId {
         self.world
+    }
+
+    /// Checks the rules of the classes over the whole graph (docs/design/ecs.md §3.20,
+    /// amendment 24 point 27), once, when it is compiled, and again when the world is prepared
+    /// for it (`World::prepare_systems`): no system `predicted` reads a type of event a system
+    /// `cosmetic` of the graph emits, nor a resource it writes (`ecs.cosmetic_read_by_predicted`,
+    /// naming the system and the event or the resource; a resource written is read too). What a
+    /// system reads and writes itself was checked when it was built; nothing of this is read at
+    /// a step.
+    pub fn check(&self) -> Result<(), EcsError> {
+        let written_by_cosmetic = |key| {
+            self.entries.iter().any(|entry| {
+                entry.classes.cosmetic
+                    && entry
+                        .shared
+                        .iter()
+                        .any(|used| used.key == key && used.mode == AccessMode::Write)
+            })
+        };
+        // An event is read by an inbox; a resource by a read or a write.
+        let reads = |used: &SharedUse| match used.key {
+            AccessKey::Event(_) => used.mode == AccessMode::Read,
+            _ => true,
+        };
+        for entry in self.entries.iter().filter(|entry| entry.classes.predicted) {
+            if let Some(read) = entry
+                .shared
+                .iter()
+                .find(|used| reads(used) && written_by_cosmetic(used.key))
+            {
+                return Err(EcsError::CosmeticSourceReadByPredicted {
+                    system: entry.name,
+                    ty: read.name,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The systems of the authority left out of the graph, by their stable names, in the order
+    /// they were added: what `system.list` says `authority_only` for a world whose authority is
+    /// elsewhere.
+    pub fn left_out(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.left_out.iter().copied()
     }
 
     /// The least step a system of the graph asked to be called back at (`WakeAt`), if one
@@ -182,8 +274,11 @@ impl World {
     /// made before anything changes: a refusal leaves the world as it was. Refused: `StepOpen`
     /// in a step, `BindingOpen` while a binding lives (prepare, then bind), `Busy`, and
     /// `ecs.bind_wrong_value` for the systems of another world or other types, or a system
-    /// built prepared for another graph, or whose writer or reader was retired since. Out of a
-    /// frame: it allocates.
+    /// built prepared for another graph, or whose writer or reader was retired since, or whose
+    /// systems were built for another mode of authority than the world's
+    /// (`World::authority_check`: the graph is built again when the mode changes); a graph
+    /// that breaks the rules of the classes (`GraphSystems::check`,
+    /// `ecs.cosmetic_read_by_predicted`) is refused first. Out of a frame: it allocates.
     pub fn prepare_systems(
         &mut self,
         graph: GraphSlot,
@@ -208,6 +303,11 @@ impl World {
         if systems.world != self.id() || systems.stamp != self.cells.types.stamp() {
             return Err(EcsError::BindWrongValue);
         }
+        if let Some(graph) = systems.authority {
+            same_authority(graph, self.authority_check())?;
+        }
+        // A graph that breaks the rules of the classes is never prepared.
+        systems.check()?;
         self.check_cells(graph, systems)?;
         // Every check passed: the world changes from here.
         let nodes = systems

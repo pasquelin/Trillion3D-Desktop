@@ -27,6 +27,7 @@ use t3dd_reflect::{Reflect, Reflected, value_as};
 use crate::change::log::{LOG_ACCOUNT, StructureLog};
 use crate::change::step::{NodeWrites, RunVersions};
 use crate::change::{VersionRange, WorldVersion};
+use crate::deferred::AuthorityCheck;
 use crate::deferred::batch::BatchCounters;
 use crate::deferred::hooks::Hooks;
 use crate::deferred::lanes::DeferredCells;
@@ -560,6 +561,7 @@ impl World {
         self.cells.bindings.fetch_add(1, Ordering::Relaxed);
         Ok(StorageBinding {
             cells: Arc::clone(&self.cells),
+            authority: self.hooks.authority,
         })
     }
 
@@ -2013,9 +2015,17 @@ fn trim_stores(cells: &WorldCells, version: u64, limit: &mut u64) -> Result<u64,
 /// ```
 pub struct StorageBinding {
     cells: Arc<WorldCells>,
+    /// The mode of authority of the world when the binding was made.
+    authority: AuthorityCheck,
 }
 
 impl StorageBinding {
+    /// The mode of authority of the world of the binding: a node compares it with the mode its
+    /// graph was built for (docs/design/ecs.md amendment 24 point 41 (a)).
+    pub fn authority(&self) -> AuthorityCheck {
+        self.authority
+    }
+
     /// The identity of the world of the binding: a node compares it with the identity its
     /// graph was compiled for.
     pub fn world(&self) -> WorldId {
