@@ -37,8 +37,6 @@ pub use names::{
     name_status, name_text,
 };
 pub use queue::BoundedQueue;
-pub use sequenced::{
-    FixedRecord, MAX_RECORD_WORDS, ReadAfter, RingRead, RingReader, SequencedRing,
-};
+pub use sequenced::{FixedRecord, ReadAfter, RingRead, RingReader, SequencedRing};
 pub use settings::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
 pub use spsc::{SpscConsumer, SpscRing};

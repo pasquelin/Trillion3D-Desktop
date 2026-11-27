@@ -17,27 +17,13 @@ fn settings_and_seed_apply_to_the_whole_process() -> Result<(), NameError> {
     install_hash_seed(0xbad);
     assert!(hash_seed_installed());
 
-    // Values outside the bounds of the settings are brought within them.
+    // The values arrive checked by the registry: none is brought back within its bounds. No
+    // name interned yet, the shards asked are those a table created now would take.
     let above = NameSettingsValues {
-        max_bytes: u32::MAX,
-        intern_shards: 1000,
+        max_bytes: settings::NAME_MAX_BYTES_HIGHEST + 1,
+        intern_shards: rules::INTERN_SHARDS_MAX + 1,
     };
-    assert_eq!(apply_name_settings(&above), rules::INTERN_SHARDS_MAX);
-    // The longest name is brought to the upper bound. The length is checked before the
-    // table is created: the shard count below still takes effect.
-    let highest = settings::NAME_MAX_BYTES_HIGHEST;
-    assert_eq!(
-        intern(&"a".repeat(highest as usize + 1)),
-        Err(NameError::TooLong {
-            bytes: highest as usize + 1,
-            max_bytes: highest
-        })
-    );
-    let below = NameSettingsValues {
-        max_bytes: 0,
-        intern_shards: 0,
-    };
-    assert_eq!(apply_name_settings(&below), rules::INTERN_SHARDS_MIN);
+    assert_eq!(apply_name_settings(&above), rules::INTERN_SHARDS_MAX + 1);
 
     let values = NameSettingsValues {
         max_bytes: 8,
@@ -79,17 +65,19 @@ fn settings_and_seed_apply_to_the_whole_process() -> Result<(), NameError> {
         ("eight_ok".len() + "nine_long".len()) as u64
     );
 
-    // A longest name of zero bytes is brought to one byte.
+    // A longest name past the upper bound of its setting is put in force as given.
+    let past = settings::NAME_MAX_BYTES_HIGHEST + 1;
     apply_name_settings(&NameSettingsValues {
-        max_bytes: 0,
+        max_bytes: past,
         intern_shards: 16,
     });
-    assert!(intern("a").is_ok());
+    let longest = "a".repeat(past as usize);
+    assert_eq!(name_text(intern(&longest)?), longest);
     assert_eq!(
-        intern("ab"),
+        intern(&format!("{longest}a")),
         Err(NameError::TooLong {
-            bytes: 2,
-            max_bytes: 1
+            bytes: past as usize + 1,
+            max_bytes: past
         })
     );
     Ok(())

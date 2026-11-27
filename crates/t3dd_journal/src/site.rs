@@ -177,6 +177,10 @@ macro_rules! journal_site {
     }};
 }
 
+/// Fixed (format): the bytes of a mark of a text of format, `{}`, and of a brace written
+/// twice, `{{` or `}}`.
+const MARK_BYTES: usize = "{}".len();
+
 /// Counts the marks of `format`: `{}` takes a value, `{{` and `}}` write a brace. Any other
 /// brace, an opening one not followed by its closing one or a closing one alone, makes the
 /// text refused: `None`. `journal!` checks it at compile time.
@@ -194,9 +198,9 @@ pub const fn format_marks(format: &str) -> Option<usize> {
         match (bytes[at], next) {
             (b'{', Some(b'}')) => {
                 marks += 1;
-                at += 2;
+                at += MARK_BYTES;
             }
-            (b'{', Some(b'{')) | (b'}', Some(b'}')) => at += 2,
+            (b'{', Some(b'{')) | (b'}', Some(b'}')) => at += MARK_BYTES,
             (b'{' | b'}', _) => return None,
             _ => at += 1,
         }
