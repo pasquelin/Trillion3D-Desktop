@@ -517,6 +517,10 @@ fn order_of<'s>(
                     None => continue,
                 },
             };
+            // A system after or before itself: a cycle of one.
+            if first == then {
+                return Err(errors::order_cycle(member.decl.name));
+            }
             let (first_unit, then_unit) = (unit_of[first], unit_of[then]);
             if first_unit == then_unit {
                 inner[then].push(first);
@@ -525,24 +529,28 @@ fn order_of<'s>(
             }
         }
     }
-    let order = topological(&before).map_err(|stuck| {
-        let family = family_of_unit.get(stuck).copied().flatten();
-        let system = units
-            .get(stuck)
+    let first_of = |unit: usize| {
+        units
+            .get(unit)
             .and_then(|unit| unit.members.first())
-            .map_or("", |system| system.decl.name);
-        // A cycle through a family: a system that should sit between two of its members.
-        let crossing = family.and_then(|_| {
-            before.get(stuck)?.iter().find_map(|&other| {
-                units
-                    .get(other)
-                    .and_then(|unit| unit.members.first())
-                    .map(|system| system.decl.name)
-            })
-        });
-        match (family, crossing) {
-            (Some(family), Some(crossing)) => errors::order_cycle_in_family(family, crossing),
-            _ => errors::order_cycle(system),
+            .map_or("", |system| system.decl.name)
+    };
+    let order = topological(&before).map_err(|placed| {
+        // A system that should sit between two members of a family of several passes: a unit
+        // not placed that the family follows and that follows the family.
+        let unplaced = |unit: usize| !placed.get(unit).copied().unwrap_or(true);
+        let crossing = (0..units.len())
+            .filter(|&unit| unplaced(unit))
+            .find_map(|unit| {
+                let family = family_of_unit.get(unit).copied().flatten()?;
+                let other = before.get(unit)?.iter().copied().find(|&other| {
+                    unplaced(other) && before.get(other).is_some_and(|of| of.contains(&unit))
+                })?;
+                Some((family, first_of(other)))
+            });
+        match crossing {
+            Some((family, system)) => errors::order_cycle_in_family(family, system),
+            None => errors::order_cycle(first_of(on_cycle(&before, &placed))),
         }
     })?;
     // The members of each unit in the order of their own constraints, ties by declaration.
@@ -569,8 +577,9 @@ fn order_of<'s>(
                         .collect()
                 })
                 .collect();
-            let inside = topological(&after).map_err(|stuck| {
+            let inside = topological(&after).map_err(|placed| {
                 let family = unit.members.first().and_then(|first| first.decl.family);
+                let stuck = on_cycle(&after, &placed);
                 let system = unit
                     .members
                     .get(stuck)
@@ -590,10 +599,33 @@ fn order_of<'s>(
     Ok(result)
 }
 
+/// An item on a cycle among the items not `placed`: from the first of them, the walk through
+/// predecessors not placed comes back to an item it met, which is on the cycle. Off the steady
+/// state: only when an assembly is refused.
+fn on_cycle(before: &[Vec<usize>], placed: &[bool]) -> usize {
+    let unplaced = |item: usize| !placed.get(item).copied().unwrap_or(true);
+    let mut met = vec![false; before.len()];
+    let mut item = (0..before.len()).find(|&item| unplaced(item)).unwrap_or(0);
+    while let Some(seen) = met.get_mut(item) {
+        if *seen {
+            return item;
+        }
+        *seen = true;
+        match before
+            .get(item)
+            .and_then(|of| of.iter().copied().find(|&other| unplaced(other)))
+        {
+            Some(next) => item = next,
+            None => return item,
+        }
+    }
+    item
+}
+
 /// The order of `count` items where `before[i]` holds the items `i` comes after: each item
-/// after those it follows, ties broken by the smallest place first; the place of an item of a
-/// cycle when there is one.
-fn topological(before: &[Vec<usize>]) -> Result<Vec<usize>, usize> {
+/// after those it follows, ties broken by the smallest place first; when they make a cycle,
+/// which items were placed.
+fn topological(before: &[Vec<usize>]) -> Result<Vec<usize>, Vec<bool>> {
     let count = before.len();
     let mut placed = vec![false; count];
     let mut order = Vec::with_capacity(count);
@@ -602,9 +634,7 @@ fn topological(before: &[Vec<usize>]) -> Result<Vec<usize>, usize> {
             !placed[candidate] && before[candidate].iter().all(|&first| placed[first])
         });
         let Some(next) = next else {
-            return Err((0..count)
-                .find(|&candidate| !placed[candidate])
-                .unwrap_or(0));
+            return Err(placed);
         };
         placed[next] = true;
         order.push(next);

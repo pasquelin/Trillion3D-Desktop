@@ -158,13 +158,24 @@ fn member_after_member_in_the_same_pass() {
 #[test]
 fn system_splitting_a_family_is_refused() {
     within(|| {
-        // `x` after `sa`, `sc` after `x`: `x` would sit between two members of one block.
-        let refused = try_assemble(&[core(&SA), core(&X), core(&SC)]);
-        let Err(error) = refused else {
-            panic!("a system between two members of a family of passes is refused");
-        };
-        assert_eq!(error.code, codes::ORDER_CYCLE);
-        assert!(error.to_string().contains("trial_order"), "{error}");
+        // `x` after `sa`, `sc` after `x`: `x` would sit between two members of one block. The
+        // family is named whatever the order of the declarations.
+        for systems in [
+            [core(&SA), core(&X), core(&SC)],
+            [core(&X), core(&SA), core(&SC)],
+            [core(&SC), core(&X), core(&SA)],
+        ] {
+            let refused = try_assemble(&systems);
+            let Err(error) = refused else {
+                panic!("a system between two members of a family of passes is refused");
+            };
+            assert_eq!(error.code, codes::ORDER_CYCLE);
+            let text = error.to_string();
+            assert!(
+                text.contains("trial_order") && text.contains("trial.x"),
+                "{text}"
+            );
+        }
     });
 }
 
@@ -208,5 +219,18 @@ fn family_across_phases_refused() {
             text.contains("trial_split") && text.contains("trial.ss"),
             "{text}"
         );
+    });
+}
+
+#[system(module = "trial", after = "trial.selfish")]
+fn selfish(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[test]
+fn system_after_itself_is_refused() {
+    within(|| {
+        let refused = try_assemble(&[core(&SELFISH)]);
+        assert!(matches!(refused, Err(error) if error.code == codes::ORDER_CYCLE));
     });
 }
