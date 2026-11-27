@@ -7,7 +7,7 @@
 use core::num::NonZeroU32;
 use std::sync::Mutex;
 
-use t3dd_base::{NameKey, Nanos, TrackId};
+use t3dd_base::{Nanos, TrackId};
 use t3dd_ecs::{Component, EcsError, Query, ReflectedValues, system};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::family::{
@@ -18,7 +18,7 @@ use t3dd_frame::step::{StepSystem, StepTemplate};
 use t3dd_settings::{FieldIndex, SettingSetValue, SettingValue};
 
 use super::trial::{Mark, TestSettings, add_track_of, core};
-use crate::l2_common::settings::TRIAL_TRACK_SET;
+use crate::l2_common::settings::{TRIAL_TRACK_SET, key};
 use crate::l2_common::{Rig, STEP_120, idle_service, locked, within};
 
 /// What the systems of the families saw: their name, the step, the pass, their share.
@@ -89,11 +89,6 @@ fn weighed(quota: StepQuota<'_>) {
     quota.served(quota.units());
 }
 
-/// A key of a name, known to be valid.
-fn name(text: &str) -> NameKey {
-    NameKey::new(text).unwrap_or_else(|error| panic!("{text}: {error:?}"))
-}
-
 /// A count known not to be zero.
 fn count(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN)
@@ -103,7 +98,7 @@ fn count(n: u32) -> NonZeroU32 {
 fn family(text: &str, cadence: FamilyCadence, passes: Option<FamilyPasses>) -> Families {
     let mut families = Families::new();
     if let Err(error) = families.declare(SystemFamily {
-        name: name(text),
+        name: key(text),
         cadence,
         default_budget_permille: 100,
         passes,
@@ -328,7 +323,7 @@ fn quota_weight_changes_at_the_next_boundary() {
 fn family_duplicate_refused() {
     let mut declared = family("trial_once", FamilyCadence::EveryStep, None);
     let again = declared.declare(SystemFamily {
-        name: name("trial_once"),
+        name: key("trial_once"),
         cadence: FamilyCadence::OneIn(count(2)),
         default_budget_permille: 10,
         passes: None,
@@ -337,7 +332,7 @@ fn family_duplicate_refused() {
     assert_eq!(declared.iter().count(), 1);
     // A budget out of its bounds is refused.
     let past = declared.declare(SystemFamily {
-        name: name("trial_past"),
+        name: key("trial_past"),
         cadence: FamilyCadence::EveryStep,
         default_budget_permille: 0,
         passes: None,

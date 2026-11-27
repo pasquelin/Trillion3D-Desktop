@@ -25,7 +25,7 @@
 mod quota;
 
 pub(crate) use quota::FamilyNodes;
-pub use quota::{FamilySteps, QuotaNeed, StepQuota, next_quota};
+pub use quota::{FamilySteps, QuotaNeed, StepQuota};
 
 use core::num::NonZeroU32;
 use core::ops::RangeInclusive;
@@ -70,9 +70,14 @@ pub enum FamilyCadence {
 impl FamilyCadence {
     /// The passes the graph compiles for each step: the bound of a family of sub-steps.
     pub fn passes(self) -> u32 {
+        self.pass_bound().get()
+    }
+
+    /// The passes the graph compiles for each step, never none.
+    fn pass_bound(self) -> NonZeroU32 {
         match self {
-            Self::SubSteps(passes) => passes.get(),
-            Self::EveryStep | Self::OneIn(_) | Self::Rate(_) => 1,
+            Self::SubSteps(passes) => passes,
+            Self::EveryStep | Self::OneIn(_) | Self::Rate(_) => NonZeroU32::MIN,
         }
     }
 
@@ -164,7 +169,7 @@ impl Families {
 
     /// The family `name`.
     pub fn get(&self, name: &str) -> Option<&SystemFamily> {
-        self.list.iter().find(|family| family.name.as_str() == name)
+        self.list.get(self.position(name)?)
     }
 
     /// The place of the family `name` in the order of the declarations.
