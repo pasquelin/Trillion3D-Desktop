@@ -2,4 +2,105 @@
 //! variants of the template, the boundary hook, and the boundary budget read from the
 //! settings version applied to the track's world.
 //!
-//! Written by the lot frame-L3.
+//! Written by the lot frame-L3 (`docs/design/frame.md` §3.7, §3.15, §3.16 point 9).
+//!
+//! - **One graph per step, re-armed.** The template orders the phases `boundary`,
+//!   `simulate`, `react`, `publish` and `send`: node 1 (boundary and clock, exclusive), the
+//!   systems of `simulate`, the point of application after them (`t3dd_ecs::apply_nodes`),
+//!   the systems of `react`, their point of application, the systems of `publish` and the
+//!   nodes a variant places beside them, the systems of `send` (none without a module that
+//!   sends: the phase costs nothing), and node 10 (the closing node, exclusive, final). Node 10
+//!   re-arms the graph for the next step of the lot, or gives the input back to the port.
+//! - **A fixed order.** The rank of each node is its place in the template: phases in their
+//!   order, the systems of a phase in the order their constraints and their declaration give,
+//!   the passes of a family of sub-steps one after the other. Nothing depends on the workers.
+//! - **The world comes in the lot.** The input of a lot of steps is the track's `TrackLot`;
+//!   the exclusive nodes of the world (`t3dd_ecs`) receive its world, through `OnWorld`.
+//! - **Out of a step between two steps.** Node 1 does its work at the version of the boundary,
+//!   then opens the step one version later (`World::open_step`); node 10 closes it
+//!   (`World::written_in`). A pause is decided before the step opens: a lot with no step left
+//!   ends at node 1, the world out of a step. A run that fails leaves the step through the
+//!   hook of end of the lots of steps (`World::abandon_step`), on the worker, before the lot
+//!   comes back.
+//! - **Compiled once.** A variant is chosen when the graph is compiled, never per step; the
+//!   set of the nodes node 10 gives `written_in` is made there too.
+
+mod balance;
+mod boundary;
+mod hooks;
+mod on_world;
+mod phase;
+mod resources;
+mod template;
+#[cfg(test)]
+mod tests;
+mod variant;
+
+pub use balance::{place_step_hooks, step_run_end};
+pub use hooks::{BoundaryHook, ChangeRoute, SettingsFanout};
+pub use on_world::OnWorld;
+pub use phase::PhaseName;
+pub use resources::STEP_RESOURCES;
+pub use template::{
+    CompiledStep, STEP_GRAPH, StepBindRefused, StepGraph, StepSystem, StepTemplate,
+};
+pub use variant::{ActionFeed, ActionSource, PublishPolicy, SideNodes, StepVariant};
+
+/// The codes of the domain `frame` that the graph of a step gives.
+pub mod codes {
+    t3dd_base::error_code!(
+        /// An exclusive node of a step received an input that is not the lot of a track.
+        pub NODE_INPUT_NOT_LOT = "frame.node_input_not_lot"
+    );
+    t3dd_base::error_code!(
+        /// A system declares a phase the template of the step does not have.
+        pub UNKNOWN_PHASE = "frame.unknown_phase"
+    );
+    t3dd_base::error_code!(
+        /// The constraints of order of the systems of a phase make a cycle.
+        pub ORDER_CYCLE = "frame.order_cycle"
+    );
+    t3dd_base::error_code!(
+        /// A step closed past the room its slot reserved for the steps of a lot.
+        pub SEGMENT_INDEX_FULL = "frame.segment_index_full"
+    );
+}
+
+/// The errors of the graph of a step, built off the frame.
+pub(crate) mod errors {
+    use t3dd_base::{EngineError, ErrorCode, message};
+
+    use super::codes;
+    use crate::track::FrameError;
+
+    /// A system of a phase the template does not have.
+    pub(crate) fn unknown_phase(system: &'static str, phase: &'static str) -> FrameError {
+        EngineError::new(
+            codes::UNKNOWN_PHASE,
+            message!("the system {system} declares the phase {phase}, which the step does not have", system = system, phase = phase;
+                     hint = "declare it in simulate, react, publish or send"),
+        )
+    }
+
+    /// The constraints of order of a phase make a cycle through `system`.
+    pub(crate) fn order_cycle(system: &'static str) -> FrameError {
+        EngineError::new(
+            codes::ORDER_CYCLE,
+            message!("the constraints of order of the systems make a cycle through {system}", system = system;
+                     hint = "remove one of the constraints after or before"),
+        )
+    }
+
+    /// An error of the world or of the scheduler, by its code, while a graph of the step is
+    /// made.
+    pub(crate) fn of_code(code: ErrorCode, what: &'static str) -> FrameError {
+        EngineError::new(
+            code,
+            message!(
+                "the graph of the step could not be made: {what} refused it ({code})",
+                what = what,
+                code = code.as_str()
+            ),
+        )
+    }
+}

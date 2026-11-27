@@ -1,0 +1,77 @@
+//! Node 10 of the step, the closing node (`docs/design/frame.md` §3.7), and the hook of end
+//! of the lots of steps. Node 10, exclusive and final: closes the step in the world (its write
+//! summary over the nodes of the graph, `World::written_in`), closes the step in the slot of
+//! the lot, counts the step down in the plan of the lot, then re-arms the graph for the next
+//! step of the lot or gives the input back to the port. The hook: a run that failed leaves the
+//! step its world is still in (`World::abandon_step`), on the worker that ends the run, before
+//! the lot is deposited: the world always comes back to the conductor out of a step.
+
+use t3dd_base::TickIndex;
+use t3dd_ecs::change::NodeSet;
+use t3dd_ecs::change::WorldVersion;
+use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, RunOutcome, TaskContext, TaskFault};
+
+use super::boundary::fault;
+use super::codes;
+use super::on_world::lot_of;
+use crate::conductor::{FrameConductor, LotKind, TrackLot};
+
+/// Node 10 of the graph of a step: the nodes of the graph, which the write summary reads.
+pub(crate) struct BalanceNode {
+    pub(crate) executed: NodeSet,
+}
+
+impl ExclusiveTask for BalanceNode {
+    fn run(
+        &self,
+        ctx: &TaskContext<'_>,
+        input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        let lot = lot_of(input)?;
+        if let Some(step) = lot.world.step() {
+            lot.world
+                .enter_node(WorldVersion(ctx.version()))
+                .map_err(fault)?;
+            // Whether the step wrote is what the sleep of the track is decided on (frame-L5);
+            // the summary closes the step either way.
+            let _wrote = lot.world.written_in(step, &self.executed);
+        }
+        if let Some(slot) = lot.slot.as_mut() {
+            // The end of the step's segment in the lanes: the lanes the publication fills.
+            let end = slot.segment_ends().last().copied().unwrap_or(0);
+            slot.close_tick(end).map_err(|_| TaskFault {
+                code: codes::SEGMENT_INDEX_FULL,
+            })?;
+        }
+        Ok(count_down(lot))
+    }
+}
+
+/// The step closes: the plan of the lot starts at the next step, one step fewer; the graph
+/// re-arms while steps are left.
+#[inline]
+fn count_down(lot: &mut TrackLot) -> ExclusiveOutcome {
+    let plan = &mut lot.plan;
+    plan.first = TickIndex(plan.first.0.saturating_add(1));
+    plan.ticks = plan.ticks.saturating_sub(1);
+    if plan.ticks > 0 {
+        ExclusiveOutcome::RepeatStep
+    } else {
+        ExclusiveOutcome::Finish
+    }
+}
+
+/// The hook of end of the runs of steps: a run that failed leaves the step its world is in.
+/// Nothing else: a pause never opened one, and a run done closed its own.
+pub fn step_run_end(input: &mut dyn RunInput, outcome: &RunOutcome) {
+    if matches!(outcome, RunOutcome::Failed { .. })
+        && let Some(lot) = input.as_any_mut().downcast_mut::<TrackLot>()
+    {
+        lot.world.abandon_step();
+    }
+}
+
+/// Places the hooks of the lots of steps on `conductor`: once, `false` when one is placed.
+pub fn place_step_hooks(conductor: &mut FrameConductor) -> bool {
+    conductor.set_run_end_hook(LotKind::Step, step_run_end)
+}
