@@ -62,8 +62,8 @@ Each setting says which sources it accepts. In a shipped game, only the settings
 the player can be changed, and only through the user and session sources.
 
 Some settings exist once per key of a set known at the start: one value per family of
-systems, for instance, each named with its key (`<domain>.<key>.<setting>` or
-`<domain>.<setting>.<key>`). Each key takes the default of the declaration, unless the module
+systems, for instance, each named with its key (where the key goes in the name is said under
+[The files](#the-files)). Each key takes the default of the declaration, unless the module
 that brings the key gives it a default of its own. That default is checked at the start like
 any value (its type, its choices, its bounds): a module that gives one outside them stops the
 start, with the key and the module named. `setting.describe` says the
@@ -115,6 +115,22 @@ nor written.
 
 Each time a file is written, the previous version is kept: a removed line can always be
 restored.
+
+A setting per key has one name per key: the key takes the place of the `*` of its declared
+name, at the end (`journal.level.*` gives `"journal.level.render"`) or in the
+middle. For instance, a game whose set of settings has the domain `game` could declare
+`game.team.*.max_players`, which gives `"game.team.red.max_players"` for the key `red`. A
+module places the key where it wants in the declaration of the setting,
+`#[setting(name = "game.team.*.max_players", keys = "teams", …)]`: the full name, starting
+with the domain of the set, with one `*` that holds a whole segment, and ending with the name
+of the field once the `*` is taken out. Without `name`, the key goes at the end. Any other form
+does not compile, and the error says what to write. A former name of such a setting
+(`renamed_from`) holds its `*` too, wherever it is; its replacement (`deprecated`) holds one,
+or none. The schema of the settings shows that replacement as written, its `*` included, on
+the entry of each key: unlike a former name, which a file may still use key by key, it is not
+filled in with the key. A default that follows a rule reads a family by its prefix, its `*` last:
+`game.team.*` reads every setting whose name starts with `game.team.`, each key of
+`game.team.*.max_players` among them; a read with its `*` anywhere else does not compile.
 
 ## On the command line
 
