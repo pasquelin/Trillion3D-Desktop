@@ -26,6 +26,10 @@ publish = false
 unsafe_code = "forbid"
 missing_docs = "warn"
 unused_must_use = "deny"
+# The condition of compilation the analysis for the web sets, and nothing else
+# (docs/design/workspace.md, amendment 17): declared here, so that no other compilation
+# warns of an unknown condition.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -178,11 +182,9 @@ ryu = "1.0.23"
 memchr = "2.8.3"
 # Platform and GPU (P2)
 winit = "0.30"
-gilrs = "0.11"
 objc2-metal = "0.3"
 ash = "0.38"
 windows = "0.62"
-shader-slang = "0.1"
 # Rendering (P3)
 meshopt = "0.7"
 # Assets (P4)

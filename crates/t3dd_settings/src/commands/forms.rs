@@ -520,7 +520,8 @@ pub struct FactRow {
     /// Its name.
     #[reflect(trusted)]
     pub name: String,
-    /// Its value.
+    /// Its value, as `--fact name=` and `setting.fact.simulate` read it back: given again, it
+    /// gives the same fact.
     #[reflect(untrusted)]
     pub value: String,
     /// Who gives it.

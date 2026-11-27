@@ -20,7 +20,7 @@ fn ran_in(
     system: &'static t3dd_ecs::SystemDecl,
 ) -> Result<(u32, usize, usize), Box<dyn std::error::Error>> {
     let mut world = duel()?;
-    world.set_authority_check(mode);
+    world.set_authority_check(mode)?;
     let blocks = world.run_alone_at(system, NodeRank(0))?.blocks;
     world.write_queued_now()?;
     let healths = values::<Health>(&mut world)?.len();
@@ -141,11 +141,11 @@ fn the_mode_of_authority_is_kept_by_the_graph() -> Outcome {
     create(&mut world, 1, &[(Health::DECL, &Health(1))])?;
     world.run(&HEAL)?;
     assert_eq!(values::<Health>(&mut world)?, [Health(2)]);
-    world.set_authority_check(AuthorityCheck::Remote);
+    world.set_authority_check(AuthorityCheck::Remote)?;
     assert_eq!(world.run_alone_at(&HEAL, NodeRank(0))?.blocks, 0);
     assert_eq!(values::<Health>(&mut world)?, [Health(2)]);
     assert_eq!(world.left_out().collect::<Vec<_>>(), ["duel.heal"]);
-    world.set_authority_check(AuthorityCheck::Off);
+    world.set_authority_check(AuthorityCheck::Off)?;
     world.run(&HEAL)?;
     assert_eq!(values::<Health>(&mut world)?, [Health(3)]);
     assert_eq!(world.left_out().count(), 0);
@@ -163,7 +163,7 @@ fn the_mode_of_authority_is_kept_by_the_graph() -> Outcome {
         } else {
             compile_shape(world.id(), &types, built_for, Shape::of(&systems))?
         };
-        world.set_authority_check(world_in);
+        world.set_authority_check(world_in)?;
         let refused = world.prepare_systems(GraphSlot(0), &compiled.systems).err();
         assert_eq!(
             refused,
@@ -177,7 +177,7 @@ fn the_mode_of_authority_is_kept_by_the_graph() -> Outcome {
             Some(t3dd_ecs::codes::BIND_WRONG_VALUE)
         );
         // Of its own mode, it is prepared, and bound.
-        world.set_authority_check(built_for);
+        world.set_authority_check(built_for)?;
         world.prepare_systems(GraphSlot(0), &compiled.systems)?;
         let runner = Runner::start(0)?;
         drop(bound_to(
@@ -207,7 +207,7 @@ fn a_client_step_leaves_out_the_systems_of_the_authority() -> Outcome {
     // The step of a client: the systems of the authority take no node and are listed, the
     // others run, in their order, at the ranks that follow.
     let mut world = duel()?;
-    world.set_authority_check(AuthorityCheck::Remote);
+    world.set_authority_check(AuthorityCheck::Remote)?;
     create(
         &mut world,
         2,
@@ -260,11 +260,11 @@ fn a_graph_bound_in_one_mode_is_refused_in_the_other() -> Outcome {
     ] {
         for systems in [&ordinary[..], &exclusive[..]] {
             let mut world = duel()?;
-            world.set_authority_check(built_for);
+            world.set_authority_check(built_for)?;
             let types = world.types().clone();
             let compiled = compile_shape(world.id(), &types, built_for, Shape::of(systems))?;
             world.prepare_systems(GraphSlot(0), &compiled.systems)?;
-            world.set_authority_check(then);
+            world.set_authority_check(then)?;
             let runner = Runner::start(0)?;
             let graph = runner.scheduler.compile_graph(compiled.spec)?;
             let refused = refused_by(&world, graph, "bound in another mode")?;

@@ -37,13 +37,16 @@ const STEP_KEY: &str = "$step";
 /// The key of the JSON pointer of a reference.
 const POINTER_KEY: &str = "pointer";
 
+/// Fixed (format): the longest key of request of a call, a limit of the protocol.
+const REQUEST_KEY_MAX_BYTES: u32 = 128;
+
 /// The arguments of `command.call`.
 #[crate::command_args]
 #[reflect(name = "command.call_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallByNameArgs {
     /// The command to call.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=crate::commands::NAME_ARG_MAX_BYTES))]
     pub name: String,
     /// Its arguments, a JSON object.
     pub args: String,
@@ -52,7 +55,7 @@ pub struct CallByNameArgs {
     /// How long to wait for a job, in milliseconds.
     pub wait_ms: u32,
     /// The key of request: a call sent again with the same key answers the first result.
-    #[reflect(length(1..=128))]
+    #[reflect(length(1..=REQUEST_KEY_MAX_BYTES))]
     pub request_key: Option<String>,
 }
 
@@ -62,7 +65,7 @@ pub struct CallByNameArgs {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BatchStep {
     /// The command.
-    #[reflect(length(1..=64))]
+    #[reflect(length(1..=crate::commands::NAME_ARG_MAX_BYTES))]
     pub name: String,
     /// Its arguments, a JSON object; a value `{"$step": n, "pointer": "/p"}` cites
     /// the result of the step `n`, before this one.
@@ -313,6 +316,18 @@ fn check_step(
     let decl = registry
         .decl(id)
         .ok_or_else(|| registry.unknown(&step.name))?;
+    // A change of players passes alone, at the boundary, where its hook routes it: in a
+    // batch it would escape the hook, and a group of worlds would part. Said first,
+    // atomic or not.
+    if Some(id) == registry.player_add || Some(id) == registry.player_remove {
+        return Err(built(
+            codes::INVALID_ARGUMENTS,
+            format!(
+                "{} cannot be a step of a batch: a change of players passes alone, at the boundary",
+                decl.name
+            ),
+        ));
+    }
     // Atomic, a batch holds only what it undoes: reads and edits. A command leaving the
     // machine is never a step: `run_step` does not play it.
     let allowed = match decl.entry {

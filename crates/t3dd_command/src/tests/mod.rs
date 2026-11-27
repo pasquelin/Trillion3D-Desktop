@@ -8,6 +8,7 @@ macro_rules! desc {
 }
 
 mod boundary;
+mod boundary_hooks;
 mod catalog;
 mod events;
 mod gate;
@@ -58,17 +59,20 @@ pub(crate) struct TestWorld {
 }
 
 impl TestWorld {
-    pub(crate) fn new(limits: &PlayLimits, inbound: u32) -> Self {
-        let mut players = PlayerTable::new(limits);
-        players.add(true);
+    /// A world of a solo player; limits out of their ranges leave it without a table of
+    /// players, which its tests find missing.
+    pub(crate) fn new(limits: &PlayLimits, inbound: core::num::NonZeroUsize) -> Self {
+        let mut resources: Vec<Box<dyn Any + Send + Sync>> =
+            vec![Box::new(BoundaryReads::new(inbound))];
+        if let Ok(mut players) = PlayerTable::new(limits) {
+            players.add(true);
+            resources.push(Box::new(players));
+        }
+        resources.push(Box::new(OpenDocuments::default()));
         Self {
             value: 0,
             moves: Vec::with_capacity(4096),
-            resources: vec![
-                Box::new(BoundaryReads::new(inbound)),
-                Box::new(players),
-                Box::new(OpenDocuments::default()),
-            ],
+            resources,
         }
     }
 
@@ -576,6 +580,20 @@ pub(crate) static DIRECTORY: &[KnownModule] = &[
 
 pub(crate) const STEPS_PER_SECOND: u32 = 120;
 pub(crate) const STEP_NS: u64 = 1_000_000_000 / STEPS_PER_SECOND as u64;
+/// The least places of the inbound queue of a track (`command.inbound_capacity`), in the type
+/// that excludes none: the worlds the tests make beside a track.
+pub(crate) const LEAST_INBOUND_PLACES: core::num::NonZeroUsize =
+    match core::num::NonZeroUsize::new(crate::settings::bounds::INBOUND_CAPACITY_LEAST as usize) {
+        Some(places) => places,
+        None => panic!("a queue holds at least one place"),
+    };
+
+/// The same rate, never zero.
+pub(crate) const STEPS_NONZERO: core::num::NonZeroU32 =
+    match core::num::NonZeroU32::new(STEPS_PER_SECOND) {
+        Some(rate) => rate,
+        None => panic!("a rate of steps is at least one a second"),
+    };
 pub(crate) const MAIN: TrackId = TrackId::from_raw(0);
 
 pub(crate) fn host(caller_may_wait: bool) -> HostFacts {
@@ -600,16 +618,35 @@ pub(crate) fn registry() -> Result<Registry, crate::error::RegistrationError> {
     registry_with(&settings(), host(true), |_| Ok(()))
 }
 
+/// The builder of a registry of the foundation, the module `demo` and `more`, not frozen.
+fn builder_with(
+    settings: &CommandSettingsValues,
+    host: HostFacts,
+    more: impl FnOnce(&mut RegistryBuilder) -> Result<(), crate::error::RegistrationError>,
+) -> Result<RegistryBuilder, crate::error::RegistrationError> {
+    let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&DEMO_SET_OF)?;
+    more(&mut builder)?;
+    Ok(builder)
+}
+
 pub(crate) fn registry_with(
     settings: &CommandSettingsValues,
     host: HostFacts,
     more: impl FnOnce(&mut RegistryBuilder) -> Result<(), crate::error::RegistrationError>,
 ) -> Result<Registry, crate::error::RegistrationError> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
-    builder.add_set(&crate::commands::CORE_SET)?;
-    builder.add_set(&DEMO_SET_OF)?;
-    more(&mut builder)?;
-    builder.freeze()
+    builder_with(settings, host, more)?.freeze()
+}
+
+/// A registry whose settings may be out of their ranges: a table of a few places, smaller
+/// than any value a project may set, to see it full.
+pub(crate) fn registry_past_bounds(
+    settings: &CommandSettingsValues,
+    host: HostFacts,
+    more: impl FnOnce(&mut RegistryBuilder) -> Result<(), crate::error::RegistrationError>,
+) -> Result<Registry, crate::error::RegistrationError> {
+    builder_with(settings, host, more)?.freeze_past_bounds()
 }
 
 /// A track of test: its world, what its boundary holds, its history.
@@ -628,11 +665,11 @@ impl Track {
         registry: &Registry,
         id: TrackId,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
-        let commands = registry.open_track(id, &limits).ok_or("a track opens")?;
+        let limits = PlayLimits::with_rules(STEPS_NONZERO);
+        let commands = registry.open_track(id, &limits)?;
         Ok(Self {
             id,
-            world: TestWorld::new(&limits, settings().inbound_capacity),
+            world: TestWorld::new(&limits, commands.inbound_places()),
             commands,
             history: HistoryStore::new(HistoryBounds {
                 max_steps: 1000,
@@ -649,6 +686,15 @@ impl Track {
 
     /// One step: node 1, then node 2 with every read.
     pub(crate) fn step(&mut self, registry: &Registry) -> BoundaryReport {
+        self.step_with(registry, None)
+    }
+
+    /// One step, node 1 with `hook`, then node 2 with every read.
+    pub(crate) fn step_with(
+        &mut self,
+        registry: &Registry,
+        hook: Option<&mut dyn crate::play::BoundaryHook>,
+    ) -> BoundaryReport {
         let report = crate::boundary::apply_surface_writes(
             registry,
             BoundaryInput {
@@ -659,6 +705,11 @@ impl Track {
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.commands,
+                // Lent for this boundary only.
+                hook: match hook {
+                    Some(hook) => Some(&mut *hook),
+                    None => None,
+                },
             },
         );
         let reads = crate::boundary::boundary_read_count(&self.world);
@@ -829,6 +880,109 @@ pub(crate) fn interface() -> CallSource {
     CallSource::interface(1)
 }
 
+/// An agent's source linked through the tool, every class granted.
+pub(crate) fn linked_agent(number: u32) -> CallSource {
+    CallSource::new(
+        number,
+        crate::ids::CallOrigin::Link,
+        crate::endpoint::Grants::NONE.grant_all(),
+        (crate::ids::AuthorKind::Agent, 1),
+        false,
+    )
+}
+
+/// Queues a move of `dx` from `source`; its invocation.
+pub(crate) fn moved(
+    registry: &Registry,
+    source: &mut CallSource,
+    dx: i32,
+) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+    match registry.call(
+        source,
+        crate::gate::CallRequest::json("demo.move", &format!("{{\"dx\":{dx}}}")),
+    ) {
+        crate::gate::CallTicket::Queued(invocation) => Ok(invocation),
+        crate::gate::CallTicket::Ready(envelope) => Err(format!("{envelope:?}").into()),
+    }
+}
+
+/// An envelope that only takes a place in a queue.
+pub(crate) fn filler() -> Box<Envelope> {
+    Box::new(Envelope::new(
+        crate::ids::InvocationId::NONE,
+        MAIN,
+        crate::ids::CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ))
+}
+
+/// An envelope of test of no command, the call `seq` of the live source `source`, for the
+/// main track: answered, in its turn, wherever it waits.
+pub(crate) fn numbered(source: u32, seq: u32) -> Box<Envelope> {
+    Box::new(Envelope::new(
+        crate::ids::InvocationId {
+            source: crate::ids::SourceId::live(source),
+            seq,
+        },
+        MAIN,
+        crate::ids::CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ))
+}
+
+/// The global queue and the outbound queue at their least places.
+pub(crate) fn least_queues(values: &mut crate::settings::CommandSettingsValues) {
+    values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+}
+
+/// The value of the state a service lot lends, read.
+pub(crate) fn lent_value(world: Option<&dyn WorldRead>) -> Result<i64, CommandError> {
+    world
+        .and_then(|world| world.as_any().downcast_ref::<TestWorld>())
+        .map(|world| world.value)
+        .ok_or_else(crate::context::no_world)
+}
+
+fn gi_set(raw: &dyn Reflect, out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+    let value = value_as::<ValueArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .value;
+    world_of(ctx.world()?)?.value = value;
+    value_as_mut::<ValueResult>(out)
+        .ok_or_else(crate::gate::internal)?
+        .value = value;
+    Ok(Applied::Done)
+}
+
+/// The plan of `gi.set`: what the value is now, read on what the lot lends, and what it
+/// would become.
+fn gi_set_plan(raw: &dyn Reflect, ctx: &mut ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    let value = value_as::<ValueArgs>(raw)
+        .ok_or_else(crate::gate::internal)?
+        .value;
+    let now = lent_value(ctx.world())?;
+    Ok(Plan {
+        summary: format!("{now} to {value}"),
+        ..Plan::default()
+    })
+}
+
+/// A global command of test: sets the value every track shares, on what the lot lends.
+pub(crate) static GI_SET: CommandDecl = CommandDecl::new(
+    "gi.set",
+    "Set the value every track shares.",
+    desc!(ValueArgs),
+    desc!(ValueResult),
+    Entry::Control(gi_set),
+)
+.examples(&[Example {
+    args: "{\"value\":1}",
+    result: None,
+}])
+.plan(gi_set_plan)
+.global();
+
 /// The player 0.
 pub(crate) const PLAYER_0: PlayerId = PlayerId::FIRST_LOCAL;
 
@@ -869,8 +1023,9 @@ impl crate::persist::StorageBackend for SharedStorage {
     fn create_locked(
         &self,
         path: &crate::persist::StoragePath,
+        attempts: u32,
     ) -> Result<crate::persist::StorageLock, crate::persist::StorageError> {
-        self.0.create_locked(path)
+        self.0.create_locked(path, attempts)
     }
 }
 

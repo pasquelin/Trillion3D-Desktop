@@ -16,9 +16,9 @@ mod spatial;
 mod world;
 
 pub use world::{
-    EcsApplySettings, EcsArchetypeSettings, EcsAuthoritySettings, EcsChunkSettings,
-    EcsDeferredSettings, EcsEntitySettings, EcsEventsSettings, EcsLogSettings, EcsSettings,
-    REFERENCE_DEPTH,
+    DEFAULT_TRACKING, EcsApplySettings, EcsArchetypeSettings, EcsAuthoritySettings,
+    EcsChangeSettings, EcsChunkSettings, EcsDeferredSettings, EcsEntitySettings, EcsEventsSettings,
+    EcsLogSettings, EcsSettings, REFERENCE_DEPTH,
 };
 
 #[cfg(test)]

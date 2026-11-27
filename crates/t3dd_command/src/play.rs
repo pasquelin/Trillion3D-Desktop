@@ -4,11 +4,16 @@
 //! player, and the order of node 1. Everything here is reserved when a track or a world is
 //! born and written without allocation afterwards.
 
+use core::num::NonZeroU32;
+
 use t3dd_base::{
-    NameKey, PlayerId, Rate, RationalTime, StableId, TickIndex, Timecode, TimecodeFormat, TrackId,
+    MS_PER_SECOND, NS_PER_MS, NameKey, PlayerId, Rate, RationalTime, StableId, TickIndex, Timecode,
+    TimecodeFormat, TrackId,
 };
 
-use crate::ids::{CallOrigin, SourceId};
+use crate::decl::{CommandId, PlayArgs};
+use crate::error::CommandError;
+use crate::ids::{CallOrigin, InvocationId, SourceId};
 use crate::settings::defaults;
 
 /// The name a time base registered under: an audio clock, a source of time codes, a
@@ -184,19 +189,64 @@ pub struct PlayLimits {
     pub seq_sources_per_player: u32,
 }
 
-/// The upper bound of the derived table of dated actions (`command.play.pending_capacity`).
-pub const PLAY_PENDING_CAPACITY_MAX: u32 = 1_048_576;
+/// Setting bound (command.play.pending_capacity): the smallest table of dated actions of a
+/// track.
+pub const PLAY_PENDING_CAPACITY_LEAST: u32 = 16;
 
-/// Milliseconds in a second.
-const MS_PER_SECOND: u64 = 1000;
-/// Nanoseconds in a millisecond.
-const NS_PER_MS: u64 = 1_000_000;
+/// Setting bound (command.play.pending_capacity): the largest table of dated actions of a
+/// track, where its rule stops.
+pub const PLAY_PENDING_CAPACITY_MOST: u32 = 1_048_576;
+
+/// Setting bound (command.play.max_per_second): one action per second.
+pub const PLAY_MAX_PER_SECOND_LEAST: u32 = 1;
+
+/// Setting bound (command.play.max_per_second): the most actions per second and per player.
+pub const PLAY_MAX_PER_SECOND_MOST: u32 = 100_000;
+
+/// Setting bound (command.play.max_per_tick): one action per step.
+pub const PLAY_MAX_PER_TICK_LEAST: u32 = 1;
+
+/// Setting bound (command.play.max_per_tick): the most actions per step and per player.
+pub const PLAY_MAX_PER_TICK_MOST: u32 = 4096;
+
+/// Setting bound (command.play.max_lead_ms): no lead, every action aims at the next step.
+pub const PLAY_MAX_LEAD_MS_LEAST: u32 = 0;
+
+/// Setting bound (command.play.max_lead_ms): two seconds ahead.
+pub const PLAY_MAX_LEAD_MS_MOST: u32 = 2000;
+
+/// Setting bound (command.play.max_players): a solo world.
+pub const PLAY_MAX_PLAYERS_LEAST: u32 = 1;
+
+/// Setting bound (command.play.max_players): the most players of a world.
+pub const PLAY_MAX_PLAYERS_MOST: u32 = 65_536;
+
+/// Setting bound (command.play.seq_sources_per_player): one source per player.
+pub const PLAY_SEQ_SOURCES_PER_PLAYER_LEAST: u32 = 1;
+
+/// Setting bound (command.play.seq_sources_per_player): the most sources per player.
+pub const PLAY_SEQ_SOURCES_PER_PLAYER_MOST: u32 = 64;
+
+/// Setting bound (command.play.pair_queue_capacity): the smallest lane of a pair.
+pub const PLAY_PAIR_QUEUE_CAPACITY_LEAST: u32 = 16;
+
+/// Setting bound (command.play.pair_queue_capacity): the largest lane of a pair; its rule
+/// stops there.
+pub const PLAY_PAIR_QUEUE_CAPACITY_MOST: u32 = 1_048_576;
+
+/// Setting bound (command.play.log_capacity): no journal.
+pub const PLAY_LOG_CAPACITY_LEAST: u32 = 0;
+
+/// Setting bound (command.play.log_capacity): the largest journal of a track; its rule stops
+/// there.
+pub const PLAY_LOG_CAPACITY_MOST: u32 = 1_048_576;
 
 impl PlayLimits {
     /// The rules of the settings: `max_per_tick` = ⌈max_per_second ÷ steps per second⌉, at
-    /// least 1; the table of dated actions = that × players × steps in the lead.
-    pub fn with_rules(steps_per_second: u32) -> Self {
-        let rate = u64::from(steps_per_second.max(1));
+    /// least 1; the table of dated actions = that × players × steps in the lead. A rate of
+    /// steps is at least one a second (`frame.sim.rate_hz`): its type says it.
+    pub fn with_rules(steps_per_second: NonZeroU32) -> Self {
+        let rate = u64::from(steps_per_second.get());
         let max_per_tick = u32::try_from(
             u64::from(defaults::PLAY_MAX_PER_SECOND)
                 .div_ceil(rate)
@@ -209,11 +259,62 @@ impl PlayLimits {
         Self {
             max_per_tick,
             max_lead_ms: defaults::PLAY_MAX_LEAD_MS,
-            late_policy: LatePolicy::ApplyNow,
+            late_policy: LatePolicy::default(),
             max_players: defaults::PLAY_MAX_PLAYERS,
-            pending_capacity: u32::try_from(pending.min(u64::from(PLAY_PENDING_CAPACITY_MAX)))
-                .unwrap_or(PLAY_PENDING_CAPACITY_MAX),
+            pending_capacity: u32::try_from(pending.min(u64::from(PLAY_PENDING_CAPACITY_MOST)))
+                .unwrap_or(PLAY_PENDING_CAPACITY_MOST),
             seq_sources_per_player: defaults::PLAY_SEQ_SOURCES_PER_PLAYER,
+        }
+    }
+
+    /// The first limit out of its range, said with its setting and its range: the limits a
+    /// table of players or the tables of a track are sized with (`command.play.max_per_tick`,
+    /// `max_players`, `pending_capacity`, `seq_sources_per_player`). Run where those tables
+    /// are reserved, when a world or a track is born, never at a boundary.
+    pub fn out_of_range(&self) -> Option<String> {
+        [
+            (
+                "command.play.max_per_tick",
+                self.max_per_tick,
+                PLAY_MAX_PER_TICK_LEAST,
+                PLAY_MAX_PER_TICK_MOST,
+            ),
+            (
+                "command.play.max_players",
+                self.max_players,
+                PLAY_MAX_PLAYERS_LEAST,
+                PLAY_MAX_PLAYERS_MOST,
+            ),
+            (
+                "command.play.pending_capacity",
+                self.pending_capacity,
+                PLAY_PENDING_CAPACITY_LEAST,
+                PLAY_PENDING_CAPACITY_MOST,
+            ),
+            (
+                "command.play.seq_sources_per_player",
+                self.seq_sources_per_player,
+                PLAY_SEQ_SOURCES_PER_PLAYER_LEAST,
+                PLAY_SEQ_SOURCES_PER_PLAYER_MOST,
+            ),
+        ]
+        .into_iter()
+        .find(|(_, value, least, most)| !(least..=most).contains(&value))
+        .map(|(key, value, least, most)| {
+            crate::settings::out_of_range_text(key, value, least, most)
+        })
+    }
+
+    /// The refusal of limits out of their range (`out_of_range`), with
+    /// `command.invalid_arguments`: what the birth of a table of players and the opening of
+    /// a track give back.
+    pub(crate) fn checked(&self) -> Result<(), CommandError> {
+        match self.out_of_range() {
+            Some(outside) => Err(crate::error::built(
+                crate::codes::INVALID_ARGUMENTS,
+                outside,
+            )),
+            None => Ok(()),
         }
     }
 
@@ -226,8 +327,9 @@ impl PlayLimits {
     }
 }
 
-/// The numbers of a fixed window of duplicates: one word per (player, source).
-pub const DUPLICATE_WINDOW: u32 = 64;
+/// Fixed (structure): the numbers of a fixed window of duplicates, the bits of one word per
+/// (player, source), read and written once at node 1.
+pub const DUPLICATE_WINDOW: u32 = u64::BITS;
 
 /// The window of duplicates of one source of one player.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -343,18 +445,23 @@ pub enum Admission {
 }
 
 impl PlayerTable {
-    /// A table of `limits.max_players` players, every place reserved now.
-    pub fn new(limits: &PlayLimits) -> Self {
+    /// A table of `limits.max_players` players, every place reserved now, each with
+    /// `limits.seq_sources_per_player` windows. A limit out of its range
+    /// (`PlayLimits::out_of_range`) is refused with `command.invalid_arguments` and the range,
+    /// never brought back into it: the limits of a world come checked by the registry of
+    /// settings, code without one may hand any.
+    pub fn new(limits: &PlayLimits) -> Result<Self, CommandError> {
+        limits.checked()?;
         let capacity = usize::try_from(limits.max_players).unwrap_or(usize::MAX);
-        let per = usize::try_from(limits.seq_sources_per_player.max(1)).unwrap_or(1);
-        Self {
+        let per = usize::try_from(limits.seq_sources_per_player).unwrap_or(usize::MAX);
+        Ok(Self {
             rows: Vec::with_capacity(capacity),
             windows: Vec::with_capacity(capacity.saturating_mul(per)),
             sources_per_player: per,
             capacity,
             next_id: PlayerId::FIRST_LOCAL.to_raw(),
             revision: 0,
-        }
+        })
     }
 
     /// The revision of the table: one more at each change of its players.
@@ -560,6 +667,33 @@ pub enum PlayerChange {
     Remove(PlayerId),
 }
 
+/// Where a change of the players of a world is applied, as the hook of its boundary says.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChangeRoute {
+    /// At this boundary, in this world.
+    Here,
+    /// Not here: the hook dates the change for every world of its group, at the same step in
+    /// each, under the invocation of the call that asked for it; that call is answered
+    /// `pending` without touching this world, and ends when the dated change applies.
+    DatedForGroup,
+}
+
+/// Called by node 1 around each game action it applies and before each change of the
+/// players of its world (`BoundaryInput::hook`): a pair of tracks copies its actions and
+/// dates its changes of players there, a journal keeps the actions. Without a hook, the
+/// boundary reads one `Option` per game action and per call of a surface, nothing more.
+pub trait BoundaryHook: Send {
+    /// Before an admitted action is applied, in the order of the stamps; a refusal fails its
+    /// call with the error given, and the action is applied nowhere.
+    fn before_input(&mut self, stamp: &PlayStamp, command: CommandId) -> Result<(), CommandError>;
+    /// After the action is applied, its handler having succeeded: not called for an action
+    /// refused or failed.
+    fn after_input(&mut self, stamp: &PlayStamp, command: CommandId, args: &dyn PlayArgs);
+    /// Before `play.player.add` or `play.player.remove` is applied, for the call `call`:
+    /// where it applies.
+    fn player_change(&mut self, call: InvocationId, change: &PlayerChange) -> ChangeRoute;
+}
+
 /// The players a track publishes for the first sorting of a binding, read without a lock:
 /// the count of numbers issued and a bit per removed player.
 pub(crate) struct PublishedPlayers {
@@ -570,15 +704,15 @@ pub(crate) struct PublishedPlayers {
 }
 
 /// Bits in a word of the published players.
-const WORD_BITS: u32 = 64;
+const WORD_BITS: u32 = u64::BITS;
 
 impl PublishedPlayers {
     pub(crate) fn new(max_players: u32) -> Self {
-        let words = usize::try_from(max_players.div_ceil(WORD_BITS)).unwrap_or(1);
+        let words = usize::try_from(max_players.div_ceil(WORD_BITS)).unwrap_or(usize::MAX);
         Self {
             revision: core::sync::atomic::AtomicU64::new(u64::MAX),
             issued: core::sync::atomic::AtomicU32::new(0),
-            removed: (0..words.max(1))
+            removed: (0..words)
                 .map(|_| core::sync::atomic::AtomicU64::new(0))
                 .collect(),
         }
@@ -668,18 +802,23 @@ mod tests {
         assert_eq!(size_of::<PlayStamp>(), 48);
     }
 
+    /// A rate of steps of the tests.
+    fn rate(hz: u32) -> NonZeroU32 {
+        NonZeroU32::new(hz).unwrap_or(NonZeroU32::MIN)
+    }
+
     #[test]
     fn limits_follow_their_rules() {
-        let limits = PlayLimits::with_rules(120);
+        let limits = PlayLimits::with_rules(rate(120));
         assert_eq!(limits.max_per_tick, 5);
         assert_eq!(limits.pending_capacity, 5 * 64 * 30);
-        assert_eq!(PlayLimits::with_rules(60).max_per_tick, 10);
+        assert_eq!(PlayLimits::with_rules(rate(60)).max_per_tick, 10);
         assert_eq!(limits.max_lead_steps(8_333_333), 30);
     }
 
     #[test]
-    fn play_duplicates_apply_once() {
-        let mut table = PlayerTable::new(&PlayLimits::with_rules(120));
+    fn play_duplicates_apply_once() -> Result<(), CommandError> {
+        let mut table = PlayerTable::new(&PlayLimits::with_rules(rate(120)))?;
         let player = table.add(true);
         assert_eq!(player, Some(PlayerId::FIRST_LOCAL));
         let tick = TickIndex(1);
@@ -694,11 +833,12 @@ mod tests {
         let local = stamp(0, 1, 3, CallOrigin::Local);
         assert_eq!(table.admit(&local, tick, 100, false), Admission::Apply);
         assert_eq!(table.admit(&local, tick, 100, false), Admission::Apply);
+        Ok(())
     }
 
     #[test]
-    fn play_rate_limited_per_player() {
-        let mut table = PlayerTable::new(&PlayLimits::with_rules(120));
+    fn play_rate_limited_per_player() -> Result<(), CommandError> {
+        let mut table = PlayerTable::new(&PlayLimits::with_rules(rate(120)))?;
         table.add(true);
         table.add(true);
         let tick = TickIndex(4);
@@ -721,12 +861,13 @@ mod tests {
             Admission::Apply
         );
         assert_eq!(table.rows()[0].rate_limited, 1);
+        Ok(())
     }
 
     #[test]
-    fn play_source_places_freed_at_end() {
-        let limits = PlayLimits::with_rules(120);
-        let mut table = PlayerTable::new(&limits);
+    fn play_source_places_freed_at_end() -> Result<(), CommandError> {
+        let limits = PlayLimits::with_rules(rate(120));
+        let mut table = PlayerTable::new(&limits)?;
         table.add(true);
         let tick = TickIndex(1);
         for source in 0..limits.seq_sources_per_player {
@@ -742,12 +883,13 @@ mod tests {
         );
         table.source_ended(SourceId::live(0));
         assert_eq!(table.admit(&extra, tick, 100, false), Admission::Apply);
+        Ok(())
     }
 
     #[test]
-    fn removed_player_is_unknown_and_copy_allocates_nothing() {
-        let limits = PlayLimits::with_rules(120);
-        let mut table = PlayerTable::new(&limits);
+    fn removed_player_is_unknown_and_copy_allocates_nothing() -> Result<(), CommandError> {
+        let limits = PlayLimits::with_rules(rate(120));
+        let mut table = PlayerTable::new(&limits)?;
         let Some(player) = table.add(true) else {
             panic!("a table of 64 takes a player");
         };
@@ -756,7 +898,7 @@ mod tests {
             table.admit(&stamp(0, 1, 1, CallOrigin::Local), TickIndex(1), 5, false),
             Admission::UnknownPlayer
         );
-        let mut copy = PlayerTable::new(&limits);
+        let mut copy = PlayerTable::new(&limits)?;
         let allocations = allocation_counter::measure(|| table.copy_into(&mut copy)).count_total;
         assert_eq!(allocations, 0);
         assert_eq!(copy.rows(), table.rows());
@@ -764,5 +906,6 @@ mod tests {
         published.publish(&table);
         assert_eq!(published.knows(player), PlayerKnown::Removed);
         assert_eq!(published.knows(PlayerId::from_raw(1)), PlayerKnown::Unknown);
+        Ok(())
     }
 }

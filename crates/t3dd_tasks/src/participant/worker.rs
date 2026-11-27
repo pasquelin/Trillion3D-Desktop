@@ -8,13 +8,14 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_alloc::{TaskScratch, WorkerArena, trim_requested_epoch};
-use t3dd_base::NanoDuration;
+use t3dd_base::{NS_PER_US, NanoDuration};
 use t3dd_topology::{WorkerPlacement, place_current_thread, worker_placement};
 
 use super::perf_hint::{perf_hint_pending, serve_perf_hint};
 use super::post::notify_shelf;
 use super::take::{Found, has_work};
 use super::{Family, Occupant, Shared, TaskContext, lock, put_cell, take_class};
+use crate::atomics::take_spins_before_yield;
 use crate::counters::Counter;
 use crate::fixed::PooledTask;
 use crate::queue::{Band, Shelf, Token};
@@ -317,7 +318,17 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         .is_some_and(|placement| place_and_record(shared, start.thread_place, placement, false));
     let mut placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
     let mut class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
-    let mut arena = WorkerArena::new(shared.account, shared.arena_initial_bytes);
+    // The policy of the scheduler from its start: the one in force when it applied none.
+    let (policy, mut arena_sequence) = shared.arena_words.read_whole();
+    let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
+    // What a test reads: the sequence its arena took.
+    #[cfg(test)]
+    shared.slots[place]
+        .state
+        .arena_sequence
+        .store(arena_sequence, Ordering::Release);
+    let mut spins = shared.tunables.spins_before_yield.load(Ordering::Relaxed);
+    take_spins_before_yield(spins);
     let mut stage = Stage::now(shared);
     super::scheduler::worker_ready(shared, family);
     while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
@@ -380,6 +391,25 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         if now_placement != placement_epoch {
             placement_epoch = now_placement;
             pinned = replace_at_rest(shared, place, family, start.thread_place, pinned);
+        }
+        // At rest: the policy of the arenas changed, its arena takes it; and the turns its
+        // waits on another thread spin (`task.spins_before_yield`).
+        // Read without a lock: a write under way leaves it for the next rest.
+        if shared.arena_words.sequence() != arena_sequence
+            && let Some((policy, sequence)) = shared.arena_words.read()
+        {
+            arena_sequence = sequence;
+            arena.set_policy(policy);
+            #[cfg(test)]
+            shared.slots[place]
+                .state
+                .arena_sequence
+                .store(sequence, Ordering::Release);
+        }
+        let now_spins = shared.tunables.spins_before_yield.load(Ordering::Relaxed);
+        if now_spins != spins {
+            spins = now_spins;
+            take_spins_before_yield(spins);
         }
         // The measure of the ratio of the levels, when one runs and this worker has a place
         // in it it has not taken yet; a measure past its deadline is closed by who sees it.
@@ -591,9 +621,6 @@ fn take_timer_slack(shared: &Shared, thread_place: usize) {
         );
     }
 }
-
-/// Nanoseconds in a microsecond.
-const NS_PER_US: u64 = 1_000;
 
 /// The worker of place `place` leaves.
 fn leave(shared: &Shared, place: usize, thread_place: usize) {

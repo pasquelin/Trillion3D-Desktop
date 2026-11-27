@@ -25,6 +25,16 @@ pub const SCRIPT_FORMAT: &str = "t3dd.script.v1";
 /// stamp bit.
 const PASS_MAX: u64 = u64::MAX >> 1;
 
+/// Fixed (format): the line of the first call of a script, after its header.
+const FIRST_CALL_LINE: usize = 2;
+
+/// Fixed (format): the words of the fixed record of one applied call.
+const CALL_RECORD_WORDS: usize = 9;
+
+/// Fixed (format): the rank of the error code of a record whose call has none, past every
+/// rank of a code in the registry.
+pub(crate) const NO_CODE: u32 = u32::MAX;
+
 /// The fixed record of one applied call: no size that varies, no reference.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct CallRecordEntry {
@@ -44,7 +54,7 @@ pub struct CallRecordEntry {
     pub status: u8,
     /// Its origin.
     pub origin: u8,
-    /// The rank of its error code in the registry; `u32::MAX` for none.
+    /// The rank of its error code in the registry; `NO_CODE` for none.
     pub code: u32,
     /// Where its arguments are in the journal of its source.
     pub args_at: u64,
@@ -79,13 +89,45 @@ impl CallRecordEntry {
             origin: envelope.origin as u8,
             code: envelope
                 .error_code()
-                .map_or(u32::MAX, |code| registry.code_rank(code)),
+                .map_or(NO_CODE, |code| registry.code_rank(code)),
             args_at: envelope.args_ref.at,
             args_len: envelope.args_ref.len,
             player: envelope.stamp.map_or(0, |stamp| stamp.player.to_raw()),
             stamp_source: envelope.stamp.map_or(0, |stamp| stamp.source.to_word()),
             stamp_seq: envelope.stamp.map_or(0, |stamp| stamp.seq),
             stamped: envelope.stamp.is_some(),
+            pass: 0,
+        }
+    }
+
+    /// The record of a command a system sent, applied at `tick` with `rank`: the source of
+    /// the systems, no arguments, no code; a game action carries the stamp of the systems,
+    /// its number its rank.
+    pub(crate) fn sent(
+        track: TrackId,
+        tick: TickIndex,
+        command: crate::decl::CommandId,
+        status: Status,
+        rank: u32,
+        stamped: bool,
+    ) -> Self {
+        let systems = SourceId::SYSTEM.to_word();
+        Self {
+            source: systems,
+            seq: rank,
+            command: command.0,
+            track: track.to_raw(),
+            tick: tick.0,
+            rank,
+            status: status as u8,
+            origin: CallOrigin::System as u8,
+            code: NO_CODE,
+            args_at: 0,
+            args_len: 0,
+            player: if stamped { PlayerId::WORLD.to_raw() } else { 0 },
+            stamp_source: if stamped { systems } else { 0 },
+            stamp_seq: if stamped { rank } else { 0 },
+            stamped,
             pass: 0,
         }
     }
@@ -100,7 +142,7 @@ impl CallRecordEntry {
 }
 
 impl FixedRecord for CallRecordEntry {
-    const WORDS: usize = 9;
+    const WORDS: usize = CALL_RECORD_WORDS;
     type Words = [u64; Self::WORDS];
     const EMPTY_WORDS: Self::Words = [0; Self::WORDS];
 
@@ -428,6 +470,21 @@ impl Registry {
     pub fn global_calls_page(&self, after: u64, limit: usize) -> CallsPage {
         page_of(&self.global_record, after, limit)
     }
+
+    /// How many global commands of `source` the global record keeps, counted in place:
+    /// nothing copied.
+    fn global_calls_of(&self, source: SourceId) -> u64 {
+        let mut count = 0_u64;
+        let Ok(reader) = self.global_record.lock() else {
+            return count;
+        };
+        if let Some(reader) = reader.as_ref() {
+            reader.read_after(0, |_, call| {
+                count += u64::from(SourceId::from_word(call.source) == source);
+            });
+        }
+        count
+    }
 }
 
 impl CallsPage {
@@ -473,14 +530,20 @@ fn page_of(
 impl Registry {
     /// Exports the calls of `source` on `track` as a script, with their arguments from the
     /// journal of the source; arguments lost to the turning of the journal are said, and so
-    /// are the calls the ring of the record lost (the number given with the script).
+    /// are the calls the rings of the record lost (the number given with the script). On the
+    /// main track, the global commands of the source (applied at node S2, read from the
+    /// global record) are merged with the calls of the track in the order they applied: a
+    /// boundary, then the passes of node S2 for the step it began, by their number, each in
+    /// its ranks. Another track does not take them, as they count the steps of the main
+    /// track: what it gives back with the script, after the calls lost, is how many global
+    /// calls of the source the global record keeps, left aside.
     pub fn export_script(
         &self,
         source: &CallSource,
         track: TrackId,
         seed: (SessionSeed, u64),
         steps: (Option<u64>, Option<u64>),
-    ) -> Result<(Script, u64), CommandError> {
+    ) -> Result<(Script, u64, u64), CommandError> {
         let mut script = Script {
             header: ScriptHeader {
                 api_level: crate::catalog::API_LEVEL,
@@ -492,8 +555,17 @@ impl Registry {
             lines: Vec::new(),
         };
         let page = self.calls_page(track, 0, usize::MAX);
+        let (global, left_aside) = if track == crate::gate::MAIN_TRACK {
+            (self.global_calls_page(0, usize::MAX), 0)
+        } else {
+            (CallsPage::empty(0), self.global_calls_of(source.id()))
+        };
+        let mut calls: Vec<&CallRecordEntry> = page.calls.iter().chain(&global.calls).collect();
+        // The boundary of a track writes its calls with the pass 0, before the passes of node
+        // S2 for its step, numbered from 1.
+        calls.sort_by_key(|call| (call.tick, call.pass, call.rank));
         let mut first = None;
-        for call in &page.calls {
+        for call in calls {
             if SourceId::from_word(call.source) != source.id()
                 || steps.0.is_some_and(|from| call.tick < from)
                 || steps.1.is_some_and(|to| call.tick > to)
@@ -528,18 +600,23 @@ impl Registry {
                     source: SourceId::from_word(call.stamp_source),
                     seq: call.stamp_seq,
                 }),
-                line: script.lines.len() + 2,
+                line: script.lines.len() + FIRST_CALL_LINE,
             }));
         }
-        // The calls the ring lost are no newer than the oldest call it keeps, and several
-        // calls share a step: only from a step after that one is none of them in the range
-        // asked.
-        let oldest = page.calls.first().map(|call| call.tick);
-        let lost = match (steps.0, oldest) {
-            (Some(from), Some(oldest)) if from > oldest => 0,
-            _ => page.missed,
+        // The calls a ring lost are no newer than the oldest call it keeps, and several calls
+        // share a step: only from a step after that one is none of them in the range asked.
+        let lost = |page: &CallsPage| {
+            let oldest = page.calls.first().map(|call| call.tick);
+            match (steps.0, oldest) {
+                (Some(from), Some(oldest)) if from > oldest => 0,
+                _ => page.missed,
+            }
         };
-        Ok((script, lost))
+        Ok((
+            script,
+            lost(&page).saturating_add(lost(&global)),
+            left_aside,
+        ))
     }
 
     /// Validates a script before any execution: a command of an absent module, an unknown

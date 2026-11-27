@@ -94,6 +94,25 @@ type ClockReading = std::time::Instant;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 type ClockReading = quanta::Instant;
 
+/// A reading of the source of the instants of the clock, the one place the clock reads it;
+/// a wrapper the compiler inlines, which costs nothing of its own. Under the analysis for the
+/// web, which judges the host side too when a crate of macros depends on this one, that side
+/// states that it expects the clock of the system refused there.
+#[cfg_attr(
+    all(
+        t3dd_web_analysis,
+        not(all(target_arch = "wasm32", target_os = "unknown"))
+    ),
+    expect(
+        clippy::disallowed_methods,
+        reason = "the host side of the clock of the engine itself: never compiled for the browser"
+    )
+)]
+#[inline]
+fn read_clock() -> ClockReading {
+    ClockReading::now()
+}
+
 /// The clock of the instants of the engine: every instant compared or sorted across
 /// threads (a record of the journal, an event, an image, a reading of the wall clock, any
 /// `Nanos`). A reading taken on a thread after another thread published its own is never
@@ -114,7 +133,7 @@ impl MonotonicClock {
     /// Starts the clock: takes the origin of `Nanos`.
     pub fn start() -> Self {
         Self {
-            origin: ClockReading::now(),
+            origin: read_clock(),
         }
     }
 
@@ -123,7 +142,7 @@ impl MonotonicClock {
     #[inline]
     pub fn now(&self) -> Nanos {
         Nanos(whole_nanos(
-            ClockReading::now().saturating_duration_since(self.origin),
+            read_clock().saturating_duration_since(self.origin),
         ))
     }
 }

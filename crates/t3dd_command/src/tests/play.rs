@@ -11,31 +11,6 @@ use crate::gate::{CallRequest, CallTicket, RecordedStamp};
 use crate::ids::{AuthorKind, CallOrigin, SourceId};
 use crate::play::DateTarget;
 
-fn moved(
-    registry: &Registry,
-    source: &mut CallSource,
-    dx: i32,
-) -> Result<(), Box<dyn std::error::Error>> {
-    match registry.call(
-        source,
-        CallRequest::json("demo.move", &format!("{{\"dx\":{dx}}}")),
-    ) {
-        CallTicket::Queued(_) => Ok(()),
-        CallTicket::Ready(envelope) => Err(format!("{envelope:?}").into()),
-    }
-}
-
-/// An agent's source linked through the tool, every class granted.
-fn linked_agent(number: u32) -> CallSource {
-    CallSource::new(
-        number,
-        CallOrigin::Link,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Agent, 1),
-        false,
-    )
-}
-
 #[test]
 fn play_stamp_set_by_gate() -> Outcome {
     let registry = registry()?;
@@ -174,6 +149,53 @@ fn play_rate_limited_and_too_early() -> Outcome {
     Ok(())
 }
 
+/// A game action of a declared rate: 240 a second.
+static RATED_MOVE: CommandDecl = CommandDecl::new(
+    "gi.move",
+    "Move the player, at a declared rate.",
+    desc!(MoveArgs),
+    desc!(crate::commands::NoResult),
+    Entry::Play(demo_move),
+)
+.examples(&[Example {
+    args: "{\"dx\":1}",
+    result: None,
+}])
+.plan(plan)
+.alloc_free()
+.play_input(240);
+
+static RATED_SET: CommandSet = CommandSet {
+    module: Some(ModuleName("gi")),
+    commands: &[&RATED_MOVE],
+    topics: &[],
+};
+
+#[test]
+fn play_rate_counts_at_the_rate_of_the_track() -> Outcome {
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&RATED_SET).map(|_| ())
+    })?;
+    let mut track = Track::open(&registry, MAIN)?;
+    // The host steps 120 times a second, this track 60: 240 moves a second are 4 a step.
+    track.budget.step_ns = 2 * STEP_NS;
+    let mut ui = interface();
+    for _ in 0..6 {
+        match registry.call(&mut ui, CallRequest::json("gi.move", "{\"dx\":1}")) {
+            CallTicket::Queued(_) => {}
+            CallTicket::Ready(envelope) => return Err(format!("{envelope:?}").into()),
+        }
+    }
+    track.step(&registry);
+    assert_eq!(track.world.value, 4, "the quota of the rate of the track");
+    let refused = drain(&registry)
+        .iter()
+        .filter(|envelope| envelope.error_code() == Some(codes::RATE_LIMITED))
+        .count();
+    assert_eq!(refused, 2);
+    Ok(())
+}
+
 #[test]
 fn play_late_applied_now() -> Outcome {
     let registry = registry()?;
@@ -197,10 +219,12 @@ fn play_late_applied_now() -> Outcome {
 fn play_pending_full_refused() -> Outcome {
     let registry = registry()?;
     let mut track = Track::open(&registry, MAIN)?;
-    track.limits.pending_capacity = 2;
-    track.commands = registry.open_track(MAIN, &track.limits).ok_or("reopen")?;
+    // The least table a track opens with, one more action than it holds.
+    let held = crate::play::PLAY_PENDING_CAPACITY_LEAST;
+    track.limits.pending_capacity = held;
+    track.commands = registry.open_track(MAIN, &track.limits)?;
     let mut ui = interface();
-    for _ in 0..3 {
+    for _ in 0..=held {
         let _ = registry.call(
             &mut ui,
             CallRequest::json("demo.move", "{\"dx\":1}").at(DateTarget::Tick(TickIndex(10))),
@@ -211,7 +235,7 @@ fn play_pending_full_refused() -> Outcome {
         drain(&registry)[0].error_code(),
         Some(codes::TOO_MANY_PENDING)
     );
-    assert_eq!(track.commands.dated(), 2);
+    assert_eq!(track.commands.dated(), usize::try_from(held)?);
     Ok(())
 }
 
@@ -490,6 +514,79 @@ fn sequence_dated_command_needs_its_base() -> Outcome {
     Ok(())
 }
 
+/// The time of a sequence of test, which starts with the track: each step covers its own
+/// span of the sequence, counted at the rate of the steps.
+struct TestSequence(TimeBaseName, t3dd_base::StableId);
+
+impl TimeBase for TestSequence {
+    fn name(&self) -> TimeBaseName {
+        self.0
+    }
+    fn timecode_format(&self) -> Option<t3dd_base::TimecodeFormat> {
+        None
+    }
+    fn rate(&self) -> Rate {
+        Rate::whole(STEPS_PER_SECOND)
+    }
+    fn span_of_step(&self, step: TickIndex) -> Option<(RationalTime, RationalTime)> {
+        let at = |index: u64| {
+            RationalTime::new(
+                i64::try_from(index).unwrap_or(i64::MAX),
+                Rate::whole(STEPS_PER_SECOND),
+            )
+        };
+        Some((at(step.0), at(step.0 + 1)))
+    }
+    fn sequence(&self) -> Option<t3dd_base::StableId> {
+        Some(self.1)
+    }
+}
+
+#[test]
+fn sequence_dated_command_applied_at_its_step() -> Outcome {
+    let sequence = t3dd_base::StableId::from_parts(1, 2);
+    let name = base_name("cutscene")?;
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_time_base(Box::new(TestSequence(name, sequence)))
+    })?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let mut ui = interface();
+    // Three images at 24 per second, 0.125 s into the sequence: the step that begins then,
+    // at the rate of the track, holds it.
+    let at = RationalTime::new(3, Rate::whole(24));
+    let date = DateTarget::SequenceTime { sequence, at };
+    let ticket = registry.call(
+        &mut ui,
+        CallRequest::json("demo.move", "{\"dx\":1}").at(date),
+    );
+    assert!(
+        matches!(ticket, CallTicket::Queued(_)),
+        "queued for its step"
+    );
+    let base = TestSequence(name, sequence);
+    let expected = (0..1000)
+        .find(|step| {
+            base.span_of_step(TickIndex(*step))
+                .is_some_and(|(start, end)| start <= at && at < end)
+        })
+        .ok_or("a step holds the instant")?;
+    assert!(expected > 1, "a step after the next one");
+    let mut applied = Vec::new();
+    while track.tick <= expected + 1 {
+        track.step(&registry);
+        applied.extend(drain(&registry));
+    }
+    assert_eq!(applied.len(), 1);
+    assert_eq!(applied[0].status, Status::Done, "{:?}", applied[0]);
+    assert_eq!(
+        applied[0].applied_at_tick,
+        Some(TickIndex(expected)),
+        "{:?}",
+        applied[0]
+    );
+    Ok(())
+}
+
 #[test]
 fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
     let registry = registry()?;
@@ -534,10 +631,10 @@ fn recorded_stamp_only_from_a_replay_and_never_the_world() -> Outcome {
 }
 
 #[test]
-fn refused_by_quota_may_be_sent_again() {
+fn refused_by_quota_may_be_sent_again() -> Outcome {
     use crate::play::Admission;
-    let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
-    let mut table = PlayerTable::new(&limits);
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    let mut table = PlayerTable::new(&limits)?;
     let player = table.add(true).unwrap_or(PlayerId::WORLD);
     let stamp = |seq| crate::play::PlayStamp {
         player,
@@ -564,6 +661,121 @@ fn refused_by_quota_may_be_sent_again() {
         table.admit(&stamp(1), TickIndex(2), 1, false),
         Admission::Duplicate
     );
+    Ok(())
+}
+
+#[test]
+fn player_table_out_of_its_range_refused() {
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    // Under or past its range, refused with it, never brought back into it.
+    for (limits, said) in [
+        (
+            PlayLimits {
+                seq_sources_per_player: 0,
+                ..limits
+            },
+            format!(
+                "`command.play.seq_sources_per_player` is 0, out of its range: {} to {}",
+                crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_LEAST,
+                crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_MOST
+            ),
+        ),
+        (
+            PlayLimits {
+                seq_sources_per_player: crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_MOST + 1,
+                ..limits
+            },
+            format!(
+                "`command.play.seq_sources_per_player` is {}, out of its range: {} to {}",
+                crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_MOST + 1,
+                crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_LEAST,
+                crate::play::PLAY_SEQ_SOURCES_PER_PLAYER_MOST
+            ),
+        ),
+        (
+            PlayLimits {
+                max_players: 0,
+                ..limits
+            },
+            format!(
+                "`command.play.max_players` is 0, out of its range: {} to {}",
+                crate::play::PLAY_MAX_PLAYERS_LEAST,
+                crate::play::PLAY_MAX_PLAYERS_MOST
+            ),
+        ),
+        (
+            PlayLimits {
+                max_players: crate::play::PLAY_MAX_PLAYERS_MOST + 1,
+                ..limits
+            },
+            format!(
+                "`command.play.max_players` is {}, out of its range: {} to {}",
+                crate::play::PLAY_MAX_PLAYERS_MOST + 1,
+                crate::play::PLAY_MAX_PLAYERS_LEAST,
+                crate::play::PLAY_MAX_PLAYERS_MOST
+            ),
+        ),
+    ] {
+        let refused = PlayerTable::new(&limits).err();
+        assert_eq!(
+            refused.as_ref().map(|error| error.code()),
+            Some(codes::INVALID_ARGUMENTS)
+        );
+        assert!(
+            refused.is_some_and(|error| error.to_string().contains(&said)),
+            "{said}"
+        );
+    }
+    assert!(PlayerTable::new(&limits).is_ok());
+}
+
+#[test]
+fn track_with_limits_out_of_range_never_opens() -> Outcome {
+    let registry = registry()?;
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    // At zero, its actions due would wait for ever: refused when the track opens, with the
+    // setting and its range, by the check of the table of players.
+    for (limits, said) in [
+        (
+            PlayLimits {
+                max_per_tick: 0,
+                ..limits
+            },
+            format!(
+                "`command.play.max_per_tick` is 0, out of its range: {} to {}",
+                crate::play::PLAY_MAX_PER_TICK_LEAST,
+                crate::play::PLAY_MAX_PER_TICK_MOST
+            ),
+        ),
+        (
+            PlayLimits {
+                pending_capacity: 0,
+                ..limits
+            },
+            format!(
+                "`command.play.pending_capacity` is 0, out of its range: {} to {}",
+                crate::play::PLAY_PENDING_CAPACITY_LEAST,
+                crate::play::PLAY_PENDING_CAPACITY_MOST
+            ),
+        ),
+    ] {
+        let refused = registry.open_track(MAIN, &limits).err();
+        assert_eq!(
+            refused.as_ref().map(|error| error.code()),
+            Some(codes::INVALID_ARGUMENTS)
+        );
+        assert!(
+            refused.is_some_and(|error| error.to_string().contains(&said)),
+            "{said}"
+        );
+        assert!(
+            PlayerTable::new(&limits)
+                .err()
+                .is_some_and(|error| error.to_string().contains(&said))
+        );
+    }
+    assert!(registry.open_track(MAIN, &limits).is_ok());
+    Ok(())
 }
 
 #[test]

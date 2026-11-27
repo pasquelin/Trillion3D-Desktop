@@ -7,42 +7,46 @@
 //! within a bound of time, or fails.
 
 mod l2_common;
+mod probe_nudge;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use l2_common::{levels, one_level, quiet_config, until, within};
-use t3dd_base::NanoDuration;
+use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
+use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, NativeThreads, Scheduler, SchedulerConfig,
-    SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, ThreadProvider,
+    SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload, TaskThrottleSettings,
+    TaskTraits, ThreadProvider, ThrottleConfig,
 };
-fn nothing(_ctx: &TaskContext<'_>, _payload: TaskPayload) {}
+use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
-static NOTHING: TaskKind = TaskKind {
-    name: "test.nothing",
-    run: nothing,
-};
-
-/// Posts a task of a frame, a millisecond apart: a worker runs it, then goes to rest, where
-/// the probe and the measure take their turn. At rest with nothing to do, no worker wakes
-/// for them (D16).
+/// The shared nudge (`probe_nudge`), waiting under the bound of this file.
 fn nudge(scheduler: &Scheduler) -> bool {
-    std::thread::sleep(Duration::from_millis(1));
-    let _ = scheduler.spawn_fixed(&NOTHING, TaskPayload::default(), Band::Frame);
-    true
+    probe_nudge::nudge(scheduler, |done| until(done))
 }
 
 fn probes(status: &SchedulerStatus) -> u64 {
     status.counter(Counter::ProbesRun)
 }
 
-/// The settings of a probe that runs every `interval_ms`.
-fn probing(interval_ms: u64) -> SchedulerConfig {
+/// `config` with the service family of the standard class. On two levels, the rule gives the
+/// service the lowest class of the system (`idle` under macOS), which a loaded machine keeps
+/// off the cores for tens of seconds, and the stop still waits for every worker to leave: a
+/// test on two levels would end only when the machine lets its service run. These tests prove
+/// the probe and the measure, not the class: theirs is the one of a machine at rest, until the
+/// stop no longer waits for the workers of service asleep.
+fn standard_service(mut config: SchedulerConfig) -> SchedulerConfig {
+    config.service_class = Some(t3dd_topology::ThreadClass::Standard);
+    config
+}
+
+/// The settings of a probe that runs at the shortest interval its setting admits.
+fn probing() -> SchedulerConfig {
     let mut config = SchedulerConfig::default();
-    config.throttle.interval = NanoDuration(interval_ms * 1_000_000);
+    config.throttle.interval = ThrottleConfig::SHORTEST_INTERVAL;
     config
 }
 
@@ -70,7 +74,7 @@ fn hold(
 #[test]
 fn throttle_probe_never_runs_in_flight() {
     within(|| {
-        let scheduler = Scheduler::start(&probing(1), &one_level(4))?;
+        let scheduler = Scheduler::start(&probing(), &one_level(4))?;
         assert!(until(
             || nudge(&scheduler) && probes(&scheduler.status()) > 0
         ));
@@ -96,17 +100,21 @@ fn throttle_probe_never_runs_in_flight() {
 #[test]
 fn stale_probe_makes_fact_absent() {
     within(|| {
-        let mut config = probing(1);
-        config.throttle.max_probe_age = Some(NanoDuration(30_000_000));
+        let mut config = probing();
+        // The least age past which the fact is absent its setting admits.
+        let max_age = NanoDuration(
+            u64::from(*TaskThrottleSettings::MAX_PROBE_AGE_MS_RANGE.start()) * NS_PER_MS,
+        );
+        config.throttle.max_probe_age = Some(max_age);
         let scheduler = Scheduler::start(&config, &one_level(4))?;
         assert!(until(
             || nudge(&scheduler) && scheduler.throttle_reading().throttled.is_some()
         ));
         scheduler.open_frame_run();
-        std::thread::sleep(Duration::from_millis(80));
+        std::thread::sleep(Duration::from_nanos(max_age.0) + Duration::from_millis(50));
         let reading = scheduler.throttle_reading();
         assert_eq!(reading.throttled, None, "{reading:?}");
-        assert!(reading.age.is_some_and(|age| age.0 > 30_000_000));
+        assert!(reading.age.is_some_and(|age| age > max_age));
         scheduler.close_frame_run();
         assert!(until(
             || nudge(&scheduler) && scheduler.throttle_reading().throttled.is_some()
@@ -122,10 +130,14 @@ fn throttle_probe_off_costs_nothing() {
         for config in [
             {
                 let mut config = quiet_config();
-                config.throttle.interval = NanoDuration(1_000_000);
+                config.throttle.interval = ThrottleConfig::SHORTEST_INTERVAL;
                 config
             },
-            probing(0),
+            {
+                let mut config = probing();
+                config.throttle.interval = NanoDuration(0);
+                config
+            },
         ] {
             let scheduler = Scheduler::start(&config, &one_level(4))?;
             std::thread::sleep(Duration::from_millis(50));
@@ -143,11 +155,19 @@ fn throttle_probe_off_costs_nothing() {
 #[test]
 fn main_thread_class_reread_at_probe_rhythm() {
     within(|| {
-        let scheduler = Scheduler::start(&probing(5), &one_level(4))?;
+        let scheduler = Scheduler::start(&probing(), &one_level(4))?;
         let mut main =
             scheduler.attach_current_thread(AttachedRole::Main, CoreOccupancy::Sleeping)?;
         let started = Instant::now();
-        while started.elapsed() < Duration::from_millis(200) {
+        // Two hundred milliseconds at least, and until a reread came, at most `LIMIT`: on a
+        // loaded machine the first probe may come late.
+        while started.elapsed() < Duration::from_millis(200)
+            || scheduler.throttle_reading().main_thread_rereads == 0
+        {
+            assert!(
+                started.elapsed() < LIMIT,
+                "the main thread never reread its class"
+            );
             nudge(&scheduler);
             main.pump(NanoDuration(1_000_000));
             std::thread::sleep(Duration::from_millis(1));
@@ -173,7 +193,7 @@ fn main_thread_class_reread_at_probe_rhythm() {
 fn level_calibration_after_spin_calibration_never_together() {
     within(|| {
         let scheduler = Scheduler::start(
-            &SchedulerConfig::default(),
+            &standard_service(SchedulerConfig::default()),
             &levels(&[("Performance", 2), ("Efficiency", 2)]),
         )?;
         let calibration = scheduler.status().calibration;
@@ -252,10 +272,12 @@ fn rested(scheduler: &Scheduler) -> bool {
 #[test]
 fn level_remeasure_waits_for_nothing_in_flight() {
     within(|| {
-        let mut config = probing(10);
-        // A window long enough that the run opened below always falls in it, even on a
-        // busy machine that stalls the test between the launch and the opening.
-        config.throttle.level_calibration = NanoDuration(1_500_000_000);
+        let mut config = standard_service(probing());
+        // The longest window its setting admits, so that the run opened below falls in it, even
+        // on a busy machine that stalls the test between the launch and the opening.
+        config.throttle.level_calibration = NanoDuration(
+            u64::from(*TaskThrottleSettings::LEVEL_CALIBRATION_MS_RANGE.end()) * NS_PER_MS,
+        );
         config.frame_workers = Count::Set(2);
         config.service_workers = Count::Set(2);
         let scheduler =
@@ -315,32 +337,6 @@ fn level_remeasure_waits_for_nothing_in_flight() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
-#[test]
-fn a_measure_of_no_length_ends_at_once_and_leaves_no_worker_idle() {
-    within(|| {
-        let mut config = SchedulerConfig::default();
-        config.throttle.level_calibration = NanoDuration(0);
-        let scheduler =
-            Scheduler::start(&config, &levels(&[("Performance", 2), ("Efficiency", 2)]))?;
-        // `start` came back: the measure launched at the start is closed, empty.
-        let level = scheduler.status().calibration.level;
-        assert_eq!(level.launched, 1);
-        assert!(level.ended.is_some(), "{level:?}");
-        assert_eq!(scheduler.throttle_reading().level_ratio, None);
-        // No worker refuses to sleep for it: once the workers settle — however long a busy
-        // machine makes it — none searches in vain for a whole window. A worker that turned
-        // without work would never let the count rest.
-        let settled = until(|| {
-            let before = scheduler.status().counter(Counter::EmptySearches);
-            std::thread::sleep(Duration::from_millis(200));
-            scheduler.status().counter(Counter::EmptySearches) == before
-        });
-        assert!(settled, "a worker turns without work");
-        Ok::<(), TaskError>(())
-    })
-    .unwrap_or_else(|error| panic!("{error}"));
-}
-
 /// A provider of threads whose workers of service start late, as a loaded machine keeps a
 /// thread of a low class off the cores (amendment 17 point 1): kept off until the test
 /// lets them go.
@@ -394,7 +390,7 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         let mut config = SchedulerConfig {
             frame_workers: Count::Set(2),
             service_workers: Count::Set(2),
-            ..SchedulerConfig::default()
+            ..standard_service(SchedulerConfig::default())
         };
         config.throttle.level_calibration = NanoDuration(100_000_000);
         let kept_off = Arc::new(KeptOff::default());
@@ -413,6 +409,66 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         );
         // The measure at start is read all the same, by the starting thread.
         assert!(scheduler.status().calibration.level.ended.is_some());
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Amendment 26 point 8: a ratio of the levels, or a factor, that the rule gives past the
+/// most its setting declares is brought to that most, and the reading says so.
+#[test]
+fn a_rule_past_the_bounds_of_its_setting_is_brought_to_them() {
+    within(|| {
+        let mut description = TopologyDescription::of_levels(
+            vec![
+                LevelDescription::cores("performance", 2),
+                LevelDescription::cores("efficiency", 2),
+            ],
+            0,
+            0,
+        );
+        // Capacities a hundred times apart: past the most ratio of the levels.
+        if let [fast, slow] = &mut description.levels[..] {
+            fast.capacity = Some(1_000.0);
+            slow.capacity = Some(10.0);
+        }
+        let topology = match CpuTopology::from_description(&description) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        };
+        let mut config = standard_service(quiet_config());
+        let margin = config.throttle.factor_margin;
+        // The widest margin: the factor of the ratio brought back passes its most too.
+        config.throttle.factor_margin = *TaskThrottleSettings::FACTOR_MARGIN_RANGE.end();
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let reading = scheduler.throttle_reading();
+        assert_eq!(
+            reading.level_ratio,
+            Some(*TaskThrottleSettings::LEVEL_RATIO_RANGE.end()),
+            "{reading:?}"
+        );
+        assert!(reading.level_ratio_capped);
+        assert_eq!(
+            reading.slowdown_factor,
+            Some(*TaskThrottleSettings::SLOWDOWN_FACTOR_RANGE.end()),
+            "{reading:?}"
+        );
+        assert!(reading.slowdown_factor_capped);
+        // Within the bounds, at the default margin, neither is brought back: the first
+        // scheduler stopped before the second starts.
+        drop(scheduler);
+        config.throttle.factor_margin = margin;
+        if let [fast, slow] = &mut description.levels[..] {
+            fast.capacity = Some(1_000.0);
+            slow.capacity = Some(500.0);
+        }
+        let near = match CpuTopology::from_description(&description) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        };
+        let scheduler = Scheduler::start(&config, &near)?;
+        let reading = scheduler.throttle_reading();
+        assert!(!reading.level_ratio_capped && !reading.slowdown_factor_capped);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

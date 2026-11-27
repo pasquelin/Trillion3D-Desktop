@@ -133,7 +133,7 @@ fn half_units(view: &FactView<'_>) -> SettingValue {
 }
 
 /// Two bounds that hold together: the low one under the high one, written by the player in
-/// its file and in the session.
+/// its file and in the session, and by the author in the project and in a platform file.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "duo.settings", version = 1, default)]
 #[settings(domain = "duo", group = none, check = duo_valid)]
@@ -141,12 +141,12 @@ pub struct DuoSettings {
     /// The low bound.
     #[reflect(range(0..=64), unit = "none")]
     #[setting(default = 1, machine = none, origin = "reasoning: a test",
-              sources = "project, user, session", writer = player)]
+              sources = "project, platform, user, session", writer = player)]
     pub low: u32,
     /// The high bound.
     #[reflect(range(0..=64), unit = "none")]
     #[setting(default = 8, machine = none, origin = "reasoning: a test",
-              sources = "project, user, session", writer = player)]
+              sources = "project, platform, user, session", writer = player)]
     pub high: u32,
 }
 
@@ -166,6 +166,102 @@ fn duo_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 
 /// The module of the bounds that hold together.
 pub const DUO_MODULE: ModuleName = ModuleName("duo");
+
+/// A step, a base its rule derives from it, and a top over the base: an `auto` judged by the
+/// value its rule gives.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "rise.settings", version = 1, default)]
+#[settings(domain = "rise", group = none, check = rise_valid)]
+pub struct RiseSettings {
+    /// The step.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub step: u32,
+    /// Twice the step, by its rule.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = derived(twice_step, reads = ["rise.step"]),
+              origin = "reasoning: a test", sources = "project, session", writer = player)]
+    pub base: u32,
+    /// The top.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = 10, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub top: u32,
+}
+
+/// How many steps the base holds.
+const STEPS_IN_BASE: u64 = 2;
+
+/// The base the step gives.
+fn twice_step(view: &FactView<'_>) -> SettingValue {
+    let step = view
+        .setting("rise.step")
+        .and_then(SettingValue::as_unsigned)
+        .unwrap_or_default();
+    SettingValue::Unsigned(STEPS_IN_BASE * step)
+}
+
+/// The base under the top; the step is in cause, since the base follows it.
+fn rise_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match (
+        set.read(RiseSettings::BASE.field).as_unsigned(),
+        set.read(RiseSettings::TOP.field).as_unsigned(),
+    ) {
+        (Some(base), Some(top)) if base >= top => Err(CombinationError {
+            settings: &["rise.step", "rise.base", "rise.top"],
+            reason: "the base must stay under the top",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The module of the step and its base.
+pub const RISE_MODULE: ModuleName = ModuleName("rise");
+
+/// Two bounds per world that hold together, under a cap common to every world.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "ridge.settings", version = 1, default)]
+#[settings(domain = "ridge", group = none, check = ridge_valid)]
+pub struct RidgeSettings {
+    /// The low bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player)]
+    pub low: u32,
+    /// The high bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a test", scope = track,
+              sources = "project, scene, session", writer = player)]
+    pub high: u32,
+    /// The cap, one value for every world.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 16, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub cap: u32,
+}
+
+/// The low bound under the high one, and the high one at most the cap, in each world.
+fn ridge_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    match (
+        set.read(RidgeSettings::LOW.field).as_unsigned(),
+        set.read(RidgeSettings::HIGH.field).as_unsigned(),
+        set.read(RidgeSettings::CAP.field).as_unsigned(),
+    ) {
+        (Some(low), Some(high), _) if low >= high => Err(CombinationError {
+            settings: &["ridge.low", "ridge.high"],
+            reason: "the low bound must stay under the high bound",
+        }),
+        (_, Some(high), Some(cap)) if high > cap => Err(CombinationError {
+            settings: &["ridge.high", "ridge.cap"],
+            reason: "the high bound must stay at most the cap",
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The module of the bounds per world.
+pub const RIDGE_MODULE: ModuleName = ModuleName("ridge");
 
 /// The module of the settings of the tests.
 pub const CALLS_MODULE: ModuleName = ModuleName("calls");
@@ -210,8 +306,12 @@ impl StorageBackend for Shared {
     ) -> Result<Option<StorageLock>, StorageError> {
         self.0.write_locked(path, bytes, sync)
     }
-    fn create_locked(&self, path: &StoragePath) -> Result<StorageLock, StorageError> {
-        self.0.create_locked(path)
+    fn create_locked(
+        &self,
+        path: &StoragePath,
+        attempts: u32,
+    ) -> Result<StorageLock, StorageError> {
+        self.0.create_locked(path, attempts)
     }
     fn pending_names(&self) -> Option<&t3dd_command::persist::PendingNames> {
         self.0.pending_names()
@@ -360,7 +460,7 @@ pub struct Host {
     tick: u64,
     waiting: VecDeque<Box<Envelope>>,
     ids: IdSource,
-    record: SequencedRing<CallRecordEntry>,
+    record: Option<SequencedRing<CallRecordEntry>>,
     /// The envelopes answered so far, not yet read by the test.
     pub answers: Vec<Envelope>,
     pub now: Nanos,
@@ -401,6 +501,8 @@ impl Host {
         builder.add_set(CALLS_MODULE, CallSettings::DECL)?;
         builder.add_set(CALLS_MODULE, TierSettings::DECL)?;
         builder.add_set(DUO_MODULE, DuoSettings::DECL)?;
+        builder.add_set(RISE_MODULE, RiseSettings::DECL)?;
+        builder.add_set(RIDGE_MODULE, RidgeSettings::DECL)?;
         // The files of the author, read as the facade reads them at the start; a build
         // without them has none.
         #[cfg(feature = "author-files")]
@@ -471,15 +573,15 @@ impl Host {
         let commands = commands.freeze()?;
         let jobs = Arc::new(Jobs::default());
         commands.set_runner(Box::new(SharedJobs(Arc::clone(&jobs))));
-        let limits = PlayLimits::with_rules(STEPS_PER_SECOND);
-        let main = commands
-            .open_track(MAIN_TRACK, &limits)
-            .ok_or("the main track opens")?;
-        let mut players = PlayerTable::new(&limits);
+        let limits = PlayLimits::with_rules(
+            core::num::NonZeroU32::new(STEPS_PER_SECOND).ok_or("a rate of steps")?,
+        );
+        let main = commands.open_track(MAIN_TRACK, &limits)?;
+        let mut players = PlayerTable::new(&limits)?;
         players.add(true);
         let world = MainWorld {
             resources: vec![
-                Box::new(BoundaryReads::new(settings.inbound_capacity)),
+                Box::new(BoundaryReads::new(main.inbound_places())),
                 Box::new(players),
                 Box::new(OpenDocuments::default()),
             ],
@@ -550,9 +652,10 @@ impl Host {
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.main,
+                hook: None,
             },
         );
-        self.tick += 1;
+        // Node S2 runs for the step the boundary played, never the next one.
         t3dd_command::apply_global_writes(
             &self.commands,
             GlobalInput {
@@ -561,10 +664,11 @@ impl Host {
                 tick: TickIndex(self.tick),
                 waiting: &mut self.waiting,
                 ids: &mut self.ids,
-                record: &mut self.record,
+                record: self.record.as_mut(),
                 deadline: Nanos(u64::MAX),
             },
         );
+        self.tick += 1;
         let service = self.lent.service();
         if let Some(version) = service.close_pass(&self.commands) {
             service.give_back_version(version);

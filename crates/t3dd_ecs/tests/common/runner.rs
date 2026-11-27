@@ -55,7 +55,7 @@ fn config(workers: u32) -> SchedulerConfig {
     config.throttle.probe = false;
     config.frame_workers = Count::Set(workers);
     config.service_workers = Count::Set(u32::from(workers > 0));
-    config.max_participants = Count::Set(workers + 1);
+    config.max_participants = Count::Set(workers + 2);
     config.stack_bytes_frame = 256 << 10;
     config.stack_bytes_service = 256 << 10;
     config.arena_initial_bytes = Some(64 << 10);
@@ -341,7 +341,7 @@ pub fn compile_shape(
             }
             before = this;
         }
-        apply_nodes(world, types, point).append_to(&mut spec);
+        apply_nodes(world, types, point, authority).append_to(&mut spec);
     }
     systems.check()?;
     // The rank of the node that closes the step: after the one that opens it and the phases.

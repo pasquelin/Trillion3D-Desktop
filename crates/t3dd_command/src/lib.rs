@@ -106,9 +106,10 @@ pub use batch::{
     BatchArgs, BatchResult, BatchStep, BatchStepResult, CALL_BY_NAME, CallByNameArgs, RUN_BATCH,
 };
 pub use boundary::{
-    BoundaryInput, BoundaryReads, BoundaryReport, GlobalInput, ReadReport, SentCommandSink,
-    TrackCommands, apply_global_writes, apply_surface_writes, boundary_read_count, not_sendable,
-    play_boundary_reads, run_sent, run_sent_erased, source_ended,
+    BoundaryInput, BoundaryReads, BoundaryReport, GlobalCommands, GlobalInput, ReadReport,
+    SentCalls, SentCommandSink, TrackCommands, apply_global_writes, apply_surface_writes,
+    boundary_read_count, not_sendable, play_boundary_reads, run_sent, run_sent_erased,
+    source_ended,
 };
 pub use catalog::{
     API_LEVEL, CATALOG_FORMAT, CORE_MODULE_LABEL, Catalog, catalog_to_openapi, texts_present,
@@ -126,7 +127,10 @@ pub use decl::{
     SystemSendable, TopicDecl, TypedCommand, UndoKind, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants};
-pub use envelope::{Envelope, RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings};
+pub use envelope::{
+    Envelope, MAX_WARNINGS_DEFAULT, MAX_WARNINGS_LEAST, MAX_WARNINGS_MOST, MAX_WARNINGS_SETTING,
+    RESULT_FORMAT, Status, UndoRef, WARNINGS_MAX, Warnings,
+};
 pub use error::{CommandError, RegistrationError};
 pub use events::{
     EVENT_PAYLOAD_WORDS, EventRecord, EventSorter, EventsRead, SubscriptionId, TopicId,
@@ -155,9 +159,9 @@ pub use persist::{
     StorageStart, StorageTicket, StorageWake, WrittenFile, WrittenFiles,
 };
 pub use play::{
-    Admission, AudioClockId, DUPLICATE_WINDOW, DateKind, DateTarget, LatePolicy, PlayBindings,
-    PlayLimits, PlayStamp, PlayerChange, PlayerRow, PlayerTable, StampTarget, TimeBase,
-    TimeBaseIndex, TimeBaseName,
+    Admission, AudioClockId, BoundaryHook, ChangeRoute, DUPLICATE_WINDOW, DateKind, DateTarget,
+    LatePolicy, PlayBindings, PlayLimits, PlayStamp, PlayerChange, PlayerRow, PlayerTable,
+    StampTarget, TimeBase, TimeBaseIndex, TimeBaseName,
 };
 #[cfg(feature = "rollback")]
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};

@@ -14,11 +14,12 @@ mod l2_common;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use l2_common::{LIMIT, one_level, quiet_config, until, within};
+use l2_common::{LIMIT, one_level, progressed, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Family, FrameHelpsBackground, PinState, Scheduler,
-    TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, ThreadKind, WaitReport,
+    TaskContext, TaskError, TaskKind, TaskPayload, TaskSettings, TaskTraits, ThreadKind,
+    WaitReport,
 };
 use t3dd_topology::{PinRefusal, Placement, ReadBack};
 
@@ -111,14 +112,16 @@ fn blocking_tasks_stay_off_the_frame() {
 #[test]
 fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
     within(|| {
+        // The fewest places the settings admit, so that the queues fill soon.
+        let global = *TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start();
         let mut config = quiet_config();
-        config.global_queue_slots = Count::Set(4);
-        config.local_queue_slots = 4;
+        config.global_queue_slots = Count::Set(global);
+        config.local_queue_slots = *TaskSettings::LOCAL_QUEUE_SLOTS_RANGE.start();
         config.frame_workers = Count::Set(0);
         config.service_workers = Count::Set(0);
         let scheduler = Scheduler::start(&config, &one_level(2))?;
         // No worker takes anything: the queues fill.
-        for _ in 0..4 {
+        for _ in 0..global {
             scheduler.spawn_fixed(&COUNT, TaskPayload([5, 0, 0, 0]), Band::Service)?;
         }
         assert_eq!(
@@ -127,9 +130,9 @@ fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
         );
         let mut me = scheduler
             .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
-        // A participant's frame tasks, posted outside a task: the global queue (4), then here
-        // — never its own queue, which it may never come back to (amendment 25 point 16).
-        for _ in 0..5 {
+        // A participant's frame tasks, posted outside a task: the global queue, then here —
+        // never its own queue, which it may never come back to (amendment 25 point 16).
+        for _ in 0..=global {
             me.spawn_fixed(&COUNT, TaskPayload([6, 0, 0, 0]), Band::Frame)?;
         }
         assert_eq!(COUNTS[6].load(Ordering::Acquire), 1);
@@ -141,8 +144,8 @@ fn a_full_global_queue_refuses_outside_and_runs_inline_for_a_participant() {
         // The caller is the only participant: it runs everything left.
         let report = me.pump(NanoDuration(u64::MAX));
         assert!(report.idle);
-        assert_eq!(COUNTS[6].load(Ordering::Acquire), 5);
-        assert_eq!(COUNTS[5].load(Ordering::Acquire), 4);
+        assert_eq!(COUNTS[6].load(Ordering::Acquire), u64::from(global) + 1);
+        assert_eq!(COUNTS[5].load(Ordering::Acquire), u64::from(global));
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
@@ -166,15 +169,17 @@ fn no_wake_is_lost_when_a_task_is_posted_as_the_worker_sleeps() {
         config.frame_workers = Count::Set(1);
         config.service_workers = Count::Set(1);
         let scheduler = Scheduler::start(&config, &one_level(2))?;
-        let started = std::time::Instant::now();
         for cycle in 1..=WAKE_CYCLES {
+            let posted = std::time::Instant::now();
             scheduler.spawn_fixed(&COUNT, TaskPayload([7, 0, 0, 0]), Band::Frame)?;
-            // A lost wake leaves the task in the queue forever: the bound fails the test.
-            // Yielding, not pausing: a million cycles.
+            // A lost wake leaves the task in the queue forever: the bound of the cycle fails
+            // the test. Each cycle has its own bound, never the sum of a million: a loaded
+            // machine slows every wake, and loses none. Yielding, not pausing: a million cycles.
             while COUNTS[7].load(Ordering::Acquire) < cycle {
-                assert!(started.elapsed() < LIMIT, "cycle {cycle}");
+                assert!(posted.elapsed() < LIMIT, "a wake was lost at cycle {cycle}");
                 std::thread::yield_now();
             }
+            progressed();
         }
         Ok::<(), TaskError>(())
     })

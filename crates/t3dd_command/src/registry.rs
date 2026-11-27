@@ -109,8 +109,9 @@ pub(crate) struct TrackSlots<T> {
     segments: [OnceLock<Box<[OnceLock<T>]>>; TRACK_SEGMENTS],
 }
 
-/// The segments of the table of tracks: enough for every number of a `TrackId` (16 bits).
-const TRACK_SEGMENTS: usize = 17;
+/// Fixed (structure): the segments of the table of tracks, each twice the one before: one
+/// more than the bits of a `TrackId`, enough for every number of a track.
+const TRACK_SEGMENTS: usize = u16::BITS as usize + 1;
 
 impl<T> TrackSlots<T> {
     fn new() -> Self {
@@ -152,6 +153,9 @@ impl<T> TrackSlots<T> {
 /// publishes.
 pub(crate) struct TrackInbound {
     pub(crate) inbound: BoundedQueue<Box<Envelope>>,
+    /// The places `inbound` was made with, at the first opening of the place, written once:
+    /// a track opened again keeps its queue, and the tables it sizes follow these places.
+    pub(crate) places: NonZeroUsize,
     pub(crate) open: AtomicBool,
     pub(crate) players: PublishedPlayers,
     pub(crate) gestures: crate::boundary::PublishedGestures,
@@ -159,6 +163,10 @@ pub(crate) struct TrackInbound {
     /// The bytes of the histories the track holds, published by its node S5: the process
     /// total is their sum (`history.max_total_bytes`).
     pub(crate) history_bytes: AtomicU64,
+    /// The delay advised with `busy` for a call of the track, in milliseconds: published by
+    /// its node 1 from the budget of the version applied to its world when it changes, read
+    /// by the gate when its queue is full.
+    pub(crate) retry_after_ms: AtomicU64,
     /// The reader of the record of the track, set at each opening; read by the commands
     /// of the session, never by a frame.
     pub(crate) record:
@@ -170,6 +178,8 @@ pub(crate) struct TrackInbound {
 pub(crate) struct Counters {
     pub(crate) catalog_builds: AtomicU64,
     pub(crate) deferred_by_budget: AtomicU64,
+    /// Elements node S2 left for a later pass for want of a place for their answers.
+    pub(crate) deferred_by_room: AtomicU64,
     pub(crate) slow_commands: AtomicU64,
     pub(crate) busy_refusals: AtomicU64,
     /// Jobs the runner refused to take again: they stay running, never ended.
@@ -226,17 +236,19 @@ pub struct Registry {
     /// How many commands at the head of `later` the retry the deadline cut has still to
     /// prepare again: the next pass goes on from there, nothing turned.
     pub(crate) retry_left: AtomicUsize,
-    /// A newer prepared command held back at the head of the global queue by a retry the
-    /// deadline cut: taken first at the next pass, after the retry. One place.
+    /// A newer prepared command held back at the head of the global queue, by a cut retry or
+    /// for want of a place for its answer: taken first at the next pass, after the retry. One
+    /// place.
     pub(crate) global_front: BoundedQueue<Box<Envelope>>,
     /// The number of the last pass of node S2, from 1: what orders the record of the global
     /// commands, where passes may share a step.
     pub(crate) service_passes: AtomicU64,
-    /// For each list node S2 serves from its head (the global queue, the ends in slices, the
-    /// starts held), how many of the elements at its head were counted already in
-    /// `deferred_by_budget`: an element left over several passes is counted once. Read and
-    /// written by node S2 only.
-    pub(crate) left_counted: [AtomicUsize; 3],
+    /// For each list node S2 serves from its head, what its counts of what waits keep from a
+    /// pass to the next, so that a wait over several passes is counted once: for the global
+    /// queue, how many of the elements at its head were counted already; for the ends in
+    /// slices, the starts held and the commands waiting for a retry, how many of their
+    /// elements carry the mark `Envelope::counted`. Read and written by node S2 only.
+    pub(crate) left_counted: [AtomicUsize; crate::boundary::LEFT_LISTS],
     /// What wakes the conductor when global work comes (`set_service_waker`): none by
     /// default.
     pub(crate) service_waker: OnceLock<Box<dyn ServiceWaker>>,
@@ -272,10 +284,14 @@ pub struct Registry {
     /// birth (§3.8.4).
     pub(crate) session_ids: std::sync::Mutex<t3dd_base::IdSource>,
     /// The reads node 1 plays, by number.
-    pub(crate) node1_reads: [Option<CommandId>; 2],
+    pub(crate) node1_reads: [Option<CommandId>; crate::commands::NODE1_READS.len()],
     /// The commands by the address of their declaration: a command sent by a system is
     /// found without hashing its name.
     pub(crate) by_decl: FastMap<usize, CommandId>,
+    /// The commands that add and remove a player of a world, found at the freeze by their
+    /// declaration: a hook of the boundary routes them.
+    pub(crate) player_add: Option<CommandId>,
+    pub(crate) player_remove: Option<CommandId>,
     pub(crate) clock: MonotonicClock,
     pub(crate) error_codes: Box<[t3dd_base::ErrorCode]>,
     /// The rank of each code in `error_codes`, made at the freeze: one lookup, at a
@@ -447,6 +463,27 @@ impl RegistryBuilder {
     /// Freezes the registry: names sorted, domains owned once, catalogue and search index
     /// built once.
     pub fn freeze(self) -> Result<Registry, RegistrationError> {
+        // The values of the settings come checked by the registry of settings; code without
+        // one may hand any: one out of its range is refused, never brought back into it.
+        if let Some(outside) = self.settings.out_of_range() {
+            return Err(refused(codes::DECLARATION_INVALID, outside));
+        }
+        self.freeze_past_bounds()
+    }
+
+    /// Freezes without checking the values of the settings against their ranges: the tests
+    /// that fill a table of a few places, smaller than any value a project may set, to see
+    /// it full. A host of no step is refused all the same.
+    pub(crate) fn freeze_past_bounds(self) -> Result<Registry, RegistrationError> {
+        // A host of no step per second: no track would ever step, and the delays that count
+        // in steps would divide by nothing.
+        if self.host.steps_per_second == 0 {
+            return Err(refused(
+                codes::DECLARATION_INVALID,
+                "`HostFacts::steps_per_second` is 0: a host steps at least once a second"
+                    .to_owned(),
+            ));
+        }
         let mut modules: Vec<ModuleState> = Vec::new();
         let mut domains: FastMap<&'static str, DomainOwner> = FastMap::default();
         let mut entries: Vec<(&'static CommandDecl, Option<u16>)> = Vec::new();
@@ -543,7 +580,7 @@ impl RegistryBuilder {
             })
             .collect();
         let catalog = catalog::build(&catalog_entries, &module_names);
-        let documents: Vec<[&str; 4]> = commands
+        let documents: Vec<[&str; crate::search::FIELDS]> = commands
             .iter()
             .map(|command| {
                 let decl = command.decl;
@@ -565,11 +602,29 @@ impl RegistryBuilder {
                 }
             }
         }
-        let outbound_capacity = capacity(self.settings.outbound_capacity);
-        let job_slots = self
-            .settings
-            .job_max_running
-            .saturating_add(self.settings.job_finished_kept);
+        use crate::settings::bounds as b;
+        let outbound_places = places_at_freeze(
+            "command.outbound_capacity",
+            self.settings.outbound_capacity,
+            b::OUTBOUND_CAPACITY_LEAST,
+            b::OUTBOUND_CAPACITY_MOST,
+        )?;
+        let inbound_places = places_at_freeze(
+            "command.inbound_capacity",
+            self.settings.inbound_capacity,
+            b::INBOUND_CAPACITY_LEAST,
+            b::INBOUND_CAPACITY_MOST,
+        )?;
+        let running_places = places_at_freeze(
+            "job.max_running",
+            self.settings.job_max_running,
+            b::JOB_MAX_RUNNING_LEAST,
+            b::JOB_MAX_RUNNING_MOST,
+        )?;
+        // The places of the jobs running and of the ends kept: the table of jobs and the
+        // queues that hold one entry per job.
+        let slot_places = running_places
+            .saturating_add(usize::try_from(self.settings.job_finished_kept).unwrap_or(usize::MAX));
         let node1_reads = crate::commands::NODE1_READS.map(|name| by_name.get(name).copied());
         let by_decl = commands
             .iter()
@@ -577,15 +632,23 @@ impl RegistryBuilder {
             .filter_map(|(rank, command)| {
                 Some((decl_key(command.decl), CommandId(u32::try_from(rank).ok()?)))
             })
-            .collect();
+            .collect::<FastMap<usize, CommandId>>();
+        let player_add = decl_id(&by_decl, crate::commands::PLAYER_ADD);
+        let player_remove = decl_id(&by_decl, crate::commands::PLAYER_REMOVE);
         let storage: Box<dyn StorageBackend> = self
             .storage
             .unwrap_or_else(|| Box::new(MemoryStorage::new()));
-        // The folder of its checkpoints, its lock created held now, before any job.
-        let checkpoint_token = format!("{:032x}", crate::persist::fresh_token());
+        // The folder of its checkpoints, its lock created held now, before any job, with the
+        // attempts of `persist.lock_attempts`.
+        let checkpoint_token = format!(
+            "{:0width$x}",
+            crate::persist::fresh_token(),
+            width = crate::jobs::FOLDER_TOKEN_DIGITS
+        );
         let checkpoint_folders = std::sync::Mutex::new(crate::jobs::CheckpointFolders::at_freeze(
             storage.as_ref(),
             &checkpoint_token,
+            self.settings.persist_lock_attempts,
         ));
         let registry = Registry {
             commands,
@@ -598,10 +661,10 @@ impl RegistryBuilder {
             host: self.host,
             generation,
             tracks: TrackSlots::new(),
-            outbound: BoundedQueue::new(outbound_capacity),
-            global_queue: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
-            later: BoundedQueue::new(capacity(self.settings.inbound_capacity)),
-            held_starts: BoundedQueue::new(capacity(job_slots)),
+            outbound: BoundedQueue::new(outbound_places),
+            global_queue: BoundedQueue::new(inbound_places),
+            later: BoundedQueue::new(inbound_places),
+            held_starts: BoundedQueue::new(slot_places),
             room_wanted: AtomicBool::new(false),
             room_made: AtomicBool::new(false),
             retry_carried: AtomicBool::new(false),
@@ -611,16 +674,16 @@ impl RegistryBuilder {
             left_counted: Default::default(),
             service_waker: OnceLock::new(),
             global_record: std::sync::Mutex::new(None),
-            poses: BoundedQueue::new(capacity(job_slots)),
-            sleepers: BoundedQueue::new(capacity(self.settings.job_max_running)),
-            refused: BoundedQueue::new(capacity(self.settings.job_max_running)),
+            poses: BoundedQueue::new(slot_places),
+            sleepers: BoundedQueue::new(running_places),
+            refused: BoundedQueue::new(running_places),
             overflow: std::sync::Mutex::new(std::collections::VecDeque::new()),
             overflowed: AtomicUsize::new(0),
             waker: OnceLock::new(),
             runner: OnceLock::new(),
             storage,
             time_bases: self.time_bases.into_boxed_slice(),
-            jobs: JobTable::new(job_slots),
+            jobs: JobTable::new(slot_places),
             checkpoint_token,
             checkpoint_folders,
             events: EventHub::new(self.sets.iter().flat_map(|set| set.topics.iter().copied())),
@@ -633,6 +696,8 @@ impl RegistryBuilder {
             ),
             node1_reads,
             by_decl,
+            player_add,
+            player_remove,
             clock: MonotonicClock::start(),
             code_ranks: error_codes
                 .iter()
@@ -660,8 +725,8 @@ impl Drop for Registry {
     }
 }
 
-/// The ranks of identities each track takes from the source of the session at its birth:
-/// a bound of structure (a track does not create 2⁴⁰ objects), not of behaviour.
+/// Fixed (structure): the ranks of identities each track takes from the source of the
+/// session at its birth (a track does not create 2⁴⁰ objects).
 const TRACK_ID_RANGE: u64 = 1 << 40;
 
 /// The key of a declaration: its address, the same for its life.
@@ -679,13 +744,40 @@ impl Registry {
 
     /// The command of a declaration, by its address.
     pub(crate) fn find_decl(&self, decl: &'static CommandDecl) -> Option<CommandId> {
-        self.by_decl.get(&decl_key(decl)).copied()
+        decl_id(&self.by_decl, decl)
     }
 }
 
-/// A capacity of at least one.
-pub(crate) fn capacity(count: u32) -> NonZeroUsize {
-    NonZeroUsize::new(usize::try_from(count).unwrap_or(1)).unwrap_or(NonZeroUsize::MIN)
+/// The command of a declaration in the table of the declarations by their address: what the
+/// registry and its freeze look up.
+fn decl_id(by_decl: &FastMap<usize, CommandId>, decl: &'static CommandDecl) -> Option<CommandId> {
+    by_decl.get(&decl_key(decl)).copied()
+}
+
+/// `count` places, in the type that excludes none: `None` at 0, never raised to one. Run
+/// once, at the gate that judges the range of the setting (the freeze, the opening of a
+/// track, a subscription), which turns `None` into its refusal; past the gate the places
+/// travel in this type. The record of the calls (`session.calls_capacity`) takes `None` as
+/// no record.
+pub(crate) fn capacity(count: u32) -> Option<NonZeroUsize> {
+    NonZeroUsize::new(usize::try_from(count).ok()?)
+}
+
+/// The places of a table of the setting `key`, converted at the freeze: a count of 0 is
+/// refused with the key and its range (the freeze judged the ranges before; only a freeze
+/// past the bounds meets it here).
+fn places_at_freeze(
+    key: &str,
+    count: u32,
+    least: u32,
+    most: u32,
+) -> Result<NonZeroUsize, RegistrationError> {
+    capacity(count).ok_or_else(|| {
+        refused(
+            codes::DECLARATION_INVALID,
+            crate::settings::out_of_range_text(key, count, least, most),
+        )
+    })
 }
 
 /// The refusal of a reserved domain taken by another module.
@@ -909,42 +1001,61 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
                 "a game action is of scope track, applied at the boundary, allocation-free and never undone",
             ));
         }
-        if has_path_argument(decl.args, 0) {
-            return Err(refused(
-                codes::PATH_IN_PLAY_INPUT,
-                format!(
-                    "the game action {} takes a path; a sound plays by a named event, never by a path",
-                    decl.name
-                ),
-            ));
+        match path_argument(decl.args, 0) {
+            Ok(false) => {}
+            Ok(true) => {
+                return Err(refused(
+                    codes::PATH_IN_PLAY_INPUT,
+                    format!(
+                        "the game action {} takes a path; a sound plays by a named event, never by a path",
+                        decl.name
+                    ),
+                ));
+            }
+            Err(TypesTooDeep) => {
+                return Err(invalid(&format!(
+                    "the arguments of a game action nest at most {} types deep",
+                    crate::schema::TYPE_DEPTH_MAX
+                )));
+            }
         }
     }
     Ok(())
 }
 
-/// The deepest the search for a path goes into nested types: a recursive type stops there.
-const PATH_SEARCH_DEPTH_MAX: usize = 32;
+/// Types nested deeper than `schema::TYPE_DEPTH_MAX`: the search for a path did not read
+/// them to their end.
+struct TypesTooDeep;
 
-/// Whether the arguments take a path: a field flagged `FieldFlags::PATH`, at any depth
-/// (in a nested structure, a variant, an item of a list or an optional value).
-fn has_path_argument(desc: &'static t3dd_reflect::TypeDesc, depth: usize) -> bool {
-    if depth > PATH_SEARCH_DEPTH_MAX {
-        return false;
+/// Whether the arguments take a path: a field flagged `FieldFlags::PATH`, at any depth (in a
+/// nested structure, a variant, an item of a list or an optional value); arguments nested
+/// deeper than the depth of the types are refused, never taken for free of paths.
+fn path_argument(
+    desc: &'static t3dd_reflect::TypeDesc,
+    depth: usize,
+) -> Result<bool, TypesTooDeep> {
+    if depth > crate::schema::TYPE_DEPTH_MAX {
+        return Err(TypesTooDeep);
     }
     // The first level, by the rule the macros of the commands check at compile time.
     if grammar::takes_path_at_first_level(desc) {
-        return true;
+        return Ok(true);
     }
-    let deeper =
-        |field: &'static t3dd_reflect::FieldDesc| has_path_argument(field.type_desc(), depth + 1);
-    desc.fields.iter().any(deeper)
-        || desc
-            .variants
+    let fields = desc.fields.iter().chain(
+        desc.variants
             .iter()
-            .any(|variant| variant.fields.iter().any(deeper))
-        || desc
-            .item()
-            .is_some_and(|item| item.flags.contains(t3dd_reflect::FieldFlags::PATH) || deeper(item))
+            .flat_map(|variant| variant.fields.iter()),
+    );
+    for field in fields {
+        if path_argument(field.type_desc(), depth + 1)? {
+            return Ok(true);
+        }
+    }
+    match desc.item() {
+        Some(item) if item.flags.contains(t3dd_reflect::FieldFlags::PATH) => Ok(true),
+        Some(item) => path_argument(item.type_desc(), depth + 1),
+        None => Ok(false),
+    }
 }
 
 impl Registry {
@@ -1072,14 +1183,22 @@ impl Registry {
     }
 
     /// Applies a new version of the settings of this crate, from node S3 of the service lot:
-    /// atomic words and cells of paths, never an allocation. The path fields refused
-    /// (`PathRefusal`: too long, or not text), which keep their value: the declaration
-    /// refuses them at their write (`PathRefusal::check`), this says one that passed it.
+    /// atomic words and cells of paths, never an allocation. `values` is a copy the registry
+    /// of settings checked (it judges, each value in its range: what the construction runs,
+    /// `CommandSettingsValues::out_of_range`, finds nothing in it; checked in a debug build).
+    /// The path fields refused (`PathRefusal`: too long, or not text), which keep their
+    /// value: the declaration refuses them at their write (`PathRefusal::check`), and a
+    /// checked copy holds none; a cell that could not hold one says it.
     pub fn apply_settings(
         &self,
         values: &CommandSettingsValues,
         changed: &CommandSettingsChanged,
     ) -> CommandSettingsChanged {
+        debug_assert!(
+            values.out_of_range().is_none(),
+            "a copy of the settings out of its ranges: {:?}",
+            values.out_of_range()
+        );
         self.live.apply(values, *changed)
     }
 
@@ -1126,23 +1245,26 @@ impl Registry {
             .filter(|inbound| inbound.open.load(Ordering::Acquire))
     }
 
-    /// Opens the inbound side of a track, when it is born.
+    /// Opens the inbound side of a track, when it is born: its queue made of `places` at the
+    /// first opening of its place, kept after (the callers fill it without a lock).
     pub(crate) fn open_inbound(
         &self,
         track: TrackId,
         limits: &PlayLimits,
+        places: NonZeroUsize,
     ) -> Option<&TrackInbound> {
-        let inbound_capacity = LiveSettings::get(&self.live.inbound_capacity);
         let inbound = self
             .tracks
             .get_or_init(usize::from(track.to_raw()), || TrackInbound {
-                inbound: BoundedQueue::new(capacity(inbound_capacity)),
+                inbound: BoundedQueue::new(places),
+                places,
                 open: AtomicBool::new(false),
                 players: PublishedPlayers::new(limits.max_players),
                 gestures: crate::boundary::PublishedGestures::new(),
                 next_tick: AtomicU64::new(0),
                 record: std::sync::Mutex::new(None),
                 history_bytes: AtomicU64::new(0),
+                retry_after_ms: AtomicU64::new(self.new_track_retry_after_ms()),
             })?;
         inbound.open.store(true, Ordering::Release);
         Some(inbound)
@@ -1197,9 +1319,13 @@ impl Registry {
             .collect()
     }
 
-    /// The rank of an error code in the closed list of this registry, for the fixed records.
+    /// The rank of an error code in the closed list of this registry, for the fixed records;
+    /// the marker of no code (`NO_CODE`) for a code outside it.
     pub(crate) fn code_rank(&self, code: t3dd_base::ErrorCode) -> u32 {
-        self.code_ranks.get(&code).copied().unwrap_or(u32::MAX)
+        self.code_ranks
+            .get(&code)
+            .copied()
+            .unwrap_or(crate::record::NO_CODE)
     }
 
     /// The folder of the kept copies (`persist.backup_dir`), as applied last: the host
@@ -1269,13 +1395,13 @@ impl Registry {
     /// Opens the ring of the record of the global commands, `session.calls_capacity` places,
     /// and keeps its reader for the commands of the session that read the record (as for the
     /// ring of a track): the frame takes it once, at its start, and lends it to node S2 by
-    /// `GlobalInput::record`. Opened again, the reader follows the new ring.
-    pub fn open_global_record(&self) -> SequencedRing<CallRecordEntry> {
-        let record = SequencedRing::new(capacity(LiveSettings::get(
-            &self.live.session_calls_capacity,
-        )));
+    /// `GlobalInput::record`. Opened again, the reader follows the new ring. At
+    /// `session.calls_capacity` 0, no record: no ring, nothing to read, `None`.
+    pub fn open_global_record(&self) -> Option<SequencedRing<CallRecordEntry>> {
+        let record =
+            capacity(LiveSettings::get(&self.live.session_calls_capacity)).map(SequencedRing::new);
         if let Ok(mut reader) = self.global_record.lock() {
-            *reader = Some(record.reader());
+            *reader = record.as_ref().map(SequencedRing::reader);
         }
         record
     }

@@ -15,7 +15,8 @@ use crate::host::{HostCall, McpHost, TraceContext};
 use crate::pages::{Catalogue, UnknownCursor};
 use crate::places::Places;
 use crate::result::{Bounded, ToolAnswer, mirror};
-use crate::settings::McpSettings;
+use crate::settings::{McpSettings, PagesInSession, TextMirror};
+use crate::settings_inbox::{Posted, SettingsInbox};
 
 /// The revision of MCP this server aims at: sessionless, `server/discover`, metadata in each
 /// request.
@@ -149,6 +150,13 @@ pub struct McpServer {
     next_call: u64,
     /// The places of the calls served at once (`mcp.concurrent_calls`).
     places: Arc<Places>,
+    /// The inbox the host posts the new copies of `mcp.*` to.
+    inbox: Arc<Posted>,
+    /// The copies posted that this server has seen.
+    seen_posts: u64,
+    /// The pages served were made under settings that changed since (`mcp.list_ttl_ms`): made
+    /// again by the next refresh, out of the lock of a server held under one, never here.
+    pages_stale: bool,
 }
 
 /// A call in flight: its request, its number, and whether its client cancelled it.
@@ -209,6 +217,9 @@ pub(crate) struct PreparedCall {
     pub(crate) latest: bool,
     /// Whether its arguments ask for a wait.
     pub(crate) waits: bool,
+    /// What the text block of its result copies (`mcp.text_mirror`), taken when its request
+    /// was read: a call in flight ends with the settings it started with.
+    mirror: TextMirror,
     /// Its number in the table of the calls in flight, once it is there.
     number: u64,
     /// Whether its client cancelled it, shared with the table.
@@ -226,7 +237,8 @@ impl PreparedCall {
         self.cancelled.load(Ordering::Acquire)
     }
 
-    /// Marks it cancelled by its client.
+    /// Marks it cancelled by its client (the server on `rmcp`).
+    #[cfg(feature = "rmcp")]
     pub(crate) fn mark_cancelled(&self) {
         self.cancelled.store(true, Ordering::Release);
     }
@@ -410,6 +422,29 @@ impl McpServer {
             calls: Vec::new(),
             next_call: 0,
             places: Places::new(usize::try_from(settings_calls).unwrap_or(usize::MAX)),
+            inbox: Arc::default(),
+            seen_posts: 0,
+            pages_stale: false,
+        }
+    }
+
+    /// The inbox of the settings of this server, to take before it serves (amendment 33 point
+    /// 12 (a)): the host posts there the new copy of `mcp.*`, which the server applies at its
+    /// next request.
+    pub fn settings_inbox(&self) -> SettingsInbox {
+        SettingsInbox(Arc::clone(&self.inbox))
+    }
+
+    /// At a request: one atomic word read; when a copy was posted since the last request, it
+    /// is taken and applied ([`McpServer::apply_settings`]).
+    pub(crate) fn take_posted(&mut self) {
+        let posts = self.inbox.posts();
+        if posts == self.seen_posts {
+            return;
+        }
+        self.seen_posts = posts;
+        if let Some(copy) = self.inbox.take() {
+            self.apply_settings(&copy);
         }
     }
 
@@ -430,6 +465,26 @@ impl McpServer {
         &self.settings
     }
 
+    /// Takes, of `settings` (the copy the registry of settings published), the settings
+    /// `mcp.*` that change while a session stays open (docs/design/commandes.md, amendment 32
+    /// point 20, amendment 33 point 11 (b)): `mcp.list_ttl_ms`, whose pages are only marked
+    /// stale here, made again by the refresh of the next request (out of the lock of a server
+    /// held under one), under the generation of the host then; and `mcp.text_mirror`, which the
+    /// calls read after this one take. A call in flight ends with the settings it started with;
+    /// every other setting keeps the value the server started with, until the next launch of
+    /// the host. Nothing is made again when nothing changes.
+    pub fn apply_settings(&mut self, settings: &McpSettings) {
+        let applied = self.settings.with_changed_in_session(settings);
+        if applied == self.settings {
+            return;
+        }
+        let pages_change = applied.pages_in_session() != self.settings.pages_in_session();
+        self.settings = applied;
+        if pages_change && self.catalogue.is_some() {
+            self.pages_stale = true;
+        }
+    }
+
     /// The host, for a call served out of the reading loop.
     pub(crate) fn host(&self) -> Arc<dyn McpHost> {
         Arc::clone(&self.host)
@@ -441,43 +496,60 @@ impl McpServer {
     /// under a lock reads the catalogue out of it ([`McpServer::stale`], [`fetch`],
     /// [`McpServer::install`]).
     pub(crate) fn refresh(&mut self) -> Result<bool, RpcError> {
-        let generation = self.host.generation();
-        if !self.stale(generation) {
+        let Some(generation) = self.stale_generation() else {
             return Ok(false);
-        }
+        };
         let fetched = fetch(self.host.as_ref(), generation, &self.settings);
         self.install(fetched)
     }
 
     /// Whether the catalogue of the host is the one served (or one found unreadable): the
-    /// check of every request, under the lock, without reading the catalogue.
+    /// check of every request, under the lock, without reading the catalogue (the server on
+    /// `rmcp`).
+    #[cfg(any(feature = "rmcp", test))]
     pub(crate) fn fresh(&self) -> bool {
-        !self.stale(self.host.generation())
+        self.stale_generation().is_none()
     }
 
-    /// Whether the catalogue of `generation` is still to read: neither the one served nor one
-    /// found unreadable.
-    pub(crate) fn stale(&self, generation: u64) -> bool {
+    /// The generation of the host when its catalogue is still to read ([`McpServer::stale`]),
+    /// in one look; `None` when the catalogue is fresh.
+    pub(crate) fn stale_generation(&self) -> Option<u64> {
+        let generation = self.host.generation();
+        self.stale(generation).then_some(generation)
+    }
+
+    /// Whether the catalogue of `generation` is still to read: neither the one served, nor one
+    /// found unreadable; or the one served, its pages made under settings that changed since.
+    fn stale(&self, generation: u64) -> bool {
         let seen = self
             .catalogue
             .as_ref()
             .map(|catalogue| catalogue.generation);
         let unreadable = self.unreadable.as_ref().map(|(generation, _)| *generation);
-        seen != Some(generation) && unreadable != Some(generation)
+        (seen != Some(generation) || self.pages_stale) && unreadable != Some(generation)
     }
 
-    /// Serves the catalogue `fetched`, unless one of its generation is served already. Whether
-    /// the list changed for a client that saw the former one.
+    /// Serves the catalogue `fetched`, unless one of its generation is served already, its
+    /// pages under the settings of the server. Whether the list changed for a client that saw
+    /// the former one: a new generation, never pages made again under new settings.
     pub(crate) fn install(&mut self, fetched: Fetched) -> Result<bool, RpcError> {
-        // Read out of the lock, it may be older than the host's now: never put in place over a
-        // newer one, and read again by the next request (amendment 30, F6).
-        if !self.stale(fetched.generation) || self.host.generation() != fetched.generation {
+        // Read out of the lock, it may be older than the host's now, or made under settings
+        // of its pages applied since: never put in place, and read again by the next request
+        // (amendment 30, F6).
+        if !self.stale(fetched.generation)
+            || self.host.generation() != fetched.generation
+            || fetched.pages != self.settings.pages_in_session()
+        {
             return Ok(false);
         }
         match fetched.built {
             Ok(catalogue) => {
-                let seen = self.catalogue.replace(catalogue).is_some();
+                let seen = self
+                    .catalogue
+                    .replace(catalogue)
+                    .is_some_and(|former| former.generation != fetched.generation);
                 self.unreadable = None;
+                self.pages_stale = false;
                 self.page_builds += 1;
                 Ok(seen)
             }
@@ -578,6 +650,7 @@ impl McpServer {
             asked,
             latest,
             waits,
+            mirror: self.settings.text_mirror(),
             number: 0,
             cancelled: Arc::default(),
         })
@@ -706,12 +779,7 @@ impl McpServer {
             .as_ref()
             .and_then(|catalogue| catalogue.command(call.called()))
             .map(|command| &command.result_schema);
-        let text = mirror(
-            &envelope,
-            &call.name,
-            result_schema,
-            self.settings.text_mirror(),
-        );
+        let text = mirror(&envelope, &call.name, result_schema, call.mirror);
         let progress = call.progress_token.as_ref().and_then(|token| {
             progress_of(&envelope).map(|(done, total)| (token.clone(), done, total))
         });
@@ -762,6 +830,8 @@ fn launched_job(answered: &[u8]) -> Option<String> {
 /// lock reads out of it.
 pub(crate) struct Fetched {
     generation: u64,
+    /// What its pages hold of the settings that change while a session stays open.
+    pages: PagesInSession,
     built: Result<Catalogue, String>,
 }
 
@@ -772,6 +842,7 @@ pub(crate) fn fetch(host: &dyn McpHost, generation: u64, settings: &McpSettings)
     let full = host.catalog();
     Fetched {
         generation,
+        pages: settings.pages_in_session(),
         built: Catalogue::build(generation, &full, settings)
             .map_err(|error| format!("the catalogue of the host is unreadable: {error}")),
     }
@@ -968,7 +1039,7 @@ pub(crate) mod tests {
             br#"{"commands": []}"#.to_vec()
         }
         fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
-            br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#.to_vec()
+            DONE.to_vec()
         }
     }
 
@@ -1022,7 +1093,7 @@ pub(crate) mod tests {
             br#"{"commands": []}"#.to_vec()
         }
         fn call(&self, _call: &HostCall<'_>) -> Vec<u8> {
-            br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#.to_vec()
+            DONE.to_vec()
         }
     }
 
@@ -1040,6 +1111,112 @@ pub(crate) mod tests {
         assert!(matches!(server.install(older), Ok(false)));
         assert_eq!(server.page_builds(), 1);
         assert!(server.fresh());
+    }
+
+    /// The envelope of a command done, as a host of the tests of the crate answers it.
+    pub(crate) const DONE: &[u8] =
+        br#"{"format": "t3dd.result.v1", "status": "done", "result": {}}"#;
+
+    /// The catalogue of a host of the tests of the crate whose one command is `session.info`.
+    pub(crate) const SESSION_INFO_CATALOGUE: &[u8] = br#"{"commands": [{"name": "session.info",
+        "title": "session.info", "effect": "observe", "undo": "none",
+        "input_schema": {"type": "object"}, "result_schema": {"type": "object"}}]}"#;
+
+    /// A copy of `settings` that differs in the setting `name` alone, for a setting that
+    /// changes in a session; an error for one this test does not know how to change yet, or
+    /// a value its bounds refuse.
+    fn changed_in_session(settings: &McpSettings, name: &str) -> Result<McpSettings, String> {
+        let named = |setting: t3dd_settings::SettingRef| {
+            setting.decl().is_some_and(|decl| decl.name == name)
+        };
+        if named(McpSettings::LIST_TTL_MS) {
+            return settings
+                .clone()
+                .with_list_ttl_ms(settings.list_ttl_ms() / 2)
+                .map_err(|refused| format!("{name}: {refused}"));
+        }
+        if named(McpSettings::TEXT_MIRROR) {
+            let other = match settings.text_mirror() {
+                TextMirror::Summary => TextMirror::Json,
+                _ => TextMirror::Summary,
+            };
+            return Ok(settings.clone().with_text_mirror(other));
+        }
+        Err(format!("{name} changes in a session: tell this test how"))
+    }
+
+    /// Each setting its declaration says changes in a session (at the next boundary) is taken
+    /// by `with_changed_in_session`, and changes what `pages_in_session` gives exactly when it
+    /// changes the pages: a setting of the pages made to change in a session without
+    /// `pages_in_session` fails here.
+    #[test]
+    fn what_the_pages_hold_of_a_session_follows_each_setting_of_a_session() -> Result<(), String> {
+        let settings = McpSettings::default();
+        let pages = |settings: &McpSettings| -> Result<Arc<[u8]>, String> {
+            Catalogue::build(1, SESSION_INFO_CATALOGUE, settings)
+                .map_err(|error| error.to_string())?
+                .page(None)
+                .map_err(|UnknownCursor| "the first page".to_owned())
+        };
+        let before = pages(&settings)?;
+        let in_session = McpSettings::DECL.settings.iter().filter(|setting| {
+            matches!(
+                setting.takes_effect,
+                t3dd_settings::TakesEffect::NextBoundary
+            )
+        });
+        let mut seen = 0;
+        for setting in in_session {
+            let name = setting.name;
+            let changed = changed_in_session(&settings, name)?;
+            assert_ne!(
+                changed, settings,
+                "{name} unchanged: the test would see nothing"
+            );
+            assert_eq!(
+                settings.with_changed_in_session(&changed),
+                changed,
+                "{name}"
+            );
+            let pages_change = pages(&changed)? != before;
+            let held_change = changed.pages_in_session() != settings.pages_in_session();
+            assert_eq!(held_change, pages_change, "{name}");
+            seen += 1;
+        }
+        assert!(seen > 0, "no setting changes in a session");
+        Ok(())
+    }
+
+    #[test]
+    fn a_catalogue_read_while_a_setting_out_of_its_pages_changed_is_put_in_place()
+    -> Result<(), crate::settings::OutOfBounds> {
+        let settings = McpSettings::default();
+        let host = Moving(Arc::new(std::sync::atomic::AtomicU64::new(1)));
+        let read = fetch(&host, 1, &settings);
+        let mut server = McpServer::new(Box::new(host), settings.clone());
+        // Applied while the catalogue was read: a text mirror, which its pages do not hold.
+        server.apply_settings(
+            &settings
+                .clone()
+                .with_text_mirror(crate::settings::TextMirror::Summary),
+        );
+        assert!(server.install(read).is_ok());
+        assert_eq!(server.page_builds(), 1);
+        assert!(server.fresh());
+        // Applied while the catalogue was read: a duration of life of the list, which its pages
+        // hold. Never put in place.
+        let read = fetch(server.host.as_ref(), 1, &settings);
+        server.apply_settings(
+            &settings
+                .clone()
+                .with_list_ttl_ms(settings.list_ttl_ms() / 2)?,
+        );
+        // The pages served are stale; what was read before the change is not put in place.
+        assert!(!server.fresh());
+        assert!(matches!(server.install(read), Ok(false)));
+        assert_eq!(server.page_builds(), 1);
+        assert!(!server.fresh());
+        Ok(())
     }
 
     #[test]

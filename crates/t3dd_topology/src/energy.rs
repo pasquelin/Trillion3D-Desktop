@@ -124,8 +124,9 @@ pub(crate) struct ThermalZone {
     pub(crate) bound: Vec<u32>,
 }
 
-/// Absolute zero, in thousandths of a degree: the kernel writes a temperature it does not
-/// have under it (`-274000`), never a reading.
+/// Fixed (standard): absolute zero in thousandths of a degree Celsius, the unit the kernel
+/// writes a temperature in (0 K is −273.15 °C by the definition of the scale); the kernel
+/// writes a temperature it does not have under it (`-274000`), never a reading.
 #[cfg(any(target_os = "linux", test))]
 const ABSOLUTE_ZERO: i64 = -273_150;
 
@@ -167,11 +168,6 @@ pub(crate) fn linux_thermal_level(zones: &[ThermalZone]) -> Option<ThermalLevel>
     }
     level
 }
-
-/// The most trip points of one thermal zone the reading looks for: the kernel numbers them
-/// from 0 without gaps, and a zone has a handful.
-#[cfg(any(target_os = "linux", test))]
-const MOST_TRIP_POINTS: u32 = 32;
 
 /// The trip points of the zone in `zone` a cooling device is bound to: what its files
 /// `cdev<m>_trip_point` hold, but `-1` (bound to none) and what does not read.
@@ -220,7 +216,9 @@ pub(crate) fn thermal_zones_under(root: &std::path::Path) -> Vec<ThermalZone> {
             trips: Vec::new(),
             bound: Vec::new(),
         };
-        for number in 0..MOST_TRIP_POINTS {
+        // The kernel numbers the trip points of a zone from 0, without gaps: the reading
+        // stops at the first that is missing.
+        for number in 0..=u32::MAX {
             let Some(kind) = read(&path.join(format!("trip_point_{number}_type"))) else {
                 break;
             };

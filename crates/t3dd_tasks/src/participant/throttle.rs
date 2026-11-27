@@ -36,6 +36,7 @@ use super::post::post_to_inbox;
 use super::scheduler::LevelMeasureReport;
 use super::{ProbeValue, Shared, TaskContext, ThrottleConfig, lock};
 use crate::atomics::{AtomicWord, Atomics, Hardware};
+use crate::commands::TaskThrottleSettings;
 use crate::counters::Counter;
 use crate::fixed::{PooledTask, TaskKind, TaskPayload};
 use crate::queue::Band;
@@ -66,7 +67,6 @@ impl Hysteresis {
         confirmations: u32,
         confined_probes: u32,
     ) -> bool {
-        let confirmations = confirmations.max(1);
         let above_return = ratio > release_factor;
         if slower_than_factor {
             self.slow_in_a_row = self.slow_in_a_row.saturating_add(1);
@@ -108,8 +108,61 @@ pub struct ThrottleReading {
     pub slowdown_factor: Option<f64>,
     /// The ratio of the levels in force: measured, posed by the project, or by the rule.
     pub level_ratio: Option<f64>,
+    /// Whether the rule gave a ratio of the levels past the most of `task.throttle.level_ratio`,
+    /// brought to it (amendment 26 point 8, REG-6).
+    pub level_ratio_capped: bool,
+    /// Whether the rule gave a factor past the most of `task.throttle.slowdown_factor`,
+    /// brought to it.
+    pub slowdown_factor_capped: bool,
     /// The rereads of the class of the main thread done.
     pub main_thread_rereads: u64,
+}
+
+/// The ratio of the levels `config` gives on `topology`, the ratio `measured` known: posed
+/// by the project, or the rule, brought to the most of `task.throttle.level_ratio` when the
+/// rule passes it (amendment 26 point 8); whether it was. The probe and the check of a
+/// configuration (`check::check_resolved`) read it here.
+pub(crate) fn level_ratio_of(
+    config: &ThrottleConfig,
+    topology: &CpuTopology,
+    measured: Option<f64>,
+) -> (Option<f64>, bool) {
+    let most = *TaskThrottleSettings::LEVEL_RATIO_RANGE.end();
+    let mut capped = false;
+    let ratio = config.level_ratio.or_rule(|| {
+        let (ratio, was) = held_to(level_ratio_rule(topology, measured), most);
+        capped = was;
+        ratio
+    });
+    (ratio, capped)
+}
+
+/// The factor of the probe and its threshold of return `config` gives on the ratio of the
+/// levels `ratio`: the author's, or the rule's, the factor brought to the most of
+/// `task.throttle.slowdown_factor` when the rule passes it, and whether it was.
+pub(crate) fn factors_of(
+    config: &ThrottleConfig,
+    ratio: Option<f64>,
+) -> (Option<f64>, bool, Option<f64>) {
+    let most = *TaskThrottleSettings::SLOWDOWN_FACTOR_RANGE.end();
+    let mut factor_capped = false;
+    let factor = config.slowdown_factor.or_rule(|| {
+        let (factor, was) = held_to(throttle_factor_rule(ratio, config.factor_margin), most);
+        factor_capped = was;
+        factor
+    });
+    let release = config
+        .release_factor
+        .or_rule(|| release_factor_rule(factor));
+    (factor, factor_capped, release)
+}
+
+/// `value`, brought to `most` when it passes it, and whether it was.
+fn held_to(value: Option<f64>, most: f64) -> (Option<f64>, bool) {
+    match value {
+        Some(value) if value > most => (Some(most), true),
+        other => (other, false),
+    }
 }
 
 /// What `task.topology.get` reads of the probe besides its reading (amendment 25 point 7):
@@ -130,6 +183,8 @@ struct ProbeState {
     blocked: Option<ProbeBlocked>,
     factor: Option<f64>,
     release: Option<f64>,
+    /// The factor of the rule was brought to the most of its setting.
+    factor_capped: bool,
     hysteresis: Hysteresis,
     by_speed: bool,
     last_ratio: Option<f64>,
@@ -138,6 +193,7 @@ struct ProbeState {
 /// The sign of the main thread: unknown, says no, says yes.
 const SIGN_UNKNOWN: u8 = 0;
 const SIGN_NO: u8 = 1;
+/// Fixed (structure): the sign of the main thread says yes.
 const SIGN_YES: u8 = 2;
 
 /// No measure runs.
@@ -272,6 +328,7 @@ impl Throttle {
                 blocked: None,
                 factor: None,
                 release: None,
+                factor_capped: false,
                 hysteresis: Hysteresis::default(),
                 by_speed: false,
                 last_ratio: None,
@@ -339,7 +396,7 @@ impl Throttle {
     }
 
     /// The ratio measured at start, when it was.
-    fn measured(&self) -> Option<f64> {
+    pub(crate) fn measured(&self) -> Option<f64> {
         self.level
             .measured_present
             .load(Ordering::Acquire)
@@ -347,26 +404,22 @@ impl Throttle {
     }
 
     /// The ratio of the levels in force: posed by the project, or the rule (the capacities,
-    /// or the ratio measured).
-    fn level_ratio(&self, shared: &Shared, config: &ThrottleConfig) -> Option<f64> {
-        config
-            .level_ratio
-            .or_rule(|| level_ratio_rule(&lock(&shared.topology), self.measured()))
+    /// or the ratio measured), brought to the most of `task.throttle.level_ratio` when the
+    /// rule passes it (amendment 26 point 8); whether it was.
+    fn level_ratio(&self, shared: &Shared, config: &ThrottleConfig) -> (Option<f64>, bool) {
+        level_ratio_of(config, &lock(&shared.topology), self.measured())
     }
 
     /// Recomputes the factor from the ratio of the levels; the factor and the threshold of
-    /// return set by the author win. Without a factor or without a threshold of return, the
-    /// probe is blocked, and why: a value posed empty, or no ratio of the levels (amendment 25
-    /// point 15).
+    /// return set by the author win. A factor the rule gives past the most of
+    /// `task.throttle.slowdown_factor` is brought to it, and the reading says so (amendment
+    /// 26 point 8). Without a factor or without a threshold of return, the probe is blocked,
+    /// and why: a value posed empty, or no ratio of the levels (amendment 25 point 15).
     pub(crate) fn refresh_factor(&self, shared: &Shared) {
         let config = self.settings();
-        let ratio = self.level_ratio(shared, &config);
-        let factor = config
-            .slowdown_factor
-            .or_rule(|| throttle_factor_rule(ratio, config.factor_margin));
-        let release = config
-            .release_factor
-            .or_rule(|| release_factor_rule(factor));
+        // Whether the ratio was brought to its most is read again by `reading`.
+        let (ratio, _) = self.level_ratio(shared, &config);
+        let (factor, factor_capped, release) = factors_of(&config, ratio);
         let blocked = match (factor, release) {
             (Some(_), Some(_)) => None,
             (None, _)
@@ -383,6 +436,7 @@ impl Throttle {
         let mut state = lock(&self.state);
         state.factor = factor;
         state.release = release;
+        state.factor_capped = factor_capped;
         // A clock too coarse, found by the calibration, stays: no value of the author lifts
         // it, and no other reason takes its place. Any other reason is the one judged now.
         if state.blocked != Some(ProbeBlocked::ClockTooCoarse) {
@@ -401,6 +455,7 @@ impl Throttle {
             min_resolution_multiple: config.min_resolution_multiple,
             least_iterations: config.least_iterations,
             most_iterations: config.most_iterations,
+            calibration_runs: config.calibration_runs,
         };
         let length = calibrate_probe_length(&shared.clock, shared.clock_resolution, &rule);
         let mut state = lock(&self.state);
@@ -530,12 +585,17 @@ impl Throttle {
             SIGN_NO => Some(false),
             _ => None,
         };
-        let (blocked, last_ratio, factor) = {
+        let (blocked, last_ratio, factor, factor_capped) = {
             let state = lock(&self.state);
-            (state.blocked, state.last_ratio, state.factor)
+            (
+                state.blocked,
+                state.last_ratio,
+                state.factor,
+                state.factor_capped,
+            )
         };
         let config = self.settings();
-        let level_ratio = self.level_ratio(shared, &config);
+        let (level_ratio, level_ratio_capped) = self.level_ratio(shared, &config);
         let last = self.last_probe.load(Ordering::Acquire);
         let age = last
             .checked_sub(1)
@@ -552,6 +612,8 @@ impl Throttle {
             main_thread_says,
             slowdown_factor: factor,
             level_ratio,
+            level_ratio_capped,
+            slowdown_factor_capped: factor_capped,
             main_thread_rereads: self.main_rereads.load(Ordering::Relaxed),
         }
     }
@@ -600,7 +662,7 @@ impl Throttle {
     pub(crate) fn measure_needed(&self, shared: &Shared) -> bool {
         self.on.load(Ordering::Relaxed) && {
             let topology = lock(&shared.topology);
-            !topology.capacities_given() && topology.levels_in_use() >= 2
+            !topology.capacities_given() && topology.levels_in_use() > 1
         }
     }
 
@@ -901,6 +963,7 @@ impl Throttle {
             &LevelRatioRule {
                 interrupt_factor: config.level_interrupt_factor,
                 least_durations: config.level_least_durations,
+                noise: config.noise,
             },
         );
         if let Some(ratio) = reading.ratio {
@@ -1016,12 +1079,54 @@ mod measure_tests {
     use crate::participant::{Scheduler, SchedulerConfig, TaskError, given_machine};
     use crate::threads::NoThreads;
 
-    /// A scheduler without threads on two levels, whose measures last `window`.
+    /// A scheduler without threads on two levels, whose measures last `window`. The window is
+    /// given to the measure itself, after the start: a window of no length, or longer than
+    /// its setting admits, is no configuration the scheduler takes, and these tests judge
+    /// the measure alone.
     fn two_levels(window: NanoDuration) -> Result<Scheduler, TaskError> {
         let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
-        let mut config = SchedulerConfig::default();
-        config.throttle.level_calibration = window;
-        Scheduler::start_with(&config, &topology, Box::new(NoThreads))
+        let scheduler =
+            Scheduler::start_with(&SchedulerConfig::default(), &topology, Box::new(NoThreads))?;
+        lock(&scheduler.shared.throttle.settings).level_calibration = window;
+        Ok(scheduler)
+    }
+
+    /// The looks at the count of the empty searches, a fifth of a second each: a minute.
+    const LOOKS: u32 = 300;
+
+    /// A measure of no length, asked of real workers, ends at once and leaves none of them
+    /// turning without work: once they settle, none searches in vain for a whole window. No
+    /// setting admits a window of no length; it is given to the measure itself.
+    #[test]
+    fn a_measure_of_no_length_leaves_no_worker_idle() -> Result<(), TaskError> {
+        let topology = given_machine(&[("Performance", 2), ("Efficiency", 2)])?;
+        // The class of a machine at rest for the service: the stop still waits for every
+        // worker, which a loaded machine may keep off the cores in the lowest class, until
+        // the stop no longer waits for the workers of service asleep.
+        let config = SchedulerConfig {
+            service_class: Some(t3dd_topology::ThreadClass::Standard),
+            ..SchedulerConfig::default()
+        };
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let shared = &scheduler.shared;
+        let throttle = &shared.throttle;
+        lock(&throttle.settings).level_calibration = NanoDuration(0);
+        let before = lock(&throttle.level.report).launched;
+        throttle.ask_measure(shared);
+        assert!(throttle.launch_measure(shared, 2));
+        let report = lock(&throttle.level.report).clone();
+        assert_eq!(report.launched, before + 1);
+        assert!(report.ended.is_some(), "{report:?}");
+        // A worker that turned without work would never let the count rest; at most a minute
+        // of looks, each of a fifth of a second.
+        let empty = || scheduler.status().counter(crate::Counter::EmptySearches);
+        let settled = (0..LOOKS).any(|_| {
+            let seen = empty();
+            std::thread::sleep(Duration::from_millis(200));
+            empty() == seen
+        });
+        assert!(settled, "a worker turns without work");
+        Ok(())
     }
 
     /// A measure with no place to take, or of no length, is closed as it is launched.
@@ -1214,10 +1319,10 @@ mod measure_tests {
         let topology = given_machine(&[("Performance", 1)])?;
         let mut config = SchedulerConfig::default();
         config.throttle.probe = true;
-        config.throttle.interval = NanoDuration(1);
         let scheduler = Scheduler::start_with(&config, &topology, Box::new(NoThreads))?;
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
+        // The first probe is due at once: its next time starts at 0, whatever the interval.
         assert_eq!(
             crate::diagnostics::topology_of(&scheduler)
                 .probe
