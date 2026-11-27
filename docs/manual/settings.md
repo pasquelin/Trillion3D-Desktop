@@ -67,7 +67,8 @@ systems, for instance, each named with its key (`<domain>.<key>.<setting>` or
 that brings the key gives it a default of its own. That default is checked at the start like
 any value (its type, its choices, its bounds): a module that gives one outside them stops the
 start, with the key and the module named. `setting.describe` says the
-default of a key and, in `default_module`, the module that gave it; `setting.source.list` says
+default of a key, the module that gave it in `default_module`, and in `default_origin` the
+constant of that module that holds it, whose documentation says why; `setting.source.list` says
 `module <name>` for the origin of that default. Clearing a key brings it back to its own
 default.
 

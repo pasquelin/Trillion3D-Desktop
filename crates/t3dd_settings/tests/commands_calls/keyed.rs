@@ -60,13 +60,18 @@ fn freeze_lanes(
     builder.freeze().map(|(registry, _)| registry)
 }
 
-/// The default of `name` and the module that gives it, as `setting.describe` says them.
-fn described(host: &mut Host, name: &str) -> Result<(String, String), Box<dyn std::error::Error>> {
+/// The default of `name`, the module that gives it and its origin, as `setting.describe` says
+/// them.
+fn described(
+    host: &mut Host,
+    name: &str,
+) -> Result<(String, String, String), Box<dyn std::error::Error>> {
     let envelope = host.run("setting.describe", &json!({ "name": name }).to_string());
     let description = envelope.result_as::<Description>().ok_or("a description")?;
     Ok((
         description.default.clone(),
         description.default_module.clone(),
+        description.default_origin.clone(),
     ))
 }
 
@@ -97,14 +102,19 @@ fn keyed_default_per_key_is_explained() -> Outcome {
     // Each key runs its own default: the module's, or the declaration's.
     assert_eq!(value(&mut host, FAST)?, fast);
     assert_eq!(value(&mut host, SLOW)?, declared);
-    // The description says the default of the key and the module that gave it.
+    // The description says the default of the key, the module that gave it and, for its
+    // origin, the constant that gives it; the other key keeps the reason of the declaration.
     assert_eq!(
         described(&mut host, FAST)?,
-        (fast.clone(), String::from("swift"))
+        (
+            fast.clone(),
+            String::from("swift"),
+            String::from("crate::host::FAST_LANE_WEIGHT")
+        )
     );
     assert_eq!(
         described(&mut host, SLOW)?,
-        (declared.clone(), String::new())
+        (declared.clone(), String::new(), String::from("a test."))
     );
     // The provenance says where the default comes from.
     assert_eq!(
