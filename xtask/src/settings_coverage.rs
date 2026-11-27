@@ -151,6 +151,20 @@ pub struct NamedConstant {
     pub written: String,
 }
 
+impl NamedConstant {
+    /// The constant the check of the set of a setting names: a bound (reglages.md, amendment
+    /// 19, point 46).
+    pub fn bound(checked: &crate::hardcoded::checks::CheckedBound) -> Self {
+        Self {
+            key: checked.key.clone(),
+            kind: crate::hardcoded::reader::SettingConstantKind::Bound
+                .word()
+                .to_owned(),
+            written: checked.written.clone(),
+        }
+    }
+}
+
 /// The constants the declarations name, from the lines `printed` by the test
 /// `settings_coverage` (its declarations, frozen in a registry); none when the test printed no
 /// such list. A line that does not read is an error: the join never passes over it.
@@ -563,6 +577,19 @@ mod tests {
                 Vec::<String>::new()
             );
         }
+        // A bound the check of its set names is joined as a bound (point 46).
+        let checked = NamedConstant::bound(&crate::hardcoded::checks::CheckedBound {
+            key: "reflect.pattern.most".to_owned(),
+            written: "MOST".to_owned(),
+        });
+        assert_eq!(
+            constants_point(
+                &both,
+                &[checked, named("t3dd_alloc::Budget::POOLS")],
+                Some(&[])
+            )?,
+            Vec::<String>::new()
+        );
         // Another crate, another name, the name without its type, another setting or another
         // kind is another constant.
         // Both constants in the list, so that both crates are known: each read below leaves one

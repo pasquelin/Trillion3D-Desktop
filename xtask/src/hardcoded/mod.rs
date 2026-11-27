@@ -12,6 +12,7 @@
 //! standard library: the tool runs outside any frame. A module of tests declared in another file
 //! (`#[cfg(test)] mod tests;`) leaves that file out, and the folder of its own modules.
 
+pub mod checks;
 pub mod reader;
 #[cfg(test)]
 mod tests;
@@ -86,6 +87,9 @@ pub struct Report {
     /// The numeric build settings declared, by file, then in their order in the file
     /// (reglages.md, amendment 19, point 34).
     pub build_settings: Vec<ListedBuildSetting>,
+    /// The constants the checks of the sets name, for each of their settings (reglages.md,
+    /// amendment 19, point 46).
+    pub checked_bounds: Vec<checks::CheckedBound>,
 }
 
 /// A numeric build setting, in its file.
@@ -113,26 +117,7 @@ pub struct ListedConstant {
 /// or a program, and a `mod.rs`, add no part), then the inline modules, the type of its `impl`
 /// and its name. A file outside a `src` starts its path with its own name.
 pub fn constant_path(root: &Path, file: &Path, constant: &SettingConstant) -> String {
-    let relative: Vec<String> = file
-        .strip_prefix(root)
-        .unwrap_or(file)
-        .with_extension("")
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect();
-    let mut parts: Vec<String> = match relative.iter().position(|part| part == SOURCE_FOLDER) {
-        Some(at) => {
-            let crate_name = at
-                .checked_sub(1)
-                .and_then(|before| relative.get(before))
-                .map(|name| name.replace('-', "_"))
-                .unwrap_or_default();
-            std::iter::once(crate_name)
-                .chain(relative.iter().skip(at + 1).cloned())
-                .collect()
-        }
-        None => relative,
-    };
+    let mut parts = module_parts(root, file);
     // The root of a library or a program, and a `mod.rs`, are their folder's module.
     if parts.len() > 1
         && parts.last().is_some_and(|last| {
@@ -177,6 +162,32 @@ pub fn given_root(given: &Path) -> Result<PathBuf> {
     Ok(top)
 }
 
+/// The parts of the path of the module of the file `file`, under `root`, before the root of a
+/// library or a `mod.rs` is taken for its folder: the crate, the folder that holds `src`, then
+/// the files and folders below it; a file outside a `src` starts with its own name.
+fn module_parts(root: &Path, file: &Path) -> Vec<String> {
+    let relative: Vec<String> = file
+        .strip_prefix(root)
+        .unwrap_or(file)
+        .with_extension("")
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    match relative.iter().position(|part| part == SOURCE_FOLDER) {
+        Some(at) => {
+            let crate_name = at
+                .checked_sub(1)
+                .and_then(|before| relative.get(before))
+                .map(|name| name.replace('-', "_"))
+                .unwrap_or_default();
+            std::iter::once(crate_name)
+                .chain(relative.iter().skip(at + 1).cloned())
+                .collect()
+        }
+        None => relative,
+    }
+}
+
 /// Checks the files of the repository at `root` that `options` name.
 pub fn check(root: &Path, options: &Options) -> Result<Report> {
     let files = listed_files(root, &options.paths)?;
@@ -193,12 +204,18 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
             .any(|place| file == place || file.starts_with(place))
     };
     let mut report = Report::default();
-    for (file, outcome) in files.iter().zip(read) {
+    let mut crates: Vec<(String, checks::Read)> = Vec::new();
+    for (file, mut outcome) in files.iter().zip(read) {
         if excluded(file) {
             report.test_files += 1;
             continue;
         }
         report.files += 1;
+        let crate_name = module_parts(root, file)
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        crates.push((crate_name, std::mem::take(&mut outcome.checks)));
         let shown = shown(root, file);
         report
             .setting_constants
@@ -230,6 +247,11 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
                 refused,
             }));
     }
+    let crates: Vec<(String, &checks::Read)> = crates
+        .iter()
+        .map(|(crate_name, read)| (crate_name.clone(), read))
+        .collect();
+    report.checked_bounds = checks::checked_bounds(&crates);
     Ok(report)
 }
 

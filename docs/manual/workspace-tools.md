@@ -1066,7 +1066,11 @@ synthetic machine. The command, in four points, each the event
    crate when the path starts with a crate that holds constants of settings. Its module, the
    re-export at the root of its crate (`t3dd_reflect::MOST`), or a path written from within its
    crate (`crate::forms::PATH_BYTES`, or the name alone) all name it. A test that passed without
-   printing the list fails the point: the join never reads an empty list in silence. The test
+   printing the list fails the point: the join never reads an empty list in silence. A bound
+   that the attribute of a setting cannot say (a range with a hole) lives in a constant
+   `Setting bound (<key>):` read by the check of its set: it is joined when the body of that
+   check (`#[settings(…, check = function)]`), or of a function it calls by name in its crate,
+   names it, the code of tests left out. The test
    freezes the declarations of `t3dd_settings` only: today the constants of the other crates
    are joined by nothing, and are said unverified (`unverified_setting_constants`, `<key>
    (<kind>) <- <path> (<file>:<line>)`), without a failure. Once the point of the game reads

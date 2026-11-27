@@ -192,6 +192,8 @@ pub struct Read {
     pub setting_constants: Vec<SettingConstant>,
     /// The numeric build settings declared, in their order in the file.
     pub build_settings: Vec<BuildSettingRead>,
+    /// The sets with a check and the functions, for the join of the constants of settings.
+    pub checks: super::checks::Read,
 }
 
 /// Reads the tree `file` against the list admitted `allowed`.
@@ -204,6 +206,7 @@ pub fn read(file: &syn::File, allowed: &[i64]) -> Read {
         read: Read::default(),
     };
     reader.visit_file(file);
+    reader.read.checks = super::checks::read(file);
     reader.read
 }
 
@@ -315,7 +318,7 @@ fn requires_test(meta: &Meta) -> bool {
 
 /// Whether `attrs` make their item code of tests: `#[test]`, or a `cfg` that holds only in a
 /// build of tests.
-fn test_only(attrs: &[Attribute]) -> bool {
+pub fn test_only(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path().is_ident("test")
             || (attr.path().is_ident("cfg")

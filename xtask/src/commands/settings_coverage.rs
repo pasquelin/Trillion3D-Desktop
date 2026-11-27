@@ -145,6 +145,15 @@ pub mod commands {
                     &crate::commands::hardcoded::options(&resolved),
                 )?;
                 coverage::variables_point(&found.build_settings)?;
+                let named: Vec<coverage::NamedConstant> = named
+                    .into_iter()
+                    .chain(
+                        found
+                            .checked_bounds
+                            .iter()
+                            .map(coverage::NamedConstant::bound),
+                    )
+                    .collect();
                 coverage::constants_point(
                     &found.setting_constants,
                     &named,

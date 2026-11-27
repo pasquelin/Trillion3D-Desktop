@@ -172,6 +172,42 @@ fn the_build_settings_are_listed_with_their_variable() -> Result<()> {
     Ok(())
 }
 
+/// The constants the check of a set names, through the functions it calls by name in its
+/// crate, are given for each setting of the set; a function of another crate or of the tests is
+/// not followed.
+#[test]
+fn the_constants_the_check_of_a_set_names_are_given_for_its_settings() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-checks")?;
+    directory.write(
+        "crates/t3dd_a/src/lib.rs",
+        "#[settings(domain = \"a.topology\", group = none, check = topology_valid)]\n\
+         struct TopologySettings {\n    interval_ms: u32,\n    #[reflect(rename = \"ratio\")]\n    same_ratio: f64,\n}\n\
+         fn topology_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {\n    interval_valid(set.read(TopologySettings::INTERVAL_MS.field))\n}\n\
+         fn interval_valid(value: u64) -> Result<(), CombinationError> {\n    helper(value < INTERVAL_LEAST_MS)\n}\n\
+         #[cfg(test)]\nfn helper(_: bool) -> Result<(), CombinationError> {\n    check(TESTS_ONLY)\n}\n",
+    )?;
+    directory.write(
+        "crates/t3dd_b/src/lib.rs",
+        "fn helper(_: bool) -> Result<(), CombinationError> {\n    check(OTHER_CRATE)\n}\n",
+    )?;
+    let report = checked(directory.path(), &["crates/*/src"])?;
+    let bounds: Vec<(&str, &str)> = report
+        .checked_bounds
+        .iter()
+        .map(|bound| (bound.key.as_str(), bound.written.as_str()))
+        .collect();
+    assert_eq!(
+        bounds,
+        [
+            ("a.topology.interval_ms", "INTERVAL_LEAST_MS"),
+            ("a.topology.interval_ms", "TopologySettings::INTERVAL_MS"),
+            ("a.topology.ratio", "INTERVAL_LEAST_MS"),
+            ("a.topology.ratio", "TopologySettings::INTERVAL_MS"),
+        ]
+    );
+    Ok(())
+}
+
 /// The path of a constant in its crate, from the place of its file.
 #[test]
 fn the_path_of_a_constant_follows_its_module() {
