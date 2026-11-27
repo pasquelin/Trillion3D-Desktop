@@ -54,18 +54,22 @@ impl<'a> HostCall<'a> {
     }
 }
 
-/// The fields of a `traceparent` of version `00` (W3C Trace Context, level 1, §3.2):
-/// `00-<32 hex>-<16 hex>-<2 hex>`, each the range of its hexadecimal digits.
+/// Fixed (standard): the identifier of the trace in a `traceparent` of version `00` (W3C Trace
+/// Context, level 1, §3.2), `00-<32 hex>-<16 hex>-<2 hex>`: its 32 hexadecimal digits after the
+/// version and its dash.
 const TRACE_ID: std::ops::Range<usize> = 3..35;
-/// The parent of the trace: 16 hexadecimal digits after the trace and its dash.
+/// Fixed (standard): the parent of the trace (W3C Trace Context, level 1, §3.2): 16
+/// hexadecimal digits after the trace and its dash.
 const PARENT_ID: std::ops::Range<usize> = TRACE_ID.end + 1..TRACE_ID.end + 17;
-/// The flags: 2 hexadecimal digits after the parent and its dash.
+/// Fixed (standard): the flags of the trace (W3C Trace Context, level 1, §3.2): 2 hexadecimal
+/// digits after the parent and its dash.
 const TRACE_FLAGS: std::ops::Range<usize> = PARENT_ID.end + 1..PARENT_ID.end + 3;
 /// The length of a `traceparent` of version `00`.
 const TRACEPARENT_LEN: usize = TRACE_FLAGS.end;
-/// The longest `tracestate` kept: 512 characters, the length the recommendation asks a
-/// propagator to keep at least (W3C Trace Context, level 1, §3.3.1.5). A longer one keeps its
-/// first whole members that fit, as the recommendation advises, never a member cut.
+/// Fixed (standard): the longest `tracestate` kept, 512 characters, the length the
+/// recommendation asks a propagator to keep at least (W3C Trace Context, level 1, §3.3.1.5). A
+/// longer one keeps its first whole members that fit, as the recommendation advises, never a
+/// member cut.
 const TRACESTATE_MAX_LEN: usize = 512;
 
 /// The first whole members of `state` (separated by `,`) that fit in [`TRACESTATE_MAX_LEN`].

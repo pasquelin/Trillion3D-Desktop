@@ -9,7 +9,7 @@ use core::num::{NonZeroU64, NonZeroUsize};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use t3dd_alloc::rules::arena_initial_rule;
+use t3dd_alloc::rules::{DEFAULT_ARENA_INITIAL_PAGES, arena_initial_rule};
 use t3dd_alloc::{CacheAligned, declare_account};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_collections::BoundedQueue;
@@ -507,7 +507,11 @@ impl Scheduler {
         let places = workers + config.attached_participants_max as usize;
         let account = declare_account("task.arena").map_err(|_| TaskError::AccountsFull)?;
         let arena_initial_bytes = config.arena_initial_bytes.unwrap_or_else(|| {
-            usize::try_from(arena_initial_rule(topology.page_bytes())).unwrap_or(usize::MAX)
+            usize::try_from(arena_initial_rule(
+                topology.page_bytes(),
+                DEFAULT_ARENA_INITIAL_PAGES,
+            ))
+            .unwrap_or(usize::MAX)
         });
         let domains = topology.domains().len().max(1);
         // The table of the lanes first: the reserves of the jobs are sized on its bound.
