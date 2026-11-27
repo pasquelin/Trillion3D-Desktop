@@ -3,7 +3,7 @@
 //! `t3dd_collections` and `t3dd_base`, which cannot see the registry, each default and each
 //! bound named by the constant of its crate.
 
-use t3dd_base::{HostProfile, NS_PER_SECOND, NS_PER_US, NameKey};
+use t3dd_base::{HostProfile, NS_PER_SECOND, NS_PER_US, NameKey, SessionSeed};
 use t3dd_collections::rules::{INTERN_SHARDS_MAX, INTERN_SHARDS_MIN, intern_shards_rule};
 use t3dd_collections::settings::{NAME_MAX_BYTES_HIGHEST, NAME_MAX_BYTES_LOWEST};
 use t3dd_collections::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
@@ -17,7 +17,7 @@ use t3dd_journal::{JournalLevel, JournalSettingsValues};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
     CombinationError, FactView, KeyedSetting, SettingChoice, SettingSetDecl, SettingSetValue,
-    SettingType, SettingValue, Settings,
+    SettingValue, Settings,
 };
 
 /// The fact of the memory the process may use.
@@ -28,8 +28,10 @@ const UNITS_FACT: &str = "cpu.available_total";
 /// The set of keys of `journal.level.*`: the channels of the journal, known at the freeze.
 pub const JOURNAL_CHANNELS: &str = "journal_channels";
 
-/// Setting bound (id.session_seed): the highest seed, its highest bit at 0 (a drawn identity).
-pub const SESSION_SEED_HIGHEST: u64 = (1 << 63) - 1;
+/// Setting bound (id.session_seed): the seed 0, a seed like the others.
+pub const SESSION_SEED_LOWEST: u64 = 0;
+/// Setting bound (id.session_seed): the highest seed a draw gives, as `t3dd_base` says it.
+pub const SESSION_SEED_HIGHEST: u64 = SessionSeed::from_drawn_bits(u64::MAX).0;
 /// Setting bound (module.install_budget_fraction): a hundredth of the service lot.
 pub const INSTALL_FRACTION_LOWEST: f64 = 0.01;
 /// Setting bound (module.install_budget_fraction): the whole lot.
@@ -49,6 +51,8 @@ pub const MODULE_HISTORY_HIGHEST: u32 = 1 << 20;
 pub const DEFAULT_PREPARE_WARN_MS: u32 = 100;
 /// Setting bound (engine.module_prepare_warn_ms): a minute.
 pub const PREPARE_WARN_MS_HIGHEST: u32 = 60_000;
+/// Setting bound (module.prepare_warn_ms): a millisecond, the shortest preparation said slow.
+pub const PREPARE_WARN_MS_LOWEST: u32 = 1;
 /// Setting bound (engine.service_only.lot_budget_us): a microsecond.
 pub const LOT_BUDGET_US_LOWEST: u64 = 1;
 /// Fixed (math): microseconds in a second.
@@ -362,7 +366,7 @@ impl NameSettings {
 #[settings(domain = "id", group = none)]
 pub struct IdSettings {
     /// The seed of the identities of the session; empty: drawn from the entropy of the system.
-    #[reflect(range(0..=SESSION_SEED_HIGHEST), unit = "none")]
+    #[reflect(range(SESSION_SEED_LOWEST..=SESSION_SEED_HIGHEST), unit = "none")]
     #[setting(default = None, machine = none,
               origin = "reasoning: drawn at the start, unless a replayed script gives it",
               sources = "session", writer = author,
@@ -404,7 +408,7 @@ pub struct EngineSettings {
     pub project_dir: String,
 
     /// The time past which a preparation of a module is said slow in the journal.
-    #[reflect(range(1..=PREPARE_WARN_MS_HIGHEST), unit = "ms")]
+    #[reflect(range(PREPARE_WARN_MS_LOWEST..=PREPARE_WARN_MS_HIGHEST), unit = "ms")]
     #[setting(default = DEFAULT_PREPARE_WARN_MS, machine = none,
               origin = "reasoning: a wait longer than what a person takes as at once deserves to be explained",
               sources = "project, session", writer = author,
@@ -459,11 +463,6 @@ pub fn apply_channel_levels(journal: &JournalSettings) {
         // A channel the table does not hold is not one of the keys: nothing to set.
         let _known = t3dd_journal::set_channel_level(channel.name(), level.level());
     }
-}
-
-/// The choice `value` names, as a level; the default of the host where it names none.
-pub fn level_of(value: &SettingValue) -> Option<LevelChoice> {
-    LevelChoice::from_value(value).ok()
 }
 
 #[cfg(test)]

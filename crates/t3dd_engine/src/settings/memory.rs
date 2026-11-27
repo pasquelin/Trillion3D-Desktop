@@ -60,6 +60,9 @@ pub const HIGH_WATER_WINDOW_S_HIGHEST: f64 = 3600.0;
 /// Setting bound (memory.arena.initial_pages): 4 096 pages, the most pages of a first chunk;
 /// the most of a block of `memory.pool.default_block_pages` too.
 pub const PAGES_HIGHEST: u32 = 4096;
+/// Setting bound (memory.arena.initial_pages): one page, the least of a first chunk; the least
+/// of `memory.pool.default_block_pages` and `memory.block.direct_min_pages` too.
+pub const PAGES_LOWEST: u32 = 1;
 /// Setting bound (memory.block.direct_min_pages): 65 536 pages.
 pub const DIRECT_MIN_PAGES_HIGHEST: u32 = 65_536;
 /// Setting bound (memory.arena.initial_bytes): 1 GiB, the largest; that of
@@ -70,11 +73,24 @@ pub const BLOCK_BYTES_HIGHEST: u64 = GIB;
 pub const POOL_BLOCK_BYTES_HIGHEST: u64 = 16 * MIB;
 /// Setting bound (memory.pool.min_slots_per_block): 65 536 slots.
 pub const MIN_SLOTS_HIGHEST: u32 = 65_536;
+/// Setting bound (memory.pool.min_slots_per_block): one slot, the least a block holds.
+pub const MIN_SLOTS_LOWEST: u32 = 1;
 /// Setting bound (memory.release.nudge_bytes): 1 MiB, the smallest nudge.
 pub const NUDGE_BYTES_LOWEST: u64 = MIB;
 /// Setting bound (memory.allocator.purge_delay_ms): a minute; the most of
 /// `memory.release.nudge_delay_ms` and `memory.release.nudge_delay_margin_ms` too.
 pub const DELAY_MS_HIGHEST: u32 = 60_000;
+/// Setting bound (memory.allocator.purge_delay_ms): none, at once; the least of
+/// `memory.release.nudge_delay_ms` and `memory.release.nudge_delay_margin_ms` too.
+pub const DELAY_MS_LOWEST: u32 = 0;
+/// Setting bound (memory.pool.max_bytes): one byte, the least a pool may hold.
+pub const POOL_BYTES_LOWEST: u64 = 1;
+/// Setting bound (memory.pressure.available_warning_bytes): none, the threshold read from its
+/// share alone; the least of `memory.pressure.available_critical_bytes` too.
+pub const AVAILABLE_BYTES_LOWEST: u64 = 0;
+/// Setting bound (memory.pressure.poll_interval_ms): 0, which turns the reading of the pressure
+/// off.
+pub const PRESSURE_READING_OFF: u32 = 0;
 /// Setting bound (memory.block.direct_min_floor_bytes): 4 KiB, the smallest floor.
 pub const DIRECT_FLOOR_LOWEST: u64 = 4 * KIB;
 
@@ -539,7 +555,7 @@ pub struct MemoryArenaSettings {
     pub initial_bytes: u64,
 
     /// The pages of the first chunk of a task arena: the factor of its rule.
-    #[reflect(range(1..=PAGES_HIGHEST), unit = "count(pages)")]
+    #[reflect(range(PAGES_LOWEST..=PAGES_HIGHEST), unit = "count(pages)")]
     #[setting(default = DEFAULT_ARENA_INITIAL_PAGES, machine = none,
               origin = "to_measure: bench/alloc-frame, the arenas in a steady state on p1-simulation",
               sources = "project", writer = author,
@@ -572,7 +588,9 @@ pub struct MemoryPoolSettings {
               sources = "project, session", writer = author)]
     pub default_overflow: OverflowChoice,
 
-    /// How a pool lays its slots out; `flat` asks `default_overflow = refuse`.
+    /// How a pool lays its slots out; `flat` asks `default_overflow = refuse`. One value for
+    /// every pool for now: the pools come with the modules, and `core-L7b` gives this setting
+    /// its key, one value per pool.
     #[setting(default = LayoutChoice::of(alloc::DEFAULT_POOL_LAYOUT), machine = none,
               origin = "measure: bench/resultats/P1/prep-memoire.json (Q-C2: blocks grow without a peak)",
               sources = "project", writer = author,
@@ -589,7 +607,7 @@ pub struct MemoryPoolSettings {
     pub default_block_bytes: u64,
 
     /// The pages of a block of a pool: the factor of its rule.
-    #[reflect(range(1..=PAGES_HIGHEST), unit = "count(pages)")]
+    #[reflect(range(PAGES_LOWEST..=PAGES_HIGHEST), unit = "count(pages)")]
     #[setting(default = DEFAULT_POOL_DEFAULT_BLOCK_PAGES, machine = none,
               origin = "to_measure: bench/alloc-frame, blocks of 1, 4 and 16 pages",
               sources = "project", writer = author,
@@ -597,15 +615,16 @@ pub struct MemoryPoolSettings {
     pub default_block_pages: u32,
 
     /// The fewest slots of a block.
-    #[reflect(range(1..=MIN_SLOTS_HIGHEST), unit = "count(slots)")]
+    #[reflect(range(MIN_SLOTS_LOWEST..=MIN_SLOTS_HIGHEST), unit = "count(slots)")]
     #[setting(default = alloc::DEFAULT_POOL_MIN_SLOTS_PER_BLOCK, machine = none,
               origin = "reasoning: under it, a block serves only a few insertions and the table of blocks grows almost as fast as the pool",
               sources = "project, session", writer = author,
               takes_effect = reload(resource("pools"), reason = "a pool takes its blocks when it is made"))]
     pub min_slots_per_block: u32,
 
-    /// The most bytes of a pool: the memory budget.
-    #[reflect(range(1..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
+    /// The most bytes of a pool: the memory budget. One value for every pool for now: the pools
+    /// come with the modules, and `core-L7b` gives this setting its key, one value per pool.
+    #[reflect(range(POOL_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(pool_max_bytes, reads = ["memory.budget_bytes"]),
               origin = "reasoning: no cap in the code; past it the process would be past what it may use",
               sources = "project, session", writer = author)]
@@ -675,7 +694,7 @@ pub struct MemoryReleaseSettings {
     pub nudge_bytes: u64,
 
     /// The delay of the nudge: the purge delay plus its margin.
-    #[reflect(range(0..=DELAY_MS_HIGHEST), unit = "ms")]
+    #[reflect(range(DELAY_MS_LOWEST..=DELAY_MS_HIGHEST), unit = "ms")]
     #[setting(default = derived(nudge_delay_ms,
                                 reads = ["memory.allocator.purge_delay_ms",
                                          "memory.release.nudge_delay_margin_ms"]),
@@ -684,7 +703,7 @@ pub struct MemoryReleaseSettings {
     pub nudge_delay_ms: u32,
 
     /// What the delay of the nudge adds to the purge delay.
-    #[reflect(range(0..=DELAY_MS_HIGHEST), unit = "ms")]
+    #[reflect(range(DELAY_MS_LOWEST..=DELAY_MS_HIGHEST), unit = "ms")]
     #[setting(default = DEFAULT_NUDGE_DELAY_MARGIN_MS, machine = none,
               origin = "to_measure: complement 2 of prep-memoire",
               sources = "project", writer = author)]
@@ -697,7 +716,7 @@ pub struct MemoryReleaseSettings {
 #[settings(domain = "memory.allocator", group = none)]
 pub struct MemoryAllocatorSettings {
     /// The purge delay of the allocator, posed by what launches the process.
-    #[reflect(range(0..=DELAY_MS_HIGHEST), unit = "ms")]
+    #[reflect(range(DELAY_MS_LOWEST..=DELAY_MS_HIGHEST), unit = "ms")]
     #[setting(default = alloc::DEFAULT_ALLOCATOR_PURGE_DELAY_MS, machine = none,
               origin = "reasoning: the purge delay of mimalloc 3 itself",
               sources = "project", writer = author,
@@ -711,7 +730,7 @@ pub struct MemoryAllocatorSettings {
 #[settings(domain = "memory.pressure", group = none, check = pressure_valid)]
 pub struct MemoryPressureSettings {
     /// The interval of the reading of the pressure; 0 turns it off.
-    #[reflect(range(0..=alloc::PRESSURE_POLL_INTERVAL_MS_HIGHEST), unit = "ms")]
+    #[reflect(range(PRESSURE_READING_OFF..=alloc::PRESSURE_POLL_INTERVAL_MS_HIGHEST), unit = "ms")]
     #[setting(default = alloc::DEFAULT_PRESSURE_POLL_INTERVAL_MS, machine = none,
               origin = "measure: bench/resultats/P1/prep-memoire.json (Q-D2: a reading costs 1.66 us)",
               sources = "project, session", writer = author)]
@@ -750,7 +769,7 @@ pub struct MemoryPressureSettings {
     pub psi_critical_percent: f64,
 
     /// The available memory under which pressure warns.
-    #[reflect(range(0..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
+    #[reflect(range(AVAILABLE_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(warning_bytes,
                                 reads = ["memory.allowed_bytes",
                                          "memory.pressure.available_warning_fraction",
@@ -760,7 +779,7 @@ pub struct MemoryPressureSettings {
     pub available_warning_bytes: u64,
 
     /// The available memory under which pressure is critical.
-    #[reflect(range(0..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
+    #[reflect(range(AVAILABLE_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(critical_bytes,
                                 reads = ["memory.allowed_bytes",
                                          "memory.pressure.available_critical_fraction",
@@ -804,8 +823,10 @@ fn pressure_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     let read = |field| set.read(field);
     let interval = read(MemoryPressureSettings::POLL_INTERVAL_MS.field).as_unsigned();
     let ceiling = read(MemoryPressureSettings::IDLE_POLL_MAX_MS.field).as_unsigned();
-    if interval.is_some_and(|ms| ms != 0 && ms < u64::from(alloc::PRESSURE_POLL_INTERVAL_MS_LOWEST))
-    {
+    if interval.is_some_and(|ms| {
+        ms != u64::from(PRESSURE_READING_OFF)
+            && ms < u64::from(alloc::PRESSURE_POLL_INTERVAL_MS_LOWEST)
+    }) {
         return Err(CombinationError {
             settings: &["memory.pressure.poll_interval_ms"],
             reason: "the interval of the reading of the pressure is 0, which turns it off, or at least its least interval",
@@ -868,7 +889,7 @@ pub struct MemoryBlockSettings {
     pub direct_min_bytes: Option<u64>,
 
     /// The pages of the rule of `direct_min_bytes`.
-    #[reflect(range(1..=DIRECT_MIN_PAGES_HIGHEST), unit = "count(pages)")]
+    #[reflect(range(PAGES_LOWEST..=DIRECT_MIN_PAGES_HIGHEST), unit = "count(pages)")]
     #[setting(default = DEFAULT_DIRECT_MIN_PAGES, machine = none,
               origin = "to_measure: B3 of core.md §6.7",
               sources = "project", writer = author,
@@ -889,7 +910,9 @@ pub struct MemoryBlockSettings {
 #[reflect(name = "memory.budget_settings", version = 1, default)]
 #[settings(domain = "memory.budget", group = none)]
 pub struct MemoryBudgetSettings {
-    /// The cap of the memory budget on this class of device; empty: no cap.
+    /// The cap of the memory budget on this class of device; empty: no cap. One value, derived
+    /// from the class read, for now: a default per class needs a default per key, and
+    /// `core-L7b` gives this setting its key, one value per class of device.
     #[reflect(range(BUDGET_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(class_cap, reads = ["device.class"]),
               origin = "fact: device.class: a phone or a browser stops the largest process first",

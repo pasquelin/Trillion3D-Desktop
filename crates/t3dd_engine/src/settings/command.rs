@@ -28,6 +28,11 @@ use crate::settings::memory::MEMORY_BYTES_HIGHEST;
 /// The fact of the folder of data of the user.
 const DATA_DIR_FACT: &str = "os.user_data_dir";
 
+/// Setting bound (job.checkpoint_dir): empty, which says the folder is not given; the least
+/// of `session.calls_file`, `persist.backup_dir`, `command.search.synonyms` and
+/// `command.search.stop_words` too.
+pub const EMPTY_TEXT_BYTES: u32 = 0;
+
 /// Setting bound (job.checkpoint_dir, persist.backup_dir, session.calls_file): the cell of a
 /// path of `t3dd_command`, `PATH_SETTING_MAX_BYTES`, in the width of a length.
 pub const PATH_BYTES_MOST: u32 = {
@@ -102,6 +107,16 @@ pub enum LateChoice {
     ApplyNow,
     /// Dropped.
     Drop,
+}
+
+impl LateChoice {
+    /// The policy of `t3dd_command` the choice names.
+    pub const fn policy(self) -> t3dd_command::LatePolicy {
+        match self {
+            Self::ApplyNow => t3dd_command::LatePolicy::ApplyNow,
+            Self::Drop => t3dd_command::LatePolicy::Drop,
+        }
+    }
 }
 
 // ----- the rules ---------------------------------------------------------------------------
@@ -260,7 +275,7 @@ fn command_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 pub struct CommandSearchSettings {
     /// Pairs of common words and words of the catalogue, one pair per line, a tab between:
     /// they widen the query, never the index.
-    #[reflect(length(0..=SYNONYMS_BYTES_MOST))]
+    #[reflect(length(EMPTY_TEXT_BYTES..=SYNONYMS_BYTES_MOST))]
     #[setting(default = String::from(SHIPPED_SYNONYMS), machine = none,
               origin = "to_measure: prep-commandes-recherche",
               sources = "project", writer = author,
@@ -275,7 +290,7 @@ pub struct CommandSearchSettings {
     pub stemming: StemmingChoice,
 
     /// Words that part nothing, left out of a query.
-    #[reflect(length(0..=b::SEARCH_STOP_WORDS_MOST))]
+    #[reflect(length(EMPTY_TEXT_BYTES..=b::SEARCH_STOP_WORDS_MOST))]
     #[setting(default = stop_words(), machine = none,
               origin = "to_measure: prep-commandes-recherche",
               sources = "project", writer = author,
@@ -445,7 +460,7 @@ pub struct JobSettings {
     pub max_running: u32,
 
     /// The folder of the checkpoints of the jobs.
-    #[reflect(length(0..=PATH_BYTES_MOST))]
+    #[reflect(length(EMPTY_TEXT_BYTES..=PATH_BYTES_MOST))]
     #[setting(default = derived(checkpoint_dir, reads = ["os.user_data_dir"]),
               origin = "fact: os.user_data_dir: a folder of data, never a cache, so that a checkpoint outlives a cleaner",
               sources = "project, user, session", writer = author)]
@@ -528,7 +543,7 @@ pub struct SessionSettings {
     pub calls_capacity: u32,
 
     /// The file the record is copied to; empty: none.
-    #[reflect(length(0..=PATH_BYTES_MOST))]
+    #[reflect(length(EMPTY_TEXT_BYTES..=PATH_BYTES_MOST))]
     #[setting(default = String::new(), machine = none,
               origin = "reasoning: no copy on the disk unless asked",
               sources = "user, session", writer = author)]
@@ -651,7 +666,7 @@ pub struct PersistSettings {
     pub sync: SyncChoice,
 
     /// The folder of the kept copies.
-    #[reflect(length(0..=PATH_BYTES_MOST))]
+    #[reflect(length(EMPTY_TEXT_BYTES..=PATH_BYTES_MOST))]
     #[setting(default = derived(backup_dir, reads = ["os.user_data_dir"]),
               origin = "fact: os.user_data_dir: a folder of data, never a cache",
               sources = "user", writer = author)]

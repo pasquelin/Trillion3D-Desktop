@@ -7,7 +7,7 @@
 
 use t3dd_base::{MS_PER_SECOND, NS_PER_SECOND, Rate};
 use t3dd_command::settings::bounds::PLAY_PENDING_CAPACITY_MOST;
-use t3dd_command::{BoundaryBudget, LatePolicy, PlayLimits};
+use t3dd_command::{BoundaryBudget, PlayLimits};
 use t3dd_settings::{SettingSetDecl, SettingSetValue, SettingType};
 
 use crate::settings::command::{CommandPlaySettings, CommandSettings, LateChoice};
@@ -68,8 +68,8 @@ pub fn read_boundary(
         whole(play, CommandPlaySettings::MAX_PER_SECOND.field).unwrap_or(declared.max_per_second);
     let (num, den) = (u64::from(rate.num()), u64::from(rate.den()));
     let max_per_tick = whole(play, CommandPlaySettings::MAX_PER_TICK.field).unwrap_or_else(|| {
-        let ticks = (u64::from(per_second) * den).div_ceil(num.max(1)).max(1);
-        u32::try_from(ticks).unwrap_or(u32::MAX)
+        let ticks = ceiling_div(u64::from(per_second) * den, num);
+        max_tick_or_one(u32::try_from(ticks).unwrap_or(u32::MAX))
     });
     let max_lead_ms =
         whole(play, CommandPlaySettings::MAX_LEAD_MS.field).unwrap_or(declared.max_lead_ms);
@@ -77,19 +77,26 @@ pub fn read_boundary(
         whole(play, CommandPlaySettings::MAX_PLAYERS.field).unwrap_or(declared.max_players);
     let pending_capacity =
         whole(play, CommandPlaySettings::PENDING_CAPACITY.field).unwrap_or_else(|| {
-            let lead_steps = (u64::from(max_lead_ms) * num)
-                .div_ceil((den * MS_PER_SECOND).max(1))
-                .max(1);
+            let lead_steps = ceiling_div(u64::from(max_lead_ms) * num, den * MS_PER_SECOND)
+                .max(LEAD_STEPS_LEAST);
             let pending =
                 u64::from(max_tick_or_one(max_per_tick)) * u64::from(max_players) * lead_steps;
             u32::try_from(pending.min(u64::from(PLAY_PENDING_CAPACITY_MOST)))
                 .unwrap_or(PLAY_PENDING_CAPACITY_MOST)
         });
-    let late_policy =
-        match LateChoice::from_value(&play.read(CommandPlaySettings::LATE_POLICY.field)) {
-            Ok(LateChoice::Drop) => LatePolicy::Drop,
-            Ok(LateChoice::ApplyNow) | Err(_) => LatePolicy::ApplyNow,
-        };
+    let late_policy = match LateChoice::from_value(
+        &play.read(CommandPlaySettings::LATE_POLICY.field),
+    ) {
+        Ok(choice) => choice.policy(),
+        Err(_) => {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "command.play.late_policy is not a choice of its own: the main track keeps its declared default"
+            );
+            declared.late_policy.policy()
+        }
+    };
     let seq_sources_per_player = whole(play, CommandPlaySettings::SEQ_SOURCES_PER_PLAYER.field)
         .unwrap_or(declared.seq_sources_per_player);
     (
@@ -103,6 +110,17 @@ pub fn read_boundary(
             seq_sources_per_player,
         },
     )
+}
+
+/// Fixed (structure): a lead holds at least the step it falls in.
+const LEAD_STEPS_LEAST: u64 = 1;
+
+/// `dividend` divided by `divisor`, rounded up; the most a count holds when the divisor is
+/// none (a rate of no step, which its type refuses).
+fn ceiling_div(dividend: u64, divisor: u64) -> u64 {
+    dividend.checked_div(divisor).map_or(u64::MAX, |whole| {
+        whole.saturating_add(u64::from(whole.saturating_mul(divisor) < dividend))
+    })
 }
 
 /// A count of actions per step, never zero: its lower bound is one.
