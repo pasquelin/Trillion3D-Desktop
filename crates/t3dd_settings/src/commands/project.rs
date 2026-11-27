@@ -27,8 +27,8 @@ use crate::decl::{Selects, Source, TakesEffect, Writer};
 use crate::fact::FactValue;
 use crate::file::{FileEdit, FileSection};
 use crate::index::SettingKey;
+use crate::registry::SettingsRegistry;
 use crate::registry::types::Refusal;
-use crate::registry::{Ctx, SettingsRegistry};
 use crate::source::{ConditionTest, EntryValue, FileLayer, ProfileDef, SourceSnapshot};
 use crate::value::SettingValue;
 
@@ -50,16 +50,27 @@ pub(crate) fn platform_path(platform: NameKey) -> Result<StoragePath, CommandErr
     ))
 }
 
+/// Where a value a command writes to a file of the author is posed, which says how it is
+/// checked before the file is written.
+#[derive(Clone, Copy)]
+pub(crate) enum Posed {
+    /// A value of a profile: checked as a file reads it, its kind and its bounds.
+    InProfile,
+    /// A value of the file of the project, or of the platform named: checked as the dry run
+    /// of a write checks it, the value posed in its source (`docs/design/reglages.md`,
+    /// amendment 19, point 56 (b)).
+    InFile(Option<NameKey>),
+}
+
 /// The value `text` of `name` checked by the registry for a file of `source`, as a command
 /// would write it (`docs/design/reglages.md` §3.8): a common value, the source admits it, the
-/// build does not fix it, its kind, its bounds, the limits of the device, the check of the
-/// set (`direct`; a value of a profile is checked as a file reads it, without them).
+/// build does not fix it, and what `checked_entries` checks.
 pub(crate) fn checked_value(
     registry: &mut SettingsRegistry,
     name: &str,
     text: &str,
     source: Source,
-    direct: bool,
+    posed: Posed,
 ) -> Result<(SettingKey, EntryValue), CommandError> {
     let key = writable_key(registry, name, source)?;
     let value = read_value(
@@ -68,25 +79,34 @@ pub(crate) fn checked_value(
         name,
         text,
     )?;
-    let value = checked_entry(registry, key, name, value, direct)?;
+    let mut entries = [(key, value)];
+    checked_entries(registry, source, &mut entries, posed)?;
+    let [(_, value)] = entries;
     Ok((key, value))
 }
 
-/// The value `value` of `key` checked by the registry (its kind, its bounds, the limits of
-/// the device, the check of the set when `direct`); `auto` passes.
-fn checked_entry(
+/// The values `entries` for the file of `source` checked by the registry as `posed` says, in
+/// their canonical form. A value of a file is checked as a dry run checks it
+/// (`docs/design/reglages.md`, amendment 19, points 56 (b), 57 and 58): its kind, its bounds,
+/// the limits of the device, and the check of its set on the structure the values would give
+/// together, an `auto` by the value its rule gives, each set once, in the common context and in
+/// each context that holds a copy of it, so that a value the session masks is not refused. A
+/// value for a platform that is not the one the program runs on is checked alone, as its file
+/// reads it: its set is judged where the file is read.
+fn checked_entries(
     registry: &mut SettingsRegistry,
-    key: SettingKey,
-    name: &str,
-    mut value: EntryValue,
-    direct: bool,
-) -> Result<EntryValue, CommandError> {
-    if let EntryValue::Value(value) = &mut value {
-        registry
-            .check_value(key, Ctx::Common, value, direct)
-            .map_err(|refusal| refusal_error(registry, name, &refusal))?;
-    }
-    Ok(value)
+    source: Source,
+    entries: &mut [(SettingKey, EntryValue)],
+    posed: Posed,
+) -> Result<(), CommandError> {
+    // A value of a profile has no place among the sources: checked alone, as its file reads it.
+    let at = match posed {
+        Posed::InProfile => None,
+        Posed::InFile(platform) => registry.posed_in(source, platform),
+    };
+    registry
+        .check_for_file(at, entries)
+        .map_err(|(key, refusal)| refusal_error(registry, registry.name(key), &refusal))
 }
 
 /// The setting `name`, which a file of `source` may write: a common value, the source admits
@@ -223,7 +243,7 @@ pub(crate) fn project_set(
         &args.name,
         &args.value,
         Source::Project,
-        true,
+        Posed::InFile(None),
     )?;
     let registry = service.registry();
     let section = section_of(registry, key);
@@ -299,7 +319,7 @@ pub(crate) fn platform_set(
             &args.name,
             value,
             Source::Platform,
-            true,
+            Posed::InFile(Some(platform)),
         )?;
         let section = section_of(service.registry(), key);
         change.push(FileEdit::Set {
@@ -720,7 +740,7 @@ fn profile_values(
             &given.name,
             &given.value,
             Source::Project,
-            false,
+            Posed::InProfile,
         )?;
         let registry = service.registry();
         if matches!(selects, Selects::Group(_))
@@ -1039,7 +1059,7 @@ pub(crate) fn save_to_file(
         SaveTarget::User => return Err(crate::commands::session::internal()),
     };
     let keys = session_keys(service.registry(), args)?;
-    let mut change = Vec::with_capacity(keys.len());
+    let mut entries = Vec::with_capacity(keys.len());
     let mut moved = Vec::with_capacity(keys.len());
     for key in &keys {
         let registry = service.registry();
@@ -1047,26 +1067,19 @@ pub(crate) fn save_to_file(
             continue;
         };
         let held = entry.value.clone();
-        let name = String::from(registry.name(*key));
-        // The checks a value written by a command passes: the source, the build, the author,
-        // the kind and the bounds.
-        writable_key(registry, &name, source)?;
+        // The setting the file may hold: its source, a build that does not fix it, a game that
+        // is not shipped for a setting of the author; its value is checked by `checked_entries`.
+        writable_key(registry, registry.name(*key), source)?;
         // The value written is kept to compare at the pose only when it leaves the session.
-        let value = if args.keep_in_session {
-            checked_entry(service.registry_mut(), *key, &name, held, true)?
-        } else {
-            let value = checked_entry(service.registry_mut(), *key, &name, held.clone(), true)?;
-            moved.push((*key, held));
-            value
-        };
-        change.push(FileEdit::Set {
-            section: section_of(service.registry(), *key),
-            key: *key,
-            value,
-        });
+        if !args.keep_in_session {
+            moved.push((*key, held.clone()));
+        }
+        entries.push((*key, held));
     }
-    let registry = service.registry();
-    let file = match args.to {
+    // The platform named, for a platform file: the settings named and what they admit are said
+    // before the platform name, and a name it cannot be is refused before any value is judged
+    // (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    let platform = match args.to {
         SaveTarget::Platform => {
             let platform = args.platform.as_deref().ok_or_else(|| {
                 failure(
@@ -1074,9 +1087,29 @@ pub(crate) fn save_to_file(
                     String::from("`to: platform` names its `platform`"),
                 )
             })?;
-            platform_file(registry, name_key(platform)?, change)?
+            Some(name_key(platform)?)
         }
-        _ => project_file(registry, change)?,
+        _ => None,
+    };
+    let posed = Posed::InFile(platform);
+    // The values written are those the session holds: in force, judged when the session took
+    // them. While the session holds them, the check of their sets before the file finds them
+    // masked and adds nothing; what the session gives up after the save is judged by the
+    // series that removes it (`docs/design/reglages.md`, amendment 19, point 57 (e)). Each set
+    // is judged once, whatever the count of its settings saved (point 57 (b)).
+    checked_entries(service.registry_mut(), source, &mut entries, posed)?;
+    let registry = service.registry();
+    let change: Vec<FileEdit> = entries
+        .into_iter()
+        .map(|(key, value)| FileEdit::Set {
+            section: section_of(registry, key),
+            key,
+            value,
+        })
+        .collect();
+    let file = match platform {
+        Some(platform) => platform_file(registry, platform, change)?,
+        None => project_file(registry, change)?,
     };
     Ok(AuthorWork::new(service, vec![file])
         .writes(keys)

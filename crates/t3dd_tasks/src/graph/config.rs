@@ -55,32 +55,9 @@ pub struct GraphConfig {
     pub shuffle_seed: Option<u64>,
 }
 
-impl Default for GraphConfig {
-    /// The defaults of §9.
-    fn default() -> Self {
-        Self {
-            graphs_initial: 32,
-            graphs_limit: MOST_GRAPHS,
-            ports_max: 16,
-            inline_plans_max: 64,
-            batches_per_participant: 4,
-            min_blocks_per_batch: 1,
-            chain_exclusive: true,
-            wake_worth_ratio: 2.0,
-            cost_learning_weight: 1.0 / 8.0,
-            cost_sample_period: 64,
-            // `by_host(development = true, shipped = false)`: the facade sets it by host.
-            node_timing: true,
-            panic_on_system: PanicPolicy::Suspend,
-            capture_backtrace: true,
-            shuffle_seed: None,
-        }
-    }
-}
-
-/// The most living graphs: what the 14 bits of slot of a reference of a task hold (§9,
-/// constant of structure).
-pub const MOST_GRAPHS: u32 = 1 << 14;
+/// Fixed (structure): the most living graphs, what the bits of slot of a reference of a
+/// task hold (§9); the high bound and the default of `task.graphs.limit` read it.
+pub const MOST_GRAPHS: u32 = 1 << crate::queue::SLOT_BITS;
 
 /// The values a change of setting moves while graphs run: read by the workers, one relaxed
 /// load each.
@@ -125,26 +102,24 @@ impl GraphTunables {
         tunables
     }
 
-    /// Applies the values that change at once.
+    /// Applies the values that change at once: within the bounds of their declarations,
+    /// which `Scheduler::start` and `Scheduler::apply` checked first.
     pub(crate) fn apply(&self, config: &GraphConfig) {
         let relaxed = Ordering::Relaxed;
-        self.graphs_limit
-            .store(config.graphs_limit.clamp(2, MOST_GRAPHS), relaxed);
+        self.graphs_limit.store(config.graphs_limit, relaxed);
         self.inline_plans_max
-            .store(config.inline_plans_max.max(1), relaxed);
+            .store(config.inline_plans_max, relaxed);
         self.batches_per_participant
-            .store(config.batches_per_participant.max(1), relaxed);
+            .store(config.batches_per_participant, relaxed);
         self.min_blocks_per_batch
-            .store(config.min_blocks_per_batch.max(1), relaxed);
+            .store(config.min_blocks_per_batch, relaxed);
         self.chain_exclusive.store(config.chain_exclusive, relaxed);
         self.wake_worth_ratio
-            .store(config.wake_worth_ratio.max(0.0).to_bits(), relaxed);
-        self.cost_learning_weight.store(
-            config.cost_learning_weight.clamp(0.0, 1.0).to_bits(),
-            relaxed,
-        );
+            .store(config.wake_worth_ratio.to_bits(), relaxed);
+        self.cost_learning_weight
+            .store(config.cost_learning_weight.to_bits(), relaxed);
         self.cost_sample_period
-            .store(config.cost_sample_period.max(1), relaxed);
+            .store(config.cost_sample_period, relaxed);
         self.node_timing.store(config.node_timing, relaxed);
         self.panic_stop
             .store(config.panic_on_system == PanicPolicy::Stop, relaxed);

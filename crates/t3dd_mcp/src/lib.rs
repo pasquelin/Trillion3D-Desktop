@@ -1,12 +1,13 @@
 //! MCP server generated from the command registry.
 //!
-//! Work package P1, lot `commandes-L4`. Design: `docs/design/commandes.md` (§3.9.2, §3.9.4,
-//! §3.12.2, §9.4, §12, §14; amendments 26 to 30, 32).
+//! Work package P1, lots `commandes-L4` and `commandes-L4d`. Design: `docs/design/commandes.md`
+//! (§3.9.2, §3.9.4, §3.12.2, §5, §9.4, §12, §14; amendments 26 to 30, 32, 33).
 //!
 //! An agent of AI reaches the commands of the engine as tools of MCP: one tool per command of
 //! the catalogue `t3dd.catalog.v1`, named as the command, with the schema of its arguments
 //! and the schema of the whole envelope `t3dd.result.v1` it answers. The tool `t3dd` serves it
-//! (`t3dd mcp`); a game never holds an MCP server.
+//! (`t3dd mcp`), and so does a host that is never a game, on its own standard input and output
+//! ([`GateHost`], [`serve_lines_on`]); a game never holds an MCP server.
 //!
 //! - [`McpHost`]: the gate, as the surface sees it: the catalogue and its generation, and the
 //!   call of a command. The tool implements it over its connection to a host, whose scopes
@@ -19,9 +20,15 @@
 //!   generation of the catalogue ([`McpServer::page_builds`]); `tools/call` through the host,
 //!   its envelope as `structuredContent`, a text block that bounds every text that comes from
 //!   data (`«untrusted:…»`); `server/discover` and `initialize`.
-//! - Two servers over the same code: [`serve_rmcp`] on `rmcp`, pinned exactly, and the plan B,
-//!   ours, [`serve_lines`] over standard input and output, and over HTTP [`answer_http`],
-//!   [`HttpCall::call_host`] (holding nothing of the server) and [`finish_http`].
+//! - Two servers over the same code: `serve_rmcp` on `rmcp`, pinned exactly, under the option
+//!   `rmcp` (on by default), and the plan B, ours, [`serve_lines`] over standard input and
+//!   output, and over HTTP [`answer_http`], [`HttpCall::call_host`] (holding nothing of the
+//!   server) and [`finish_http`]. [`serve_lines_on`] serves the plan B on the threads a host
+//!   gives ([`ServeThreads`]); [`serve_lines`] is it on the threads of the tool ([`StdThreads`]).
+//! - [`GateHost`]: the gate of a registry in the same process, as the surface sees it, for a
+//!   host that serves MCP itself: its calls go through the gate with the source of an agent,
+//!   and each envelope that comes later goes back to the call that waits for it. Without the
+//!   option `rmcp`, the crate links neither `rmcp` nor `tokio`.
 //!
 //! ```
 //! use t3dd_mcp::{HostCall, McpHost, McpServer, McpSettings, serve_lines};
@@ -45,9 +52,9 @@
 //! }
 //!
 //! let mut server = McpServer::new(Box::new(OneCommand), McpSettings::default());
-//! let mut input: &[u8] = br#"{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}"#;
+//! let input: &[u8] = br#"{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}"#;
 //! let mut output = Vec::new();
-//! serve_lines(&mut server, &mut input, &mut output)?;
+//! serve_lines(&mut server, Box::new(input), &mut output)?;
 //! let answer: serde_json::Value = serde_json::from_slice(&output)?;
 //! assert_eq!(answer["result"]["tools"][0]["name"], "session.info");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
@@ -74,20 +81,26 @@
 //! extension of tasks of MCP is served by the tool, with the link of the host (`commandes-L6`);
 //! until then a client follows a job by its ticket and `job.wait`.
 
+mod gate_host;
 mod host;
 mod pages;
 mod places;
 mod plan_b;
 mod result;
+#[cfg(feature = "rmcp")]
 mod rmcp_server;
 mod server;
 mod settings;
+mod settings_inbox;
 
+pub use gate_host::GateHost;
 pub use host::{HostCall, McpHost, TraceContext};
 pub use plan_b::{
-    HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, answer_http, finish_http, serve_lines,
+    HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, ServeThreads, StdThreads, answer_http,
+    finish_http, serve_lines, serve_lines_on,
 };
 pub use result::{UNTRUSTED_CLOSE, UNTRUSTED_OPEN};
+#[cfg(feature = "rmcp")]
 pub use rmcp_server::serve_rmcp;
 pub use server::{
     INSTRUCTIONS, McpServer, PROTOCOL_LATEST, PROTOCOL_VERSIONS, PROTOCOL_WITH_INITIALIZE,
@@ -96,3 +109,4 @@ pub use server::{
 pub use settings::{
     ConfirmedClass, Exposure, GrantedScope, McpSettings, OutOfBounds, RefusedName, TextMirror,
 };
+pub use settings_inbox::SettingsInbox;

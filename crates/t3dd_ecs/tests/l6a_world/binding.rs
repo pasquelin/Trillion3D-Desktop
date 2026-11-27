@@ -25,9 +25,14 @@ fn shares(world: &World) -> Result<u32, EcsError> {
 
 /// The count of nodes of store of the point of application of `world`.
 fn store_nodes(world: &World) -> usize {
-    apply_nodes(world.id(), world.types(), ApplyPoint::AfterSimulate)
-        .stores
-        .len()
+    apply_nodes(
+        world.id(),
+        world.types(),
+        ApplyPoint::AfterSimulate,
+        world.authority_check(),
+    )
+    .stores
+    .len()
 }
 
 #[test]
@@ -38,9 +43,12 @@ fn one_share_per_bound_node() -> Outcome {
     let compiled = compile(world.id(), &types, &[&ADVANCE, &WRAP])?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
     let bound = bound_to(&world, runner.scheduler.compile_graph(compiled.spec)?)?;
-    // Two systems and the nodes of store take one share each; the exclusive nodes (open,
-    // plan, entities and log, close) none.
-    assert_eq!(usize::try_from(shares(&world)?)?, 2 + store_nodes(&world));
+    // Two systems, the nodes of store and the node of plan take one share each; the other
+    // exclusive nodes (open, entities and log, close) none.
+    assert_eq!(
+        usize::try_from(shares(&world)?)?,
+        2 + store_nodes(&world) + 1
+    );
     drop(bound);
     Ok(())
 }
@@ -127,7 +135,11 @@ fn newborn_track_graphs_bind_to_reserved_world() -> Outcome {
     let mut world = World::with_reserved_id(reserved, &types, &rules())?;
     world.prepare_systems(GraphSlot(0), &compiled.systems)?;
     let bound = bound_to(&world, graph)?;
-    assert_eq!(usize::try_from(shares(&world)?)?, 2 + store_nodes(&world));
+    // The systems, the nodes of store and the node of plan.
+    assert_eq!(
+        usize::try_from(shares(&world)?)?,
+        2 + store_nodes(&world) + 1
+    );
     drop(bound);
     assert_eq!(shares(&world)?, 0);
     Ok(())

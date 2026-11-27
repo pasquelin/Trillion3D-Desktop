@@ -11,10 +11,17 @@ use t3dd_command::{
     command_result, command_set,
 };
 use t3dd_mcp::{HostCall, McpHost, McpServer, McpSettings, TraceContext};
+#[cfg(feature = "rmcp")]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
+#[cfg(feature = "rmcp")]
 use tokio::task::JoinHandle;
 
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+
+mod lines;
+
+use lines::{ChannelOutput, FACT_WAIT};
+pub use lines::{cancel, catalogue_of, done, least_unsigned, meta_latest, request};
 
 /// The arguments of a move.
 #[command_args]
@@ -307,26 +314,13 @@ pub fn approve_every_waiting(registry: &Registry) -> Result<usize, Box<dyn std::
     Ok(waiting.len())
 }
 
-/// A request of JSON-RPC.
-pub fn request(id: u64, method: &str, params: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-}
-
-/// The `_meta` of a request of the revision `2026-07-28`.
-pub fn meta_latest() -> Value {
-    json!({
-        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-        "io.modelcontextprotocol/clientCapabilities": {},
-        "io.modelcontextprotocol/clientInfo": {"name": "test", "version": "1"},
-    })
-}
-
 /// Which server a test drives.
 #[derive(Clone, Copy, Debug)]
 pub enum Served {
     /// Our minimal server.
     PlanB,
-    /// The server on `rmcp`.
+    /// The server on `rmcp`, under the option of the same name.
+    #[cfg(feature = "rmcp")]
     Rmcp,
 }
 
@@ -351,9 +345,9 @@ pub fn lines_of(written: &[u8]) -> Result<Vec<Value>, serde_json::Error> {
 
 /// The bytes the plan B writes for `input`, read to its end, as written; `server` is kept for
 /// the next one.
-fn plan_b_written(server: &mut McpServer, input: &[u8]) -> std::io::Result<Vec<u8>> {
+fn plan_b_written(server: &mut McpServer, input: Vec<u8>) -> std::io::Result<Vec<u8>> {
     let mut written = Vec::new();
-    t3dd_mcp::serve_lines(server, &mut &*input, &mut written)?;
+    t3dd_mcp::serve_lines(server, Box::new(std::io::Cursor::new(input)), &mut written)?;
     Ok(written)
 }
 
@@ -363,23 +357,22 @@ pub fn plan_b_exchange(
     server: &mut McpServer,
     message: &Value,
 ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-    Ok(lines_of(&plan_b_written(server, &line_of(message))?)?)
+    Ok(lines_of(&plan_b_written(server, line_of(message))?)?)
 }
 
 /// The bytes a pipe of the tests holds.
+#[cfg(feature = "rmcp")]
 const PIPE: usize = 1 << 20;
 
-/// How long a client of the tests waits for a message before it fails: wide, it only counts
-/// when a test fails (a server that never answers fails the test instead of holding it).
-pub const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-
 /// A client of the server on `rmcp`, over two pipes of the tests.
+#[cfg(feature = "rmcp")]
 struct RmcpClient {
     to_server: DuplexStream,
     from_server: Lines<BufReader<DuplexStream>>,
     serving: JoinHandle<std::io::Result<()>>,
 }
 
+#[cfg(feature = "rmcp")]
 impl RmcpClient {
     /// Serves `server` on `rmcp`; called within the runtime of [`on_rmcp`].
     fn open(server: McpServer) -> Self {
@@ -412,7 +405,7 @@ impl RmcpClient {
     /// The next line the server writes, as it wrote it; when the server stopped instead, its
     /// own error.
     async fn next_line(&mut self) -> Result<String, Box<dyn std::error::Error>> {
-        let line = tokio::time::timeout(ANSWER_WAIT, self.from_server.next_line())
+        let line = tokio::time::timeout(FACT_WAIT, self.from_server.next_line())
             .await
             .map_err(|_| "no message in time")??;
         match line {
@@ -466,7 +459,7 @@ impl RmcpClient {
         to_server.shutdown().await?;
         drop(to_server);
         let mut got = Vec::new();
-        while let Some(line) = tokio::time::timeout(ANSWER_WAIT, from_server.next_line())
+        while let Some(line) = tokio::time::timeout(FACT_WAIT, from_server.next_line())
             .await
             .map_err(|_| "no end of the output in time")??
         {
@@ -480,6 +473,7 @@ impl RmcpClient {
 /// Runs `client` on a runtime of its own, built as the tool builds it (docs/design/
 /// commandes.md §10, amendment 30, point 10): `current_thread`, with the threads of blocking
 /// the settings of the server give (`blocking`, [`McpSettings::blocking_threads`]).
+#[cfg(feature = "rmcp")]
 fn on_rmcp<T>(
     blocking: usize,
     client: impl Future<Output = Result<T, Box<dyn std::error::Error>>>,
@@ -584,6 +578,7 @@ pub fn every_tool(
             }
             Err("more pages than the catalogue holds".into())
         }
+        #[cfg(feature = "rmcp")]
         Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let mut client = RmcpClient::open(server);
             for id in 1..=max_pages {
@@ -625,6 +620,7 @@ pub fn steps(
 ) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
     match served {
         Served::PlanB => plan_b_steps(server, script),
+        #[cfg(feature = "rmcp")]
         Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let mut client = RmcpClient::open(server);
             let mut out = Vec::new();
@@ -686,29 +682,6 @@ impl std::io::BufRead for ChannelInput {
     }
 }
 
-/// An output of the tests that hands each line written to the test.
-struct ChannelOutput {
-    lines: std::sync::mpsc::Sender<Vec<u8>>,
-    line: Vec<u8>,
-}
-
-impl std::io::Write for ChannelOutput {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        for byte in bytes {
-            if *byte == b'\n' {
-                let _gone = self.lines.send(std::mem::take(&mut self.line));
-            } else {
-                self.line.push(*byte);
-            }
-        }
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// [`steps`] on the plan B: `serve_lines` runs on a thread of its own over an input the test
 /// feeds in time, as a client does.
 fn plan_b_steps(
@@ -719,7 +692,7 @@ fn plan_b_steps(
     let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
     let serving = std::thread::spawn(move || {
         let mut server = server;
-        let mut input = ChannelInput {
+        let input = ChannelInput {
             messages,
             buffer: Vec::new(),
             read: 0,
@@ -728,7 +701,7 @@ fn plan_b_steps(
             lines,
             line: Vec::new(),
         };
-        t3dd_mcp::serve_lines(&mut server, &mut input, &mut output).map_err(|e| e.to_string())
+        t3dd_mcp::serve_lines(&mut server, Box::new(input), &mut output).map_err(|e| e.to_string())
     });
     let mut out = Vec::new();
     for step in script {
@@ -738,7 +711,7 @@ fn plan_b_steps(
                 let mut got = Vec::new();
                 if let Some(id) = message.get("id") {
                     loop {
-                        let line = match written.recv_timeout(ANSWER_WAIT) {
+                        let line = match written.recv_timeout(FACT_WAIT) {
                             Ok(line) => line,
                             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                                 return Err("no answer in time".into());
@@ -804,12 +777,13 @@ pub fn written_bytes(
             let mut bytes = 0;
             let mut out = Vec::new();
             for message in messages {
-                let written = plan_b_written(&mut server, &line_of(message))?;
+                let written = plan_b_written(&mut server, line_of(message))?;
                 bytes += written.len();
                 out.push(lines_of(&written)?);
             }
             Ok(Written { bytes, lines: out })
         }
+        #[cfg(feature = "rmcp")]
         Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let mut client = RmcpClient::open(server);
             let mut bytes = 0;
@@ -858,13 +832,14 @@ pub fn bytes_then_closed(
             std::thread::spawn(move || {
                 let mut server = server;
                 let _gone =
-                    done.send(plan_b_written(&mut server, &input).map_err(|e| e.to_string()));
+                    done.send(plan_b_written(&mut server, input).map_err(|e| e.to_string()));
             });
             let written = finished
-                .recv_timeout(ANSWER_WAIT)
+                .recv_timeout(FACT_WAIT)
                 .map_err(|_| "the server did not end in time")??;
             Ok(lines_of(&written)?)
         }
+        #[cfg(feature = "rmcp")]
         Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let RmcpClient {
                 mut to_server,
@@ -875,7 +850,7 @@ pub fn bytes_then_closed(
             to_server.shutdown().await?;
             drop(to_server);
             let mut got = Vec::new();
-            while let Some(line) = tokio::time::timeout(ANSWER_WAIT, from_server.next_line())
+            while let Some(line) = tokio::time::timeout(FACT_WAIT, from_server.next_line())
                 .await
                 .map_err(|_| "no end of the output in time")??
             {
@@ -900,9 +875,14 @@ pub fn session_unwaited(
         Served::PlanB => {
             let mut server = server;
             let mut written = Vec::new();
-            t3dd_mcp::serve_lines(&mut server, &mut input.as_slice(), &mut written)?;
+            t3dd_mcp::serve_lines(
+                &mut server,
+                Box::new(std::io::Cursor::new(input)),
+                &mut written,
+            )?;
             Ok(lines_of(&written)?.into_iter().filter(is_answer).collect())
         }
+        #[cfg(feature = "rmcp")]
         Served::Rmcp => {
             let requests = messages
                 .iter()

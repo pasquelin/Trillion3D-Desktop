@@ -34,16 +34,6 @@ pub struct TimerConfig {
     pub service_timer_slack_us: u32,
 }
 
-impl Default for TimerConfig {
-    fn default() -> Self {
-        Self {
-            max_timers: 32,
-            tolerance_fraction: 1.0 / 8.0,
-            service_timer_slack_us: 0,
-        }
-    }
-}
-
 /// A timer to arm.
 #[derive(Clone, Copy)]
 pub struct TimerSpec {
@@ -106,27 +96,21 @@ const FREE: u64 = 0;
 /// A timer armed whose period is being changed (`retime`), or the case of `wake_service_at`
 /// being set: counted as armed.
 const SETTING: u64 = 1;
-/// A timer armed.
+/// Fixed (structure): a timer armed.
 const ARMED: u64 = 2;
-/// A timer whose task runs.
+/// Fixed (structure): a timer whose task runs.
 const FIRING: u64 = 3;
-/// A timer disarmed while its task runs: freed at its end.
+/// Fixed (structure): a timer disarmed while its task runs: freed at its end.
 const CANCELLING: u64 = 4;
-/// The case of `wake_service_at` set again while its task runs: armed again at its end.
+/// Fixed (structure): the case of `wake_service_at` set again while its task runs: armed again
+/// at its end.
 const REARMED: u64 = 5;
-/// A timer whose task runs, its period being changed: back to `FIRING` after two writes.
+/// Fixed (structure): a timer whose task runs, its period being changed: back to `FIRING`
+/// after two writes.
 const RETIMING: u64 = 6;
-/// A free case taken by `arm_timer` and not yet published (amendment 24 point 12): not a
-/// timer armed yet, neither counted nor listed.
+/// Fixed (structure): a free case taken by `arm_timer` and not yet published (amendment 24
+/// point 12): not a timer armed yet, neither counted nor listed.
 const CLAIMING: u64 = 7;
-
-/// The most cases of the table of the timers (§9: `task.max_timers`, 1 to 1 024).
-pub const MAX_TIMERS_MOST: u32 = 1_024;
-/// The largest tolerance of a timer, a part of its period (§9:
-/// `task.timer.tolerance_fraction`, 0 to 1/2).
-pub const TOLERANCE_FRACTION_MOST: f64 = 0.5;
-/// The largest `task.service.timer_slack_us` (§9: 0 to 100 000).
-pub const TIMER_SLACK_US_MOST: u32 = 100_000;
 
 /// The words of a case the protocol moves. Over the atomics `A`: the hardware's in the
 /// engine, the model checker's in its models. Every change of phase is a compare-and-swap
@@ -491,20 +475,9 @@ static FIRE: TaskKind = TaskKind {
 
 impl TimerTable {
     /// The table of `config`, with a case more for `wake_service_at`. At start. The settings
-    /// are held to the bounds of §9, a value outside written to the journal (amendment 24
-    /// point 6).
+    /// are within the bounds of their declarations, which `Scheduler::start` checked first.
     pub(crate) fn new(config: &TimerConfig) -> Self {
-        let max_timers = config.max_timers.clamp(1, MAX_TIMERS_MOST);
-        if max_timers != config.max_timers {
-            t3dd_journal::journal!(
-                warn,
-                "task",
-                "task.max_timers = {} is out of 1 to {}: {} kept",
-                config.max_timers,
-                MAX_TIMERS_MOST,
-                max_timers
-            );
-        }
+        let max_timers = config.max_timers;
         Self {
             cases: (0..=max_timers)
                 .map(|_| TimerCase {
@@ -516,7 +489,7 @@ impl TimerTable {
                 .collect(),
             version: CacheAligned(AtomicU64::new(0)),
             order: AtomicU64::new(0),
-            fraction: AtomicU64::new(bounded_fraction(config.tolerance_fraction).to_bits()),
+            fraction: AtomicU64::new(config.tolerance_fraction.to_bits()),
             rounds: AtomicU64::new(0),
             fired: AtomicU64::new(0),
             skipped: AtomicU64::new(0),
@@ -526,10 +499,8 @@ impl TimerTable {
     /// The settings that move while it runs: the tolerance of the armings and departures
     /// that follow.
     pub(crate) fn apply(&self, config: &TimerConfig) {
-        self.fraction.store(
-            bounded_fraction(config.tolerance_fraction).to_bits(),
-            Ordering::Relaxed,
-        );
+        self.fraction
+            .store(config.tolerance_fraction.to_bits(), Ordering::Relaxed);
     }
 
     /// The case of `wake_service_at`.
@@ -562,43 +533,6 @@ impl TimerTable {
             skipped_periods: self.skipped.load(Ordering::Relaxed),
         }
     }
-}
-
-/// `task.service.timer_slack_us` held to its bounds of §9, written to the journal outside
-/// (amendment 24 point 13).
-pub(crate) fn bounded_timer_slack(micros: u32) -> u32 {
-    let kept = micros.min(TIMER_SLACK_US_MOST);
-    if kept != micros {
-        t3dd_journal::journal!(
-            warn,
-            "task",
-            "task.service.timer_slack_us = {} is out of 0 to {}: {} kept",
-            micros,
-            TIMER_SLACK_US_MOST,
-            kept
-        );
-    }
-    kept
-}
-
-/// `task.timer.tolerance_fraction` held to 0 to 1/2 (§9), written to the journal outside.
-fn bounded_fraction(fraction: f64) -> f64 {
-    let bounded = if fraction.is_nan() {
-        0.0
-    } else {
-        fraction.clamp(0.0, TOLERANCE_FRACTION_MOST)
-    };
-    if bounded.to_bits() != fraction.to_bits() {
-        t3dd_journal::journal!(
-            warn,
-            "task",
-            "task.timer.tolerance_fraction = {} is out of 0 to {}: {} kept",
-            fraction,
-            TOLERANCE_FRACTION_MOST,
-            bounded
-        );
-    }
-    bounded
 }
 
 /// The deadline of the keeper set again from the table: only when it differs from the one
@@ -1060,15 +994,6 @@ mod tests {
                 assert_eq!(case.tolerance.load(Ordering::SeqCst), 2);
             }
         });
-    }
-
-    #[test]
-    fn the_timer_slack_is_held_to_its_bound() {
-        assert_eq!(
-            super::bounded_timer_slack(u32::MAX),
-            super::TIMER_SLACK_US_MOST
-        );
-        assert_eq!(super::bounded_timer_slack(50), 50);
     }
 
     #[test]

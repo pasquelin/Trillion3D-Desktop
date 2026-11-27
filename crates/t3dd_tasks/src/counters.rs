@@ -44,7 +44,7 @@ pub enum Counter {
 }
 
 impl Counter {
-    /// Every counter.
+    /// Fixed (structure): every counter, in the order of their places.
     pub const ALL: [Counter; 14] = [
         Self::TasksUrgent,
         Self::TasksFrame,
@@ -100,8 +100,9 @@ impl Counter {
     }
 }
 
-/// Words of a line of the counters: 128 bytes.
-const LINE_WORDS: usize = 16;
+/// Words of a line of the counters: the bytes of a line of `CacheAligned` in words of 64
+/// bits; every counter holds in it (checked below, when this compiles).
+const LINE_WORDS: usize = t3dd_alloc::CACHE_ALIGNMENT_BYTES as usize / size_of::<u64>();
 
 /// The counters of one participant: one line, written by it alone, and the baseline of the
 /// last clear, written off the frame by who clears.

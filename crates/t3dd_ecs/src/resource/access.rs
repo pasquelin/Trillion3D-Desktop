@@ -3,14 +3,30 @@
 //! (`with_resource_mut`, `as_any_mut`). A resource is reached through a closure, never a
 //! reference returned: it lives in a cell borrowed without waiting, which the nodes hold too.
 //! What a command sent by a system runs on (`World::drain_sent_commands`).
+//!
+//! The share of the storage implements `WorldRead` too (amendment 26 point 1): the reads of
+//! the boundary run in the tasks of a node that holds a share, several at once. Each access
+//! borrows the cell of the resource in shared mode, without waiting, and gives it back at the
+//! end of the closure. The boundary reads run while nothing writes; a read that meets a write
+//! answers `false`, never waits.
 
 use core::any::{Any, TypeId};
 
 use t3dd_command::{WorldAccess, WorldRead};
 
-use crate::entity::world::World;
+use crate::entity::world::{StorageShare, World};
 
 impl WorldRead for World {
+    fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
+        self.cells.with_resource_any(id, f)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+impl WorldRead for StorageShare {
     fn with_resource(&self, id: TypeId, f: &mut dyn FnMut(&dyn Any)) -> bool {
         self.cells.with_resource_any(id, f)
     }

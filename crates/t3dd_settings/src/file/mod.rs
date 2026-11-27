@@ -74,6 +74,8 @@ pub use storage::{
 // line read.
 #[cfg(any(test, feature = "author-files"))]
 pub(crate) use command_line::{ASSIGN, read_fact};
+// The writer of a fact, next to its reader, for `setting.fact.list` in every build.
+pub(crate) use command_line::fact_text;
 pub(crate) use meaning::ValueReader;
 pub(crate) use text::json_value;
 

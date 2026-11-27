@@ -32,7 +32,6 @@ use crate::registry::detached::DetachedColumn;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::{ArchetypeId, ComponentKey};
-use crate::settings::EcsApplySettings;
 use crate::storage::Change;
 
 /// A section of a creation batch: one archetype.
@@ -437,7 +436,7 @@ impl World {
         batch: &mut CreationBatch,
         origin: BatchOrigin,
     ) -> Result<BatchProgress, EcsError> {
-        let rules = self.cells.rules;
+        let rules = self.rules;
         let step = rules.facts.step_nanos;
         let budget = step_fraction(step, rules.apply_batch_budget_fraction);
         let mut bound = match origin {
@@ -623,8 +622,15 @@ impl World {
             for &key in &section.keys {
                 let decl = cells.types.decl(key)?;
                 if decl.in_archetype() {
-                    archetype =
-                        step_archetype(cells, &mut change, &mut graph, archetype, key, true)?;
+                    archetype = step_archetype(
+                        cells,
+                        &self.rules,
+                        &mut change,
+                        &mut graph,
+                        archetype,
+                        key,
+                        true,
+                    )?;
                 }
                 let to = match decl.storage {
                     Storage::Dense if cells.stores.has_store(key) => PlaceTo::Column,
@@ -1113,16 +1119,12 @@ fn group_size(batch: &CreationBatch, start: u32, count: u32) -> (u64, u64) {
     )
 }
 
-/// `fraction` of a step of `step_nanos` nanoseconds, the fraction held within the declared
-/// range of `ecs.apply.batch_budget_fraction`; zero for a fraction that is not a number.
+/// `fraction` of a step of `step_nanos` nanoseconds: `ecs.apply.batch_budget_fraction`, judged
+/// within its declared range by the world (`EcsRules::check`), never brought back here.
 fn step_fraction(step_nanos: u64, fraction: f64) -> u64 {
-    if fraction.is_nan() {
-        return 0;
-    }
-    let range = EcsApplySettings::BATCH_BUDGET_FRACTION_RANGE;
-    let share = t3dd_base::noise::real(step_nanos) * fraction.clamp(*range.start(), *range.end());
+    let share = t3dd_base::noise::real(step_nanos) * fraction;
     // The conversion of a real to an integer rounds toward zero and saturates: within
-    // `0..=step_nanos` for a fraction within its range.
+    // `0..=step_nanos` for a fraction of its range.
     share as u64
 }
 

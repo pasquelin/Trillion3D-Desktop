@@ -20,6 +20,7 @@ use t3dd_tasks::{
 };
 
 use crate::change::WorldVersion;
+use crate::deferred::AuthorityCheck;
 use crate::deferred::plan::ApplyReport;
 use crate::entity::world::{StorageBinding, StorageShare, World, WorldId};
 use crate::registry::ComponentKey;
@@ -86,14 +87,25 @@ fn store_access(key: ComponentKey) -> AccessKey {
     AccessKey(u32::from(key.raw()))
 }
 
-/// The nodes of the point of application `point` of the world `world`, of the types `types`:
-/// compiled without the world.
-pub fn apply_nodes(world: WorldId, types: &FrozenTypes, point: ApplyPoint) -> ApplyNodes {
+/// The nodes of the point of application `point` of the world `world`, of the types `types`,
+/// in a graph built for the mode of authority `authority`: compiled without the world. The node
+/// of plan compares that mode with the one of the world at the binding, so that a graph built
+/// for another mode is refused even when it runs no system (`ecs.bind_wrong_value`).
+pub fn apply_nodes(
+    world: WorldId,
+    types: &FrozenTypes,
+    point: ApplyPoint,
+    authority: AuthorityCheck,
+) -> ApplyNodes {
     let (plan, store, entities) = point.names();
     let mut plan_node = NodeSpec::new(
         plan,
         MODULE,
-        NodeKind::Exclusive(Box::new(PlanNode { world })),
+        NodeKind::Exclusive(Box::new(PlanNode {
+            world,
+            authority,
+            share: None,
+        })),
     );
     plan_node.origin = NodeOrigin::Template;
     let stores = store_nodes(types, store, |key| {
@@ -212,6 +224,13 @@ fn enter(world: &mut World, ctx: &TaskContext<'_>) -> Result<(), TaskFault> {
 /// The node of plan.
 struct PlanNode {
     world: WorldId,
+    /// The mode of authority the graph was built for: a binding of a world of another mode is
+    /// refused.
+    authority: AuthorityCheck,
+    /// The share it takes at the binding, as every node that binds: the world knows a graph is
+    /// bound to it, even one without any node of store nor system (docs/design/ecs.md
+    /// amendment 25 point 31 (d)).
+    share: Option<StorageShare>,
 }
 
 impl ExclusiveTask for PlanNode {
@@ -224,6 +243,13 @@ impl ExclusiveTask for PlanNode {
         enter(world, ctx)?;
         world.plan_application().map_err(fault)?;
         Ok(ExclusiveOutcome::Continue)
+    }
+
+    fn bind(&mut self, binding: &mut dyn Any) -> Result<(), BindError> {
+        // One comparison of the graph with its binding: the world, then its mode of authority.
+        let binding = StorageBinding::bind_exclusive(binding, self.world, self.authority)?;
+        self.share = Some(binding.share());
+        Ok(())
     }
 }
 
@@ -292,12 +318,12 @@ impl TrimNode {
     /// `World::trim`, after these nodes, gives back what passes the budget of the memory.
     fn has_work(&self) -> bool {
         self.share.as_ref().is_some_and(|share| {
-            let rules = share.cells.rules;
-            rules.facts.returns_to_system
-                && share
-                    .cells
+            // The two values of the rules a share reads, written by the world at the boundary.
+            let cells = &share.cells;
+            cells.returns_to_system.load(Ordering::Relaxed)
+                && cells
                     .stores
-                    .has_spare(self.key, rules.chunk_spare_per_column)
+                    .has_spare(self.key, cells.spare_per_column.load(Ordering::Relaxed))
                     // A store that cannot be read now is planned: its run says why.
                     .unwrap_or(true)
         })
@@ -316,7 +342,7 @@ impl FrameTask for TrimNode {
         let share = self.share.as_ref().ok_or(TaskFault {
             code: codes::NODE_NOT_BOUND,
         })?;
-        let keep = share.cells.rules.chunk_spare_per_column;
+        let keep = share.cells.spare_per_column.load(Ordering::Relaxed);
         let given = share
             .cells
             .stores

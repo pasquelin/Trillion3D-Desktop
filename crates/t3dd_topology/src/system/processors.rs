@@ -15,7 +15,8 @@ use crate::description::{
 };
 use crate::units::UnitSet;
 
-/// The kinds of cores, from the fastest to the slowest, with the label of their level.
+/// Fixed (format): the kinds of cores `gdt-cpus` gives, from the fastest to the slowest, with
+/// the label of their level.
 const KINDS: [(CoreKind, &str); 4] = [
     (CoreKind::Performance, "performance"),
     (CoreKind::Efficiency, "efficiency"),

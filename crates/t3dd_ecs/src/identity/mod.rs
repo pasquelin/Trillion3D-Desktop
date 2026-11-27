@@ -74,10 +74,14 @@ t3dd_base::define_handle! {
     pub struct AssetHandle;
 }
 
+/// Fixed (structure): the words of 64 bits of the seed of a world, a key of 128 bits for the
+/// one generator of the engine (`t3dd_math::draw::key_from_seed`).
+pub(crate) const SEED_WORDS: usize = size_of::<u128>() / size_of::<u64>();
+
 /// The seed of a world, 128 bits, `[low, high]`: set at its creation, from the seed of the
 /// session and its rank of creation, and imposed by the authoritative world on its clients.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
-pub struct WorldSeed(pub [u64; 2]);
+pub struct WorldSeed(pub [u64; SEED_WORDS]);
 
 impl WorldSeed {
     /// The 128 bits, the low word first.

@@ -24,6 +24,8 @@ pub(crate) struct Archetype {
     columns: Box<[ComponentKey]>,
     /// The rows of a chunk: a power of two, chosen at the creation of the archetype.
     rows_per_chunk: u32,
+    /// The bytes of a row in the columns: what a row left empty in a chunk costs.
+    row_bytes: u64,
     /// The type that groups the rows, if the archetype carries one.
     group_key: Option<ComponentKey>,
     /// The archetype reached by adding (`key << 1 | 1`) or removing (`key << 1`) a type.
@@ -46,6 +48,11 @@ impl Archetype {
         self.rows_per_chunk
     }
 
+    /// The bytes of a row in the columns.
+    pub(crate) fn row_bytes(&self) -> u64 {
+        self.row_bytes
+    }
+
     /// The type that groups the rows.
     pub(crate) fn group_key(&self) -> Option<ComponentKey> {
         self.group_key
@@ -62,6 +69,11 @@ impl Archetype {
 pub(crate) struct ArchetypeGraph {
     archetypes: Vec<Archetype>,
     by_keys: FastMap<Box<[ComponentKey]>, ArchetypeId>,
+    /// The size of a chunk the archetypes made from now on aim at, resolved once from the
+    /// rules (`EcsRules::chunk_target`): when the world is made and when it takes rules that
+    /// move it, never at the creation of an archetype (docs/design/ecs.md amendment 25 point
+    /// 34 (e)).
+    chunk_target: u32,
 }
 
 /// The number of the archetype without any dense type, made with the graph.
@@ -73,9 +85,20 @@ impl ArchetypeGraph {
         let mut graph = Self {
             archetypes: Vec::new(),
             by_keys: FastMap::default(),
+            chunk_target: rules.chunk_target(),
         };
         graph.create(Box::new([]), types, rules)?;
         Ok(graph)
+    }
+
+    /// The size of a chunk the archetypes made from now on aim at.
+    pub(crate) fn chunk_target(&self) -> u32 {
+        self.chunk_target
+    }
+
+    /// Takes the size of a chunk `rules` resolve, for the archetypes made from now on.
+    pub(crate) fn take_chunk_target(&mut self, rules: &EcsRules) {
+        self.chunk_target = rules.chunk_target();
     }
 
     /// The archetype `id`.
@@ -183,7 +206,7 @@ impl ArchetypeGraph {
         let mut by_name = keys.to_vec();
         by_name.sort_unstable_by_key(|key| types.name_of(*key));
         let rows_per_chunk = rows_per_chunk_rule(
-            rules.chunk_target(),
+            self.chunk_target,
             row_bytes,
             rules.chunk_min_rows,
             rules.chunk_max_rows,
@@ -195,6 +218,7 @@ impl ArchetypeGraph {
             by_name: by_name.into_boxed_slice(),
             columns: columns.into_boxed_slice(),
             rows_per_chunk,
+            row_bytes: u64::try_from(row_bytes).unwrap_or(u64::MAX),
             group_key,
             edges: FastMap::default(),
         });
