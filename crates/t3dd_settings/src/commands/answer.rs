@@ -95,18 +95,17 @@ pub(crate) fn refusal_error(
     refusal: &Refusal,
 ) -> CommandError {
     let code = refusal.code().unwrap_or(t3dd_command::codes::MODULE_ABSENT);
-    let close: Vec<&str> = match refusal {
-        Refusal::Unknown { suggestions } => {
-            suggestions.iter().map(|key| registry.name(key)).collect()
-        }
-        _ => Vec::new(),
+    let close: Vec<&str> = if let Refusal::Unknown { suggestions } = refusal {
+        suggestions.iter().map(|key| registry.name(key)).collect()
+    } else {
+        Vec::new()
     };
     let text = refusal_text(refusal, &close);
-    let text = match refusal {
-        Refusal::Judged { .. } => text,
-        _ => format!("{name}: {text}"),
-    };
-    failure(code, text)
+    if matches!(refusal, Refusal::Judged { .. }) {
+        failure(code, text)
+    } else {
+        failure(code, format!("{name}: {text}"))
+    }
 }
 
 /// The text of a refusal, without the name of its setting: what it admits, or what to do
