@@ -27,8 +27,8 @@
 //!   set of the nodes node 10 gives `written_in` (the systems placed, but the later passes of
 //!   a family of sub-steps) is made there too.
 
-mod balance;
 mod boundary;
+mod close;
 mod on_world;
 mod phase;
 mod resources;
@@ -37,7 +37,7 @@ mod template;
 pub(crate) mod tests;
 mod variant;
 
-pub(crate) use balance::place_step_hooks;
+pub(crate) use close::place_step_hooks;
 pub use on_world::OnWorld;
 pub(crate) use on_world::lot_of;
 pub use phase::PhaseName;

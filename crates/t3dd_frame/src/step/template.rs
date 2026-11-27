@@ -19,8 +19,8 @@ use t3dd_tasks::{
     NodeRank, NodeSpec, OrderConstraint, Scheduler,
 };
 
-use super::balance::ClosingNode;
 use super::boundary::BoundaryNode;
+use super::close::ClosingNode;
 use super::errors;
 use super::on_world::OnWorld;
 use super::phase::PhaseName;
