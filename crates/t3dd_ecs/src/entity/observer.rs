@@ -155,9 +155,11 @@ pub trait StructureObserver: Send + Sync {
     /// The entities that changed place in the application just observed, to an observer that
     /// asks (`asks_moves`), after every observer received its records: moved to another
     /// archetype or another group, or into the row an entity left; the moves the observers
-    /// made while they were called included. An entity may come more than once, and one
-    /// destroyed later in the same application comes too (it is no longer live): its place is
-    /// read in the world. Called after a change that moved entities without a record too (a
-    /// change of group alone), never with an empty list.
+    /// made while they were called included. The list is not made unique: an entity may come
+    /// more than once, and one destroyed later in the same application comes too (it is no
+    /// longer live); the reader reads the place each holds now in the world and skips one that
+    /// is not live (docs/design/ecs.md amendment 27 point 22 (g)). Called after a change that
+    /// moved entities without a record too (a change of group alone), never with an empty
+    /// list.
     fn moved(&mut self, _world: &World, _entities: &[EntityHandle]) {}
 }

@@ -361,7 +361,9 @@ fn places(world: &World, entities: &[EntityHandle]) -> Vec<Option<Place>> {
 }
 
 /// Checks that every entity of `entities` live before and after whose place changed between
-/// `before` and now was given as moved, and empties what was given.
+/// `before` and now was given as moved, and that every entity given is one of them or is no
+/// longer live (the list is not made unique: an entity may come more than once); empties
+/// what was given.
 fn every_move_given(
     world: &World,
     entities: &[EntityHandle],
@@ -371,19 +373,25 @@ fn every_move_given(
 ) -> usize {
     let given = taken(moved);
     let now = places(world, entities);
-    let mut changed = 0;
+    let mut changed = Vec::new();
     for ((&entity, was), is) in entities.iter().zip(before).zip(&now) {
         if let (Some(was), Some(is)) = (was, is)
             && was != is
         {
-            changed += 1;
+            changed.push(entity);
             assert!(
                 given.contains(&entity),
                 "{what}: {entity:?} moved, not given"
             );
         }
     }
-    changed
+    for entity in given {
+        assert!(
+            changed.contains(&entity) || world.place(entity).is_err(),
+            "{what}: {entity:?} given, neither moved nor destroyed"
+        );
+    }
+    changed.len()
 }
 
 #[test]
@@ -408,19 +416,33 @@ fn an_observer_that_asks_receives_every_move() -> Outcome {
     );
     let plain = key::<Plain>(&world)?;
     let mut seen = 0;
-    // At once: an addition moves the entity and the last of its group into its row; a change
-    // of group alone (no record) moves it too; a removal; a destruction moves the last row.
-    let first = made.first().copied().ok_or("made")?;
-    let steps: [(&str, &mut Change<'_>); 4] = [
-        ("added", &mut |world| world.insert_now(first, Plain(1))),
-        ("regrouped", &mut |world| world.insert_now(first, Band(5))),
-        ("removed", &mut |world| world.remove_now(first, plain)),
-        ("destroyed", &mut |world| world.destroy_now(first)),
+    // At once: a value replaced in place moves nobody; an addition moves the entity and the
+    // last of its group into its row; a change of group alone (no record) moves it too; a
+    // removal; the destruction of an entity that is not the last of its group moves the last
+    // into its row.
+    let [first, second] = [made.first(), made.get(1)].map(|entity| entity.copied());
+    let (Some(first), Some(second)) = (first, second) else {
+        return Err("made".into());
+    };
+    let steps: [(&str, bool, &mut Change<'_>); 5] = [
+        ("replaced", false, &mut |world| {
+            world.insert_now(first, Anchor(99))
+        }),
+        ("added", true, &mut |world| {
+            world.insert_now(first, Plain(1))
+        }),
+        ("regrouped", true, &mut |world| {
+            world.insert_now(first, Band(5))
+        }),
+        ("removed", true, &mut |world| world.remove_now(first, plain)),
+        ("destroyed", true, &mut |world| world.destroy_now(second)),
     ];
-    for (what, step) in steps {
+    for (what, moves, step) in steps {
         let before = places(&world, &made);
         step(&mut world)?;
-        seen += every_move_given(&world, &made, &before, &moved, what);
+        let changed = every_move_given(&world, &made, &before, &moved, what);
+        assert_eq!(changed > 0, moves, "{what}: {changed} moved");
+        seen += changed;
     }
     // By the writer: additions, changes of group and a destruction, given at the application.
     let before = places(&world, &made);
@@ -673,7 +695,11 @@ fn several_types_now_in_one_move() -> Outcome {
             (Band::DECL, &Band(4)),
         ]),
     )?;
-    assert_eq!(moves_of(&moved, entity), 1);
+    // The entity moved, and the one that took the row it left.
+    let given = taken(&moved);
+    for mover in [entity, other] {
+        assert_eq!(given.iter().filter(|&&one| one == mover).count(), 1);
+    }
     assert_eq!(read::<Plain>(&world, entity)?, Plain(7));
     assert_eq!(read::<Anchor>(&world, entity)?, Anchor(3));
     assert_eq!(read::<Spot>(&world, entity)?, Spot(8));
@@ -688,7 +714,7 @@ fn several_types_now_in_one_move() -> Outcome {
             (StructureKind::Add, Some("hold.mark"), entity),
         ]
     );
-    // The entity it left untouched.
+    // The entity that took its row keeps its values.
     assert_eq!(read::<Anchor>(&world, other)?, Anchor(2));
     // Values only, replaced in place: no move, the records of what records its replacements.
     world.insert_all_now(
