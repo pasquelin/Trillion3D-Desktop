@@ -287,8 +287,8 @@ impl FrameConductor {
     ///
     /// # Errors
     ///
-    /// `frame.unknown_track` for a track the table does not hold, or whose lot is out; the
-    /// refusals of `TrackBoundary::open`.
+    /// `frame.unknown_track` for a track the table does not hold; `frame.track_lot_out` for one
+    /// whose lot is out, tried again once it is back; the refusals of `TrackBoundary::open`.
     pub fn open_boundary(
         &mut self,
         track: TrackId,

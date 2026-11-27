@@ -16,7 +16,7 @@ use t3dd_command::{
 use t3dd_ecs::{TypeRegistry, World};
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::step::{
-    BoundarySettingsReader, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate,
+    BoundarySettingsReader, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate, codes,
 };
 use t3dd_settings::{SettingSetDecl, SettingValue};
 
@@ -432,5 +432,34 @@ fn lot_without_step_plays_the_surfaces() {
         bench.step();
         assert_eq!(bench.tally(track), 6);
         assert_eq!(bench.rig.conductor.track_steps(track), Some(0));
+    });
+}
+
+#[test]
+fn open_boundary_says_a_lot_is_out() {
+    within(|| {
+        let mut bench = Bench::new(2);
+        let track = bench.track("l3b.out", &[], false, None);
+        // Its step 0 launched: the lot is out until a cycle takes it back.
+        bench.rig.cycle(Nanos(bench.now));
+        assert!(bench.rig.conductor.in_flight_of(track));
+        let refused = bench
+            .rig
+            .conductor
+            .open_boundary(track, &bench.registry, &TALLY_READER);
+        assert!(
+            matches!(&refused, Err(error) if error.code == codes::TRACK_LOT_OUT),
+            "{refused:?}"
+        );
+        // Back home, it opens.
+        bench.step();
+        assert!(
+            bench
+                .rig
+                .conductor
+                .open_boundary(track, &bench.registry, &TALLY_READER)
+                .is_ok()
+        );
+        assert!(bench.rig.home_lot(track).boundary.is_open());
     });
 }

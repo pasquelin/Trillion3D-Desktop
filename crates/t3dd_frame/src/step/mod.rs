@@ -83,6 +83,11 @@ pub mod codes {
         /// holds twice the mailbox, so it is a fault, never a version put off.
         pub RETURNS_FULL = "frame.returns_full"
     );
+    t3dd_base::error_code!(
+        /// The lot of a track is out, in flight: what waits for it to be home is tried again
+        /// when it comes back.
+        pub TRACK_LOT_OUT = "frame.track_lot_out"
+    );
 }
 
 /// The errors of the graph of a step, built off the frame.
@@ -235,9 +240,9 @@ pub(crate) mod errors {
     /// The lot of `track` is out: its boundary opens at home, between two of its lots.
     pub(crate) fn lot_not_home(track: t3dd_base::TrackId) -> FrameError {
         EngineError::new(
-            crate::track::codes::UNKNOWN_TRACK,
-            message!("the track {track} has no lot at home: its boundary opens between two of its lots", track = track.to_raw();
-                     hint = "open the boundary of a track before its first lot"),
+            codes::TRACK_LOT_OUT,
+            message!("the lot of the track {track} is out: its boundary opens at home, between two of its lots", track = track.to_raw();
+                     hint = "try again once the lot of the track is back"),
         )
     }
 
