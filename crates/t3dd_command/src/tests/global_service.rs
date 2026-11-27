@@ -793,16 +793,27 @@ impl Prepared3 {
     fn late_lot(&mut self) -> BoundaryReport {
         let played = TickIndex(self.main.tick);
         self.main.step(&self.registry);
-        crate::boundary::apply_global_writes(
+        let (registry, input) = self.input(played, t3dd_base::Nanos(0));
+        crate::boundary::apply_global_writes(registry, input)
+    }
+
+    /// The registry, and what a pass of node S2 takes for the step `tick`, its budget ending
+    /// at `deadline`.
+    fn input(
+        &mut self,
+        tick: TickIndex,
+        deadline: t3dd_base::Nanos,
+    ) -> (&Registry, crate::boundary::GlobalInput<'_>) {
+        (
             &self.registry,
             crate::boundary::GlobalInput {
                 lent: &mut self.lent,
                 steps: &mut self.main.history,
-                tick: played,
+                tick,
                 waiting: &mut self.waiting,
                 ids: &mut self.main.commands.ids,
                 record: self.record.as_mut(),
-                deadline: t3dd_base::Nanos(0),
+                deadline,
             },
         )
     }
@@ -1931,6 +1942,14 @@ fn deferred(registry: &Registry) -> u64 {
         .load(core::sync::atomic::Ordering::Relaxed)
 }
 
+/// What `command.status` reads of the calls left for want of a place for their answers.
+fn deferred_by_room(registry: &Registry) -> u64 {
+    registry
+        .counters
+        .deferred_by_room
+        .load(core::sync::atomic::Ordering::Relaxed)
+}
+
 #[test]
 fn subscribers_read_by_the_identity_of_a_topic() -> Outcome {
     let host = Prepared3::new()?;
@@ -2166,18 +2185,8 @@ fn newer_prepared_command_waits_for_a_retry_the_deadline_cut() -> Outcome {
         .resource::<ToolSlot>()
         .ok_or("the tool slot")?
         .slow_until = deadline.0;
-    crate::boundary::apply_global_writes(
-        &host.registry,
-        crate::boundary::GlobalInput {
-            lent: &mut host.lent,
-            steps: &mut host.main.history,
-            tick: played,
-            waiting: &mut host.waiting,
-            ids: &mut host.main.commands.ids,
-            record: host.record.as_mut(),
-            deadline,
-        },
-    );
+    let (registry, input) = host.input(played, deadline);
+    crate::boundary::apply_global_writes(registry, input);
     // The newer one waits at the head of the global queue, behind the retry.
     assert_eq!(host.prepares()?, [1, SLOW_TO_PREPARE, 2, SLOW_TO_PREPARE]);
     assert_eq!(host.registry.global_front.len(), 1);
@@ -2383,13 +2392,7 @@ fn ends_and_starts_left_two_passes_are_counted_once() -> Outcome {
     assert_eq!(host.late_lot().deferred_by_budget, 2);
     assert_eq!(host.late_lot().deferred_by_budget, 1);
     assert_eq!(
-        (
-            deferred(&host.registry),
-            host.registry
-                .counters
-                .deferred_by_room
-                .load(core::sync::atomic::Ordering::Relaxed)
-        ),
+        (deferred(&host.registry), deferred_by_room(&host.registry)),
         (0, 3)
     );
     Ok(())
@@ -2793,12 +2796,6 @@ fn start_held_again_is_counted_once() -> Outcome {
     let mut host = Prepared3::with(&settings, true, &WITNESSES_UNCOUNTED)?;
     let room = host.registry.global_queue.capacity();
     host.waiting = VecDeque::with_capacity(room);
-    let by_room = |registry: &Registry| {
-        registry
-            .counters
-            .deferred_by_room
-            .load(core::sync::atomic::Ordering::Relaxed)
-    };
     // The one place out taken: the start of the prepared command is held, and counted.
     fill_the_place_out(&host)?;
     queued(
@@ -2807,7 +2804,7 @@ fn start_held_again_is_counted_once() -> Outcome {
     )?;
     host.lot();
     assert_eq!(host.registry.held_starts.len(), 1);
-    assert_eq!(by_room(&host.registry), 1);
+    assert_eq!(deferred_by_room(&host.registry), 1);
     // The table at its reserve, the place out made again. The start is tried: emptying the
     // table takes the place first, its `pending` finds none, and it goes back to its list.
     while host.waiting.len() < room {
@@ -2815,25 +2812,14 @@ fn start_held_again_is_counted_once() -> Outcome {
     }
     host.registry.take_outbound().ok_or("a place made")?;
     let played = TickIndex(host.main.tick);
-    let mut pass = crate::boundary::ServicePass::start(
-        &host.registry,
-        crate::boundary::GlobalInput {
-            lent: &mut host.lent,
-            steps: &mut host.main.history,
-            tick: played,
-            waiting: &mut host.waiting,
-            ids: &mut host.main.commands.ids,
-            record: host.record.as_mut(),
-            deadline: t3dd_base::Nanos(u64::MAX),
-        },
-        false,
-    );
+    let (registry, input) = host.input(played, t3dd_base::Nanos(u64::MAX));
+    let mut pass = crate::boundary::ServicePass::start(registry, input, false);
     pass.restart_held();
     pass.count_left();
     assert_eq!(host.registry.held_starts.len(), 1, "held again");
     // A pass with the outbound queue full leaves it again: still counted once.
     host.lot();
     assert_eq!(host.registry.held_starts.len(), 1);
-    assert_eq!(by_room(&host.registry), 1);
+    assert_eq!(deferred_by_room(&host.registry), 1);
     Ok(())
 }
