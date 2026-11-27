@@ -2361,7 +2361,8 @@ fn ends_and_starts_left_two_passes_are_counted_once() -> Outcome {
     assert_eq!(host.late_lot().deferred_by_budget, 2);
     assert_eq!(host.late_lot().deferred_by_budget, 1);
     assert_eq!(deferred(&host.registry), 2);
-    // Three starts held for room, room made for all: the same.
+    // Three starts held for room, room made for all, then left by two passes past their
+    // deadline: counted once, under their first wait, for want of a place.
     let mut host = Prepared3::with(
         &settings_with(|values| values.outbound_capacity = 3),
         true,
@@ -2379,7 +2380,16 @@ fn ends_and_starts_left_two_passes_are_counted_once() -> Outcome {
     drain(&host.registry);
     assert_eq!(host.late_lot().deferred_by_budget, 2);
     assert_eq!(host.late_lot().deferred_by_budget, 1);
-    assert_eq!(deferred(&host.registry), 2);
+    assert_eq!(
+        (
+            deferred(&host.registry),
+            host.registry
+                .counters
+                .deferred_by_room
+                .load(core::sync::atomic::Ordering::Relaxed)
+        ),
+        (0, 3)
+    );
     Ok(())
 }
 

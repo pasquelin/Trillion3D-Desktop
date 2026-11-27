@@ -2186,6 +2186,9 @@ impl<'w> ServicePass<'w> {
         let registry = self.registry;
         for _ in 0..registry.held_starts.len() {
             if registry.outbound.is_full() {
+                // Left for want of a place for their `pending`.
+                self.refused_by_room = true;
+                self.leave(LEFT_HELD, registry.held_starts.len());
                 return;
             }
             if !self.may_begin() {
