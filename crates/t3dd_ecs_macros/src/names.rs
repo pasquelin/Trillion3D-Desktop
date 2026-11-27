@@ -58,6 +58,13 @@ pub(crate) fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
     Ok(())
 }
 
+/// Reads a key without value, refused twice, keeping where it is written.
+pub(crate) fn flag_at(slot: &mut Option<Span>, meta: &ParseNestedMeta) -> syn::Result<()> {
+    refuse_twice(slot, meta)?;
+    *slot = Some(meta.path.require_ident()?.span());
+    Ok(())
+}
+
 /// Whether every segment of `text`, the parts between its dots, follows the grammar of a
 /// segment. How many segments a stable name has at least is not counted here: the engine's own
 /// rule does, which the expansion asserts (`engine_check` with `__support::is_stable_name`),

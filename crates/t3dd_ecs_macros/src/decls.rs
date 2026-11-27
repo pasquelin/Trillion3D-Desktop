@@ -6,7 +6,7 @@ use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::DeriveInput;
 
-use crate::names::{flag, refuse_generics};
+use crate::names::{flag, flag_at, refuse_generics};
 
 /// `#[derive(Resource)]`: `#[resource(changes_every_step)]` declares a resource that changes
 /// at each step (the clock of the step); `#[resource(predicted)]`, one a client advances alone
@@ -24,11 +24,7 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
             if meta.path.is_ident("changes_every_step") {
                 flag(&mut every_step, &meta)
             } else if meta.path.is_ident("predicted") {
-                if predicted.is_some() {
-                    return Err(meta.error("this key is given twice"));
-                }
-                predicted = Some(meta.path.require_ident()?.span());
-                Ok(())
+                flag_at(&mut predicted, &meta)
             } else {
                 Err(meta.error("a resource takes `changes_every_step` and `predicted`"))
             }

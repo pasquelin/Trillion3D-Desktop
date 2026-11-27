@@ -8,7 +8,7 @@ use quote::{quote, quote_spanned};
 use syn::meta::ParseNestedMeta;
 use syn::{DeriveInput, LitStr};
 
-use crate::names::{flag, refuse_generics, refuse_twice};
+use crate::names::{flag, flag_at, refuse_generics, refuse_twice};
 use crate::same_bits;
 
 /// Fixed (format): the name of the attribute the derivation reads, which an author writes.
@@ -51,11 +51,10 @@ enum DestroyedKind {
     KeepDangling,
 }
 
-/// What `relation(…)` says.
-#[derive(Default)]
+/// What `relation(…)` says, both rules written.
 struct RelationAttrs {
-    targets: Option<TargetsKind>,
-    on_target_destroyed: Option<DestroyedKind>,
+    targets: TargetsKind,
+    on_target_destroyed: DestroyedKind,
     ordered: bool,
 }
 
@@ -75,28 +74,23 @@ struct Attrs {
     relation: Option<(RelationAttrs, Span)>,
 }
 
-/// Reads a key without value, refused twice, keeping where it is written.
-fn flag_at(slot: &mut Option<Span>, meta: &ParseNestedMeta) -> syn::Result<()> {
-    refuse_twice(slot, meta)?;
-    *slot = Some(meta.path.require_ident()?.span());
-    Ok(())
-}
-
 /// Reads `relation(targets = "…", on_target_destroyed = "…", ordered)`: the two rules are
 /// written, never guessed.
 fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
     let span = meta.path.require_ident()?.span();
-    let mut relation = RelationAttrs::default();
+    let mut targets = None;
+    let mut on_target_destroyed = None;
+    let mut ordered = false;
     meta.parse_nested_meta(|inner| {
         if inner.path.is_ident("targets") {
-            refuse_twice(&relation.targets, &inner)?;
-            relation.targets = Some(word(
+            refuse_twice(&targets, &inner)?;
+            targets = Some(word(
                 &inner,
                 &[("one", TargetsKind::One), ("many", TargetsKind::Many)],
             )?);
         } else if inner.path.is_ident("on_target_destroyed") {
-            refuse_twice(&relation.on_target_destroyed, &inner)?;
-            relation.on_target_destroyed = Some(word(
+            refuse_twice(&on_target_destroyed, &inner)?;
+            on_target_destroyed = Some(word(
                 &inner,
                 &[
                     ("remove", DestroyedKind::Remove),
@@ -105,19 +99,24 @@ fn relation(meta: &ParseNestedMeta) -> syn::Result<(RelationAttrs, Span)> {
                 ],
             )?);
         } else if inner.path.is_ident("ordered") {
-            flag(&mut relation.ordered, &inner)?;
+            flag(&mut ordered, &inner)?;
         } else {
             return Err(inner.error("a link takes `targets`, `on_target_destroyed` and `ordered`"));
         }
         Ok(())
     })?;
-    if relation.targets.is_none() || relation.on_target_destroyed.is_none() {
+    let (Some(targets), Some(on_target_destroyed)) = (targets, on_target_destroyed) else {
         return Err(syn::Error::new(
             span,
             "a link says its targets and its rule: `relation(targets = \"one\" | \"many\", \
              on_target_destroyed = \"remove\" | \"destroy_source\" | \"keep_dangling\")`",
         ));
-    }
+    };
+    let relation = RelationAttrs {
+        targets,
+        on_target_destroyed,
+        ordered,
+    };
     Ok((relation, span))
 }
 
@@ -302,13 +301,13 @@ impl Attrs {
 /// The constructor of the declaration of a link of `relation`, for the type `ty`.
 fn relation_decl(relation: &RelationAttrs, ty: &syn::Ident) -> TokenStream {
     let targets = match relation.targets {
-        Some(TargetsKind::Many) => quote!(::t3dd_ecs::RelationTargets::Many),
-        Some(TargetsKind::One) | None => quote!(::t3dd_ecs::RelationTargets::One),
+        TargetsKind::Many => quote!(::t3dd_ecs::RelationTargets::Many),
+        TargetsKind::One => quote!(::t3dd_ecs::RelationTargets::One),
     };
     let destroyed = match relation.on_target_destroyed {
-        Some(DestroyedKind::DestroySource) => quote!(::t3dd_ecs::OnTargetDestroyed::DestroySource),
-        Some(DestroyedKind::KeepDangling) => quote!(::t3dd_ecs::OnTargetDestroyed::KeepDangling),
-        Some(DestroyedKind::Remove) | None => quote!(::t3dd_ecs::OnTargetDestroyed::Remove),
+        DestroyedKind::DestroySource => quote!(::t3dd_ecs::OnTargetDestroyed::DestroySource),
+        DestroyedKind::KeepDangling => quote!(::t3dd_ecs::OnTargetDestroyed::KeepDangling),
+        DestroyedKind::Remove => quote!(::t3dd_ecs::OnTargetDestroyed::Remove),
     };
     if relation.ordered {
         quote!(.with_ordered_relation::<#ty>(#targets, #destroyed))
