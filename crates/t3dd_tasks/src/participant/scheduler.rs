@@ -1512,10 +1512,7 @@ fn workers_in_place(shared: &Shared) -> u32 {
 
 /// Whether `slot` holds a worker.
 fn holds_worker(slot: &ParticipantSlot) -> bool {
-    matches!(
-        slot.occupant(),
-        Occupant::FrameWorker | Occupant::ServiceWorker
-    )
+    slot.occupant().family().is_some()
 }
 
 impl Drop for Scheduler {
