@@ -153,9 +153,10 @@ fn schema_and_manual_origin(
             .ok_or("its annotation")
     };
     let manual = settings_manual(&catalog);
+    let head = format!("- `{name}`:");
     let note = manual
         .lines()
-        .find(|line| line.starts_with(&format!("- `{name}`:")))
+        .find(|line| line.starts_with(&head))
         .ok_or("its note in the manual")?;
     let (_, why) = note
         .split_once("Why this default: ")
