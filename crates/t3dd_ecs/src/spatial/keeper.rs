@@ -344,6 +344,7 @@ impl HierarchyKeeper {
                 Ask::Gone => self.forget(node),
                 Ask::Detach => self.forest.cut(node),
                 Ask::Repair => {}
+                Ask::Attach if get_bool(&self.forest.gone, node) => {}
                 Ask::Attach => {
                     if !self.attach(world, keys, node, entity) {
                         refused += 1;
@@ -453,7 +454,7 @@ impl HierarchyKeeper {
 
     /// Attaches `node` under the parent its link names; false when the link is refused: a
     /// parent that is not live, itself, one of its descendants, or a depth past what a node
-    /// can say.
+    /// can say. An entity without a link any more has nothing to attach.
     fn attach(
         &mut self,
         world: &World,
@@ -461,11 +462,13 @@ impl HierarchyKeeper {
         node: u32,
         entity: EntityHandle,
     ) -> bool {
+        // A link taken off later in the same application, or an entity gone since: nothing to
+        // attach, and nothing refused.
         let Some(link) = read_row::<ParentLink>(&world.cells, keys.parent, entity)
             .ok()
             .flatten()
         else {
-            return false;
+            return true;
         };
         let Some(parent) = self.forest.find(link.parent) else {
             return false;
