@@ -104,8 +104,14 @@ fn the_flat_layout_refuses_every_growth() -> Outcome {
         .err()
         .map(|full| (full.value, full.capacity_slots, full.code()));
     assert_eq!(full, Some((99, 32, codes::POOL_FULL)));
-    // Asked to grow by its owner, it still refuses: a flat pool never grows.
-    pool.set_limits(1000, PoolOverflow::GrowAndReport);
+    // Asked to grow by its owner, it refuses the limits and stays as it was: a flat pool
+    // never grows.
+    let before = pool.limits;
+    assert_eq!(
+        pool.set_limits(1000, PoolOverflow::GrowAndReport),
+        Err(PoolLimitsError::LayoutNeedsRefuse)
+    );
+    assert_eq!(pool.limits, before);
     assert!(pool.insert(100).is_err());
     assert_eq!(pool.stats().growths, 0);
     assert_eq!(pool.release_free_blocks(), 0);
@@ -243,6 +249,40 @@ fn limits_from_sizing() -> Outcome {
 }
 
 #[test]
+fn new_limits_are_refused_only_for_a_flat_pool_asked_to_grow() -> Outcome {
+    let account = declare_account("test.pool.set_limits")?;
+    let mut flat = Pool::<u32>::new(
+        account,
+        limits(PoolLayout::Flat, 16, 2, 2, PoolOverflow::Refuse),
+    )?;
+    let before = flat.limits;
+    // `grow_and_report` on a flat pool: refused, with its code, nothing written.
+    let refused = flat.set_limits(8, PoolOverflow::GrowAndReport);
+    assert_eq!(refused, Err(PoolLimitsError::LayoutNeedsRefuse));
+    assert_eq!(
+        refused.err().map(|refused| refused.code()),
+        Some(codes::POOL_LAYOUT_NEEDS_REFUSE)
+    );
+    assert_eq!(flat.limits, before);
+    // `refuse` on a flat pool: taken.
+    flat.set_limits(8, PoolOverflow::Refuse)?;
+    assert_eq!(flat.limits.overflow, PoolOverflow::Refuse);
+    assert_eq!(flat.limits.max_blocks, 8);
+    // A pool of blocks takes both.
+    let mut blocks = Pool::<u32>::new(
+        account,
+        limits(PoolLayout::Blocks, 16, 2, 2, PoolOverflow::Refuse),
+    )?;
+    blocks.set_limits(8, PoolOverflow::GrowAndReport)?;
+    assert_eq!(blocks.limits.overflow, PoolOverflow::GrowAndReport);
+    assert_eq!(blocks.limits.max_blocks, 8);
+    blocks.set_limits(4, PoolOverflow::Refuse)?;
+    assert_eq!(blocks.limits.overflow, PoolOverflow::Refuse);
+    assert_eq!(blocks.limits.max_blocks, 4);
+    Ok(())
+}
+
+#[test]
 fn a_ceiling_under_the_initial_blocks_is_refused_not_raised() -> Outcome {
     let sizing = PoolSizing {
         layout: PoolLayout::Blocks,
@@ -359,7 +399,7 @@ fn a_pool_that_turns_to_refuse_takes_its_blocks_back() -> Outcome {
         4 * 16 * (Pool::<u32>::slot_bytes() - 4)
     );
     assert_eq!(pool.capacity_slots(), 0);
-    pool.set_limits(4, PoolOverflow::Refuse);
+    pool.set_limits(4, PoolOverflow::Refuse)?;
     assert_eq!(pool.capacity_slots(), 64);
     assert_eq!(pool.stats().blocks_given_back, 0);
     for value in 0..64 {

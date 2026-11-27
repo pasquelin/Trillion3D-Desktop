@@ -583,6 +583,107 @@ mod tests {
         Ok(())
     }
 
+    /// One setting the watcher checks: its name, its range, read from its constants (or, for
+    /// the ceiling at rest, from the base interval of the values), and how to write it.
+    struct Checked {
+        setting: &'static str,
+        lowest: f64,
+        highest: f64,
+        zero_turns_off: bool,
+        whole: bool,
+        write: fn(&mut MemorySettingsValues, f64),
+    }
+
+    #[test]
+    fn each_setting_is_taken_at_its_bounds_and_refused_past_them() {
+        // The base interval at its default, the ceiling at rest at its highest: the range of
+        // one never hangs on the value given to the other.
+        let mut base = values();
+        base.pressure_idle_poll_max_ms = PRESSURE_IDLE_POLL_MAX_MS_HIGHEST;
+        let checked = [
+            Checked {
+                setting: "memory.pressure.poll_interval_ms",
+                lowest: f64::from(PRESSURE_POLL_INTERVAL_MS_LOWEST),
+                highest: f64::from(PRESSURE_POLL_INTERVAL_MS_HIGHEST),
+                zero_turns_off: true,
+                whole: true,
+                write: |values, value| values.pressure_poll_interval_ms = value as u32,
+            },
+            Checked {
+                setting: "memory.pressure.idle_poll_max_ms",
+                lowest: f64::from(base.pressure_poll_interval_ms),
+                highest: f64::from(PRESSURE_IDLE_POLL_MAX_MS_HIGHEST),
+                zero_turns_off: false,
+                whole: true,
+                write: |values, value| values.pressure_idle_poll_max_ms = value as u32,
+            },
+            Checked {
+                setting: "memory.pressure.idle_backoff_factor",
+                lowest: PRESSURE_IDLE_BACKOFF_FACTOR_LOWEST,
+                highest: PRESSURE_IDLE_BACKOFF_FACTOR_HIGHEST,
+                zero_turns_off: false,
+                whole: false,
+                write: |values, value| values.pressure_idle_backoff_factor = value,
+            },
+            Checked {
+                setting: "memory.pressure.psi_warning_percent",
+                lowest: PSI_WARNING_PERCENT_LOWEST,
+                highest: PSI_WARNING_PERCENT_HIGHEST,
+                zero_turns_off: false,
+                whole: false,
+                write: |values, value| values.pressure_psi_warning_percent = value,
+            },
+            Checked {
+                setting: "memory.pressure.psi_critical_percent",
+                lowest: PSI_CRITICAL_PERCENT_LOWEST,
+                highest: PSI_CRITICAL_PERCENT_HIGHEST,
+                zero_turns_off: false,
+                whole: false,
+                write: |values, value| values.pressure_psi_critical_percent = value,
+            },
+        ];
+        assert_eq!(check_pressure_settings(&base), Ok(()));
+        for case in checked {
+            // The value next to a bound, outside: one unit for a whole number, the next real
+            // for a real.
+            let (under, over) = if case.whole {
+                (case.lowest - 1.0, case.highest + 1.0)
+            } else {
+                (case.lowest.next_down(), case.highest.next_up())
+            };
+            for admitted in [case.lowest, case.highest] {
+                let mut given = base;
+                (case.write)(&mut given, admitted);
+                assert_eq!(
+                    check_pressure_settings(&given),
+                    Ok(()),
+                    "{} {admitted}",
+                    case.setting
+                );
+            }
+            for refused in [under, over] {
+                let mut given = base;
+                (case.write)(&mut given, refused);
+                assert_eq!(
+                    check_pressure_settings(&given),
+                    Err(PressureSettingRefused {
+                        setting: case.setting,
+                        value: refused,
+                        lowest: case.lowest,
+                        highest: case.highest,
+                        zero_turns_off: case.zero_turns_off,
+                    }),
+                    "{} {refused}",
+                    case.setting
+                );
+            }
+        }
+        // 0 turns the reading off: in the range of the base interval.
+        let mut off = base;
+        off.pressure_poll_interval_ms = 0;
+        assert_eq!(check_pressure_settings(&off), Ok(()));
+    }
+
     #[test]
     fn a_value_out_of_its_range_is_refused_with_the_range() -> Result<(), PressureSettingRefused> {
         // The defaults are in their ranges.
