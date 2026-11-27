@@ -520,3 +520,39 @@ fn a_leaf_attached_computes_no_whole_tree() -> Outcome {
     }
     Ok(())
 }
+
+/// A system compiled in one pass plays the form by depths in one task: the choice counts one
+/// worker and no wake, whatever the costs say of the workers. A tree of two hundred, ten
+/// leaves moved: with 64 workers and a wake of 1 ns, by depths would cost 200 / 64 + 2; on one
+/// worker it costs 200, more than 4 × 10 in series.
+#[test]
+fn the_form_counts_one_worker_until_the_passes() -> Outcome {
+    let mut world = world()?;
+    world.set_propagation_costs(PropagationCosts {
+        dirty_trees_ns: 4.0,
+        levels_ns: 1.0,
+        workers: 64,
+        wake_ns: 1.0,
+    })?;
+    let root = spawn(&mut world, placement([1.0; 3], 0.1, [1.0; 3]), None)?;
+    let mut tree = vec![root];
+    for at in 0..199 {
+        let leaf = placement([f64::from(at), 0.0, 0.0], 0.2, [1.0; 3]);
+        tree.push(spawn(&mut world, leaf, Some(root))?);
+    }
+    world.run(&PROPAGATE)?;
+    let before = world.hierarchy_status()?;
+    for (at, &leaf) in tree.iter().skip(1).take(10).enumerate() {
+        place(
+            &mut world,
+            leaf,
+            placement([at as f64, 3.0, 0.0], 0.3, [1.0; 3]),
+        )?;
+    }
+    world.run(&PROPAGATE)?;
+    let after = world.hierarchy_status()?;
+    assert_eq!(after.dirty_tree_runs - before.dirty_tree_runs, 1);
+    assert_eq!(after.level_runs, before.level_runs);
+    all_exact(&mut world, &tree)?;
+    Ok(())
+}

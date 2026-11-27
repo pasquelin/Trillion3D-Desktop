@@ -75,6 +75,21 @@ fn depth_cost(attached: u32, costs: &PropagationCosts, passes: u32) -> f64 {
         + f64::from(passes) * costs.wake_ns
 }
 
+/// The costs as the form by depths pays them when the system is compiled in `compiled`
+/// passes: in one pass, the form is one task, on one worker and without a wake
+/// (docs/design/ecs.md amendment 27 point 20 (c)).
+fn as_compiled(costs: PropagationCosts, compiled: u32) -> PropagationCosts {
+    if compiled > 1 {
+        costs
+    } else {
+        PropagationCosts {
+            workers: 1,
+            wake_ns: 0.0,
+            ..costs
+        }
+    }
+}
+
 /// What the blocks of a pass do past the chunks of entities alone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 enum PassWork {
@@ -289,7 +304,7 @@ fn decide(run: &Run<'_>, step: &mut StepWork, compiled: u32) -> Result<(), EcsEr
             rules.depth_passes
         };
         step.passes = most.min(deepest.saturating_add(1));
-        let costs = table.costs;
+        let costs = table.costs.map(|costs| as_compiled(costs, compiled));
         // The series loses once its nodes pass this count; never while no cost is known.
         let limit = costs.map_or(f64::INFINITY, |costs| {
             depth_cost(attached, &costs, step.passes)
