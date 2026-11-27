@@ -7,10 +7,13 @@
 //! of the main track (`apply_surface_writes` on `MAIN_TRACK`, no simulation) and the reads of
 //! node 2; S2 (`apply_global_writes`, the lent state presenting `SettingsService` and
 //! `SchedulerHandle`); `close_pass`, `give_back_version`, the changed sets put in force;
-//! `free_released`, `service_storage`; then the scheduler's side: its topics, its request of a
-//! rereading of the topology, the facts it gives back. The main track has a state of commands
-//! without entities (`ServiceOnlyWorld`), not a world of the ECS: a host without a simulation
-//! pays for no storage. A lot where nothing changes allocates nothing.
+//! `free_released`, `service_storage`; then the scheduler's side: its topics and the facts it
+//! gives back. Nothing else runs in a lot (docs/design/core.md amendment 25 point 16 (b)): the
+//! drain of the journal and the rereading of the topology and of the energy are tasks of the
+//! band `Service`, which a lot posts; the journal wakes the loop asleep when a record comes
+//! (its armed wake). No file is written on the path of a lot. The main track has a state of
+//! commands without entities (`ServiceOnlyWorld`), not a world of the ECS: a host without a
+//! simulation pays for no storage. A lot where nothing changes allocates nothing.
 
 mod world;
 
@@ -18,11 +21,14 @@ use core::any::{Any, TypeId};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::task::Wake;
 use std::thread::Thread;
 use std::time::Duration;
 
 use t3dd_alloc::{PressureWatcher, pressure};
-use t3dd_base::{IdSource, MonotonicClock, NS_PER_MS, NS_PER_US, NanoDuration, Nanos, TickIndex};
+use t3dd_base::{
+    IdSource, MonotonicClock, NS_PER_MS, NS_PER_US, NanoDuration, Nanos, Rate, TickIndex,
+};
 use t3dd_collections::SequencedRing;
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, CallRecordEntry, CallSource, Envelope, GlobalInput, MAIN_TRACK,
@@ -31,15 +37,23 @@ use t3dd_command::{
 };
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{FactSet, FactValue, SettingSetDecl, SettingsEntry};
-use t3dd_tasks::{Scheduler, SchedulerHandle, TaskEvents, ThrottleEvents};
-use t3dd_topology::{CpuTopology, read_energy_state};
+use t3dd_tasks::{
+    Band, Scheduler, SchedulerHandle, TaskContext, TaskEvents, TaskKind, TaskPayload, TaskTraits,
+    ThrottleEvents,
+};
+use t3dd_topology::{CpuTopology, EnergyState, read_energy_state, read_topology};
 
 pub use world::ServiceOnlyWorld;
 
-use crate::boot::facts::{ALLOWED, available_total, levels_of};
+use crate::boot::facts::{ALLOWED, energy_facts, topology_facts};
 use crate::host::HostState;
 use crate::settings::apply::{ChangedParts, SocleInForce, Targets};
-use crate::tasks::{EnergyFollower, SchedulerFacts};
+use crate::settings::boundary::BOUNDARY_READER;
+use crate::settings::command::{CommandPlaySettings, CommandSettings};
+use crate::settings::foundation::{ServiceOnlySettings, US_PER_SECOND};
+use crate::settings::memory::PRESSURE_READING_OFF;
+use crate::settings::{command_sets, memory_sets, resolved, task_sets};
+use crate::tasks::{EnergyFollower, SchedulerFacts, scheduler_config};
 
 /// Fixed (format): the number of the local source by which the service calls
 /// `setting.user.save`; the source of the agent of the server follows it.
@@ -80,6 +94,63 @@ impl LoopWaker {
     fn take(&self) -> bool {
         self.woken.swap(false, Ordering::AcqRel)
     }
+}
+
+/// The waker the journal holds: the loop's, shared, as the waker of a task of the standard
+/// library.
+pub struct JournalWaker(pub Arc<LoopWaker>);
+
+impl Wake for JournalWaker {
+    fn wake(self: Arc<Self>) {
+        self.0.wake();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.wake();
+    }
+}
+
+/// Whether a drain of the journal is posted and not ended: one at a time in the process, as the
+/// journal is one.
+static DRAIN_POSTED: AtomicBool = AtomicBool::new(false);
+
+/// The drain of the journal, a task of the band `Service`: the records of every ring moved to
+/// the history and the file. Records written while it drained are drained by it too, unless a
+/// lot posted a drain meanwhile.
+fn drain_journal(_context: &TaskContext<'_>, _payload: TaskPayload) {
+    loop {
+        let _drained = t3dd_journal::drain();
+        DRAIN_POSTED.store(false, Ordering::Release);
+        if !t3dd_journal::any_ring_pending() || DRAIN_POSTED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+    }
+}
+
+/// The task of the drain of the journal.
+static JOURNAL_DRAIN: TaskKind = TaskKind {
+    name: "engine.journal.drain",
+    run: drain_journal,
+};
+
+/// What a rereading of the topology gives back: the topology and the energy read, or why the
+/// topology could not be read.
+type Reread = Result<(CpuTopology, EnergyState), String>;
+
+/// Fixed (structure): one step a second, the longest lot `engine.service_only.lot_budget_us`
+/// admits, for a budget that gives no rate.
+const SLOWEST_LOT_RATE: Rate = Rate::whole(1);
+
+/// The rate of the steps of a lot of `us` microseconds: the step the budget of the boundary
+/// reads. A rate of one step a second when the budget gives no rate.
+pub fn lot_rate(us: u64) -> Rate {
+    u32::try_from(us)
+        .ok()
+        .and_then(|us| {
+            u32::try_from(US_PER_SECOND)
+                .ok()
+                .and_then(|per_second| Rate::new(per_second, us).ok())
+        })
+        .unwrap_or(SLOWEST_LOT_RATE)
 }
 
 /// The waker the registry holds: the loop's, shared.
@@ -180,7 +251,17 @@ pub struct ServiceOnlyLoop {
     pub(crate) flush: bool,
     /// Whether a lot applied a call or changed a set since the last reading of the pressure.
     pub(crate) active_since_poll: bool,
+    /// The rereading of the topology posted and not taken yet.
+    pub(crate) reread: Option<Arc<OnceLock<Reread>>>,
+    /// Whether the scheduler refused a drain of the journal since the last wake: no lot is run
+    /// for the journal until the next one.
+    pub(crate) drain_refused: bool,
 }
+
+/// Fixed (structure): a lot that applied no call.
+const NO_CALL: u32 = 0;
+/// Fixed (structure): the reads of a boundary are played from the first.
+const FIRST_READ: u32 = 0;
 
 /// A duration of microseconds as nanoseconds.
 fn micros(us: u64) -> NanoDuration {
@@ -195,6 +276,8 @@ impl ServiceOnlyLoop {
 
     /// One lot. Nothing allocates when nothing changes.
     pub fn lot(&mut self) -> LotReport {
+        // A batch again: the journal no longer wakes the loop, which drains at its lots.
+        t3dd_journal::disarm_idle_wake();
         let now = self.clock.now();
         let deadline = Nanos(now.0.saturating_add(self.lot_budget.0));
         let service = &mut self.lent.service;
@@ -214,7 +297,12 @@ impl ServiceOnlyLoop {
                 commands: &mut self.main,
             },
         );
-        let _reads = play_boundary_reads(&self.commands, &self.world, 0..boundary.reads, deadline);
+        let _reads = play_boundary_reads(
+            &self.commands,
+            &self.world,
+            FIRST_READ..boundary.reads,
+            deadline,
+        );
         let global = apply_global_writes(
             &self.commands,
             GlobalInput {
@@ -239,18 +327,15 @@ impl ServiceOnlyLoop {
         self.lent.service.free_released();
         let _woken = self.commands.service_storage();
         let applied = boundary.applied.saturating_add(global.applied);
-        self.active_since_poll |= changed || applied != u32::MIN;
+        self.active_since_poll |= changed || applied != NO_CALL;
         self.serve_scheduler();
-        // The journal is a task of the service: its rings drained when they hold records.
-        if t3dd_journal::any_ring_pending() {
-            let _drained = t3dd_journal::drain();
-        }
+        self.post_journal_drain();
         self.state.lots.fetch_add(1, Ordering::Relaxed);
         LotReport { changed, applied }
     }
 
-    /// The sets a pass changed, put in force: the foundation, the scheduler, the sets of the
-    /// program followed. Off any frame.
+    /// The sets a pass changed, put in force: the foundation, the scheduler, the loop's own
+    /// settings, the sets of the program followed. Off any frame.
     fn put_changes_in_force(&mut self) {
         self.state.changed_lots.fetch_add(1, Ordering::Relaxed);
         let registry = self.lent.service.registry();
@@ -266,9 +351,8 @@ impl ServiceOnlyLoop {
                 follower(values);
             }
         }
-        if parts.any() {
-            // A refusal of the scheduler keeps it as it ran; the registry checked the values.
-            let _kept = self.socle.apply_changed(
+        if parts.any()
+            && let Err(refused) = self.socle.apply_changed(
                 registry,
                 Targets {
                     commands: &self.commands,
@@ -278,12 +362,44 @@ impl ServiceOnlyLoop {
                     resolution_ns: self.resolution_ns,
                 },
                 parts,
+            )
+        {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the scheduler kept its configuration: {}",
+                refused.to_string()
             );
+        }
+        if parts.service_loop {
+            self.follow_loop_settings();
+        }
+        if parts.pressure {
+            let interval = self
+                .socle
+                .memory_values(self.lent.service.registry())
+                .pressure_poll_interval_ms;
+            self.next_pressure = (interval != PRESSURE_READING_OFF).then(|| self.clock.now());
+        }
+    }
+
+    /// The loop's own settings, read again after a change: the budget of a lot, the budget of
+    /// the boundary and the bounds of the main track.
+    fn follow_loop_settings(&mut self) {
+        let registry = self.lent.service.registry();
+        let own = resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL);
+        self.lot_budget = micros(own.lot_budget_us);
+        if let (Some(budget), Some(play)) = (
+            registry.current(CommandSettings::DECL, None),
+            registry.current(CommandPlaySettings::DECL, None),
+        ) {
+            (self.budget, self.play) =
+                (BOUNDARY_READER.read)(budget, play, lot_rate(own.lot_budget_us));
         }
     }
 
     /// The scheduler's side of a lot: its topics, the facts it gives back, a rereading of the
-    /// topology asked, the reading of the pressure when due.
+    /// topology asked or ended, the reading of the pressure when due.
     fn serve_scheduler(&mut self) {
         let reading = self.scheduler.throttle_reading();
         let _told = self.throttle.observe(&self.commands, &reading);
@@ -292,7 +408,10 @@ impl ServiceOnlyLoop {
         self.energy
             .follow(&self.scheduler, self.lent.service.registry().facts());
         if self.scheduler.take_reread_request() {
-            self.reread_topology();
+            self.post_reread();
+        }
+        if self.reread_ended() {
+            self.take_reread();
         }
         if self
             .next_pressure
@@ -310,36 +429,112 @@ impl ServiceOnlyLoop {
         }
     }
 
-    /// Reads the topology and the energy again, as `task.topology.reread` asks: the facts that
-    /// changed go to the registry, the scheduler takes the new topology.
-    fn reread_topology(&mut self) {
-        let ratio = crate::settings::task_sets(self.lent.service.registry())
+    /// Posts the drain of the journal when its rings hold records and no drain is on its way.
+    fn post_journal_drain(&mut self) {
+        if !t3dd_journal::any_ring_pending() || DRAIN_POSTED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        if self
+            .scheduler
+            .spawn_fixed(&JOURNAL_DRAIN, TaskPayload::default(), Band::Service)
+            .is_err()
+        {
+            // Said by nobody: a record of the journal would wait for the same drain. The next
+            // wake tries again.
+            DRAIN_POSTED.store(false, Ordering::Release);
+            self.drain_refused = true;
+        }
+    }
+
+    /// Posts the rereading of the topology and of the energy that `task.topology.reread`
+    /// asked, as a task of the band `Service` that blocks in the system: it gives back what it
+    /// read, and wakes the loop.
+    fn post_reread(&mut self) {
+        if self.reread.is_some() {
+            return;
+        }
+        let slot = Arc::new(OnceLock::new());
+        let (filled, waker) = (Arc::clone(&slot), Arc::clone(&self.waker));
+        let (line, page) = (self.topology.line_bytes(), self.topology.page_bytes());
+        let ratio = task_sets(self.lent.service.registry())
             .topology
             .same_level_ratio;
-        if let Ok(topology) = t3dd_topology::read_topology(
-            self.topology.line_bytes(),
-            self.topology.page_bytes(),
-            ratio,
-        ) {
-            let facts = self.pending_facts.get_or_insert_with(FactSet::new);
-            facts.set(crate::boot::facts::LEVELS, levels_of(&topology));
-            facts.set(
-                "cpu.allowed_units",
-                FactValue::Unsigned(available_total(&topology)),
-            );
-            facts.set(
-                "cpu.available_total",
-                FactValue::Unsigned(available_total(&topology)),
-            );
-            crate::boot::facts::energy_facts(facts, &read_energy_state());
-            let config = crate::tasks::scheduler_config(
-                self.lent.service.registry(),
-                &crate::settings::memory_sets(self.lent.service.registry()),
-                &crate::settings::command_sets(self.lent.service.registry()),
-                self.resolution_ns,
-            );
-            let _kept = self.scheduler.apply(&config, &topology);
-            self.topology = topology;
+        let posted = self.scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits {
+                blocking: true,
+                ..TaskTraits::default()
+            },
+            Box::new(move |_context| {
+                let read = read_topology(line, page, ratio)
+                    .map(|topology| (topology, read_energy_state()))
+                    .map_err(|refused| refused.to_string());
+                let _first = filled.set(read);
+                // Given back before the wake: the loop finds the result its own.
+                drop(filled);
+                waker.wake();
+            }),
+        );
+        match posted {
+            Ok(_) => self.reread = Some(slot),
+            Err(refused) => t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the rereading of the topology was not posted: {}",
+                refused.to_string()
+            ),
+        }
+    }
+
+    /// Whether the rereading posted has ended.
+    fn reread_ended(&self) -> bool {
+        self.reread
+            .as_ref()
+            .is_some_and(|slot| slot.get().is_some())
+    }
+
+    /// Takes what the rereading read: the facts that changed go to the registry, the scheduler
+    /// takes the new topology. A topology that could not be read is said, and the old one kept.
+    fn take_reread(&mut self) {
+        let Some(slot) = self.reread.take() else {
+            return;
+        };
+        let read = match Arc::try_unwrap(slot) {
+            Ok(lock) => lock.into_inner(),
+            Err(still_held) => {
+                self.reread = Some(still_held);
+                return;
+            }
+        };
+        match read {
+            Some(Ok((topology, energy))) => {
+                let facts = self.pending_facts.get_or_insert_with(FactSet::new);
+                topology_facts(facts, &topology);
+                energy_facts(facts, &energy);
+                let registry = self.lent.service.registry();
+                let config = scheduler_config(
+                    registry,
+                    &memory_sets(registry),
+                    &command_sets(registry),
+                    self.resolution_ns,
+                );
+                if let Err(refused) = self.scheduler.apply(&config, &topology) {
+                    t3dd_journal::journal!(
+                        warn,
+                        "engine",
+                        "the scheduler kept its topology: {}",
+                        refused.to_string()
+                    );
+                }
+                self.topology = topology;
+            }
+            Some(Err(why)) => t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the topology could not be read again, the one read before is kept: {}",
+                why
+            ),
+            None => {}
         }
     }
 
@@ -380,12 +575,19 @@ impl ServiceOnlyLoop {
     }
 
     /// Whether work waits that a lot would serve now: a wake, the registry's global work, a
-    /// due past, facts to push.
-    fn has_work(&self) -> bool {
-        self.waker.take()
-            || self.commands.global_work()
+    /// due past, facts to push, a rereading ended, records of the journal no drain takes.
+    fn has_work(&mut self) -> bool {
+        if self.waker.take() {
+            self.drain_refused = false;
+            return true;
+        }
+        self.commands.global_work()
             || self.pending_facts.is_some()
+            || self.reread_ended()
             || self.next_due().is_some_and(|due| due <= self.clock.now())
+            || (!self.drain_refused
+                && t3dd_journal::any_ring_pending()
+                && !DRAIN_POSTED.load(Ordering::Acquire))
     }
 
     /// Runs lots until `done` holds after a lot, asleep between two when no work waits: the
@@ -400,6 +602,12 @@ impl ServiceOnlyLoop {
             while !self.has_work() {
                 if done(self) {
                     return;
+                }
+                // Asleep, the loop is woken by the journal's first record; asked once more
+                // after the arming, a record written meanwhile is never missed.
+                t3dd_journal::arm_idle_wake();
+                if self.has_work() {
+                    break;
                 }
                 self.state.sleeps.fetch_add(1, Ordering::Relaxed);
                 match self.next_due() {
@@ -439,8 +647,18 @@ impl ServiceOnlyLoop {
         (self.budget, self.play)
     }
 
-    /// The step a lot's budget stands for, in microseconds.
+    /// The duration of a lot of `us` microseconds.
     pub fn lot_budget_us(us: u64) -> NanoDuration {
         micros(us)
+    }
+
+    /// The lots the loop ran so far.
+    pub fn lots_run(&self) -> u64 {
+        self.state.lots()
+    }
+
+    /// When the pressure is read next; `None` when its reading is off.
+    pub fn next_pressure_reading(&self) -> Option<Nanos> {
+        self.next_pressure
     }
 }

@@ -37,27 +37,13 @@ pub fn clock_resolution(clock: &MonotonicClock) -> u64 {
     (second - first).min(third - second)
 }
 
-/// The class of the device, from the system of the build: the most cautious of the classes
-/// the system admits, where it admits two (a phone rather than a tablet; a desktop and a
-/// laptop share their rules); absent where the system admits none of the classes.
-pub fn device_class() -> Option<DeviceClass> {
-    if cfg!(target_family = "wasm") {
-        Some(DeviceClass::Browser)
-    } else if cfg!(any(target_os = "ios", target_os = "android")) {
-        Some(DeviceClass::Phone)
-    } else if cfg!(any(
-        target_os = "macos",
-        target_os = "windows",
-        target_os = "linux",
-        target_os = "freebsd",
-        target_os = "netbsd",
-        target_os = "openbsd"
-    )) {
-        Some(DeviceClass::Desktop)
-    } else {
-        None
-    }
-}
+/// The class of the device: no system gives a reading of it yet (the battery is read with the
+/// modules of the host), so every host takes `desktop`, and the start says so in the journal.
+pub const UNREAD_DEVICE_CLASS: DeviceClass = DeviceClass::Desktop;
+
+/// Fixed (structure): the units other hosts of the machine occupy, as the facade knows them at
+/// the start: none, until a host shares its machine with another.
+const UNITS_OCCUPIED_AT_START: u32 = 0;
 
 /// A count as a fact.
 fn count(value: impl Into<u64>) -> FactValue {
@@ -71,7 +57,7 @@ fn folder(path: Option<&std::path::Path>) -> FactValue {
 }
 
 /// The levels of `topology` as the fact `cpu.levels`.
-pub fn levels_of(topology: &CpuTopology) -> FactValue {
+fn levels_of(topology: &CpuTopology) -> FactValue {
     let levels: Vec<CpuLevel> = topology
         .levels()
         .iter()
@@ -90,12 +76,21 @@ pub fn levels_of(topology: &CpuTopology) -> FactValue {
 }
 
 /// The units the process may use on every level of `topology`.
-pub fn available_total(topology: &CpuTopology) -> u64 {
+fn available_total(topology: &CpuTopology) -> u64 {
     topology
         .levels()
         .iter()
         .map(|level| u64::from(level.units_permitted))
         .sum()
+}
+
+/// The facts `topology` gives: its levels, and the units the process may use on them. One
+/// function for the start, a topology given, and every rereading.
+pub fn topology_facts(facts: &mut FactSet, topology: &CpuTopology) {
+    let units = count(available_total(topology));
+    facts.set(LEVELS, levels_of(topology));
+    facts.set("cpu.allowed_units", units.clone());
+    facts.set("cpu.available_total", units);
 }
 
 /// What the host is, as facts.
@@ -138,16 +133,13 @@ pub fn machine_facts(
         .with("os.user_data_dir", folder(folders.data.as_deref()))
         .with("os.user_cache_dir", folder(folders.cache.as_deref()))
         .with("os.user_runtime_dir", folder(folders.runtime.as_deref()))
-        .with(LEVELS, levels_of(topology))
-        .with("cpu.allowed_units", count(available_total(topology)))
         .with(
             "cpu.quota",
             topology.quota().map_or(FactValue::Absent, |quota| {
                 FactValue::Float(quota.processors())
             }),
         )
-        .with("cpu.available_total", count(available_total(topology)))
-        .with("cpu.occupied_units", count(0_u32))
+        .with("cpu.occupied_units", count(UNITS_OCCUPIED_AT_START))
         .with(
             "cpu.cache_line_bytes",
             memory.cache_line_bytes.map_or(FactValue::Absent, count),
@@ -178,10 +170,9 @@ pub fn machine_facts(
         )
         .with(
             "device.class",
-            device_class().map_or(FactValue::Absent, |class| {
-                FactValue::Text(Box::from(class.as_str()))
-            }),
+            FactValue::Text(Box::from(UNREAD_DEVICE_CLASS.as_str())),
         );
+    topology_facts(&mut facts, topology);
     energy_facts(&mut facts, energy);
     facts
 }

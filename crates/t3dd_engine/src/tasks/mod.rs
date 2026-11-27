@@ -70,7 +70,18 @@ pub fn topology_after_freeze(
     if ratio == FIRST_SAME_LEVEL_RATIO {
         return None;
     }
-    read_topology(line_bytes, page_bytes, ratio).ok()
+    match read_topology(line_bytes, page_bytes, ratio) {
+        Ok(topology) => Some(topology),
+        Err(refused) => {
+            t3dd_journal::journal!(
+                warn,
+                "engine",
+                "the topology could not be read again on task.topology.same_level_ratio, the first reading is kept: {}",
+                refused.to_string()
+            );
+            None
+        }
+    }
 }
 
 /// The facts the scheduler gives back to the registry: written only when they change.

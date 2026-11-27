@@ -11,10 +11,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use t3dd_base::{HostKind, HostProfile, NS_PER_US, NanoDuration};
 use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, Grants, Status};
+use t3dd_engine::settings::FRAME_SETS;
 use t3dd_engine::settings::boundary::BOUNDARY_READER;
+use t3dd_engine::settings::build::BUILD_SETS;
+use t3dd_engine::settings::command::COMMAND_SETS;
 use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings};
+use t3dd_engine::settings::foundation::FOUNDATION_SETS;
 use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
-use t3dd_engine::settings::{FRAME_SETS, command_core_sets, engine_core_sets};
+use t3dd_engine::settings::memory::MEMORY_SETS;
 use t3dd_engine::{BootStep, HostLaunch, RunningHost, ServiceOnlyLoop, start};
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
@@ -222,10 +226,8 @@ fn boot_order_holds() {
     let project = Project::new(None);
     let host = project.launch(&[], &[]);
     let steps = host.boot_steps();
-    let rank = |step: BootStep| match steps.iter().position(|held| *held == step) {
-        Some(rank) => rank,
-        None => panic!("{step:?} is a step of the start: {steps:?}"),
-    };
+    // The clocks before any thread, the freeze before the scheduler, the values of layer 0
+    // before the scheduler, those of the commands after the freeze of their registry.
     let order = [
         BootStep::Clocks,
         BootStep::HashSeed,
@@ -233,18 +235,24 @@ fn boot_order_holds() {
         BootStep::SetsInscribed,
         BootStep::FilesRead,
         BootStep::SettingsFrozen,
+        BootStep::CatalogFrozen,
+        BootStep::LayerZeroApplied,
         BootStep::SchedulerStarted,
         BootStep::CommandsFrozen,
-        BootStep::SocleApplied,
+        BootStep::ServiceBuilt,
+        BootStep::CommandValuesApplied,
     ];
-    for pair in order.windows(2) {
-        assert!(rank(pair[0]) < rank(pair[1]), "{pair:?} in {steps:?}");
-    }
-    let reads = steps
-        .iter()
-        .filter(|step| **step == BootStep::FactsRead)
-        .count();
-    assert_eq!(reads, 1, "the facts are read once: {steps:?}");
+    assert_eq!(steps, order, "every step marked once, in its order");
+    let once = t3dd_engine::MachineReads {
+        memory: 1,
+        topology: 1,
+        energy: 1,
+    };
+    assert_eq!(
+        host.machine_reads(),
+        once,
+        "each fact of the machine read once"
+    );
 }
 
 #[test]
@@ -253,16 +261,23 @@ fn every_declared_set_inscribed_once() {
     let project = Project::new(None);
     let host = project.launch(&[], &PROBE_SETS);
     let registry = host.settings();
-    let sets: Vec<&'static SettingSetDecl> = engine_core_sets()
-        .chain(command_core_sets())
-        .chain(FRAME_SETS.iter().copied())
-        .chain(t3dd_ecs::settings::EcsSettings::SETS.iter().copied())
-        .chain(PROBE_SETS)
-        .chain([
-            t3dd_settings::commands::FileSettings::DECL,
-            t3dd_tasks::TaskSettings::DECL,
-        ])
-        .collect();
+    let sets: Vec<&'static SettingSetDecl> = [
+        MEMORY_SETS,
+        FOUNDATION_SETS,
+        BUILD_SETS,
+        COMMAND_SETS,
+        FRAME_SETS,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .chain(t3dd_ecs::settings::EcsSettings::SETS.iter().copied())
+    .chain(PROBE_SETS)
+    .chain([
+        t3dd_settings::commands::FileSettings::DECL,
+        t3dd_tasks::TaskSettings::DECL,
+    ])
+    .collect();
     for set in sets {
         assert!(
             registry.current(set, None).is_some(),
@@ -355,8 +370,13 @@ fn socle_settings_take_effect_at_the_next_lot() {
     let path = format!("{:?}", file.display().to_string());
     assert_eq!(set(&mut host, "journal.file", &path).status, Status::Done);
     t3dd_journal::journal!(warn, "engine", "a record of the test");
-    let _drained = t3dd_journal::drain();
-    assert!(file.exists(), "the journal writes its file");
+    // Drained by a task of the service the next lot posts.
+    let written = (0..SETTLE_LOTS * SETTLE_LOTS).any(|_| {
+        host.service_loop().lot();
+        std::thread::yield_now();
+        file.exists()
+    });
+    assert!(written, "the journal writes its file");
     assert_eq!(set(&mut host, "journal.file", "\"\"").status, Status::Done);
     // Commands: the page of a list.
     let written = set(&mut host, "command.list_limit", "1");
@@ -534,20 +554,68 @@ fn wait_for(fact: impl Fn() -> bool) {
 fn service_only_lot_allocates_nothing_when_nothing_changes() {
     let _alone = alone();
     let project = Project::new(None);
-    let mut host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
-    // The first lots take what they keep.
-    for _ in 0..SETTLE_LOTS / SETTLE_LOTS.ilog2() as usize {
-        host.service_loop().lot();
-    }
+    // The pressure read at its shortest interval, which does not grow at rest: the lot that
+    // runs at rest is the one of its due.
+    let mut host = project.launch(
+        &[
+            "--set",
+            "memory.pressure.poll_interval_ms=50",
+            "--set",
+            "memory.pressure.idle_poll_max_ms=50",
+        ],
+        &[],
+    );
     let lot = host.service_loop();
-    let counted = allocation_counter::measure(|| {
+    // The first rounds take what they keep: the readings, the drains of the journal.
+    let warm = lot.lots_run() + SETTLE_ROUNDS;
+    lot.run_until(&|lot| lot.lots_run() >= warm);
+    // A lot where nothing changes, between two readings.
+    let between = allocation_counter::measure(|| {
         lot.lot();
     });
     assert_eq!(
-        counted.count_total, 0,
+        between.count_total, 0,
         "a lot where nothing changes allocates nothing"
     );
+    // A whole round of the loop at rest: a lot, the sleep until the due of the pressure, the
+    // lot of the due, nothing changed. The reading of the system is the allocator's own: the
+    // round adds nothing to it.
+    let reading = probe_allocations();
+    let due = lot.next_pressure_reading();
+    let round = allocation_counter::measure(|| {
+        lot.run_until(&|lot| lot.next_pressure_reading() != due);
+    });
+    assert_eq!(
+        round.count_total, reading,
+        "a round of the loop where nothing changes allocates nothing but the reading of the system"
+    );
 }
+
+/// The allocations one reading of the pressure of the system makes, in the allocator.
+fn probe_allocations() -> u64 {
+    let memory =
+        t3dd_alloc::read_machine_memory_facts(t3dd_alloc::settings::DEFAULT_UNREAD_TOTAL_BYTES);
+    let values = t3dd_alloc::MemorySettingsValues::with_rules(&t3dd_alloc::MemoryRuleFacts {
+        page_bytes: memory.page_bytes,
+        allowed_bytes: memory.allowed_bytes,
+        device_class: t3dd_alloc::DeviceClass::Desktop,
+        os: std::env::consts::OS,
+    });
+    let mut watcher =
+        match t3dd_alloc::PressureWatcher::new(&values, memory.total_bytes, memory.allowed_bytes) {
+            Ok(watcher) => watcher,
+            Err(refused) => panic!("the watcher of the pressure is made: {refused}"),
+        };
+    let _first = watcher.poll(true);
+    allocation_counter::measure(|| {
+        let _read = watcher.poll(true);
+    })
+    .count_total
+}
+
+/// Rounds of the loop a test lets pass before it measures: the readings and the drains of
+/// the start are over.
+const SETTLE_ROUNDS: u64 = 8;
 
 #[test]
 fn service_only_lot_budget_follows_its_setting() {
@@ -569,6 +637,28 @@ fn service_only_lot_budget_follows_its_setting() {
     let lot = host.service_loop();
     assert_eq!(lot.lot_budget(), NanoDuration(budget_us * NS_PER_US));
     assert_eq!(lot.boundary().0.step_ns, budget_us * NS_PER_US);
+}
+
+#[test]
+fn service_only_settings_follow_a_write() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
+    assert_eq!(host.service_loop().next_pressure_reading(), None);
+    let budget_us = 500_u64;
+    let written = set(
+        &mut host,
+        "engine.service_only.lot_budget_us",
+        &budget_us.to_string(),
+    );
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let lot = host.service_loop();
+    assert_eq!(lot.lot_budget(), NanoDuration(budget_us * NS_PER_US));
+    assert_eq!(lot.boundary().0.step_ns, budget_us * NS_PER_US);
+    // The reading of the pressure, turned on in a run, is due again.
+    let written = set(&mut host, "memory.pressure.poll_interval_ms", "100");
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    assert!(host.service_loop().next_pressure_reading().is_some());
 }
 
 #[test]

@@ -12,9 +12,11 @@ use t3dd_settings::{SettingSetDecl, SettingsRegistry};
 use t3dd_tasks::Scheduler;
 use t3dd_topology::CpuTopology;
 
-use crate::settings::command::changed_fields;
-use crate::settings::foundation::{JournalSettings, NameSettings, apply_channel_levels};
-use crate::settings::memory::MEMORY_SETS;
+use crate::settings::command::{CommandPlaySettings, CommandSettings, JobSettings, changed_fields};
+use crate::settings::foundation::{
+    JournalSettings, NameSettings, ServiceOnlySettings, apply_channel_levels,
+};
+use crate::settings::memory::{MEMORY_SETS, MemoryArenaSettings, MemoryPressureSettings};
 use crate::settings::{
     command_core_sets, command_sets, foundation, is_one_of, memory_sets, resolved,
 };
@@ -31,8 +33,15 @@ pub struct ChangedParts {
     pub name: bool,
     /// A set of `t3dd_command`.
     pub command: bool,
-    /// A set `task.*`.
-    pub task: bool,
+    /// A set the configuration of the scheduler reads: `task.*`, `memory.arena.*` (the policy
+    /// of its arenas), `job.*` (its places for the jobs of the commands).
+    pub scheduler: bool,
+    /// A set the service loop reads itself: `engine.service_only.*`, `command.*` and
+    /// `command.play.*` (the budget of a lot and of its boundary, the bounds of its main
+    /// track).
+    pub service_loop: bool,
+    /// `memory.pressure.*`: when the loop reads the pressure.
+    pub pressure: bool,
 }
 
 impl ChangedParts {
@@ -42,29 +51,41 @@ impl ChangedParts {
         journal: true,
         name: true,
         command: true,
-        task: true,
+        scheduler: true,
+        service_loop: true,
+        pressure: true,
     };
 
-    /// Marks the part `set` feeds.
+    /// Marks the parts `set` feeds.
     pub fn mark(&mut self, set: &'static SettingSetDecl) {
+        let is = |held: &'static SettingSetDecl| core::ptr::eq(held, set);
         if is_one_of(set, MEMORY_SETS) {
             self.memory = true;
-        } else if core::ptr::eq(set, JournalSettings::DECL) {
+            self.scheduler |= is(MemoryArenaSettings::DECL);
+            self.pressure |= is(MemoryPressureSettings::DECL);
+        } else if is(JournalSettings::DECL) {
             self.journal = true;
-        } else if core::ptr::eq(set, NameSettings::DECL) {
+        } else if is(NameSettings::DECL) {
             self.name = true;
-        } else if command_core_sets().any(|held| core::ptr::eq(held, set)) {
+        } else if is(ServiceOnlySettings::DECL) {
+            self.service_loop = true;
+        } else if command_core_sets().any(is) {
             self.command = true;
-        } else if set.domain == t3dd_tasks::TASK_MODULE.0 || set.domain.starts_with("task.") {
-            self.task = true;
+            self.scheduler |= is(JobSettings::DECL);
+            self.service_loop |= is(CommandSettings::DECL) || is(CommandPlaySettings::DECL);
+        } else if set.domain == t3dd_tasks::TASK_MODULE.0 || set.domain.starts_with(TASK_DOMAINS) {
+            self.scheduler = true;
         }
     }
 
-    /// Whether a part changed.
+    /// Whether a part the foundation puts in force changed.
     pub fn any(self) -> bool {
-        self.memory || self.journal || self.name || self.command || self.task
+        self.memory || self.journal || self.name || self.command || self.scheduler
     }
 }
+
+/// The start of the domains of the sets of the scheduler under `task`.
+const TASK_DOMAINS: &str = "task.";
 
 /// What the values of a version are put in force on, past the crates of layer 0.
 pub struct Targets<'a> {
@@ -158,7 +179,7 @@ impl SocleInForce {
         if parts.command {
             self.apply_commands(registry, targets.commands);
         }
-        if parts.task || parts.memory || parts.command {
+        if parts.scheduler {
             let memory = memory_sets(registry);
             let config = scheduler_config(
                 registry,

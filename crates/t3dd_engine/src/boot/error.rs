@@ -49,20 +49,6 @@ error_code!(
     pub COMBINATION_REFUSED = "engine.combination_refused"
 );
 
-/// The codes the start of a host may answer, for the list of the errors of the engine.
-pub const START_CODES: &[&t3dd_base::ErrorCode] = &[
-    &ARGUMENT_INVALID,
-    &KEY_DECLARED_TWICE,
-    &DECLARATION_REFUSED,
-    &PROJECT_UNREADABLE,
-    &FILE_REFUSED,
-    &FACT_INVALID,
-    &FREEZE_REFUSED,
-    &MEMORY_TOO_SMALL,
-    &SCHEDULER_REFUSED,
-    &COMBINATION_REFUSED,
-];
-
 /// The template of a refusal of the start: its text is made, its hint says what to do.
 macro_rules! refusal {
     ($name:ident, $hint:literal) => {
@@ -130,7 +116,7 @@ pub fn declaration(set: &str, refusal: &SettingsError) -> EngineError {
 }
 
 /// The folder of the project unreadable.
-pub fn project(path: &str, why: &std::io::Error) -> EngineError {
+pub fn project(path: &str, why: &str) -> EngineError {
     refused(
         PROJECT_UNREADABLE,
         &PROJECT,

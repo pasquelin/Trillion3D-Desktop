@@ -4,7 +4,7 @@
 //! declare them, the sets `setting.*`, `task.*`, `ecs.*`, `frame.*` and those the program of
 //! a host passes. A key inscribed twice stops the start, both sets named.
 
-pub mod apply;
+pub(crate) mod apply;
 pub mod boundary;
 pub mod build;
 pub mod command;
@@ -40,8 +40,8 @@ use self::command::{
     HistorySettings, JobSettings, PersistSettings, ScriptSettings, SessionSettings,
 };
 use self::foundation::{
-    EngineSettings, FOUNDATION_SETS, IdSettings, JOURNAL_CHANNELS, JournalSettings, NameSettings,
-    ServiceOnlySettings, journal_channel_keys,
+    FOUNDATION_SETS, IdSettings, JOURNAL_CHANNELS, JournalSettings, ServiceOnlySettings,
+    journal_channel_keys,
 };
 use self::memory::{
     MEMORY_SETS, MemoryAllocatorSettings, MemoryArenaSettings, MemoryBlockSettings,
@@ -51,7 +51,7 @@ use self::memory::{
 use crate::boot::error::{self, EngineError};
 
 /// The module the facade declares its two sets for: the foundation.
-pub const FACADE_MODULE: ModuleName = ModuleName("engine");
+pub(crate) const FACADE_MODULE: ModuleName = ModuleName("engine");
 
 /// The module of the world, whose sets the facade inscribes.
 const ECS_MODULE: ModuleName = ModuleName("ecs");
@@ -75,7 +75,7 @@ pub const FRAME_SETS: &[&SettingSetDecl] = &[
 ];
 
 /// The sets `EngineCoreSettings` gathers: the crates of layer 0 and the engine.
-pub fn engine_core_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
+pub(crate) fn engine_core_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
     MEMORY_SETS
         .iter()
         .chain(FOUNDATION_SETS)
@@ -84,7 +84,7 @@ pub fn engine_core_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
 }
 
 /// The sets `CommandCoreSettings` gathers.
-pub fn command_core_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
+pub(crate) fn command_core_sets() -> impl Iterator<Item = &'static SettingSetDecl> {
     COMMAND_SETS.iter().copied()
 }
 
@@ -121,7 +121,7 @@ fn inscribe(
 /// the scheduler first, as their crates declare them; the two of the facade; the world, the
 /// conductor; the sets the program passes (`host_sets`). The keys of `journal.level.*` are the
 /// channels of the journal known now.
-pub fn inscribe_every_set(
+pub(crate) fn inscribe_every_set(
     builder: &mut SettingsBuilder,
     host_sets: &[&'static SettingSetDecl],
 ) -> Result<(), EngineError> {
@@ -160,7 +160,7 @@ pub(crate) fn resolved<T: Reflect + Clone + Default>(
 
 /// Whether a source other than the declared default gives `name`: a rule of the scheduler is
 /// then replaced by the value of the author.
-pub fn authored(registry: &SettingsRegistry, name: &str) -> bool {
+pub(crate) fn authored(registry: &SettingsRegistry, name: &str) -> bool {
     match registry.decl_index().lookup(name) {
         Lookup::Found { key, .. } => !matches!(
             registry.position(key, Address::Common),
@@ -171,7 +171,7 @@ pub fn authored(registry: &SettingsRegistry, name: &str) -> bool {
 }
 
 /// The resolved values of every set `memory.*`.
-pub fn memory_sets(registry: &SettingsRegistry) -> MemorySets {
+pub(crate) fn memory_sets(registry: &SettingsRegistry) -> MemorySets {
     MemorySets {
         arena: resolved::<MemoryArenaSettings>(registry, MemoryArenaSettings::DECL),
         pool: resolved::<MemoryPoolSettings>(registry, MemoryPoolSettings::DECL),
@@ -186,7 +186,7 @@ pub fn memory_sets(registry: &SettingsRegistry) -> MemorySets {
 }
 
 /// The resolved values of every set of `t3dd_command`.
-pub fn command_sets(registry: &SettingsRegistry) -> CommandCoreSettings {
+pub(crate) fn command_sets(registry: &SettingsRegistry) -> CommandCoreSettings {
     CommandCoreSettings {
         command: resolved::<CommandSettings>(registry, CommandSettings::DECL),
         search: resolved::<CommandSearchSettings>(registry, CommandSearchSettings::DECL),
@@ -204,7 +204,7 @@ pub fn command_sets(registry: &SettingsRegistry) -> CommandCoreSettings {
 }
 
 /// The resolved values of every set `task.*`.
-pub fn task_sets(registry: &SettingsRegistry) -> TaskSettingSets {
+pub(crate) fn task_sets(registry: &SettingsRegistry) -> TaskSettingSets {
     TaskSettingSets {
         task: resolved::<TaskSettings>(registry, TaskSettings::DECL),
         service: resolved::<TaskServiceSettings>(registry, TaskServiceSettings::DECL),
@@ -256,31 +256,25 @@ pub fn task_sets(registry: &SettingsRegistry) -> TaskSettingSets {
 }
 
 /// The values of the foundation the facade reads apart from the sets it applies.
-pub struct Foundation {
+pub(crate) struct Foundation {
     /// `journal.*`.
     pub journal: JournalSettings,
-    /// `name.*`.
-    pub name: NameSettings,
     /// `id.*`.
     pub id: IdSettings,
-    /// `engine.*`.
-    pub engine: EngineSettings,
     /// `engine.service_only.*`.
     pub service_only: ServiceOnlySettings,
 }
 
 /// The resolved values of the journal, the names, the identities and the engine.
-pub fn foundation(registry: &SettingsRegistry) -> Foundation {
+pub(crate) fn foundation(registry: &SettingsRegistry) -> Foundation {
     Foundation {
         journal: resolved::<JournalSettings>(registry, JournalSettings::DECL),
-        name: resolved::<NameSettings>(registry, NameSettings::DECL),
         id: resolved::<IdSettings>(registry, IdSettings::DECL),
-        engine: resolved::<EngineSettings>(registry, EngineSettings::DECL),
         service_only: resolved::<ServiceOnlySettings>(registry, ServiceOnlySettings::DECL),
     }
 }
 
 /// Whether `set` is one of `sets`, by its address: the identity of a set.
-pub fn is_one_of(set: &'static SettingSetDecl, sets: &[&'static SettingSetDecl]) -> bool {
+pub(crate) fn is_one_of(set: &'static SettingSetDecl, sets: &[&'static SettingSetDecl]) -> bool {
     sets.iter().any(|held| core::ptr::eq(*held, set))
 }

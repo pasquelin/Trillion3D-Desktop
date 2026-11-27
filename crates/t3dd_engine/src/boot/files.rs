@@ -1,19 +1,24 @@
-//! The files of settings read at the start (docs/design/core.md amendment 25 point 2 (3);
-//! reglages.md §3.11): `settings/project.toml`, `settings/platforms/*.toml` and
-//! `settings/profiles/*.toml` of the folder of the project, the file of the player, and the
-//! files of `--settings-file`. Each is read through the storage, by a logical path, with the
-//! limits of the files; what cannot be read is said after the freeze, which knows
+//! The files of settings read at the start (docs/design/core.md amendment 25 point 2 (3),
+//! point 16 (d); reglages.md §3.11 and §3.20): `settings/project.toml`, `settings/platforms/*.toml`
+//! and `settings/profiles/*.toml` of the folder of the project, the file of the player, the files
+//! of `--settings-file` and the file of `setting.facts_override`. Every file goes through the
+//! storage of the host, by a logical path, with the limits of the files; nothing of the facade
+//! touches the file system itself. What cannot be read is said after the freeze, which knows
 //! `setting.strict_files`.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use t3dd_command::{NativeFiles, StorageCalls, StoragePath, StorageRoot};
+use t3dd_command::{NativeFiles, StorageBackend, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::file::{
     FileLimits, SettingsFileArgument, SettingsFileFormat, UserFilePlace, origin_of,
     parse_player_file, parse_settings_file, read_settings_text,
 };
 use t3dd_settings::{DeclIndex, FileLayer, ParsedSettingsFile, RegistrySettings};
 
+use super::error::{self, EngineError};
+
+/// The folder of the settings of a project.
+const SETTINGS_FOLDER: &str = "settings";
 /// The file of the project.
 const PROJECT_FILE: &str = "settings/project.toml";
 /// The folder of the files of the platforms.
@@ -22,6 +27,37 @@ const PLATFORMS: &str = "settings/platforms";
 const PROFILES: &str = "settings/profiles";
 /// The extension of a file of the author.
 const AUTHOR_EXTENSION: &str = ".toml";
+
+/// The storage of a host: the one choice of the backend of its files, made here. The same
+/// choice serves the files read before the freeze and the registry of commands after it, each
+/// with the roots known at its time.
+pub fn host_storage(roots: Vec<(StorageRoot, PathBuf)>) -> Box<dyn StorageBackend> {
+    Box::new(NativeFiles::new(roots))
+}
+
+/// A path the launch gives for a file of the session (`--settings-file`,
+/// `setting.facts_override`), as a logical path: a logical path as it is written
+/// (`project:settings/a.toml`), else a path of the working folder of the process, the root
+/// `local`. A path out of the working folder has no place in the storage, and is refused.
+pub fn session_path(given: &str, working: &Path) -> Option<StoragePath> {
+    if let Some(logical) = StoragePath::parse(given) {
+        return Some(logical);
+    }
+    let path = Path::new(given);
+    let relative = if path.is_absolute() {
+        path.strip_prefix(working).ok()?
+    } else {
+        path
+    };
+    let parts: Vec<&str> = relative
+        .components()
+        .map(|part| match part {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    StoragePath::new(StorageRoot::Local, &parts.join("/"))
+}
 
 /// What the start read: the files parsed, and those it could not read, with why.
 #[derive(Default)]
@@ -32,9 +68,13 @@ pub struct FilesRead {
     pub unreadable: Vec<(String, String)>,
 }
 
-/// What a reading of the files takes: the index of the names, the settings of the registry,
-/// the limits of a file.
+/// What a reading of the files takes: the storage, the index of the names, the settings of the
+/// registry, the limits of a file.
 pub struct Reader<'a> {
+    /// The storage of the host.
+    pub storage: &'a dyn StorageBackend,
+    /// The working folder of the process: the root `local`.
+    pub working: &'a Path,
     /// The names of the settings.
     pub index: &'a DeclIndex,
     /// The settings of the registry itself.
@@ -44,17 +84,16 @@ pub struct Reader<'a> {
 }
 
 impl Reader<'_> {
-    /// Reads the file of `layer` at `path` of `storage`, author's or player's: nothing when it
-    /// does not exist.
+    /// Reads the file of `layer` at `path`, author's or player's: nothing when it does not
+    /// exist.
     fn read(
         &self,
-        storage: &NativeFiles,
         layer: FileLayer,
         path: &StoragePath,
         format: SettingsFileFormat,
         out: &mut FilesRead,
     ) {
-        let mut calls = StorageCalls::immediate(storage);
+        let mut calls = StorageCalls::immediate(self.storage);
         match read_settings_text(&mut calls, path, &self.limits) {
             Ok(None) => {}
             Ok(Some(text)) => {
@@ -73,11 +112,39 @@ impl Reader<'_> {
         }
     }
 
+    /// The text of the file at `path`, whole: what a file of given facts holds. `None` when it
+    /// does not exist.
+    ///
+    /// # Errors
+    ///
+    /// `engine.fact_invalid`, the file not read.
+    pub fn text(&self, path: &StoragePath) -> Result<Option<String>, EngineError> {
+        let mut calls = StorageCalls::immediate(self.storage);
+        read_settings_text(&mut calls, path, &self.limits)
+            .map(|read| read.map(|text| text.text))
+            .map_err(|refused| error::fact(format!("{path}: {refused}")))
+    }
+
+    /// Checks that the folder of the project can be read: the folder of its settings is listed
+    /// through the storage.
+    ///
+    /// # Errors
+    ///
+    /// `engine.project_unreadable`.
+    pub fn check_project(&self, project: &Path) -> Result<(), EngineError> {
+        let Some(path) = StoragePath::new(StorageRoot::Project, SETTINGS_FOLDER) else {
+            return Ok(());
+        };
+        StorageCalls::immediate(self.storage)
+            .list(&path)
+            .map(drop)
+            .map_err(|refused| error::project(&project.display().to_string(), &refused.cause))
+    }
+
     /// The files of the author in the folder `folder` of the project, by the order of their
     /// names: the order is the same at each start.
     fn author_files(
         &self,
-        storage: &NativeFiles,
         folder: &str,
         layer_of: &dyn Fn(&str) -> Option<FileLayer>,
         out: &mut FilesRead,
@@ -85,8 +152,7 @@ impl Reader<'_> {
         let Some(path) = StoragePath::new(StorageRoot::Project, folder) else {
             return;
         };
-        let mut calls = StorageCalls::immediate(storage);
-        let mut names = match calls.list(&path) {
+        let mut names = match StorageCalls::immediate(self.storage).list(&path) {
             Ok(names) => names,
             Err(refused) => {
                 out.unreadable.push((path.to_text(), refused.cause));
@@ -98,94 +164,47 @@ impl Reader<'_> {
             let Some(stem) = name.strip_suffix(AUTHOR_EXTENSION) else {
                 continue;
             };
-            let (Some(layer), Some(file)) = (layer_of(stem), path.sibling_in(&name)) else {
+            let (Some(layer), Some(file)) = (layer_of(stem), path.join(&name)) else {
                 out.unreadable.push((
                     format!("{folder}/{name}"),
                     String::from("the name of the file is not the name of a platform"),
                 ));
                 continue;
             };
-            self.read(storage, layer, &file, SettingsFileFormat::Toml, out);
+            self.read(layer, &file, SettingsFileFormat::Toml, out);
         }
     }
 
-    /// The files of the project in `project`: its file, those of its platforms, those of its
-    /// profiles.
-    pub fn project_files(&self, project: &Path, out: &mut FilesRead) {
-        let storage = NativeFiles::new(vec![(StorageRoot::Project, project.to_path_buf())]);
+    /// The files of the project: its file, those of its platforms, those of its profiles.
+    pub fn project_files(&self, out: &mut FilesRead) {
         if let Some(path) = StoragePath::new(StorageRoot::Project, PROJECT_FILE) {
-            self.read(
-                &storage,
-                FileLayer::Project,
-                &path,
-                SettingsFileFormat::Toml,
-                out,
-            );
+            self.read(FileLayer::Project, &path, SettingsFileFormat::Toml, out);
         }
         self.author_files(
-            &storage,
             PLATFORMS,
             &|name| t3dd_base::NameKey::new(name).ok().map(FileLayer::Platform),
             out,
         );
-        self.author_files(
-            &storage,
-            PROFILES,
-            &|_| Some(FileLayer::ProjectProfiles),
-            out,
-        );
+        self.author_files(PROFILES, &|_| Some(FileLayer::ProjectProfiles), out);
     }
 
-    /// The file of the player, at `place` in the folder of configuration of the user `root`;
-    /// nothing where the system gives no such folder.
-    pub fn player_file(&self, root: Option<&Path>, place: &UserFilePlace, out: &mut FilesRead) {
-        let Some(root) = root else {
-            return;
-        };
-        let storage = NativeFiles::new(vec![(StorageRoot::User, root.to_path_buf())]);
-        self.read(
-            &storage,
-            FileLayer::User,
-            place.file(),
-            SettingsFileFormat::Json,
-            out,
-        );
+    /// The file of the player, at `place`, under the root `user`.
+    pub fn player_file(&self, place: &UserFilePlace, out: &mut FilesRead) {
+        self.read(FileLayer::User, place.file(), SettingsFileFormat::Json, out);
     }
 
     /// The files `--settings-file` names, into the session, in the order of the arguments.
     pub fn session_files(&self, files: &[SettingsFileArgument], out: &mut FilesRead) {
         for file in files {
-            let given = PathBuf::from(&*file.path);
-            let (Some(folder), Some(name)) = (
-                given.parent().map(Path::to_path_buf),
-                given.file_name().and_then(|name| name.to_str()),
-            ) else {
-                out.unreadable.push((
-                    file.path.to_string(),
-                    String::from("not the path of a file"),
-                ));
-                continue;
-            };
-            let storage = NativeFiles::new(vec![(StorageRoot::Local, folder)]);
-            match StoragePath::new(StorageRoot::Local, name) {
-                Some(path) => self.read(&storage, FileLayer::Session, &path, file.format, out),
+            match session_path(&file.path, self.working) {
+                Some(path) => self.read(FileLayer::Session, &path, file.format, out),
                 None => out.unreadable.push((
                     file.path.to_string(),
-                    String::from("not the name of a file"),
+                    String::from(
+                        "a file of the session is a logical path, or a path of the working folder",
+                    ),
                 )),
             }
         }
-    }
-}
-
-/// The path `name` in the folder `folder`.
-trait SiblingIn {
-    /// The path of `name` in this folder.
-    fn sibling_in(&self, name: &str) -> Option<StoragePath>;
-}
-
-impl SiblingIn for StoragePath {
-    fn sibling_in(&self, name: &str) -> Option<StoragePath> {
-        StoragePath::new(self.root, &format!("{}/{name}", self.relative))
     }
 }
