@@ -27,7 +27,7 @@ use crate::entity::table::Location;
 use crate::entity::world::{World, WorldCells, link_records, stage_companion, step_archetype};
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
-use crate::registry::decl::{BundleValue, Storage};
+use crate::registry::decl::{BundleValue, ComponentDecl, Storage};
 use crate::registry::detached::DetachedColumn;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
@@ -77,10 +77,10 @@ struct Section {
     /// Where the values of each column go in the world it is applied to, in the order of
     /// `keys`: read once, at the first application, for every row.
     placing: Vec<Placing>,
-    /// The companions its rows receive, each with the type that asks for it, whose starting
-    /// value is pushed in its store (docs/design/ecs.md amendment 27 point 22 (d)): found once,
-    /// at the first application; empty for a section without one.
-    companions: Vec<(ComponentKey, ComponentKey)>,
+    /// The companions its rows receive, each with the declaration of the type that asks for
+    /// it, whose starting value is pushed in its store (docs/design/ecs.md amendment 27 point
+    /// 22 (d)): found once, at the first application; empty for a section without one.
+    companions: Vec<(&'static ComponentDecl, ComponentKey)>,
 }
 
 /// Where the values of one column of a section go, and whether they may hold a reference to
@@ -677,7 +677,7 @@ impl World {
                     true,
                 )?;
                 if cells.stores.has_store(companion) {
-                    section.companions.push((key, companion));
+                    section.companions.push((decl, companion));
                 }
             }
             section.archetype = Some(archetype);
@@ -1088,7 +1088,7 @@ fn apply_row<const COMPANIONS: bool>(
     }
     if COMPANIONS {
         for &(asking, companion) in companions.iter() {
-            stage_companion(change, companion, cells.types.decl(asking)?)?;
+            stage_companion(change, companion, asking)?;
             change.push_staged(companion, span.archetype, new_row)?;
         }
     }

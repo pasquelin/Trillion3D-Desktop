@@ -35,7 +35,7 @@ use crate::entity::world::{World, WorldCells, changes_bits, link_records, step_a
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
 use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
-use crate::registry::decl::{BundleValue, OnTargetDestroyed, Storage};
+use crate::registry::decl::{BundleValue, ComponentDecl, OnTargetDestroyed, Storage};
 use crate::registry::error::EcsError;
 use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
@@ -178,8 +178,9 @@ pub(crate) struct ApplyState {
     /// The columns of the archetypes of a move, copied out of the graph.
     from_columns: Vec<ComponentKey>,
     to_columns: Vec<ComponentKey>,
-    /// The companions a creation adds (amendment 27 point 15), with the type that asks.
-    companions: Vec<(ComponentKey, ComponentKey)>,
+    /// The companions a creation adds (amendment 27 point 15), with the declaration of the
+    /// type that asks.
+    companions: Vec<(&'static ComponentDecl, ComponentKey)>,
     /// The writers the plan applied: their queues are emptied by the node "entities and log".
     pub(crate) applied: Vec<u32>,
     /// Whether a plan waits for its node "entities and log".
@@ -287,20 +288,15 @@ struct Staged {
 }
 
 /// Queues, in the lane of `cx`, the starting value of the companion `companion` of the type
-/// `asking`, for its store to push: the queue made at its first use in the lane, its room
-/// kept from one application to the next. Returns where the value is.
+/// `asking` declares, for its store to push: the queue made at its first use in the lane, its
+/// room kept from one application to the next. Returns where the value is.
 fn queue_companion(
     cx: &LaneCx<'_>,
     cells: &WorldCells,
-    asking: ComponentKey,
+    asking: &ComponentDecl,
     companion: ComponentKey,
 ) -> Result<ValueAt, EcsError> {
-    let value = cells
-        .types
-        .decl(asking)?
-        .ops()
-        .companion_value
-        .ok_or(EcsError::WrongType)?;
+    let value = asking.ops().companion_value.ok_or(EcsError::WrongType)?;
     let made = cells.types.decl(companion)?.ops().queue;
     let cell = cx
         .lane
@@ -1093,12 +1089,7 @@ impl Planner<'_> {
         index: u32,
         f: impl FnOnce(&dyn ValueQueue, u32) -> Option<R>,
     ) -> Result<Option<R>, EcsError> {
-        let cell = cx
-            .lane
-            .values
-            .get(key.index())
-            .ok_or(EcsError::UnknownType)?;
-        let queue = cell.try_borrow().map_err(|_| EcsError::Busy)?;
+        let queue = Self::queue_of(cx, key)?;
         Ok(queue.as_deref().and_then(|queue| f(queue, index)))
     }
 
@@ -1484,7 +1475,7 @@ impl Planner<'_> {
                 companion,
                 true,
             )?;
-            self.st.companions.push((item.key, companion));
+            self.st.companions.push((decl, companion));
         }
         let (row, slot) = self.change.place_row(archetype, group, handle)?;
         self.copy_columns(archetype, true)?;
@@ -1769,7 +1760,7 @@ impl Planner<'_> {
                 true,
             )?;
             if cells.stores.has_store(companion) {
-                companion_value = Some((companion, queue_companion(cx, cells, key, companion)?));
+                companion_value = Some((companion, queue_companion(cx, cells, decl, companion)?));
             }
         }
         let group = if self.graph.get(to)?.group_key() == Some(key) {

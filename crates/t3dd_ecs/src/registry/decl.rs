@@ -406,7 +406,7 @@ impl ComponentDecl {
     /// declaration is made, a constant.
     pub const fn with_companion<U: Component + Default>(self) -> Self {
         assert!(
-            matches!(self.storage, Storage::Dense) && self.relation.is_none(),
+            self.in_archetype(),
             "a type with a companion lives in the archetype: dense, not a link"
         );
         assert!(
