@@ -150,6 +150,8 @@ impl World {
     /// given while a graph is bound waiting instead. The last call wins (amendment 25 point 34
     /// (c)): set here, with no graph bound, the mode replaces one received through the rules
     /// that waited, and nothing waits any more (`world.status`, `authority_check_waiting`).
+    /// The registry stays the source of the mode: one set here against it holds until the next
+    /// change of a set `ecs.*`, which brings back the registry's.
     pub fn set_authority_check(&mut self, mode: AuthorityCheck) -> Result<(), EcsError> {
         if self.graph_bound() {
             return Err(EcsError::AuthorityWhileBound);

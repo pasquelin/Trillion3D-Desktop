@@ -1401,7 +1401,11 @@ impl World {
         taken.world_batch_rows_per_step = self.rules.world_batch_rows_per_step;
         taken.world_batch_bytes_per_step = self.rules.world_batch_bytes_per_step;
         // First, what may fail: the room of the log, the world left whole; then the size of a
-        // chunk, resolved once for the archetypes made from now on, when its rule moves.
+        // chunk, resolved once for the archetypes made from now on, when its rule moves. The
+        // rule reads the size given (`ecs.chunk.target_bytes`), `ecs.chunk.l1_fraction` and
+        // `ecs.chunk.unread_l1d_bytes`, all three of the moment « new archetypes », and the
+        // facts of the machine (its first-level cache and its page): a change of one of them is
+        // a change of that moment or of the facts.
         self.follow_log_window(&taken)?;
         if !applied.new_archetypes.is_empty() || applied.now.contains(RuleField::Facts) {
             self.cells.archetypes_mut()?.take_chunk_target(&taken);

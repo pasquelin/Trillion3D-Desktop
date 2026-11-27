@@ -806,6 +806,8 @@ fn the_world_bounds_the_room_of_its_log() -> Result<(), EcsError> {
             ..
         })
     ));
+    // Right after the refusal, the room has not moved.
+    assert_eq!(log_held(&world)?, kept);
     world.require_log_window(LogReaderId("unit.other"), 0)?;
     world.trim(t3dd_alloc::TrimScope::All, &mut report)?;
     assert_eq!(log_held(&world)?, kept);

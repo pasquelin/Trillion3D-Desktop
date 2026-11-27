@@ -670,8 +670,13 @@ impl World {
     /// `ecs.log.retained_ticks` and of the requests, always under `ecs.log.max_bytes`. 0
     /// withdraws the request. A request past the bound of `ecs.log.retained_ticks` is refused
     /// (`ecs.rules_out_of_range`: the setting, the value, the range), the request of the reader
-    /// before left in place; who wants the longest reads the bound of the declaration.
+    /// before left in place; who wants the longest reads the bound of the declaration. A call
+    /// of the boundary: refused inside a step (`StepOpen`), so that the room of the log never
+    /// grows in one (docs/design/ecs.md amendment 25 point 34 (a)).
     pub fn require_log_window(&mut self, reader: LogReaderId, ticks: u32) -> Result<(), EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
         self.cells.log.exclusive()?.require_window(
             reader,
             ticks,
@@ -683,8 +688,12 @@ impl World {
     /// Makes room in the structure log for `records` records more, so that writing them
     /// allocates nothing: a loader before a batch of changes of structure that `reserve_rows`
     /// does not cover (destructions, components removed), out of a frame. Never past the
-    /// records `ecs.log.max_bytes` holds; `Full` when the memory is refused.
+    /// records `ecs.log.max_bytes` holds; `Full` when the memory is refused. Refused inside a
+    /// step (`StepOpen`): a call of the boundary (docs/design/ecs.md amendment 25 point 34 (a)).
     pub fn reserve_log(&mut self, records: u32) -> Result<(), EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
         let records = usize::try_from(records).map_err(|_| EcsError::Full)?;
         let max_bytes = self.rules.log_max_bytes;
         self.cells.log.exclusive()?.reserve(records, max_bytes)

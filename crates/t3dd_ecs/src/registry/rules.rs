@@ -339,11 +339,7 @@ fn whole(setting: SettingRef, value: u64, range: &RangeInclusive<u64>) -> Result
 
 /// The refusal of the whole `value` of `setting`, out of `range`: the setting, the value and
 /// the range, formed on the refusal only.
-fn out_of_range(
-    setting: SettingRef,
-    value: u64,
-    range: &RangeInclusive<u64>,
-) -> EcsError {
+fn out_of_range(setting: SettingRef, value: u64, range: &RangeInclusive<u64>) -> EcsError {
     refusal(
         setting,
         t3dd_base::noise::real(value),

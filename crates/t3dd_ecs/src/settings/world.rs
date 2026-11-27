@@ -632,6 +632,7 @@ mod tests {
     use crate::deferred::SystemId;
     use crate::entity::EntityHandle;
     use crate::entity::world::StorageBinding;
+    use crate::registry::error::BorrowNow;
     use crate::registry::rules::{RuleField, RulesApplied, rows_per_chunk_rule};
     use crate::storage::Tail;
     use crate::{
@@ -1716,6 +1717,94 @@ mod tests {
 
     /// Rules and facts given inside a step are refused, and change nothing: they are calls of
     /// the boundary, and the room of the log never grows in a step (amendment 25 point 34 (a)).
+    /// A size of a chunk left to the rule is resolved again when an input of the rule moves:
+    /// `ecs.chunk.l1_fraction`, `ecs.chunk.unread_l1d_bytes` (the cache unknown), and the facts
+    /// of the machine; a new archetype takes it (amendment 25 point 34 (e)).
+    #[test]
+    fn a_chunk_size_left_to_the_rule_follows_the_inputs_of_the_rule() -> Outcome {
+        let check = |world: &mut World, rules: &EcsRules| -> Outcome {
+            let before = world.status()?.chunk_target_bytes;
+            let applied = world.apply_rules(rules)?;
+            assert!(!applied.is_empty());
+            let target = rules.chunk_target();
+            assert_ne!(target, before);
+            assert_eq!(world.status()?.chunk_target_bytes, target);
+            assert_eq!(
+                ringed_rows(world)?,
+                rows_per_chunk_rule(
+                    target,
+                    size_of::<Spark>() + size_of::<Ring>(),
+                    rules.chunk_min_rows,
+                    rules.chunk_max_rows
+                )
+            );
+            Ok(())
+        };
+        // The cache read: the share of it a chunk aims at.
+        let by_rule = EcsRules::with_rules(facts());
+        let mut world = ring_world_of(&by_rule)?;
+        let mut quarter = by_rule;
+        quarter.chunk_l1_fraction /= 2.0;
+        check(&mut world, &quarter)?;
+        // The facts of the machine: another first-level cache.
+        let mut world = ring_world_of(&by_rule)?;
+        let mut smaller = by_rule;
+        smaller.facts.l1d_bytes = by_rule.facts.l1d_bytes.map(|bytes| bytes / 4);
+        check(&mut world, &smaller)?;
+        // The cache unknown: the size that stands for it.
+        let unknown = EcsRules::with_rules(EcsFacts {
+            l1d_bytes: None,
+            ..facts()
+        });
+        let mut world = ring_world_of(&unknown)?;
+        let mut wider = unknown;
+        wider.chunk_unread_l1d_bytes *= 2;
+        check(&mut world, &wider)?;
+        Ok(())
+    }
+
+    /// Opens a step of `world`.
+    fn open_a_step(world: &mut World) -> Result<(), EcsError> {
+        let start = world.version().0.saturating_add(1);
+        world.open_step(VersionRange {
+            start: WorldVersion(start),
+            end: WorldVersion(start.saturating_add(1)),
+        })
+    }
+
+    /// A reader asking a window of the log inside a step is refused, its window unchanged: a
+    /// call of the boundary (amendment 25 point 34 (a)).
+    #[test]
+    fn a_log_window_asked_inside_a_step_is_refused() -> Outcome {
+        let mut world = world_of(&EcsSettings::default())?;
+        let held = world.cells.log.shared()?.held();
+        open_a_step(&mut world)?;
+        let wide = world.log_window.saturating_mul(8);
+        assert_eq!(
+            world
+                .require_log_window(crate::change::LogReaderId("test.inside"), wide)
+                .err(),
+            Some(EcsError::StepOpen)
+        );
+        world.abandon_step();
+        assert_eq!(world.cells.log.shared()?.held(), held);
+        Ok(())
+    }
+
+    /// Room for records of the log asked inside a step is refused, nothing reserved: a call of
+    /// the boundary (amendment 25 point 34 (a)).
+    #[test]
+    fn room_of_the_log_asked_inside_a_step_is_refused() -> Outcome {
+        let mut world = world_of(&EcsSettings::default())?;
+        let held = world.cells.log.shared()?.held();
+        open_a_step(&mut world)?;
+        let records = world.log_window.saturating_mul(8);
+        assert_eq!(world.reserve_log(records).err(), Some(EcsError::StepOpen));
+        world.abandon_step();
+        assert_eq!(world.cells.log.shared()?.held(), held);
+        Ok(())
+    }
+
     #[test]
     fn rules_given_inside_a_step_are_refused() -> Outcome {
         let made = EcsSettings::default();
