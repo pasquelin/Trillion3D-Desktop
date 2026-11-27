@@ -275,8 +275,7 @@ pub struct SchedulerConfig {
     /// `task.stack_bytes.service`.
     pub stack_bytes_service: usize,
     /// `task.stack_bytes.dedicated.link`: the stack of a dedicated thread of the link whose
-    /// spec names
-    /// none.
+    /// spec names none.
     pub stack_bytes_dedicated: usize,
     /// `task.stack_bytes.dedicated.peripheral`: the same, for a thread that waits for a
     /// device.
