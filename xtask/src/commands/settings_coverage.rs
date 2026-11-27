@@ -139,10 +139,12 @@ pub mod commands {
         let point = point?;
         let constants = coverage::declared_names(test_passed, &test_printed)
             .and_then(|named| {
-                let found = crate::hardcoded::check(
-                    &root,
-                    &crate::commands::hardcoded::options(&resolved),
-                )?;
+                // The coverage alone reads the bounds the checks of the sets name.
+                let options = crate::hardcoded::Options {
+                    bounds: true,
+                    ..crate::commands::hardcoded::options(&resolved)
+                };
+                let found = crate::hardcoded::check(&root, &options)?;
                 coverage::variables_point(&found.build_settings)?;
                 let named: Vec<coverage::NamedConstant> = named
                     .into_iter()

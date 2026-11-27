@@ -13,9 +13,6 @@ fn samples() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/hardcoded")
 }
 
-/// The list admitted by default.
-const DEFAULT_ALLOWED: [i64; 2] = [0, 1];
-
 /// What starts the comment that names the reasons of a line of a sample.
 const MARK: &str = "// refused: ";
 
@@ -32,15 +29,21 @@ fn marked(text: &str) -> Vec<(usize, String)> {
     expected
 }
 
+/// The options of the check of `paths`, with the list admitted by default.
+fn options(paths: &[&str]) -> Options {
+    Options {
+        paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+        allowed_literals: crate::settings::HardcodedSettings::default()
+            .allowed_literals
+            .iter()
+            .collect(),
+        bounds: false,
+    }
+}
+
 /// The check of the folder `root`, every file of it, with the list admitted by default.
 fn checked(root: &Path, paths: &[&str]) -> Result<Report> {
-    check(
-        root,
-        &Options {
-            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
-            allowed_literals: DEFAULT_ALLOWED.to_vec(),
-        },
-    )
+    check(root, &options(paths))
 }
 
 /// The refusals of `report` in `file`, as (line, reason).
@@ -126,6 +129,8 @@ fn the_setting_constants_are_listed_with_their_path() -> Result<()> {
                 "admitted::BUDGET_BYTES_MOST"
             ),
             ("default", "memory.pool_count", "admitted::Budget::POOLS"),
+            ("bound", "memory.trait_most", "admitted::Bounds::MOST"),
+            ("bound", "memory.impl_most", "admitted::Budget::MOST"),
         ]
     );
     assert!(
@@ -181,7 +186,7 @@ fn the_constants_the_check_of_a_set_names_are_given_for_its_settings() -> Result
     directory.write(
         "crates/t3dd_a/src/lib.rs",
         "#[settings(domain = \"a.topology\", group = none, check = topology_valid)]\n\
-         struct TopologySettings {\n    interval_ms: u32,\n    #[reflect(rename = \"ratio\")]\n    same_ratio: f64,\n}\n\
+         struct TopologySettings {\n    interval_ms: u32,\n    #[reflect(rename = \"ratio\")]\n    same_ratio: f64,\n    r#type: u32,\n    levels: KeyedSetting<u32>,\n}\n\
          fn topology_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {\n    interval_valid(set.read(TopologySettings::INTERVAL_MS.field))\n}\n\
          fn interval_valid(value: u64) -> Result<(), CombinationError> {\n    helper(value < INTERVAL_LEAST_MS)\n}\n\
          #[cfg(test)]\nfn helper(_: bool) -> Result<(), CombinationError> {\n    check(TESTS_ONLY)\n}\n",
@@ -190,7 +195,16 @@ fn the_constants_the_check_of_a_set_names_are_given_for_its_settings() -> Result
         "crates/t3dd_b/src/lib.rs",
         "fn helper(_: bool) -> Result<(), CombinationError> {\n    check(OTHER_CRATE)\n}\n",
     )?;
-    let report = checked(directory.path(), &["crates/*/src"])?;
+    // Gathered only when asked: the check alone has no use for them.
+    let unasked = checked(directory.path(), &["crates/*/src"])?;
+    assert!(unasked.checked_bounds.is_empty());
+    let report = check(
+        directory.path(),
+        &Options {
+            bounds: true,
+            ..options(&["crates/*/src"])
+        },
+    )?;
     let bounds: Vec<(&str, &str)> = report
         .checked_bounds
         .iter()
@@ -203,6 +217,10 @@ fn the_constants_the_check_of_a_set_names_are_given_for_its_settings() -> Result
             ("a.topology.interval_ms", "TopologySettings::INTERVAL_MS"),
             ("a.topology.ratio", "INTERVAL_LEAST_MS"),
             ("a.topology.ratio", "TopologySettings::INTERVAL_MS"),
+            ("a.topology.type", "INTERVAL_LEAST_MS"),
+            ("a.topology.type", "TopologySettings::INTERVAL_MS"),
+            ("a.topology.levels.*", "INTERVAL_LEAST_MS"),
+            ("a.topology.levels.*", "TopologySettings::INTERVAL_MS"),
         ]
     );
     Ok(())
@@ -293,6 +311,7 @@ fn the_list_admitted_is_the_one_given() -> Result<()> {
         &Options {
             paths: vec!["refused.rs".to_owned()],
             allowed_literals: vec![-1, 2, 3, 16],
+            bounds: false,
         },
     )?;
     // A constant of one literal says what it is, whatever the list admits: its literal is
@@ -323,6 +342,59 @@ fn a_file_that_does_not_read_fails_the_check() -> Result<()> {
         matches!(&outcome, Err(Error::Failed { message }) if message.contains("lib.rs")),
         "{outcome:?}"
     );
+    Ok(())
+}
+
+/// Of several files that do not read, the check names the first in the order of the paths,
+/// at every run.
+#[test]
+fn the_first_file_that_does_not_read_is_the_one_named() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-unreadables")?;
+    // Many files, so that several threads meet one that does not read.
+    for at in 0..32 {
+        directory.write(&format!("crates/t3dd_a/src/f{at:02}.rs"), "fn broken( {\n")?;
+    }
+    let outcome = checked(directory.path(), &["crates/t3dd_a/src/*.rs"]);
+    assert!(
+        matches!(&outcome, Err(Error::Failed { message }) if message.contains("f00.rs")),
+        "{outcome:?}"
+    );
+    Ok(())
+}
+
+/// A module of tests in a file of its own, and every file below it, is never opened: a file
+/// of tests that does not read fails nothing.
+#[test]
+fn a_file_of_tests_is_never_opened() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-unopened")?;
+    directory.write(
+        "crates/t3dd_a/src/lib.rs",
+        "mod inner;\n#[cfg(test)]\nmod tests;\n",
+    )?;
+    directory.write("crates/t3dd_a/src/inner.rs", "fn a() -> u32 {\n    5\n}\n")?;
+    directory.write("crates/t3dd_a/src/tests.rs", "mod deeper;\nfn broken( {\n")?;
+    directory.write("crates/t3dd_a/src/tests/deeper.rs", "fn broken( {\n")?;
+    let report = checked(directory.path(), &["crates/*/src"])?;
+    assert_eq!((report.files, report.test_files), (2, 2));
+    assert_eq!(report.findings.len(), 1);
+    Ok(())
+}
+
+/// A folder given by hand inside a crate is left out whole when the `mod.rs` above it declares
+/// it a module of tests.
+#[test]
+fn a_folder_declared_tests_by_the_mod_file_above_is_left_out() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-declared-mod")?;
+    directory.write("crates/t3dd_a/Cargo.toml", "[package]\nname = \"t3dd_a\"\n")?;
+    directory.write("crates/t3dd_a/src/lib.rs", "mod foo;\n")?;
+    directory.write("crates/t3dd_a/src/foo/mod.rs", "#[cfg(test)]\nmod bar;\n")?;
+    directory.write(
+        "crates/t3dd_a/src/foo/bar/x.rs",
+        "fn t() -> u32 {\n    6\n}\n",
+    )?;
+    let report = checked(directory.path(), &["crates/t3dd_a/src/foo/bar"])?;
+    assert!(report.findings.is_empty());
+    assert_eq!((report.files, report.test_files), (0, 1));
     Ok(())
 }
 

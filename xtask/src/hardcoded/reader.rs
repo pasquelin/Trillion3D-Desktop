@@ -1,8 +1,10 @@
 //! The reading of one file of Rust: every numeric literal in the position of an expression that
 //! the rule of the hard-coded values refuses (docs/design/reglages.md §3.15, amendment 19), the
 //! constants of a default or a bound of a setting it holds, the numeric build settings it
-//! declares (each call of `build_setting!`, its key and its variable), and the modules of tests
-//! the file declares in other files, which the check leaves out.
+//! declares (each call of `build_setting!`, its key and its variable), the modules of tests the
+//! file declares in other files, which the check leaves out, and, when it is asked, the sets
+//! with a check and what each function names, for the join of the constants of settings: one
+//! pass over the tree.
 //!
 //! What is admitted, in the order of §3.15 and of amendment 19: the attributes (a declaration
 //! of a setting, of a range, of a length, and the name of a constant they read, point 9), never
@@ -214,17 +216,21 @@ pub struct Read {
     pub checks: super::checks::Read,
 }
 
-/// Reads the tree `file` against the list admitted `allowed`.
-pub fn read(file: &syn::File, allowed: &[i64]) -> Read {
+/// Reads the tree `file` against the list admitted `allowed`, in one pass; the sets with a check
+/// and the functions too when `bounds` asks for them, for the join of the constants of settings
+/// (reglages.md, amendment 19, point 46).
+pub fn read(file: &syn::File, allowed: &[i64], bounds: bool) -> Read {
     let mut reader = Reader {
         allowed,
+        bounds,
         constant: Constant::Outside,
         within: Vec::new(),
         owner: None,
+        trait_impl: false,
+        functions: Vec::new(),
         read: Read::default(),
     };
     reader.visit_file(file);
-    reader.read.checks = super::checks::read(file);
     reader.read
 }
 
@@ -283,23 +289,29 @@ fn single_literal<'a>(
 /// The visitor of one file.
 struct Reader<'a> {
     allowed: &'a [i64],
+    /// Whether the sets with a check and the functions are gathered.
+    bounds: bool,
     constant: Constant,
     within: Vec<String>,
     owner: Option<String>,
+    /// Whether the items read are those of an implementation of a trait, whose constants are
+    /// as public as the trait.
+    trait_impl: bool,
+    /// The functions being read, the innermost last, when `bounds` asks for them.
+    functions: Vec<super::checks::FunctionNames>,
     read: Read,
 }
 
 /// The value of a numeric literal, as the list admitted compares it: an integer, a float whose
-/// value is a whole number within the integers of 32 bits, or none (a float with a fraction or
-/// past them, an integer past 128 bits).
+/// value is a whole number, or none (a float with a fraction, an integer past 128 bits).
 fn whole_value(lit: &Lit) -> Option<i128> {
     match lit {
         Lit::Int(int) => int.base10_parse::<i128>().ok(),
         Lit::Float(float) => {
             let value = float.base10_parse::<f64>().ok()?;
-            // Only a whole value within the reach of an integer of the list is compared; the
-            // conversion is then exact.
-            (value.trunc() == value && value.abs() <= f64::from(u32::MAX)).then_some(value as i128)
+            // A whole value converts exactly; one past the integers of 128 bits saturates,
+            // past every literal of the list, so that it is never admitted.
+            (value.trunc() == value).then_some(value as i128)
         }
         _ => None,
     }
@@ -398,7 +410,11 @@ fn documentation(attrs: &[Attribute]) -> String {
 /// Whether the documentation of `attrs` keeps its constant a constant: it starts with
 /// `Fixed (<kind>):`, one of [`FIXED_KINDS`], followed by a reason.
 pub fn justified(attrs: &[Attribute]) -> bool {
-    let text = documentation(attrs);
+    justifies(&documentation(attrs))
+}
+
+/// Whether the documentation `text` keeps its constant a constant.
+fn justifies(text: &str) -> bool {
     let Some(rest) = text.trim_start().strip_prefix(FIXED_OPENING) else {
         return false;
     };
@@ -408,11 +424,10 @@ pub fn justified(attrs: &[Attribute]) -> bool {
     FIXED_KINDS.contains(&kind) && !reason.trim().is_empty()
 }
 
-/// What the documentation of `attrs` says of a constant of a setting: its kind and its key,
-/// when it starts with `Setting default (<key>):` or `Setting bound (<key>):` and the key is a
-/// name of a setting (lower-case words separated by dots, a `*` for a setting per key).
-fn setting_constant(attrs: &[Attribute]) -> Option<(SettingConstantKind, String)> {
-    let text = documentation(attrs);
+/// What the documentation `text` says of a constant of a setting: its kind and its key, when it
+/// starts with `Setting default (<key>):` or `Setting bound (<key>):` and the key is a name of a
+/// setting (lower-case words separated by dots, a `*` for a setting per key).
+fn setting_constant(text: &str) -> Option<(SettingConstantKind, String)> {
     let text = text.trim_start();
     let (kind, rest) = [
         (SettingConstantKind::Default, SETTING_DEFAULT_OPENING),
@@ -422,7 +437,7 @@ fn setting_constant(attrs: &[Attribute]) -> Option<(SettingConstantKind, String)
     .find_map(|(kind, opening)| text.strip_prefix(opening).map(|rest| (kind, rest)))?;
     let (key, _) = rest.split_once(PHRASE_CLOSING)?;
     let named = !key.is_empty()
-        && key.split('.').all(|part| {
+        && key.split(super::checks::KEY_SEPARATOR).all(|part| {
             !part.is_empty()
                 && part.chars().all(|character| {
                     character.is_ascii_lowercase()
@@ -442,15 +457,20 @@ fn negated(value: Option<i128>) -> Option<i128> {
 /// The path of the attribute `#[path = "…"]` among `attrs`.
 fn path_attribute(attrs: &[Attribute]) -> Option<String> {
     attrs.iter().find_map(|attr| match &attr.meta {
-        Meta::NameValue(pair) if pair.path.is_ident("path") => match &pair.value {
-            Expr::Lit(ExprLit {
-                lit: Lit::Str(path),
-                ..
-            }) => Some(path.value()),
-            _ => None,
-        },
+        Meta::NameValue(pair) if pair.path.is_ident("path") => text_of(&pair.value),
         _ => None,
     })
+}
+
+/// The text `expr` writes, when it is a literal text.
+pub fn text_of(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Lit(ExprLit {
+            lit: Lit::Str(text),
+            ..
+        }) => Some(text.value()),
+        _ => None,
+    }
 }
 
 /// The name of the last segment of `path`: `Budget` of `crate::alloc::Budget`.
@@ -657,9 +677,10 @@ impl Reader<'_> {
         let former = self.constant;
         // A constant inside a justified one stays justified.
         if former != Constant::Fixed {
-            self.constant = if justified(item.attrs) {
+            let text = documentation(item.attrs);
+            self.constant = if justifies(&text) {
                 Constant::Fixed
-            } else if let Some((kind, key)) = setting_constant(item.attrs) {
+            } else if let Some((kind, key)) = setting_constant(&text) {
                 if item.public {
                     self.read.setting_constants.push(SettingConstant {
                         kind,
@@ -691,6 +712,21 @@ impl Reader<'_> {
         }
         read(self);
         self.constant = former;
+    }
+
+    /// Reads the function `name` with `read`: what its body names is gathered when `bounds`
+    /// asks for it, a function inside another one gathered apart.
+    fn function(&mut self, name: &Ident, read: impl FnOnce(&mut Self)) {
+        if !self.bounds {
+            read(self);
+            return;
+        }
+        self.functions.push(super::checks::FunctionNames {
+            name: name.to_string(),
+            ..super::checks::FunctionNames::default()
+        });
+        read(self);
+        self.read.checks.functions.extend(self.functions.pop());
     }
 
     /// Reads the operand `operand` of an operation on bits: a literal written in bits is
@@ -761,13 +797,7 @@ impl Reader<'_> {
     /// Lists the build setting the call `mac` of `build_setting!` declares, when its key and its
     /// variable, its first two `arguments`, are written as texts.
     fn build_setting(&mut self, mac: &Macro, arguments: &Punctuated<Expr, Token![,]>) {
-        let text = |argument: Option<&Expr>| match argument {
-            Some(Expr::Lit(ExprLit {
-                lit: Lit::Str(text),
-                ..
-            })) => Some(text.value()),
-            _ => None,
-        };
+        let text = |argument: Option<&Expr>| argument.and_then(text_of);
         let mut written = arguments.iter();
         if let (Some(key), Some(variable)) = (text(written.next()), text(written.next())) {
             self.read.build_settings.push(BuildSettingRead {
@@ -827,7 +857,7 @@ impl Reader<'_> {
         match repeated {
             Ok((value, count)) => {
                 self.visit_expr(&value);
-                self.visit_expr(&count);
+                self.length(&count);
             }
             // A syntax of its own (`json!`, `thread_local!`, `quote!`): never skipped.
             Err(_) => self.tokens(mac.tokens.clone()),
@@ -914,8 +944,28 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 let former = self
                     .owner
                     .replace(type_name(&block.self_ty).unwrap_or_default());
+                let former_impl = std::mem::replace(&mut self.trait_impl, block.trait_.is_some());
+                visit::visit_item(self, item);
+                self.trait_impl = former_impl;
+                self.owner = former;
+            }
+            // The constants of a trait are named by the trait.
+            Item::Trait(definition) if !test_only(&definition.attrs) => {
+                let former = self.owner.replace(definition.ident.to_string());
                 visit::visit_item(self, item);
                 self.owner = former;
+            }
+            Item::Struct(definition) if self.bounds && !test_only(&definition.attrs) => {
+                self.read
+                    .checks
+                    .sets
+                    .extend(super::checks::set_check(definition));
+                visit::visit_item(self, item);
+            }
+            Item::Fn(function) if !test_only(&function.attrs) => {
+                self.function(&function.sig.ident, |reader| {
+                    visit::visit_item(reader, item)
+                });
             }
             _ if test_only(item_attrs(item)) => {}
             _ => visit::visit_item(self, item),
@@ -926,9 +976,11 @@ impl<'ast> Visit<'ast> for Reader<'_> {
         match item {
             ImplItem::Const(constant) if test_only(&constant.attrs) => {}
             ImplItem::Const(constant) => {
+                // The constant of an implementation of a trait is as public as the trait: the
+                // language refuses `pub` there.
                 let described = ConstantItem {
                     attrs: &constant.attrs,
-                    public: public(&constant.vis),
+                    public: self.trait_impl || public(&constant.vis),
                     name: &constant.ident,
                     single: single_literal(&constant.ty, Some(&constant.expr)),
                 };
@@ -937,6 +989,11 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 });
             }
             ImplItem::Fn(function) if test_only(&function.attrs) => {}
+            ImplItem::Fn(function) => {
+                self.function(&function.sig.ident, |reader| {
+                    visit::visit_impl_item(reader, item);
+                });
+            }
             _ => visit::visit_impl_item(self, item),
         }
     }
@@ -960,6 +1017,11 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 });
             }
             TraitItem::Fn(function) if test_only(&function.attrs) => {}
+            TraitItem::Fn(function) => {
+                self.function(&function.sig.ident, |reader| {
+                    visit::visit_trait_item(reader, item);
+                });
+            }
             _ => visit::visit_trait_item(self, item),
         }
     }
@@ -1001,6 +1063,11 @@ impl<'ast> Visit<'ast> for Reader<'_> {
                 self.index(&index.index);
             }
             Expr::Call(call) => {
+                if let Some(function) = self.functions.last_mut()
+                    && let Some(called) = called_name(&call.func)
+                {
+                    function.calls.push(called);
+                }
                 self.visit_expr(&call.func);
                 let radix =
                     called_name(&call.func).and_then(|name| radix_place(RADIX_FUNCTIONS, &name));
@@ -1031,6 +1098,21 @@ impl<'ast> Visit<'ast> for Reader<'_> {
     fn visit_type_array(&mut self, array: &'ast TypeArray) {
         self.visit_type(&array.elem);
         self.length(&array.len);
+    }
+
+    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+        if let Some(function) = self.functions.last_mut()
+            && last_name(&expr.path).is_some_and(|name| super::checks::constant_name(&name))
+        {
+            let written: Vec<String> = expr
+                .path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect();
+            function.constants.push(written.join(super::PATH_SEPARATOR));
+        }
+        visit::visit_expr_path(self, expr);
     }
 
     fn visit_macro(&mut self, mac: &'ast Macro) {

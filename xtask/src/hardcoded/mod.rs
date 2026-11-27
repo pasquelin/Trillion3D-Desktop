@@ -2,26 +2,27 @@
 //! (docs/design/reglages.md §3.15, docs/design/workspace.md §15.4).
 //!
 //! Reads, with `syn`, every file of Rust under the paths of the setting `dev.hardcoded.paths`
-//! (by default `crates/*/src`: the code of the engine), the code of tests left out, and refuses
+//! (by default the code of the engine), the code of tests left out, and refuses
 //! every numeric literal in the position of an expression that the rule does not admit
 //! ([`reader`]). Each refusal carries its file, its line, its column, the literal and its
 //! reason, a stable identifier. A file that does not read as Rust fails the check: it is never
 //! read as « nothing found ».
 //!
-//! The files are read one by one, in parallel on the cores of the machine, by threads of the
-//! standard library: the tool runs outside any frame. A module of tests declared in another file
-//! (`#[cfg(test)] mod tests;`) leaves that file out, and the folder of its own modules.
+//! The files are read in waves along the tree of the modules, each wave in parallel on the
+//! cores of the machine, by threads of the standard library: the tool runs outside any frame.
+//! A module of tests declared in another file (`#[cfg(test)] mod tests;`) leaves that file out,
+//! and the folder of its own modules, never opened. Each file is read once, in one pass.
 
 pub mod checks;
 pub mod reader;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crate::error::{Error, Result};
 
@@ -33,9 +34,15 @@ const RUST_EXTENSION: &str = "rs";
 /// What stands for any text within one part of a path of `dev.hardcoded.paths`.
 const WILDCARD: char = '*';
 
-/// The names of the files whose modules lie in their own folder, as a `mod.rs` does: the root
-/// of a library and of a program.
-const MODULE_FOLDER_FILES: &[&str] = &["mod.rs", "lib.rs", "main.rs"];
+/// The file of a module whose own modules lie in its folder.
+const MODULE_FILE: &str = "mod.rs";
+
+/// The roots of a library and of a program, in `src`: no file declares them.
+const CRATE_ROOT_FILES: &[&str] = &["lib.rs", "main.rs"];
+
+/// The names of the files whose modules lie in their own folder: a `mod.rs`, and the root of a
+/// library and of a program.
+const MODULE_FOLDER_FILES: &[&str] = &[MODULE_FILE, "lib.rs", "main.rs"];
 
 /// The folder of the source of a package, under which the path of a module starts.
 const SOURCE_FOLDER: &str = "src";
@@ -62,6 +69,9 @@ pub struct Options {
     pub paths: Vec<String>,
     /// The literals admitted.
     pub allowed_literals: Vec<i64>,
+    /// Whether the constants the checks of the sets name are gathered, for the coverage of the
+    /// settings, which alone reads them ([`Report::checked_bounds`]).
+    pub bounds: bool,
 }
 
 /// One literal refused, in its file.
@@ -191,38 +201,90 @@ fn module_parts(root: &Path, file: &Path) -> Vec<String> {
     }
 }
 
-/// Checks the files of the repository at `root` that `options` name.
+/// Checks the files of the repository at `root` that `options` name. The files are read in
+/// waves along the tree of the modules: a file once the file that declares it is read, so that
+/// a module of tests in a file of its own, and every file below it, is never opened.
 pub fn check(root: &Path, options: &Options) -> Result<Report> {
     let files = listed_files(root, &options.paths)?;
-    let read = read_all(&files, &options.allowed_literals)?;
     // A path given by hand inside a crate: the files that declare its modules, above it, say
     // which of them are tests, as when the whole crate is read.
     let declaring = declaring_files(&files);
-    let declared = read_all(&declaring, &options.allowed_literals)?;
-    let mut left_out: Vec<PathBuf> = Vec::new();
-    for (file, outcome) in files
+    let all: Vec<&Path> = files
         .iter()
-        .zip(&read)
-        .chain(declaring.iter().zip(&declared))
-    {
-        for module in &outcome.test_modules {
-            left_out.extend(module_places(file, module));
+        .chain(&declaring)
+        .map(PathBuf::as_path)
+        .collect();
+    let places: HashMap<&Path, usize> = all
+        .iter()
+        .enumerate()
+        .map(|(at, file)| (*file, at))
+        .collect();
+    let declarers: Vec<Option<usize>> = all
+        .iter()
+        .map(|file| declarer(file).and_then(|by| places.get(by.as_path()).copied()))
+        .collect();
+    let mut outcomes: Vec<Option<reader::Read>> = vec![None; all.len()];
+    let mut settled = vec![false; all.len()];
+    let mut left_out: Vec<PathBuf> = Vec::new();
+    loop {
+        let waiting: Vec<usize> = (0..all.len())
+            .filter(|&at| !settled.get(at).copied().unwrap_or(true))
+            .collect();
+        if waiting.is_empty() {
+            break;
+        }
+        let ready: Vec<usize> = waiting
+            .iter()
+            .copied()
+            .filter(|&at| {
+                declarers
+                    .get(at)
+                    .copied()
+                    .flatten()
+                    .is_none_or(|by| settled.get(by).copied().unwrap_or(true))
+            })
+            .collect();
+        // A file whose declarer never settles (a loop of `#[path]`) is read with the rest.
+        let ready = if ready.is_empty() { waiting } else { ready };
+        let mut wave: Vec<usize> = Vec::new();
+        for at in ready {
+            if let Some(slot) = settled.get_mut(at) {
+                *slot = true;
+            }
+            if all
+                .get(at)
+                .is_some_and(|file| !left_out.iter().any(|place| file.starts_with(place)))
+            {
+                wave.push(at);
+            }
+        }
+        let wave_files: Vec<&Path> = wave.iter().filter_map(|&at| all.get(at).copied()).collect();
+        let read = read_all(&wave_files, &options.allowed_literals, options.bounds)?;
+        for ((&at, file), outcome) in wave.iter().zip(&wave_files).zip(read) {
+            for module in &outcome.test_modules {
+                left_out.extend(module_places(file, module));
+            }
+            if let Some(slot) = outcomes.get_mut(at) {
+                *slot = Some(outcome);
+            }
         }
     }
     let excluded = |file: &Path| left_out.iter().any(|place| file.starts_with(place));
     let mut report = Report::default();
     let mut crates: Vec<(String, checks::Read)> = Vec::new();
-    for (file, outcome) in files.iter().zip(read) {
-        if excluded(file) {
+    for (file, outcome) in files.iter().zip(outcomes) {
+        let Some(outcome) = outcome.filter(|_| !excluded(file)) else {
             report.test_files += 1;
             continue;
-        }
+        };
         report.files += 1;
-        let crate_name = module_parts(root, file)
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-        crates.push((crate_name, outcome.checks));
+        if options.bounds {
+            let crate_name = module_parts(root, file)
+                .into_iter()
+                .next()
+                .unwrap_or_default();
+            crates.push((crate_name, outcome.checks));
+        }
         let shown = shown(root, file);
         report
             .setting_constants
@@ -254,12 +316,39 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
                 refused,
             }));
     }
-    let crates: Vec<(String, &checks::Read)> = crates
-        .iter()
-        .map(|(crate_name, read)| (crate_name.clone(), read))
-        .collect();
     report.checked_bounds = checks::checked_bounds(&crates);
     Ok(report)
+}
+
+/// The file that declares the module of `file`, as the compiler looks for it: for the root of
+/// a library or a program in `src`, or a program of `src/bin`, none; for a `mod.rs`, the file of
+/// the module of the folder above; for any other file, the file of the module of its folder
+/// (its `mod.rs`, `lib.rs` or `main.rs`, or the file beside the folder, of its name). The first
+/// that exists among the files read.
+fn declarer(file: &Path) -> Option<PathBuf> {
+    let folder = file.parent()?;
+    let name = file.file_name()?;
+    let in_source = folder
+        .file_name()
+        .is_some_and(|parent| parent == SOURCE_FOLDER);
+    let in_programs = folder
+        .file_name()
+        .is_some_and(|parent| parent == PROGRAMS_FOLDER);
+    if in_programs || (in_source && CRATE_ROOT_FILES.iter().any(|root| name == *root)) {
+        return None;
+    }
+    let module_folder = if name == MODULE_FILE {
+        folder.parent()?
+    } else {
+        folder
+    };
+    MODULE_FOLDER_FILES
+        .iter()
+        .map(|own| module_folder.join(own))
+        .chain(std::iter::once(
+            module_folder.with_extension(RUST_EXTENSION),
+        ))
+        .find(|candidate| candidate != file && candidate.is_file())
 }
 
 /// The files, not among `files`, that declare the modules of `files`: the root of a library or
@@ -308,24 +397,42 @@ fn shown(root: &Path, file: &Path) -> String {
         .join("/")
 }
 
+/// What one thread of [`read_all`] gives: each file it read, by its place in the files, or the
+/// place of the file that did not read and why.
+type WorkerOutcome = std::result::Result<Vec<(usize, reader::Read)>, (usize, Error)>;
+
 /// Reads every file of `files` against `allowed`, in parallel on the cores of the machine; the
-/// outcome of each in the order of `files`. The first file that does not read fails them all.
-fn read_all(files: &[PathBuf], allowed: &[i64]) -> Result<Vec<reader::Read>> {
+/// outcome of each in the order of `files`, the sets and the functions with it when `bounds`
+/// asks for them. A file that does not read stops the reading, and fails it with the first
+/// such file in the order of `files`: the files are handed out in that order, so each file
+/// before it was read.
+fn read_all(files: &[&Path], allowed: &[i64], bounds: bool) -> Result<Vec<reader::Read>> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
     let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-    let workers = cores.min(files.len()).max(1);
+    let workers = cores.min(files.len());
     let next = AtomicUsize::new(0);
-    let finished: Vec<Result<Vec<(usize, reader::Read)>>> = std::thread::scope(|scope| {
+    let stop = AtomicBool::new(false);
+    let finished: Vec<WorkerOutcome> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..workers)
             .map(|_| {
                 scope.spawn(|| {
                     let mut done = Vec::new();
-                    loop {
+                    while !stop.load(Ordering::Relaxed) {
                         let at = next.fetch_add(1, Ordering::Relaxed);
                         let Some(file) = files.get(at) else {
-                            return Ok(done);
+                            break;
                         };
-                        done.push((at, read_file(file, allowed)?));
+                        match read_file(file, allowed, bounds) {
+                            Ok(one) => done.push((at, one)),
+                            Err(error) => {
+                                stop.store(true, Ordering::Relaxed);
+                                return Err((at, error));
+                            }
+                        }
                     }
+                    Ok(done)
                 })
             })
             .collect();
@@ -333,20 +440,37 @@ fn read_all(files: &[PathBuf], allowed: &[i64]) -> Result<Vec<reader::Read>> {
             .into_iter()
             .map(|handle| {
                 handle.join().unwrap_or_else(|_| {
-                    Err(Error::Failed {
-                        message: "a thread of the check stopped on a defect of the tool".to_owned(),
-                    })
+                    Err((
+                        usize::MAX,
+                        Error::Failed {
+                            message: "a thread of the check stopped on a defect of the tool"
+                                .to_owned(),
+                        },
+                    ))
                 })
             })
             .collect()
     });
     let mut read: Vec<Option<reader::Read>> = vec![None; files.len()];
+    let mut first_error: Option<(usize, Error)> = None;
     for outcome in finished {
-        for (at, one) in outcome? {
-            if let Some(slot) = read.get_mut(at) {
-                *slot = Some(one);
+        match outcome {
+            Ok(done) => {
+                for (at, one) in done {
+                    if let Some(slot) = read.get_mut(at) {
+                        *slot = Some(one);
+                    }
+                }
+            }
+            Err((at, error)) => {
+                if first_error.as_ref().is_none_or(|(first, _)| at < *first) {
+                    first_error = Some((at, error));
+                }
             }
         }
+    }
+    if let Some((_, error)) = first_error {
+        return Err(error);
     }
     read.into_iter()
         .zip(files)
@@ -358,10 +482,11 @@ fn read_all(files: &[PathBuf], allowed: &[i64]) -> Result<Vec<reader::Read>> {
         .collect()
 }
 
-/// Reads the file `file` against `allowed`. The positions `proc-macro2` keeps on this thread
-/// for the tree are let go before this returns, read or not.
-fn read_file(file: &Path, allowed: &[i64]) -> Result<reader::Read> {
-    crate::math_api::with_rust_file(file, |parsed| reader::read(parsed, allowed))
+/// Reads the file `file` against `allowed`, the sets and the functions with it when `bounds`
+/// asks for them. The positions `proc-macro2` keeps on this thread for the tree are let go
+/// before this returns, read or not.
+fn read_file(file: &Path, allowed: &[i64], bounds: bool) -> Result<reader::Read> {
+    crate::math_api::with_rust_file(file, |parsed| reader::read(parsed, allowed, bounds))
 }
 
 /// The files of Rust under the paths `patterns`, relative to `root`, sorted and each once. A

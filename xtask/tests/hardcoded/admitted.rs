@@ -104,6 +104,18 @@ impl Budget {
     pub const POOLS: u32 = 4;
 }
 
+/// A constant of a trait is named by its trait.
+pub trait Bounds {
+    /// Setting bound (memory.trait_most): the bound a trait gives.
+    const MOST: u64;
+}
+
+impl Bounds for Budget {
+    /// Setting bound (memory.impl_most): the constant of an implementation of a trait is as
+    /// public as the trait, the language refusing `pub` there.
+    const MOST: u64 = 9;
+}
+
 /// Fixed (structure): the most graphs a reference of a task holds, the limit a setting reads in
 /// its attributes.
 pub const MOST_GRAPHS: u32 = 1 << 14;

@@ -48,7 +48,7 @@ fn in_macros(value: u32) -> Vec<u32> {
 }
 
 fn repeated() -> Vec<u8> {
-    vec![7; 12] // refused: literal-in-expression, literal-in-expression
+    vec![7; 12] // refused: literal-in-expression, literal-array-length
 }
 
 fn fraction() -> f32 {

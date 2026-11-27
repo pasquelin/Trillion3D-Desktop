@@ -63,6 +63,7 @@ pub fn options(resolved: &Resolved) -> Options {
     Options {
         paths: settings::texts(&held.paths),
         allowed_literals: held.allowed_literals.iter().collect(),
+        bounds: false,
     }
 }
 
