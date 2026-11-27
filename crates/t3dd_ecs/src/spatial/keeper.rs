@@ -47,7 +47,7 @@ use crate::spatial::links::ChildPlace;
 use crate::spatial::placement::{
     GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, Placement,
 };
-use crate::spatial::rows::{ChunkRow, read_at, read_row, write_at, write_row};
+use crate::spatial::rows::{ChunkRow, read_at, read_held, read_row, row_at, write_at, write_row};
 use crate::spatial::table::{HierarchyTable, NONE, NodeEntry, Slot, UNPLACED, index};
 
 /// The keys of the types of the module `spatial` in a build, read at each call.
@@ -80,12 +80,10 @@ const TOUCHED: u8 = 1;
 const MOVING: u8 = 1 << 1;
 /// Fixed (format): a mark: it may end without a parent nor a child.
 const CANDIDATE: u8 = 1 << 2;
-/// Fixed (format): a mark: its run is placed.
-const PLACED: u8 = 1 << 3;
 /// Fixed (format): a mark: its entity was destroyed.
-const GONE: u8 = 1 << 4;
+const GONE: u8 = 1 << 3;
 /// Fixed (format): a mark: it left every tree.
-const LEFT: u8 = 1 << 5;
+const LEFT: u8 = 1 << 4;
 
 /// One record that touches the hierarchy, with what the keeper read of the world for it.
 #[derive(Clone, Copy, Debug)]
@@ -159,7 +157,8 @@ pub(crate) struct KeeperWork {
     /// The application being followed: the stamp of the marks of the nodes.
     stamp: u32,
     asks: Vec<Ask>,
-    /// The entities destroyed in the application, sorted once.
+    /// The entities destroyed in the application, sorted once: listed only when a link of the
+    /// application names a parent that is not live.
     destroyed: Vec<EntityHandle>,
     /// The nodes made in the application, before they have a slot: their entity and its place.
     fresh: Vec<(EntityHandle, Location)>,
@@ -371,7 +370,8 @@ fn linked_rows(cells: &WorldCells, work: &KeeperWork) -> Result<bool, EcsError> 
 }
 
 /// Reads in `records` what touches the hierarchy, into `asks`, with what each needs of the
-/// world; the entities destroyed into `destroyed`, sorted.
+/// world; the entities destroyed into `destroyed`, sorted, when an ask names a parent that is
+/// not live.
 fn gather(
     world: &World,
     table: &HierarchyTable,
@@ -382,6 +382,7 @@ fn gather(
     work.asks.clear();
     work.destroyed.clear();
     let cells = &world.cells;
+    let mut dead_parent = false;
     for record in records {
         let entity = record.entity();
         let ask = match (record.kind(), record.key()) {
@@ -396,20 +397,34 @@ fn gather(
             {
                 Some(Ask::Repair(entity))
             }
-            (StructureKind::Destroy, _) => {
-                work.destroyed.push(entity);
-                table
-                    .number_of(entity, &[])
-                    .is_some()
-                    .then_some(Ask::Gone(entity))
-            }
+            (StructureKind::Destroy, _) => table
+                .number_of(entity, &[])
+                .is_some()
+                .then_some(Ask::Gone(entity)),
             _ => None,
         };
         if let Some(ask) = ask {
+            dead_parent |= matches!(
+                ask,
+                Ask::Attach {
+                    parent_at: None,
+                    ..
+                }
+            );
             work.asks.push(ask);
         }
     }
-    work.destroyed.sort_unstable();
+    // Read only on the path of a parent that is not live (point 7): an application without one
+    // neither lists nor sorts its destroyed entities.
+    if dead_parent {
+        work.destroyed.extend(
+            records
+                .iter()
+                .filter(|record| record.kind() == StructureKind::Destroy)
+                .map(StructureRecord::entity),
+        );
+        work.destroyed.sort_unstable();
+    }
     Ok(())
 }
 
@@ -426,6 +441,11 @@ fn locate(
     }
     #[cfg(not(test))]
     let _ = work;
+    live_location(cells, entity)
+}
+
+/// The place of `entity` by the table of the entities; `None` for an entity that is not live.
+fn live_location(cells: &WorldCells, entity: EntityHandle) -> Result<Option<Location>, EcsError> {
     match cells.entities()?.locate(entity) {
         Ok(location) => Ok(Some(location)),
         Err(EcsError::Stale | EcsError::Reserved) => Ok(None),
@@ -444,7 +464,7 @@ fn attach_ask(
     let Some(at) = locate(cells, entity, work)? else {
         return Ok(None);
     };
-    let Some(link) = read_at::<ParentLink>(cells, keys.parent, row_place(cells, at)?)? else {
+    let Some(link) = read_at::<ParentLink>(cells, keys.parent, row_at(cells, at)?)? else {
         return Ok(None);
     };
     let parent_at = locate(cells, link.parent, work)?;
@@ -454,16 +474,6 @@ fn attach_ask(
         parent: link.parent,
         parent_at,
     }))
-}
-
-/// The chunk and the offset of the row at `location`, and its archetype.
-fn row_place(cells: &WorldCells, location: Location) -> Result<ChunkRow, EcsError> {
-    let (block, offset) = cells.stores.block_of(location.archetype, location.row)?;
-    Ok(ChunkRow {
-        archetype: location.archetype,
-        block,
-        offset: index(offset),
-    })
 }
 
 /// A place among the children of a parent, by node numbers.
@@ -898,7 +908,6 @@ impl Edit<'_> {
                 break;
             };
             self.place_one(parent, node, base);
-            self.mark(node, PLACED);
             let has_children = {
                 let groups = &self.work.groups;
                 let first = groups.partition_point(|&(group, _, _)| group < node);
@@ -920,7 +929,7 @@ impl Edit<'_> {
             let Some(&(entity, at)) = self.work.fresh.get(index(entry.position)) else {
                 return;
             };
-            let mut slot = Slot {
+            let slot = Slot {
                 entity,
                 node,
                 archetype: at.archetype,
@@ -931,7 +940,6 @@ impl Edit<'_> {
                 Some(_) => self.work.pending.push(slot),
                 None => {
                     self.refuse_deep(node, parent);
-                    slot.depth = 0;
                     self.table.append_end(&[slot]);
                 }
             }
@@ -1024,18 +1032,14 @@ impl Edit<'_> {
     /// the entities alone now, then the nodes touched in the order of the walk, a parent before
     /// its children.
     fn list_writes(&mut self) {
-        for at in 0..self.work.unlinks.len() {
-            let Some(&(child, parent)) = self.work.unlinks.get(at) else {
-                break;
-            };
-            self.work.writes.push(WorldWrite::Unlink { child, parent });
-        }
-        for at in 0..self.work.leaving.len() {
-            let Some(&entity) = self.work.leaving.get(at) else {
-                break;
-            };
-            self.work.writes.push(WorldWrite::Leave(entity));
-        }
+        let work = &mut *self.work;
+        work.writes.extend(
+            work.unlinks
+                .iter()
+                .map(|&(child, parent)| WorldWrite::Unlink { child, parent }),
+        );
+        work.writes
+            .extend(work.leaving.iter().copied().map(WorldWrite::Leave));
         let mut order = mem::take(&mut self.work.order);
         order.clear();
         for &node in &self.work.touched {
@@ -1131,7 +1135,6 @@ fn write_world(world: &mut World, keys: SpatialKeys, asked: bool) -> Result<(), 
 }
 
 /// What the writes count for the tests: the lookups, and the fault of trial.
-#[derive(Default)]
 struct WriteProbe {
     #[cfg(test)]
     lookups: u64,
@@ -1210,10 +1213,8 @@ fn node_row(
     probe: &mut WriteProbe,
 ) -> Result<Option<(Location, ChunkRow, Holds)>, EcsError> {
     probe.looked_up();
-    let location = match cells.entities()?.locate(entity) {
-        Ok(location) => location,
-        Err(EcsError::Stale | EcsError::Reserved) => return Ok(None),
-        Err(error) => return Err(error),
+    let Some(location) = live_location(cells, entity)? else {
+        return Ok(None);
     };
     let holds = {
         let archetypes = cells.archetypes()?;
@@ -1225,7 +1226,7 @@ fn node_row(
             placement: archetype.has(keys.placement),
         }
     };
-    Ok(Some((location, row_place(cells, location)?, holds)))
+    Ok(Some((location, row_at(cells, location)?, holds)))
 }
 
 /// Makes one write of the world, its rows written counted in `written`.
@@ -1264,12 +1265,12 @@ fn write_one(
                 *written = written.saturating_add(1);
             }
             let held = if has_depth {
-                read_at::<HierarchyDepth>(&world.cells, keys.depth, place)?
+                read_held::<HierarchyDepth>(&world.cells, keys.depth, place)?
             } else {
                 None
             };
             let local = if !has_global && has_placement {
-                read_at::<Placement>(&world.cells, keys.placement, place)?
+                read_held::<Placement>(&world.cells, keys.placement, place)?
             } else {
                 None
             };
@@ -1337,7 +1338,7 @@ fn write_one(
             // composition, since nothing of its inputs changed and the propagation would not
             // look at it.
             let local = if has_placement {
-                read_at::<Placement>(&world.cells, keys.placement, place)?
+                read_held::<Placement>(&world.cells, keys.placement, place)?
             } else {
                 None
             };

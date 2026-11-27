@@ -3,6 +3,7 @@
 //! a tool, never in a task.
 
 use crate::entity::EntityHandle;
+use crate::entity::table::Location;
 use crate::entity::world::WorldCells;
 use crate::query::SameBits;
 use crate::registry::decl::Component;
@@ -18,15 +19,19 @@ pub(crate) struct ChunkRow {
     pub(crate) offset: usize,
 }
 
-/// The row of the live `entity`; `Stale` for an entity that is not live.
-fn chunk_row(cells: &WorldCells, entity: EntityHandle) -> Result<ChunkRow, EcsError> {
-    let location = cells.entities()?.locate(entity)?;
+/// The chunk and the offset of the row at `location`, and its archetype.
+pub(crate) fn row_at(cells: &WorldCells, location: Location) -> Result<ChunkRow, EcsError> {
     let (block, offset) = cells.stores.block_of(location.archetype, location.row)?;
     Ok(ChunkRow {
         archetype: location.archetype,
         block,
         offset: usize::try_from(offset).map_err(|_| EcsError::NoSuchRow)?,
     })
+}
+
+/// The row of the live `entity`; `Stale` for an entity that is not live.
+fn chunk_row(cells: &WorldCells, entity: EntityHandle) -> Result<ChunkRow, EcsError> {
+    row_at(cells, cells.entities()?.locate(entity)?)
 }
 
 /// The value of the type `key` (of `T`) of the row at `at`; `None` when its archetype has none.
@@ -38,6 +43,16 @@ pub(crate) fn read_at<T: Component + Copy>(
     if !cells.archetypes()?.get(at.archetype)?.has(key) {
         return Ok(None);
     }
+    read_held(cells, key, at)
+}
+
+/// The value of the type `key` (of `T`) of the row at `at`, whose archetype the caller read to
+/// hold it: no second read of the bits of the archetype.
+pub(crate) fn read_held<T: Component + Copy>(
+    cells: &WorldCells,
+    key: ComponentKey,
+    at: ChunkRow,
+) -> Result<Option<T>, EcsError> {
     let store = cells.stores.borrow_store(key)?;
     let rows = store.block::<T>(at.archetype, at.block)?;
     Ok(rows.get(at.offset).copied())
