@@ -855,6 +855,12 @@ pub(super) mod tests {
         wait(|| std::thread::sleep(POLL), done)
     }
 
+    /// Waits until `done`, the hand given back between two looks: each look follows the one
+    /// before at once, for a test that races another thread.
+    pub(in crate::participant) fn until_yielding(done: impl FnMut() -> bool) -> bool {
+        wait(std::thread::yield_now, done)
+    }
+
     /// A frame worker that leaves with work in its own queue hands it over: the work runs,
     /// and no queue of a frame is left marked as holding work.
     #[test]

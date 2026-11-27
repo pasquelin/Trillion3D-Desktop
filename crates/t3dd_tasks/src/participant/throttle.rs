@@ -1077,7 +1077,7 @@ mod measure_tests {
     use t3dd_base::NanoDuration;
 
     use super::lock;
-    use crate::participant::worker::tests::until;
+    use crate::participant::worker::tests::until_yielding;
     use crate::participant::{Scheduler, SchedulerConfig, TaskError, given_machine};
     use crate::threads::NoThreads;
 
@@ -1177,19 +1177,23 @@ mod measure_tests {
         let shared = &scheduler.shared;
         let throttle = &shared.throttle;
         let stop = AtomicBool::new(false);
-        let closed_early = std::thread::scope(|scope| {
+        // Nothing fails inside the scope: the closer is always told to stop, and a test that
+        // fails says so instead of hanging.
+        let (closed_early, launched) = std::thread::scope(|scope| {
             scope.spawn(|| {
                 while !stop.load(Ordering::Acquire) {
                     throttle.close_if_due(shared);
                 }
             });
             let mut closed_early = 0_u32;
+            let mut launched = true;
             for _ in 0..LAUNCHES {
-                // The closer may still be reading the last one: the launch waits for it.
-                assert!(
-                    until(|| throttle.launch_measure(shared, 2)),
-                    "never launched"
-                );
+                // The closer may still be reading the last one: the launch tries again at once,
+                // so that each try still races the closer.
+                if !until_yielding(|| throttle.launch_measure(shared, 2)) {
+                    launched = false;
+                    break;
+                }
                 // Every launch is checked: closed already would be a new measure closed as
                 // the old one.
                 let Some(epoch) = throttle.measure_epoch() else {
@@ -1201,8 +1205,9 @@ mod measure_tests {
                 throttle.close(shared, epoch);
             }
             stop.store(true, Ordering::Release);
-            closed_early
+            (closed_early, launched)
         });
+        assert!(launched, "never launched");
         assert_eq!(closed_early, 0);
         Ok(())
     }
