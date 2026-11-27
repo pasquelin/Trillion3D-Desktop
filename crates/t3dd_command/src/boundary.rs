@@ -292,12 +292,12 @@ pub struct TrackCommands {
     pub(crate) record: Option<SequencedRing<CallRecordEntry>>,
     pub(crate) ids: IdSource,
     pub(crate) gestures: GestureTable,
-    /// The rank of the next call recorded at this boundary: the commands of the systems, the
-    /// game actions, then the calls of the surfaces, one order for the step.
+    /// The rank of the next call recorded in the step: the commands of the systems, the game
+    /// actions, then the calls of the surfaces, one order for the step, over every boundary
+    /// of it.
     rank: u32,
-    /// The step whose boundary the commands of the systems opened (`sent_calls`): taken by
-    /// node 1 of that step, which goes on from their ranks instead of starting again.
-    opened_at: Option<TickIndex>,
+    /// The step whose run of ranks `rank` goes on (`ranks_of_step`).
+    ranked_step: Option<TickIndex>,
     /// The budget whose delay of `busy` the track published last: published again only when
     /// it changes.
     published_retry: Option<BoundaryBudget>,
@@ -346,10 +346,7 @@ impl TrackCommands {
         track: TrackId,
         steps: &'a mut dyn StepSink,
     ) -> SentCalls<'a> {
-        if self.opened_at != Some(tick) {
-            self.rank = 0;
-            self.opened_at = Some(tick);
-        }
+        self.ranks_of_step(tick);
         SentCalls {
             commands: self,
             registry,
@@ -360,7 +357,17 @@ impl TrackCommands {
         }
     }
 
-    /// The rank of the next call recorded at this boundary.
+    /// Starts the ranks again only when the step changes: the commands of the systems and
+    /// every boundary of a step (a lot without a step, then the lot that opens it) share one
+    /// run, so that (track, step, rank) stays one order, without a gap or a double.
+    fn ranks_of_step(&mut self, tick: TickIndex) {
+        if self.ranked_step != Some(tick) {
+            self.rank = 0;
+            self.ranked_step = Some(tick);
+        }
+    }
+
+    /// The rank of the next call recorded in the step.
     fn take_rank(&mut self) -> u32 {
         let rank = self.rank;
         self.rank += 1;
@@ -436,6 +443,10 @@ pub struct BoundaryReport {
     pub slow: u32,
     /// Whether the endpoint was woken.
     pub woke: bool,
+    /// The instant the budget of the boundary ends, from the instant it began: the deadline
+    /// of the reads it ranged for node 2; `Nanos(u64::MAX)` for a budget without limit. Zero
+    /// for a pass of node S2, which ranges no read.
+    pub reads_deadline: Nanos,
 }
 
 /// What node 2 did.
@@ -537,7 +548,7 @@ impl Registry {
             ids,
             gestures: GestureTable::new(crate::settings::bounds::GESTURE_MAX_OPEN_MOST),
             rank: 0,
-            opened_at: None,
+            ranked_step: None,
             published_retry: None,
         })
     }
@@ -602,12 +613,13 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     } = input;
     let mut report = BoundaryReport::default();
     let start = registry.clock.now().0;
+    let budget_ns = budget.budget_ns();
+    report.reads_deadline =
+        Nanos(budget_ns.map_or(u64::MAX, |budget_ns| start.saturating_add(budget_ns)));
     let mut woke = false;
-    // The commands of the systems opened this boundary: its calls rank after theirs.
-    // Otherwise the ranks of the step start here.
-    if commands.opened_at.take() != Some(tick) {
-        commands.rank = 0;
-    }
+    // Its calls rank after those of the step already ranked (the commands of the systems, a
+    // boundary of a lot without a step); otherwise the ranks of the step start here.
+    commands.ranks_of_step(tick);
     // `history.max_steps` and `history.max_bytes` changed: in force from this boundary.
     if let Some(store) = steps.store() {
         let bounds = registry.history_bounds();
@@ -699,7 +711,6 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         &mut woke,
     );
     // 4. The other calls, in their order of arrival, under the budget.
-    let budget_ns = budget.budget_ns();
     while let Some(mut envelope) = commands.deferred.pop_front() {
         let now = registry.clock.now().0;
         if let Some(budget_ns) = budget_ns

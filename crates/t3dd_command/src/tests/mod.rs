@@ -696,10 +696,26 @@ impl Track {
         registry: &Registry,
         hook: Option<&mut dyn crate::play::BoundaryHook>,
     ) -> BoundaryReport {
+        let report = self.lot(registry, hook);
+        self.tick += 1;
+        report
+    }
+
+    /// A lot that opens no step (a track paused): node 1, then node 2 with every read, at
+    /// the step still to open.
+    pub(crate) fn lot_without_step(&mut self, registry: &Registry) -> BoundaryReport {
+        self.lot(registry, None)
+    }
+
+    /// Node 1 with `hook`, then node 2 with every read, the step unchanged.
+    fn lot(
+        &mut self,
+        registry: &Registry,
+        hook: Option<&mut dyn crate::play::BoundaryHook>,
+    ) -> BoundaryReport {
         let report = self.node1(registry, hook);
         let reads = crate::boundary::boundary_read_count(&self.world);
         crate::boundary::play_boundary_reads(registry, &self.world, 0..reads, Nanos(u64::MAX));
-        self.tick += 1;
         report
     }
 

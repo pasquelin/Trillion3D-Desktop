@@ -230,6 +230,26 @@ fn busy_delay_follows_its_setting() -> Outcome {
 }
 
 #[test]
+fn the_boundary_report_gives_the_deadline_of_its_reads() -> Outcome {
+    let registry = registry()?;
+    let mut track = Track::open(&registry, MAIN)?;
+    // A budget without limit: the reads have no deadline.
+    assert_eq!(track.budget.budget_ns(), None);
+    assert_eq!(track.step(&registry).reads_deadline, Nanos(u64::MAX));
+    // A budget: its end, from the instant the boundary began.
+    track.budget = BoundaryBudget::with_defaults(STEP_NS);
+    let budget_ns = track.budget.budget_ns().ok_or("a budget with a limit")?;
+    let before = registry.clock.now().0;
+    let deadline = track.step(&registry).reads_deadline.0;
+    let after = registry.clock.now().0;
+    assert!(
+        (before + budget_ns..=after + budget_ns).contains(&deadline),
+        "{before} + {budget_ns} <= {deadline} <= {after} + {budget_ns}"
+    );
+    Ok(())
+}
+
+#[test]
 fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
     use crate::settings::bounds::INBOUND_CAPACITY_LEAST;
     use core::sync::atomic::Ordering;

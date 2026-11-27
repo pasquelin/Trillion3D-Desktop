@@ -522,6 +522,44 @@ fn second_sink_of_a_step_goes_on_with_its_ranks() -> Outcome {
 }
 
 #[test]
+fn two_boundaries_of_a_step_share_one_run_of_ranks() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let mut ui = interface();
+    let tick = track.tick;
+    // A lot without a step, at the step still to open: the calls of the interface.
+    for value in 1..=2 {
+        let _ = registry.call(
+            &mut ui,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")),
+        );
+    }
+    track.lot_without_step(&registry);
+    // Then the commands of the systems for that step, and the lot that opens it, with one
+    // call more: their ranks go on from those of the lot without a step.
+    send_from_systems(&registry, &mut track);
+    let _ = registry.call(&mut ui, CallRequest::json("demo.set", "{\"value\":3}"));
+    track.step(&registry);
+    let ranks = ranks_at(&registry, tick);
+    let sources: Vec<(u32, SourceId)> = ranks
+        .iter()
+        .map(|(rank, source, ..)| (*rank, *source))
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            (0, ui.id()),
+            (1, ui.id()),
+            (2, SourceId::SYSTEM),
+            (3, SourceId::SYSTEM),
+            (4, ui.id()),
+        ],
+        "one order for the step, no gap, no rank twice: {ranks:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn same_ranks_and_identities_on_replay() -> Outcome {
     let played = PlayedStep::play()?.outcome();
     assert_eq!(played.0.len(), 4);
