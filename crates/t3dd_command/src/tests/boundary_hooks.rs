@@ -637,25 +637,137 @@ fn deferred_by_room(registry: &Registry) -> Result<u64, Box<dyn std::error::Erro
         .parse()?)
 }
 
+/// The parts of a service lot of test: the registry, its main track, what the lot lends,
+/// what node S2 holds.
+struct BoundedService {
+    registry: Registry,
+    main: Track,
+    lent: TestWorld,
+    global: GlobalCommands,
+}
+
+impl BoundedService {
+    /// A registry whose global queue and outbound queue hold their least places, its main
+    /// track, what the lot lends, and what node S2 holds, opened once and warmed (what the
+    /// storage of test makes at its first service is made).
+    fn open() -> Result<Self, Box<dyn std::error::Error>> {
+        let mut values = settings();
+        values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+        values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+        let registry = registry_with(&values, host(true), |builder| {
+            builder.add_set(&GLOBAL_SET_OF)
+        })?;
+        let mut main = Track::open(&registry, MAIN)?;
+        let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+        let mut global = registry.open_global().ok_or("a range of identities")?;
+        counted_pass(&registry, &mut global, &mut main, &mut lent, TickIndex(0));
+        Ok(Self {
+            registry,
+            main,
+            lent,
+            global,
+        })
+    }
+
+    /// One pass of node S2, measured: its allocations and its report.
+    fn pass(&mut self) -> (u64, BoundaryReport) {
+        let played = TickIndex(self.main.tick);
+        reported_pass(
+            &self.registry,
+            &mut self.global,
+            &mut self.main,
+            &mut self.lent,
+            played,
+        )
+    }
+
+    /// The table full: the outbound queue filled, then as many answers as the global queue
+    /// holds calls, left in the table by a pass.
+    fn fill_the_table(&mut self) -> Outcome {
+        while self.registry.outbound.push(filler()).is_ok() {}
+        let mut source = interface();
+        for value in 0..i64::try_from(self.registry.global_queue.capacity())? {
+            let _ = self.registry.call(
+                &mut source,
+                CallRequest::json("gi.set", &format!("{{\"value\":{value}}}")),
+            );
+        }
+        self.main.step(&self.registry);
+        self.pass();
+        assert_eq!(self.global.waiting(), self.registry.global_queue.capacity());
+        Ok(())
+    }
+}
+
+/// An envelope of test of `number`, of no command: answered, in its turn, wherever it waits.
+fn numbered(number: u32) -> Box<Envelope> {
+    Box::new(Envelope::new(
+        InvocationId {
+            source: SourceId::live(80),
+            seq: number,
+        },
+        MAIN,
+        CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ))
+}
+
+#[test]
+fn global_table_bound_holds_for_ends_and_retries() -> Outcome {
+    let mut service = BoundedService::open()?;
+    service.fill_the_table()?;
+    let registry = &service.registry;
+    // Ends applied in slices, and commands that wait for a retry, while the table is full.
+    for number in 1..=3 {
+        registry
+            .poses
+            .push(numbered(number))
+            .map_err(|_| "a pose")?;
+    }
+    for number in 4..=5 {
+        registry
+            .later
+            .push(numbered(number))
+            .map_err(|_| "a place")?;
+    }
+    registry
+        .retry_carried
+        .store(true, core::sync::atomic::Ordering::Release);
+    let (counted, report) = service.pass();
+    assert_eq!(counted, 0);
+    // Each stays in its list, in its order; counted as left for want of a place.
+    let registry = &service.registry;
+    assert_eq!((registry.poses.len(), registry.later.len()), (3, 2));
+    assert_eq!(report.deferred_by_room, 3);
+    assert_eq!(service.global.waiting(), registry.global_queue.capacity());
+    // Room made: the table goes out, then they come, the retry first, each list in order.
+    let _ = drain(registry);
+    let (counted, _) = service.pass();
+    assert_eq!(counted, 0);
+    let _ = drain(&service.registry);
+    service.pass();
+    let came: Vec<u32> = drain(&service.registry)
+        .iter()
+        .map(|envelope| envelope.invocation.seq)
+        .collect();
+    assert_eq!(came, [4, 5, 1, 2, 3]);
+    Ok(())
+}
+
 #[test]
 fn global_commands_open_once_and_never_grow() -> Outcome {
-    let mut values = settings();
-    values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
-    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
-    let registry = registry_with(&values, host(true), |builder| {
-        builder.add_set(&GLOBAL_SET_OF)
-    })?;
-    let mut main = Track::open(&registry, MAIN)?;
-    let mut lent = TestWorld::new(&main.limits, LEAST_INBOUND_PLACES);
+    let BoundedService {
+        registry,
+        mut main,
+        mut lent,
+        mut global,
+    } = BoundedService::open()?;
     // Opened once, before the first lot of service; its identities are a range of its own.
-    let mut global = registry.open_global().ok_or("a range of identities")?;
     let drawn = global
         .input(&mut lent, &mut main.history, TickIndex(0), None, Nanos(0))
         .ids
         .next();
     assert_ne!(drawn, main.commands.ids.next());
-    // Warm: what the storage of test makes at its first service is made.
-    counted_pass(&registry, &mut global, &mut main, &mut lent, TickIndex(0));
     // The outbound queue full: every answer of a pass waits in its table.
     while registry.outbound.push(filler()).is_ok() {}
     let mut source = interface();
