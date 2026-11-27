@@ -2735,13 +2735,14 @@ fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
     let newer = host.save(0, false)?;
     host.main.step(&host.registry);
     // A command waiting for a retry, which answers as soon as it is retried.
+    let retried = crate::ids::InvocationId {
+        source: crate::ids::SourceId::live(90),
+        seq: 1,
+    };
     host.registry
         .later
         .push(Box::new(Envelope::new(
-            crate::ids::InvocationId {
-                source: crate::ids::SourceId::live(90),
-                seq: 1,
-            },
+            retried,
             MAIN,
             crate::ids::CallOrigin::Local,
             crate::ids::Author::FIRST_PERSON,
@@ -2767,7 +2768,7 @@ fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
     assert_eq!(counted, 0, "the table never grows past its reserve");
     assert!(host.waiting.len() <= room);
     assert_eq!(host.registry.global_front.len(), 1, "the newer one waits");
-    // Room made: everything answers, the newer one last.
+    // Room made: everything answers, the retry the end made due before the newer one.
     let mut answers = Vec::new();
     for _ in 0..3 {
         answers.extend(drain(&host.registry));
@@ -2777,9 +2778,8 @@ fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
     let seen: Vec<crate::ids::InvocationId> = answers
         .iter()
         .map(|envelope| envelope.invocation)
-        .filter(|invocation| [holder, newer].contains(invocation))
+        .filter(|invocation| [holder, retried, newer].contains(invocation))
         .collect();
-    assert_eq!(seen.last(), Some(&newer));
-    assert!(seen.contains(&holder));
+    assert_eq!(seen, [holder, retried, newer]);
     Ok(())
 }
