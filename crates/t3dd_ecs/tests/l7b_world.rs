@@ -815,24 +815,37 @@ fn toggle_through_tracked_mut_marks_once() -> Outcome {
             assert!(!row.set_toggle(true));
         })?;
     assert_eq!(changed(&world, lamp, 11)?, 0);
-    // The first switched off, twice, then written: its row marked once, and it alone.
-    let mut first = true;
+    // The first switched off, twice, nothing else written: its row marked by the switch
+    // alone, once, and it alone.
+    let mut rank = 0;
     world
         .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
         .for_each(|mut row| {
-            if first {
-                first = false;
+            if rank == 0 {
                 assert!(row.set_toggle(false));
                 assert!(!row.set_toggle(false));
-                row.0 += 10;
             }
+            rank += 1;
         })?;
     assert_eq!(changed(&world, lamp, 11)?, 1);
+    // At a later version, the second switched off and written: its row marked once.
+    world.enter_node(t3dd_ecs::change::WorldVersion(13))?;
+    rank = 0;
+    world
+        .query(&mut state, t3dd_ecs::change::WorldVersion(0))?
+        .for_each(|mut row| {
+            if rank == 1 {
+                assert!(row.set_toggle(false));
+                row.0 += 10;
+            }
+            rank += 1;
+        })?;
+    assert_eq!(changed(&world, lamp, 12)?, 1);
     let off: Vec<bool> = lit
         .iter()
         .map(|&entity| world.is_enabled(entity, lamp))
         .collect::<Result<_, _>>()?;
-    assert_eq!(off.iter().filter(|on| !**on).count(), 1);
+    assert_eq!(off.iter().filter(|on| !**on).count(), 2);
     Ok(())
 }
 
