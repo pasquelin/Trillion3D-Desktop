@@ -2749,6 +2749,7 @@ mod tests {
         state.sources.reserve(N);
         state.from_columns.reserve(N);
         state.to_columns.reserve(N);
+        state.companions.reserve(N);
         state.applied.reserve(N);
         state.doomed = BitSet::with_capacity(8 * N);
         state.touched_set = BitSet::with_capacity(8 * N);
@@ -2763,6 +2764,7 @@ mod tests {
                 + size_of::<(ArchetypeId, usize, bool)>()
                 + 3 * handle
                 + 2 * key
+                + size_of::<(&ComponentDecl, ComponentKey)>()
                 + size_of::<u32>()
                 + 2);
         let held = state.held();

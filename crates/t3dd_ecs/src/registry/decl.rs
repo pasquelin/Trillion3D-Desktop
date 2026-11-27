@@ -403,7 +403,17 @@ impl ComponentDecl {
     /// The companion `U`: an entity that receives this type without `U` receives `U` too, its
     /// starting value (`Default`), in the same move (amendment 27 point 15). Both live in the
     /// archetype; `U` is no group key and has no companion of its own: refused when the
-    /// declaration is made, a constant.
+    /// declaration is made, a constant. A type is never its own companion: its declaration
+    /// would read itself, refused when the code compiles:
+    ///
+    /// ```compile_fail,E0391
+    /// #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
+    /// #[reflect(name = "demo.lone")]
+    /// #[component(companion = Lone)]
+    /// struct Lone(u32);
+    ///
+    /// let _ = <Lone as t3dd_ecs::Component>::DECL;
+    /// ```
     pub const fn with_companion<U: Component + Default>(self) -> Self {
         assert!(
             self.in_archetype(),
