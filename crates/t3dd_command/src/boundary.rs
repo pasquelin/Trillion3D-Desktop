@@ -2461,11 +2461,7 @@ impl SentCommandSink for SentCalls<'_> {
                 code: NO_CODE,
                 args_at: 0,
                 args_len: 0,
-                player: if stamped {
-                    PlayerId::WORLD.to_raw()
-                } else {
-                    0
-                },
+                player: if stamped { PlayerId::WORLD.to_raw() } else { 0 },
                 stamp_source: if stamped {
                     invocation.source.to_word()
                 } else {

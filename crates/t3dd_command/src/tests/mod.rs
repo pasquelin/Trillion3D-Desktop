@@ -8,6 +8,7 @@ macro_rules! desc {
 }
 
 mod boundary;
+mod boundary_hooks;
 mod catalog;
 mod events;
 mod gate;
