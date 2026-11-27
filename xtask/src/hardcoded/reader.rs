@@ -453,7 +453,9 @@ fn path_attribute(attrs: &[Attribute]) -> Option<String> {
 
 /// The name of the last segment of `path`: `Budget` of `crate::alloc::Budget`.
 pub fn last_name(path: &syn::Path) -> Option<String> {
-    path.segments.last().map(|segment| segment.ident.to_string())
+    path.segments
+        .last()
+        .map(|segment| segment.ident.to_string())
 }
 
 /// The name of the type `ty`, for the path of a constant of its `impl`.

@@ -39,8 +39,9 @@ pub mod topics {
     #[event_topic(name = "dev.check.step_done")]
     pub type StepDone = CheckStepPayload;
 
-    /// A point of the coverage of the settings ended: the test, the game, the constants of
-    /// settings, the report.
+    /// A point of the coverage of the settings ended.
+    ///
+    /// The points: the test, the game, the constants of settings, the report.
     #[event_topic(name = "dev.settings_coverage.step_done")]
     pub type CoverageStepDone = CoverageStepPayload;
 }
