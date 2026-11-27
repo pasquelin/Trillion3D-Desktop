@@ -331,9 +331,12 @@ fn check_passes_in_one_phase(
 /// Refuses a constraint of order of `system` with a system of another phase that the order of
 /// the phases contradicts: after a system of a later phase, or before one of an earlier phase;
 /// and a constraint on a module with no system in the phase of `system`, all of whose systems
-/// run in phases the constraint contradicts (amendment 13 point 88 (c)). A constraint on a
-/// system or a module the graph does not hold binds nothing; one on a module with systems in
-/// the phase binds those (`OrderIndex::aimed`).
+/// run in phases the constraint contradicts (amendment 13 point 88 (c)). A module is judged by
+/// the systems it declares, never by those a world keeps: the same project is accepted or
+/// refused the same in every world. A constraint on a system or a module the graph does not
+/// hold binds nothing; one on a module with systems in the phase binds those
+/// (`OrderIndex::aimed`); one on a module with none there, one of whose systems agrees with
+/// the order of the phases, binds nothing and is not refused.
 fn check_across_phases(system: &StepSystem, index: &OrderIndex<'_>) -> Result<(), FrameError> {
     let phase = PhaseName::of_system(system.decl.phase);
     let phase_of = |place: usize| PhaseName::of_system(index.systems[place].decl.phase);
