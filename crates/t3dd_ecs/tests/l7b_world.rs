@@ -540,6 +540,23 @@ fn moves_of(moved: &MovedLog, entity: EntityHandle) -> usize {
     times_in(&taken(moved), entity)
 }
 
+/// The path of fields of `ranks`, one step each.
+fn path_of(ranks: &[u32]) -> Result<t3dd_base::FieldPath, t3dd_base::FieldPathFull> {
+    let mut path = t3dd_base::FieldPath::EMPTY;
+    for &rank in ranks {
+        path.push(rank)?;
+    }
+    Ok(path)
+}
+
+/// An entity born with a leash and a keyed leash, each to no entity.
+fn leashed_now(world: &mut World) -> Result<EntityHandle, EcsError> {
+    world.create_now(&mut ReflectedValues(&[
+        (Leash::DECL, &Leash::default()),
+        (KeyedLeash::DECL, &KeyedLeash::default()),
+    ]))
+}
+
 /// Whether `entity` has the type `T`.
 fn has<T: Component>(world: &World, entity: EntityHandle) -> Result<bool, EcsError> {
     world.has(entity, key::<T>(world)?)
@@ -926,12 +943,8 @@ fn the_points_of_hold_allocate_nothing_once_warm() -> Outcome {
     for entity in [shelved_now, shelved_later] {
         world.set_enabled_now(entity, shelf, false)?;
     }
-    let leashed = world.create_now(&mut ReflectedValues(&[
-        (Leash::DECL, &Leash::default()),
-        (KeyedLeash::DECL, &KeyedLeash::default()),
-    ]))?;
-    let mut to = t3dd_base::FieldPath::EMPTY;
-    to.push(0)?;
+    let leashed = leashed_now(&mut world)?;
+    let to = path_of(&[0])?;
     // A cycle of each path the lot writes, each taken at every round: a companion given at
     // birth, by an insertion and by an insertion of several types, at once and by the writer
     // (the spot and its mark both removed after); a replacement that changes its bits, dense
@@ -1288,14 +1301,10 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
 #[test]
 fn a_reference_written_by_key_records_replace() -> Outcome {
     let (mut world, seen, writer) = world()?;
-    let leashed = world.create_now(&mut ReflectedValues(&[
-        (Leash::DECL, &Leash::default()),
-        (KeyedLeash::DECL, &KeyedLeash::default()),
-    ]))?;
+    let leashed = leashed_now(&mut world)?;
     let leash = key::<Leash>(&world)?;
     let keyed_leash = key::<KeyedLeash>(&world)?;
-    let mut to = t3dd_base::FieldPath::EMPTY;
-    to.push(0)?;
+    let to = path_of(&[0])?;
     taken(&seen);
     // An entity made in the block, and a reference to it written by key into each leash: an
     // application that replaces the value, recorded, the write made. The same reference
@@ -1340,9 +1349,7 @@ fn a_reference_left_by_key_is_refused() -> Outcome {
     let tethered = world.create_now(&mut ReflectedValues(&[(Tether::DECL, &Tether::default())]))?;
     let tether = key::<Tether>(&world)?;
     // The field of the hook, in the optional value: a path the type leads to an entity by.
-    let mut to = t3dd_base::FieldPath::EMPTY;
-    to.push(0)?;
-    to.push(0)?;
+    let to = path_of(&[0, 0])?;
     taken(&seen);
     // The optional value holds nothing: the reference has no field to go to, refused and
     // counted, nothing written, no replacement recorded.
