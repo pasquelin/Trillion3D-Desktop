@@ -373,7 +373,7 @@ fn perf_hint_queue_slots(config: &SchedulerConfig) -> NonZeroUsize {
 /// `task.perf_hint.wake_fill_fraction` of them, rounded up.
 fn perf_hint_wake_at(slots: NonZeroUsize, fraction: f64) -> usize {
     let places = u64::try_from(slots.get()).unwrap_or(u64::MAX);
-    let fill = super::whole_of((t3dd_base::noise::real(places) * fraction).ceil());
+    let fill = t3dd_base::noise::whole_of((t3dd_base::noise::real(places) * fraction).ceil());
     usize::try_from(fill).unwrap_or(usize::MAX)
 }
 
@@ -387,18 +387,18 @@ fn creation_rules(config: &SchedulerConfig) -> CreationRules {
             DedicatedRole::Peripheral { clock: true } => config.peripheral_clock_class,
         }),
         audio_fallback: config.realtime_audio_fallback_class,
-        // Only the role of the link has a stack of its own declared
-        // (`task.stack_bytes.dedicated.link`): the peripheral roles take it until theirs are.
-        dedicated_stacks: DedicatedRole::ALL.map(|_| config.stack_bytes_dedicated),
+        // Each role its own stack (`task.stack_bytes.dedicated.<role>`): the role of service
+        // has the key `link`.
+        dedicated_stacks: DedicatedRole::ALL.map(|role| match role {
+            DedicatedRole::Service => config.stack_bytes_dedicated,
+            DedicatedRole::Peripheral { clock: false } => config.stack_bytes_peripheral,
+            DedicatedRole::Peripheral { clock: true } => config.stack_bytes_peripheral_clock,
+        }),
         stack_bytes: [config.stack_bytes_frame, config.stack_bytes_service],
         inbox_slots: config.attached_inbox_slots,
         service_timer_slack_us: config.timers.service_timer_slack_us,
     }
 }
-
-/// Fixed (structure): the threads the list keeps per place of participant: the thread that
-/// holds the place, and one attached thread that holds none (a conductor).
-const THREADS_PER_PLACE: usize = 2;
 
 /// The policy of the arenas of the workers from `config` (`memory.arena.retention`,
 /// `memory.arena.high_water_window_s`), with the prefault and the page in force.
@@ -609,12 +609,14 @@ impl Scheduler {
                 placement_epoch: AtomicU64::new(0),
                 wanted: core::array::from_fn(|_| AtomicU32::new(0)),
                 spins_before_yield: AtomicU32::new(config.spins_before_yield),
-                arena_epoch: AtomicU64::new(0),
                 same_level_ratio: AtomicU64::new(0),
             },
             // Workers and attached threads with their places, the conductors, and the most
             // dedicated threads the setting admits.
-            threads: ThreadRegistry::new(places * THREADS_PER_PLACE + most_dedicated_threads()),
+            threads: ThreadRegistry::new(
+                places * usize::try_from(config.threads_per_place).unwrap_or(usize::MAX)
+                    + most_dedicated_threads(),
+            ),
             throttle: Throttle::new(config.throttle, places),
             perf_hint: {
                 let session = BoundedQueue::new(NonZeroUsize::MIN);
@@ -642,6 +644,7 @@ impl Scheduler {
             account,
             arena_initial_bytes,
             arena_policy: Mutex::new(arena_policy(config)),
+            arena_words: super::arena_words::ArenaPolicyWords::new(arena_policy(config)),
             worker_rules: config.worker_rules,
             creation: Mutex::new(creation_rules(config)),
             topology: Mutex::new(topology.clone()),
@@ -880,17 +883,16 @@ impl Scheduler {
         // at its creation; the classes and the placement at the next rest of each thread;
         // `max_dedicated` and the rest at once.
         *lock(&shared.creation) = creation_rules(config);
-        // The policy of the arenas (core.md amendment 24 point 11): a new one moves the epoch,
-        // and each worker passes it to its arena at its next rest.
+        // The policy of the arenas (core.md amendment 24 point 11): a new one is written in
+        // the words the workers read without a lock, under the lock of the writers, and each
+        // worker passes it to its arena at its next rest.
         let policy = arena_policy(config);
-        let policy_changed = {
+        {
             let mut held = lock(&shared.arena_policy);
-            let changed = *held != policy;
-            *held = policy;
-            changed
-        };
-        if policy_changed {
-            shared.tunables.arena_epoch.fetch_add(1, Ordering::AcqRel);
+            if *held != policy {
+                *held = policy;
+                shared.arena_words.write(policy);
+            }
         }
         // What a sleeper of each family takes, before any setting changes: a family whose
         // work changes is told (amendment 10 point 4), whether by a family gone to zero (its
@@ -993,10 +995,10 @@ impl Scheduler {
     /// a batch and of a background step, and the cap of the spinning, are fractions of it.
     pub fn set_target_frame_period(&self, period: NanoDuration) {
         let shared = &self.shared;
-        shared
+        let before = shared
             .tunables
             .frame_period_ns
-            .store(period.0, Ordering::Relaxed);
+            .swap(period.0, Ordering::Relaxed);
         refresh_budgets(shared);
         if perf_hint_live(shared) {
             // Full, the target is dropped: the next one carries the period. A new period is
@@ -1004,6 +1006,11 @@ impl Scheduler {
             let _ = shared
                 .perf_hint_inbox
                 .push(PerfHintMessage::Target(period.0));
+            wake_one_after_write(shared, Family::Service, 0);
+        } else if before == 0 && period.0 != 0 {
+            // The first period known: the session that waited for it opens, with it as its
+            // target, at the next rest of its owner.
+            shared.perf_hint_switch.store(true, Ordering::Release);
             wake_one_after_write(shared, Family::Service, 0);
         }
     }
@@ -1460,16 +1467,22 @@ mod tests {
     #[test]
     fn no_frame_period_waits_nothing() {
         let scheduler = quiet(&alone());
-        let tunables = &scheduler.shared.tunables;
+        let shared = &scheduler.shared;
+        let tunables = &shared.tunables;
+        // A wake that costs, as a calibration finds: only the period keeps the spinning off.
+        shared.sleep.pose_wake_cost(NanoDuration(50_000));
+        crate::sleep::refresh_spin(shared);
         assert_eq!(tunables.frame_period_ns.load(Ordering::Relaxed), 0);
         assert_eq!(tunables.batch_budget_ns.load(Ordering::Relaxed), 0);
         assert_eq!(tunables.step_budget_ns.load(Ordering::Relaxed), 0);
+        let spin = |family: Family| tunables.spin_ns[family.index()].load(Ordering::Relaxed);
         for family in Family::ALL {
-            assert_eq!(tunables.spin_ns[family.index()].load(Ordering::Relaxed), 0);
+            assert_eq!(spin(family), 0);
         }
         scheduler.set_target_frame_period(NanoDuration(8_333_333));
         assert!(tunables.batch_budget_ns.load(Ordering::Relaxed) > 0);
         assert!(tunables.step_budget_ns.load(Ordering::Relaxed) > 0);
+        assert!(spin(Family::Frame) > 0);
     }
 
     /// Amendment 26 point 10: each role of a dedicated thread is made with its own class.
@@ -1492,27 +1505,164 @@ mod tests {
         );
     }
 
+    /// Amendment 26 points 10 and 16 (a): each role of a dedicated thread is made with its own
+    /// stack, never the one of the link.
+    #[test]
+    fn each_dedicated_role_has_its_stack() {
+        let mut config = alone();
+        let least = crate::commands::TaskDedicatedStackSettings::LINK_RANGE.start();
+        let stack = |times: u64| usize::try_from(least * times).unwrap_or(usize::MAX);
+        config.stack_bytes_dedicated = stack(1);
+        config.stack_bytes_peripheral = stack(2);
+        config.stack_bytes_peripheral_clock = stack(4);
+        let scheduler = quiet(&config);
+        let stacks = lock(&scheduler.shared.creation).dedicated_stacks;
+        assert_eq!(stacks[DedicatedRole::Service.index()], stack(1));
+        assert_eq!(
+            stacks[DedicatedRole::Peripheral { clock: false }.index()],
+            stack(2)
+        );
+        assert_eq!(
+            stacks[DedicatedRole::Peripheral { clock: true }.index()],
+            stack(4)
+        );
+    }
+
+    /// The threads the list holds for `per_place` threads per place, before it refuses one.
+    fn threads_held(per_place: u32) -> (usize, crate::participant::TaskError) {
+        let config = SchedulerConfig {
+            threads_per_place: per_place,
+            ..alone()
+        };
+        let scheduler = quiet(&config);
+        let record = || crate::threads::ThreadRecord {
+            name: "test".to_owned(),
+            kind: crate::threads::ThreadKind::Attached(crate::participant::AttachedRole::Main),
+            requested: ThreadClass::Standard,
+            read_back: t3dd_topology::ReadBack::NotReadable,
+            state: crate::threads::ThreadState::Ok,
+            stack_bytes: None,
+            occupancy: crate::threads::CoreOccupancy::Sleeping,
+            participant: None,
+            pinned: crate::threads::PinState::NotAsked,
+            slack_refused: false,
+            refusal: None,
+            fallback: None,
+        };
+        let mut held = 0;
+        loop {
+            match scheduler.shared.threads.enlist(record()) {
+                Ok(_) => held += 1,
+                Err(refused) => return (held, refused),
+            }
+        }
+    }
+
+    /// Amendment 26 point 16 (e): `task.threads.per_place` sizes the list of the threads, at
+    /// one and past its default, and a list full says the setting to raise.
+    #[test]
+    fn the_threads_per_place_size_the_list() {
+        let (one, refused) = threads_held(1);
+        let (more, _) = threads_held(crate::commands::TaskThreadsSettings::PER_PLACE_DEFAULT + 1);
+        let (default, _) = threads_held(crate::commands::TaskThreadsSettings::PER_PLACE_DEFAULT);
+        assert!(one < default && default < more, "{one} {default} {more}");
+        assert!(
+            refused.to_string().contains("task.threads.per_place"),
+            "{refused}"
+        );
+    }
+
+    /// Amendment 26 point 16 (d): an attached thread takes `task.spins_before_yield` again at
+    /// the entry of its next wait once it moved, as a worker does at its rest.
+    #[test]
+    fn an_attached_thread_takes_the_turns_again_when_they_move() {
+        let config = alone();
+        let scheduler = quiet(&config);
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let moved = config.spins_before_yield + 1;
+        std::thread::scope(|scope| {
+            let attached = scope.spawn(|| {
+                let Ok(mut me) = scheduler.attach_current_thread(
+                    crate::participant::AttachedRole::Participant("test"),
+                    crate::threads::CoreOccupancy::Sleeping,
+                ) else {
+                    panic!("not attached");
+                };
+                assert_eq!(crate::atomics::spins_taken(), config.spins_before_yield);
+                let changed = SchedulerConfig {
+                    spins_before_yield: moved,
+                    ..config
+                };
+                assert!(scheduler.apply(&changed, &topology).is_ok());
+                // Not before its next wait.
+                assert_eq!(crate::atomics::spins_taken(), config.spins_before_yield);
+                let _ = me.pump(NanoDuration(0));
+                crate::atomics::spins_taken()
+            });
+            assert_eq!(attached.join().ok(), Some(moved));
+        });
+    }
+
     /// Core amendment 24 point 11: a new policy of the arenas moves the epoch each worker
     /// reads at its rest; the same policy moves nothing.
     #[test]
     fn a_new_policy_of_the_arenas_reaches_the_workers() {
         let mut config = alone();
-        let scheduler = quiet(&config);
-        let shared = &scheduler.shared;
-        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+        config.frame_workers = Count::Set(2);
+        config.service_workers = Count::Set(1);
+        let Ok(topology) = given_machine(&[("Performance", 4)]) else {
             panic!("no topology");
         };
-        let epoch = || shared.tunables.arena_epoch.load(Ordering::Acquire);
-        let before = epoch();
+        let scheduler = match Scheduler::start(&config, &topology) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        };
+        let shared = &scheduler.shared;
+        let before = shared.arena_words.sequence();
         assert!(scheduler.apply(&config, &topology).is_ok());
-        assert_eq!(epoch(), before, "the same policy moves nothing");
+        assert_eq!(
+            shared.arena_words.sequence(),
+            before,
+            "the same policy moves nothing"
+        );
         config.arena_retention = ArenaRetention::HighWater;
         config.arena_high_water_window = NanoDuration(1_000_000_000);
         assert!(scheduler.apply(&config, &topology).is_ok());
-        assert_eq!(epoch(), before + 1);
-        let held = *lock(&shared.arena_policy);
-        assert_eq!(held.retention, ArenaRetention::HighWater);
-        assert_eq!(held.high_water_window, NanoDuration(1_000_000_000));
+        let (written, sequence) = shared.arena_words.read_whole();
+        assert_ne!(sequence, before);
+        assert_eq!(written.retention, ArenaRetention::HighWater);
+        assert_eq!(written.high_water_window, NanoDuration(1_000_000_000));
+        // Each worker takes it at its next rest: work for each family, then the rest.
+        let workers: Vec<usize> = (0..shared.worker_places)
+            .filter(|place| shared.slots[*place].occupant().family().is_some())
+            .collect();
+        assert!(!workers.is_empty());
+        let taken = || {
+            workers.iter().all(|place| {
+                shared.slots[*place]
+                    .state
+                    .arena_sequence
+                    .load(Ordering::Acquire)
+                    == sequence
+            })
+        };
+        let started = std::time::Instant::now();
+        while !taken() {
+            for band in [crate::queue::Band::Frame, crate::queue::Band::Service] {
+                let _ = scheduler.spawn_boxed(
+                    band,
+                    crate::fixed::TaskTraits::default(),
+                    Box::new(|_| {}),
+                );
+            }
+            assert!(
+                started.elapsed() < core::time::Duration::from_secs(60),
+                "a worker never took the new policy at its rest"
+            );
+            std::thread::sleep(core::time::Duration::from_millis(1));
+        }
     }
 
     /// `task.perf_hint.wake_fill_fraction` (amendment 26 point 4): the owner of the session is

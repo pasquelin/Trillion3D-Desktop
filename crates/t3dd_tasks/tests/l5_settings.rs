@@ -451,6 +451,70 @@ fn the_values_of_the_rule_change_the_numbers_of_workers() {
     assert!(config.worker_rules.count_hardware_threads);
 }
 
+/// The three other shares of `task.rule.*` (amendment 26 point 16 (j)): each, at a value other
+/// than its default, changes what the rule gives, and the derived default that reads it.
+#[test]
+fn the_shares_of_the_rule_change_what_it_gives() {
+    let topology = eight_and_four();
+    let defaults = TaskRuleSettings::default().rules();
+    let plan = |rules: &t3dd_topology::WorkerRules| plan_workers(&topology, 0, rules);
+    let before = plan(&defaults);
+    // More units for the background: more workers of service.
+    let service = plan(&t3dd_topology::WorkerRules {
+        service_min_share: *TaskRuleSettings::SERVICE_MIN_SHARE_RANGE.end(),
+        ..defaults
+    });
+    assert!(service.service > before.service, "{service:?}");
+    let authored = registry_with(
+        HostProfile::Development,
+        reference_facts(),
+        &[(
+            "task.rule.service_min_share",
+            SettingValue::Float(*TaskRuleSettings::SERVICE_MIN_SHARE_RANGE.end()),
+        )],
+    );
+    assert_eq!(
+        value(&authored, "task.service_workers"),
+        SettingValue::Unsigned(u64::from(service.service))
+    );
+    // Every worker of service may block.
+    let blocking = plan(&t3dd_topology::WorkerRules {
+        blocking_share: *TaskRuleSettings::BLOCKING_SHARE_RANGE.end(),
+        ..defaults
+    });
+    assert!(blocking.blocking > before.blocking, "{blocking:?}");
+    // Read only where the capacities are given: a slow level of half the fastest is fast
+    // under a share of four tenths, not under the default.
+    let mut described = TopologyDescription::of_levels(
+        vec![
+            LevelDescription::cores("performance", 8),
+            LevelDescription::cores("efficiency", 4),
+        ],
+        0,
+        0,
+    );
+    if let [fast, slow] = &mut described.levels[..] {
+        fast.capacity = Some(1.0);
+        slow.capacity = Some(0.5);
+    }
+    let measured = match CpuTopology::from_description(&described) {
+        Ok(topology) => topology,
+        Err(error) => panic!("{error}"),
+    };
+    let fast = |share: f64| {
+        plan_workers(
+            &measured,
+            0,
+            &t3dd_topology::WorkerRules {
+                fast_level_min_capacity: share,
+                ..defaults
+            },
+        )
+        .fast_units
+    };
+    assert!(fast(0.4) > fast(defaults.fast_level_min_capacity));
+}
+
 /// `task.job_slots.*`, `task.global_queue_slots.*`, `task.fixed_task_slots.*` (amendment 26
 /// point 4): the derived places of each reserve read its rule, and the scheduler receives it.
 #[test]
@@ -507,7 +571,7 @@ fn the_new_settings_reach_the_scheduler() {
     sets.spin_calibration.max_ms = 5;
     sets.perf_hint.wake_fill_fraction = 0.25;
     sets.topology.same_level_ratio = 0.8;
-    sets.noise.iqrs = 2.0;
+    sets.noise.iqrs = 3.0;
     sets.noise.clock_steps = 3.0;
     sets.throttle.calibration_runs = 7;
     sets.throttle.max_probe_age_intervals = 20;
@@ -517,7 +581,7 @@ fn the_new_settings_reach_the_scheduler() {
     assert_eq!(config.spin_calibration_max, NanoDuration(5_000_000));
     assert_eq!(config.perf_hint_wake_fill_fraction, 0.25);
     assert_eq!(config.same_level_ratio, 0.8);
-    assert_eq!(config.throttle.noise.iqrs, 2.0);
+    assert_eq!(config.throttle.noise.iqrs, 3.0);
     assert_eq!(config.throttle.noise.clock_steps, 3.0);
     assert_eq!(config.throttle.calibration_runs, 7);
     assert_eq!(config.throttle.max_probe_age_intervals, 20);

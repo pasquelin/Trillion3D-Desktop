@@ -319,12 +319,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let mut placement_epoch = shared.tunables.placement_epoch.load(Ordering::Acquire);
     let mut class_epoch = shared.tunables.class_epoch.load(Ordering::Acquire);
     // The policy of the scheduler from its start: the one in force when it applied none.
-    let mut arena_epoch = shared.tunables.arena_epoch.load(Ordering::Acquire);
-    let mut arena = WorkerArena::with_policy(
-        shared.account,
-        shared.arena_initial_bytes,
-        *lock(&shared.arena_policy),
-    );
+    let (policy, mut arena_sequence) = shared.arena_words.read_whole();
+    let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
+    shared.slots[place]
+        .state
+        .arena_sequence
+        .store(arena_sequence, Ordering::Release);
     take_spins_before_yield(shared.tunables.spins_before_yield.load(Ordering::Relaxed));
     let mut stage = Stage::now(shared);
     super::scheduler::worker_ready(shared, family);
@@ -391,10 +391,16 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         }
         // At rest: the policy of the arenas changed, its arena takes it; and the turns its
         // waits on another thread spin (`task.spins_before_yield`).
-        let now_arena = shared.tunables.arena_epoch.load(Ordering::Acquire);
-        if now_arena != arena_epoch {
-            arena_epoch = now_arena;
-            arena.set_policy(*lock(&shared.arena_policy));
+        // Read without a lock: a write under way leaves it for the next rest.
+        if shared.arena_words.sequence() != arena_sequence
+            && let Some((policy, sequence)) = shared.arena_words.read()
+        {
+            arena_sequence = sequence;
+            arena.set_policy(policy);
+            shared.slots[place]
+                .state
+                .arena_sequence
+                .store(sequence, Ordering::Release);
         }
         take_spins_before_yield(shared.tunables.spins_before_yield.load(Ordering::Relaxed));
         // The measure of the ratio of the levels, when one runs and this worker has a place

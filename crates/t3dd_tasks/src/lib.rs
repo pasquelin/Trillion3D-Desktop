@@ -48,9 +48,9 @@ pub use commands::{
     TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPanicSettings,
     TaskPerfHintSettings, TaskPortsSettings, TaskRuleSettings, TaskServiceSettings,
     TaskSettingSets, TaskSettings, TaskSpinCalibrationSettings, TaskSpinRatioSettings,
-    TaskSpinSettings, TaskStackSettings, TaskStealSettings, TaskTestSettings, TaskThrottleSettings,
-    TaskTimerSettings, TaskTopologySettings, ThrottleEvents, UNTHROTTLED, WakeChoice, declare_sets,
-    service_class_rule, task_codes,
+    TaskSpinSettings, TaskStackSettings, TaskStealSettings, TaskTestSettings, TaskThreadsSettings,
+    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, ThrottleEvents, UNTHROTTLED,
+    WakeChoice, declare_sets, service_class_rule, task_codes,
 };
 pub use counters::Counter;
 pub use diagnostics::{

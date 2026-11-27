@@ -38,6 +38,12 @@ thread_local! {
         const { core::cell::Cell::new(crate::commands::TaskSettings::SPINS_BEFORE_YIELD_DEFAULT) };
 }
 
+/// The turns this thread spins in a wait on another thread, as it took them last.
+#[cfg(test)]
+pub(crate) fn spins_taken() -> u32 {
+    SPINS_BEFORE_YIELD.get()
+}
+
 /// This thread spins `spins` turns in a wait on another thread from now on.
 pub(crate) fn take_spins_before_yield(spins: u32) {
     SPINS_BEFORE_YIELD.set(spins);

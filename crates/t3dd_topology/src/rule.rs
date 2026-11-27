@@ -3,7 +3,7 @@
 //! worker (§3.23 point 1), the cores kept for the threads that occupy one during the frame
 //! (§3.24 point 2), and how the frame workers are placed (§3.4).
 
-use t3dd_base::noise::real;
+use t3dd_base::noise::{real, whole_of};
 
 use crate::topology::CpuTopology;
 use crate::units::UnitSet;
@@ -38,17 +38,6 @@ fn share_rounded_up(count: u32, share: f64) -> u32 {
 /// `count` times `share`, rounded down.
 fn share_rounded_down(count: u32, share: f64) -> u32 {
     u32::try_from(whole_of(real(u64::from(count)) * share)).unwrap_or(u32::MAX)
-}
-
-/// A real as a whole count, rounded down: none at or below zero (or for what is not a
-/// number), `u64::MAX` past it.
-pub(crate) fn whole_of(value: f64) -> u64 {
-    if value.is_nan() || value <= 0.0 {
-        return 0;
-    }
-    // The whole part of a real reads exactly as the seconds of a duration, under 2⁶⁴: no
-    // conversion that truncates in silence.
-    core::time::Duration::try_from_secs_f64(value).map_or(u64::MAX, |whole| whole.as_secs())
 }
 
 /// What the rule gives on a topology.

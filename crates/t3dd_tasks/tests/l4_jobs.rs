@@ -915,3 +915,30 @@ fn a_setting_outside_its_range_is_refused_with_it() {
         Err(t3dd_tasks::codes::SETTING_OUT_OF_RANGE)
     );
 }
+
+/// `task.step_overruns_before_demotion` (amendment 26 point 16 (j)): a job whose steps overrun
+/// the budget of a step is demoted after that many in a row, not before; a value other than
+/// the default rules it.
+#[test]
+fn a_job_is_demoted_after_its_count_of_overruns() {
+    within(|| {
+        let mut config = workers(1, 1);
+        // A period known: the budget of a step is a part of it.
+        config.initial_frame_period = Some(NanoDuration(8_333_333));
+        let row = TaskSettings::STEP_OVERRUNS_BEFORE_DEMOTION_DEFAULT + 2;
+        config.jobs.step_overruns_before_demotion = row;
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        // Each step lasts longer than a whole period: past any budget of a step.
+        let work = Duration::from_millis(10);
+        for (steps, demoted) in [(row - 1, 0), (row, 1)] {
+            let (job, ran, _) = working_steps(u64::from(steps), work);
+            spawner.spawn_job(job, traits(JobPriority::Normal))?;
+            assert!(until(|| ran.load(Ordering::Acquire) == u64::from(steps)));
+            assert!(until(|| scheduler.status().jobs.in_use == 0));
+            assert_eq!(scheduler.status().jobs.demotions, demoted, "{steps} steps");
+        }
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}

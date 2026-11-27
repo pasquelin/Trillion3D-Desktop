@@ -7,10 +7,9 @@
 
 use core::hint::black_box;
 
-use t3dd_base::noise::real;
-use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
+use t3dd_base::noise::{MEDIAN_HALVES, real, whole_of};
+use t3dd_base::{BuildSetting, MonotonicClock, NanoDuration, Nanos, build_setting};
 
-use crate::rule::whole_of;
 use crate::topology::CpuTopology;
 
 /// Fixed (math): the multiplier of the loop, one step of a linear congruential sequence (the
@@ -20,18 +19,36 @@ const LOOP_MULTIPLIER: u64 = 6_364_136_223_846_793_005;
 /// Fixed (math): the increment of the loop, the other constant of MMIX.
 const LOOP_INCREMENT: u64 = 1_442_695_040_888_963_407;
 
-/// Fixed (structure): the pieces a run of the loop is cut in, to read the clock between them
-/// and stop past the cut: part of the probe's definition, the bench's, so that the durations
-/// of the engine and of the bench compare. A run reads the clock at most this many times,
-/// plus once at its start.
-pub const PROBE_PIECES: u32 = 16;
+/// Setting default (task.throttle.probe_pieces): the pieces a run of the loop is cut in when
+/// the build gives none, the bench's, so that the durations of the engine and of the bench
+/// compare.
+pub const PROBE_PIECES_DEFAULT: u64 = 16;
 
-/// Fixed (structure): the length of the loop grows by doubling while it is calibrated.
+/// Setting bound (task.throttle.probe_pieces): one piece at least, the clock read at its end.
+pub const PROBE_PIECES_LEAST: u64 = 1;
+
+/// Setting bound (task.throttle.probe_pieces): at most 256 pieces, so that a run of the
+/// shortest length of the probe reads the clock once per step at most.
+pub const PROBE_PIECES_MOST: u64 = 256;
+
+/// The build setting `task.throttle.probe_pieces`, read once, at compile time.
+const PROBE_PIECES_SETTING: BuildSetting = build_setting!(
+    "task.throttle.probe_pieces",
+    "T3DD_TASK_THROTTLE_PROBE_PIECES",
+    PROBE_PIECES_DEFAULT,
+    PROBE_PIECES_LEAST,
+    PROBE_PIECES_MOST
+);
+
+/// The pieces a run of the loop is cut in, to read the clock between them and stop past the
+/// cut (`task.throttle.probe_pieces`, amendment 26 point 16 (e)): a constant compiled in the
+/// loop, nothing read at run time. A run reads the clock at most this many times, plus once
+/// at its start.
+pub const PROBE_PIECES: u32 = PROBE_PIECES_SETTING.value_u32();
+
+/// Fixed (structure): the length of the loop grows by doubling while it is calibrated:
+/// searching the length by doubling is the algorithm, as a search by halves is.
 const LENGTH_GROWTH: u32 = 2;
-
-/// Fixed (math): the median of an odd count of sorted runs sits at half its count, rounded
-/// down.
-const HALVES: usize = 2;
 
 /// The clock a probe reads: the monotonic clock of the engine, or, in a test, a clock that
 /// turns the iterations done into time (a speed, a slowdown injected, a resolution).
@@ -186,7 +203,9 @@ pub fn calibrate_probe_length(
         durations.clear();
         durations.extend((0..runs).map(|_| run_probe_loop(iterations, clock, None).duration));
         durations.sort_unstable();
-        if let (Some(median), Some(best)) = (durations.get(runs / HALVES), durations.first())
+        // The median of an odd count of sorted runs sits at half its count, rounded down.
+        let middle = usize::try_from(MEDIAN_HALVES).map_or(0, |halves| runs / halves);
+        if let (Some(median), Some(best)) = (durations.get(middle), durations.first())
             && median.0 >= wanted
         {
             return Ok(ProbeLength {

@@ -859,7 +859,7 @@ pub struct TaskSettings {
     #[reflect(range(1..=65536), unit = "count(turns)")]
     #[setting(default = 64, machine = none,
               origin = "reasoning: 64 turns of a spin cover a copy or a few writes of another thread on every processor",
-              sources = "platform", writer = author)]
+              sources = "project, platform", writer = author)]
     pub spins_before_yield: u32,
 
     /// The batches of a node per participant.
@@ -884,7 +884,7 @@ pub struct TaskSettings {
     pub inline_plans_max: u32,
 
     /// A wake is worth it past this many times its calibrated cost.
-    #[reflect(range(0.0..=64.0), unit = "none")]
+    #[reflect(range(0.0..=64.0), unit = "count(wakes)")]
     #[setting(default = 2.0, machine = none,
               origin = "to_measure: bench/ordonnanceur, balance",
               sources = "project, platform", writer = author)]
@@ -1353,7 +1353,7 @@ pub struct TaskSpinCalibrationSettings {
     #[reflect(range(1..=1000), unit = "ms")]
     #[setting(default = 20, machine = none,
               origin = "reasoning: a bound of the start, a few hundred round trips of a wake hold in it",
-              sources = "platform", writer = author,
+              sources = "project, platform", writer = author,
               takes_effect = reload(host, reason = "the calibration runs at start"))]
     pub max_ms: u32,
 }
@@ -1389,6 +1389,21 @@ pub struct TaskDedicatedStackSettings {
               origin = "reasoning: a small stack for the thread of the link",
               sources = "project", writer = author)]
     pub link: u64,
+
+    /// The stack of a thread that waits for a device; taken when the thread is made.
+    #[reflect(range(65536..=67108864), unit = "bytes")]
+    #[setting(default = 256 * KIB, machine = none,
+              origin = "reasoning: a thread of a device waits for it and plays neither systems nor a recursion of the scene, as the link",
+              sources = "project", writer = author)]
+    pub peripheral: u64,
+
+    /// The stack of a thread of a device whose clock leads the loop; taken when the thread
+    /// is made.
+    #[reflect(range(65536..=67108864), unit = "bytes")]
+    #[setting(default = 256 * KIB, machine = none,
+              origin = "reasoning: a thread of a device waits for it and plays neither systems nor a recursion of the scene, as the link",
+              sources = "project", writer = author)]
+    pub peripheral_clock: u64,
 }
 
 /// The settings of the domain `task.dedicated_class`, one per role.
@@ -1512,7 +1527,7 @@ pub struct TaskPerfHintSettings {
     #[reflect(range(0.0..=1.0), unit = "ratio")]
     #[setting(default = 1.0 / 2.0, machine = none,
               origin = "reasoning: at half the queue the owner passes the reports on before it fills",
-              sources = "platform", writer = author,
+              sources = "project, platform", writer = author,
               takes_effect = reload(host, reason = "the queue is made at start"))]
     pub wake_fill_fraction: f64,
 }
@@ -1666,7 +1681,7 @@ pub struct TaskThrottleSettings {
     #[reflect(range(1..=1000), unit = "count(intervals)")]
     #[setting(default = 10, machine = none,
               origin = "reasoning: ten intervals of rereading without a probe say it stopped",
-              sources = "platform", writer = author)]
+              sources = "project, platform", writer = author)]
     pub max_probe_age_intervals: u32,
 
     /// The runs timed at each length tried while the loop of the probe is calibrated, the
@@ -1675,9 +1690,34 @@ pub struct TaskThrottleSettings {
     #[reflect(range(1..=63), unit = "count(runs)")]
     #[setting(default = 5, machine = none,
               origin = "reasoning: five runs keep one interruption from deciding, at five runs of a loop of microseconds",
-              sources = "platform", writer = author,
-              takes_effect = reload(host, reason = "the loop of the probe is calibrated at start"))]
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the loop of the probe is calibrated at start, and when the probe is turned on again; a rereading never calibrates it again: its length follows the resolution of the clock, which does not change"))]
     pub calibration_runs: u32,
+
+    /// The pieces a run of the loop of the probe is cut in, to read the clock between them
+    /// and stop past the cut: the turns between two reads of the clock. The build gives it
+    /// (`T3DD_TASK_THROTTLE_PROBE_PIECES`); the loop reads it as a constant.
+    #[reflect(range(t3dd_topology::PROBE_PIECES_LEAST..=t3dd_topology::PROBE_PIECES_MOST), unit = "count(pieces)")]
+    #[setting(default = t3dd_topology::PROBE_PIECES_DEFAULT, machine = none,
+              origin = "reasoning: the pieces of the bench of the probe, so that the durations of the engine and of the bench compare",
+              writer = author,
+              takes_effect = build(reason = "the pieces are a constant of the loop of the probe"))]
+    pub probe_pieces: u64,
+}
+
+/// The settings of the domain `task.threads`: the list of the threads (§3.24).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "task.threads_settings", version = 1, default)]
+#[settings(domain = "task.threads", group = none)]
+pub struct TaskThreadsSettings {
+    /// The threads the list keeps per place of participant: past them, a thread that asks
+    /// to attach is refused, and the refusal names this setting.
+    #[reflect(range(1..=16), unit = "count(threads)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: the thread that holds the place and one attached thread that holds none (a conductor)",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the list of the threads is made at the start of the scheduler"))]
+    pub per_place: u32,
 }
 
 /// The threshold of return stays under the factor, and an interrupted loop lasts more than
@@ -1725,7 +1765,7 @@ pub(crate) fn interrupt_valid(factor: Option<f64>) -> Result<(), CombinationErro
 /// The runs of a length of the probe: an odd count, which has a middle (an even one, a
 /// multiple of the two halves of a median, has none).
 pub(crate) fn calibration_runs_valid(runs: Option<u64>) -> Result<(), CombinationError> {
-    if runs.is_some_and(|runs| runs.is_multiple_of(MEDIAN_HALVES)) {
+    if runs.is_some_and(|runs| runs.is_multiple_of(u64::from(t3dd_base::noise::MEDIAN_HALVES))) {
         return Err(CombinationError {
             settings: &["task.throttle.calibration_runs"],
             reason: "the runs of a length are an odd count, so that their median is a duration measured",
@@ -1733,9 +1773,6 @@ pub(crate) fn calibration_runs_valid(runs: Option<u64>) -> Result<(), Combinatio
     }
     Ok(())
 }
-
-/// Fixed (math): an odd count has a middle, which an even one, a multiple of two, has not.
-const MEDIAN_HALVES: u64 = 2;
 
 /// The settings of the domain `task.panic` (§3.24 point 1).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -1774,7 +1811,7 @@ pub struct TaskTopologySettings {
     #[reflect(range(0.5..=0.99), unit = "ratio")]
     #[setting(default = 0.9, machine = none,
               origin = "reasoning: the favoured cores of one level stand a few hundredths apart, the levels of a hybrid processor a quarter or more",
-              sources = "platform", writer = author,
+              sources = "project, platform", writer = author,
               takes_effect = reload(resource("topology"), reason = "read when the topology is read: at start, then at each reread"))]
     pub same_level_ratio: f64,
 }
@@ -1869,6 +1906,8 @@ pub struct TaskSettingSets {
     pub noise: TaskNoiseSettings,
     /// `task.spin.*`, fixed by the build.
     pub spin: TaskSpinSettings,
+    /// `task.threads.*`.
+    pub threads: TaskThreadsSettings,
 }
 
 /// Declares every set `task.*` in `builder`: the facade calls it with the sets of the
@@ -1903,6 +1942,7 @@ pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> 
         TaskFixedTaskSlotsSettings::DECL,
         TaskNoiseSettings::DECL,
         TaskSpinSettings::DECL,
+        TaskThreadsSettings::DECL,
     ] {
         builder.add_set(TASK_MODULE, decl)?;
     }
@@ -2068,7 +2108,10 @@ impl TaskSettingSets {
             stack_bytes_frame: bytes(self.stack.frame),
             stack_bytes_service: bytes(self.stack.service),
             stack_bytes_dedicated: bytes(self.dedicated_stack.link),
+            stack_bytes_peripheral: bytes(self.dedicated_stack.peripheral),
+            stack_bytes_peripheral_clock: bytes(self.dedicated_stack.peripheral_clock),
             max_dedicated_threads: task.max_dedicated_threads,
+            threads_per_place: self.threads.per_place,
             perf_hint: task.perf_hint == AutoOff::Auto,
             perf_hint_queue_slots: self.perf_hint.queue_slots,
             perf_hint_wake_fill_fraction: self.perf_hint.wake_fill_fraction,

@@ -2,6 +2,7 @@
 //! families and the attached threads that run tasks, the state they share, the order in
 //! which they take work, how they run a task, and the scheduler that owns them.
 
+mod arena_words;
 mod attached;
 mod check;
 mod config;
@@ -152,6 +153,8 @@ pub(crate) struct SlotState {
     pub(crate) domain: AtomicU32,
     /// The id given to the performance hint (`OsThreadId`).
     pub(crate) os_id: AtomicU64,
+    /// The sequence of the policy of the arenas its arena took last (`arena_words`).
+    pub(crate) arena_sequence: AtomicU64,
     /// Its place in the list of threads, plus one; 0 when none.
     pub(crate) thread_place: AtomicU64,
     /// Its rank in its family: which units `task.pin_workers` gives it.
@@ -223,6 +226,7 @@ impl ParticipantSlot {
                 running: AtomicU8::new(0),
                 domain: AtomicU32::new(NO_DOMAIN),
                 os_id: AtomicU64::new(0),
+                arena_sequence: AtomicU64::new(0),
                 thread_place: AtomicU64::new(0),
                 rank: AtomicU32::new(0),
             }),
@@ -334,9 +338,6 @@ pub(crate) struct Tunables {
     /// `task.spins_before_yield`: each worker takes it at its rest, for the waits of its
     /// thread on another (`atomics::Backoff`).
     pub(crate) spins_before_yield: AtomicU32,
-    /// Moved when `memory.arena.retention` or `memory.arena.high_water_window_s` changes:
-    /// each worker passes the policy to its arena at its next rest.
-    pub(crate) arena_epoch: AtomicU64,
     /// `task.topology.same_level_ratio`, as bits: what the dry run of `task.topology.reread`
     /// reads the machine with.
     pub(crate) same_level_ratio: AtomicU64,
@@ -450,17 +451,7 @@ pub(crate) fn real_of(word: &AtomicU64) -> f64 {
 
 /// `fraction` of `period`, in nanoseconds, rounded down.
 pub(crate) fn fraction_of(period: NanoDuration, fraction: f64) -> u64 {
-    whole_of(t3dd_base::noise::real(period.0) * fraction)
-}
-
-/// A real as a whole count, rounded down: none at or below zero, `u64::MAX` past it.
-pub(crate) fn whole_of(value: f64) -> u64 {
-    if value.is_nan() || value <= 0.0 {
-        return 0;
-    }
-    // The whole part of a real reads exactly as the seconds of a duration, under 2⁶⁴: no
-    // conversion that truncates in silence.
-    core::time::Duration::try_from_secs_f64(value).map_or(u64::MAX, |whole| whole.as_secs())
+    t3dd_base::noise::whole_of(t3dd_base::noise::real(period.0) * fraction)
 }
 
 #[cfg(test)]
@@ -538,10 +529,13 @@ pub(crate) struct Shared {
     pub(crate) account: MemoryAccount,
     /// `memory.arena.initial_bytes`.
     pub(crate) arena_initial_bytes: usize,
-    /// The policy each arena of a worker takes at its next rest once `Tunables::arena_epoch`
-    /// moved (`memory.arena.retention`, `memory.arena.high_water_window_s`): off the frame,
-    /// under an ordinary lock, read only when it changed.
+    /// The lock of the writers of the policy of the arenas, and the policy they wrote last:
+    /// `Scheduler::apply` only, off the frame. A worker never takes it: it reads
+    /// `arena_words`.
     pub(crate) arena_policy: Mutex<ArenaPolicy>,
+    /// The policy each arena of a worker takes at its next rest once its sequence moved
+    /// (`memory.arena.retention`, `memory.arena.high_water_window_s`): read without a lock.
+    pub(crate) arena_words: arena_words::ArenaPolicyWords,
     /// `task.rule.*`, read at start: the rule of the numbers of workers played again on each
     /// new topology with them.
     pub(crate) worker_rules: WorkerRules,

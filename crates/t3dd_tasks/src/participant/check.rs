@@ -15,9 +15,9 @@ use crate::commands::{
     GraphTableSettings, TaskDedicatedStackSettings, TaskFixedTaskSlotsSettings,
     TaskGlobalQueueSlotsSettings, TaskJobSlotsSettings, TaskNoiseSettings, TaskPerfHintSettings,
     TaskPortsSettings, TaskRuleSettings, TaskServiceSettings, TaskSettings,
-    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskStackSettings, TaskThrottleSettings,
-    TaskTimerSettings, TaskTopologySettings, calibration_runs_valid, factors_valid,
-    frame_workers_valid, interrupt_valid, local_queue_valid, reread_interval_valid,
+    TaskSpinCalibrationSettings, TaskSpinRatioSettings, TaskStackSettings, TaskThreadsSettings,
+    TaskThrottleSettings, TaskTimerSettings, TaskTopologySettings, calibration_runs_valid,
+    factors_valid, frame_workers_valid, interrupt_valid, local_queue_valid, reread_interval_valid,
     wake_fill_valid,
 };
 
@@ -242,10 +242,25 @@ pub(crate) fn check_config(config: &SchedulerConfig) -> Result<(), TaskError> {
         config.stack_bytes_dedicated,
         TaskDedicatedStackSettings::LINK_RANGE,
     )?;
+    bytes(
+        TaskDedicatedStackSettings::PERIPHERAL,
+        config.stack_bytes_peripheral,
+        TaskDedicatedStackSettings::PERIPHERAL_RANGE,
+    )?;
+    bytes(
+        TaskDedicatedStackSettings::PERIPHERAL_CLOCK,
+        config.stack_bytes_peripheral_clock,
+        TaskDedicatedStackSettings::PERIPHERAL_CLOCK_RANGE,
+    )?;
     within(
         T::MAX_DEDICATED_THREADS,
         config.max_dedicated_threads,
         T::MAX_DEDICATED_THREADS_RANGE,
+    )?;
+    within(
+        TaskThreadsSettings::PER_PLACE,
+        config.threads_per_place,
+        TaskThreadsSettings::PER_PLACE_RANGE,
     )?;
     within(
         TaskPerfHintSettings::QUEUE_SLOTS,

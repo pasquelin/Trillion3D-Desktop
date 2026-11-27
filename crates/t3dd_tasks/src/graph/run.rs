@@ -1281,7 +1281,7 @@ impl<'a> Exec<'a> {
             // threshold read once, and only when the range is cut.
             let mut fresh: Option<Gather> = None;
             while end - start > batch {
-                let mid = start + (end - start).div_ceil(HALVES);
+                let mid = start + (end - start).div_ceil(t3dd_base::noise::MEDIAN_HALVES);
                 let upper_kept = seed.is_some_and(|seed| mix(seed ^ u64::from(start)) & 1 == 1);
                 let (kept, given) = if upper_kept {
                     ((mid, end), (start, mid))
@@ -1879,9 +1879,6 @@ const SPLITMIX_GAMMA: u64 = 0x9E37_79B9_7F4A_7C15;
 const SPLITMIX_FIRST: u64 = 0xBF58_476D_1CE4_E5B9;
 /// Fixed (math): the second multiplier of the finaliser of SplitMix64.
 const SPLITMIX_SECOND: u64 = 0x94D0_49BB_1331_11EB;
-
-/// Fixed (math): a range is cut in two halves.
-const HALVES: u32 = 2;
 
 /// A step of a mixer of 64 bits (the finaliser of SplitMix64, its constants are its
 /// definition): the mixed orders of `task.test.shuffle_seed`.

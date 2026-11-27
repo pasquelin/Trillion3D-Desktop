@@ -280,7 +280,7 @@ impl ThreadRegistry {
             .enumerate()
             .find(|(_, place)| place.is_none())
             .ok_or(TaskError::TooManyThreads {
-                places: "the threads of the scheduler",
+                places: "the threads of the scheduler (`task.threads.per_place`)",
             })?;
         *place = Some(record);
         if let Some(stop) = self.stops.get(at) {

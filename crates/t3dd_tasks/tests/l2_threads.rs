@@ -334,7 +334,10 @@ fn perf_hint_receives_targets_and_actuals() {
 #[test]
 fn perf_hint_empty_costs_nothing() {
     within(|| {
-        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        // A period known: a session opens only with its target.
+        let mut config = quiet_config();
+        config.initial_frame_period = Some(INITIAL_PERIOD);
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
         let before = Arc::new(Received::default());
         scheduler.set_perf_hint(Box::new(RecordingSink(Arc::clone(&before))));
         assert!(until(
@@ -1395,6 +1398,32 @@ fn a_keeper_that_leaves_on_a_reduction_gives_its_timer_back() {
         );
         assert!(scheduler.is_finished(busy));
         assert!(fired, "the keeper left on a reduction and the timer was lost");
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// While the period of the image is unknown, the session of the performance hint does not
+/// open; the first period given opens it, with that period as its target (amendment 26 point
+/// 16 (h)).
+#[test]
+fn perf_hint_opens_with_the_first_period() {
+    within(|| {
+        let scheduler = Scheduler::start(&quiet_config(), &one_level(4))?;
+        let received = Arc::new(Received::default());
+        scheduler.set_perf_hint(Box::new(RecordingSink(Arc::clone(&received))));
+        // The owner at rest a few times: the session stays closed.
+        for _ in 0..LOTS_PER_BURST {
+            let _ = scheduler.spawn_fixed(&NOTE_NOTHING, TaskPayload::default(), Band::Service);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(received.opens.load(Ordering::Acquire), 0);
+        assert_ne!(scheduler.status().perf_hint, PerfHintState::Active);
+        scheduler.set_target_frame_period(INITIAL_PERIOD);
+        assert!(until(
+            || scheduler.status().perf_hint == PerfHintState::Active
+        ));
+        assert_eq!(received.target.load(Ordering::Acquire), INITIAL_PERIOD.0);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

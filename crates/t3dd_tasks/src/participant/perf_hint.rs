@@ -148,14 +148,18 @@ pub(crate) fn serve_perf_hint(shared: &Shared) {
             state = PerfHintState::Absent;
         }
         let wanted = shared.tunables.perf_hint.load(Ordering::Acquire);
+        let period = shared.tunables.frame_period_ns.load(Ordering::Relaxed);
         if wanted && state != PerfHintState::Active {
-            let threads: Vec<OsThreadId> = shared.slots[..shared.worker_places]
-                .iter()
-                .filter(|slot| slot.occupant() == Occupant::FrameWorker)
-                .map(|slot| OsThreadId(slot.state.os_id.load(Ordering::Acquire)))
-                .collect();
-            let period = shared.tunables.frame_period_ns.load(Ordering::Relaxed);
-            state = session.sink.open(&threads, period);
+            // A session opens with its target: while the period is unknown (amendment 26
+            // point 16 (h)), none; the first `set_target_frame_period` asks again.
+            if period != 0 {
+                let threads: Vec<OsThreadId> = shared.slots[..shared.worker_places]
+                    .iter()
+                    .filter(|slot| slot.occupant() == Occupant::FrameWorker)
+                    .map(|slot| OsThreadId(slot.state.os_id.load(Ordering::Acquire)))
+                    .collect();
+                state = session.sink.open(&threads, period);
+            }
         } else if !wanted && state == PerfHintState::Active {
             session.sink.close();
             state = PerfHintState::Absent;

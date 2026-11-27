@@ -98,6 +98,19 @@ pub fn real(count: u64) -> f64 {
     f64::from(high) * f64::from(1_u32 << 16) * f64::from(1_u32 << 16) + f64::from(low)
 }
 
+/// A real as a whole count, rounded down: none at or below zero (or for what is not a
+/// number), `u64::MAX` past what a count holds. The whole part is read as the seconds of a
+/// duration, which rounds the real to the nearest nanosecond first: a value less than half a
+/// nanosecond under a whole number gives that number. No conversion that truncates in
+/// silence; the one writing of it, for the rules of the engine.
+#[must_use]
+pub fn whole_of(value: f64) -> u64 {
+    if value.is_nan() || value <= 0.0 {
+        return 0;
+    }
+    core::time::Duration::try_from_secs_f64(value).map_or(u64::MAX, |whole| whole.as_secs())
+}
+
 /// Fixed (math): the parts a quartile counts in, four quarters.
 const QUARTERS: u64 = 4;
 
@@ -107,8 +120,10 @@ const FIRST_QUARTER: u64 = 1;
 /// Fixed (math): the third quartile, three quarters.
 const THIRD_QUARTERS: u64 = 3;
 
-/// Fixed (math): the median, the first of two halves.
-const HALVES: u64 = 2;
+/// Fixed (math): the two halves of a median, the middle of a sorted list: an odd count has a
+/// middle, at half its count rounded down; an even one, a multiple of two, has none. The
+/// one writing of it: the rules of the probe and of its settings read it here.
+pub const MEDIAN_HALVES: u32 = 2;
 
 /// The quantile `numerator / denominator` of `sorted`, between its two nearest values by
 /// linear interpolation (the quantile of the benches); `None` when empty.
@@ -134,7 +149,7 @@ fn quantile(sorted: &[u64], numerator: u64, denominator: u64) -> Option<f64> {
 #[must_use]
 pub fn median_and_range(sorted: &[u64]) -> Option<(f64, f64)> {
     let first = quantile(sorted, FIRST_QUARTER, QUARTERS)?;
-    let median = quantile(sorted, 1, HALVES)?;
+    let median = quantile(sorted, 1, u64::from(MEDIAN_HALVES))?;
     let third = quantile(sorted, THIRD_QUARTERS, QUARTERS)?;
     Some((median, third - first))
 }

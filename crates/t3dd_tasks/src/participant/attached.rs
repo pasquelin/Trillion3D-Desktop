@@ -109,6 +109,10 @@ pub struct AttachedThread {
     /// search found nothing, no task run since; only then does a post or a launch read its
     /// queues and the masks (amendment 25 points 19 and 20).
     bits_left: bool,
+    /// The turns its waits on another thread spin (`task.spins_before_yield`), as it took
+    /// them last: read again at the entry of its waits, `pump` and `wait_for`, one atomic
+    /// read, and taken when they moved.
+    spins: u32,
     /// Not `Send`: an attached thread stays on its thread. A marker only, no data.
     _thread_bound: PhantomData<Rc<()>>,
 }
@@ -126,12 +130,11 @@ pub(crate) fn attach(
     };
     let class = attached_class(shared, role);
     // Its waits on another thread spin the turns of its scheduler.
-    crate::atomics::take_spins_before_yield(
-        shared
-            .tunables
-            .spins_before_yield
-            .load(core::sync::atomic::Ordering::Relaxed),
-    );
+    let spins = shared
+        .tunables
+        .spins_before_yield
+        .load(core::sync::atomic::Ordering::Relaxed);
+    crate::atomics::take_spins_before_yield(spins);
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.to_owned(),
         kind: ThreadKind::Attached(role),
@@ -171,6 +174,7 @@ pub(crate) fn attach(
         seeker: None,
         class,
         bits_left: false,
+        spins,
         _thread_bound: PhantomData,
     };
     let Some(occupant) = occupant else {
@@ -260,6 +264,21 @@ impl AttachedThread {
     /// Poses its class again when `task.conductor_class` changed (§9: at once, here at its
     /// next call), and reads it back. Only its own class counts: a change of the classes of
     /// the workers costs it one read, never a call to the system nor the lock of the list.
+    /// Takes the turns of spinning of its scheduler again when they moved since it took them
+    /// (`task.spins_before_yield`, amendment 26 point 16 (d)): at the entry of a wait, one
+    /// atomic read, never on a post.
+    fn refresh_spins(&mut self) {
+        let spins = self
+            .shared
+            .tunables
+            .spins_before_yield
+            .load(core::sync::atomic::Ordering::Relaxed);
+        if spins != self.spins {
+            self.spins = spins;
+            crate::atomics::take_spins_before_yield(spins);
+        }
+    }
+
     fn refresh_class(&mut self) {
         let wanted = attached_class(&self.shared, self.role);
         if wanted == self.class {
@@ -277,6 +296,7 @@ impl AttachedThread {
     /// time is checked here too.
     pub fn pump(&mut self, budget: NanoDuration) -> PumpReport {
         self.refresh_class();
+        self.refresh_spins();
         let shared = &self.shared;
         let (Some(place), Some(arena), Some(seeker)) =
             (self.place, self.arena.as_mut(), self.seeker.as_mut())
@@ -543,6 +563,7 @@ impl AttachedThread {
     /// The one cooperative wait, for a task of the reserve or for a run of a graph.
     fn wait_for(&mut self, awaited: Awaited) -> Result<WaitReport, TaskError> {
         self.refresh_class();
+        self.refresh_spins();
         let may_block = self.shared.provider.caller_may_block();
         // The families it was woken in, counted as searching by who woke it: the count is
         // given back once it found work (and the next is woken), or before it sleeps again.

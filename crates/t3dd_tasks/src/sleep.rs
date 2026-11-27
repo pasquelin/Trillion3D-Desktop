@@ -153,6 +153,12 @@ impl Sleep {
         NanoDuration(self.wake_cost_ns.load(Ordering::Relaxed))
     }
 
+    /// Poses the cost of a wake, as a calibration would: for a test without workers.
+    #[cfg(test)]
+    pub(crate) fn pose_wake_cost(&self, cost: NanoDuration) {
+        self.wake_cost_ns.store(cost.0, Ordering::Relaxed);
+    }
+
     /// The deadline set, if any.
     #[inline]
     pub(crate) fn deadline(&self) -> Option<Nanos> {
@@ -874,6 +880,37 @@ mod calibration_tests {
     /// Round trips asked: more than fit in the bound, so that the pinger stops at it,
     /// often in the middle of a trip.
     const ROUND_TRIPS: u32 = 1_000_000;
+
+    /// `task.spin_calibration.max_ms` (amendment 26 point 16 (j)): a pinger that no ponger
+    /// answers calibrates as long as its bound, and no shorter: the shortest bound the setting
+    /// admits ends it sooner than the default. Lower bounds only, safe on a loaded machine.
+    #[test]
+    fn the_calibration_lasts_its_bound() -> Result<(), TaskError> {
+        use crate::commands::TaskSpinCalibrationSettings;
+
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        let scheduler = Scheduler::start_with(
+            &config,
+            &given_machine(&[("Performance", 2)])?,
+            Box::new(NoThreads),
+        )?;
+        let shared = &scheduler.shared;
+        let ms = |ms: u32| t3dd_base::NanoDuration(u64::from(ms) * t3dd_base::NS_PER_MS);
+        let shortest = ms(*TaskSpinCalibrationSettings::MAX_MS_RANGE.start());
+        let default = ms(TaskSpinCalibrationSettings::MAX_MS_DEFAULT);
+        let lasted = |bound: t3dd_base::NanoDuration| {
+            let started = std::time::Instant::now();
+            // A place nobody holds: no ponger ever answers.
+            calibrate_as_pinger(shared, 0, ROUND_TRIPS, 1.5, 90, bound);
+            shared.sleep.ball.store(BALL_IDLE, Ordering::Release);
+            started.elapsed()
+        };
+        let (short, long) = (lasted(shortest), lasted(default));
+        assert!(short >= Duration::from_nanos(shortest.0), "{short:?}");
+        assert!(long >= Duration::from_nanos(default.0), "{long:?}");
+        Ok(())
+    }
 
     /// The pinger that stops at its bound of time writes "done" while the ponger may be
     /// answering: the answer never overwrites it, and the ponger always ends.

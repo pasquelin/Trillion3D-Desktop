@@ -274,11 +274,20 @@ pub struct SchedulerConfig {
     pub stack_bytes_frame: usize,
     /// `task.stack_bytes.service`.
     pub stack_bytes_service: usize,
-    /// `task.stack_bytes.dedicated.link`: the stack of a dedicated thread whose spec names
+    /// `task.stack_bytes.dedicated.link`: the stack of a dedicated thread of the link whose
+    /// spec names
     /// none.
     pub stack_bytes_dedicated: usize,
+    /// `task.stack_bytes.dedicated.peripheral`: the same, for a thread that waits for a
+    /// device.
+    pub stack_bytes_peripheral: usize,
+    /// `task.stack_bytes.dedicated.peripheral_clock`: the same, for a thread of a device
+    /// whose clock leads the loop.
+    pub stack_bytes_peripheral_clock: usize,
     /// `task.max_dedicated_threads`.
     pub max_dedicated_threads: u32,
+    /// `task.threads.per_place`: the threads the list keeps per place of participant.
+    pub threads_per_place: u32,
     /// `task.perf_hint`: `false` is `off`.
     pub perf_hint: bool,
     /// `task.perf_hint.queue_slots`: the places of the queue of the reports to the owner of
