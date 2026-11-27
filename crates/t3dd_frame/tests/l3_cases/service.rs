@@ -10,7 +10,7 @@ use t3dd_command::{
     ShippedOutput,
 };
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
-use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::service::{FrameReloadSettings, ServiceTemplate};
 use t3dd_frame::step::place_step_hooks;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
@@ -37,7 +37,7 @@ fn host() -> HostFacts {
 }
 
 /// A registry of commands with nothing declared.
-fn commands() -> Registry {
+pub fn commands() -> Registry {
     let settings = CommandSettingsValues::with_rules(None, 1 << 30);
     match RegistryBuilder::new(&[], &settings, host()).freeze() {
         Ok(registry) => registry,
@@ -128,8 +128,12 @@ fn two_tracks(entries: Vec<SettingsEntry>) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
     assert!(place_step_hooks(&mut rig.conductor));
     let registry = Arc::new(commands());
-    let service = match ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock())
-        .bound(&rig.scheduler)
+    let service = match ServiceTemplate::main(
+        Arc::clone(&registry),
+        rig.scheduler.clock(),
+        &FrameReloadSettings::default(),
+    )
+    .bound(&rig.scheduler)
     {
         Ok(graph) => graph,
         Err(error) => panic!("the graph of service: {error}"),

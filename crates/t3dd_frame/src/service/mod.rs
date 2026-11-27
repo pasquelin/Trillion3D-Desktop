@@ -20,10 +20,12 @@
 //!   of the tracks and stages when the lot comes back.
 
 mod nodes;
+mod swap;
 mod template;
 #[cfg(test)]
 mod tests;
 
+pub use swap::{CodeSwap, FrameReloadSettings, ServiceContext, ServiceHook, ServiceHooks};
 pub use template::ServiceTemplate;
 
 use t3dd_collections::SequencedRing;

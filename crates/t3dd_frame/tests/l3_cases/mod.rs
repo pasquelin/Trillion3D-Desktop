@@ -3,4 +3,5 @@
 mod family;
 mod service;
 mod step;
+mod swap;
 mod trial;

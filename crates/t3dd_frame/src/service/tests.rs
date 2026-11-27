@@ -12,7 +12,7 @@ use t3dd_settings::SettingsBuilder;
 use t3dd_settings::commands::SettingsService;
 use t3dd_tasks::{RunInput, RunOutcome, VersionBase};
 
-use super::ServiceTemplate;
+use super::{FrameReloadSettings, ServiceTemplate};
 use crate::clock::{RateAnchor, SimStep};
 use crate::conductor::{LotKind, MainServiceLoad, TrackLot};
 use crate::step::tests::{Outcome, lot_in, play, scheduler, world};
@@ -53,8 +53,12 @@ fn settings() -> Outcome<SettingsService> {
 fn service_at_rest_allocates_nothing() -> Outcome {
     let (scheduler, mut me, port, keep) = scheduler()?;
     let commands = Arc::new(commands()?);
-    let bound =
-        ServiceTemplate::main(Arc::clone(&commands), scheduler.clock()).bound(&scheduler)?;
+    let bound = ServiceTemplate::main(
+        Arc::clone(&commands),
+        scheduler.clock(),
+        &FrameReloadSettings::default(),
+    )
+    .bound(&scheduler)?;
     let slot = scheduler.reserve_graph_slot()?;
     if scheduler.install_graph(slot, bound).is_err() {
         return Err("the graph of service was not installed".into());

@@ -9,6 +9,7 @@ use t3dd_command::Registry;
 use t3dd_tasks::{BoundGraph, ExclusiveTask, GraphSpec, NodeKind, NodeOrigin, NodeSpec, Scheduler};
 
 use super::nodes::{ServiceEnd, ServiceTrim, SettingsIntake, SettingsPublication};
+use super::swap::{FrameReloadSettings, ServiceHookNode};
 use crate::step::{FRAME_MODULE, errors};
 use crate::track::FrameError;
 
@@ -19,6 +20,8 @@ const SERVICE_GRAPH_NAME: &str = "frame.service";
 const INTAKE_NODE: &str = "frame.service.settings_intake";
 /// Fixed (format): the name of node S2, the publication of the settings.
 const PUBLICATION_NODE: &str = "frame.service.settings_publication";
+/// Fixed (format): the name of the node of the hooks of the service lot.
+const HOOK_NODE: &str = "frame.service.hooks";
 /// Fixed (format): the name of node S5, the trim.
 const TRIM_NODE: &str = "frame.service.trim";
 /// Fixed (format): the name of node S6, the end of the lot.
@@ -30,6 +33,7 @@ const END_NODE: &str = "frame.service.end";
 struct MainService {
     commands: Arc<Registry>,
     clock: MonotonicClock,
+    max_pause_steps: u32,
 }
 
 /// The template of the graph of service of a track.
@@ -43,11 +47,20 @@ impl ServiceTemplate {
         Self { main: None }
     }
 
-    /// The graph of service of the main track, whose lot carries the settings service:
-    /// `commands` is the registry of the commands, `clock` the engine's.
-    pub fn main(commands: Arc<Registry>, clock: MonotonicClock) -> Self {
+    /// The graph of service of the main track, whose lot carries the settings service and the
+    /// hooks: `commands` is the registry of the commands, `clock` the engine's, `reload` the
+    /// cap of a swap of the code.
+    pub fn main(
+        commands: Arc<Registry>,
+        clock: MonotonicClock,
+        reload: &FrameReloadSettings,
+    ) -> Self {
         Self {
-            main: Some(MainService { commands, clock }),
+            main: Some(MainService {
+                commands,
+                clock,
+                max_pause_steps: reload.max_pause_steps,
+            }),
         }
     }
 
@@ -68,6 +81,14 @@ impl ServiceTemplate {
                 PUBLICATION_NODE,
                 Box::new(SettingsPublication {
                     commands: main.commands,
+                }),
+            );
+            push_after(
+                &mut spec,
+                HOOK_NODE,
+                Box::new(ServiceHookNode {
+                    clock: main.clock,
+                    max_pause_steps: main.max_pause_steps,
                 }),
             );
         }

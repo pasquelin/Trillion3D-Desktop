@@ -9,6 +9,7 @@ use t3dd_reflect::{TypeDesc, ValueKind};
 
 use crate::clock::SimClock;
 use crate::family::FamilySteps;
+use crate::service::ServiceHooks;
 
 /// Fixed (format): the description of the clock of the step as a resource.
 static SIM_CLOCK_DESC: TypeDesc = TypeDesc::opaque("frame.sim_clock", ValueKind::Composite, None);
@@ -30,12 +31,22 @@ impl Resource for FamilySteps {
         &ResourceDecl::opaque::<Self>(&FAMILY_STEPS_DESC).every_step();
 }
 
+/// Fixed (format): the description of the hooks of the service lot as a resource.
+static SERVICE_HOOKS_DESC: TypeDesc =
+    TypeDesc::opaque("frame.service_hooks", ValueKind::Composite, None);
+
+/// The hooks of the service lot of the main track, kept in its world.
+impl Resource for ServiceHooks {
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&SERVICE_HOOKS_DESC);
+}
+
 /// The resources of the graph of a step, declared by the host for each world a track plays.
 pub static STEP_RESOURCES: ResourceSet = ResourceSet {
     module: "frame",
     resources: &[
         <SimClock as Resource>::DECL,
         <FamilySteps as Resource>::DECL,
+        <ServiceHooks as Resource>::DECL,
     ],
     events: &[],
 };
