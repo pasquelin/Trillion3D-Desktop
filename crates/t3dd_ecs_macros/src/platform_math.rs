@@ -153,13 +153,14 @@ fn is_method_call(before: &[TokenTree], from: &[TokenTree]) -> bool {
     dot && called
 }
 
-/// Whether `tokens` end with a path separator, `::`.
-fn ends_with_separator(tokens: &[TokenTree]) -> bool {
-    matches!(
-        tokens,
-        [.., TokenTree::Punct(first), TokenTree::Punct(second)]
-            if first.as_char() == ':' && first.spacing() == Spacing::Joint && second.as_char() == ':'
-    )
+/// What comes before the path separator, `::`, that ends `tokens`, if they end with one.
+fn before_separator(tokens: &[TokenTree]) -> Option<&[TokenTree]> {
+    let [rest @ .., TokenTree::Punct(first), TokenTree::Punct(second)] = tokens else {
+        return None;
+    };
+    let separator =
+        first.as_char() == ':' && first.spacing() == Spacing::Joint && second.as_char() == ':';
+    separator.then_some(rest)
 }
 
 /// The type of a float a name after `before` follows, with a path separator: `f64` for
@@ -168,13 +169,7 @@ fn ends_with_separator(tokens: &[TokenTree]) -> bool {
 /// never for the parameter of a generic type, `Type::<f64>::name`, whose function is the
 /// generic type's.
 fn float_path(before: &[TokenTree]) -> Option<&'static str> {
-    if !ends_with_separator(before) {
-        return None;
-    }
-    let rest = before
-        .get(..before.len().saturating_sub(2))
-        .unwrap_or_default();
-    let float = match rest {
+    let float = match before_separator(before)? {
         [head @ .., TokenTree::Punct(close)] if close.as_char() == '>' => {
             // The path between the angle brackets: segments and separators only, no `as`.
             let open = head.iter().rposition(|tree| {
@@ -186,7 +181,7 @@ fn float_path(before: &[TokenTree]) -> Option<&'static str> {
                 return None;
             };
             // `Type::<f64>::name` alone is a generic type: `::` glued before the brackets.
-            if angle.as_char() != '<' || ends_with_separator(outside) {
+            if angle.as_char() != '<' || before_separator(outside).is_some() {
                 return None;
             }
             let [.., TokenTree::Ident(float)] = path else {

@@ -155,6 +155,21 @@ pub(crate) fn same_authority(graph: AuthorityCheck, world: AuthorityCheck) -> Re
     }
 }
 
+/// Refuses the binding of another world than `world` (`ecs.bind_wrong_value`), then of another
+/// mode of authority than `authority`, the one the system was built for: the two comparisons of
+/// each node that runs a system, at its binding, never at a step (docs/design/ecs.md amendment
+/// 24 points 41 (a), 42 (b)).
+fn refuse_other_binding(
+    world: WorldId,
+    authority: AuthorityCheck,
+    binding: &StorageBinding,
+) -> Result<(), EcsError> {
+    if binding.world() != world {
+        return Err(EcsError::BindWrongValue);
+    }
+    same_authority(authority, binding.authority())
+}
+
 /// A parallel node of a system, for the scheduler.
 struct ParallelHost(Box<dyn StageTask>);
 
@@ -462,11 +477,8 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
     }
 
     fn bind_to(&mut self, binding: &mut StorageBinding) -> Result<(), EcsError> {
-        if binding.world() != self.world {
-            return Err(EcsError::BindWrongValue);
-        }
-        // The mode of the world may have changed since the graph was prepared: one comparison.
-        same_authority(self.authority, binding.authority())?;
+        // The mode of the world may have changed since the graph was prepared.
+        refuse_other_binding(self.world, self.authority, binding)?;
         let share = binding.share();
         // Told when a step is abandoned; registered before any field changes.
         share.cells.run_versions.register(&self.rewind)?;
@@ -817,15 +829,9 @@ impl ExclusiveTask for ExclusiveSystem {
         let binding = binding.downcast_mut::<StorageBinding>().ok_or(BindError {
             code: codes::BIND_WRONG_VALUE,
         })?;
-        // Another world first, as the other nodes refuse it (amendment 24 point 42 (b)).
-        if binding.world() != self.world {
-            return Err(BindError {
-                code: codes::BIND_WRONG_VALUE,
-            });
-        }
-        // An exclusive system of the authority built for a world that was its own would run on
-        // a client: the mode is compared at its binding too, one comparison.
-        same_authority(self.authority, binding.authority())
+        // Another world, then another mode, as the other nodes refuse them: an exclusive system
+        // of the authority built for a world that was its own would run on a client.
+        refuse_other_binding(self.world, self.authority, binding)
             .map_err(|error| BindError { code: error.code() })
     }
 }
