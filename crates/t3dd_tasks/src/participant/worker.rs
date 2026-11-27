@@ -568,14 +568,15 @@ fn leaves_rest_into_stop(shared: &Shared, slot: &super::ParticipantSlot) -> bool
     back_from_rest::<Hardware>(&slot.state.resting, &shared.stopping)
 }
 
-/// A worker of service goes to rest, its work ended: its mark posed after all its work wrote,
-/// then the thread that stops woken, which looks at the marks again (amendment 26 point 17).
-/// Nobody stops — from the start to the stop — the wake is a barrier and one read. Once per
+/// A worker of service goes to rest, its work ended (`rest::go_to_rest`): its mark posed,
+/// then, while a stop is written, the thread that stops woken, which looks at the marks again
+/// (amendment 26 point 17). Without a stop, a barrier and one read: no lock, no wake. Once per
 /// rest, never per task.
 #[inline]
 fn rests(shared: &Shared, slot: &super::ParticipantSlot) {
-    go_to_rest::<Hardware>(&slot.state.resting);
-    super::scheduler::wake_waiter(shared);
+    if go_to_rest::<Hardware>(&slot.state.resting, &shared.stopping, &shared.waiter_waits) {
+        super::scheduler::unpark_waiter(shared);
+    }
 }
 
 /// What a rest ended with.

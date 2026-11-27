@@ -10,6 +10,14 @@ use core::sync::atomic::Ordering;
 
 use crate::atomics::{AtomicWord, Atomics};
 
+/// The thread that stops says it waits, before it writes the stop: the barrier of
+/// `write_stop`, which follows, orders it before every mark the stop reads, so that a worker
+/// that sees the stop sees it waits.
+#[inline]
+pub(crate) fn begin_wait<A: Atomics>(waits: &A::Bool) {
+    waits.store(true, Ordering::Release);
+}
+
 /// The stop writes the stop, then a barrier: every mark it reads after is read in the total
 /// order of the barriers.
 #[inline]
@@ -25,10 +33,20 @@ pub(crate) fn at_rest<A: Atomics>(resting: &A::Bool) -> bool {
     resting.load(Ordering::Acquire)
 }
 
-/// The worker goes to rest: its mark posed after all its work wrote.
+/// The worker goes to rest: its mark posed after all its work wrote, a barrier, then the stop
+/// and the wait of the thread that stops read. Whether to wake that thread, which looks at the
+/// marks again: only while a stop is written and its thread waits, never at the start. Of the
+/// worker and the stop, one always sees the other: the stop reads the mark posed, or the
+/// worker sees the stop and its wait, and wakes it.
 #[inline]
-pub(crate) fn go_to_rest<A: Atomics>(resting: &A::Bool) {
+pub(crate) fn go_to_rest<A: Atomics>(
+    resting: &A::Bool,
+    stopping: &A::Bool,
+    waits: &A::Bool,
+) -> bool {
     resting.store(true, Ordering::Release);
+    A::fence(Ordering::SeqCst);
+    stopping.load(Ordering::Relaxed) && waits.load(Ordering::Relaxed)
 }
 
 /// The worker goes back from rest to work: its mark taken off, a barrier, then the stop read.
@@ -46,47 +64,93 @@ mod tests {
     use loom::sync::atomic::{AtomicBool, Ordering};
     use loom::thread;
 
-    use super::{at_rest, back_from_rest, go_to_rest, write_stop};
+    use super::{at_rest, back_from_rest, begin_wait, go_to_rest, write_stop};
     use crate::atomics::{Explored, checker};
 
-    /// The mark of one worker, the stop, and what the worker's task wrote.
+    /// The times a worker of the model goes from rest to work.
+    const ROUNDS: usize = 2;
+
+    /// The mark of one worker, the stop, the wait of the thread that stops, and what each
+    /// task of the worker wrote.
     struct Marks {
         resting: AtomicBool,
         stopping: AtomicBool,
-        ran: AtomicBool,
+        waits: AtomicBool,
+        ran: [AtomicBool; ROUNDS],
     }
 
-    /// A worker born at rest goes back to work while the stop is written and reads its mark,
-    /// once, then once more as a wake makes it read again. Whenever the stop leaves the worker
-    /// (reads it at rest), either the worker ran nothing, or its task had ended and the stop
-    /// sees what it wrote: never a task past a stop that left it, deadline kept included (the
-    /// same return from rest).
+    impl Marks {
+        /// A worker at rest (`resting`) or at work, no stop, nobody waiting.
+        fn new(resting: bool) -> Arc<Self> {
+            Arc::new(Self {
+                resting: AtomicBool::new(resting),
+                stopping: AtomicBool::new(false),
+                waits: AtomicBool::new(false),
+                ran: core::array::from_fn(|_| AtomicBool::new(false)),
+            })
+        }
+
+        /// The worker goes to rest: whether it wakes the thread that stops.
+        fn go_to_rest(&self) -> bool {
+            go_to_rest::<Explored>(&self.resting, &self.stopping, &self.waits)
+        }
+    }
+
+    /// A worker born at rest goes back to work twice — a task, then its rest, each time —
+    /// while the stop is written and reads its mark, once, then once more as a wake makes it
+    /// read again. Whenever the stop leaves the worker (reads it at rest), each task either
+    /// never ran, or had ended and the stop sees what it wrote: never a task past a stop that
+    /// left it — the second return from rest included, after the stop read the mark posed by
+    /// the first — and never a deadline kept, a probe served or a measure joined, which pass
+    /// through the same return from rest.
     #[test]
     fn a_worker_back_from_rest_never_runs_past_a_stop_that_left_it() {
         checker().check(|| {
-            let marks = Arc::new(Marks {
-                resting: AtomicBool::new(true),
-                stopping: AtomicBool::new(false),
-                ran: AtomicBool::new(false),
-            });
+            let marks = Marks::new(true);
             let worker = {
                 let marks = Arc::clone(&marks);
                 thread::spawn(move || {
-                    if !back_from_rest::<Explored>(&marks.resting, &marks.stopping) {
-                        // Its task, then its rest.
-                        marks.ran.store(true, Ordering::Relaxed);
-                        go_to_rest::<Explored>(&marks.resting);
+                    for ran in &marks.ran {
+                        if back_from_rest::<Explored>(&marks.resting, &marks.stopping) {
+                            break;
+                        }
+                        ran.store(true, Ordering::Relaxed);
+                        let _ = marks.go_to_rest();
                     }
                 })
             };
             write_stop::<Explored>(&marks.stopping);
             let left = at_rest::<Explored>(&marks.resting) || at_rest::<Explored>(&marks.resting);
-            let seen = marks.ran.load(Ordering::Relaxed);
+            let seen = marks.ran.each_ref().map(|ran| ran.load(Ordering::Relaxed));
             assert!(worker.join().is_ok());
-            let ran = marks.ran.load(Ordering::Relaxed);
+            for (ran, seen) in marks.ran.iter().zip(seen) {
+                assert!(
+                    !left || !ran.load(Ordering::Relaxed) || seen,
+                    "a worker the stop left ran a task past it"
+                );
+            }
+        });
+    }
+
+    /// A worker at work goes to rest — its task ended, or as it leaves — while the thread
+    /// that stops says it waits, writes the stop and reads the mark: the stop reads the mark
+    /// posed, or the worker wakes it. Never both missed: no wake is lost, and a worker at work
+    /// at the stop is waited for until its task ends, not until it leaves.
+    #[test]
+    fn the_stop_never_misses_a_worker_back_at_rest() {
+        checker().check(|| {
+            let marks = Marks::new(false);
+            let worker = {
+                let marks = Arc::clone(&marks);
+                thread::spawn(move || marks.go_to_rest())
+            };
+            begin_wait::<Explored>(&marks.waits);
+            write_stop::<Explored>(&marks.stopping);
+            let seen = at_rest::<Explored>(&marks.resting);
+            let woken = worker.join().unwrap_or(false);
             assert!(
-                !left || !ran || seen,
-                "a worker the stop left ran a task past it"
+                seen || woken,
+                "the stop missed a worker back at rest, and nobody woke it"
             );
         });
     }

@@ -22,7 +22,7 @@ use t3dd_topology::{
 use super::attached::{AttachedRole, AttachedThread, attach};
 use super::perf_hint::{PerfHintMessage, PerfHintSession, PerfHintSink, PerfHintState};
 use super::post::{Placed, Poster, post, post_to_inbox};
-use super::rest::{at_rest, write_stop};
+use super::rest::{at_rest, begin_wait, write_stop};
 use super::take::{SleeperWork, sleeper_work};
 use super::throttle::{Throttle, ThrottleReading};
 use super::worker::spawn_worker;
@@ -493,20 +493,24 @@ fn refresh_budgets(shared: &Shared) {
 /// condition: one of the two always sees the other.
 pub(crate) fn wake_waiter(shared: &Shared) {
     core::sync::atomic::fence(Ordering::SeqCst);
-    if !shared.waiter_waits.load(Ordering::SeqCst) {
-        return;
+    if shared.waiter_waits.load(Ordering::SeqCst) {
+        unpark_waiter(shared);
     }
+}
+
+/// Unparks the thread that waits for the workers: off the frame, under the ordinary lock of
+/// its handle.
+pub(crate) fn unpark_waiter(shared: &Shared) {
     if let Some(thread) = lock(&shared.waiter).as_ref() {
         thread.unpark();
     }
 }
 
 /// The calling thread waits for the workers from here on (the stop): written before it
-/// looks at what it waits for.
+/// writes the stop, whose barrier orders it before every look at what it waits for.
 fn begin_waiting(shared: &Shared) {
     *lock(&shared.waiter) = Some(std::thread::current());
-    shared.waiter_waits.store(true, Ordering::SeqCst);
-    core::sync::atomic::fence(Ordering::SeqCst);
+    begin_wait::<Hardware>(&shared.waiter_waits);
 }
 
 /// A worker of `family` took its place and waits at the gate: the start waits for those of
