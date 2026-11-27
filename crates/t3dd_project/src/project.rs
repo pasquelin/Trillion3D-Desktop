@@ -401,18 +401,25 @@ mod tests {
         );
         assert!(refused.is_some_and(|error| error.to_string().contains("1 to 4096")));
         // Within the range, the value given is the value used.
+        let most_variants = *BuildMarkSettings::MAX_VARIANTS_RANGE.end();
+        let least_block = crate::build_mark::LEAST_READ_BLOCK_BYTES;
         let widest = ProjectSettings {
-            build_mark: BuildMarkSettings { max_variants: 4096 },
+            build_mark: BuildMarkSettings {
+                max_variants: most_variants,
+            },
             presence: PresenceSettings {
-                read_block_bytes: 131_072,
+                read_block_bytes: least_block,
             },
             create: CreateSettings {
                 lock_reopen_tries: 3,
             },
         };
         let project = made(&widest)?;
-        assert_eq!(project.build_variants_limit(), 4096);
-        assert_eq!(project.read_block_bytes(), 131_072);
+        assert_eq!(
+            u32::try_from(project.build_variants_limit()),
+            Ok(most_variants)
+        );
+        assert_eq!(u32::try_from(project.read_block_bytes()), Ok(least_block));
         assert_eq!(project.lock_reopen_tries(), 3);
         assert_eq!(project.clone().settings(), &widest);
         Ok(())

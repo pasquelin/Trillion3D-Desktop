@@ -14,6 +14,7 @@ use crate::build_mark::DESCRIPTIONS_OPTION;
 use crate::catalog::ModuleCatalog;
 use crate::codes;
 use crate::error::{fail, io_failed, path, text};
+use crate::graph::DeclaredDependency;
 use crate::only_in::{DEPENDENCY_PREFIX, DEVELOPMENT_FEATURE, OnlyIn, TEST_FEATURE};
 
 /// The file of a package's manifest.
@@ -29,6 +30,7 @@ const NAME: &str = "name";
 const VERSION: &str = "version";
 const EDITION: &str = "edition";
 const DEPENDENCIES: &str = "dependencies";
+const TARGET: &str = "target";
 const FEATURES: &str = "features";
 const OPTIONAL: &str = "optional";
 const PATH: &str = "path";
@@ -387,6 +389,43 @@ impl GameManifest {
         Ok(features)
     }
 
+    /// The dependencies of the game's own code as its manifest writes them: those of
+    /// `[dependencies]`, then those of each `[target.<platform>.dependencies]`. A dependency
+    /// that takes its entry from the workspace (`workspace = true`) is named by its key, the
+    /// package the workspace gives it unread: Cargo's description of the game, which
+    /// `project.module.generate` reads, names it.
+    fn declared_dependencies(&self) -> Vec<DeclaredDependency> {
+        let mut declared = Vec::new();
+        let mut read = |table: &dyn TableLike| {
+            for (key, item) in table.iter() {
+                declared.push(DeclaredDependency {
+                    key: key.to_owned(),
+                    package: item
+                        .get(RENAMED_PACKAGE)
+                        .and_then(Item::as_str)
+                        .unwrap_or(key)
+                        .to_owned(),
+                    optional: item.get(OPTIONAL).and_then(Item::as_bool).unwrap_or(false),
+                });
+            }
+        };
+        if let Some(table) = self
+            .document
+            .get(DEPENDENCIES)
+            .and_then(Item::as_table_like)
+        {
+            read(table);
+        }
+        if let Some(targets) = self.document.get(TARGET).and_then(Item::as_table_like) {
+            for (_, platform) in targets.iter() {
+                if let Some(table) = platform.get(DEPENDENCIES).and_then(Item::as_table_like) {
+                    read(table);
+                }
+            }
+        }
+        declared
+    }
+
     /// Makes the feature `t3dd-test` turn on the option `descriptions` of each dependency of
     /// the game that offers it, as `catalog` says (docs/design/core.md §3.2, amendment 24,
     /// point 16): `key/descriptions` for a dependency kept in every output,
@@ -394,40 +433,25 @@ impl GameManifest {
     /// module keeps the outputs of its mark. The other form, which a change of mark leaves,
     /// goes.
     pub fn turn_on_descriptions(&mut self, catalog: &ModuleCatalog) -> Result<(), EngineError> {
-        let offering: Vec<(String, bool)> = self
-            .document
-            .get(DEPENDENCIES)
-            .and_then(Item::as_table_like)
-            .map(|dependencies| {
-                dependencies
-                    .iter()
-                    .filter(|(key, item)| {
-                        let crate_name = item
-                            .get(RENAMED_PACKAGE)
-                            .and_then(Item::as_str)
-                            .unwrap_or(key);
-                        catalog.offers_descriptions(crate_name)
-                    })
-                    .map(|(key, item)| {
-                        let optional = item.get(OPTIONAL).and_then(Item::as_bool).unwrap_or(false);
-                        (key.to_owned(), optional)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if offering.is_empty() {
+        let entries = descriptions_wanted(&self.declared_dependencies(), catalog);
+        self.write_descriptions(&entries)
+    }
+
+    /// Writes each of `entries` in the feature `t3dd-test`, and takes the other form of each
+    /// out of it; nothing when there is none.
+    pub fn write_descriptions(&mut self, entries: &[DescriptionsEntry]) -> Result<(), EngineError> {
+        if entries.is_empty() {
             return Ok(());
         }
         self.ensure_output_features()?;
-        for (key, optional) in offering {
-            let (wanted, other) = descriptions_entries(&key, optional);
-            self.edit_feature(TEST_FEATURE, |entries| {
-                entries.retain(|entry| entry.as_str() != Some(other.as_str()));
-                if !entries
+        for entry in entries {
+            self.edit_feature(TEST_FEATURE, |written| {
+                written.retain(|known| known.as_str() != Some(entry.other.as_str()));
+                if !written
                     .iter()
-                    .any(|entry| entry.as_str() == Some(wanted.as_str()))
+                    .any(|known| known.as_str() == Some(entry.wanted.as_str()))
                 {
-                    insert_in_order(entries, &wanted);
+                    insert_in_order(written, &entry.wanted);
                 }
             })?;
         }
@@ -490,16 +514,48 @@ impl GameManifest {
     }
 }
 
-/// The entry of the feature `t3dd-test` that turns on the option `descriptions` of the
-/// dependency `key`, in the form its being `optional` asks, then the form it must not take.
-pub(crate) fn descriptions_entries(key: &str, optional: bool) -> (String, String) {
-    let plain = format!("{key}{FEATURE_SEPARATOR}{DESCRIPTIONS_OPTION}");
-    let weak = format!("{key}{WEAK_FEATURE_SEPARATOR}{DESCRIPTIONS_OPTION}");
-    if optional {
-        (weak, plain)
-    } else {
-        (plain, weak)
+/// An entry of the feature `t3dd-test` that turns on the option `descriptions` of a
+/// dependency.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DescriptionsEntry {
+    /// The entry, in the form the dependency asks: `key?/descriptions` for an optional one,
+    /// `key/descriptions` otherwise.
+    pub wanted: String,
+    /// The other form, which the feature must not hold.
+    pub other: String,
+}
+
+/// The entries of the feature `t3dd-test` that turn on the option `descriptions` of each of
+/// `dependencies` that `catalog` says offers it, each once, in their order: the one rule
+/// that the edits of the manifest, `project.module.check` and `project.module.generate`
+/// follow (docs/design/core.md, amendment 24, point 38 (b)).
+pub(crate) fn descriptions_wanted(
+    dependencies: &[DeclaredDependency],
+    catalog: &ModuleCatalog,
+) -> Vec<DescriptionsEntry> {
+    let mut entries: Vec<DescriptionsEntry> = Vec::new();
+    for dependency in dependencies {
+        if !catalog.offers_descriptions(&dependency.package) {
+            continue;
+        }
+        let key = &dependency.key;
+        let plain = format!("{key}{FEATURE_SEPARATOR}{DESCRIPTIONS_OPTION}");
+        let weak = format!("{key}{WEAK_FEATURE_SEPARATOR}{DESCRIPTIONS_OPTION}");
+        let (wanted, other) = if dependency.optional {
+            (weak, plain)
+        } else {
+            (plain, weak)
+        };
+        // A dependency written twice (in `[dependencies]` and for a platform) is one entry,
+        // the form of the first.
+        if !entries
+            .iter()
+            .any(|known| known.wanted == wanted || known.other == wanted)
+        {
+            entries.push(DescriptionsEntry { wanted, other });
+        }
     }
+    entries
 }
 
 /// The text before each entry of a list written one entry per line.

@@ -7,6 +7,7 @@
 //! would change and writes nothing.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use t3dd_base::{EngineError, MessageTemplate};
 
@@ -173,41 +174,76 @@ impl Project<'_> {
         manifest: &GameManifest,
         writer: &mut dyn ProjectWriter,
     ) -> Result<GenerateReport, EngineError> {
-        // The lock file is the workspace's: beside the game when it is its own workspace,
-        // at the root of the one that lists it otherwise.
+        let before = self.files_before(manifest.path())?;
+        writer.replace_file(manifest.path(), manifest.to_text().as_bytes())?;
+        self.generate(writer)
+            .map_err(|error| before.give_back(error, writer))
+    }
+
+    /// The manifest at `manifest` and the lock file of the game's workspace, as they are
+    /// before a command writes the manifest. The lock file is the workspace's: beside the
+    /// game when it is its own workspace, at the root of the one that lists it otherwise.
+    pub(crate) fn files_before(&self, manifest: &Path) -> Result<FilesBefore, EngineError> {
         let lock = self
             .tools
-            .workspace_manifest(manifest.path())
+            .workspace_manifest(manifest)
             .ok()
             .and_then(|workspace| workspace.parent().map(|root| root.join(LOCK_FILE)))
             .unwrap_or_else(|| self.root.join(LOCK_FILE));
-        let manifest_before = read_optional_bytes(manifest.path())?;
-        let lock_before = read_optional_bytes(&lock)?;
-        writer.replace_file(manifest.path(), manifest.to_text().as_bytes())?;
-        let mut error = match self.generate(writer) {
-            Ok(report) => return Ok(report),
-            Err(error) => error,
-        };
+        Ok(FilesBefore {
+            manifest_bytes: read_optional_bytes(manifest)?,
+            manifest: manifest.to_path_buf(),
+            lock_bytes: read_optional_bytes(&lock)?,
+            lock,
+        })
+    }
+}
+
+/// The manifest of a game and the lock file of its workspace, as they were before a command
+/// wrote the manifest: given back when what follows fails, so that a change is whole or not
+/// at all.
+pub(crate) struct FilesBefore {
+    manifest: PathBuf,
+    manifest_bytes: Option<Vec<u8>>,
+    lock: PathBuf,
+    lock_bytes: Option<Vec<u8>>,
+}
+
+impl FilesBefore {
+    /// Gives back their bytes to the manifest and the lock file, which Cargo may have written
+    /// again in between, each only if it changed; gives `error`, each failure of the giving
+    /// back joined to it.
+    pub(crate) fn give_back(
+        self,
+        mut error: EngineError,
+        writer: &mut dyn ProjectWriter,
+    ) -> EngineError {
         for (path, before, detail) in [
-            (manifest.path(), manifest_before, "manifest_not_given_back"),
-            (lock.as_path(), lock_before, "lock_not_given_back"),
+            (
+                self.manifest,
+                self.manifest_bytes,
+                "manifest_not_given_back",
+            ),
+            (self.lock, self.lock_bytes, "lock_not_given_back"),
         ] {
             // A lock file Cargo made where there was none is left: it holds no choice of
             // the project, and Cargo makes it again.
             let Some(bytes) = before else {
                 continue;
             };
-            let given_back = match read_optional_bytes(path) {
+            let given_back = match read_optional_bytes(&path) {
                 Ok(Some(now)) if now == bytes => Ok(()),
-                _ => writer.replace_file(path, &bytes),
+                _ => writer.replace_file(&path, &bytes),
             };
             if let Err(failed) = given_back {
                 error = with_detail(error, detail, text(failed.to_string()));
             }
         }
-        Err(error)
+        error
     }
+}
 
+impl Project<'_> {
     /// Generates the list again unless in a dry run: a change that changes nothing still
     /// mends a stale list.
     fn mend(

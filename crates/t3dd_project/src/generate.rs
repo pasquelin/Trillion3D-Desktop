@@ -29,7 +29,7 @@ use crate::build_mark::{BuildMarkText, MULTIPLAYER_OPTIONS, MarkValueSource, che
 use crate::catalog::CatalogModule;
 use crate::codes;
 use crate::error::{fail, read_optional_bytes, text, texts};
-use crate::game_manifest::descriptions_entries;
+use crate::game_manifest::{DescriptionsEntry, descriptions_wanted};
 use crate::graph::{LinkedPackage, PackageIndex, ResolvedGraph};
 use crate::only_in::{DEPENDENCY_PREFIX, DEVELOPMENT_FEATURE, Output, TEST_FEATURE};
 use crate::order::start_order;
@@ -89,9 +89,22 @@ pub struct GeneratedList {
     /// The allocator the target gets.
     pub allocator: AllocatorChoice,
     /// The entries the feature `t3dd-test` of the game lacks to turn on the explanations of
-    /// the commands of each dependency that offers them (docs/design/core.md, amendment 24,
-    /// point 34 (c)): a game made before one of them offered its option.
-    pub descriptions_missing: Vec<String>,
+    /// the commands of each dependency that offers them, each with the form it must not take
+    /// (docs/design/core.md, amendment 24, points 34 (c) and 38 (b)): a game made before one
+    /// of them offered its option. What `project.module.check` says and what
+    /// `project.module.generate` writes.
+    pub(crate) missing_descriptions: Vec<DescriptionsEntry>,
+}
+
+impl GeneratedList {
+    /// The entries the feature `t3dd-test` of the game lacks to turn on the explanations of
+    /// the commands of each dependency that offers them, in the order of their dependencies.
+    pub fn descriptions_missing(&self) -> Vec<&str> {
+        self.missing_descriptions
+            .iter()
+            .map(|entry| entry.wanted.as_str())
+            .collect()
+    }
 }
 
 /// What `project.module.generate` did.
@@ -498,42 +511,61 @@ impl Project<'_> {
             modules,
             marks: variants.into_iter().map(|variant| variant.mark).collect(),
             allocator,
-            descriptions_missing: self.descriptions_missing(&index),
+            missing_descriptions: self.missing_descriptions(&index),
         })
     }
 
     /// The entries the feature `t3dd-test` lacks to turn on the explanations of the commands
     /// of each dependency of the game that offers them, read from Cargo's description of the
-    /// game: an entry absent, or written in the form of the other kind of dependency.
-    fn descriptions_missing(&self, index: &PackageIndex) -> Vec<String> {
+    /// game, which names every dependency of its own code (for a platform, or taken from the
+    /// workspace, too): an entry absent, or written in the form of the other kind of
+    /// dependency.
+    fn missing_descriptions(&self, index: &PackageIndex) -> Vec<DescriptionsEntry> {
         let written: &[String] = index
             .declared_features
             .get(TEST_FEATURE)
             .map(Vec::as_slice)
             .unwrap_or_default();
-        index
-            .dependencies
-            .iter()
-            .filter(|dependency| self.catalog.offers_descriptions(&dependency.package))
-            .map(|dependency| descriptions_entries(&dependency.key, dependency.optional))
-            .filter(|(wanted, other)| !written.contains(wanted) || written.contains(other))
-            .map(|(wanted, _)| wanted)
+        descriptions_wanted(&index.dependencies, self.catalog)
+            .into_iter()
+            .filter(|entry| !written.contains(&entry.wanted) || written.contains(&entry.other))
             .collect()
     }
 
     /// `project.module.generate`: computes the list and writes it through `writer` when it
     /// changed. A game whose feature `t3dd-test` lacks the entries that turn on the
     /// explanations of the commands (made before a dependency offered them) gets them first,
-    /// in its manifest, and the list is computed again for it.
+    /// in its manifest, and the list is computed again for it; when that fails, the manifest
+    /// and the lock file of the workspace are given back their bytes (docs/design/core.md,
+    /// amendment 24, point 38 (a)).
     pub fn generate(&self, writer: &mut dyn ProjectWriter) -> Result<GenerateReport, EngineError> {
-        let mut list = self.generated_list()?;
-        let manifest_written = !list.descriptions_missing.is_empty();
-        if manifest_written {
-            let mut manifest = self.manifest()?;
-            manifest.turn_on_descriptions(self.catalog)?;
-            writer.replace_file(manifest.path(), manifest.to_text().as_bytes())?;
-            list = self.generated_list()?;
+        let list = self.generated_list()?;
+        if list.missing_descriptions.is_empty() {
+            return self.write_list(list, false, writer);
         }
+        let mut manifest = self.manifest()?;
+        let unchanged = manifest.to_text();
+        manifest.write_descriptions(&list.missing_descriptions)?;
+        let text = manifest.to_text();
+        if text == unchanged {
+            return self.write_list(list, false, writer);
+        }
+        let before = self.files_before(manifest.path())?;
+        writer.replace_file(manifest.path(), text.as_bytes())?;
+        let written = self
+            .generated_list()
+            .and_then(|list| self.write_list(list, true, writer));
+        written.map_err(|error| before.give_back(error, writer))
+    }
+
+    /// Writes `list` through `writer` when it changed; `manifest_written` when the manifest of
+    /// the game was written before it.
+    fn write_list(
+        &self,
+        list: GeneratedList,
+        manifest_written: bool,
+        writer: &mut dyn ProjectWriter,
+    ) -> Result<GenerateReport, EngineError> {
         let path = self.engine_modules_path();
         let current = read_optional_bytes(&path)?;
         let written = current.as_deref() != Some(list.text.as_bytes());

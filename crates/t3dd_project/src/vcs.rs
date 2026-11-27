@@ -14,17 +14,19 @@
 //! Git LFS missing: the rest is done, and the answer says so (`project.vcs_lfs_missing`).
 //! All of this is input and output of a tool, never of a running host.
 
+use std::borrow::Cow;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use t3dd_base::{EngineError, MessageTemplate};
 use t3dd_reflect::{Reflect, value_as};
-use t3dd_settings::{CombinationError, SettingList, SettingRef, SettingSetValue, Settings};
+use t3dd_settings::{CombinationError, SettingList, SettingSetValue, Settings};
 
 use crate::codes;
 use crate::error::{fail, path, read_optional_text, text, texts};
 use crate::programs::{finished, program_failed};
+use crate::settings::name_of;
 use crate::writer::ProjectWriter;
 
 /// Fixed (format): the documents a merge driver of the engine merges, wherever they are in
@@ -73,12 +75,6 @@ fn pattern_list(patterns: &[&str]) -> SettingList<String> {
     SettingList::of(&owned)
 }
 
-/// The name of `setting`, as its declaration gives it: the rank of a field of the set is its
-/// place among the settings of the declaration.
-const fn name_of(setting: SettingRef) -> &'static str {
-    setting.set.settings[setting.field.index()].name
-}
-
 /// `project.vcs.lfs_patterns`, as a refusal of the check of the set names it.
 const LFS_PATTERNS_SETTING: &[&str] = &[name_of(VcsSettings::LFS_PATTERNS)];
 
@@ -86,16 +82,49 @@ const LFS_PATTERNS_SETTING: &[&str] = &[name_of(VcsSettings::LFS_PATTERNS)];
 const IGNORE_PATTERNS_SETTING: &[&str] = &[name_of(VcsSettings::IGNORE_PATTERNS)];
 
 /// The form of a pattern of git, said by its refusals.
-const PATTERN_FORM: &str = "each pattern holds on one line, without a control character: it is \
-copied as it is into .gitattributes or .gitignore, where a line end would add lines";
+const PATTERN_FORM: &str = "each pattern holds on one line, without a control character, and is \
+never empty: it is copied into .gitattributes or .gitignore, where a line end would add lines \
+and an empty pattern would make the attributes after it a pattern";
 
-/// Whether `pattern` holds on one line, without a control character.
-fn is_one_line(pattern: &str) -> bool {
-    !pattern.chars().any(char::is_control)
+/// Whether `pattern` can be written as a pattern of a line: not empty, on one line, without
+/// a control character.
+fn is_pattern_line(pattern: &str) -> bool {
+    !pattern.is_empty() && !pattern.chars().any(char::is_control)
 }
 
-/// The check of the set (REG-6, docs/design/core.md, amendment 24, point 34 (e)): each
-/// pattern of git holds on one line.
+/// What opens and closes a pattern of `.gitattributes` quoted in the manner of C, as git
+/// reads a pattern that starts with it.
+const PATTERN_QUOTE: char = '"';
+
+/// What escapes a character in a quoted pattern.
+const PATTERN_ESCAPE: char = '\\';
+
+/// Fixed (standard): the characters that make a pattern of `.gitattributes` quoted, as git
+/// reads the file: the space, which ends a pattern, and the two that the quoted form escapes.
+const QUOTED_PATTERN_CHARACTERS: [char; 3] = [' ', PATTERN_QUOTE, PATTERN_ESCAPE];
+
+/// `pattern` as `.gitattributes` reads it: as it is, or, when it holds a space, a double
+/// quote or a backslash, between double quotes, those two escaped in the manner of C (git
+/// reads a pattern that starts with a double quote so, `gitattributes(5)`, git 2.54). A
+/// pattern holds no control character: none other needs an escape.
+fn attribute_pattern(pattern: &str) -> Cow<'_, str> {
+    if !pattern.contains(QUOTED_PATTERN_CHARACTERS) {
+        return Cow::Borrowed(pattern);
+    }
+    let mut quoted = String::with_capacity(pattern.len());
+    quoted.push(PATTERN_QUOTE);
+    for character in pattern.chars() {
+        if character == PATTERN_QUOTE || character == PATTERN_ESCAPE {
+            quoted.push(PATTERN_ESCAPE);
+        }
+        quoted.push(character);
+    }
+    quoted.push(PATTERN_QUOTE);
+    Cow::Owned(quoted)
+}
+
+/// The check of the set (REG-6, docs/design/core.md, amendment 24, points 34 (e) and
+/// 38 (c)): each pattern of git holds on one line, and is never empty.
 fn patterns_hold_on_one_line(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     match value_as::<VcsSettings>(set) {
         Some(settings) => settings.pattern_fault().map_or(Ok(()), Err),
@@ -161,8 +190,8 @@ pub struct VcsSettings {
 }
 
 impl VcsSettings {
-    /// The first list of patterns that holds a pattern of more than one line, as the check of
-    /// the set refuses it.
+    /// The first list of patterns that holds a pattern empty or of more than one line, as the
+    /// check of the set refuses it.
     fn pattern_fault(&self) -> Option<CombinationError> {
         [
             (&self.lfs_patterns, LFS_PATTERNS_SETTING),
@@ -173,7 +202,7 @@ impl VcsSettings {
             !patterns
                 .values()
                 .iter()
-                .all(|pattern| pattern.as_text().is_some_and(is_one_line))
+                .all(|pattern| pattern.as_text().is_some_and(is_pattern_line))
         })
         .map(|(_, settings)| CombinationError {
             settings,
@@ -181,8 +210,8 @@ impl VcsSettings {
         })
     }
 
-    /// Refuses, as the check of the set does, a pattern of git of more than one line, for
-    /// code that hands these values in without a registry: nothing is written with it.
+    /// Refuses, as the check of the set does, a pattern of git empty or of more than one line,
+    /// for code that hands these values in without a registry: nothing is written with it.
     pub fn check(&self) -> Result<(), EngineError> {
         match self.pattern_fault() {
             None => Ok(()),
@@ -581,7 +610,7 @@ fn wanted_lines(
             .values()
             .iter()
             .filter_map(|pattern| pattern.as_text())
-            .map(|pattern| format!("{pattern} {LFS_ATTRIBUTES}")),
+            .map(|pattern| format!("{} {LFS_ATTRIBUTES}", attribute_pattern(pattern))),
     );
     [
         (
@@ -813,6 +842,50 @@ mod tests {
                 lfs: LfsState::NotWanted,
                 warnings: Vec::new(),
             })
+        }
+    }
+
+    #[test]
+    fn a_heavy_pattern_is_written_in_the_form_git_reads() {
+        let settings = VcsSettings {
+            lfs_patterns: pattern_list(&["*.png", "my sketch.psd", "say \"hi\".wav", "a\\b.bin"]),
+            ..VcsSettings::default()
+        };
+        let [_, (_, _, lines)] = wanted_lines(&settings);
+        let heavy: Vec<&str> = lines
+            .iter()
+            .filter_map(|line| line.strip_suffix(LFS_ATTRIBUTES))
+            .collect();
+        // As it is when nothing needs a quote, between double quotes and escaped otherwise.
+        assert_eq!(
+            heavy,
+            [
+                "*.png ",
+                "\"my sketch.psd\" ",
+                "\"say \\\"hi\\\".wav\" ",
+                "\"a\\\\b.bin\" "
+            ]
+        );
+        // The patterns of today are written as before.
+        let [_, (_, _, today)] = wanted_lines(&VcsSettings::default());
+        assert!(today.contains(&String::from(
+            "*.png filter=lfs diff=lfs merge=lfs -text lockable"
+        )));
+        // An empty pattern is refused, in either list.
+        for settings in [
+            VcsSettings {
+                lfs_patterns: pattern_list(&["*.png", ""]),
+                ..VcsSettings::default()
+            },
+            VcsSettings {
+                ignore_patterns: pattern_list(&[""]),
+                ..VcsSettings::default()
+            },
+        ] {
+            assert_eq!(
+                settings.check().map_err(|error| error.code),
+                Err(t3dd_settings::codes::INVALID_COMBINATION)
+            );
         }
     }
 

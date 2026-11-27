@@ -148,18 +148,23 @@ static OUT_OF_RANGE_TEMPLATE: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
+/// The name of `setting`, as its declaration gives it: the rank of a field of the set is its
+/// place among the settings of the declaration. The one way this crate names a setting.
+pub(crate) const fn name_of(setting: SettingRef) -> &'static str {
+    setting.set.settings[setting.field.index()].name
+}
+
 /// `value` within `range`, the range of `setting`; refused otherwise with the code of a value
 /// out of its bounds of the settings (docs/design/reglages.md §3.8).
 fn within(value: u32, range: RangeInclusive<u32>, setting: SettingRef) -> Result<(), EngineError> {
     if range.contains(&value) {
         return Ok(());
     }
-    let name = setting.decl().map_or(setting.set.domain, |decl| decl.name);
     Err(fail(
         t3dd_settings::codes::OUT_OF_RANGE,
         &OUT_OF_RANGE_TEMPLATE,
         vec![
-            ("setting", text(name)),
+            ("setting", text(name_of(setting))),
             ("value", BuiltDetail::Unsigned(u64::from(value))),
             ("least", BuiltDetail::Unsigned(u64::from(*range.start()))),
             ("most", BuiltDetail::Unsigned(u64::from(*range.end()))),

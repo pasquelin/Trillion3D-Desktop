@@ -725,13 +725,15 @@ impl NewProject<'_> {
     }
 
     /// The list of the new game `project` named `name`, from a copy beside it, or apart
-    /// when it cannot be made there, with the manifest `apart_manifest` makes.
+    /// when it cannot be made there, with the manifest `apart_manifest` makes; the lock file
+    /// of each copy opened by `open`.
     fn staged_list(
         &self,
         project: &Project<'_>,
         name: &str,
         beside_manifest: &str,
         apart_manifest: &dyn Fn() -> Result<String, EngineError>,
+        open: &mut dyn FnMut(&Path) -> Result<Opening, ClaimError>,
     ) -> Result<StagedList, EngineError> {
         let root = &project.root;
         let run_from = nearest_existing(root);
@@ -745,7 +747,7 @@ impl NewProject<'_> {
         };
         let beside = root.with_file_name(format!(".{name}{STAGING_SUFFIX}"));
         let reopen_tries = project.lock_reopen_tries();
-        match Staging::claim(beside, beside_manifest, reopen_tries, &mut open_lock_file) {
+        match Staging::claim(beside, beside_manifest, reopen_tries, &mut *open) {
             Ok(staging) => {
                 let manifest = staging.path.join(MANIFEST_FILE);
                 // Cargo refuses a package that a workspace around it does not list.
@@ -777,7 +779,7 @@ impl NewProject<'_> {
             std::env::temp_dir().join(apart_name),
             &apart_manifest()?,
             reopen_tries,
-            &mut open_lock_file,
+            open,
         )
         .map_err(ClaimError::into_error)?;
         let list = list_of(&staging)?;
@@ -799,6 +801,17 @@ impl NewProject<'_> {
         settings: &VcsSettings,
         provider: &dyn VersionProvider,
         writer: &mut dyn ProjectWriter,
+    ) -> Result<CreateReport, EngineError> {
+        self.create_opening(settings, provider, writer, &mut open_lock_file)
+    }
+
+    /// [`NewProject::create`], the lock file of each copy opened by `open`.
+    fn create_opening(
+        &self,
+        settings: &VcsSettings,
+        provider: &dyn VersionProvider,
+        writer: &mut dyn ProjectWriter,
+        open: &mut dyn FnMut(&Path) -> Result<Opening, ClaimError>,
     ) -> Result<CreateReport, EngineError> {
         settings.check()?;
         let root = absolute(&self.path)?;
@@ -875,7 +888,7 @@ impl NewProject<'_> {
             })?;
             Ok(format!("{}{OWN_WORKSPACE}", apart.to_text()))
         };
-        let staged = self.staged_list(&project, &name, &manifest_text, &apart_text)?;
+        let staged = self.staged_list(&project, &name, &manifest_text, &apart_text, open)?;
 
         let list_path = project.engine_modules_path();
         let mut files: Vec<PathBuf> = Vec::new();
@@ -1148,41 +1161,61 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_tries_of_the_setting_reach_the_claim_of_the_copy() -> Outcome {
-        // The value a project is made with is the one its creation claims its copy with.
+    fn the_tries_of_the_setting_are_those_of_the_creation() -> Outcome {
+        /// Notes the files it is asked to write, and writes none.
+        #[derive(Default)]
+        struct Noting(Vec<PathBuf>);
+
+        impl ProjectWriter for Noting {
+            fn replace_file(&mut self, path: &Path, _bytes: &[u8]) -> Result<(), EngineError> {
+                self.0.push(path.to_path_buf());
+                Ok(())
+            }
+        }
+
         let catalog = crate::catalog::tests::sample();
         let tools = RustTools::default();
-        let settings = ProjectSettings {
-            create: crate::settings::CreateSettings {
-                lock_reopen_tries: 2,
-            },
-            ..ProjectSettings::default()
-        };
-        let project = Project::new(
-            PathBuf::from("game"),
-            PathBuf::from("engine"),
-            &catalog,
-            &tools,
-            "aarch64-apple-darwin",
-            &settings,
-        )?;
-        let (_place, copy, _lock) = Place::new("claimed")?;
-        // Every opening meets a lock file that a creation which ends removes.
-        let mut openings = 0;
-        let mut open = |at: &Path| -> Result<Opening, ClaimError> {
-            openings += 1;
-            let opened = open_lock_file(at)?;
-            let _ = std::fs::remove_file(at);
-            Ok(opened)
-        };
-        let refused = Staging::claim(copy, "", project.lock_reopen_tries(), &mut open)
-            .err()
-            .map(ClaimError::into_error);
-        assert_eq!(
-            refused.map(|error| error.code),
-            Some(codes::CREATION_RUNNING)
-        );
-        assert_eq!(openings, settings.create.lock_reopen_tries + 1);
+        let vcs = VcsSettings::default();
+        let git = crate::vcs::GitProgram::new(&vcs);
+        let (place, _copy, _lock) = Place::new("created")?;
+        for lock_reopen_tries in [2, TRIES, 5] {
+            let settings = ProjectSettings {
+                create: crate::settings::CreateSettings { lock_reopen_tries },
+                ..ProjectSettings::default()
+            };
+            let game = NewProject {
+                path: place.0.join("game"),
+                host: HostKind::Game,
+                platform: String::from("macos"),
+                modules: Some(vec![String::from("scene")]),
+                vcs: Some(false),
+                engine_root: PathBuf::from("engine"),
+                catalog: &catalog,
+                tools: &tools,
+                target: String::from("aarch64-apple-darwin"),
+                allocator: AllocatorChoice::Auto,
+                settings: &settings,
+            };
+            // Every opening of the lock file of the copy meets one that a creation which
+            // ends removes: the creation stops after the tries of its setting.
+            let mut openings = 0;
+            let mut open = |at: &Path| -> Result<Opening, ClaimError> {
+                openings += 1;
+                let opened = open_lock_file(at)?;
+                let _ = std::fs::remove_file(at);
+                Ok(opened)
+            };
+            let mut writer = Noting::default();
+            let refused = game
+                .create_opening(&vcs, &git, &mut writer, &mut open)
+                .err();
+            assert_eq!(
+                refused.map(|error| error.code),
+                Some(codes::CREATION_RUNNING)
+            );
+            assert_eq!(openings, lock_reopen_tries + 1);
+            assert!(writer.0.is_empty(), "{:?}", writer.0);
+        }
         Ok(())
     }
 

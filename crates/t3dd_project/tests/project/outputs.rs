@@ -701,7 +701,7 @@ fn a_game_made_before_the_texts_is_told_and_given_them() -> Outcome {
     )?;
     let project = fixture.project(&game)?;
     let before = project.generated_list()?;
-    assert_eq!(before.descriptions_missing, ["t3dd_engine/descriptions"]);
+    assert_eq!(before.descriptions_missing(), ["t3dd_engine/descriptions"]);
     std::fs::write(game.join("src/engine_modules.rs"), &before.text)?;
     // The check says what is missing, and that generating mends it.
     let refused = project
@@ -716,7 +716,7 @@ fn a_game_made_before_the_texts_is_told_and_given_them() -> Outcome {
     // Generating writes it, then the list for it.
     let generated = project.generate(&mut DiskWriter::default())?;
     assert!(generated.manifest_written && generated.written);
-    assert!(generated.list.descriptions_missing.is_empty());
+    assert!(generated.list.descriptions_missing().is_empty());
     assert!(texts_of(&generated.list.marks, Output::Test)?);
     assert!(std::fs::read_to_string(&manifest)?.contains(line));
     project.check()?;
@@ -745,6 +745,83 @@ fn a_mark_that_says_texts_its_graph_lacks_is_refused() -> Outcome {
         .ok_or("a mark that lies about its texts")?;
     assert_eq!(refused.code, codes::PRESENCE_MISMATCH);
     assert!(refused.to_string().contains("explanations"), "{refused}");
+    Ok(())
+}
+
+#[test]
+fn a_failed_repair_gives_back_the_manifest_and_the_lock_file() -> Outcome {
+    let fixture = Fixture::new("repair-fails")?;
+    let (game, _) = fixture.create_game("stale", Some(&["scene"]))?;
+    // A catalogue exported before a crate lost its option: it says the base offers it.
+    let stale_text = fixture.catalog.to_text().replacen(
+        "name = \"t3dd_base\"\n",
+        "name = \"t3dd_base\"\ndescriptions-option = true\n",
+        1,
+    );
+    let stale = t3dd_project::ModuleCatalog::parse(&stale_text)?;
+    assert!(stale.offers_descriptions("t3dd_base"));
+    let manifest = game.join("Cargo.toml");
+    let lock = game.join("Cargo.lock");
+    let (manifest_before, lock_before) = (std::fs::read(&manifest)?, std::fs::read(&lock)?);
+    let project = t3dd_project::Project::new(
+        game.clone(),
+        fixture.engine.clone(),
+        &stale,
+        &fixture.tools,
+        &fixture.target,
+        &fixture.settings,
+    )?;
+    // The repair writes `t3dd_base/descriptions`, which Cargo refuses: the command fails,
+    // and gives back what it wrote.
+    assert!(project.generate(&mut DiskWriter::default()).is_err());
+    assert_eq!(std::fs::read(&manifest)?, manifest_before);
+    assert_eq!(std::fs::read(&lock)?, lock_before);
+    // The next command works.
+    fixture.project(&game)?.check()?;
+    Ok(())
+}
+
+#[test]
+fn a_dependency_for_a_platform_and_renamed_is_told_and_given_its_texts() -> Outcome {
+    let fixture = Fixture::new("texts-platform")?;
+    let (game, _) = fixture.create_game("edited", Some(&["scene"]))?;
+    // Edited by hand: the facade, renamed, depended on for a platform only, without the
+    // line that turns its texts on.
+    let manifest = game.join("Cargo.toml");
+    let text = std::fs::read_to_string(&manifest)?;
+    let facade = text
+        .lines()
+        .find(|line| line.starts_with("t3dd_engine = "))
+        .ok_or("the dependency on the facade")?
+        .to_owned();
+    let path = facade
+        .strip_prefix("t3dd_engine = { path = ")
+        .and_then(|rest| rest.strip_suffix(" }"))
+        .ok_or("the path of the facade")?;
+    let edited = format!(
+        "{}\n[target.'cfg(all())'.dependencies]\nengine = {{ package = \"t3dd_engine\", path = {path} }}\n",
+        text.replace(&format!("{facade}\n"), "")
+            .replace("\"t3dd_engine/descriptions\",", "")
+    );
+    std::fs::write(&manifest, edited)?;
+    let project = fixture.project(&game)?;
+    let refused = project
+        .check()
+        .err()
+        .ok_or("the line of the texts is missing")?;
+    assert!(
+        refused.to_string().contains("engine/descriptions"),
+        "{refused}"
+    );
+    // The repair writes what the check says, and both then agree.
+    let generated = project.generate(&mut DiskWriter::default())?;
+    assert!(generated.manifest_written);
+    assert!(std::fs::read_to_string(&manifest)?.contains("\"engine/descriptions\","));
+    assert!(generated.list.descriptions_missing().is_empty());
+    project.check()?;
+    // A second generation writes nothing.
+    let again = project.generate(&mut DiskWriter::default())?;
+    assert!(!again.manifest_written && !again.written);
     Ok(())
 }
 

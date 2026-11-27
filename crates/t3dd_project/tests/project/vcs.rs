@@ -335,6 +335,49 @@ fn a_creation_with_a_pattern_of_two_lines_writes_nothing() -> Outcome {
 }
 
 #[test]
+fn a_heavy_pattern_with_a_space_is_read_by_git_as_written() -> Outcome {
+    let fixture = Fixture::new("quoted")?;
+    let settings = VcsSettings {
+        lfs_patterns: t3dd_settings::SettingList::of(&[
+            String::from("my sketch.psd"),
+            String::from("*.png"),
+        ]),
+        ..VcsSettings::default()
+    };
+    let git = GitProgram::new(&settings);
+    let (game, _) = create_game(&fixture, "quoted", Some(true), &settings, &git)?;
+    // What git itself gives each path: the pattern with a space is one pattern, and its
+    // second word never becomes an attribute of its first.
+    let asked = std::process::Command::new(&git.program)
+        .args([
+            "check-attr",
+            "filter",
+            "sketch.psd",
+            "--",
+            "my sketch.psd",
+            "my",
+            "a.png",
+        ])
+        .current_dir(&game)
+        .output()?;
+    assert!(asked.status.success(), "{asked:?}");
+    let said = String::from_utf8(asked.stdout)?;
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "my sketch.psd: filter: lfs",
+            "my sketch.psd: sketch.psd: unspecified",
+            "my: filter: unspecified",
+            "my: sketch.psd: unspecified",
+            "a.png: filter: lfs",
+            "a.png: sketch.psd: unspecified",
+        ]
+    );
+    Ok(())
+}
+
+#[test]
 fn a_missing_folder_is_not_said_a_missing_git() -> Outcome {
     let fixture = Fixture::new("no-folder")?;
     let settings = VcsSettings::default();

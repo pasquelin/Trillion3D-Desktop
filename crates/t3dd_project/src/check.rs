@@ -156,7 +156,7 @@ impl Project<'_> {
         }
         // A game made before a dependency offered the explanations of the commands:
         // `project.module.generate` writes what its feature `t3dd-test` lacks.
-        let descriptions_missing = &fresh.descriptions_missing;
+        let descriptions_missing = fresh.descriptions_missing();
         if !descriptions_missing.is_empty() {
             reasons.push(format!(
                 "the feature t3dd-test does not turn on the explanations of the commands: it \
@@ -192,7 +192,7 @@ impl Project<'_> {
                 ("reasons", text(reasons.join("; "))),
                 ("not_listed", texts(&not_listed)),
                 ("no_longer_linked", texts(&no_longer_linked)),
-                ("descriptions_missing", texts(descriptions_missing)),
+                ("descriptions_missing", texts(&descriptions_missing)),
                 ("pairs", texts(&widenings)),
                 ("domains", texts(&domains_owned_twice)),
             ],
