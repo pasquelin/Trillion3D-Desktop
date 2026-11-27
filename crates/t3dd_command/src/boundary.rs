@@ -2925,8 +2925,7 @@ mod tests {
     /// A registry whose global queue and outbound queue hold their least places.
     fn least_registry() -> Result<Registry, crate::error::RegistrationError> {
         let mut values = crate::tests::settings();
-        values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
-        values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+        crate::tests::least_queues(&mut values);
         crate::tests::registry_with(&values, crate::tests::host(true), |_| Ok(()))
     }
 

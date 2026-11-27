@@ -916,6 +916,26 @@ pub(crate) fn filler() -> Box<Envelope> {
     ))
 }
 
+/// An envelope of test of no command, the call `seq` of the live source `source`, for the
+/// main track: answered, in its turn, wherever it waits.
+pub(crate) fn numbered(source: u32, seq: u32) -> Box<Envelope> {
+    Box::new(Envelope::new(
+        crate::ids::InvocationId {
+            source: crate::ids::SourceId::live(source),
+            seq,
+        },
+        MAIN,
+        crate::ids::CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ))
+}
+
+/// The global queue and the outbound queue at their least places.
+pub(crate) fn least_queues(values: &mut crate::settings::CommandSettingsValues) {
+    values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+}
+
 /// The value of the state a service lot lends, read.
 pub(crate) fn lent_value(world: Option<&dyn WorldRead>) -> Result<i64, CommandError> {
     world

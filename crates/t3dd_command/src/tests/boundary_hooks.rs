@@ -10,7 +10,7 @@ use crate::codes;
 use crate::decl::{CommandId, PlayArgs};
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
-use crate::ids::{CallOrigin, InvocationId, SourceId};
+use crate::ids::{InvocationId, SourceId};
 use crate::play::{BoundaryHook, ChangeRoute, PlayStamp, PlayerChange};
 
 /// What a hook of test saw, its tables reserved before the boundary.
@@ -272,16 +272,8 @@ fn player_removal_unread_fails_the_call() -> Outcome {
     let before = players(&mut track)?;
     // A removal whose arguments hold no player: a call no gate lets through, put in the
     // queue of the track by hand.
-    let invocation = InvocationId {
-        source: SourceId::live(70),
-        seq: 1,
-    };
-    let mut envelope = Box::new(Envelope::new(
-        invocation,
-        MAIN,
-        CallOrigin::Local,
-        crate::ids::Author::FIRST_PERSON,
-    ));
+    let mut envelope = numbered(70, 1);
+    let invocation = envelope.invocation;
     envelope.command = registry.find("play.player.remove");
     envelope.args = Some(Box::new(MoveArgs { dx: 1 }));
     envelope.result = Some(Box::new(crate::commands::PlayerList::default()));
@@ -629,8 +621,9 @@ fn reported_pass(
     (counted, report)
 }
 
-/// What `command.status` counts as left for want of a place for answers.
-fn deferred_by_room(registry: &Registry) -> Result<u64, Box<dyn std::error::Error>> {
+/// What the page `command.status` counts as left for want of a place for answers: the
+/// field published.
+fn room_on_the_page(registry: &Registry) -> Result<u64, Box<dyn std::error::Error>> {
     let mut source = interface();
     let page = registry
         .call(&mut source, CallRequest::json("command.status", "{}"))
@@ -660,8 +653,7 @@ impl BoundedService {
     /// storage of test makes at its first service is made).
     fn open() -> Result<Self, Box<dyn std::error::Error>> {
         let mut values = settings();
-        values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
-        values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
+        least_queues(&mut values);
         let registry = registry_with(&values, host(true), |builder| {
             builder.add_set(&GLOBAL_SET_OF)
         })?;
@@ -707,19 +699,6 @@ impl BoundedService {
     }
 }
 
-/// An envelope of test of `number`, of no command: answered, in its turn, wherever it waits.
-fn numbered(number: u32) -> Box<Envelope> {
-    Box::new(Envelope::new(
-        InvocationId {
-            source: SourceId::live(80),
-            seq: number,
-        },
-        MAIN,
-        CallOrigin::Local,
-        crate::ids::Author::FIRST_PERSON,
-    ))
-}
-
 #[test]
 fn global_table_bound_holds_for_ends_and_retries() -> Outcome {
     let mut service = BoundedService::open()?;
@@ -729,13 +708,13 @@ fn global_table_bound_holds_for_ends_and_retries() -> Outcome {
     for number in 1..=3 {
         registry
             .poses
-            .push(numbered(number))
+            .push(numbered(80, number))
             .map_err(|_| "a pose")?;
     }
     for number in 4..=5 {
         registry
             .later
-            .push(numbered(number))
+            .push(numbered(80, number))
             .map_err(|_| "a place")?;
     }
     registry
@@ -805,7 +784,7 @@ fn global_commands_open_once_and_never_grow() -> Outcome {
         // A second batch while the table and the outbound queue are full: it waits in the
         // global queue, the table never grows.
         queue_batch(&mut main, batch)?;
-        let counted_before = deferred_by_room(&registry)?;
+        let counted_before = room_on_the_page(&registry)?;
         for pass in 0..3 {
             let (counted, report) =
                 reported_pass(&registry, &mut global, &mut main, &mut lent, played);
@@ -820,7 +799,7 @@ fn global_commands_open_once_and_never_grow() -> Outcome {
         }
         // Counted once however many passes they wait.
         assert_eq!(
-            deferred_by_room(&registry)? - counted_before,
+            room_on_the_page(&registry)? - counted_before,
             u64::try_from(places)?
         );
         // Room made: the first batch goes out in its order, the second takes the table.

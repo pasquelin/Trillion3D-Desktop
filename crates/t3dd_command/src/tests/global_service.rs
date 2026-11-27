@@ -2729,10 +2729,7 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
 
 #[test]
 fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
-    let settings = settings_with(|values| {
-        values.inbound_capacity = crate::settings::bounds::INBOUND_CAPACITY_LEAST;
-        values.outbound_capacity = crate::settings::bounds::OUTBOUND_CAPACITY_LEAST;
-    });
+    let settings = settings_with(least_queues);
     let mut host = Prepared3::with(&settings, true, &WITNESSES_DROPPED)?;
     let room = host.registry.global_queue.capacity();
     host.waiting = VecDeque::with_capacity(room);
@@ -2745,19 +2742,9 @@ fn prepared_command_keeps_the_bound_of_the_waiting_table() -> Outcome {
     let newer = host.save(0, false)?;
     host.main.step(&host.registry);
     // A command waiting for a retry, which answers as soon as it is retried.
-    let retried = crate::ids::InvocationId {
-        source: crate::ids::SourceId::live(90),
-        seq: 1,
-    };
-    host.registry
-        .later
-        .push(Box::new(Envelope::new(
-            retried,
-            MAIN,
-            crate::ids::CallOrigin::Local,
-            crate::ids::Author::FIRST_PERSON,
-        )))
-        .map_err(|_| "a place")?;
+    let waits = numbered(90, 1);
+    let retried = waits.invocation;
+    host.registry.later.push(waits).map_err(|_| "a place")?;
     // The outbound queue full, the table two places from its reserve; what the end
     // applied writes, reserved.
     while host.registry.outbound.push(filler()).is_ok() {}
