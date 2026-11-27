@@ -546,8 +546,8 @@ fn a_common_change_judges_a_set_once_per_context() {
         CW_CHECKS.load(Ordering::Relaxed) - before,
         usize::from(worlds) + 1
     );
-    // A write of one world judges the set in that world alone: the check of its admission,
-    // then its judgment, once.
+    // A write of one world judges the set in that world alone, once: its judgment is its one
+    // check, none at its admission (`docs/design/reglages.md`, amendment 19, point 55 (a)).
     let before = CW_CHECKS.load(Ordering::Relaxed);
     let (replies, _, _) = run(
         &mut registry,
@@ -558,7 +558,7 @@ fn a_common_change_judges_a_set_once_per_context() {
         matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
         "{replies:?}"
     );
-    assert_eq!(CW_CHECKS.load(Ordering::Relaxed) - before, 2);
+    assert_eq!(CW_CHECKS.load(Ordering::Relaxed) - before, 1);
 }
 
 // ----- a write, an authority, a check that names no field ------------------------------------
@@ -768,6 +768,69 @@ fn a_write_against_a_value_that_waits_is_refused() {
         value(&registry, "rx.high"),
         SettingValue::Unsigned(u64::from(RxSettings::HIGH_DEFAULT))
     );
+}
+
+#[test]
+fn a_write_right_with_a_waiting_value_is_not_refused() {
+    // The low bound of 8 runs; a low bound of 2 waits for its reload. A high bound of 5 is
+    // right on the structure the write resolves (2 under 5), though not against the value that
+    // runs (8): the write is judged on the resolved structure alone, and passes
+    // (`docs/design/reglages.md`, amendment 19, point 55 (a)).
+    let mut registry = freeze(with(&[("rx", RxSettings::DECL)]));
+    let reload = || {
+        t3dd_settings::SettingsEntry::Reloaded(t3dd_settings::Reloaded {
+            target: t3dd_settings::ReloadTarget::Module,
+            module: Some(ModuleName("rx")),
+            track: None,
+        })
+    };
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![
+            set("rx.high", SettingValue::Unsigned(10)),
+            set("rx.low", SettingValue::Unsigned(8)),
+            reload(),
+        ],
+        0,
+    );
+    assert!(
+        matches!(
+            &replies[..],
+            [
+                t3dd_settings::ReplyOutcome::Written(Ok(_)),
+                t3dd_settings::ReplyOutcome::Written(Ok(_)),
+                t3dd_settings::ReplyOutcome::Reloaded { applied: 1 },
+            ]
+        ),
+        "{replies:?}"
+    );
+    let low = key(&registry, "rx.low");
+    assert_eq!(
+        registry.running(low, t3dd_settings::Address::Common),
+        Some(&SettingValue::Unsigned(8))
+    );
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![set("rx.low", SettingValue::Unsigned(2))],
+        0,
+    );
+    let [t3dd_settings::ReplyOutcome::Written(Ok(written))] = &replies[..] else {
+        panic!("the low bound is written: {replies:?}");
+    };
+    assert!(written.pending.is_some(), "{written:?}");
+    let (replies, version, _) = run(
+        &mut registry,
+        vec![set("rx.high", SettingValue::Unsigned(5))],
+        0,
+    );
+    let [t3dd_settings::ReplyOutcome::Written(Ok(written))] = &replies[..] else {
+        panic!("a write right on the resolved structure is admitted: {replies:?}");
+    };
+    assert_eq!(written.status, t3dd_settings::WriteStatus::Done);
+    assert!(written.refused.is_empty(), "{written:?}");
+    assert!(version.is_some());
+    assert_eq!(value(&registry, "rx.high"), SettingValue::Unsigned(5));
+    assert_eq!(value(&registry, "rx.low"), SettingValue::Unsigned(2));
 }
 
 /// A pace an authority imposes on a world, under a cap of the world.

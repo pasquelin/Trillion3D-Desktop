@@ -425,13 +425,9 @@ impl SettingsRegistry {
     }
 
     /// Checks a value for `key`: its kind, its width, the caps of texts and lists, the
-    /// profile a selector names, its bounds through the reflection, and, for a direct write,
-    /// the limits of the device and the check of the set (`docs/design/reglages.md` §3.8).
-    /// Leaves the value in the canonical form of its kind.
-    ///
-    /// The value is swapped into the reference, checked there, and swapped back: a text or a
-    /// list moves, nothing is copied nor freed. A setting per key and a color space, which
-    /// hold no heap, are written and read back instead.
+    /// profile a selector names, its bounds through the reflection, and, when `direct`, the
+    /// limits of the device and the check of the set on the running values, the value posed
+    /// (`docs/design/reglages.md` §3.8). Leaves the value in the canonical form of its kind.
     pub(crate) fn check_value(
         &mut self,
         key: SettingKey,
@@ -440,14 +436,49 @@ impl SettingsRegistry {
         direct: bool,
     ) -> Result<(), Refusal> {
         let plan = self.check_plan(key, value, direct)?;
-        let check = self.sets.get(plan.set).and_then(|state| state.decl.check);
+        let check = if direct {
+            self.sets.get(plan.set).and_then(|state| state.decl.check)
+        } else {
+            None
+        };
+        self.check_in_reference(ctx, &plan, value, check)
+    }
+
+    /// Checks the value a command writes for `key`, before it is posed: what `check_value`
+    /// checks for a direct write, except the check of the set. The judgment that follows the
+    /// series is its one judge, on the resolved structure, as for every source: a value a
+    /// stronger source masks is not judged, a value that waits for a reload counts
+    /// (`docs/design/reglages.md`, amendment 19, points 40 (a) and 55 (a)).
+    fn check_written(
+        &mut self,
+        key: SettingKey,
+        ctx: Ctx,
+        value: &mut SettingValue,
+    ) -> Result<(), Refusal> {
+        let plan = self.check_plan(key, value, true)?;
+        self.check_in_reference(ctx, &plan, value, None)
+    }
+
+    /// Checks `value` in the reference of its set for `ctx`: its bounds through the
+    /// reflection, and `check` when given.
+    ///
+    /// The value is swapped into the reference, checked there, and swapped back: a text or a
+    /// list moves, nothing is copied nor freed. A setting per key and a color space, which
+    /// hold no heap, are written and read back instead.
+    fn check_in_reference(
+        &mut self,
+        ctx: Ctx,
+        plan: &ValuePlan,
+        value: &mut SettingValue,
+        check: Option<SetCheckFn>,
+    ) -> Result<(), Refusal> {
         self.catch_up_copy(ctx);
         let reference = self
             .reference_mut(plan.set, ctx)
             .ok_or(Refusal::WrongType {
                 expected: plan.kind,
             })?;
-        let (checked, former) = check_on_reference(reference, &plan, value, (direct, check));
+        let (checked, former) = check_on_reference(reference, plan, value, check);
         if let Some(former) = former
             && !former.is_scalar()
         {
@@ -497,7 +528,7 @@ impl SettingsRegistry {
             let [(_, caught)] = copies;
             copy = caught;
         }
-        check_on_reference(&mut *copy, &plan, value, (true, check)).0
+        check_on_reference(&mut *copy, &plan, value, check).0
     }
 
     // ----- the judgment of the sets with a check -----------------------------------------
@@ -1669,7 +1700,8 @@ impl SettingsRegistry {
     /// The verdict of a write and what it would read back, with nothing posed and no number
     /// taken: what a dry run answers (`docs/design/reglages.md` §3.8, amendment 16, point 7).
     /// The same admission, the same checks and the same resolution as the write itself; the
-    /// check of the set runs on a copy of its reference, which this call makes and frees.
+    /// check of the set, which the write leaves to the judgment of its series, runs here on a
+    /// copy of its reference, with the running values, which this call makes and frees.
     pub fn try_write(&self, request: &WriteRequest) -> Result<WriteOutcome, Refusal> {
         let (key, ctx, set) = self.admit_write(&request.target, &request.value, request.source)?;
         let mut value = request.value.clone();
@@ -1888,13 +1920,18 @@ impl SettingsRegistry {
         out: &mut VersionOut,
     ) -> Result<WriteOutcome, Refusal> {
         let (key, ctx, set) = self.admit_write(target, value, source)?;
-        if let EntryValue::Value(value) = value {
-            self.check_value(key, ctx, value, true)?;
-        }
         if dry_run {
-            // Tried, never written: the same resolution as `try_write`, the check of the set
-            // made in place.
+            // Tried, never written: the same checks and the same resolution as `try_write`,
+            // the check of the set made in place.
+            if let EntryValue::Value(value) = value {
+                self.check_value(key, ctx, value, true)?;
+            }
             return Ok(self.tried((key, ctx, set), source, value, &mut out.released_values));
+        }
+        // The check of the set is the judgment's, after the series (amendment 19, point 55
+        // (a)): a write into a set with a check pays one check, on the resolved structure.
+        if let EntryValue::Value(value) = value {
+            self.check_written(key, ctx, value)?;
         }
         let entry = SourceEntry {
             value: core::mem::replace(value, EntryValue::Auto),
@@ -4149,14 +4186,14 @@ fn catch_up(
 }
 
 /// Checks `value` on `reference` as it would be after the write: its bounds through the
-/// reflection and, for a direct write, the check of the set. The value goes in and comes back
-/// in the canonical form of its kind (`120` for a rate is `120/1`); for a setting per key, the
-/// former value of the key is written back and given, for the caller to release.
+/// reflection and, when given, the check of the set. The value goes in and comes back in the
+/// canonical form of its kind (`120` for a rate is `120/1`); for a setting per key, the former
+/// value of the key is written back and given, for the caller to release.
 fn check_on_reference(
     reference: &mut dyn crate::decl::SettingSetValue,
     plan: &ValuePlan,
     value: &mut SettingValue,
-    (direct, check): (bool, Option<SetCheckFn>),
+    check: Option<SetCheckFn>,
 ) -> (Result<(), Refusal>, Option<SettingValue>) {
     let (kind, leaf) = (plan.kind, plan.leaf);
     let wrong = Refusal::WrongType { expected: kind };
@@ -4164,12 +4201,12 @@ fn check_on_reference(
         let reflected: &dyn Reflect = reference;
         let bounded =
             resolve(reflected, &plan.path).and_then(|leaf_value| check_bounds(leaf, leaf_value));
-        match (bounded, direct, check) {
-            (Ok(()), true, Some(check)) => {
+        match (bounded, check) {
+            (Ok(()), Some(check)) => {
                 check(reference).map_err(|error| Refusal::InvalidCombination { error })
             }
-            (Ok(()), _, _) => Ok(()),
-            (Err(error), _, _) => Err(bounds_refusal(error, kind, leaf)),
+            (Ok(()), None) => Ok(()),
+            (Err(error), _) => Err(bounds_refusal(error, kind, leaf)),
         }
     };
     if plan.key_slot.is_none() {
