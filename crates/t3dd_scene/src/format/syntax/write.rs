@@ -9,7 +9,7 @@
 //! the comments of an element on the lines before it, the comment of a line after its value.
 //! The values are copied: the tree holds them in canonical text.
 
-use t3dd_base::StableId;
+use t3dd_base::{DECIMAL_64_BYTES, StableId, write_unsigned_decimal};
 
 use crate::format::error::{SceneError, Unwritable};
 use crate::format::syntax::scalars::write_key;
@@ -36,6 +36,74 @@ pub(crate) const SHARD_COUNT_MIN: u32 = 2;
 /// Fixed (format): the most shards of a document laid out in shards, read and written; the
 /// upper bound of the same setting.
 pub(crate) const SHARD_COUNT_MAX: u32 = 65_536;
+
+/// What joins the two bounds in the text of a count of shards.
+const SHARD_COUNT_THROUGH: &str = " to ";
+
+/// What the refusal of a count of shards says before its bounds.
+const SHARD_COUNT_REASON_HEAD: &str = "a count of shards is a power of two from ";
+
+/// What the reading of the key `shards` expects, before its bounds.
+const SHARD_COUNT_EXPECTED_HEAD: &str = "`shards` as a power of two from ";
+
+/// The bytes of the text of the bounds of a count of shards after `head`: its words and two
+/// numbers of 64 bits at their widest.
+const fn shard_text_bytes(head: &str) -> usize {
+    head.len() + SHARD_COUNT_THROUGH.len() + DECIMAL_64_BYTES + DECIMAL_64_BYTES
+}
+
+/// The text `head`, then the bounds of a count of shards, written at compile time into `N`
+/// bytes: the bytes and their length.
+const fn shard_text<const N: usize>(head: &str) -> ([u8; N], usize) {
+    let mut bytes = [0_u8; N];
+    let mut len = put_text(&mut bytes, 0, head);
+    len = put_number(&mut bytes, len, SHARD_COUNT_MIN);
+    len = put_text(&mut bytes, len, SHARD_COUNT_THROUGH);
+    len = put_number(&mut bytes, len, SHARD_COUNT_MAX);
+    (bytes, len)
+}
+
+/// Writes `text` into `bytes` from `at`; the length then.
+const fn put_text(bytes: &mut [u8], at: usize, text: &str) -> usize {
+    let (_, rest) = bytes.split_at_mut(at);
+    let (into, _) = rest.split_at_mut(text.len());
+    into.copy_from_slice(text.as_bytes());
+    at + text.len()
+}
+
+/// Writes `value` in decimal into `bytes` from `at`; the length then.
+const fn put_number(bytes: &mut [u8], at: usize, value: u32) -> usize {
+    let (_, rest) = bytes.split_at_mut(at);
+    // A widening cast: exact.
+    at + write_unsigned_decimal(value as u64, rest)
+}
+
+/// The text of the first `len` bytes of `bytes`, all of them words and digits.
+const fn shard_text_str(bytes: &'static [u8], len: usize) -> &'static str {
+    let (text, _) = bytes.split_at(len);
+    match core::str::from_utf8(text) {
+        Ok(text) => text,
+        Err(_) => panic!("the text of a count of shards is made of words and digits"),
+    }
+}
+
+/// The refusal of a count of shards, its bounds written from the constants.
+const SHARD_COUNT_REASON_TEXT: ([u8; shard_text_bytes(SHARD_COUNT_REASON_HEAD)], usize) =
+    shard_text(SHARD_COUNT_REASON_HEAD);
+
+/// What the reading of `shards` expects, its bounds written from the constants.
+const SHARD_COUNT_EXPECTED_TEXT: ([u8; shard_text_bytes(SHARD_COUNT_EXPECTED_HEAD)], usize) =
+    shard_text(SHARD_COUNT_EXPECTED_HEAD);
+
+/// Why the writer refuses a count of shards: a power of two from `SHARD_COUNT_MIN` to
+/// `SHARD_COUNT_MAX`.
+pub(crate) const SHARD_COUNT_REASON: &str =
+    shard_text_str(&SHARD_COUNT_REASON_TEXT.0, SHARD_COUNT_REASON_TEXT.1);
+
+/// What the reading of the key `shards` expects: a power of two from `SHARD_COUNT_MIN` to
+/// `SHARD_COUNT_MAX`.
+pub(crate) const SHARD_COUNT_EXPECTED: &str =
+    shard_text_str(&SHARD_COUNT_EXPECTED_TEXT.0, SHARD_COUNT_EXPECTED_TEXT.1);
 
 /// Whether `count` is a count of shards: a power of two within the bounds.
 pub(crate) fn is_shard_count(count: u32) -> bool {

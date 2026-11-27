@@ -14,7 +14,7 @@ use crate::format::syntax::position::{LineCursor, conflict_marker};
 use crate::format::syntax::scalars::write_key;
 use crate::format::syntax::tree::{LoadMode, Section, SourceTree, Span32, TableKind, ValueShape};
 use crate::format::syntax::value::{NONE, NodeKind, ROOT, ValueTree, WalkFrame, flag, to_u32};
-use crate::format::syntax::write::is_shard_count;
+use crate::format::syntax::write::{SHARD_COUNT_EXPECTED, is_shard_count};
 
 /// Fixed (format): the keys of the header the format reserves for a later use: kept and
 /// written again by this version, which says so (docs/design/scene.md §3.20, §3.22.2, §3.22.7).
@@ -366,7 +366,7 @@ impl Flush<'_> {
                 _ => false,
             };
             if !valid {
-                return Err(self.grammar(node, "`shards` as a power of two from 2 to 65 536"));
+                return Err(self.grammar(node, SHARD_COUNT_EXPECTED));
             }
         }
         self.entry(node);

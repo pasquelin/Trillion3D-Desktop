@@ -49,7 +49,7 @@ pub struct SceneDocumentsSettings {
     /// a failure.
     #[reflect(range(16..=1_048_576), unit = "count(documents)")]
     #[setting(default = 1_024, machine = none,
-              origin = "reasoning: an entry of the order of 64 bytes, so 64 KiB; a level instantiates its sources by the hundreds, and past the room the table doubles",
+              origin = "to_measure: bench/scene-document B3; an entry of the order of 64 bytes, so 64 KiB; a level instantiates its sources by the hundreds, and past the room the table doubles",
               sources = "project", writer = author,
               takes_effect = reload(module, reason = "the room of the catalog is reserved when the module is switched on"))]
     pub capacity: u32,
@@ -82,7 +82,7 @@ pub struct SceneCompositionSettings {
     /// chain that grows without being a cycle), not a capacity.
     #[reflect(range(1..=1_024), unit = "count(levels)")]
     #[setting(default = 32, machine = none,
-              origin = "reasoning: each level costs one entry of the stack of a resolution; the depth of the scenes of the example is read by bench/scene-document B3, and the bound revised if they come within a factor of four",
+              origin = "to_measure: bench/scene-document B3; each level costs one entry of the stack of a resolution; the depth of the scenes of the example is read by the bench, and the bound revised if they come within a factor of four",
               sources = "project", writer = author,
               takes_effect = reload(scene, reason = "the depth of the compositions is checked when a document is opened"))]
     pub max_depth: u32,
@@ -284,12 +284,11 @@ mod tests {
             settings.query.ancestor_window,
             QUERY_ANCESTOR_WINDOW_DEFAULT
         );
-        if option_env!("T3DD_SCENE_QUERY_ANCESTOR_WINDOW").is_none() {
-            assert_eq!(
-                QUERY_ANCESTOR_WINDOW_SETTING.value(),
-                QUERY_ANCESTOR_WINDOW_DEFAULT
-            );
-        }
+        // The window the walk of the ancestors reads is the value the build gave the setting.
+        assert_eq!(
+            u64::try_from(QUERY_ANCESTOR_WINDOW),
+            Ok(QUERY_ANCESTOR_WINDOW_SETTING.value())
+        );
     }
 
     #[test]
