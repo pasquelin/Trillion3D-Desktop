@@ -164,9 +164,9 @@ pub struct ApplyReport {
 /// What `Scheduler::stop` left.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct StopReport {
-    /// The workers that had not left when it returned: those of service asleep or not begun,
-    /// which it does not wait for (amendment 26 point 17), and every worker when the calling
-    /// thread may not block. Each leaves on its own, at the first core it gets.
+    /// The workers that had not left when it returned: those of service asleep or not yet in
+    /// their loop, which it does not wait for (amendment 26 point 17), and every worker when
+    /// the calling thread may not block. Each leaves on its own, at the first core it gets.
     pub workers_left: u32,
 }
 
@@ -1439,10 +1439,10 @@ impl Scheduler {
 
     /// Stops the workers: each finishes its task and leaves. When the calling thread may
     /// block, the call waits for every task under way and for every worker of frame to leave;
-    /// it does not wait for a worker of service asleep, or not begun, which a loaded machine
-    /// may keep off the cores for long: it leaves at the first core it gets, having run
-    /// nothing more (amendment 26 point 17), and `StopReport::workers_left` counts it. The
-    /// tasks still queued are dropped with the last holder of the scheduler's state.
+    /// it does not wait for a worker of service asleep, or not yet in its loop, which a loaded
+    /// machine may keep off the cores for long: it leaves at the first core it gets, having
+    /// run nothing more (amendment 26 point 17), and `StopReport::workers_left` counts it.
+    /// The tasks still queued are dropped with the last holder of the scheduler's state.
     pub fn stop(mut self) -> StopReport {
         self.stop_workers()
     }
@@ -1476,9 +1476,9 @@ impl Scheduler {
 }
 
 /// The workers the stop does not wait for, by place (amendment 26 point 17): those of service
-/// asleep, or whose thread has not begun. Read once the stop is written, after a barrier: a
-/// worker seen asleep, or not begun, looks at the stop after it leaves the sleepers or
-/// begins, in the same total order, so it sees the stop and leaves without running a task.
+/// asleep, or not yet in their loop. Read once the stop is written, after a barrier: a worker
+/// seen asleep, or outside its loop, looks at the stop after it leaves the sleepers or enters
+/// its loop, in the same total order, so it sees the stop and leaves without running a task.
 /// Off the frame: one walk of the sets of sleepers and of the places.
 fn unwaited_workers(shared: &Shared) -> Vec<bool> {
     let mut unwaited = vec![false; shared.worker_places];
@@ -1491,8 +1491,8 @@ fn unwaited_workers(shared: &Shared) -> Vec<bool> {
         });
     }
     for (slot, mark) in shared.slots.iter().zip(unwaited.iter_mut()) {
-        let not_begun = !slot.state.entered.load(Ordering::Acquire);
-        *mark = slot.occupant() == Occupant::ServiceWorker && (*mark || not_begun);
+        let outside = !slot.state.entered.load(Ordering::Acquire);
+        *mark = slot.occupant() == Occupant::ServiceWorker && (*mark || outside);
     }
     unwaited
 }
@@ -1951,8 +1951,8 @@ mod tests {
     }
 
     /// Amendment 26 point 17: the stop does not wait for a worker of service asleep, and
-    /// always for a worker of frame, asleep or not; a worker not begun is the provider's test
-    /// (`stop_never_waits_for_workers_of_service_kept_off_the_cores`).
+    /// always for a worker of frame, asleep or not; a worker not yet in its loop is the test of
+    /// the provider `KeptOff` (`stop_never_waits_for_workers_of_service_kept_off_the_cores`).
     #[test]
     fn the_stop_waits_for_no_worker_of_service_asleep() {
         let mut config = alone();

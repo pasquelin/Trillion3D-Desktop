@@ -149,7 +149,7 @@ pub(crate) struct SlotState {
     pub(crate) departure: AtomicU8,
     /// The band of the task it runs, plus one; 0 when it runs none.
     pub(crate) running: AtomicU8,
-    /// Whether its worker's thread began: before, it has run nothing, and the stop does not
+    /// Whether its worker entered its loop: before, it has run nothing, and the stop does not
     /// wait for a worker of service that a loaded machine keeps off the cores since its start
     /// (amendment 26 point 17). Written once by the worker, before its first look at the stop.
     pub(crate) entered: AtomicBool,

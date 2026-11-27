@@ -3,25 +3,24 @@
 //! nothing when off, the class of the main thread reread at its service point at the rhythm
 //! of the probe; the ratio measured after the calibration of the spinning and never with it,
 //! measured again only when nothing is in flight, cut by a run opened, and tried again; a
-//! measure of no length ends at once and leaves no worker turning idle. Every test ends
-//! within a bound of time, or fails.
+//! measure of no length ends at once and leaves no worker turning idle; neither the start nor
+//! the stop waits for workers of service a loaded machine keeps off the cores. Every test
+//! ends within a bound of time, or fails.
 
-mod kept_off;
 mod l2_common;
 mod probe_nudge;
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 use std::time::Instant;
 
-use kept_off::KeptOff;
 use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, Counter, Scheduler, SchedulerConfig, SchedulerStatus,
-    TaskContext, TaskError, TaskKind, TaskPayload, TaskThrottleSettings, TaskTraits,
-    ThrottleConfig,
+    AttachedRole, Band, CoreOccupancy, Count, Counter, NativeThreads, Scheduler, SchedulerConfig,
+    SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload, TaskThrottleSettings,
+    TaskTraits, ThreadProvider, ThrottleConfig,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -328,6 +327,78 @@ fn level_remeasure_waits_for_nothing_in_flight() {
     .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// A provider of threads whose workers of service begin only once the test lets them go, as
+/// a loaded machine keeps a thread of a low class off the cores (amendment 17 point 1,
+/// amendment 26 point 17): neither the start nor the stop may wait for them. Kept off at most
+/// the bound of a step of a test (`LIMIT`), so that none is left hanging.
+#[derive(Clone, Default)]
+struct KeptOff(Arc<Held>);
+
+/// What the test and the provider share.
+#[derive(Default)]
+struct Held {
+    /// The workers of service kept off.
+    kept: AtomicU64,
+    /// Whether they may begin.
+    released: AtomicBool,
+    /// Those that began and ended.
+    left: AtomicU64,
+}
+
+impl KeptOff {
+    /// Lets the workers of service begin.
+    fn release(&self) {
+        self.0.released.store(true, Ordering::Release);
+    }
+
+    /// The workers of service kept off so far.
+    fn kept(&self) -> u64 {
+        self.0.kept.load(Ordering::Acquire)
+    }
+
+    /// The workers of service that began and ended.
+    fn left(&self) -> u64 {
+        self.0.left.load(Ordering::Acquire)
+    }
+}
+
+impl ThreadProvider for KeptOff {
+    fn spawn(
+        &self,
+        name: &str,
+        stack_bytes: usize,
+        body: Box<dyn FnOnce() + Send>,
+    ) -> Result<(), TaskError> {
+        let held = name
+            .starts_with("t3dd-service")
+            .then(|| Arc::clone(&self.0));
+        if let Some(held) = &held {
+            held.kept.fetch_add(1, Ordering::AcqRel);
+        }
+        NativeThreads.spawn(
+            name,
+            stack_bytes,
+            Box::new(move || {
+                if let Some(held) = &held {
+                    let _ = until(|| held.released.load(Ordering::Acquire));
+                }
+                body();
+                if let Some(held) = held {
+                    held.left.fetch_add(1, Ordering::AcqRel);
+                }
+            }),
+        )
+    }
+
+    fn max_threads(&self) -> u32 {
+        NativeThreads.max_threads()
+    }
+
+    fn caller_may_block(&self) -> bool {
+        NativeThreads.caller_may_block()
+    }
+}
+
 #[test]
 fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
     within(|| {
@@ -353,11 +424,39 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         );
         // The measure at start is read all the same, by the starting thread.
         assert!(scheduler.status().calibration.level.ended.is_some());
-        // Let go, every one of them leaves once the scheduler stops.
-        drop(scheduler);
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Amendment 26 point 17: the stop waits for the tasks under way and the workers of frame,
+/// never for the workers of service a loaded machine keeps off the cores; it counts them, and
+/// each leaves on its own at the first core it gets.
+#[test]
+fn stop_never_waits_for_workers_of_service_kept_off_the_cores() {
+    within(|| {
+        let config = SchedulerConfig {
+            frame_workers: Count::Set(2),
+            service_workers: Count::Set(2),
+            ..quiet_config()
+        };
+        let kept_off = KeptOff::default();
+        // One level: the service of the standard class, so that once let go, each leaves at
+        // once even on a loaded machine.
+        let scheduler = Scheduler::start_with(&config, &one_level(4), Box::new(kept_off.clone()))?;
+        let service = scheduler.worker_counts().service;
+        // The workers of service are let go only once the stop returned: a stop that waited
+        // for them would never return.
+        let report = scheduler.stop();
+        kept_off.release();
+        assert_eq!(kept_off.kept(), u64::from(service));
+        assert_eq!(
+            report.workers_left, service,
+            "the workers of service kept off are counted, and only they"
+        );
         assert!(
             until(|| kept_off.left() == kept_off.kept()),
-            "a worker of service let go never left"
+            "a worker of service let go after the stop never left"
         );
         Ok::<(), TaskError>(())
     })

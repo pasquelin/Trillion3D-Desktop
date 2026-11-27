@@ -296,14 +296,6 @@ pub(crate) fn spawn_worker(
 fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let place = start.place;
     let slot = &shared.slots[place];
-    // Its thread began, then its first look at the stop, both in the total order of the stop,
-    // which writes the stop before it reads this mark (`Scheduler::stop`): a worker the stop
-    // saw not begun sees the stop here and leaves, having run nothing (amendment 26 point 17).
-    slot.state.entered.store(true, Ordering::SeqCst);
-    if shared.stopping.load(Ordering::SeqCst) {
-        leave(shared, place, start.thread_place);
-        return;
-    }
     put_cell(&slot.thread, Some(std::thread::current()));
     slot.state
         .os_id
@@ -347,6 +339,16 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         calibrate_as_ponger(shared, pinger);
     } else if let Some(ponger) = super::scheduler::pinger_role(shared, place) {
         super::scheduler::calibrate(shared, ponger);
+    }
+    // It enters its loop, where it may run a task, then its first look at the stop, both in
+    // the total order of the stop, which writes the stop before it reads this mark
+    // (`Scheduler::stop`): a worker the stop saw outside its loop — kept off the cores since
+    // it began, its class lowered on itself — sees the stop here and leaves, having run
+    // nothing (amendment 26 point 17).
+    slot.state.entered.store(true, Ordering::SeqCst);
+    if shared.stopping.load(Ordering::SeqCst) {
+        leave(shared, place, start.thread_place);
+        return;
     }
     let mut seeker = super::Seeker::new(place, slot.occupant());
     let mut joined_epoch = 0_u64;

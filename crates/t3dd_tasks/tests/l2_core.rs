@@ -6,17 +6,14 @@
 //! and read back, a machine of one core runs a frame worker and a service worker, and
 //! `task.pin_workers` costs nothing off and keeps a refusal without failing the start;
 //! background work of the frame family goes to service when the frame never helps, and waits
-//! for the end of the runs when it does; a scheduler stops from any thread, and never waits
-//! for workers of service kept off the cores. Every test ends within a bound of time, or
-//! fails.
+//! for the end of the runs when it does; a scheduler stops from any thread. Every test ends
+//! within a bound of time, or fails.
 
-mod kept_off;
 mod l2_common;
 
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use kept_off::KeptOff;
 use l2_common::{LIMIT, one_level, progressed, quiet_config, until, within};
 use t3dd_base::NanoDuration;
 use t3dd_tasks::{
@@ -437,38 +434,6 @@ fn a_scheduler_stops_from_another_thread_than_its_start() {
         assert!(
             left <= Some(service),
             "a worker of frame was left: {left:?}"
-        );
-        Ok::<(), TaskError>(())
-    })
-    .unwrap_or_else(|error| panic!("{error}"));
-}
-
-/// Amendment 26 point 17: the stop waits for the tasks under way and the workers of frame,
-/// never for the workers of service a loaded machine keeps off the cores; it counts them, and
-/// each leaves on its own at the first core it gets.
-#[test]
-fn stop_never_waits_for_workers_of_service_kept_off_the_cores() {
-    within(|| {
-        let config = t3dd_tasks::SchedulerConfig {
-            frame_workers: Count::Set(2),
-            service_workers: Count::Set(2),
-            ..quiet_config()
-        };
-        let kept_off = KeptOff::default();
-        let scheduler = Scheduler::start_with(&config, &one_level(4), Box::new(kept_off.clone()))?;
-        let service = scheduler.worker_counts().service;
-        // The workers of service are let go only once the stop returned: a stop that waited
-        // for them would never return.
-        let report = scheduler.stop();
-        kept_off.release();
-        assert_eq!(kept_off.kept(), u64::from(service));
-        assert_eq!(
-            report.workers_left, service,
-            "the workers of service kept off are counted, and only they"
-        );
-        assert!(
-            until(|| kept_off.left() == kept_off.kept()),
-            "a worker of service let go after the stop never left"
         );
         Ok::<(), TaskError>(())
     })
