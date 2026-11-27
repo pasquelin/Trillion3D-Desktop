@@ -5,10 +5,7 @@
 use t3dd_base::{Nanos, StableId};
 
 use super::*;
-use crate::boundary::{
-    GlobalCommands, SentCommandSink, apply_global_writes, apply_surface_writes,
-    boundary_read_count, play_boundary_reads, run_sent_erased,
-};
+use crate::boundary::{GlobalCommands, SentCommandSink, apply_global_writes, run_sent_erased};
 use crate::codes;
 use crate::decl::{CommandId, PlayArgs};
 use crate::endpoint::Grants;
@@ -73,35 +70,6 @@ impl BoundaryHook for RecordingHook {
     }
 }
 
-/// One step of `track`, node 1 with `hook`, then node 2 with every read.
-fn step_with(
-    registry: &Registry,
-    track: &mut Track,
-    hook: Option<&mut dyn BoundaryHook>,
-) -> BoundaryReport {
-    let report = apply_surface_writes(
-        registry,
-        BoundaryInput {
-            world: &mut track.world,
-            steps: &mut track.history,
-            tick: TickIndex(track.tick),
-            track: track.id,
-            budget: track.budget,
-            play_limits: track.limits,
-            commands: &mut track.commands,
-            // Lent for this boundary only.
-            hook: match hook {
-                Some(hook) => Some(&mut *hook),
-                None => None,
-            },
-        },
-    );
-    let reads = boundary_read_count(&track.world);
-    play_boundary_reads(registry, &track.world, 0..reads, Nanos(u64::MAX));
-    track.tick += 1;
-    report
-}
-
 /// An agent's source linked through the tool, bound to `player` on the main track.
 fn agent(number: u32, player: u32) -> CallSource {
     let mut source = CallSource::new(
@@ -120,7 +88,7 @@ fn moved(
     registry: &Registry,
     source: &mut CallSource,
     dx: i32,
-) -> Result<crate::ids::InvocationId, Box<dyn std::error::Error>> {
+) -> Result<InvocationId, Box<dyn std::error::Error>> {
     match registry.call(
         source,
         CallRequest::json("demo.move", &format!("{{\"dx\":{dx}}}")),
@@ -160,7 +128,7 @@ fn boundary_hook_sees_each_action_in_stamp_order() -> Outcome {
         }
     }
     let mut hook = RecordingHook::new(ChangeRoute::Here);
-    let report = step_with(&registry, &mut track, Some(&mut hook));
+    let report = track.step_with(&registry, Some(&mut hook));
     assert_eq!(report.play_applied, 8);
     assert_eq!(hook.before.len(), 8);
     assert!(
@@ -197,7 +165,7 @@ fn boundary_hook_refusal_fails_the_call() -> Outcome {
     }
     let mut hook = RecordingHook::new(ChangeRoute::Here);
     hook.refused = Some(PlayerId::from_raw(1));
-    let report = step_with(&registry, &mut track, Some(&mut hook));
+    let report = track.step_with(&registry, Some(&mut hook));
     assert_eq!((report.play_applied, report.play_refused), (2, 1));
     let out = drain(&registry);
     let refused = out
@@ -246,7 +214,7 @@ fn change_players(
     let CallTicket::Queued(invocation) = registry.call(&mut source, request) else {
         return Err("a change of players waits for a boundary".into());
     };
-    step_with(registry, track, Some(hook));
+    track.step_with(registry, Some(hook));
     drain(registry)
         .into_iter()
         .find(|envelope| envelope.invocation == invocation)
@@ -345,7 +313,7 @@ fn player_removal_unread_fails_the_call() -> Outcome {
         .push(envelope)
         .map_err(|_| "a place in the queue")?;
     let mut group = RecordingHook::new(ChangeRoute::DatedForGroup);
-    let report = step_with(&registry, &mut track, Some(&mut group));
+    let report = track.step_with(&registry, Some(&mut group));
     let answered = drain(&registry)
         .into_iter()
         .find(|envelope| envelope.invocation == invocation)
@@ -380,7 +348,7 @@ fn boundary_without_hook_allocates_nothing() -> Outcome {
             })
         } else {
             allocation_counter::measure(|| {
-                step_with(&registry, &mut track, Some(&mut hook));
+                track.step_with(&registry, Some(&mut hook));
             })
         }
         .count_total;
@@ -460,7 +428,7 @@ fn sent_commands_rank_before_surface_calls() -> Outcome {
     let tick = track.tick;
     // (a) the commands of the systems, then (a′) and (b) at the same boundary.
     send_from_systems(&registry, &mut track);
-    step_with(&registry, &mut track, None);
+    track.step_with(&registry, None);
     let ranks = ranks_at(&registry, tick);
     let numbers: Vec<u32> = ranks.iter().map(|(rank, ..)| *rank).collect();
     assert_eq!(numbers, [0, 1, 2, 3], "one order, no rank twice: {ranks:?}");
@@ -473,7 +441,7 @@ fn sent_commands_rank_before_surface_calls() -> Outcome {
     // A boundary no sink opened starts its ranks again.
     let _ = registry.call(&mut ui, CallRequest::json("demo.set", "{\"value\":3}"));
     let next = track.tick;
-    step_with(&registry, &mut track, None);
+    track.step_with(&registry, None);
     let numbers: Vec<u32> = ranks_at(&registry, next)
         .iter()
         .map(|(rank, ..)| *rank)
@@ -493,7 +461,7 @@ fn one_step_played() -> Result<(Vec<RankedCall>, StableId, StableId), Box<dyn st
     moved(&registry, &mut player, 1)?;
     let tick = track.tick;
     let drawn = send_from_systems(&registry, &mut track);
-    step_with(&registry, &mut track, None);
+    track.step_with(&registry, None);
     Ok((ranks_at(&registry, tick), drawn, track.commands.ids.next()))
 }
 
@@ -514,7 +482,7 @@ fn sent_calls_allocate_nothing() -> Outcome {
     let mut player = agent(61, 0);
     // Warm: a first step that begins with commands of the systems.
     send_from_systems(&registry, &mut track);
-    step_with(&registry, &mut track, None);
+    track.step_with(&registry, None);
     let _ = drain(&registry);
     for round in 0..16 {
         let _ = registry.call(
@@ -524,7 +492,7 @@ fn sent_calls_allocate_nothing() -> Outcome {
         moved(&registry, &mut player, 1)?;
         let counted = allocation_counter::measure(|| {
             send_from_systems(&registry, &mut track);
-            step_with(&registry, &mut track, None);
+            track.step_with(&registry, None);
         })
         .count_total;
         assert_eq!(counted, 0, "round {round}");
@@ -700,7 +668,7 @@ fn set_values(out: &[Box<Envelope>]) -> Vec<i64> {
 /// An envelope that only takes a place in the outbound queue.
 fn filler() -> Box<Envelope> {
     Box::new(Envelope::new(
-        crate::ids::InvocationId::NONE,
+        InvocationId::NONE,
         MAIN,
         CallOrigin::Local,
         crate::ids::Author::FIRST_PERSON,

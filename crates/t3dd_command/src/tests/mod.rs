@@ -686,6 +686,15 @@ impl Track {
 
     /// One step: node 1, then node 2 with every read.
     pub(crate) fn step(&mut self, registry: &Registry) -> BoundaryReport {
+        self.step_with(registry, None)
+    }
+
+    /// One step, node 1 with `hook`, then node 2 with every read.
+    pub(crate) fn step_with(
+        &mut self,
+        registry: &Registry,
+        hook: Option<&mut dyn crate::play::BoundaryHook>,
+    ) -> BoundaryReport {
         let report = crate::boundary::apply_surface_writes(
             registry,
             BoundaryInput {
@@ -696,7 +705,11 @@ impl Track {
                 budget: self.budget,
                 play_limits: self.limits,
                 commands: &mut self.commands,
-                hook: None,
+                // Lent for this boundary only.
+                hook: match hook {
+                    Some(hook) => Some(&mut *hook),
+                    None => None,
+                },
             },
         );
         let reads = crate::boundary::boundary_read_count(&self.world);

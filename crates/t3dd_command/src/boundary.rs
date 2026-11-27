@@ -2459,11 +2459,9 @@ impl SentCommandSink for SentCalls<'_> {
     /// (its source is the systems', no caller's). `command.applied` says it, like any call
     /// of the boundary.
     fn record(&mut self, command: CommandId, status: Status) {
-        let stamped = self.ranked.is_some();
-        let rank = match self.ranked.take() {
-            Some(rank) => rank,
-            None => self.commands.take_rank(),
-        };
+        let ranked = self.ranked.take();
+        let stamped = ranked.is_some();
+        let rank = ranked.unwrap_or_else(|| self.commands.take_rank());
         let invocation = crate::ids::InvocationId {
             source: SourceId::SYSTEM,
             seq: rank,
