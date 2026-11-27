@@ -769,6 +769,33 @@ fn written_frame_workers_raise_the_participants() {
     assert_eq!((frame, participants), (8, 9));
 }
 
+/// Amendment 26 point 22 (g): on a machine past the most places of participant, more service
+/// workers written than the rule gives are taken, never refused for one value written: the
+/// frame workers of the rule leave them their places.
+#[test]
+fn a_written_service_past_the_most_places_is_taken() {
+    let (units, written) = (8_192, 1_024);
+    let most = u64::from(*TaskSettings::MAX_PARTICIPANTS_RANGE.end());
+    let rule = count_of(
+        &registry(HostProfile::Development, machine_of(units)),
+        "task.service_workers",
+    );
+    assert!(written > rule, "{rule}");
+    let registry = registry_with(
+        HostProfile::Development,
+        machine_of(units),
+        &[("task.service_workers", SettingValue::Unsigned(written))],
+    );
+    let (frame, service, participants) = (
+        count_of(&registry, "task.frame_workers"),
+        count_of(&registry, "task.service_workers"),
+        count_of(&registry, "task.max_participants"),
+    );
+    assert_eq!(service, written);
+    assert_eq!(frame + service, most);
+    assert_eq!(participants, most);
+}
+
 /// Without a registry, a combination one side of which is left to its rule is judged once
 /// the rules are resolved, by the functions of the registry (amendment 26 point 19 (d)): the
 /// start refuses what the registry would refuse.

@@ -253,15 +253,18 @@ fn resolve_all(
     let (frame, service) = if threads == 0 {
         (0, 0)
     } else {
-        // The service workers of the rule, which the rule of the frame workers leaves their
-        // places to (amendment 26 point 22 (g)).
-        let service_rule = crate::commands::service_workers_within(plan.service);
+        // The service workers retained, written or of the rule, which the rule of the frame
+        // workers leaves their places to (amendment 26 point 22 (g)).
+        let service = resolve(
+            config.service_workers,
+            crate::commands::service_workers_within(plan.service),
+        );
         (
             resolve(
                 config.frame_workers,
-                crate::commands::frame_workers_within(plan.frame, service_rule),
+                crate::commands::frame_workers_within(plan.frame, service),
             ),
-            resolve(config.service_workers, service_rule),
+            service,
         )
     };
     let blocking = resolve(
@@ -1932,6 +1935,35 @@ mod tests {
             );
             assert!(counts.frame < resolved.plan.frame, "{units} units");
         }
+    }
+
+    /// Amendment 26 point 22 (g): on a machine past the most places, one value written — more
+    /// service workers than the rule gives — is taken, never refused: the frame workers of the
+    /// rule leave their places to the service workers retained.
+    #[test]
+    fn a_service_written_past_the_most_places_starts() {
+        use crate::commands::TaskSettings;
+
+        let most = *TaskSettings::MAX_PARTICIPANTS_RANGE.end();
+        let Ok(topology) = given_machine(&[("Performance", 8_192)]) else {
+            panic!("no topology");
+        };
+        let written = 1_024;
+        let config = SchedulerConfig {
+            service_workers: Count::Set(written),
+            ..SchedulerConfig::default()
+        };
+        let judged =
+            super::resolve_judged(&config, &config.worker_rules, &topology, 0, u32::MAX, None);
+        let (resolved, participants) = match judged {
+            Ok(judged) => judged,
+            Err(refused) => panic!("one service count written is refused: {refused:?}"),
+        };
+        let counts = resolved.counts;
+        assert!(written > resolved.plan.service);
+        assert_eq!(counts.service, written);
+        assert_eq!(counts.frame + counts.service, most);
+        assert_eq!(participants, most);
     }
 
     /// Amendment 26 point 22 (f): the most searchers of a family, a part of a count of workers,

@@ -244,22 +244,29 @@ fn system_of(view: &FactView<'_>) -> SystemKind {
 }
 
 /// `task.frame_workers`: `f` of §3.3, within the range of the setting and beside the service
-/// workers of the rule.
+/// workers retained, written or of the rule.
 fn frame_workers_rule(view: &FactView<'_>) -> SettingValue {
     let plan = plan_of_facts(view);
-    SettingValue::Unsigned(u64::from(frame_workers_within(
-        plan.frame,
-        service_workers_within(plan.service),
-    )))
+    let service = resolved_count(view, "task.service_workers")
+        .unwrap_or_else(|| service_workers_within(plan.service));
+    SettingValue::Unsigned(u64::from(frame_workers_within(plan.frame, service)))
+}
+
+/// The value of the count `name` the view gives, written or derived; `None` where the view
+/// gives none, and the rule then plays its own.
+fn resolved_count(view: &FactView<'_>, name: &str) -> Option<u32> {
+    view.setting(name)
+        .and_then(SettingValue::as_unsigned)
+        .and_then(|count| u32::try_from(count).ok())
 }
 
 /// The frame workers the rule of §3.3 gives, `frame`, within the range of `task.frame_workers`
 /// (amendment 26 point 19 (c)), and within the most places of participant less `service`, the
-/// service workers of the rule (`service_workers_within`): past the most places, the frame
-/// family yields and the service keeps its count, so that the counts derived always hold
-/// within the places; up to the most places, the rule gives as many workers as units and
-/// nothing is taken (point 22 (g)). What the registry shows and what the scheduler resolves,
-/// by this one function.
+/// service workers retained — the author's or the rule's (`service_workers_within`): past the
+/// most places, the frame family yields and the service keeps its count, so that the frame
+/// workers derived always hold beside the service within the places, and one value written
+/// is never refused; while the two hold within the places, nothing is taken (point 22 (g)).
+/// What the registry shows and what the scheduler resolves, by this one function.
 pub(crate) fn frame_workers_within(frame: u32, service: u32) -> u32 {
     let range = TaskSettings::FRAME_WORKERS_RANGE;
     let beside = TaskSettings::MAX_PARTICIPANTS_RANGE
@@ -305,17 +312,10 @@ fn blocking_rule(view: &FactView<'_>) -> SettingValue {
 /// rule's —, the range of `task.frame_workers` (amendment 26 point 19 (d)), and the workers of
 /// the two families (point 22 (g)).
 fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
-    let written = |name: &str| {
-        view.setting(name)
-            .and_then(SettingValue::as_unsigned)
-            .and_then(|count| u32::try_from(count).ok())
-    };
-    let frame = written("task.frame_workers").unwrap_or_else(|| {
-        let plan = plan_of_facts(view);
-        frame_workers_within(plan.frame, service_workers_within(plan.service))
-    });
-    let service = written("task.service_workers")
+    let service = resolved_count(view, "task.service_workers")
         .unwrap_or_else(|| service_workers_within(plan_of_facts(view).service));
+    let frame = resolved_count(view, "task.frame_workers")
+        .unwrap_or_else(|| frame_workers_within(plan_of_facts(view).frame, service));
     SettingValue::Unsigned(u64::from(participants_within(
         participants_possible(view),
         frame,
@@ -881,7 +881,7 @@ impl EditorClass {
 pub struct TaskSettings {
     /// The workers of the frame family; 0: the calling thread alone.
     #[reflect(range(0..=4095), unit = "count(workers)")]
-    #[setting(default = derived(frame_workers_rule, reads = ["cpu.levels", "cpu.allowed_units", "cpu.quota", "cpu.occupied_units", "task.rule.*"]),
+    #[setting(default = derived(frame_workers_rule, reads = ["cpu.levels", "cpu.allowed_units", "cpu.quota", "cpu.occupied_units", "task.rule.*", "task.service_workers"]),
               origin = "fact: cpu.levels", sources = "project, platform, user, session", writer = author)]
     pub frame_workers: u32,
 
