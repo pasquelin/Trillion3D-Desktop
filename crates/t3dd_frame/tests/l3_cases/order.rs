@@ -250,6 +250,11 @@ fn body_late(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
     marks.for_each_chunk(|_| {})
 }
 
+#[system(module = "trial_body", phase = "publish")]
+fn body_published(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
 #[system(module = "trial", after = "trial_body")]
 fn after_body(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
     marks.for_each_chunk(|_| {})
@@ -331,14 +336,44 @@ fn order_to_a_module_absent_or_of_another_phase_binds_nothing() {
             late,
             place(&graph, "trial.before_body", 0)
         ));
-        // Before a module whose systems run in an earlier phase: not refused, no edge.
-        let graph = assembled(&[core(&BODY_A), core(&LATE_BEFORE_BODY)]);
-        let late = place(&graph, "trial.late_before_body", 0);
+        // After a module with no system in the phase, one of whose systems the order of the
+        // phases already puts before: not refused, no edge, even to the one of a later phase.
+        let graph = assembled(&[core(&BODY_A), core(&BODY_PUBLISHED), core(&LATE_AFTER_BODY)]);
+        let late = place(&graph, "trial.late_after_body", 0);
         assert!(!follows(
             &graph,
-            place(&graph, "trial_body.body_a", 0),
-            late
+            late,
+            place(&graph, "trial_body.body_a", 0)
         ));
+    });
+}
+
+#[test]
+fn order_to_a_module_of_a_contradicted_phase_is_refused() {
+    within(|| {
+        // After a module all of whose systems run in a later phase, before one all of whose
+        // systems run in an earlier phase: the same refusal as for a system so named, which
+        // names the system, the module and the two phases.
+        for (systems, system, phases) in [
+            (
+                [core(&AFTER_BODY), core(&BODY_LATE)],
+                "trial.after_body",
+                ["simulate", "react"],
+            ),
+            (
+                [core(&BODY_A), core(&LATE_BEFORE_BODY)],
+                "trial.late_before_body",
+                ["react", "simulate"],
+            ),
+        ] {
+            let Err(error) = try_assemble(&systems) else {
+                panic!("{system}: a constraint the order of the phases contradicts is refused");
+            };
+            assert_eq!(error.code, codes::ORDER_CYCLE);
+            let text = error.to_string();
+            let said = [system, "trial_body", phases[0], phases[1]];
+            assert!(said.iter().all(|name| text.contains(name)), "{text}");
+        }
     });
 }
 

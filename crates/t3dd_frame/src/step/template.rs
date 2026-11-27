@@ -309,26 +309,49 @@ fn check_passes_in_one_phase(
 }
 
 /// Refuses a constraint of order of `system` with a system of another phase that the order of
-/// the phases contradicts: after a system of a later phase, or before one of an earlier phase.
-/// A constraint on a system the graph does not hold binds nothing; one on a module binds only
-/// the systems of its phase (`in_module_of_phase`), never refused here.
+/// the phases contradicts: after a system of a later phase, or before one of an earlier phase;
+/// and a constraint on a module with no system in the phase of `system`, all of whose systems
+/// run in phases the constraint contradicts (amendment 13 point 88 (c)). A constraint on a
+/// system or a module the graph does not hold binds nothing; one on a module with systems in
+/// the phase binds those (`in_module_of_phase`).
 fn check_across_phases(system: &StepSystem, index: &OrderIndex<'_>) -> Result<(), FrameError> {
     let phase = PhaseName::of_system(system.decl.phase);
+    let phase_of = |place: usize| PhaseName::of_system(index.systems[place].decl.phase);
     for constraint in system.decl.order {
         let (other, must_follow) = match *constraint {
             SystemOrder::After(other) => (other, true),
             SystemOrder::Before(other) => (other, false),
         };
-        for &place in index.named(other) {
-            let other_phase = PhaseName::of_system(index.systems[place].decl.phase);
-            let holds = if must_follow {
+        let holds = |other_phase: Option<PhaseName>| {
+            if must_follow {
                 other_phase <= phase
             } else {
                 other_phase >= phase
-            };
-            if !holds {
+            }
+        };
+        for &place in index.named(other) {
+            if !holds(phase_of(place)) {
                 return Err(errors::order_cycle(system.decl.name));
             }
+        }
+        let of_module = index.of_module(other);
+        if index.of_module_in(other, phase).is_empty()
+            && !of_module.is_empty()
+            && of_module.iter().all(|&place| !holds(phase_of(place)))
+        {
+            // The phase of the module nearest to that of the system.
+            let nearest = if must_follow {
+                of_module.first()
+            } else {
+                of_module.last()
+            };
+            let module_phase = nearest.and_then(|&place| phase_of(place));
+            return Err(errors::order_against_module(
+                system.decl.name,
+                other,
+                must_follow,
+                (phase, module_phase),
+            ));
         }
     }
     Ok(())
@@ -367,6 +390,14 @@ impl<'s> OrderIndex<'s> {
         let start = self.by_name.partition_point(|place| of(place) < name);
         let end = self.by_name.partition_point(|place| of(place) <= name);
         &self.by_name[start..end]
+    }
+
+    /// The places of the systems of `module`, phase by phase, in their order.
+    fn of_module(&self, module: &str) -> &[usize] {
+        let of = |place: &usize| self.systems[*place].decl.module;
+        let start = self.by_module.partition_point(|place| of(place) < module);
+        let end = self.by_module.partition_point(|place| of(place) <= module);
+        &self.by_module[start..end]
     }
 
     /// The places of the systems of `module` in `phase`, in their order.

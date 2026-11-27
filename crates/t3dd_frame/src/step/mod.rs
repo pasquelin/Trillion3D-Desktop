@@ -75,10 +75,11 @@ pub mod codes {
 
 /// The errors of the graph of a step, built off the frame.
 pub(crate) mod errors {
-    use t3dd_base::{EngineError, ErrorCode, HasErrorCode, message};
+    use t3dd_base::{EngineError, ErrorCode, ErrorMessage, HasErrorCode, MessageTemplate, message};
     use t3dd_ecs::EcsError;
 
     use super::codes;
+    use super::phase::PhaseName;
     use crate::track::FrameError;
 
     /// A system of a phase the template does not have.
@@ -96,6 +97,41 @@ pub(crate) mod errors {
             codes::ORDER_CYCLE,
             message!("the constraints of order of the systems make a cycle through {system}", system = system;
                      hint = "remove one of the constraints after or before"),
+        )
+    }
+
+    /// The template of the refusal of a constraint on a module whose phases the order of the
+    /// phases contradicts: a text built off the frame, which names four things.
+    static ORDER_AGAINST_MODULE: MessageTemplate = MessageTemplate::checked(
+        "{what}",
+        &["what"],
+        Some("remove the constraint, or declare the system in a phase of the module"),
+        None,
+    );
+
+    /// The constraint of `system`, of the phase `phases.0`, to run after (`after`) or before
+    /// the module `module`, none of whose systems runs in that phase, and all in phases the
+    /// order of the phases contradicts, the nearest `phases.1`. Off the frame.
+    pub(crate) fn order_against_module(
+        system: &'static str,
+        module: &'static str,
+        after: bool,
+        phases: (Option<PhaseName>, Option<PhaseName>),
+    ) -> FrameError {
+        let name = |phase: Option<PhaseName>| phase.map_or("", PhaseName::name);
+        let (way, side) = if after {
+            ("after", "later")
+        } else {
+            ("before", "earlier")
+        };
+        let text = format!(
+            "the constraints of order make a cycle: the system {system}, of the phase {phase}, runs {way} the module {module}, whose systems all run in {side} phases ({other}): the order of the phases says the opposite",
+            phase = name(phases.0),
+            other = name(phases.1),
+        );
+        EngineError::new(
+            codes::ORDER_CYCLE,
+            ErrorMessage::built(&ORDER_AGAINST_MODULE, text, Vec::new()),
         )
     }
 

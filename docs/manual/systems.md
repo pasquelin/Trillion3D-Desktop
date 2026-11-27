@@ -209,12 +209,15 @@ phase, `after` and `before` order the systems:
   its own phase, or precedes them all with `before`. The systems of the module in another phase
   are already ordered by the phases, and are not aimed at.
 
-A constraint towards a system or a module the project does not hold, or a module with no
-system in the phase, binds nothing: the system keeps its place. A constraint towards another phase that the order of the
-phases contradicts (after a system of a later phase, before one of an earlier phase) is
-refused when the step is assembled (`frame.order_cycle`), and so is a cycle, and a system
-ordered against itself or its own module. Two systems without a constraint between them keep
-the order of their declaration.
+A constraint towards a system or a module the project does not hold binds nothing: the system
+keeps its place. So does a constraint towards a module with no system in the phase, when the
+order of the phases already holds it for one of the module's systems. A constraint that the
+order of the phases contradicts is refused when the step is assembled (`frame.order_cycle`):
+after a system of a later phase, before one of an earlier phase, and towards a module with no
+system in the phase whose systems all run in phases that contradict it (`after = "net"` from
+`simulate`, when all of `net` runs in `send`). So is a cycle, and a system ordered against
+itself or its own module. Two systems without a constraint between them keep the order of
+their declaration.
 
 ### Prediction and authority
 
