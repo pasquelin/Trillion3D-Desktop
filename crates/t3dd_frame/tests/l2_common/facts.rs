@@ -24,9 +24,12 @@ pub fn test_facts_with_l1d(l1d_bytes: u32) -> EcsFacts {
     }
 }
 
+/// The cache of first level of the machine of a test world, unless a test sizes it.
+pub const TEST_L1D_BYTES: u32 = 128 * 1024;
+
 /// The rules of a test world.
 pub fn test_rules() -> EcsRules {
-    EcsRules::with_rules(test_facts_with_l1d(128 * 1024))
+    EcsRules::with_rules(test_facts_with_l1d(TEST_L1D_BYTES))
 }
 
 /// A registry of settings of `sets`, each with the module that declares it.

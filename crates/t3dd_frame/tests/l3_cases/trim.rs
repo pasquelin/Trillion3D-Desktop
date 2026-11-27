@@ -4,8 +4,8 @@
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::TrackId;
-use t3dd_ecs::{Component, ReflectedValues, World};
-use t3dd_frame::conductor::{FrameSettings, ServiceBundle, ServiceDemand, ServiceSource};
+use t3dd_ecs::{Component, ReflectedValues};
+use t3dd_frame::conductor::{FrameSettings, LotKind, ServiceBundle, ServiceDemand, ServiceSource};
 use t3dd_frame::service::ServiceTemplate;
 
 use super::trial::{Mark, SECOND, add_served_track, core, service_graph};
@@ -43,9 +43,13 @@ impl ServiceSource for TrimOnce {
     fn give_back(&mut self, _bundle: ServiceBundle) {}
 }
 
-/// Makes then destroys `ENTITIES` entities: chunks emptied, which the world keeps until it is
-/// trimmed.
-fn leave_room(world: &mut World) {
+/// Makes then destroys `ENTITIES` entities in the world of `track`, at home: chunks emptied,
+/// which the world keeps until it is trimmed.
+fn leave_room(rig: &mut Rig, track: TrackId) {
+    let Some(lot) = rig.conductor.track_lot(track) else {
+        panic!("the track is home");
+    };
+    let world = &mut lot.world;
     let mut made = Vec::new();
     for value in 0..ENTITIES {
         match world.create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })])) {
@@ -72,7 +76,7 @@ fn still_given_back(rig: &mut Rig, track: TrackId) -> u64 {
 fn service_lots(rig: &Rig, track: TrackId) -> u64 {
     rig.conductor
         .track_lots(track)
-        .map_or(0, |(lots, _)| lots[1])
+        .map_or(0, |(lots, _)| lots[LotKind::Service.rank()])
 }
 
 #[test]
@@ -83,18 +87,14 @@ fn world_trimmed_only_when_the_demand_asks_it() {
         let (track, _) = add_served_track(&mut rig, "l3.trim", &[core(&SECOND)], false, service);
         let start = rig.conductor.time();
         // A lot of service without the trim, played: the world keeps its room.
-        if let Some(lot) = rig.conductor.track_lot(track) {
-            leave_room(&mut lot.world);
-        }
+        leave_room(&mut rig, track);
         let before = service_lots(&rig, track);
         rig.ask_service(track);
         rig.settle(start);
         assert_eq!(service_lots(&rig, track), before + 1);
         assert!(still_given_back(&mut rig, track) > 0);
         // A lot of service with the trim: the world gave its room back, nothing is left.
-        if let Some(lot) = rig.conductor.track_lot(track) {
-            leave_room(&mut lot.world);
-        }
+        leave_room(&mut rig, track);
         let mut facade = TrimOnce { track: Some(track) };
         wait_for("the lot of the trim came back", || {
             if let Err(error) = rig.conductor.cycle(&rig.scheduler, &mut facade, start) {

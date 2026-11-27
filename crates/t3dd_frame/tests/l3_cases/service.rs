@@ -6,7 +6,6 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{Nanos, TickIndex, TrackId};
-use t3dd_command::CallSource;
 use t3dd_ecs::{EcsError, World, system};
 use t3dd_frame::conductor::{FrameSettings, SettingsMailbox};
 use t3dd_frame::service::ServiceTemplate;
@@ -16,22 +15,19 @@ use t3dd_frame::step::StepSystem;
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{FieldIndex, SettingValue, SettingsEntry};
 
-pub use super::commands::test_commands as commands;
-use super::trial::{
-    SECOND, add_served_track, core, install_copies, service_graph, session_write, settings_registry,
-};
+use super::commands::{test_commands, test_settings_service};
+use super::trial::{SECOND, add_served_track, core, install_copies, service_graph};
+use crate::l2_common::facts::{registry_of, session_write};
 use crate::l2_common::settings::{TRIAL_OUTPUT_SET, TRIAL_TRACK_SET, key};
 use crate::l2_common::{Lift, Rig, STEP_120, wait_for, within};
 
 /// A settings service of the sets of the tests.
 fn settings() -> SettingsService {
-    let registry = settings_registry(&[
+    test_settings_service(registry_of(&[
         ("trial", &TRIAL_TRACK_SET),
         ("trial", &TRIAL_OUTPUT_SET),
         ("frame", FrameReloadSettings::DECL),
-    ]);
-    let compiler = registry.profile_compiler();
-    SettingsService::new(registry, compiler, CallSource::interface(9).id())
+    ]))
 }
 
 /// The entry that writes `value` to `name`, in the session.
@@ -103,7 +99,7 @@ fn two_tracks_of(
     other_main: bool,
 ) -> (Rig, TrackId, TrackId) {
     let mut rig = Rig::new(2, &FrameSettings::default());
-    let registry = Arc::new(commands());
+    let registry = Arc::new(test_commands());
     let main_service = ServiceTemplate::main(Arc::clone(&registry), rig.scheduler.clock());
     let service = service_graph(&rig, main_service);
     let (main, _) = add_served_track(&mut rig, "l3.main", &[core(&SECOND)], false, service);
@@ -309,7 +305,7 @@ fn default_main_track_is_the_first_main_one() {
         let service = service_graph(&rig, ServiceTemplate::track());
         let (first, _) = add_served_track(&mut rig, "l3.first", &[core(&SECOND)], false, service);
         assert_eq!(rig.conductor.main_track(), None);
-        let main_service = ServiceTemplate::main(Arc::new(commands()), rig.scheduler.clock());
+        let main_service = ServiceTemplate::main(Arc::new(test_commands()), rig.scheduler.clock());
         let service = service_graph(&rig, main_service);
         let (second, _) = add_served_track(&mut rig, "l3.second", &[core(&SECOND)], false, service);
         assert_ne!(first, second);

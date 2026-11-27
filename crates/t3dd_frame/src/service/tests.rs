@@ -3,11 +3,10 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{HostKind, HostProfile, NameKey, Rate, TickIndex, TrackId};
-use t3dd_command::{CallSource, Registry};
+use t3dd_base::{NameKey, Rate, TickIndex, TrackId};
 use t3dd_ecs::World;
 use t3dd_settings::commands::SettingsService;
-use t3dd_settings::{SettingValue, SettingsBuilder, SettingsPublisher, TrackDelta};
+use t3dd_settings::{SettingValue, SettingsPublisher, TrackDelta};
 use t3dd_tasks::RunInput;
 
 use super::ServiceTemplate;
@@ -15,23 +14,13 @@ use crate::clock::{RateAnchor, SimStep};
 use crate::conductor::{LotKind, MainServiceLoad, TrackLot};
 use crate::settings::FrameReloadSettings;
 use crate::step::FRAME_MODULE;
+use crate::step::tests::commands::{test_commands, test_settings_service};
+use crate::step::tests::facts::{registry_of, session_write};
 use crate::step::tests::{AroundLot, Outcome, counted_rounds, lot_in, nothing, scheduler, world};
 
-/// The registry of commands of the tests.
-fn commands() -> Outcome<Registry> {
-    Ok(crate::step::tests::commands::test_commands())
-}
-
 /// A settings service of no set.
-fn settings() -> Outcome<SettingsService> {
-    let (registry, _) =
-        SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development).freeze()?;
-    let compiler = registry.profile_compiler();
-    Ok(SettingsService::new(
-        registry,
-        compiler,
-        CallSource::interface(9).id(),
-    ))
+fn settings() -> SettingsService {
+    test_settings_service(registry_of(&[]))
 }
 
 /// Plays `rounds` lots of service of the main track whose world is `world` and whose settings
@@ -45,8 +34,7 @@ fn counted_service(
     after: &mut AroundLot<'_>,
 ) -> Outcome<Box<dyn RunInput>> {
     let mut test = scheduler()?;
-    let commands = Arc::new(commands()?);
-    let bound = ServiceTemplate::main(Arc::clone(&commands), test.0.clock()).bound(&test.0)?;
+    let bound = ServiceTemplate::main(Arc::new(test_commands()), test.0.clock()).bound(&test.0)?;
     let rate = Rate::whole(120);
     let mut lot = TrackLot::new(
         TrackId::from_raw(0),
@@ -74,7 +62,7 @@ fn counted_service(
 
 #[test]
 fn service_at_rest_allocates_nothing() -> Outcome {
-    let mut input = counted_service(4, world(0)?, settings()?, &mut nothing, &mut nothing)?;
+    let mut input = counted_service(4, world(0)?, settings(), &mut nothing, &mut nothing)?;
     let lot = lot_in(&mut *input)?;
     let Some(load) = lot.service.main.as_deref() else {
         return Err("the main state came back".into());
@@ -93,14 +81,11 @@ const VERSIONS: u32 = 1_000;
 #[test]
 fn applied_settings_go_back_without_allocation() -> Outcome {
     // A settings service of `frame.reload.*`, the world of the main track born in it.
-    let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
-    builder.add_set(FRAME_MODULE, FrameReloadSettings::DECL)?;
-    let (mut registry, _) = builder.freeze()?;
+    let mut registry = registry_of(&[(FRAME_MODULE.0, FrameReloadSettings::DECL)]);
     let track = TrackId::from_raw(0);
     let mut world = world(0)?;
     world.install_settings(registry.track_born(track, Some(NameKey::new("main")?), None))?;
-    let compiler = registry.profile_compiler();
-    let service = SettingsService::new(registry, compiler, CallSource::interface(9).id());
+    let service = test_settings_service(registry);
     // Before each lot: a write waits; the buffer of the version before, applied by a step,
     // waits in the list of returns.
     let applied: core::cell::RefCell<Option<TrackDelta>> = core::cell::RefCell::new(None);
@@ -111,7 +96,7 @@ fn applied_settings_go_back_without_allocation() -> Outcome {
             .as_deref_mut()
             .and_then(|load| load.settings.as_deref_mut())
             .ok_or("the settings service")?;
-        let entry = crate::step::tests::facts::session_write(
+        let entry = session_write(
             "frame.reload.max_pause_steps",
             SettingValue::Unsigned(u64::from(round % 2 + 1)),
         );

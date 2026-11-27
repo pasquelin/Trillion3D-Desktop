@@ -34,7 +34,7 @@ mod tests;
 pub use swap::{CodeSwap, ServiceContext, ServiceHook, SwapReport};
 pub use template::ServiceTemplate;
 
-/// The codes of the domain `frame` the service lot gives.
+/// The codes of the domain `frame` about the graphs of service: the conductor gives them.
 pub mod codes {
     t3dd_base::error_code!(
         /// A track whose graph of service is not the main one cannot be the main track.

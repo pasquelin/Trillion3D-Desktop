@@ -182,7 +182,7 @@ fn failing(rig: &Rig) -> t3dd_tasks::BoundGraph {
 }
 
 /// Set when the failing lot of steps of the test opened its step.
-static STEP_OPENED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static STEP_OPENED: AtomicBool = AtomicBool::new(false);
 
 #[test]
 fn run_end_hook_called_on_worker_before_deposit() {

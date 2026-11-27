@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use t3dd_base::{ModuleName, NameKey, Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::intern;
-use t3dd_ecs::{TypeRegistry, World};
+use t3dd_ecs::{EcsRules, TypeRegistry, World};
 use t3dd_frame::clock::StepMode;
 use t3dd_frame::conductor::{
     ConductorDrive, ConductorWaiter, CycleReport, FrameConductor, FrameSettings, ImageInput,
@@ -163,11 +163,16 @@ pub fn config(frame: u32, probe_ms: Option<u64>) -> SchedulerConfig {
 
 /// An empty world.
 pub fn world() -> World {
-    let types = match TypeRegistry::new().freeze() {
+    world_of(&TypeRegistry::new(), &facts::test_rules())
+}
+
+/// A world of the types `types`, made under `rules`.
+pub fn world_of(types: &TypeRegistry, rules: &EcsRules) -> World {
+    let types = match types.freeze() {
         Ok(types) => types,
         Err(error) => panic!("the types freeze: {error}"),
     };
-    match World::new(&types, &facts::test_rules()) {
+    match World::new(&types, rules) {
         Ok(world) => world,
         Err(error) => panic!("a world: {error}"),
     }
@@ -509,6 +514,12 @@ pub fn idle_service(scheduler: &Scheduler) -> BoundGraph {
     })
 }
 
+/// `graph`, a graph of service of the tests, standing for the main graph of service: any track
+/// of the tests may be main.
+pub fn main_graph(graph: BoundGraph) -> ServiceGraph {
+    ServiceGraph { graph, main: true }
+}
+
 /// What an image of a test stage saw.
 #[derive(Clone, Debug)]
 pub struct ImageSeen {
@@ -766,13 +777,9 @@ impl Rig {
         service: BoundGraph,
         more: Vec<BoundGraph>,
     ) -> TrackId {
-        // A graph of the tests stands for the main graph of service: any track may be main.
         let graphs = TrackGraphs {
             step: step_graph(&self.scheduler, probe),
-            service: ServiceGraph {
-                graph: service,
-                main: true,
-            },
+            service: main_graph(service),
             more,
         };
         match self

@@ -918,15 +918,13 @@ impl FrameConductor {
         let settings = self.settings.clock_settings(spec.rate, master);
         let raise = self.settings.lockstep_raise(spec.rate, master);
         let spec_rate = spec.rate;
+        let mailbox_slots = self.settings.settings_mailbox_slots;
+        let returns_room = mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT);
         // The queue of the track, the one its lots fill, reserved to its list of returns, which
         // bounds what it holds; the queue of the lot, exchanged at each launch, receives nothing
         // in a step.
-        let queue_capacity = self
-            .settings
-            .settings_mailbox_slots
-            .saturating_mul(RETURNS_PER_MAILBOX_SLOT);
         let mut sim =
-            SimTrack::new(spec, settings, self.last_now).with_queue_capacity(queue_capacity);
+            SimTrack::new(spec, settings, self.last_now).with_queue_capacity(returns_room);
         let mut fell_back = false;
         if let Some(source) = &self.source {
             let state = source.state();
@@ -962,7 +960,6 @@ impl FrameConductor {
                 return Err(error);
             }
         };
-        let mailbox_slots = self.settings.settings_mailbox_slots;
         let carrier: Box<dyn RunInput> =
             Box::new(TrackLot::new(id, world, anchor, step, mailbox_slots));
         let entry = TrackEntry {
@@ -994,9 +991,7 @@ impl FrameConductor {
         if let Some(slot) = self.entries.get_mut(place) {
             *slot = Some(entry);
         }
-        self.spare_returns.push(SettingsReturns::new(
-            mailbox_slots.saturating_mul(RETURNS_PER_MAILBOX_SLOT),
-        ));
+        self.spare_returns.push(SettingsReturns::new(returns_room));
         self.reserve_owners();
         // The main track by default: the first added whose graph of service is the main one.
         if self.main_track.is_none() && main_service {

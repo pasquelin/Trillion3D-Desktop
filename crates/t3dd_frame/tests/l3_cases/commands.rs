@@ -1,15 +1,18 @@
-//! The host of the commands of the tests of the crate and their registry, and the entry of a
-//! file of the project, written once: read by the tests of L3 and by the tests of the crate
-//! itself, which take this file by its path (amendment 13 point 87).
+//! The host of the commands of the tests of the crate and their registry, the settings service
+//! of a registry, and the entry of a file of the project, written once: read by the tests of
+//! L3 and by the tests of the crate itself, which take this file by its path (amendment 13
+//! point 87).
 
 use t3dd_base::{HostKind, HostProfile, SessionSeed};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
-    Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder, ShippedOutput,
+    CallSource, Capabilities, CommandSettingsValues, HostFacts, Registry, RegistryBuilder,
+    ShippedOutput,
 };
+use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{
     DeclIndex, EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingValue,
-    SettingsEntry, SourceSnapshot, prepare_source,
+    SettingsEntry, SettingsRegistry, SourceSnapshot, prepare_source,
 };
 
 /// The facts of the host of the tests.
@@ -33,6 +36,12 @@ pub fn test_commands() -> Registry {
         Ok(registry) => registry,
         Err(error) => panic!("the registry of commands freezes: {error}"),
     }
+}
+
+/// The settings service of `registry`, its saves on a source of calls of the interface.
+pub fn test_settings_service(registry: SettingsRegistry) -> SettingsService {
+    let compiler = registry.profile_compiler();
+    SettingsService::new(registry, compiler, CallSource::interface(9).id())
 }
 
 /// The entry that swaps in a file of the project holding `value` for `name`, the `made`-th

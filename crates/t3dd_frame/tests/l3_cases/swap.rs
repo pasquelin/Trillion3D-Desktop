@@ -14,7 +14,7 @@ use t3dd_frame::settings::FrameReloadSettings;
 use t3dd_frame::track::FrameError;
 use t3dd_settings::SettingValue;
 
-use super::service::commands;
+use super::commands::test_commands;
 use super::trial::{SECOND, TestSettings, add_served_track, core, ran, service_graph};
 use crate::l2_common::{Lift, Rig, STEP_120, locked, wait_for, within};
 
@@ -74,7 +74,7 @@ impl CodeSwap for Reloader {
 /// registry of `frame.reload.*`.
 fn main_rig() -> (Rig, TrackId, t3dd_ecs::WorldId, TestSettings) {
     let mut rig = Rig::new(2, &FrameSettings::default());
-    let main_service = ServiceTemplate::main(Arc::new(commands()), rig.scheduler.clock());
+    let main_service = ServiceTemplate::main(Arc::new(test_commands()), rig.scheduler.clock());
     let service = service_graph(&rig, main_service);
     let (main, world) = add_served_track(&mut rig, "l3.swap", &[core(&SECOND)], false, service);
     let mut settings = TestSettings::new(&[("frame", FrameReloadSettings::DECL)]);

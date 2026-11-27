@@ -24,9 +24,9 @@ use t3dd_settings::{
 use t3dd_tasks::BoundGraph;
 
 use super::commands::project_write;
-use crate::l2_common::facts::test_facts_with_l1d;
+use crate::l2_common::facts::{TEST_L1D_BYTES, registry_of, session_write, test_facts_with_l1d};
 use crate::l2_common::settings::key;
-use crate::l2_common::{Rig, idle_service, locked, spec};
+use crate::l2_common::{Rig, idle_service, locked, main_graph, spec, world_of};
 
 /// A value the systems of the tests write.
 #[derive(Clone, Copy, Default, Reflect, Component)]
@@ -124,7 +124,7 @@ pub fn core(decl: &'static t3dd_ecs::SystemDecl) -> StepSystem {
 
 /// A world of the types of the tests that declares the resources of the step.
 pub fn trial_world() -> World {
-    trial_world_with_l1d(128 * 1024)
+    trial_world_with_l1d(TEST_L1D_BYTES)
 }
 
 /// The world of the trial systems, made for a cache of first level of `l1d_bytes`: what sizes
@@ -133,15 +133,7 @@ pub fn trial_world_with_l1d(l1d_bytes: u32) -> World {
     let mut types = TypeRegistry::new();
     types.declare(&TRIAL);
     types.declare_resources(&STEP_RESOURCES);
-    let types = match types.freeze() {
-        Ok(types) => types,
-        Err(error) => panic!("the types freeze: {error}"),
-    };
-    let rules = EcsRules::with_rules(test_facts_with_l1d(l1d_bytes));
-    match World::new(&types, &rules) {
-        Ok(world) => world,
-        Err(error) => panic!("a world: {error}"),
-    }
+    world_of(&types, &EcsRules::with_rules(test_facts_with_l1d(l1d_bytes)))
 }
 
 /// The graph of the steps of `world` with `systems`, in `variant`.
@@ -255,8 +247,6 @@ pub fn install_copies(rig: &mut Rig, track: TrackId, copies: PublishedCopies) {
     assert!(lot.world.install_settings(copies).is_ok());
 }
 
-pub use crate::l2_common::facts::{registry_of as settings_registry, session_write};
-
 /// A registry of settings of the sets a test gives, which makes versions and puts their
 /// buffers in the mailbox of a track at home, as the route of a lot of service would.
 pub struct TestSettings {
@@ -270,7 +260,7 @@ impl TestSettings {
     /// A registry of `sets`, each with the module that declares it.
     pub fn new(sets: &[(&'static str, &'static SettingSetDecl)]) -> Self {
         Self {
-            registry: settings_registry(sets),
+            registry: registry_of(sets),
             batch: SettingsBatch::new(),
             out: VersionOut::new(),
             invocation: 0,
@@ -332,8 +322,5 @@ impl TestSettings {
 
 /// The idle graph of service of the tests, standing for a main one.
 pub fn idle(rig: &Rig) -> ServiceGraph {
-    ServiceGraph {
-        graph: idle_service(&rig.scheduler),
-        main: true,
-    }
+    main_graph(idle_service(&rig.scheduler))
 }
