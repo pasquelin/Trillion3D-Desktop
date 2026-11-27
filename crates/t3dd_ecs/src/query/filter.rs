@@ -135,12 +135,6 @@ impl<T: Component> RowFilter for Enabled<T> {
     }
 }
 
-/// Adds to `out` the test of the rows a client predicts, `Enabled<Predicted>`: what the setup of
-/// a resimulation adds to the queries of a system `predicted` (docs/design/ecs.md §3.17.1).
-pub(crate) fn predicted_rows(types: &FrozenTypes, out: &mut FilterTerms) -> Result<(), EcsError> {
-    Enabled::<crate::identity::Predicted>::declare(types, out)
-}
-
 /// Keeps the rows where one of the types of the tuple changed since the last run (one mark
 /// of several suffices): `AnyRowsChanged<(GlobalPlacement, LatePresented)>`. A type an
 /// archetype lacks counts for nothing; an archetype without any of them keeps no row.

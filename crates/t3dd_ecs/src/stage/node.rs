@@ -769,6 +769,7 @@ pub fn build_exclusive(
         keys_of(decl.touches, setup.types)?,
         keys_of(decl.destroys_with, setup.types)?,
     );
+    let authority_only = !decl.classes.predicted;
     Ok(BuiltSystem {
         name: decl.name,
         module: decl.module,
@@ -776,8 +777,8 @@ pub fn build_exclusive(
         accesses,
         activation: Activation::Always,
         classes: decl.classes,
-        authority_only: !decl.classes.predicted,
-        left_out: !decl.classes.predicted && setup.authority == AuthorityCheck::Remote,
+        authority_only,
+        left_out: authority_only && setup.authority == AuthorityCheck::Remote,
         shared: Vec::new(),
         node: StageNode::Exclusive(ExclusiveSystem {
             world: setup.world,

@@ -11,7 +11,8 @@ use t3dd_tasks::WorkPlan;
 use crate::entity::world::{StorageShare, World, WorldCells, WorldId};
 use crate::query::access::{AccessMode, RowAccess};
 use crate::query::fetch::DataKey;
-use crate::query::filter::{FilterTerms, RowFilter, TermKind};
+use crate::identity::Predicted;
+use crate::query::filter::{Enabled, FilterTerms, RowFilter, TermKind};
 use crate::registry::archetype::Archetype;
 use crate::registry::error::{BorrowNow, EcsError};
 use crate::registry::frozen::FrozenTypes;
@@ -58,13 +59,11 @@ pub(crate) struct TestGroup {
     pub(crate) changes_only: bool,
 }
 
-/// An archetype that matches, whether its rows are grouped by a key, and whether the query
-/// keeps only the rows of the entities predicted there (a write by handle reads the switch).
+/// An archetype that matches, and whether its rows are grouped by a key.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Matched {
     pub(crate) archetype: ArchetypeId,
     pub(crate) grouped: bool,
-    pub(crate) predicted_rows: bool,
 }
 
 /// A query between its runs: its types, and the archetypes that match in its world.
@@ -91,17 +90,18 @@ pub struct QueryState<D: RowAccess, F: RowFilter = ()> {
     pub(crate) matched: Vec<Matched>,
     /// The archetypes tested so far.
     checked: usize,
-    /// The switch `Predicted` and its stable name, for a query that keeps the rows of the
-    /// entities predicted only (`predicted_only`): what a write by handle reads.
-    pub(crate) predicted_switch: Option<(ComponentKey, &'static str)>,
+    /// The switch `Predicted`, for a query that keeps the rows of the entities predicted only
+    /// (`predicted_only`): what a write by handle reads.
+    pub(crate) predicted_switch: Option<ComponentKey>,
     types: PhantomData<fn() -> (D, F)>,
 }
 
 impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
     /// The query of the types `types`, resolved and checked once, out of a frame: refused
     /// (`QueryRefused`) when a type it reads is outside the archetypes or has no column, when
-    /// it writes a type it also reads or writes elsewhere, when it holds more than 64 reads or
-    /// writes or filters more than eight types it does not read.
+    /// it writes a type it also reads or writes elsewhere, when it holds more than
+    /// `DATA_TYPES_MAX` reads or writes or filters more than `FILTER_STORES_MAX` types it does
+    /// not read.
     pub fn new(types: &FrozenTypes) -> Result<Self, EcsError> {
         Self::made(types, false)
     }
@@ -121,11 +121,8 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         let mut filter = FilterTerms::default();
         F::declare(types, &mut filter)?;
         let predicted_switch = if predicted_only {
-            crate::query::filter::predicted_rows(types, &mut filter)?;
-            let key = types
-                .key_of::<crate::identity::Predicted>()
-                .ok_or(EcsError::UnknownType)?;
-            Some((key, types.name_of(key)))
+            Enabled::<Predicted>::declare(types, &mut filter)?;
+            Some(types.key_of::<Predicted>().ok_or(EcsError::UnknownType)?)
         } else {
             None
         };
@@ -340,7 +337,6 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
                 self.matched.push(Matched {
                     archetype: id,
                     grouped: archetype.group_key().is_some(),
-                    predicted_rows: self.predicted_switch.is_some(),
                 });
             }
         }

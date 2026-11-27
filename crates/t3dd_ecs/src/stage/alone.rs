@@ -32,6 +32,16 @@ pub struct AloneReport {
     pub version: WorldVersion,
 }
 
+impl AloneReport {
+    /// The report of a system left out: no block, no step, the world at `version`.
+    const fn left_out(version: u64) -> Self {
+        Self {
+            blocks: 0,
+            version: WorldVersion(version),
+        }
+    }
+}
+
 impl World {
     /// Runs the system of `system` alone, without a scheduler, on this thread: built for this
     /// world at rank 0 of the graph of the systems run alone (`GraphSlot::ALONE`), added to the
@@ -46,9 +56,9 @@ impl World {
     /// on from it. It is built for the mode of authority of the world: in a world whose
     /// authority is elsewhere, a system of the authority (`BuiltSystem::authority_only`) is
     /// left out and does not run (no block, no step), and the queries of a system `predicted`
-    /// keep the entities predicted. Two systems that record changes at one rank share its writer: the second is
-    /// refused (`Busy`) until the changes of the first are applied, so give them two ranks
-    /// (`run_system_alone_at`). `TestWorld` keeps its systems from one run to the next, as a
+    /// keep the entities predicted. Two systems that record changes at one rank share its
+    /// writer: the second is refused (`Busy`) until the changes of the first are applied, so
+    /// give them two ranks (`run_system_alone_at`). `TestWorld` keeps its systems from one run to the next, as a
     /// graph does.
     pub fn run_system_alone(
         &mut self,
@@ -73,10 +83,7 @@ impl World {
             SystemSetup::new(self.id(), &cells.types, rank).with_authority(self.authority_check());
         let built = system.build_for(&setup)?;
         if built.left_out() {
-            return Ok(AloneReport {
-                blocks: 0,
-                version: WorldVersion(self.version),
-            });
+            return Ok(AloneReport::left_out(self.version));
         }
         let mut systems = GraphSystems::new(self.id(), &cells.types);
         systems.add(rank, system, &built)?;
@@ -230,10 +237,7 @@ impl TestWorld {
         };
         if self.kept.get(at).is_some_and(|kept| kept.node.is_none()) {
             // Left out: it does not run.
-            return Ok(AloneReport {
-                blocks: 0,
-                version: WorldVersion(self.world.version),
-            });
+            return Ok(AloneReport::left_out(self.world.version));
         }
         // Every system kept named: none of their writers is retired.
         self.world

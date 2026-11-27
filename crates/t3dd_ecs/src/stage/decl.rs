@@ -87,7 +87,9 @@ pub struct SystemDecl {
     /// one (`ecs.family_on_exclusive`).
     pub family: Option<&'static str>,
     /// The types it creates, adds or removes by deferred changes (`touches(A, B)`); `None`:
-    /// every type. Read only by the check of the records of a world that rewinds.
+    /// every type. Read when it is built, to say whether it is of the authority
+    /// (`BuiltSystem::authority_only`), and by the check of the records of a world that
+    /// rewinds.
     pub touches: Option<&'static [&'static ComponentDecl]>,
     /// The types an entity it destroys carries (`destroys_with(C)`); `None`: any entity.
     pub destroys_with: Option<&'static [&'static ComponentDecl]>,

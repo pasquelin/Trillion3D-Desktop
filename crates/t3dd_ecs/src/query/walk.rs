@@ -274,9 +274,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
 
     /// Where the row of `entity` is, when its archetype matches the query: the table of the
     /// entities (borrowed at the first call, then kept) and the layouts the query holds; with
-    /// the row in its archetype when the query keeps the rows of the entities predicted only
-    /// (read in the archetype found, already read: a query without that filter pays nothing).
-    fn place_of(&self, entity: EntityHandle) -> Result<(ChunkAt, usize, Option<Row>), EcsError> {
+    /// the row in its archetype, already read, for the switch a write by handle may test.
+    fn place_of(&self, entity: EntityHandle) -> Result<(ChunkAt, usize, Row), EcsError> {
         let entities = match self.entities.get() {
             Some(entities) => entities,
             None => {
@@ -285,15 +284,14 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
             }
         };
         let location = entities.locate(entity)?;
-        let matched = &self.state.matched;
-        let Ok(at) = matched.binary_search_by_key(&location.archetype, |matched| matched.archetype)
-        else {
+        let matched = self
+            .state
+            .matched
+            .binary_search_by_key(&location.archetype, |matched| matched.archetype)
+            .is_ok();
+        if !matched {
             return Err(EcsError::NoComponent);
-        };
-        let predicted = matched
-            .get(at)
-            .is_some_and(|matched| matched.predicted_rows)
-            .then_some(location.row);
+        }
         let (block, offset) = self.layouts.block_of(location.archetype, location.row)?;
         Ok((
             ChunkAt {
@@ -301,7 +299,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 block,
             },
             usize::try_from(offset).unwrap_or(usize::MAX),
-            predicted,
+            location.row,
         ))
     }
 
@@ -332,13 +330,12 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         entity: EntityHandle,
         f: impl FnOnce(D::Item<'_>) -> R,
     ) -> Result<R, EcsError> {
-        let (at, row, predicted) = self.place_of(entity)?;
-        if let Some(place) = predicted
-            && let Some((switch, name)) = self.state.predicted_switch
+        let (at, row, place) = self.place_of(entity)?;
+        if let Some(switch) = self.state.predicted_switch
             && !self.cells.stores.switch(switch, at.archetype, place)?
         {
             return Err(EcsError::QueryRefused {
-                ty: name,
+                ty: self.cells.types.name_of(switch),
                 reason: "a query of a system `predicted` keeps the entities predicted here: it writes no other by its handle",
             });
         }
