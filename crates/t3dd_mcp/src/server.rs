@@ -1121,8 +1121,8 @@ pub(crate) mod tests {
         }
         if named(McpSettings::TEXT_MIRROR) {
             let other = match settings.text_mirror() {
-                crate::settings::TextMirror::Summary => crate::settings::TextMirror::Json,
-                _ => crate::settings::TextMirror::Summary,
+                TextMirror::Summary => TextMirror::Json,
+                _ => TextMirror::Summary,
             };
             return Some(settings.clone().with_text_mirror(other));
         }
