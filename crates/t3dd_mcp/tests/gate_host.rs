@@ -288,9 +288,9 @@ impl Boundary {
     }
 }
 
-/// How long a test waits for a fact before it fails: wide, it never decides a success (that
-/// is the fact seen); a fault that keeps the fact from coming fails the test instead of holding
-/// it, and a core with it.
+/// How long a test waits for a fact (a line written included) before it fails: wide, it never
+/// decides a success (that is the fact seen); a fault that keeps the fact from coming fails the
+/// test instead of holding it, and a core with it.
 const FACT_WAIT: Duration = Duration::from_secs(30);
 
 /// Looks at `fact` until it holds, the thread yielding between two looks; fails, saying `what`
@@ -842,10 +842,6 @@ struct Serving {
     readers: Arc<Mutex<HashSet<ThreadId>>>,
 }
 
-/// How long the test waits for a line before it fails: wide, it only counts when a test fails
-/// (a server that never answers fails the test instead of holding it).
-const ANSWER_WAIT: Duration = Duration::from_secs(30);
-
 impl Serving {
     /// Serves `server` on `threads`; with `held`, the drop of the input waits for the word of
     /// the test. The thread answers, once the server returned, whether the input was dropped.
@@ -897,7 +893,7 @@ impl Serving {
         loop {
             let line = self
                 .written
-                .recv_timeout(ANSWER_WAIT)
+                .recv_timeout(FACT_WAIT)
                 .map_err(|_| format!("no answer to {id} in time, after {got:?}"))?;
             let value: Value = serde_json::from_slice(&line)?;
             let done = value["id"] == id;
@@ -1040,7 +1036,7 @@ fn lines_served_on_given_threads() -> Outcome {
     // Answered in the order the calls end, whatever the order they came in.
     let mut answered = HashSet::new();
     while answered.len() < 4 {
-        let line = serving.written.recv_timeout(ANSWER_WAIT)?;
+        let line = serving.written.recv_timeout(FACT_WAIT)?;
         let line: Value = serde_json::from_slice(&line)?;
         if let Some(id) = line["id"].as_u64() {
             answered.insert(id);
@@ -1085,7 +1081,7 @@ fn server_waits_for_its_threads_before_returning() -> Outcome {
     serving.until_answer(1)?;
     serving.end();
     // The reader read the end and drops its input: its drop waits for the word of the test.
-    dropping_told.recv_timeout(ANSWER_WAIT)?;
+    dropping_told.recv_timeout(FACT_WAIT)?;
     let Serving {
         feed: _,
         written: _written,
@@ -1102,7 +1098,7 @@ fn server_waits_for_its_threads_before_returning() -> Outcome {
         Err(_) => {
             word.send(())?;
             waiting
-                .recv_timeout(ANSWER_WAIT)?
+                .recv_timeout(FACT_WAIT)?
                 .map_err(|_| "the server panicked")??
         }
     };
