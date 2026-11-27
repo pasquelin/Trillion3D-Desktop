@@ -735,13 +735,10 @@ mod declared {
                     "script.validate takes a script or a path".to_owned(),
                 ));
             }
-            let path = crate::persist::StoragePath::parse(&args.path)
-                .ok_or_else(|| built(codes::INVALID_ARGUMENTS, args.path.clone()))?;
+            let path = crate::scripts::script_path(&args.path)?;
             // On the caller's thread there are no files: the call goes on as a job, which
             // reads the script.
-            let bytes = ctx.site.files()?.read(&path).map_err(crate::persist::io)?;
-            read = String::from_utf8(bytes)
-                .map_err(|_| built(codes::INVALID_ARGUMENTS, "a script is text".to_owned()))?;
+            read = crate::scripts::read_script(ctx.site.files()?, &path)?;
             read.as_str()
         } else {
             args.script.as_str()

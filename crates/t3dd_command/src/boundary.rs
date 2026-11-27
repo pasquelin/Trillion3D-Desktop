@@ -713,7 +713,7 @@ fn play_actions(
         .order
         .sort_unstable_by_key(|envelope| envelope.stamp.map(|stamp| stamp.order_key()));
     // A step of the track: the quota of an action of a declared rate counts at its rate.
-    let step_ns = u128::from(budget.step_ns);
+    let step_ns = budget.step_ns;
     let order = &mut commands.order;
     let admitted = crate::context::with_resource_mut::<PlayerTable, _>(&mut *world, |table| {
         for envelope in order.iter_mut() {
@@ -724,16 +724,15 @@ fn play_actions(
                 .command
                 .and_then(|id| registry.decl(id))
                 .map_or(0, |decl| decl.play_rate);
-            // ⌈rate × step ÷ second⌉, at least one action per step.
+            // ⌈rate × step ÷ second⌉, at least one action per step. A product past 64 bits
+            // is a quota past 32.
             let quota = if rate == 0 {
                 limits.max_per_tick
             } else {
-                u32::try_from(
-                    (u128::from(rate) * step_ns)
-                        .div_ceil(u128::from(NS_PER_SECOND))
-                        .max(1),
-                )
-                .unwrap_or(u32::MAX)
+                u64::from(rate)
+                    .checked_mul(step_ns)
+                    .and_then(|work| u32::try_from(work.div_ceil(NS_PER_SECOND).max(1)).ok())
+                    .unwrap_or(u32::MAX)
             };
             let late = stamp.target.as_tick().is_some_and(|aimed| aimed < tick);
             match table.admit(&stamp, tick, quota, late) {

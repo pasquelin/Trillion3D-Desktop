@@ -603,16 +603,25 @@ pub(crate) fn registry() -> Result<Registry, crate::error::RegistrationError> {
     registry_with(&settings(), host(true), |_| Ok(()))
 }
 
+/// The builder of a registry of the foundation, the module `demo` and `more`, not frozen.
+fn builder_with(
+    settings: &CommandSettingsValues,
+    host: HostFacts,
+    more: impl FnOnce(&mut RegistryBuilder) -> Result<(), crate::error::RegistrationError>,
+) -> Result<RegistryBuilder, crate::error::RegistrationError> {
+    let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
+    builder.add_set(&crate::commands::CORE_SET)?;
+    builder.add_set(&DEMO_SET_OF)?;
+    more(&mut builder)?;
+    Ok(builder)
+}
+
 pub(crate) fn registry_with(
     settings: &CommandSettingsValues,
     host: HostFacts,
     more: impl FnOnce(&mut RegistryBuilder) -> Result<(), crate::error::RegistrationError>,
 ) -> Result<Registry, crate::error::RegistrationError> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
-    builder.add_set(&crate::commands::CORE_SET)?;
-    builder.add_set(&DEMO_SET_OF)?;
-    more(&mut builder)?;
-    builder.freeze()
+    builder_with(settings, host, more)?.freeze()
 }
 
 /// A registry whose settings may be out of their ranges: a table of a few places, smaller
@@ -622,11 +631,7 @@ pub(crate) fn registry_past_bounds(
     host: HostFacts,
     more: impl FnOnce(&mut RegistryBuilder) -> Result<(), crate::error::RegistrationError>,
 ) -> Result<Registry, crate::error::RegistrationError> {
-    let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
-    builder.add_set(&crate::commands::CORE_SET)?;
-    builder.add_set(&DEMO_SET_OF)?;
-    more(&mut builder)?;
-    builder.freeze_past_bounds()
+    builder_with(settings, host, more)?.freeze_past_bounds()
 }
 
 /// A track of test: its world, what its boundary holds, its history.

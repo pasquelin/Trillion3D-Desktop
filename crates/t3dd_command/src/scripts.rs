@@ -266,6 +266,21 @@ pub(crate) fn check_script(
     Ok(confirm)
 }
 
+/// The logical path `root:relative` of a script named by `text`.
+pub(crate) fn script_path(text: &str) -> Result<StoragePath, CommandError> {
+    StoragePath::parse(text).ok_or_else(|| built(codes::INVALID_ARGUMENTS, text.to_owned()))
+}
+
+/// The text of the script at `path`, read through `files`.
+pub(crate) fn read_script(
+    mut files: persist::StorageCalls<'_>,
+    path: &StoragePath,
+) -> Result<String, CommandError> {
+    let bytes = files.read(path).map_err(persist::io)?;
+    String::from_utf8(bytes)
+        .map_err(|_| built(codes::INVALID_ARGUMENTS, "a script is text".to_owned()))
+}
+
 /// `script.run`: one step of the replay.
 pub(crate) fn script_run(
     args: &ScriptRunArgs,
@@ -280,11 +295,8 @@ pub(crate) fn script_run(
     let confirmed = !args.script.is_empty();
     // The script named by a path is read once, at the first step: the job keeps it after.
     let text = if args.script.is_empty() && ctx.control.state.is_none() {
-        let path = StoragePath::parse(&args.path)
-            .ok_or_else(|| built(codes::INVALID_ARGUMENTS, args.path.clone()))?;
-        let bytes = ctx.files().read(&path).map_err(persist::io)?;
-        String::from_utf8(bytes)
-            .map_err(|_| built(codes::INVALID_ARGUMENTS, "a script is text".to_owned()))?
+        let path = script_path(&args.path)?;
+        read_script(ctx.files(), &path)?
     } else {
         String::new()
     };

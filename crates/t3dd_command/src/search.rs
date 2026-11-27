@@ -118,6 +118,17 @@ struct Rules {
     short_word_letters: usize,
 }
 
+impl Rules {
+    /// The rules of `settings`.
+    fn of(settings: &SearchSettings) -> Self {
+        Self {
+            stemming: settings.stemming,
+            stop_words: settings.stop_words.clone(),
+            short_word_letters: usize::try_from(settings.short_word_letters).unwrap_or(usize::MAX),
+        }
+    }
+}
+
 /// One document of the index: the counts of its words, per field.
 struct Document {
     counts: Vec<FastMap<String, u32>>,
@@ -153,11 +164,7 @@ pub struct Hit {
 impl SearchIndex {
     /// The index of `documents`, each the four fields of a command.
     pub fn build(documents: &[[&str; FIELDS]], settings: &SearchSettings) -> Self {
-        let rules = Rules {
-            stemming: settings.stemming,
-            stop_words: settings.stop_words.clone(),
-            short_word_letters: usize::try_from(settings.short_word_letters).unwrap_or(usize::MAX),
-        };
+        let rules = Rules::of(settings);
         let mut index_documents = Vec::with_capacity(documents.len());
         let mut frequencies: FastMap<String, u32> = FastMap::default();
         let mut totals = [0.0; FIELDS];
@@ -393,16 +400,12 @@ mod tests {
         assert!(none.search("entities", 3).iter().all(|hit| hit.rank != 1));
     }
 
-    /// The rules of the default settings.
+    /// The rules of the default settings, the plural folded.
     fn plural() -> Rules {
-        Rules {
+        Rules::of(&SearchSettings {
             stemming: Stemming::Plural,
-            stop_words: Vec::new(),
-            short_word_letters: usize::try_from(
-                crate::settings::defaults::SEARCH_SHORT_WORD_LETTERS,
-            )
-            .unwrap_or(usize::MAX),
-        }
+            ..plain()
+        })
     }
 
     /// Whether two words share a form.

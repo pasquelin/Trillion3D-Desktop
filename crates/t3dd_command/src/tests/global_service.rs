@@ -2592,19 +2592,12 @@ impl GlobalSession {
         reason = "the box of a call moves between the queues and tables, never copied"
     )]
     fn lot(&mut self) -> Vec<Box<Envelope>> {
-        let accepted = TickIndex(self.main.tick);
-        self.main.step(&self.registry);
-        crate::boundary::apply_global_writes(
+        service_lot(
             &self.registry,
-            crate::boundary::GlobalInput {
-                lent: &mut self.lent,
-                steps: &mut self.main.history,
-                tick: accepted,
-                waiting: &mut self.waiting,
-                ids: &mut self.main.commands.ids,
-                record: &mut self.record,
-                deadline: t3dd_base::Nanos(u64::MAX),
-            },
+            &mut self.main,
+            &mut self.lent,
+            &mut self.waiting,
+            &mut self.record,
         );
         drain(&self.registry)
     }
