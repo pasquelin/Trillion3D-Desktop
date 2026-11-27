@@ -3,7 +3,10 @@
 //! placement itself is the lot `ecs-L7`): a value that changes only through an application and
 //! its record `Replace` (point 11), the list of the entities that changed place for an observer
 //! that asks for it (point 12), a type added with its companion in one move (point 15), a
-//! change of group and an insertion of several types in one move (point 20).
+//! change of group and an insertion of several types in one move (point 20), a system in passes
+//! (point 2), a switch set through `TrackedMut` or off at birth (point 7), and what point 22
+//! makes precise: a batch birth with its companion, a type declared twice, a companion outside
+//! the archetype, a bundle written by hand.
 
 #[path = "common/machine.rs"]
 mod machine;
@@ -158,30 +161,49 @@ impl StructureObserver for Records {
     }
 }
 
-/// The records seen since the last call, taken.
-fn taken(seen: &SeenLog) -> Vec<Seen> {
-    core::mem::take(&mut *seen.lock().unwrap_or_else(PoisonError::into_inner))
+/// What a log shared with the test holds since the last call, taken.
+fn taken<T>(log: &Arc<Mutex<Vec<T>>>) -> Vec<T> {
+    core::mem::take(&mut *log.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// The rules of the worlds of the trial: chunks of a page of the machine, from one row.
+fn page_rules() -> t3dd_ecs::EcsRules {
+    machine::rules_with_chunk(machine::rules().facts.page_bytes, 1)
+}
+
+/// A world of `types`, of chunks of a page, with `observer`, one lane and one writer.
+fn world_with(
+    types: &FrozenTypes,
+    observer: Box<dyn StructureObserver>,
+) -> Result<(World, WriterId), EcsError> {
+    let mut world = World::new(types, &page_rules())?;
+    world.add_structure_observer(observer);
+    world.set_lanes(1)?;
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    Ok((world, writer))
 }
 
 /// A world of the types of the trial, of chunks of a page, with an observer of its records,
 /// one lane and one writer.
 fn world() -> Result<(World, SeenLog, WriterId), EcsError> {
     let types = types()?;
-    let mut world = World::new(&types, &machine::rules_with_chunk(4096, 1))?;
     let seen = Arc::new(Mutex::new(Vec::new()));
-    world.add_structure_observer(Box::new(Records {
-        types,
+    let records = Records {
+        types: types.clone(),
         seen: Arc::clone(&seen),
-    }));
-    world.set_lanes(1)?;
-    let writer = world.add_writer(SystemId(NodeRank(1)))?;
+    };
+    let (world, writer) = world_with(&types, Box::new(records))?;
     Ok((world, seen, writer))
+}
+
+/// The key of the type `T` in `world`.
+fn key<T: Component>(world: &World) -> Result<t3dd_ecs::ComponentKey, EcsError> {
+    world.types().key_of::<T>().ok_or(EcsError::UnknownType)
 }
 
 /// The value of the type `T` of `entity`.
 fn read<T: Component + Copy>(world: &World, entity: EntityHandle) -> Result<T, EcsError> {
-    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
-    let value = world.read_reflected(entity, key)?;
+    let value = world.read_reflected(entity, key::<T>(world)?)?;
     value_as::<T>(&*value).copied().ok_or(EcsError::WrongType)
 }
 
@@ -209,7 +231,7 @@ fn a_replacement_now_records_replace_when_its_bits_change() -> Outcome {
     world.insert_now(entity, Anchor(2))?;
     world.insert_now(entity, KeyedAnchor(2))?;
     world.insert_now(entity, Plain(2))?;
-    let anchor = world.types().key_of::<Anchor>().ok_or("anchor")?;
+    let anchor = key::<Anchor>(&world)?;
     world.insert_reflected(entity, anchor, &Anchor(3))?;
     assert_eq!(
         taken(&seen),
@@ -334,7 +356,7 @@ fn every_move_given(
     moved: &MovedLog,
     what: &str,
 ) -> usize {
-    let given = core::mem::take(&mut *moved.lock().unwrap_or_else(PoisonError::into_inner));
+    let given = taken(moved);
     let now = places(world, entities);
     let mut changed = 0;
     for ((&entity, was), is) in entities.iter().zip(before).zip(&now) {
@@ -371,7 +393,7 @@ fn an_observer_that_asks_receives_every_move() -> Outcome {
         every_move_given(&world, &made, &places(&world, &made), &moved, "made"),
         0
     );
-    let plain = world.types().key_of::<Plain>().ok_or("plain")?;
+    let plain = key::<Plain>(&world)?;
     let mut seen = 0;
     // At once: an addition moves the entity and the last of its group into its row; a change
     // of group alone (no record) moves it too; a removal; a destruction moves the last row.
@@ -444,14 +466,15 @@ fn moving_world() -> Result<(World, SeenLog, MovedLog, WriterId), EcsError> {
 
 /// The times `entity` was given as moved since the last call; the list emptied.
 fn moves_of(moved: &MovedLog, entity: EntityHandle) -> usize {
-    let given = core::mem::take(&mut *moved.lock().unwrap_or_else(PoisonError::into_inner));
-    given.iter().filter(|&&other| other == entity).count()
+    taken(moved)
+        .iter()
+        .filter(|&&other| other == entity)
+        .count()
 }
 
 /// Whether `entity` has the type `T`.
 fn has<T: Component>(world: &World, entity: EntityHandle) -> Result<bool, EcsError> {
-    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
-    world.has(entity, key)
+    world.has(entity, key::<T>(world)?)
 }
 
 #[test]
@@ -494,8 +517,8 @@ fn a_birth_gets_its_companion() -> Outcome {
 #[test]
 fn companion_costs_no_second_move() -> Outcome {
     let (mut world, seen, moved, writer) = moving_world()?;
-    let spot = world.types().key_of::<Spot>().ok_or("spot")?;
-    let mark = world.types().key_of::<Mark>().ok_or("mark")?;
+    let spot = key::<Spot>(&world)?;
+    let mark = key::<Mark>(&world)?;
     let mut bare = Vec::new();
     for at in 0..4 {
         bare.push(world.create_now(&mut ReflectedValues(&[(Plain::DECL, &Plain(at))]))?);
@@ -683,13 +706,9 @@ impl StructureObserver for CountedMoves {
 
 #[test]
 fn the_points_of_hold_allocate_nothing_once_warm() -> Outcome {
-    let types = types()?;
-    let mut world = World::new(&types, &machine::rules_with_chunk(4096, 1))?;
     let moves = Arc::new(AtomicUsize::new(0));
-    world.add_structure_observer(Box::new(CountedMoves(Arc::clone(&moves))));
-    world.set_lanes(1)?;
-    let writer = world.add_writer(SystemId(NodeRank(1)))?;
-    let spot = world.types().key_of::<Spot>().ok_or("spot")?;
+    let (mut world, writer) = world_with(&types()?, Box::new(CountedMoves(Arc::clone(&moves))))?;
+    let spot = key::<Spot>(&world)?;
     let base: Vec<EntityHandle> = (0..40)
         .map(|at| world.create_now(&mut ReflectedValues(&[(Anchor::DECL, &Anchor(at))])))
         .collect::<Result<_, _>>()?;
@@ -761,7 +780,7 @@ fn a_raw_write_beside_a_type_replace_recorded_is_kept() -> Outcome {
     ]))?;
     let archetype = world.place(entity)?.archetype;
     let block = world.place(entity)?.block;
-    let plain = world.types().key_of::<Plain>().ok_or("plain")?;
+    let plain = key::<Plain>(&world)?;
     let mut binding = world.storage_binding()?;
     let share = binding.share();
     let plain_store = share.read_store(plain)?;
@@ -800,7 +819,7 @@ fn changed(world: &World, key: t3dd_ecs::ComponentKey, since: u64) -> Result<u64
 #[test]
 fn toggle_through_tracked_mut_marks_once() -> Outcome {
     let (mut world, _, _) = world()?;
-    let lamp = world.types().key_of::<Lamp>().ok_or("lamp")?;
+    let lamp = key::<Lamp>(&world)?;
     let mut lit = Vec::new();
     for at in 0..4 {
         lit.push(world.create_now(&mut ReflectedValues(&[(Lamp::DECL, &Lamp(at))]))?);
@@ -852,8 +871,8 @@ fn toggle_through_tracked_mut_marks_once() -> Outcome {
 #[test]
 fn a_toggle_declared_off_is_off_at_birth() -> Outcome {
     let (mut world, seen, writer) = world()?;
-    let lamp = world.types().key_of::<Lamp>().ok_or("lamp")?;
-    let flag = world.types().key_of::<Flag>().ok_or("flag")?;
+    let lamp = key::<Lamp>(&world)?;
+    let flag = key::<Flag>(&world)?;
     // Born at once, in a creation and by an addition; then by the writer.
     let made = world.create_now(&mut ReflectedValues(&[
         (Lamp::DECL, &Lamp(1)),
@@ -871,12 +890,7 @@ fn a_toggle_declared_off_is_off_at_birth() -> Outcome {
     taken(&seen);
     world.write_queued_now()?;
     let mut born = vec![made, added];
-    born.extend(
-        taken(&seen)
-            .iter()
-            .filter(|(kind, _, _)| *kind == StructureKind::Create)
-            .map(|&(_, _, entity)| entity),
-    );
+    born.extend(created(&seen));
     assert_eq!(born.len(), 3);
     for &entity in &born {
         assert!(!world.is_enabled(entity, flag)?, "a flag is off at birth");
@@ -1013,8 +1027,8 @@ fn a_reference_written_by_key_records_replace() -> Outcome {
         (Leash::DECL, &Leash::default()),
         (KeyedLeash::DECL, &KeyedLeash::default()),
     ]))?;
-    let leash = world.types().key_of::<Leash>().ok_or("leash")?;
-    let keyed_leash = world.types().key_of::<KeyedLeash>().ok_or("keyed leash")?;
+    let leash = key::<Leash>(&world)?;
+    let keyed_leash = key::<KeyedLeash>(&world)?;
     let mut to = t3dd_base::FieldPath::EMPTY;
     to.push(0)?;
     taken(&seen);
@@ -1055,26 +1069,33 @@ fn a_reference_written_by_key_records_replace() -> Outcome {
     Ok(())
 }
 
-/// A batch of `rows` rows of the type `T` (each made by `make` from its rank) and as many
-/// plain values, in two sections and one group.
-fn batch_of<T: Component>(
+/// A batch of `rows` spots, with their companion when `says_mark` (else the application gives
+/// it), and as many plain values, in two sections and one group.
+fn spot_batch(
     world: &World,
     rows: u32,
-    make: fn(u32) -> T,
+    says_mark: bool,
 ) -> Result<t3dd_ecs::CreationBatch, EcsError> {
-    let key = world.types().key_of::<T>().ok_or(EcsError::UnknownType)?;
-    let plain = world
-        .types()
-        .key_of::<Plain>()
-        .ok_or(EcsError::UnknownType)?;
+    let [spot, mark, plain] = [
+        key::<Spot>(world)?,
+        key::<Mark>(world)?,
+        key::<Plain>(world)?,
+    ];
+    let both = [spot, mark];
+    let said = if says_mark { &both[..] } else { &both[..1] };
     let mut batch = t3dd_ecs::CreationBatch::new(world.types());
-    let typed = batch.section(&[key])?;
+    let spots = batch.section(said)?;
     let plains = batch.section(&[plain])?;
     for at in 0..rows {
-        batch.column(typed, key)?.push_reflected(&make(at))?;
+        batch.column(spots, spot)?.push_reflected(&Spot(at))?;
+        if says_mark {
+            batch
+                .column(spots, mark)?
+                .push_reflected(&Mark(MARK_AT_START))?;
+        }
         batch.column(plains, plain)?.push_reflected(&Plain(at))?;
     }
-    batch.group(&[(typed, 0, rows), (plains, 0, rows)])?;
+    batch.group(&[(spots, 0, rows), (plains, 0, rows)])?;
     Ok(batch)
 }
 
@@ -1092,34 +1113,6 @@ fn applied(world: &mut World, batch: &mut t3dd_ecs::CreationBatch) -> Result<u64
     }
 }
 
-/// A batch of `rows` spots given their companion, and as many plain values.
-fn given_companions(world: &World, rows: u32) -> Result<t3dd_ecs::CreationBatch, EcsError> {
-    let spot = world
-        .types()
-        .key_of::<Spot>()
-        .ok_or(EcsError::UnknownType)?;
-    let mark = world
-        .types()
-        .key_of::<Mark>()
-        .ok_or(EcsError::UnknownType)?;
-    let plain = world
-        .types()
-        .key_of::<Plain>()
-        .ok_or(EcsError::UnknownType)?;
-    let mut batch = t3dd_ecs::CreationBatch::new(world.types());
-    let spots = batch.section(&[spot, mark])?;
-    let plains = batch.section(&[plain])?;
-    for at in 0..rows {
-        batch.column(spots, spot)?.push_reflected(&Spot(at))?;
-        batch
-            .column(spots, mark)?
-            .push_reflected(&Mark(MARK_AT_START))?;
-        batch.column(plains, plain)?.push_reflected(&Plain(at))?;
-    }
-    batch.group(&[(spots, 0, rows), (plains, 0, rows)])?;
-    Ok(batch)
-}
-
 /// The entities the records of `seen` say were created, taken.
 fn created(seen: &SeenLog) -> Vec<EntityHandle> {
     taken(seen)
@@ -1135,20 +1128,20 @@ const BATCH_ROWS: u32 = 2_048;
 #[test]
 fn a_batch_birth_gets_its_companion() -> Outcome {
     let (mut world, seen, _) = world()?;
-    let spot = world.types().key_of::<Spot>().ok_or("spot")?;
+    let spot = key::<Spot>(&world)?;
     let reference = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(0))]))?;
     let placed = world.place(reference)?.archetype;
     world.destroy_now(reference)?;
     // The rows reserved where they land, with the companion for the spots: the batch takes
     // no chunk more.
-    let plain = world.types().key_of::<Plain>().ok_or("plain")?;
+    let plain = key::<Plain>(&world)?;
     // Rows over many chunks: a reserve made for another archetype would leave them to take.
     let rows = BATCH_ROWS;
     world.reserve_rows(&[spot], rows, None)?;
     world.reserve_rows(&[plain], rows, None)?;
     let chunks = world.status()?.chunks;
     taken(&seen);
-    let mut spots = batch_of(&world, rows, Spot)?;
+    let mut spots = spot_batch(&world, rows, false)?;
     applied(&mut world, &mut spots)?;
     assert_eq!(world.status()?.chunks, chunks);
     let born = created(&seen);
@@ -1166,12 +1159,8 @@ fn a_batch_birth_gets_its_companion() -> Outcome {
     assert_eq!(with_spot, rows);
     // Once warm, the companion given by the batch costs it nothing more than the companion
     // said by the caller: the same allocations (those of a batch, made once each).
-    let cost = |world: &mut World, with_companion: bool| -> Result<u64, EcsError> {
-        let mut batch = if with_companion {
-            batch_of(world, 32, Spot)?
-        } else {
-            given_companions(world, 32)?
-        };
+    let cost = |world: &mut World, says_mark: bool| -> Result<u64, EcsError> {
+        let mut batch = spot_batch(world, 32, says_mark)?;
         taken(&seen);
         let allocations = applied(world, &mut batch)?;
         for entity in created(&seen) {
@@ -1183,12 +1172,12 @@ fn a_batch_birth_gets_its_companion() -> Outcome {
         world.destroy_now(entity)?;
     }
     for _ in 0..3 {
-        cost(&mut world, true)?;
         cost(&mut world, false)?;
+        cost(&mut world, true)?;
     }
     world.reserve_log(512)?;
-    let with_companion = cost(&mut world, true)?;
-    let said = cost(&mut world, false)?;
+    let with_companion = cost(&mut world, false)?;
+    let said = cost(&mut world, true)?;
     assert_eq!(with_companion, said);
     Ok(())
 }
@@ -1261,7 +1250,7 @@ fn a_companion_outside_the_archetype_is_refused() -> Outcome {
     let mut registry = TypeRegistry::new();
     registry.declare(&HOLD);
     registry.declare(&KEYED_WITH_COMPANION);
-    let refused = World::new(&registry.freeze()?, &machine::rules_with_chunk(4096, 1))
+    let refused = World::new(&registry.freeze()?, &page_rules())
         .err()
         .ok_or("a companion it would never give")?;
     assert!(matches!(
