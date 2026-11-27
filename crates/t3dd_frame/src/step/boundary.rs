@@ -1,12 +1,17 @@
 //! Node 1 of the step, the boundary and the clock (`docs/design/frame.md` §3.7, amendment 7
-//! point 2): exclusive, the root of the graph. At the version of the boundary, out of a step:
-//! the buffers of settings the mailbox received go to the dated queue, as many as it holds
-//! without growing, dated at the step of this boundary at the earliest; in a lot that opens the
-//! step, the actions of a source the variant provides are applied;
-//! the version of settings due at this step is applied to the world (step 1c) and its buffer
-//! goes to the list of returns. Then, unless the lot has no step left — a pause, or a lot that
-//! only applies settings — it opens the step one version past the boundary (step (f)) and
-//! writes the clock of the step. A lot with no step ends here, the world out of a step.
+//! point 2, amendment 12 points 57 to 59): exclusive, the root of the graph. At the version of
+//! the boundary, out of a step: the buffers of settings the mailbox received go to the dated
+//! queue, as many as it holds without growing, dated at the step of this boundary at the
+//! earliest; for a track whose table of commands is open, the budget and the bounds are read
+//! again when a copy of their settings moved, then (a) the commands the systems sent at the step
+//! before are played; in a lot that opens the step, (a′) the actions of a source the variant
+//! provides are applied; (b) the calls of the surfaces are played after the commands of the
+//! systems, in one order of ranks, and the reads of the step ranged for node 2; the version of
+//! settings due at this step is applied to the world (step 1c) and its buffer goes to the list
+//! of returns. Then, unless the lot has no step left — a pause, or a lot that only applies
+//! settings — it opens the step one version past the boundary (step (f)) and writes the clock of
+//! the step. A lot with no step ends here, the world out of a step: the calls of the surfaces
+//! and the edits of the scene are played in a pause too.
 
 use t3dd_ecs::change::{VersionRange, WorldVersion};
 use t3dd_ecs::{World, WorldId};
@@ -15,6 +20,7 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 
 use super::codes;
 use super::on_world::lot_of;
+use super::state::BoundaryCommands;
 use super::variant::ActionSource;
 use crate::clock::{LotPlan, SimClock};
 use crate::family::FamilyReads;
@@ -23,6 +29,9 @@ use crate::track::DatedItem;
 /// Node 1 of the graph of a step of the world `world`, whose graph has `nodes` nodes.
 pub(crate) struct BoundaryNode {
     pub(crate) world: WorldId,
+    /// The registry of the commands and the reader of the settings of the boundary, when the
+    /// template plays the commands of its tracks.
+    pub(crate) commands: Option<BoundaryCommands>,
     pub(crate) actions: ActionSource,
     /// What node 1 reads of the settings of the families, when the graph holds a system of a
     /// family: node 1 opens their step.
@@ -61,16 +70,38 @@ impl ExclusiveTask for BoundaryNode {
         {
             lot.queue.push_settings(delta, at.max(tick));
         }
+        let track = lot.track();
+        // The budget and the bounds follow the copies of their settings, then step (a): the
+        // commands of the systems take the first ranks of the boundary.
+        let opens_step = lot.plan.ticks > 0;
+        if let Some(on) = &self.commands {
+            lot.boundary
+                .follow_settings(&lot.world, &on.reader, lot.plan.anchor.rate, opens_step);
+            lot.boundary
+                .play_sent(&on.registry, &mut lot.world, tick, track)
+                .map_err(fault)?;
+        }
         // Step (a′): the actions of the step, only in a lot that opens it; a lot with no step
         // feeds nothing, and the actions of step k wait for the lot that opens k.
-        if lot.plan.ticks > 0
-            && let ActionSource::Provided(feed) = &self.actions
-        {
+        if opens_step && let ActionSource::Provided(feed) = &self.actions {
             feed.feed(&mut lot.world, tick)?;
+        }
+        // Step (b): the calls of the surfaces, after the commands of the systems in the same
+        // order of ranks; global commands accepted ask for the service lot of the track.
+        if let Some(on) = &self.commands
+            && let Some(report) =
+                lot.boundary
+                    .play_surfaces(&on.registry, &mut lot.world, tick, track)
+            && report.global > 0
+        {
+            lot.wants_service = true;
         }
         // Step 1c: what is due at this step, in the order it was dated; each buffer applied
         // goes back with the lot. The list of returns holds twice the mailbox, so it has room:
-        // a full one is a fault, never a version put off in silence.
+        // a full one is a fault, never a version put off in silence. A version applied here
+        // changes copies at the version the boundary compared them at: the next boundary
+        // compares them again.
+        let mut applied = false;
         while lot.queue.next_at().is_some_and(|at| at <= tick) {
             if lot.returns.free() == 0 {
                 return Err(TaskFault {
@@ -85,8 +116,12 @@ impl ExclusiveTask for BoundaryNode {
                     lot.world.apply_delta(&mut delta);
                     // A free place was read just above: the push holds.
                     let _ = lot.returns.push(delta);
+                    applied = true;
                 }
             }
+        }
+        if applied && opens_step {
+            lot.boundary.note_applied(lot.world.version());
         }
         // The pause is decided before the step opens: no step is left to play, the world
         // stays out of a step and the run ends.

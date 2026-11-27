@@ -1,0 +1,308 @@
+//! The state of the boundary of a track, which travels with its lot (`docs/design/frame.md`
+//! amendment 12 points 55, 57 to 59): the table of the commands of the track
+//! (`Registry::open_track`), the history of its documents, the hook of its boundary, and the
+//! budget and the bounds of node 1 with the version of the world it compared them at. Never in
+//! the world (a double borrow) nor in a task (a lock): in the lot, where node 1 reaches it in
+//! `&mut`. A lot moves its box; a track without a table pays one test of an `Option` per step.
+
+use std::sync::Arc;
+
+use t3dd_base::{HasErrorCode, Rate, TickIndex, TrackId};
+use t3dd_command::{
+    BoundaryBudget, BoundaryHook, BoundaryInput, BoundaryReads, BoundaryReport, NoDocuments,
+    PlayLimits, Registry, StepSink, TrackCommands, apply_surface_writes,
+};
+use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::{EcsError, World};
+use t3dd_settings::SettingSetDecl;
+
+use super::errors;
+use crate::conductor::FrameConductor;
+use crate::track::FrameError;
+
+/// How node 1 reads the budget of the boundary and the bounds of the game actions in the copies
+/// of the settings of the world of its track: the two sets that hold them, and the function that
+/// reads them, the declared defaults where the world has no copy. Given by the facade, which
+/// declares the sets (`command.boundary_budget_permille`, `command.busy_retry_permille`,
+/// `command.play.*`), to the template of the step and to that of the service, for the tracks
+/// being born.
+#[derive(Clone, Copy)]
+pub struct BoundarySettingsReader {
+    /// The set of the budget of the boundary.
+    pub budget_set: &'static SettingSetDecl,
+    /// The set of the bounds of the game actions.
+    pub limits_set: &'static SettingSetDecl,
+    /// The budget and the bounds in the copies of `world`, for a track of `rate`.
+    pub read: fn(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits),
+}
+
+impl core::fmt::Debug for BoundarySettingsReader {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("BoundarySettingsReader")
+            .field("budget_set", &self.budget_set.type_name)
+            .field("limits_set", &self.limits_set.type_name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a template that plays the commands of its tracks holds: the registry of the commands,
+/// which node 1 and node 2 play the calls with, and the reader of the settings of node 1.
+pub(crate) struct BoundaryCommands {
+    pub(crate) registry: Arc<Registry>,
+    pub(crate) reader: BoundarySettingsReader,
+}
+
+/// The state of the boundary of a track, in its lot.
+pub struct TrackBoundary {
+    /// The table of the commands of the track, once opened, with what node 1 read.
+    open: Option<OpenBoundary>,
+    /// The history of the documents of the track: `NoDocuments` until a module of documents
+    /// gives its own; a box of a type of no size, made without allocation.
+    pub steps: Box<dyn StepSink>,
+    /// The hook called around each game action and before each change of the players of the
+    /// world; none for a track alone.
+    pub hook: Option<Box<dyn BoundaryHook>>,
+}
+
+/// An open table and what node 1 read for it.
+struct OpenBoundary {
+    commands: TrackCommands,
+    budget: BoundaryBudget,
+    play_limits: PlayLimits,
+    /// What node 1 last compared the copies with: the version of the world at the boundary of
+    /// the last lot that opened a step. A copy changed later is changed at a version past it,
+    /// but by step 1c of that boundary, which works at that version (`applied`).
+    compared_at: WorldVersion,
+    /// Whether step 1c applied a version at the boundary where the copies were last compared:
+    /// a copy it changed has the version of that comparison.
+    applied: bool,
+    /// The rate of the track they were read for: the budget is a part of its step.
+    rate: Rate,
+}
+
+impl OpenBoundary {
+    /// Whether a copy changed at `version` changed after the last comparison: past its version,
+    /// or at it by step 1c.
+    #[inline]
+    fn after_comparison(&self, version: WorldVersion) -> bool {
+        version > self.compared_at || (self.applied && version == self.compared_at)
+    }
+}
+
+impl TrackBoundary {
+    /// Step 1c of node 1 applied a version at the boundary of `version`, in a lot that opens a
+    /// step: the next boundary compares the copies changed at that version. Nothing changed
+    /// between the last comparison and this boundary that this one did not compare, so the
+    /// comparison moves to it.
+    #[inline]
+    pub(super) fn note_applied(&mut self, version: WorldVersion) {
+        if let Some(open) = self.open.as_mut() {
+            open.compared_at = version;
+            open.applied = true;
+        }
+    }
+}
+
+impl TrackBoundary {
+    /// A boundary not opened: no table, no history, no hook. No allocation.
+    pub(crate) fn new() -> Self {
+        Self {
+            open: None,
+            steps: Box::new(NoDocuments),
+            hook: None,
+        }
+    }
+
+    /// Opens the table of the commands of `track`, whose world is `world`, at `rate`: the
+    /// budget and the bounds read in its copies by `reader`, the table opened with those bounds
+    /// (`Registry::open_track`), and the table of its reads placed in the world, sized by its
+    /// inbound queue. Off the frame, the world out of a step. A table opened again replaces the
+    /// one before, whose calls left answer that the track closed.
+    ///
+    /// # Errors
+    ///
+    /// The registry refused the table (bounds out of their range, no identifiers left); the
+    /// world refused the table of its reads (a step open, a borrow).
+    pub fn open(
+        &mut self,
+        registry: &Registry,
+        reader: &BoundarySettingsReader,
+        track: TrackId,
+        world: &mut World,
+        rate: Rate,
+    ) -> Result<(), FrameError> {
+        let compared_at = world.version();
+        let (budget, play_limits) = (reader.read)(world, rate);
+        let commands = registry
+            .open_track(track, &play_limits)
+            .map_err(|error| error.0)?;
+        world
+            .insert_resource(BoundaryReads::new(commands.inbound_places()))
+            .map_err(|error| {
+                errors::of_code(error.code(), "the table of the reads of the boundary")
+            })?;
+        self.open = Some(OpenBoundary {
+            commands,
+            budget,
+            play_limits,
+            compared_at,
+            // The version of the world does not move until its first step: copies placed at
+            // home after the opening are past it.
+            applied: true,
+            rate,
+        });
+        Ok(())
+    }
+
+    /// Whether the table of the commands of the track is open.
+    pub fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// The table of the commands of the track, once opened.
+    pub fn commands(&self) -> Option<&TrackCommands> {
+        self.open.as_ref().map(|open| &open.commands)
+    }
+
+    /// The budget of the boundary node 1 holds, once the table is opened.
+    pub fn budget(&self) -> Option<BoundaryBudget> {
+        self.open.as_ref().map(|open| open.budget)
+    }
+
+    /// The bounds of the game actions node 1 holds, once the table is opened.
+    pub fn play_limits(&self) -> Option<PlayLimits> {
+        self.open.as_ref().map(|open| open.play_limits)
+    }
+
+    /// Node 1, at the start of its boundary: the budget and the bounds are read again by
+    /// `reader` only when a copy of the settings of the world changed since they were last
+    /// compared (one atomic read and one comparison per step) and one of the two sets moved, or
+    /// when the rate of the track did. Nothing on a step where nothing changes. A lot that opens
+    /// no step keeps the version of its world for the next lots: what changes at home after it
+    /// is still past the comparison.
+    #[inline]
+    pub(super) fn follow_settings(
+        &mut self,
+        world: &World,
+        reader: &BoundarySettingsReader,
+        rate: Rate,
+        opens_step: bool,
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if !open.after_comparison(world.settings_changed_at()) && rate == open.rate {
+            return;
+        }
+        let moved = [reader.budget_set, reader.limits_set]
+            .into_iter()
+            .any(|set| {
+                world
+                    .settings_version(set)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|version| open.after_comparison(version))
+            });
+        if opens_step {
+            open.compared_at = world.version();
+            open.applied = false;
+        }
+        if !moved && rate == open.rate {
+            return;
+        }
+        open.rate = rate;
+        let (budget, play_limits) = (reader.read)(world, rate);
+        open.budget = budget;
+        open.play_limits = play_limits;
+    }
+
+    /// Step (a) of node 1: the commands the systems of the track sent during the step before,
+    /// all of them, in the order of their key, which take the first ranks of the boundary of
+    /// `tick` (`World::drain_sent_commands`). Nothing for a table not opened.
+    #[inline]
+    pub(super) fn play_sent(
+        &mut self,
+        registry: &Registry,
+        world: &mut World,
+        tick: TickIndex,
+        track: TrackId,
+    ) -> Result<(), EcsError> {
+        let Self { open, steps, .. } = self;
+        let Some(open) = open.as_mut() else {
+            return Ok(());
+        };
+        world.drain_sent_commands(&mut open.commands.sent_calls(
+            registry,
+            tick,
+            track,
+            &mut **steps,
+        ))
+    }
+
+    /// Step (b) of node 1: the envelopes left waiting, the game actions of the step and the
+    /// calls of the surfaces under the budget, after the commands of the systems in the same
+    /// order of ranks, then the reads of the step ranged for node 2
+    /// (`t3dd_command::apply_surface_writes`); the hook of the track is lent for it. `None` for a
+    /// table not opened.
+    #[inline]
+    pub(super) fn play_surfaces(
+        &mut self,
+        registry: &Registry,
+        world: &mut World,
+        tick: TickIndex,
+        track: TrackId,
+    ) -> Option<BoundaryReport> {
+        let Self { open, steps, hook } = self;
+        let open = open.as_mut()?;
+        Some(apply_surface_writes(
+            registry,
+            BoundaryInput {
+                world,
+                steps: &mut **steps,
+                tick,
+                track,
+                budget: open.budget,
+                play_limits: open.play_limits,
+                commands: &mut open.commands,
+                hook: match hook {
+                    Some(hook) => Some(&mut **hook),
+                    None => None,
+                },
+            },
+        ))
+    }
+}
+
+impl Default for TrackBoundary {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FrameConductor {
+    /// Opens the boundary of `track`, added by the host, at home: the table of its commands in
+    /// `registry`, the budget and the bounds of its node 1 read by `reader` in the copies of its
+    /// world (`TrackBoundary::open`). Off the frame, before its first lot or between two; a
+    /// track born in a lot of service is opened there, before its step 0.
+    ///
+    /// # Errors
+    ///
+    /// `frame.unknown_track` for a track the table does not hold, or whose lot is out; the
+    /// refusals of `TrackBoundary::open`.
+    pub fn open_boundary(
+        &mut self,
+        track: TrackId,
+        registry: &Registry,
+        reader: &BoundarySettingsReader,
+    ) -> Result<(), FrameError> {
+        self.tracks().find(track)?;
+        let lot = self
+            .track_lot(track)
+            .ok_or_else(|| errors::lot_not_home(track))?;
+        let rate = lot.plan.anchor.rate;
+        let crate::conductor::TrackLot {
+            world, boundary, ..
+        } = lot;
+        boundary.open(registry, reader, track, world, rate)
+    }
+}

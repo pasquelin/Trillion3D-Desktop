@@ -3,23 +3,28 @@
 //! at their rank, the points of application, and the systems the graph holds
 //! (`GraphSystems`), kept with the compiled graph and given to `World::prepare_systems` before
 //! the graph is bound. Off the frame: it allocates. The graph is compiled without the world
-//! (`StepTarget`): the identity of a world (reserved for a track being born), its frozen types
-//! and its mode of authority.
+//! (`StepTarget`): the identity of a world (reserved for a track being born), its frozen types,
+//! its mode of authority, and the settings the count of passes of a system declared in passes
+//! is read in. A template that plays the commands of its tracks places node 2, the reads of the
+//! boundary, after node 1, and the systems of `simulate` after it.
 
 use core::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 use t3dd_base::{
     EngineError, ErrorCode, HasErrorCode, ModuleName, MonotonicClock, TrackId, message,
 };
+use t3dd_command::{BoundaryReads, Registry};
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::{
-    ApplyPoint, AuthorityCheck, FrozenTypes, GraphSystems, SystemDecl, SystemOrder, SystemSetup,
-    World, WorldId, apply_nodes,
+    ApplyPoint, AuthorityCheck, EcsError, FrozenTypes, GraphSystems, SystemDecl, SystemOrder,
+    SystemSetup, World, WorldId, apply_nodes,
 };
+use t3dd_settings::{DeclIndex, SettingKey};
 use t3dd_tasks::{
-    BoundGraph, CompiledGraph, ExclusiveTask, GraphSpec, ModulePresence, NodeKind, NodeOrigin,
-    NodeRank, NodeSpec, OrderConstraint, Scheduler,
+    BoundGraph, CompiledGraph, ExclusiveTask, FrameTask, GraphSpec, ModulePresence, NodeKind,
+    NodeOrigin, NodeRank, NodeSpec, OrderConstraint, Scheduler,
 };
 
 use super::boundary::BoundaryNode;
@@ -27,6 +32,8 @@ use super::close::ClosingNode;
 use super::errors;
 use super::on_world::OnWorld;
 use super::phase::PhaseName;
+use super::reads::BoundaryReadsNode;
+use super::state::{BoundaryCommands, BoundarySettingsReader};
 use super::variant::{SideNodes, StepVariant};
 use crate::clock::SimClock;
 use crate::conductor::TrackHook;
@@ -46,11 +53,22 @@ const STEP_GRAPH_NAME: &str = "frame.step";
 
 /// Fixed (format): the name of node 1, the boundary and the clock.
 const BOUNDARY_NODE: &str = "frame.step.boundary";
+/// Fixed (format): the name of node 2, the reads of the boundary.
+const READS_NODE: &str = "frame.step.boundary_reads";
 /// Fixed (format): the name of node 10, which closes the step.
 const CLOSING_NODE: &str = "frame.step.close";
 
+/// Fixed (format): why a system declared in passes is refused when the graph is compiled
+/// without the settings of the build.
+const PASSES_WITHOUT_SETTINGS: &str = "the graph of the step is compiled without the settings of the build, where the count of passes is read: give them to its target (`StepTarget::with_settings`)";
+
+/// Fixed (format): why a system declared in passes is refused when its count cannot be read.
+const PASSES_UNREAD: &str =
+    "the count of passes could not be read in the settings the graph is compiled with";
+
 /// What the graph of a step is compiled for, without the world: its identity (reserved for a
-/// track being born, `ReservedWorldId::id`), its frozen types, and its mode of authority.
+/// track being born, `ReservedWorldId::id`), its frozen types, its mode of authority, and the
+/// settings of the build.
 #[derive(Clone, Copy)]
 pub struct StepTarget<'a> {
     /// The identity of the world.
@@ -60,17 +78,42 @@ pub struct StepTarget<'a> {
     /// Its mode of authority: a world whose authority is elsewhere leaves out the systems of
     /// the authority, and refuses a graph built for another mode.
     pub authority: AuthorityCheck,
+    /// The settings the count of passes of a system declared in passes is read in; none: such
+    /// a system is refused.
+    pub settings: Option<StepSettings<'a>>,
 }
 
 impl<'a> StepTarget<'a> {
-    /// The target of a world that runs.
+    /// The target of a world that runs, without the settings of the build.
     pub fn of(world: &'a World) -> Self {
         Self {
             world: world.id(),
             types: world.types(),
             authority: world.authority_check(),
+            settings: None,
         }
     }
+
+    /// The same target, with the settings of the build `settings`.
+    #[must_use]
+    pub fn with_settings(self, settings: StepSettings<'a>) -> Self {
+        Self {
+            settings: Some(settings),
+            ..self
+        }
+    }
+}
+
+/// The settings a graph of a step is compiled with (amendment 12 point 71): the index of the
+/// settings of the build, which judges the setting a system declared in passes names
+/// (`SystemDecl::passes_setting`), and the reading of its value, the count of passes the graph
+/// is compiled for. A change of that value compiles the graph again.
+#[derive(Clone, Copy)]
+pub struct StepSettings<'a> {
+    /// The index of the settings of the build.
+    pub index: &'a DeclIndex,
+    /// The value of the integer setting of `key`, as the graph is compiled.
+    pub count: &'a dyn Fn(SettingKey) -> Option<u32>,
 }
 
 /// A system of the step, and the flag of presence of its module: a node of a module absent
@@ -84,11 +127,13 @@ pub struct StepSystem {
     pub presence: Option<ModulePresence>,
 }
 
-/// The template of the step, with the variant it is compiled in and the families its systems
-/// may be members of.
+/// The template of the step, with the variant it is compiled in, the families its systems
+/// may be members of, and, when it plays the commands of its tracks, the registry of the
+/// commands and the reader of the settings of the boundary.
 pub struct StepTemplate {
     variant: StepVariant,
     families: Families,
+    commands: Option<BoundaryCommands>,
 }
 
 impl StepTemplate {
@@ -97,6 +142,7 @@ impl StepTemplate {
         Self {
             variant,
             families: Families::new(),
+            commands: None,
         }
     }
 
@@ -106,13 +152,26 @@ impl StepTemplate {
         Self { families, ..self }
     }
 
+    /// The same template, which plays the commands of its tracks: node 1 plays the calls of
+    /// `registry` at each boundary, with the budget and the bounds `reader` reads, and node 2
+    /// their reads.
+    #[must_use]
+    pub fn with_commands(self, registry: Arc<Registry>, reader: BoundarySettingsReader) -> Self {
+        Self {
+            commands: Some(BoundaryCommands { registry, reader }),
+            ..self
+        }
+    }
+
     /// The ordinary template: the ordinary variant, without family.
     pub fn ordinary() -> Self {
         Self::new(StepVariant::default())
     }
 
-    /// Assembles the graph of a step of `target` with `systems`: node 1, the systems of each
-    /// phase at their rank, the points of application after `simulate` and after `react`, the
+    /// Assembles the graph of a step of `target` with `systems`: node 1, node 2 for a template
+    /// that plays the commands of its tracks, the systems of each phase at their rank (a system
+    /// declared in passes once per pass, its count read in the settings of the target), the
+    /// points of application after `simulate` and after `react`, the
     /// systems of `publish` and the nodes of the variant beside them, the systems of `send`,
     /// node 10. The publication of the template (node 9, its block outputs) and the exchange of
     /// its cases against the lanes of the slot at node 10 are frame-L4's: their place is after
@@ -122,7 +181,9 @@ impl StepTemplate {
     /// # Errors
     ///
     /// A system declared in a phase the template does not have (`frame.unknown_phase`), in a
-    /// family no module declared (`frame.family_unknown`), a family of several passes over two
+    /// family no module declared (`frame.family_unknown`), in passes whose setting is not an
+    /// integer with bounds or cannot be read, or without the settings of the build
+    /// (`ecs.passes_refused`), a family of several passes over two
     /// phases (`frame.family_across_phases`), constraints of order that make a cycle, that
     /// cannot hold across the phases or that split a family of several passes
     /// (`frame.order_cycle`), a graph past the
@@ -141,6 +202,7 @@ impl StepTemplate {
             publish: _,
         } = self.variant;
         let families = self.families;
+        let commands = self.commands;
         // The phases of every system first, then the families, then the constraints: a phase
         // unknown is said as such, never as a cycle.
         for system in systems {
@@ -156,7 +218,12 @@ impl StepTemplate {
                 return Err(unknown_family(system.decl.name, family));
             }
         }
-        check_passes_in_one_phase(systems, &families)?;
+        // The passes of each system, judged and read once.
+        let passes = systems
+            .iter()
+            .map(|system| passes_of(system, &families, target))
+            .collect::<Result<Vec<u32>, FrameError>>()?;
+        check_passes_in_one_phase(systems, &families, &passes)?;
         let index = OrderIndex::new(systems);
         for system in systems {
             check_across_phases(system, &index)?;
@@ -176,12 +243,29 @@ impl StepTemplate {
             NodeKind::Milestone,
         ));
         foreign.push(0);
-        // Every phase but the boundary, which holds the template's node 1 alone.
+        // Node 2, after node 1: the reads of the boundary, which the systems of `simulate`
+        // follow.
+        let reads_node = commands.as_ref().and_then(|on| {
+            let reads = target.types.resources().key_of::<BoundaryReads>()?;
+            let at = spec.nodes.len();
+            spec.nodes.push(template_parallel(
+                READS_NODE,
+                Box::new(BoundaryReadsNode {
+                    registry: Arc::clone(&on.registry),
+                    world: id,
+                    reads,
+                    share: None,
+                }),
+            ));
+            foreign.push(at);
+            Some(at)
+        });
+        // Every phase but the boundary, which holds the template's nodes 1 and 2 alone.
         for phase in PhaseName::ALL
             .into_iter()
             .filter(|phase| *phase != PhaseName::Boundary)
         {
-            let units = order_of(phase, &index, &families)?;
+            let units = order_of(phase, &index, &passes)?;
             let mut placing = Placing {
                 spec: &mut spec,
                 gathered: &mut gathered,
@@ -192,6 +276,7 @@ impl StepTemplate {
                 written_ranks: &mut written_ranks,
                 last_node: &mut last_node,
                 foreign: &foreign,
+                after_reads: reads_node.filter(|_| phase == PhaseName::Simulate),
             };
             for unit in &units {
                 placing.unit(unit)?;
@@ -233,6 +318,7 @@ impl StepTemplate {
                 BOUNDARY_NODE,
                 Box::new(BoundaryNode {
                     world: id,
+                    commands,
                     actions,
                     families: has_members(&layout).then(|| FamilyReads::of(&families)),
                     nodes: count,
@@ -257,6 +343,13 @@ fn template_node(name: &'static str, task: Box<dyn ExclusiveTask>) -> NodeSpec {
     node
 }
 
+/// A node of the template, parallel.
+fn template_parallel(name: &'static str, task: Box<dyn FrameTask>) -> NodeSpec {
+    let mut node = NodeSpec::new(name, FRAME_MODULE, NodeKind::Parallel(task));
+    node.origin = NodeOrigin::Template;
+    node
+}
+
 /// The rank of the node at `place`: refused past the ranks of a graph, never brought back.
 fn rank_of(place: usize) -> Result<u32, FrameError> {
     u32::try_from(place).map_err(|_| {
@@ -272,13 +365,40 @@ fn has_members(layout: &[FamilyNodes]) -> bool {
     layout.iter().any(|nodes| nodes.members > 0)
 }
 
-/// The passes `system` is placed for: the bound of its family of sub-steps, one otherwise.
-fn passes_of(system: &StepSystem, families: &Families) -> u32 {
-    system
-        .decl
-        .family
-        .and_then(|name| families.get(name))
-        .map_or(1, |family| family.cadence.passes())
+/// The passes `system` is placed for: the bound of its family of sub-steps; for a system
+/// declared in passes, the value of its setting, judged in the index of the settings of
+/// `target` and read there (amendment 12 point 71), without a part of the step, a budget nor a
+/// quota; one otherwise.
+fn passes_of(
+    system: &StepSystem,
+    families: &Families,
+    target: &StepTarget<'_>,
+) -> Result<u32, FrameError> {
+    let decl = system.decl;
+    let Some(setting) = decl.passes else {
+        return Ok(decl
+            .family
+            .and_then(|name| families.get(name))
+            .map_or(1, |family| family.cadence.passes()));
+    };
+    let refused = |reason| {
+        errors::of_system(
+            EcsError::PassesRefused {
+                system: decl.name,
+                setting,
+                reason,
+            },
+            decl.name,
+        )
+    };
+    let settings = target
+        .settings
+        .ok_or_else(|| refused(PASSES_WITHOUT_SETTINGS))?;
+    let key = decl
+        .passes_setting(settings.index)
+        .map_err(|error| errors::of_system(error, decl.name))?
+        .ok_or_else(|| refused(PASSES_UNREAD))?;
+    (settings.count)(key).ok_or_else(|| refused(PASSES_UNREAD))
 }
 
 /// Refuses a family of several passes whose members declare several phases: its passes follow
@@ -290,6 +410,7 @@ fn passes_of(system: &StepSystem, families: &Families) -> u32 {
 fn check_passes_in_one_phase(
     systems: &[StepSystem],
     families: &Families,
+    passes: &[u32],
 ) -> Result<(), FrameError> {
     let phase_of = |place: usize| PhaseName::of_system(systems[place].decl.phase);
     let mut seen: Vec<Option<(usize, Option<usize>)>> = vec![None; families.len()];
@@ -297,7 +418,7 @@ fn check_passes_in_one_phase(
         let Some(at) = system
             .decl
             .family
-            .filter(|_| passes_of(system, families) > 1)
+            .filter(|_| passes.get(place).is_some_and(|&passes| passes > 1))
             .and_then(|family| families.position(family))
         else {
             continue;
@@ -533,6 +654,9 @@ struct Placing<'p, 't> {
     last_node: &'p mut [Option<usize>],
     /// The places of the nodes that are not systems, placed before.
     foreign: &'p [usize],
+    /// The place of node 2, which every system of the phase follows: the systems of `simulate`
+    /// see the state its reads saw, and nothing writes while they run.
+    after_reads: Option<usize>,
 }
 
 impl Placing<'_, '_> {
@@ -622,6 +746,9 @@ impl Placing<'_, '_> {
         }
         node.order
             .extend(after.iter().map(|&at| OrderConstraint::After(at)));
+        if let Some(reads) = self.after_reads {
+            node.order.push(OrderConstraint::After(reads));
+        }
         if let Some(family) = system.decl.family
             && let Some(place) = self.families.position(family)
             && let Some(nodes) = self.layout.get_mut(place)
@@ -663,7 +790,7 @@ impl Placing<'_, '_> {
 fn order_of(
     phase: PhaseName,
     index: &OrderIndex<'_>,
-    families: &Families,
+    passes: &[u32],
 ) -> Result<Vec<OrderUnit>, FrameError> {
     let systems = index.systems;
     let phase = Some(phase);
@@ -683,7 +810,7 @@ fn order_of(
     let mut family_of_unit: Vec<Option<&'static str>> = Vec::new();
     for &place in &members {
         let system = &systems[place];
-        let passes = passes_of(system, families);
+        let passes = passes.get(place).copied().unwrap_or(1);
         let family = system.decl.family.filter(|_| passes > 1);
         let found =
             family.and_then(|family| family_of_unit.iter().position(|of| *of == Some(family)));

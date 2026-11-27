@@ -448,6 +448,7 @@ fn step_graph_compiles_for_a_reserved_world() -> Outcome {
         world: reserved.id(),
         types: &types,
         authority: AuthorityCheck::Off,
+        settings: None,
     };
     let systems = [StepSystem {
         decl: &LOOK,

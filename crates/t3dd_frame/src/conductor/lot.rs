@@ -24,6 +24,7 @@ use super::service::ServiceBundle;
 use crate::clock::{LotPlan, RateAnchor, SimStep};
 use crate::ring::FrameSlot;
 use crate::service::ServiceHook;
+use crate::step::TrackBoundary;
 use crate::track::DatedQueue;
 
 /// What the last step of a lot says of the track's sleep (§3.10), read by the conductor when
@@ -66,6 +67,9 @@ pub struct TrackLot {
     pub wants_service: bool,
     /// What a service lot carries; empty in a lot of steps.
     pub service: ServiceLoad,
+    /// The state of the boundary of the track: the table of its commands, the history of its
+    /// documents, the hook of its boundary, and what node 1 read of its settings.
+    pub boundary: TrackBoundary,
 }
 
 impl TrackLot {
@@ -91,6 +95,7 @@ impl TrackLot {
             sleep: SleepRequest::Awake,
             wants_service: false,
             service: ServiceLoad::default(),
+            boundary: TrackBoundary::new(),
         }
     }
 
