@@ -1,0 +1,219 @@
+//! The commands of the boundary of the tests, written once: read by the tests of frame-L3b and
+//! by the tests of the crate itself, which take this file by its path. A tally of digits in the
+//! world, a command that appends one (played at node 1, sent by a system or called by a
+//! surface), a read of the tally (played at node 2), a system that sends two digits at each
+//! step, the two sets of the settings of the boundary and their reader. The module that takes
+//! this file names, for it, the reader of the crate (`BoundarySettingsReader`), its nominal
+//! step (`SimStep`) and the commands of the tests (`commands`), each by its own path.
+
+use core::num::NonZeroU32;
+
+use t3dd_base::{HostKind, HostSet, KnownModule, ModuleName, Rate};
+use t3dd_command::{
+    BoundaryBudget, CommandSettingsValues, PlayLimits, Registry, RegistryBuilder, command_args,
+    command_result, command_set,
+};
+use t3dd_ecs::{DeferredWriter, EcsError, Resource, ResourceDecl, ResourceSet, World, system};
+use t3dd_reflect::{Reflect, TypeDesc, ValueKind};
+use t3dd_settings::{SettingValue, Settings};
+
+use super::commands::test_host;
+use super::{BoundarySettingsReader, SimStep};
+
+/// The digits a call appends, in the order they came: the order of a few calls is read in it;
+/// a long run of calls wraps around.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tally {
+    /// The digits, the first one highest.
+    pub digits: u64,
+}
+
+/// Fixed (format): the description of the tally as a resource.
+static TALLY_DESC: TypeDesc = TypeDesc::opaque("tally.tally", ValueKind::Composite, None);
+
+impl Resource for Tally {
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&TALLY_DESC);
+}
+
+/// The resources of the tests of the boundary.
+pub static TALLY_RESOURCES: ResourceSet = ResourceSet {
+    module: "tally",
+    resources: &[<Tally as Resource>::DECL],
+    events: &[],
+};
+
+/// The digit a call appends.
+#[command_args]
+#[reflect(name = "tally.digit_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DigitArgs {
+    /// The digit.
+    #[reflect(range(0..=9))]
+    pub digit: u32,
+}
+
+/// The tally a read gives back.
+#[command_result]
+#[reflect(name = "tally.total", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Total {
+    /// The digits.
+    pub digits: u64,
+}
+
+/// The commands of the module `tally`.
+#[command_set(module = "tally")]
+pub mod calls {
+    use t3dd_command::{
+        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, NoResult, ObserveCtx, Plan,
+        with_resource, with_resource_mut,
+    };
+
+    use super::{DigitArgs, Tally, Total};
+
+    /// Append a digit to the tally of the world.
+    #[command(name = "tally.digit.add", effect = control, alloc_free,
+              example(args = r#"{"digit": 1}"#))]
+    pub fn add_digit(
+        args: DigitArgs,
+        _result: &mut NoResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        with_resource_mut::<Tally, _>(ctx.world()?, |tally| {
+            tally.digits = tally
+                .digits
+                .wrapping_mul(10)
+                .wrapping_add(u64::from(args.digit));
+        })?;
+        Ok(Applied::Done)
+    }
+
+    /// What `tally.digit.add` would change.
+    #[plan]
+    pub fn add_digit_plan(_args: &DigitArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        Ok(Plan::default())
+    }
+
+    /// Read the tally of the world, at the boundary.
+    #[command(name = "tally.total.get", effect = observe, phase = frame_boundary,
+              example(args = "{}"))]
+    pub fn total(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Total, CommandError> {
+        let Some(world) = ctx.world() else {
+            return Ok(Total::default());
+        };
+        let digits = with_resource::<Tally, _>(world, |tally| tally.digits)?;
+        Ok(Total { digits })
+    }
+}
+
+/// The modules the registry of the tests knows.
+static DIRECTORY: &[KnownModule] = &[KnownModule {
+    name: ModuleName("tally"),
+    extra_domains: &[],
+    hosts: HostSet::of(&HostKind::ALL),
+}];
+
+/// The registry of the commands of the tests of the boundary: the module `tally`, the host of
+/// the tests.
+pub fn tally_commands() -> Registry {
+    let settings = CommandSettingsValues::with_rules(None, 1 << 30);
+    let mut builder = RegistryBuilder::new(DIRECTORY, &settings, test_host());
+    if let Err(error) = builder.add_set(&calls::SET) {
+        panic!("the commands of the tests: {error}");
+    }
+    match builder.freeze() {
+        Ok(registry) => registry,
+        Err(error) => panic!("the registry of commands freezes: {error}"),
+    }
+}
+
+/// The first digit `tally.send` sends at each step.
+pub const SENT_FIRST: u32 = 1;
+
+/// The second digit `tally.send` sends at each step.
+pub const SENT_SECOND: u32 = 2;
+
+/// Sends two digits at each step: they are played at the boundary of the next.
+#[system(module = "tally", always)]
+pub fn send(deferred: &mut DeferredWriter<'_>) -> Result<(), EcsError> {
+    deferred.send::<calls::AddDigitCommand>(DigitArgs { digit: SENT_FIRST });
+    deferred.send::<calls::AddDigitCommand>(DigitArgs { digit: SENT_SECOND });
+    Ok(())
+}
+
+/// The budget of the boundary in the settings of the tests.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "tally.boundary_settings", version = 1, default)]
+#[settings(domain = "tally.boundary", group = none)]
+pub struct TallyBoundarySettings {
+    /// Thousandths of a step for the calls of the surfaces.
+    #[reflect(range(0..=1000), unit = "count(thousandths)")]
+    #[setting(default = 30, machine = none, origin = "reasoning: a value of the tests",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub budget_permille: u32,
+}
+
+/// The bounds of the game actions in the settings of the tests.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "tally.play_settings", version = 1, default)]
+#[settings(domain = "tally.play", group = none)]
+pub struct TallyPlaySettings {
+    /// Actions per step and per player.
+    #[reflect(range(1..=4096), unit = "count(actions)")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a value of the tests",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = next_boundary)]
+    pub max_per_tick: u32,
+}
+
+/// The value of the field `field` of the copy of `set` in `world`, when it holds one.
+fn read_field(
+    world: &World,
+    set: &'static t3dd_settings::SettingSetDecl,
+    field: t3dd_settings::FieldIndex,
+) -> Option<u32> {
+    let mut value = None;
+    let _ = world.with_settings(set, &mut |copy, _| {
+        if let SettingValue::Unsigned(read) = copy.read(field) {
+            value = u32::try_from(read).ok();
+        }
+    });
+    value
+}
+
+/// The budget and the bounds of the tests in the copies of `world`, the declared defaults
+/// where it has none.
+pub fn read_boundary(world: &World, rate: Rate) -> (BoundaryBudget, PlayLimits) {
+    let step_ns = SimStep::of_rate(rate).duration_ns;
+    let declared_budget = TallyBoundarySettings::default();
+    let declared_play = TallyPlaySettings::default();
+    let budget = BoundaryBudget {
+        budget_permille: read_field(
+            world,
+            TallyBoundarySettings::DECL,
+            TallyBoundarySettings::BUDGET_PERMILLE.field,
+        )
+        .unwrap_or(declared_budget.budget_permille),
+        ..BoundaryBudget::with_defaults(step_ns)
+    };
+    let steps_per_second =
+        NonZeroU32::new(rate.num().div_ceil(rate.den())).unwrap_or(NonZeroU32::MIN);
+    let play_limits = PlayLimits {
+        max_per_tick: read_field(
+            world,
+            TallyPlaySettings::DECL,
+            TallyPlaySettings::MAX_PER_TICK.field,
+        )
+        .unwrap_or(declared_play.max_per_tick),
+        ..PlayLimits::with_rules(steps_per_second)
+    };
+    (budget, play_limits)
+}
+
+/// The reader of the settings of the boundary of the tests.
+pub const TALLY_READER: BoundarySettingsReader = BoundarySettingsReader {
+    budget_set: TallyBoundarySettings::DECL,
+    limits_set: TallyPlaySettings::DECL,
+    read: read_boundary,
+};

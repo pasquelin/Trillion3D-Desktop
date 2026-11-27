@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use t3dd_base::{NameKey, NanoDuration, Rate, TickIndex, TrackId};
 use t3dd_collections::BoundedQueue;
+use t3dd_command::{CallRequest, CallSource, CallTicket};
 use t3dd_ecs::change::{NodeSet, VersionRange, WorldVersion};
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
@@ -31,8 +32,14 @@ pub(crate) mod facts;
 #[path = "../../tests/l3_cases/commands.rs"]
 pub(crate) mod commands;
 
+/// The commands of the boundary of the tests, shared with the tests of L3b.
+#[path = "../../tests/l3b_cases/tally.rs"]
+pub(crate) mod tally;
+
 use super::template::FRAME_MODULE;
-use super::{STEP_GRAPH, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
+use super::{
+    BoundarySettingsReader, STEP_GRAPH, STEP_RESOURCES, StepSystem, StepTarget, StepTemplate,
+};
 use crate::clock::{RateAnchor, SimClock, SimStep};
 use crate::conductor::{LotKind, TrackLot};
 use crate::family::{Families, FamilyCadence, FamilySteps, StepQuota, SystemFamily};
@@ -434,6 +441,67 @@ fn families_and_versions_applied_allocate_nothing() -> Outcome {
     // The fourth version, read by node 1.
     assert_eq!(steps.quota_weight(), 0.25);
     assert_eq!(steps.passes("frame_test_solve"), Some(2));
+    Ok(())
+}
+
+/// A world of the tally of the tests of the boundary, which declares the resources of the step.
+fn tally_world() -> Outcome<World> {
+    let mut types = TypeRegistry::new();
+    types.declare_resources(&STEP_RESOURCES);
+    types.declare_resources(&tally::TALLY_RESOURCES);
+    let types = types.freeze()?;
+    let mut world = World::new(&types, &facts::test_rules())?;
+    world.insert_resource(tally::Tally::default())?;
+    Ok(world)
+}
+
+#[test]
+fn boundary_steps_allocate_nothing() -> Outcome {
+    let registry = Arc::new(tally::tally_commands());
+    let template =
+        StepTemplate::ordinary().with_commands(Arc::clone(&registry), tally::TALLY_READER);
+    let systems = [StepSystem {
+        decl: &tally::SEND,
+        presence: None,
+    }];
+    let source = core::cell::RefCell::new(CallSource::interface(9));
+    // The table opened before the first lot; a call of a surface and a read before each lot,
+    // their envelopes made at the gate, off the count, and taken back after it.
+    let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
+        if round == 0 {
+            let (track, rate) = (lot.track(), lot.plan.anchor.rate);
+            lot.boundary
+                .open(&registry, &tally::TALLY_READER, track, &mut lot.world, rate)?;
+        }
+        for (name, args) in [
+            ("tally.digit.add", r#"{"digit": 3}"#),
+            ("tally.total.get", "{}"),
+        ] {
+            let request = CallRequest {
+                track: Some(lot.track()),
+                ..CallRequest::json(name, args)
+            };
+            if !matches!(
+                registry.call(&mut source.borrow_mut(), request),
+                CallTicket::Queued(_)
+            ) {
+                return Err("a call queued for the boundary".into());
+            }
+        }
+        Ok(())
+    };
+    let mut after = |_: &mut TrackLot, _: u32| -> Outcome {
+        let mut answered = 0;
+        while registry.take_outbound().is_some() {
+            answered += 1;
+        }
+        assert_eq!(answered, 2, "the call and the read answered");
+        Ok(())
+    };
+    let mut input = counted_lots(tally_world()?, template, &systems, &mut before, &mut after)?;
+    let lot = lot_in(&mut *input)?;
+    // Each step played the two digits the system sent at the step before.
+    assert!(lot.world.resource::<tally::Tally>()?.digits > 0);
     Ok(())
 }
 
