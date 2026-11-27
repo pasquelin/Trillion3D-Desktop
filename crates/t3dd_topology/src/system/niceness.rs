@@ -7,16 +7,16 @@
 
 use crate::class::ThreadClass;
 
-/// Fixed (standard): the niceness of `Critical` (§3.4, Linux column): the mapping of the
-/// classes to a niceness that `gdt-cpus` 0.2606.1 poses under Linux, kept under Android so
-/// that the two systems act alike.
+/// Fixed (format): the niceness of `Critical` (§3.4, Linux column): the table of the
+/// classes to a niceness that `gdt-cpus` 0.2606.1 poses under Linux, which the reading back
+/// must read as it is, kept under Android so that the two systems act alike; a test fixes it.
 const CRITICAL_NICENESS: i32 = -10;
 /// Fixed (standard): the niceness of `Prompt`, the default niceness of a thread, in the same
 /// mapping.
 const PROMPT_NICENESS: i32 = 0;
-/// Fixed (standard): the niceness of `Standard`, in the same mapping.
+/// Fixed (format): the niceness of `Standard`, in the same table.
 const STANDARD_NICENESS: i32 = 5;
-/// Fixed (standard): the niceness of `Economy`, in the same mapping.
+/// Fixed (format): the niceness of `Economy`, in the same table.
 const ECONOMY_NICENESS: i32 = 10;
 /// Fixed (standard): the niceness of `Idle`: the weakest `setpriority` takes (POSIX and the
 /// Linux kernel, 19).
@@ -126,6 +126,25 @@ pub(crate) mod live {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The table the library poses under Linux, fixed here as `gdt-cpus` 0.2606.1 gives it:
+    /// a change of the library that moves it fails this test, to be read again (amendment 26
+    /// point 19 (j)).
+    #[test]
+    fn the_table_is_the_one_the_library_poses() {
+        let library = |class| match class {
+            ThreadClass::Critical => Some(-10),
+            ThreadClass::Prompt => Some(0),
+            ThreadClass::Standard => Some(5),
+            ThreadClass::Economy => Some(10),
+            ThreadClass::Idle => Some(19),
+            ThreadClass::FixedRealtime => Some(-20),
+            ThreadClass::RealtimeAudio => None,
+        };
+        for class in ThreadClass::ALL {
+            assert_eq!(niceness_of(class), library(class), "{class:?}");
+        }
+    }
 
     #[test]
     fn each_class_has_its_niceness_and_reads_back_to_itself() {

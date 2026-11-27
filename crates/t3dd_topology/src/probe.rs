@@ -257,7 +257,9 @@ impl ProbeReference {
     }
 
     /// The cut of a run under `factor`: `factor` times the best duration, plus a
-    /// nanosecond, so that a run is cut only once it is past the factor.
+    /// nanosecond, so that a run is cut only once it is past the factor. The product is
+    /// rounded down, on purpose, a nanosecond at most from the nearest (amendment 26 point 19
+    /// (e)).
     pub fn cut(&self, factor: f64) -> NanoDuration {
         NanoDuration(whole_of(real(self.best.0) * factor).saturating_add(1))
     }

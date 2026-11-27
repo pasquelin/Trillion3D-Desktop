@@ -53,14 +53,39 @@ impl ThreadClass {
 
     /// The order of the classes of the system, from `Idle` (0) to `Critical` (4); the two
     /// classes outside the system's classes rank above them: its place in `BY_RANK`.
-    pub fn rank(self) -> u8 {
-        let at = BY_RANK.iter().position(|class| *class == self).unwrap_or(0);
-        u8::try_from(at).unwrap_or(u8::MAX)
+    /// A `match` without a joker: a class added fails to build here (a test keeps it in
+    /// accord with `BY_RANK`).
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Idle => IDLE_RANK,
+            Self::Economy => ECONOMY_RANK,
+            Self::Standard => STANDARD_RANK,
+            Self::Prompt => PROMPT_RANK,
+            Self::Critical => CRITICAL_RANK,
+            Self::FixedRealtime => FIXED_REALTIME_RANK,
+            Self::RealtimeAudio => REALTIME_AUDIO_RANK,
+        }
     }
 }
 
+/// The rank of `Idle`, the lowest.
+const IDLE_RANK: u8 = 0;
+/// The rank of `Economy`.
+const ECONOMY_RANK: u8 = 1;
+/// Fixed (structure): the rank of `Standard`.
+const STANDARD_RANK: u8 = 2;
+/// Fixed (structure): the rank of `Prompt`.
+const PROMPT_RANK: u8 = 3;
+/// Fixed (structure): the rank of `Critical`, the highest class of the system.
+const CRITICAL_RANK: u8 = 4;
+/// Fixed (structure): the rank of `FixedRealtime`, above the classes of the system.
+const FIXED_REALTIME_RANK: u8 = 5;
+/// Fixed (structure): the rank of `RealtimeAudio`, the highest.
+const REALTIME_AUDIO_RANK: u8 = 6;
+
 /// Fixed (structure): every class from the lowest to the highest, the order `rank` gives:
 /// the five classes of the system from `Idle` to `Critical`, then the two outside them.
+#[cfg(test)]
 const BY_RANK: [ThreadClass; ThreadClass::ALL.len()] = [
     ThreadClass::Idle,
     ThreadClass::Economy,
@@ -202,6 +227,10 @@ mod tests {
         ranks.sort_unstable();
         ranks.dedup();
         assert_eq!(ranks.len(), ThreadClass::ALL.len());
+        // The `match` of `rank` in accord with the order of the classes.
+        for (at, class) in BY_RANK.iter().enumerate() {
+            assert_eq!(usize::from(class.rank()), at, "{class:?}");
+        }
         assert_eq!(ThreadClass::Economy.name(), "economy");
         assert_eq!(ClassRefusal::NotPermitted.name(), "not_permitted");
         // The second sign of a bridle is read on the Apple systems only.

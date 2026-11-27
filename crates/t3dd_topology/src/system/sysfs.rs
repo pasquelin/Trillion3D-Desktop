@@ -148,6 +148,9 @@ fn cpu_of(sample: &SysfsSample, unit: u16) -> Option<&SysfsCpu> {
 /// die, its cluster and its own.
 const CORE_NUMBERS: usize = 4;
 
+/// The level of the first cache, as the kernel numbers the levels of the caches.
+const FIRST_CACHE_LEVEL: u64 = 1;
+
 /// Fixed (format): the level of the second cache, as the kernel numbers the levels of the
 /// caches (`cache/index*/level`).
 const SECOND_CACHE_LEVEL: u64 = 2;
@@ -427,7 +430,7 @@ pub(crate) fn describe(
         let core_count = u16::try_from(level_cores.len()).unwrap_or(u16::MAX);
         let threads = u8::try_from(units_count.div_ceil(level_cores.len().max(1))).unwrap_or(1);
         let first_cpu = cpu(online[first]);
-        let l1d = first_cpu.and_then(|c| cache_of(c, 1, "Data"));
+        let l1d = first_cpu.and_then(|c| cache_of(c, FIRST_CACHE_LEVEL, "Data"));
         let l2 = first_cpu.and_then(|c| cache_of(c, SECOND_CACHE_LEVEL, "Unified"));
         let cores_per_l2 = l2.as_ref().map_or(0, |(_, shared)| {
             let mut shared_cores: Vec<u32> = shared.iter().filter_map(|&u| core_of(u)).collect();

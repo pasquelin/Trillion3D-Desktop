@@ -111,6 +111,22 @@ pub fn whole_of(value: f64) -> u64 {
     core::time::Duration::try_from_secs_f64(value).map_or(u64::MAX, |whole| whole.as_secs())
 }
 
+/// A real as a whole count, rounded up after the same tolerance as `whole_of`: the real is
+/// first rounded to the nearest nanosecond of a duration, so that a product that falls a
+/// hair above a whole number gives that number (50 × 0.14 gives 7, not 8). None at or below
+/// zero, `u64::MAX` past what a count holds. The one writing of it.
+#[must_use]
+pub fn whole_rounded_up(value: f64) -> u64 {
+    if value.is_nan() || value <= 0.0 {
+        return 0;
+    }
+    core::time::Duration::try_from_secs_f64(value).map_or(u64::MAX, |whole| {
+        whole
+            .as_secs()
+            .saturating_add(u64::from(whole.subsec_nanos() > 0))
+    })
+}
+
 /// Fixed (math): the parts a quartile counts in, four quarters.
 const QUARTERS: u64 = 4;
 
@@ -157,6 +173,20 @@ pub fn median_and_range(sorted: &[u64]) -> Option<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rounded up after the tolerance of the rounding down: a product a hair above a whole
+    /// number gives that number; a part of a nanosecond or more above gives the next one.
+    #[test]
+    fn a_count_rounds_up_after_the_same_tolerance() {
+        assert_eq!(whole_rounded_up(real(50) * 0.14), 7);
+        assert_eq!(whole_of(real(50) * 0.14), 7);
+        assert_eq!(whole_rounded_up(7.5), 8);
+        assert_eq!(whole_rounded_up(7.0), 7);
+        assert_eq!(whole_rounded_up(0.0), 0);
+        assert_eq!(whole_rounded_up(-1.0), 0);
+        assert_eq!(whole_rounded_up(f64::NAN), 0);
+        assert_eq!(whole_rounded_up(f64::INFINITY), u64::MAX);
+    }
 
     #[test]
     fn quantiles_interpolate_between_the_nearest_values() {

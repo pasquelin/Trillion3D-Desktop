@@ -3,7 +3,7 @@
 //! worker (§3.23 point 1), the cores kept for the threads that occupy one during the frame
 //! (§3.24 point 2), and how the frame workers are placed (§3.4).
 
-use t3dd_base::noise::{real, whole_of};
+use t3dd_base::noise::{real, whole_of, whole_rounded_up};
 
 use crate::topology::CpuTopology;
 use crate::units::UnitSet;
@@ -30,9 +30,10 @@ pub struct WorkerRules {
     pub count_hardware_threads: bool,
 }
 
-/// `count` times `share`, rounded up; none for a share of none or less.
+/// `count` times `share`, rounded up after the tolerance of the rounding down
+/// (`t3dd_base::noise::whole_rounded_up`); none for a share of none or less.
 fn share_rounded_up(count: u32, share: f64) -> u32 {
-    u32::try_from(whole_of((real(u64::from(count)) * share).ceil())).unwrap_or(u32::MAX)
+    u32::try_from(whole_rounded_up(real(u64::from(count)) * share)).unwrap_or(u32::MAX)
 }
 
 /// `count` times `share`, rounded down.
@@ -417,6 +418,12 @@ mod tests {
         assert_eq!(share_rounded_up(3, 0.0), 0);
         assert_eq!(share_rounded_up(u32::MAX, 2.0), u32::MAX);
         assert_eq!(whole_of(f64::NAN), 0);
+        // A product a hair above a whole number gives that number, both ways (amendment 26
+        // point 19 (e)): 50 × 0.14 is 7.000000000000001 in reals.
+        assert_eq!(share_rounded_up(50, 0.14), 7);
+        assert_eq!(share_rounded_down(50, 0.14), 7);
+        assert_eq!(share_rounded_up(25, 0.28), 7);
+        assert_eq!(share_rounded_up(100, 0.07), 7);
     }
 
     #[test]
