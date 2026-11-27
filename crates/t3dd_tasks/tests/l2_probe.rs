@@ -19,9 +19,9 @@ use std::time::Instant;
 use l2_common::{LIMIT, levels, one_level, quiet_config, until, within};
 use t3dd_base::{NS_PER_MS, NanoDuration};
 use t3dd_tasks::{
-    AttachedRole, Band, CoreOccupancy, Count, Counter, NativeThreads, Scheduler, SchedulerConfig,
-    SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload, TaskThrottleSettings,
-    TaskTraits, ThreadProvider, ThrottleConfig,
+    AttachedRole, Band, CoreOccupancy, Count, Counter, Family, NativeThreads, Scheduler,
+    SchedulerConfig, SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload,
+    TaskThrottleSettings, TaskTraits, ThreadProvider, ThrottleConfig,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 
@@ -221,12 +221,20 @@ static COUNTED: TaskKind = TaskKind {
     run: counted,
 };
 
-/// Posts one task of a frame, then waits until it ran and every worker rests again — or a
-/// measure was launched meanwhile: the worker that ran it went to rest with nothing queued,
-/// where it launches a measure asked once its time came (D16). A task posted while another
-/// waits would keep a frame in flight at every rest of a loaded machine, and no measure would
-/// ever be launched.
+/// Posts one task of a frame, then waits until it ran and every worker of frame rests again —
+/// or a measure was launched meanwhile: the worker that ran it went to rest with nothing
+/// queued, where it launches a measure asked once its time came (D16). A task posted while
+/// another waits would keep a frame in flight at every rest of a loaded machine, and no
+/// measure would ever be launched. The workers of service launch nothing, and in the lowest
+/// class, the default on two levels, a loaded machine may keep them awake off the cores long
+/// after a wake: they are not waited for.
 fn rest_once(scheduler: &Scheduler) -> bool {
+    let Some(frame) = Family::ALL
+        .iter()
+        .position(|family| *family == Family::Frame)
+    else {
+        panic!("no family of frame");
+    };
     let (ran, launched) = (
         RESTED.load(Ordering::Acquire),
         scheduler.status().calibration.level.launched,
@@ -237,8 +245,8 @@ fn rest_once(scheduler: &Scheduler) -> bool {
         let status = scheduler.status();
         if status.calibration.level.launched != launched
             || (RESTED.load(Ordering::Acquire) > ran
-                && status.searching == [0, 0]
-                && status.asleep.iter().sum::<u32>() >= status.live_workers)
+                && status.searching[frame] == 0
+                && status.asleep[frame] >= status.counts.frame)
         {
             return true;
         }
