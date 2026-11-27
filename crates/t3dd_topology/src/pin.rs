@@ -184,7 +184,7 @@ mod system {
 mod tests {
     use super::*;
     use crate::description::{DomainDescription, LevelDescription, TopologyDescription};
-    use crate::rule::{SystemKind, WorkerRules, placement_rule, plan_workers};
+    use crate::rule::{SystemKind, placement_rule, plan_workers};
 
     /// A machine of Linux, given: 4 fast cores of capacity 1 and 4 slow of capacity 0.4,
     /// a domain each.
@@ -214,7 +214,7 @@ mod tests {
         let Some(topology) = linux_machine() else {
             panic!("the test machine is a machine");
         };
-        let plan = plan_workers(&topology, 0, &WorkerRules::default());
+        let plan = plan_workers(&topology, 0, &crate::fixture::values::workers::DESIGN_RULES);
         // Under Linux, with capacities known, the rule places on the fast level.
         assert_eq!(
             placement_rule(SystemKind::Linux, &topology),

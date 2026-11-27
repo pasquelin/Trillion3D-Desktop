@@ -22,89 +22,43 @@ use t3dd_command::{
 use t3dd_topology::{EnergyState, ThermalLevel};
 
 use crate::atomics::{AtomicWord, Atomics, CountingWord, Hardware, generation_of, phase_of, word};
+use crate::commands::{JOB_SLOTS_MOST, TaskSettings};
 use crate::participant::{
-    Count, Family, NodeRank, Occupant, Shared, TaskContext, TaskError, copy_cell, notify_shelf,
-    put_cell,
+    Count, Family, NodeRank, Occupant, ReserveRule, Shared, TaskContext, TaskError, copy_cell,
+    notify_shelf, put_cell,
 };
 use crate::queue::{Band, Shelf, TOKEN_GENERATION_MASK, TaskRef, Token};
 
-/// `JOB_SLOTS_PER_PARTICIPANT` (§9, amendment 21 point 15): the places of the jobs in steps,
-/// per possible participant — a job in steps is a piece of parallel work: sixteen per
-/// participant keep each core busy with room to spare...
-pub const JOB_SLOTS_PER_PARTICIPANT: u32 = 16;
-/// ...and at least `JOB_SLOTS_MIN`.
-pub const JOB_SLOTS_MIN: u32 = 256;
-/// The fewest places of the jobs in steps `task.job_slots` may give (§9).
-pub const JOB_SLOTS_LEAST: u32 = 16;
-/// The fewest overruns in a row `task.step_overruns_before_demotion` may give (§9)...
-pub const STEP_OVERRUNS_LEAST: u32 = 1;
-/// ...and the most.
-pub const STEP_OVERRUNS_MOST: u32 = 1_000;
-/// The lowest `task.background.pause_at_thermal` (§9: `warm`, `hot`, `overheat`).
-pub const PAUSE_AT_THERMAL_LEAST: ThermalLevel = ThermalLevel::Warm;
-
-/// The settings of the jobs held to their bounds of §9, a value outside written to the
-/// journal (amendment 24 point 13).
-fn bounded(config: &JobConfig) -> JobConfig {
-    let mut held = bounded_live(config);
-    if let Count::Set(slots) = config.job_slots {
-        let kept = slots.clamp(JOB_SLOTS_LEAST, JOB_SLOTS_MAX);
-        if kept != slots {
-            t3dd_journal::journal!(
-                warn,
-                "task",
-                "task.job_slots = {} is out of {} to {}: {} kept",
-                slots,
-                JOB_SLOTS_LEAST,
-                JOB_SLOTS_MAX,
-                kept
-            );
-        }
-        held.job_slots = Count::Set(kept);
-    }
-    held
-}
-
-/// The settings of the jobs that move while it runs held to their bounds of §9, a value outside
-/// written to the journal (amendment 24 point 14): `task.job_slots`, read at start only, is
-/// left as given.
-fn bounded_live(config: &JobConfig) -> JobConfig {
-    let mut held = *config;
-    let overruns = config.step_overruns_before_demotion;
-    held.step_overruns_before_demotion = overruns.clamp(STEP_OVERRUNS_LEAST, STEP_OVERRUNS_MOST);
-    if held.step_overruns_before_demotion != overruns {
-        t3dd_journal::journal!(
-            warn,
-            "task",
-            "task.step_overruns_before_demotion = {} is out of {} to {}: {} kept",
-            overruns,
-            STEP_OVERRUNS_LEAST,
-            STEP_OVERRUNS_MOST,
-            held.step_overruns_before_demotion
-        );
-    }
-    if config.pause_at_thermal < PAUSE_AT_THERMAL_LEAST {
-        t3dd_journal::journal!(
-            warn,
-            "task",
-            "task.background.pause_at_thermal = {} is below its least level: {} kept",
-            config.pause_at_thermal.name(),
-            PAUSE_AT_THERMAL_LEAST.name()
-        );
-        held.pause_at_thermal = PAUSE_AT_THERMAL_LEAST;
-    }
-    held
-}
-
-/// The most places of each reserve of jobs: the bound of `task.job_slots` and of
-/// `job.max_running`.
-pub const JOB_SLOTS_MAX: u32 = 65_536;
+// The largest table of the jobs the settings admit — the most places of the commands
+// (`job.max_running`), one more per place of participant, the most places of the jobs in
+// steps — holds in the place of a token: a step never names another place.
+const _: () = {
+    let most_commands = t3dd_command::settings::bounds::JOB_MAX_RUNNING_MOST;
+    let (most, frame, service) = (
+        *TaskSettings::MAX_PARTICIPANTS_RANGE.end() as u64,
+        *TaskSettings::FRAME_WORKERS_RANGE.end() as u64,
+        *TaskSettings::SERVICE_WORKERS_RANGE.end() as u64,
+    );
+    // The places of the participants: the most participants, or the workers past them.
+    let workers = if most > frame + service {
+        most
+    } else {
+        frame + service
+    };
+    let participants = workers + *TaskSettings::ATTACHED_PARTICIPANTS_MAX_RANGE.end() as u64;
+    assert!(
+        most_commands as u64 + participants + JOB_SLOTS_MOST as u64
+            <= crate::queue::TOKEN_PLACE_MASK + 1
+    );
+};
 
 /// The settings of the jobs (§9, amendment 21 point 15).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct JobConfig {
     /// `task.job_slots`: the places of the jobs in steps of the engine.
     pub job_slots: Count,
+    /// `task.job_slots.*`: the rule of `Auto`.
+    pub job_slots_rule: ReserveRule,
     /// The places of the jobs of the commands: `job.max_running` of `commandes.md`, which the
     /// facade passes — not a setting of this crate.
     pub command_places: u32,
@@ -114,18 +68,6 @@ pub struct JobConfig {
     pub respect_energy: bool,
     /// `task.background.pause_at_thermal`.
     pub pause_at_thermal: ThermalLevel,
-}
-
-impl Default for JobConfig {
-    fn default() -> Self {
-        Self {
-            job_slots: Count::Auto,
-            command_places: t3dd_command::settings::defaults::JOB_MAX_RUNNING,
-            step_overruns_before_demotion: 3,
-            respect_energy: true,
-            pause_at_thermal: ThermalLevel::Hot,
-        }
-    }
 }
 
 /// A job in steps of the engine (§3.13): each call does a piece and answers `Continue` or
@@ -204,34 +146,42 @@ pub struct JobStatus {
     pub last_overran: Option<&'static str>,
 }
 
-/// A place free.
+/// Fixed (structure): a place free, the state a place starts in.
 const FREE: u64 = 0;
-/// A place whose token is posted, or kept in a list of resumes.
+/// Fixed (structure): a place whose token is posted, or kept in a list of resumes.
 const QUEUED: u64 = 1;
-/// A place whose step runs.
+/// Fixed (structure): a place whose step runs.
 const RUNNING: u64 = 2;
-/// A place paused for energy, in the list of the pauses.
+/// Fixed (structure): a place paused for energy, in the list of the pauses.
 const PAUSED: u64 = 3;
 
-/// The stored value of `priority`.
+/// Fixed (structure): the stored value of the priority `Interactive`.
+const INTERACTIVE_CODE: u8 = 0;
+/// Fixed (structure): the stored value of the priority `Normal`.
+const NORMAL_CODE: u8 = 1;
+/// Fixed (structure): the stored value of the priority `Background`.
+const BACKGROUND_CODE: u8 = 2;
+
+/// The stored value of `priority`: a `match` without a joker, so that a priority added to
+/// the command fails to build here.
 const fn priority_code(priority: JobPriority) -> u8 {
     match priority {
-        JobPriority::Interactive => 0,
-        JobPriority::Normal => 1,
-        JobPriority::Background => 2,
+        JobPriority::Interactive => INTERACTIVE_CODE,
+        JobPriority::Normal => NORMAL_CODE,
+        JobPriority::Background => BACKGROUND_CODE,
     }
 }
 
-/// The priority of a stored value.
+/// The priority of a stored value; `Normal` for a value that is none.
 const fn priority_of(code: u8) -> JobPriority {
     match code {
-        0 => JobPriority::Interactive,
-        2 => JobPriority::Background,
+        INTERACTIVE_CODE => JobPriority::Interactive,
+        BACKGROUND_CODE => JobPriority::Background,
         _ => JobPriority::Normal,
     }
 }
 
-/// Every thermal level, from the coolest.
+/// Fixed (structure): every thermal level, from the coolest.
 const THERMAL_LEVELS: [ThermalLevel; 4] = [
     ThermalLevel::Cool,
     ThermalLevel::Warm,
@@ -259,15 +209,27 @@ pub(crate) fn energy_reading(shared: &Shared) -> (Option<bool>, Option<ThermalLe
     (low_power, thermal_of(table.thermal.load(Ordering::Relaxed)))
 }
 
+/// Fixed (structure): the stored value of an absent thermal fact, below every level.
+const THERMAL_ABSENT: u8 = 0;
+/// Fixed (structure): the stored value of the level `cool`.
+const THERMAL_COOL: u8 = 1;
+/// Fixed (structure): the stored value of the level `warm`.
+const THERMAL_WARM: u8 = 2;
+/// Fixed (structure): the stored value of the level `hot`.
+const THERMAL_HOT: u8 = 3;
+/// Fixed (structure): the stored value of the level `overheat`.
+const THERMAL_OVERHEAT: u8 = 4;
+
 /// The stored value of a thermal level: 0 for an absent fact, then one per level in their
-/// order, so that two stored values compare as their levels do.
+/// order, so that two stored values compare as their levels do. A `match` without a joker:
+/// a level added to the scale fails to build here.
 const fn thermal_code(level: Option<ThermalLevel>) -> u8 {
     match level {
-        None => 0,
-        Some(ThermalLevel::Cool) => 1,
-        Some(ThermalLevel::Warm) => 2,
-        Some(ThermalLevel::Hot) => 3,
-        Some(ThermalLevel::Overheat) => 4,
+        None => THERMAL_ABSENT,
+        Some(ThermalLevel::Cool) => THERMAL_COOL,
+        Some(ThermalLevel::Warm) => THERMAL_WARM,
+        Some(ThermalLevel::Hot) => THERMAL_HOT,
+        Some(ThermalLevel::Overheat) => THERMAL_OVERHEAT,
     }
 }
 
@@ -336,9 +298,45 @@ impl JobPlace {
     }
 }
 
-/// The background shelves that have a list of resumes (amendment 21 point 8): the bands
-/// `Service` and `Deferred`, the shelf of steps, the two shelves of blocking tasks.
-const RESUMED_SHELVES: usize = 5;
+/// Fixed (structure): the place of the list of resumes of the band `Service`.
+const SERVICE_RESUMES: usize = 0;
+/// Fixed (structure): the place of the list of resumes of the band `Deferred`.
+const DEFERRED_RESUMES: usize = 1;
+/// Fixed (structure): the place of the list of resumes of the shelf of steps.
+const STEP_RESUMES: usize = 2;
+/// Fixed (structure): the place of the list of resumes of the blocking tasks of service.
+const BLOCKING_RESUMES: usize = 3;
+/// Fixed (structure): the place of the list of resumes of the deferred blocking tasks.
+const DEFERRED_BLOCKING_RESUMES: usize = 4;
+
+/// Fixed (structure): the places of the lists of resumes, one per background shelf that has
+/// one (amendment 21
+/// point 8): the bands `Service` and `Deferred`, the shelf of steps, the two shelves of
+/// blocking tasks.
+const RESUME_PLACES: [usize; 5] = [
+    SERVICE_RESUMES,
+    DEFERRED_RESUMES,
+    STEP_RESUMES,
+    BLOCKING_RESUMES,
+    DEFERRED_BLOCKING_RESUMES,
+];
+
+/// The background shelves that have a list of resumes: one per place, each place below
+/// their count and no two shelves on one place (checked when this compiles).
+const RESUMED_SHELVES: usize = {
+    let count = RESUME_PLACES.len();
+    let mut at = 0;
+    while at < count {
+        assert!(RESUME_PLACES[at] < count);
+        let mut other = at + 1;
+        while other < count {
+            assert!(RESUME_PLACES[at] != RESUME_PLACES[other]);
+            other += 1;
+        }
+        at += 1;
+    }
+    count
+};
 
 /// The place of the list of resumes of `shelf`, for a background shelf: a shelf of a frame
 /// has none, and costs one comparison here.
@@ -346,11 +344,11 @@ const RESUMED_SHELVES: usize = 5;
 fn resume_index(shelf: Shelf) -> Option<usize> {
     match shelf {
         Shelf::Band(Band::Urgent | Band::Frame) => None,
-        Shelf::Band(Band::Service) => Some(0),
-        Shelf::Band(Band::Deferred) => Some(1),
-        Shelf::DeferredForFrame => Some(2),
-        Shelf::Blocking(Band::Deferred) => Some(4),
-        Shelf::Blocking(_) => Some(3),
+        Shelf::Band(Band::Service) => Some(SERVICE_RESUMES),
+        Shelf::Band(Band::Deferred) => Some(DEFERRED_RESUMES),
+        Shelf::DeferredForFrame => Some(STEP_RESUMES),
+        Shelf::Blocking(Band::Deferred) => Some(DEFERRED_BLOCKING_RESUMES),
+        Shelf::Blocking(_) => Some(BLOCKING_RESUMES),
     }
 }
 
@@ -650,26 +648,23 @@ fn free_places(range: core::ops::Range<u32>) -> BoundedQueue<u32> {
 }
 
 impl JobTable {
-    /// The reserves of `config`, for `participants` possible participants and `lanes` lanes.
-    /// Off the frame: at start.
-    pub(crate) fn new(config: &JobConfig, participants: usize, lanes: u32) -> Self {
-        let config = &bounded(config);
+    /// The reserves of `config`, for `participants` places of participants, `reserved`
+    /// participants counted by the reserves (`reserve_participants`, the count the registry
+    /// reads too) and `lanes` lanes: its values within the bounds of their declarations,
+    /// which `Scheduler::start` checked first. Off the frame: at start.
+    pub(crate) fn new(config: &JobConfig, participants: usize, reserved: u32, lanes: u32) -> Self {
         let participants = u32::try_from(participants).unwrap_or(u32::MAX);
         let stepped = match config.job_slots {
-            Count::Auto => participants
-                .saturating_mul(JOB_SLOTS_PER_PARTICIPANT)
-                .max(JOB_SLOTS_MIN),
-            // Held to its bounds by `bounded`.
+            Count::Auto => config
+                .job_slots_rule
+                .places_within(reserved, TaskSettings::JOB_SLOTS_RANGE),
             Count::Set(slots) => slots,
-        }
-        .min(JOB_SLOTS_MAX);
+        };
         // A job of a command that ends, or is parked, gives its place back to the registry
         // before the place of this reserve: each participant that may play a step at once
-        // holds one more (amendment 23 point 1).
-        let command = config
-            .command_places
-            .clamp(1, JOB_SLOTS_MAX)
-            .saturating_add(participants);
+        // holds one more (amendment 23 point 1). `job.max_running`, which `t3dd_command`
+        // declares, was checked within its bounds at start.
+        let command = config.command_places.saturating_add(participants);
         let total = command.saturating_add(stepped);
         Self {
             places: (0..total).map(|_| CacheAligned(JobPlace::new())).collect(),
@@ -695,9 +690,8 @@ impl JobTable {
         }
     }
 
-    /// The settings that move while it runs (`Scheduler::apply`).
+    /// The settings that move while it runs (`Scheduler::apply`, which checked them first).
     pub(crate) fn apply(shared: &Shared, config: &JobConfig) {
-        let config = &bounded_live(config);
         let table = &shared.jobs;
         table
             .respect_energy
@@ -777,8 +771,12 @@ impl JobTable {
     }
 }
 
-/// A thousandth of the whole, the progress of a job done.
-const PERMILLE_DONE: f32 = 1000.0;
+/// The thousandths of the whole a job done has progressed by: `t3dd_base::PERMILLE` as a
+/// real, which holds it exactly (checked when this compiles).
+const PERMILLE_DONE: f32 = {
+    assert!(t3dd_base::PERMILLE < 1 << f32::MANTISSA_DIGITS);
+    t3dd_base::PERMILLE as f32
+};
 
 /// Whether the energy asks the jobs of priority `Background` to pause, by the facts and the
 /// settings: an absent fact pauses nothing.
@@ -798,9 +796,9 @@ fn hot(table: &JobTable) -> bool {
     thermal != 0 && thermal >= table.pause_at_thermal.load(Ordering::Relaxed)
 }
 
-/// The fact `power.low_power_mode` on.
+/// Fixed (structure): the fact `power.low_power_mode` on.
 const LOW_POWER_ON: u8 = 2;
-/// The fact `power.low_power_mode` off.
+/// Fixed (structure): the fact `power.low_power_mode` off.
 const LOW_POWER_OFF: u8 = 1;
 
 /// Computes the flag of the pause again; lowered, every place paused is resumed.
@@ -999,10 +997,11 @@ fn end(shared: &Shared, place: u32, cancelled: bool) {
 }
 
 /// Counts a step of `name` that ran `spent`, against the budget of a step: whether it
-/// overran.
+/// overran. A budget of zero is none: the period of the image is unknown (amendment 26
+/// point 9).
 fn count_step(shared: &Shared, name: &'static str, spent: NanoDuration) -> bool {
     let budget = NanoDuration(shared.tunables.step_budget_ns.load(Ordering::Relaxed));
-    if spent <= budget {
+    if budget.0 == 0 || spent <= budget {
         return false;
     }
     let table = &shared.jobs;
@@ -1535,50 +1534,8 @@ mod tests {
 
 #[cfg(test)]
 mod bound_tests {
-    use t3dd_topology::ThermalLevel;
-
-    use super::{
-        JOB_SLOTS_LEAST, JOB_SLOTS_MAX, JobConfig, PAUSE_AT_THERMAL_LEAST, STEP_OVERRUNS_LEAST,
-        STEP_OVERRUNS_MOST, bounded, refusal,
-    };
-    use crate::participant::{Count, TaskError};
-
-    #[test]
-    fn the_settings_of_the_jobs_are_held_to_their_bounds() {
-        let held = |config: JobConfig| bounded(&config);
-        let base = JobConfig::default();
-        let slots = |slots| JobConfig {
-            job_slots: Count::Set(slots),
-            ..base
-        };
-        assert_eq!(held(slots(1)).job_slots, Count::Set(JOB_SLOTS_LEAST));
-        assert_eq!(held(slots(u32::MAX)).job_slots, Count::Set(JOB_SLOTS_MAX));
-        assert_eq!(held(slots(64)).job_slots, Count::Set(64));
-        let overruns = |row| JobConfig {
-            step_overruns_before_demotion: row,
-            ..base
-        };
-        assert_eq!(
-            held(overruns(0)).step_overruns_before_demotion,
-            STEP_OVERRUNS_LEAST
-        );
-        assert_eq!(
-            held(overruns(5_000)).step_overruns_before_demotion,
-            STEP_OVERRUNS_MOST
-        );
-        let thermal = |level| JobConfig {
-            pause_at_thermal: level,
-            ..base
-        };
-        assert_eq!(
-            held(thermal(ThermalLevel::Cool)).pause_at_thermal,
-            PAUSE_AT_THERMAL_LEAST
-        );
-        assert_eq!(
-            held(thermal(ThermalLevel::Overheat)).pause_at_thermal,
-            ThermalLevel::Overheat
-        );
-    }
+    use super::refusal;
+    use crate::participant::TaskError;
 
     #[test]
     fn a_refused_job_says_its_cause() {
@@ -1594,7 +1551,26 @@ mod bound_tests {
 mod energy_tests {
     use t3dd_topology::ThermalLevel;
 
-    use super::{THERMAL_LEVELS, thermal_code, thermal_of};
+    use super::{THERMAL_LEVELS, priority_code, priority_of, thermal_code, thermal_of};
+
+    /// Each priority comes back from its stored value, and two priorities never share one
+    /// (amendment 26 point 19 (g)).
+    #[test]
+    fn every_priority_comes_back_from_its_value() {
+        use t3dd_command::JobPriority;
+
+        let all = [
+            JobPriority::Interactive,
+            JobPriority::Normal,
+            JobPriority::Background,
+        ];
+        for priority in all {
+            assert_eq!(priority_of(priority_code(priority)), priority);
+        }
+        let mut codes = all.map(priority_code);
+        codes.sort_unstable();
+        assert!(codes.windows(2).all(|pair| pair[0] != pair[1]), "{codes:?}");
+    }
 
     /// Each thermal level comes back from its stored value, in their order, and the value of
     /// an absent fact is none.

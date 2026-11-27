@@ -984,8 +984,7 @@ impl SettingsRegistry {
                 // (`check_command_line`).
                 EntryValue::Value(value) => {
                     let mut value = value.clone();
-                    self.check_value(key, Ctx::Common, &mut value, false)
-                        .map_err(refused)?;
+                    self.check_value(key, &mut value, false).map_err(refused)?;
                     EntryValue::Value(value)
                 }
             };
@@ -1072,7 +1071,7 @@ impl SettingsRegistry {
         else {
             return Ok(());
         };
-        self.check_value(key, Ctx::Common, &mut value, true)
+        self.check_value(key, &mut value, true)
             .map_err(|refusal| SettingsError::CommandLine {
                 argument,
                 refusal,

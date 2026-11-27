@@ -11,31 +11,6 @@ use crate::gate::{CallRequest, CallTicket, RecordedStamp};
 use crate::ids::{AuthorKind, CallOrigin, SourceId};
 use crate::play::DateTarget;
 
-fn moved(
-    registry: &Registry,
-    source: &mut CallSource,
-    dx: i32,
-) -> Result<(), Box<dyn std::error::Error>> {
-    match registry.call(
-        source,
-        CallRequest::json("demo.move", &format!("{{\"dx\":{dx}}}")),
-    ) {
-        CallTicket::Queued(_) => Ok(()),
-        CallTicket::Ready(envelope) => Err(format!("{envelope:?}").into()),
-    }
-}
-
-/// An agent's source linked through the tool, every class granted.
-fn linked_agent(number: u32) -> CallSource {
-    CallSource::new(
-        number,
-        CallOrigin::Link,
-        Grants::NONE.grant_all(),
-        (AuthorKind::Agent, 1),
-        false,
-    )
-}
-
 #[test]
 fn play_stamp_set_by_gate() -> Outcome {
     let registry = registry()?;

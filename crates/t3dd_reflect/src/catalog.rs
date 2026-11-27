@@ -24,7 +24,8 @@ use crate::desc::{
 use crate::shape::Fnv;
 use crate::texts::EditorDisplay;
 
-/// The version of the form of the catalog, written in it and mixed into its fingerprint.
+/// Fixed (format): the version of the form of the catalog, written in it and mixed into its
+/// fingerprint.
 pub const CATALOG_FORMAT: u32 = 1;
 
 /// The fingerprint of a catalog, built type after type in the order of the catalog (by

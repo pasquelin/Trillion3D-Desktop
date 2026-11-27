@@ -50,15 +50,12 @@ pub use pin::{
     PinRefusal, WorkerPlacement, pin_current_thread, place_current_thread, worker_placement,
 };
 pub use probe::{
-    CALIBRATION_RUNS, LevelRatioOrigin, PROBE_PIECES, ProbeBlocked, ProbeClock, ProbeLength,
-    ProbeLengthRule, ProbeReference, ProbeRun, ProbeVerdict, calibrate_probe_length,
-    level_ratio_by_rule, level_ratio_rule, probe_threshold, release_factor_rule, run_probe_loop,
-    throttle_factor_rule,
+    LevelRatioOrigin, PROBE_PIECES, PROBE_PIECES_DEFAULT, PROBE_PIECES_LEAST, PROBE_PIECES_MOST,
+    ProbeBlocked, ProbeClock, ProbeLength, ProbeLengthRule, ProbeReference, ProbeRun, ProbeVerdict,
+    calibrate_probe_length, level_ratio_by_rule, level_ratio_rule, probe_threshold,
+    release_factor_rule, run_probe_loop, throttle_factor_rule,
 };
-pub use rule::{
-    BLOCKING_SHARE, COUNT_HARDWARE_THREADS, FAST_LEVEL_MIN_CAPACITY, FRAME_MIN_SHARE, Placement,
-    SERVICE_MIN_SHARE, Share, SystemKind, WorkerPlan, WorkerRules, placement_rule, plan_workers,
-};
+pub use rule::{Placement, SystemKind, WorkerPlan, WorkerRules, placement_rule, plan_workers};
 pub use topology::{
     CacheDomain, CoreLevel, CpuTopology, Reread, TopologyReader, TopologySource, read_topology,
 };

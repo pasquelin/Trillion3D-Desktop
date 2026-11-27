@@ -10,25 +10,32 @@
 //! itself (amendment 5 point 6): the facade passes it an author's value, never the value of a
 //! rule, through `TaskSettingSets::apply_to`.
 
-use t3dd_base::{HostKind, NanoDuration};
+use core::ops::RangeInclusive;
+
+use t3dd_base::noise::{NOISE_IQRS, NoiseRule, ONE_STEP_FACTOR};
+use t3dd_base::{HostKind, KIB, MIB, NS_PER_MS, NanoDuration};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
     CombinationError, FactView, SettingSetValue, SettingType, SettingValue, Settings,
     SettingsBuilder, SettingsError,
 };
 use t3dd_topology::{
-    CpuTopology, FAST_LEVEL_MIN_CAPACITY, LevelDescription, LevelLabel, Placement, SystemKind,
-    ThermalLevel, ThreadClass, TopologyDescription, WorkerPlan, WorkerRules, level_ratio_rule,
-    placement_rule, plan_workers, release_factor_rule, throttle_factor_rule,
+    CpuTopology, LevelDescription, LevelLabel, Placement, SystemKind, ThermalLevel, ThreadClass,
+    TopologyDescription, WorkerPlan, WorkerRules, level_ratio_rule, placement_rule, plan_workers,
+    release_factor_rule, throttle_factor_rule,
 };
 
-use crate::graph::{MOST_GRAPHS, PanicPolicy};
-use crate::job::{JOB_SLOTS_MIN, JOB_SLOTS_PER_PARTICIPANT};
+use crate::graph::{GraphConfig, MOST_GRAPHS, PanicPolicy};
+use crate::job::JobConfig;
+use crate::lane::LaneConfig;
 use crate::participant::{
-    Choice, Count, DEFAULT_FACTOR_MARGIN, DEFAULT_REREAD_INTERVAL_MS, FIXED_TASKS_MIN,
-    FIXED_TASKS_PER_PARTICIPANT, FrameHelpsBackground, GLOBAL_SLOTS_MIN,
-    GLOBAL_SLOTS_PER_PARTICIPANT, ProbeValue, SchedulerConfig, WakePolicy, probe_age_rule_ms,
+    Choice, Count, FrameHelpsBackground, ProbeValue, ReserveRule, SchedulerConfig, ThrottleConfig,
+    WakePolicy, probe_age_rule_ms,
 };
+use crate::sleep::{
+    SPIN_CLOCK_READ_EVERY_DEFAULT, SPIN_CLOCK_READ_EVERY_LEAST, SPIN_CLOCK_READ_EVERY_MOST,
+};
+use crate::timer::TimerConfig;
 
 /// The module that declares the settings `task.*`: the foundation's domain `task`.
 pub const TASK_MODULE: t3dd_base::ModuleName = t3dd_base::ModuleName("task");
@@ -91,8 +98,65 @@ fn topology_of_facts(view: &FactView<'_>) -> Option<CpuTopology> {
     CpuTopology::from_description(&description).ok()
 }
 
-/// What the rule of §3.3 gives on the facts; on a machine that tells nothing, the least
-/// machine: one level of one unit.
+/// The real setting `name` a rule reads, or its declared default when the view does not
+/// give it (a test of a rule on facts alone).
+fn real_setting(view: &FactView<'_>, name: &str, default: f64) -> f64 {
+    view.setting(name)
+        .and_then(SettingValue::as_float)
+        .unwrap_or(default)
+}
+
+/// The whole setting `name` a rule reads, or its declared default.
+fn whole_setting(view: &FactView<'_>, name: &str, default: u32) -> u32 {
+    resolved_count(view, name).unwrap_or(default)
+}
+
+/// The values of the rule of §3.3 (`task.rule.*`) that `value` gives by the name of each
+/// setting, each its declared default where `value` gives none: the one reading of the five,
+/// from a view (`rules_of`) or from a registry (`rules_in`).
+fn rules_by<'a>(value: impl Fn(&str) -> Option<&'a SettingValue>) -> WorkerRules {
+    type R = TaskRuleSettings;
+    let named =
+        |setting: t3dd_settings::SettingRef| setting.decl().and_then(|decl| value(decl.name));
+    let real = |setting, default| {
+        named(setting)
+            .and_then(SettingValue::as_float)
+            .unwrap_or(default)
+    };
+    WorkerRules {
+        frame_min_share: real(R::FRAME_MIN_SHARE, R::FRAME_MIN_SHARE_DEFAULT),
+        service_min_share: real(R::SERVICE_MIN_SHARE, R::SERVICE_MIN_SHARE_DEFAULT),
+        fast_level_min_capacity: real(
+            R::FAST_LEVEL_MIN_CAPACITY,
+            R::FAST_LEVEL_MIN_CAPACITY_DEFAULT,
+        ),
+        blocking_share: real(R::BLOCKING_SHARE, R::BLOCKING_SHARE_DEFAULT),
+        count_hardware_threads: named(R::COUNT_HARDWARE_THREADS)
+            .and_then(SettingValue::as_bool)
+            .unwrap_or(R::COUNT_HARDWARE_THREADS_DEFAULT),
+    }
+}
+
+/// The values of the rule of §3.3 the view gives (`task.rule.*`), each its declared default
+/// when the view does not give it.
+fn rules_of(view: &FactView<'_>) -> WorkerRules {
+    rules_by(move |name| view.setting(name))
+}
+
+/// The values of the rule of §3.3 the registry `registry` resolved (`task.rule.*`), each its
+/// declared default where the registry has none: what `task.topology.simulate` plays without
+/// a scheduler published.
+pub(crate) fn rules_in(registry: &t3dd_settings::SettingsRegistry) -> WorkerRules {
+    rules_by(move |name| {
+        let t3dd_settings::Lookup::Found { key, .. } = registry.decl_index().lookup(name) else {
+            return None;
+        };
+        registry.effective(key, t3dd_settings::Address::Common)
+    })
+}
+
+/// What the rule of §3.3 gives on the facts, with the values of the rule the view gives; on
+/// a machine that tells nothing, the least machine: one level of one unit.
 fn plan_of_facts(view: &FactView<'_>) -> WorkerPlan {
     let occupying = view
         .unsigned(OCCUPIED_UNITS)
@@ -100,7 +164,7 @@ fn plan_of_facts(view: &FactView<'_>) -> WorkerPlan {
         .unwrap_or(0);
     let topology = topology_of_facts(view).or_else(least_machine);
     match topology {
-        Some(topology) => plan_workers(&topology, occupying, &WorkerRules::default()),
+        Some(topology) => plan_workers(&topology, occupying, &rules_of(view)),
         None => least_plan(),
     }
 }
@@ -115,15 +179,16 @@ fn least_machine() -> Option<CpuTopology> {
     .ok()
 }
 
-/// The cores of the least machine, as `LevelDescription::cores` takes them: one.
+/// Fixed (structure): the cores of the least machine, as `LevelDescription::cores` takes
+/// them: one, the fewest a machine has.
 const LEAST_MACHINE_CORES: u16 = 1;
 
-/// The units of the least machine: its cores, of one thread each.
+/// Fixed (structure): the units of the least machine: its cores, of one thread each.
 const LEAST_MACHINE_UNITS: u32 = LEAST_MACHINE_CORES as u32;
 
-/// The workers of each family, and the blocking tasks at once, that the rule of §3.3 gives
-/// on the least machine: one of each, the frame worker and the service worker sharing the
-/// unit.
+/// Fixed (structure): the workers of each family, and the blocking tasks at once, that the
+/// rule of §3.3 gives on the least machine: one of each, the frame worker and the service
+/// worker sharing the unit.
 const LEAST_MACHINE_WORKERS: u32 = 1;
 
 /// The plan of the least machine, written out for the one case where even its description
@@ -175,46 +240,217 @@ fn system_of(view: &FactView<'_>) -> SystemKind {
     }
 }
 
-/// `task.frame_workers`: `f` of §3.3.
+/// `task.frame_workers`: `f` of §3.3, within the range of the setting and beside the service
+/// workers retained, written or of the rule.
 fn frame_workers_rule(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(u64::from(plan_of_facts(view).frame))
+    let plan = plan_of_facts(view);
+    let service = service_retained(view, || &plan);
+    SettingValue::Unsigned(u64::from(frame_workers_within(plan.frame, service)))
+}
+
+/// The service workers retained: the count the view gives, written or derived, or else the
+/// rule on the plan `plan` gives, asked only then.
+fn service_retained<'p>(view: &FactView<'_>, plan: impl FnOnce() -> &'p WorkerPlan) -> u32 {
+    resolved_count(view, "task.service_workers")
+        .unwrap_or_else(|| service_workers_within(plan().service))
+}
+
+/// The value of the count `name` the view gives, written or derived; `None` where the view
+/// gives none, and the rule then plays its own.
+fn resolved_count(view: &FactView<'_>, name: &str) -> Option<u32> {
+    view.setting(name)
+        .and_then(SettingValue::as_unsigned)
+        .and_then(|count| u32::try_from(count).ok())
+}
+
+/// The frame workers the rule of §3.3 gives, `frame`, within the range of `task.frame_workers`
+/// (amendment 26 point 19 (c)), and within the most places of participant less `service`, the
+/// service workers retained — the author's or the rule's (`service_workers_within`): past the
+/// most places, the frame family yields and the service keeps its count, so that the frame
+/// workers derived always hold beside the service within the places, and a service count
+/// written alone is taken; while the two hold within the places, nothing is taken (point
+/// 22 (g)). A service written with a `task.max_participants` or a `task.frame_workers` written
+/// in disagreement is refused, as two values written in disagreement are.
+/// The service does not yield to frame workers written (each rule would read the other, a
+/// cycle): frame workers written past the most places less the service retained are refused,
+/// the three keys named (`workers_valid`). What the registry shows and what the scheduler
+/// resolves, by this one function.
+pub(crate) fn frame_workers_within(frame: u32, service: u32) -> u32 {
+    let range = TaskSettings::FRAME_WORKERS_RANGE;
+    let beside = TaskSettings::MAX_PARTICIPANTS_RANGE
+        .end()
+        .saturating_sub(service);
+    frame.clamp(
+        *range.start(),
+        (*range.end()).min(beside).max(*range.start()),
+    )
 }
 
 /// `task.service_workers`: `s` of §3.3.
 fn service_workers_rule(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(u64::from(plan_of_facts(view).service))
+    SettingValue::Unsigned(u64::from(service_workers_within(
+        plan_of_facts(view).service,
+    )))
 }
 
-/// `task.service.max_blocking`: max(1, ⌊s × `BLOCKING_SHARE`⌋).
+/// The service workers the rule of §3.3 gives, `service`, within the range of
+/// `task.service_workers`: the registry and the scheduler read it here (amendment 26
+/// point 22 (a)).
+pub(crate) fn service_workers_within(service: u32) -> u32 {
+    let range = TaskSettings::SERVICE_WORKERS_RANGE;
+    service.clamp(*range.start(), *range.end())
+}
+
+/// The blocking tasks the rule of §3.3 gives, `blocking`, within the range of
+/// `task.service.max_blocking`: the registry and the scheduler read it here (amendment 26
+/// point 22 (a)).
+pub(crate) fn blocking_within(blocking: u32) -> u32 {
+    let range = TaskServiceSettings::MAX_BLOCKING_RANGE;
+    blocking.clamp(*range.start(), *range.end())
+}
+
+/// `task.service.max_blocking`: max(1, ⌊s × `task.rule.blocking_share`⌋), the floor of the
+/// rule kept by `plan_workers` itself.
 fn blocking_rule(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(u64::from(plan_of_facts(view).blocking.max(1)))
+    SettingValue::Unsigned(u64::from(blocking_within(plan_of_facts(view).blocking)))
 }
 
-/// `task.max_participants`: the sum of the most units of the levels.
+/// `task.max_participants`: the participants possible, the sum of the most units of the
+/// levels, and at least one more than the frame workers resolved — the author's or the
+/// rule's —, the range of `task.frame_workers` (amendment 26 point 19 (d)), and the workers of
+/// the two families (point 22 (g)). The plan of the workers, which allocates, is made once at
+/// most, and only for a count the view does not give.
 fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(u64::from(participants_possible(view)))
+    let plan = core::cell::OnceCell::new();
+    let plan = || plan.get_or_init(|| plan_of_facts(view));
+    let service = service_retained(view, plan);
+    let frame = resolved_count(view, "task.frame_workers")
+        .unwrap_or_else(|| frame_workers_within(plan().frame, service));
+    SettingValue::Unsigned(u64::from(participants_within(
+        participants_possible(view),
+        frame,
+        service,
+    )))
 }
 
-/// `per` places per participant possible, at least `least`.
-fn per_participant(view: &FactView<'_>, per: u32, least: u32) -> SettingValue {
-    SettingValue::Unsigned(u64::from(
-        participants_possible(view).saturating_mul(per).max(least),
-    ))
+/// The participants the rule of `task.max_participants` gives for `units` units possible,
+/// `frame` frame workers and `service` service workers resolved: the largest of the units,
+/// of one more than the frame workers (`frame_workers_valid`) and of the workers of the two
+/// families (`workers_valid`), within the range of the setting: a value derived is never
+/// refused by either. The registry and the scheduler read it here.
+pub(crate) fn participants_within(units: u32, frame: u32, service: u32) -> u32 {
+    let range = TaskSettings::MAX_PARTICIPANTS_RANGE;
+    units
+        .max(frame.saturating_add(1))
+        .max(frame.saturating_add(service))
+        .clamp(*range.start(), *range.end())
 }
 
-/// `task.global_queue_slots` and `task.boxed_task_slots` (amendment 5 point 3).
+/// The rule of a reserve the view gives, its settings named `per_participant` and `least`,
+/// each its declared default (`default`) when the view does not give it.
+fn reserve_of(
+    view: &FactView<'_>,
+    per_participant: &str,
+    least: &str,
+    default: ReserveRule,
+) -> ReserveRule {
+    ReserveRule {
+        per_participant: whole_setting(view, per_participant, default.per_participant),
+        least: whole_setting(view, least, default.least),
+    }
+}
+
+/// The participants the reserves count: `task.max_participants` resolved and
+/// `task.attached_participants_max`, the count of the scheduler (amendment 26 point 20 (b)).
+/// The registry and the scheduler read it here.
+pub(crate) fn reserve_participants(max_participants: u32, attached: u32) -> u32 {
+    max_participants.saturating_add(attached)
+}
+
+/// The participants a rule of a reserve reads besides its own settings.
+const MAX_PARTICIPANTS: &str = "task.max_participants";
+/// The attached threads a rule of a reserve reads besides its own settings.
+const ATTACHED_PARTICIPANTS_MAX: &str = "task.attached_participants_max";
+
+/// The participants the reserves count, as the view gives them: `task.max_participants` and
+/// `task.attached_participants_max` resolved. Where the view has no setting (a view of facts
+/// alone, in a test), the fewest participants and the default of the attached threads: the
+/// registry always gives both.
+fn reserved_of(view: &FactView<'_>) -> u32 {
+    reserve_participants(
+        whole_setting(
+            view,
+            MAX_PARTICIPANTS,
+            *TaskSettings::MAX_PARTICIPANTS_RANGE.start(),
+        ),
+        whole_setting(
+            view,
+            ATTACHED_PARTICIPANTS_MAX,
+            TaskSettings::ATTACHED_PARTICIPANTS_MAX_DEFAULT,
+        ),
+    )
+}
+
+/// The places a reserve of `rule` holds: its places per participant the reserves count
+/// (`reserved_of`), at least its least, within `range`, the range of the setting it stands
+/// for.
+fn per_participant(
+    view: &FactView<'_>,
+    rule: ReserveRule,
+    range: RangeInclusive<u32>,
+) -> SettingValue {
+    SettingValue::Unsigned(u64::from(rule.places_within(reserved_of(view), range)))
+}
+
+/// The rule of `task.global_queue_slots` and of `task.boxed_task_slots`
+/// (`task.global_queue_slots.*`, amendment 5 point 3).
+fn global_rule_of(view: &FactView<'_>) -> ReserveRule {
+    reserve_of(
+        view,
+        "task.global_queue_slots.per_participant",
+        "task.global_queue_slots.least",
+        TaskGlobalQueueSlotsSettings::default().rule(),
+    )
+}
+
+/// `task.global_queue_slots`.
 fn global_queue_rule(view: &FactView<'_>) -> SettingValue {
-    per_participant(view, GLOBAL_SLOTS_PER_PARTICIPANT, GLOBAL_SLOTS_MIN)
+    per_participant(
+        view,
+        global_rule_of(view),
+        TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE,
+    )
+}
+
+/// `task.boxed_task_slots`: the rule of the global queues, within its own range.
+fn boxed_slots_rule(view: &FactView<'_>) -> SettingValue {
+    per_participant(
+        view,
+        global_rule_of(view),
+        TaskSettings::BOXED_TASK_SLOTS_RANGE,
+    )
 }
 
 /// `task.fixed_task_slots`.
 fn fixed_slots_rule(view: &FactView<'_>) -> SettingValue {
-    per_participant(view, FIXED_TASKS_PER_PARTICIPANT, FIXED_TASKS_MIN)
+    let rule = reserve_of(
+        view,
+        "task.fixed_task_slots.per_participant",
+        "task.fixed_task_slots.least",
+        TaskFixedTaskSlotsSettings::default().rule(),
+    );
+    per_participant(view, rule, TaskSettings::FIXED_TASK_SLOTS_RANGE)
 }
 
 /// `task.job_slots` (amendment 21 point 15).
 fn job_slots_rule(view: &FactView<'_>) -> SettingValue {
-    per_participant(view, JOB_SLOTS_PER_PARTICIPANT, JOB_SLOTS_MIN)
+    let rule = reserve_of(
+        view,
+        "task.job_slots.per_participant",
+        "task.job_slots.least",
+        TaskJobSlotsSettings::default().rule(),
+    );
+    per_participant(view, rule, TaskSettings::JOB_SLOTS_RANGE)
 }
 
 /// The class of the service family on `system` with `levels` levels in use (`service_class_rule`,
@@ -236,9 +472,10 @@ fn service_class_setting_rule(view: &FactView<'_>) -> SettingValue {
 }
 
 /// Whether the service family steals in the bands of a frame on `topology`: its cores are
-/// fast — one level, or levels of known capacity all near the fastest. One rule for the
-/// setting and for the scheduler.
-pub(crate) fn service_helps_on(topology: &CpuTopology) -> bool {
+/// fast — one level, or levels of known capacity all at least `fast_level_min_capacity` of
+/// the fastest (`task.rule.fast_level_min_capacity`). One rule for the setting and for the
+/// scheduler.
+pub(crate) fn service_helps_on(topology: &CpuTopology, fast_level_min_capacity: f64) -> bool {
     topology.levels_in_use() <= 1
         || topology
             .levels()
@@ -247,15 +484,16 @@ pub(crate) fn service_helps_on(topology: &CpuTopology) -> bool {
             .all(|level| {
                 level
                     .capacity
-                    .is_some_and(|capacity| capacity >= FAST_LEVEL_MIN_CAPACITY)
+                    .is_some_and(|capacity| f64::from(capacity) >= fast_level_min_capacity)
             })
 }
 
 /// `task.service_helps_frame`: `steal` where the cores of the service are fast; the facts
 /// carry no capacity yet, so several levels give `never`.
 fn service_helps_rule(view: &FactView<'_>) -> SettingValue {
+    let least = rules_of(view).fast_level_min_capacity;
     let helps = topology_of_facts(view).map_or(levels_in_use(view) <= 1, |topology| {
-        service_helps_on(&topology)
+        service_helps_on(&topology, least)
     });
     if helps {
         ServiceHelps::Steal.to_value()
@@ -276,7 +514,7 @@ fn pin_rule(view: &FactView<'_>) -> SettingValue {
 /// wakes: 0 with slower levels (one sleeps at once there), 1 otherwise (§3.25 point 4). One
 /// rule for the setting and for the scheduler.
 pub(crate) fn service_spin_ratio(levels: u32) -> f64 {
-    if levels >= 2 { 0.0 } else { 1.0 }
+    if levels > 1 { 0.0 } else { 1.0 }
 }
 
 /// `task.spin_before_sleep_ratio.service`.
@@ -314,10 +552,11 @@ fn level_ratio_setting_rule(view: &FactView<'_>) -> SettingValue {
 /// when the ratio is.
 fn slowdown_factor_rule(view: &FactView<'_>) -> SettingValue {
     let ratio = view.setting(LEVEL_RATIO).and_then(SettingValue::as_float);
-    let margin = view
-        .setting(FACTOR_MARGIN)
-        .and_then(SettingValue::as_float)
-        .unwrap_or(DEFAULT_FACTOR_MARGIN);
+    let margin = real_setting(
+        view,
+        FACTOR_MARGIN,
+        TaskThrottleSettings::FACTOR_MARGIN_DEFAULT,
+    );
     optional_float(throttle_factor_rule(ratio, margin))
 }
 
@@ -329,14 +568,21 @@ fn release_factor_setting_rule(view: &FactView<'_>) -> SettingValue {
     optional_float(release_factor_rule(factor))
 }
 
-/// `task.throttle.max_probe_age_ms`: ten intervals of rereading, within the bounds of the
-/// setting — what the scheduler applies (`ThrottleConfig::probe_age_limit`).
+/// `task.throttle.max_probe_age_ms`: `task.throttle.max_probe_age_intervals` intervals of
+/// rereading, within the bounds of the setting — what the scheduler applies
+/// (`ThrottleConfig::probe_age_limit`).
 fn probe_age_rule(view: &FactView<'_>) -> SettingValue {
-    let interval = view
-        .setting(REREAD_INTERVAL)
-        .and_then(SettingValue::as_unsigned)
-        .unwrap_or(u64::from(DEFAULT_REREAD_INTERVAL_MS));
-    SettingValue::Unsigned(probe_age_rule_ms(interval))
+    let interval = whole_setting(
+        view,
+        REREAD_INTERVAL,
+        TaskTopologySettings::REREAD_INTERVAL_MS_DEFAULT,
+    );
+    let intervals = whole_setting(
+        view,
+        "task.throttle.max_probe_age_intervals",
+        TaskThrottleSettings::MAX_PROBE_AGE_INTERVALS_DEFAULT,
+    );
+    SettingValue::Unsigned(probe_age_rule_ms(u64::from(interval), intervals))
 }
 
 /// A value of the probe as the author left it: to the rule when not authored, or its number,
@@ -503,6 +749,16 @@ pub enum AutoOff {
     Off,
 }
 
+impl AutoOff {
+    /// The choice of the scheduler it gives: the configuration and its check read it here.
+    pub(crate) fn choice(self) -> Choice {
+        match self {
+            Self::Auto => Choice::Auto,
+            Self::Off => Choice::Off,
+        }
+    }
+}
+
 /// A rule the scheduler applies, or forced (`task.steal.domain_first`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, t3dd_settings::SettingChoice, Reflect)]
 #[reflect(name = "task.auto_on_off_choice")]
@@ -557,6 +813,16 @@ pub enum AudioFallback {
     Critical,
     /// A fixed real-time priority: the author's choice only.
     FixedRealtime,
+}
+
+impl AudioFallback {
+    /// The class of the choice: the configuration and its check read it here.
+    pub(crate) fn class(self) -> ThreadClass {
+        match self {
+            Self::Critical => ThreadClass::Critical,
+            Self::FixedRealtime => ThreadClass::FixedRealtime,
+        }
+    }
 }
 
 /// What a panic in a system does (`task.panic.on_system`).
@@ -625,19 +891,20 @@ impl EditorClass {
 pub struct TaskSettings {
     /// The workers of the frame family; 0: the calling thread alone.
     #[reflect(range(0..=4095), unit = "count(workers)")]
-    #[setting(default = derived(frame_workers_rule, reads = ["cpu.levels", "cpu.allowed_units", "cpu.quota", "cpu.occupied_units"]),
+    #[setting(default = derived(frame_workers_rule, reads = ["cpu.levels", "cpu.allowed_units", "cpu.quota", "cpu.occupied_units", "task.rule.*", "task.service_workers"]),
               origin = "fact: cpu.levels", sources = "project, platform, user, session", writer = author)]
     pub frame_workers: u32,
 
     /// The workers of the service family; 0: the service runs on the caller between two images.
     #[reflect(range(0..=4095), unit = "count(workers)")]
-    #[setting(default = derived(service_workers_rule, reads = ["cpu.levels", "cpu.allowed_units", "cpu.quota", "cpu.occupied_units"]),
+    #[setting(default = derived(service_workers_rule, reads = ["cpu.levels", "cpu.allowed_units", "cpu.quota", "cpu.occupied_units", "task.rule.*"]),
               origin = "fact: cpu.levels", sources = "project, platform, session", writer = author)]
     pub service_workers: u32,
 
-    /// The workers that may ever exist: the most hardware threads of every level.
+    /// The workers that may ever exist: the most hardware threads of every level, at least
+    /// one more than the frame workers, and at least the workers of the two families.
     #[reflect(range(2..=4096), unit = "count(participants)")]
-    #[setting(default = derived(participants_max_rule, reads = ["cpu.levels"]),
+    #[setting(default = derived(participants_max_rule, reads = ["cpu.levels", "task.frame_workers", "task.service_workers"]),
               origin = "fact: cpu.levels", sources = "project, platform, session", writer = author,
               takes_effect = reload(host, reason = "the places of the participants are reserved at start"))]
     pub max_participants: u32,
@@ -650,30 +917,36 @@ pub struct TaskSettings {
               takes_effect = reload(host, reason = "the places of the participants are reserved at start"))]
     pub attached_participants_max: u32,
 
-    /// The places of each global queue: 16 per possible participant, at least 1 024.
-    #[reflect(range(64..=1048576), unit = "count(slots)")]
-    #[setting(default = derived(global_queue_rule, reads = ["cpu.levels"]),
+    /// The places of each global queue: `task.global_queue_slots.per_participant` per
+    /// participant counted (`task.max_participants` and `task.attached_participants_max`), at
+    /// least `task.global_queue_slots.least`.
+    #[reflect(range(GLOBAL_QUEUE_SLOTS_LEAST..=GLOBAL_QUEUE_SLOTS_MOST), unit = "count(slots)")]
+    #[setting(default = derived(global_queue_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.global_queue_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the global queues are made at start"))]
     pub global_queue_slots: u32,
 
-    /// The tasks of fixed payload in flight: 64 per possible participant, at least 4 096.
-    #[reflect(range(64..=4194304), unit = "count(tasks)")]
-    #[setting(default = derived(fixed_slots_rule, reads = ["cpu.levels"]),
+    /// The tasks of fixed payload in flight: `task.fixed_task_slots.per_participant` per
+    /// participant counted (`task.max_participants` and `task.attached_participants_max`), at
+    /// least `task.fixed_task_slots.least`.
+    #[reflect(range(FIXED_TASK_SLOTS_LEAST..=4194304), unit = "count(tasks)")]
+    #[setting(default = derived(fixed_slots_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.fixed_task_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the reserve of tasks is made at start"))]
     pub fixed_task_slots: u32,
 
-    /// The boxed tasks in flight: the rule of the global queues.
-    #[reflect(range(64..=1048576), unit = "count(tasks)")]
-    #[setting(default = derived(global_queue_rule, reads = ["cpu.levels"]),
+    /// The boxed tasks in flight: the rule of the global queues, within their range.
+    #[reflect(range(GLOBAL_QUEUE_SLOTS_LEAST..=GLOBAL_QUEUE_SLOTS_MOST), unit = "count(tasks)")]
+    #[setting(default = derived(boxed_slots_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.global_queue_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the reserve of boxed tasks is made at start"))]
     pub boxed_task_slots: u32,
 
-    /// The places of the jobs in steps of the engine: 16 per possible participant, at least 256.
-    #[reflect(range(16..=65536), unit = "count(jobs)")]
-    #[setting(default = derived(job_slots_rule, reads = ["cpu.levels"]),
+    /// The places of the jobs in steps of the engine: `task.job_slots.per_participant` per
+    /// participant counted (`task.max_participants` and `task.attached_participants_max`), at
+    /// least `task.job_slots.least`.
+    #[reflect(range(JOB_SLOTS_LEAST..=JOB_SLOTS_MOST), unit = "count(jobs)")]
+    #[setting(default = derived(job_slots_rule, reads = ["task.max_participants", "task.attached_participants_max", "task.job_slots.*"]),
               origin = "fact: cpu.levels", sources = "project", writer = author,
               takes_effect = reload(host, reason = "the places of the jobs are made at start"))]
     pub job_slots: u32,
@@ -694,7 +967,7 @@ pub struct TaskSettings {
     pub service_class: ServiceClass,
 
     /// Whether the service family steals in the bands of a frame: where its cores are fast.
-    #[setting(default = derived(service_helps_rule, reads = ["cpu.levels"]),
+    #[setting(default = derived(service_helps_rule, reads = ["cpu.levels", "task.rule.fast_level_min_capacity"]),
               origin = "fact: cpu.levels", sources = "project, platform", writer = author)]
     pub service_helps_frame: ServiceHelps,
 
@@ -750,6 +1023,16 @@ pub struct TaskSettings {
               sources = "platform", writer = author)]
     pub steal_retries: u32,
 
+    /// The turns a wait on another thread spins before it gives the hand back: the waits of
+    /// the scheduler on another thread last a copy or a few writes of it; past these turns,
+    /// the other thread was likely preempted, and spinning on would only hold its core.
+    /// Taken at the next rest of each worker.
+    #[reflect(range(1..=65536), unit = "count(turns)")]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: 64 turns of a spin cover a copy or a few writes of another thread on every processor",
+              sources = "project, platform", writer = author)]
+    pub spins_before_yield: u32,
+
     /// The batches of a node per participant.
     #[reflect(range(1..=64), unit = "count(batches)")]
     #[setting(default = 4, machine = none,
@@ -772,7 +1055,7 @@ pub struct TaskSettings {
     pub inline_plans_max: u32,
 
     /// A wake is worth it past this many times its calibrated cost.
-    #[reflect(range(0.0..=64.0), unit = "none")]
+    #[reflect(range(0.0..=64.0), unit = "count(wakes)")]
     #[setting(default = 2.0, machine = none,
               origin = "to_measure: bench/ordonnanceur, balance",
               sources = "project, platform", writer = author)]
@@ -896,11 +1179,29 @@ pub struct TaskSettings {
     pub realtime_audio_fallback_class: AudioFallback,
 }
 
-/// The queue of a participant holds a power of two of places.
+/// The queue of a participant holds a power of two of places, the frame workers stay below
+/// the places of participant, and the workers of the two families hold within them.
 fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let slots = set
-        .read(TaskSettings::LOCAL_QUEUE_SLOTS.field)
-        .as_unsigned();
+    let whole = |field| set.read(field).as_unsigned();
+    local_queue_valid(whole(TaskSettings::LOCAL_QUEUE_SLOTS.field))?;
+    let (frame, participants) = (
+        whole(TaskSettings::FRAME_WORKERS.field),
+        whole(TaskSettings::MAX_PARTICIPANTS.field),
+    );
+    frame_workers_valid(frame, participants)?;
+    workers_valid(
+        frame,
+        whole(TaskSettings::SERVICE_WORKERS.field),
+        participants,
+    )
+}
+
+/// The combinations of the settings `task.*` (REG-6), written once: the check of the set in
+/// the registry and the check of a configuration written by hand (`Scheduler::start`,
+/// `Scheduler::apply`) both call them. A value absent is not judged here.
+///
+/// `task.local_queue_slots`: a power of two.
+pub(crate) fn local_queue_valid(slots: Option<u64>) -> Result<(), CombinationError> {
     if slots.is_some_and(|slots| !slots.is_power_of_two()) {
         return Err(CombinationError {
             settings: &["task.local_queue_slots"],
@@ -910,6 +1211,290 @@ fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     Ok(())
 }
 
+/// `task.frame_workers` ≤ `task.max_participants` − 1: the range §9 declares for
+/// `task.frame_workers` (amendment 26 point 15 (c)).
+pub(crate) fn frame_workers_valid(
+    frame: Option<u64>,
+    participants: Option<u64>,
+) -> Result<(), CombinationError> {
+    if let (Some(frame), Some(participants)) = (frame, participants)
+        && frame >= participants
+    {
+        return Err(CombinationError {
+            settings: &["task.frame_workers", "task.max_participants"],
+            reason: "the frame workers stay below the places of participant",
+        });
+    }
+    Ok(())
+}
+
+/// `task.frame_workers` + `task.service_workers` ≤ `task.max_participants`: the workers take
+/// places of participant, which nothing raises past what is written (amendment 26 point
+/// 22 (g)).
+pub(crate) fn workers_valid(
+    frame: Option<u64>,
+    service: Option<u64>,
+    participants: Option<u64>,
+) -> Result<(), CombinationError> {
+    if let (Some(frame), Some(service), Some(participants)) = (frame, service, participants)
+        && frame.saturating_add(service) > participants
+    {
+        return Err(CombinationError {
+            settings: &[
+                "task.frame_workers",
+                "task.service_workers",
+                "task.max_participants",
+            ],
+            reason: "the workers of the two families hold within the places of participant",
+        });
+    }
+    Ok(())
+}
+
+/// The settings of the domain `task.rule`: the values of the rule of the numbers of workers
+/// (§3.3, amendment 26 point 4), which the derived defaults of the numbers read and the
+/// scheduler applies on the topology it reads. Read at start.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "task.rule_settings", version = 1, default)]
+#[settings(domain = "task.rule", group = none)]
+pub struct TaskRuleSettings {
+    /// The least share of the units the frame family takes, whatever the shape of the
+    /// machine: where the system gives only the names of its levels, a machine of 2 fast
+    /// cores and 8 slow ones would otherwise leave the image to 2 workers.
+    #[reflect(range(0.0..=1.0), unit = "ratio")]
+    #[setting(default = 1.0 / 2.0, machine = none,
+              origin = "to_measure: bench/ordonnanceur, parts help and D2",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the rule of the workers is read at start"))]
+    pub frame_min_share: f64,
+
+    /// The least share of the units the service family takes: one worker of background work
+    /// for each sixteen units, so that it moves on a very large machine without taking more
+    /// than a sixteenth from the image.
+    #[reflect(range(0.0..=0.5), unit = "ratio")]
+    #[setting(default = 1.0 / 16.0, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part background",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the rule of the workers is read at start"))]
+    pub service_min_share: f64,
+
+    /// A level whose capacity is known and at least this share of the fastest level's is
+    /// fast: it finishes its batches without lengthening the end of a stage by more than the
+    /// gap between batches. Read only where the capacity is given.
+    #[reflect(range(0.0..=1.0), unit = "ratio")]
+    #[setting(default = 0.6, machine = none,
+              origin = "reasoning: a level past six tenths of the fastest ends its batches within the gap between batches; designed, not measured",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the rule of the workers is read at start"))]
+    pub fast_level_min_capacity: f64,
+
+    /// The share of the service workers that may run blocking tasks: the others stay free
+    /// for the tasks that do not block.
+    #[reflect(range(0.0..=1.0), unit = "ratio")]
+    #[setting(default = 1.0 / 2.0, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part background with file reads",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the rule of the workers is read at start"))]
+    pub blocking_share: f64,
+
+    /// Whether the rule counts hardware threads rather than cores: a worker per core is right
+    /// everywhere; counting threads is decided only on a measure, on a machine that has them.
+    #[setting(default = false, machine = none,
+              origin = "to_measure: bench/ordonnanceur, part hardware threads",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the rule of the workers is read at start"))]
+    pub count_hardware_threads: bool,
+}
+
+impl TaskRuleSettings {
+    /// The values of the rule, as `plan_workers` reads them.
+    pub fn rules(&self) -> WorkerRules {
+        WorkerRules {
+            frame_min_share: self.frame_min_share,
+            service_min_share: self.service_min_share,
+            fast_level_min_capacity: self.fast_level_min_capacity,
+            blocking_share: self.blocking_share,
+            count_hardware_threads: self.count_hardware_threads,
+        }
+    }
+}
+
+/// Setting bound (task.fixed_task_slots): the fewest tasks of fixed payload in flight, the
+/// least of `task.fixed_task_slots.least` too. Seen in the crate only: its module is private,
+/// and the crate does not export it.
+pub const FIXED_TASK_SLOTS_LEAST: u32 = 64;
+
+/// Setting bound (task.global_queue_slots): the fewest places of each global queue, the
+/// least of `task.global_queue_slots.least` too. Seen in the crate only: its module is
+/// private, and the crate does not export it.
+pub const GLOBAL_QUEUE_SLOTS_LEAST: u32 = 64;
+
+/// Setting bound (task.global_queue_slots): the most places of each global queue, the most
+/// of `task.global_queue_slots.least` too. Seen in the crate only.
+pub const GLOBAL_QUEUE_SLOTS_MOST: u32 = 1_048_576;
+
+/// Setting bound (task.job_slots): the fewest places of the jobs in steps, the least of
+/// `task.job_slots.least` too. Seen in the crate only: its module is private, and the crate
+/// does not export it.
+pub const JOB_SLOTS_LEAST: u32 = 16;
+
+/// Setting bound (task.job_slots): the most places of the jobs in steps, the most of
+/// `task.job_slots.least` too. Seen in the crate only: its module is private, and the crate
+/// does not export it.
+pub const JOB_SLOTS_MOST: u32 = 65_536;
+
+/// The settings of the domain `task.job_slots`: the rule of the places of the jobs in steps
+/// (amendment 26 point 4). Read at start.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "task.job_slots_settings", version = 1, default)]
+#[settings(domain = "task.job_slots", group = none)]
+pub struct TaskJobSlotsSettings {
+    /// The places per possible participant: a job in steps is a piece of parallel work,
+    /// sixteen per participant keep each core busy with room to spare.
+    #[reflect(range(1..=4096), unit = "count(jobs)")]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: sixteen pieces of parallel work per participant keep each core busy",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the places of the jobs are made at start"))]
+    pub per_participant: u32,
+
+    /// The fewest places, whatever the machine.
+    #[reflect(range(JOB_SLOTS_LEAST..=JOB_SLOTS_MOST), unit = "count(jobs)")]
+    #[setting(default = 256, machine = none,
+              origin = "reasoning: the jobs a start posts, whatever the machine",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the places of the jobs are made at start"))]
+    pub least: u32,
+}
+
+impl TaskJobSlotsSettings {
+    /// The rule of the reserve.
+    pub fn rule(&self) -> ReserveRule {
+        ReserveRule {
+            per_participant: self.per_participant,
+            least: self.least,
+        }
+    }
+}
+
+/// The settings of the domain `task.global_queue_slots`: the rule of the places of a global
+/// queue and of the boxed tasks (amendment 26 point 4). Read at start.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "task.global_queue_slots_settings", version = 1, default)]
+#[settings(domain = "task.global_queue_slots", group = none)]
+pub struct TaskGlobalQueueSlotsSettings {
+    /// The places per possible participant: the global queue takes the overflow of a local
+    /// queue, and this covers the overflow of every participant at once.
+    #[reflect(range(1..=4096), unit = "count(slots)")]
+    #[setting(default = 16, machine = none,
+              origin = "to_measure: bench/ordonnanceur, refusals task.queue_full at 0 on its loads",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the global queues are made at start"))]
+    pub per_participant: u32,
+
+    /// The fewest places, whatever the machine: the posts of a start (the modules of a rank).
+    #[reflect(range(GLOBAL_QUEUE_SLOTS_LEAST..=GLOBAL_QUEUE_SLOTS_MOST), unit = "count(slots)")]
+    #[setting(default = 1_024, machine = none,
+              origin = "to_measure: bench/ordonnanceur, refusals task.queue_full at 0 on its loads",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the global queues are made at start"))]
+    pub least: u32,
+}
+
+impl TaskGlobalQueueSlotsSettings {
+    /// The rule of the reserve.
+    pub fn rule(&self) -> ReserveRule {
+        ReserveRule {
+            per_participant: self.per_participant,
+            least: self.least,
+        }
+    }
+}
+
+/// The settings of the domain `task.fixed_task_slots`: the rule of the reserve of the tasks
+/// of fixed payload (amendment 26 point 4). Read at start.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "task.fixed_task_slots_settings", version = 1, default)]
+#[settings(domain = "task.fixed_task_slots", group = none)]
+pub struct TaskFixedTaskSlotsSettings {
+    /// The tasks in flight per possible participant: sixteen children per batch at four
+    /// batches per participant.
+    #[reflect(range(1..=65536), unit = "count(tasks)")]
+    #[setting(default = 64, machine = none,
+              origin = "to_measure: bench/ordonnanceur, counter task.pool_full",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the reserve of tasks is made at start"))]
+    pub per_participant: u32,
+
+    /// The fewest tasks in flight, whatever the machine.
+    #[reflect(range(FIXED_TASK_SLOTS_LEAST..=1048576), unit = "count(tasks)")]
+    #[setting(default = 4_096, machine = none,
+              origin = "to_measure: bench/ordonnanceur, counter task.pool_full",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the reserve of tasks is made at start"))]
+    pub least: u32,
+}
+
+impl TaskFixedTaskSlotsSettings {
+    /// The rule of the reserve.
+    pub fn rule(&self) -> ReserveRule {
+        ReserveRule {
+            per_participant: self.per_participant,
+            least: self.least,
+        }
+    }
+}
+
+/// The settings of the domain `task.noise`: the factors of the rule of the noise (DEC-103,
+/// `docs/design/core.md` amendment 24 point 8) that the measure of the ratio of the levels
+/// reads while it runs; their defaults are the constants of `t3dd_base::noise`.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "task.noise_settings", version = 1, default)]
+#[settings(domain = "task.noise", group = none)]
+pub struct TaskNoiseSettings {
+    /// A gap is read only past this many times the larger interquartile range of the two.
+    #[reflect(range(0.5..=10.0), unit = "count(interquartile_ranges)")]
+    #[setting(default = NOISE_IQRS, machine = none,
+              origin = "reasoning: the rule of the noise of DEC-103",
+              sources = "project, platform", writer = author)]
+    pub iqrs: f64,
+
+    /// Two medians whose ranges are both zero part only past this many steps of the clock
+    /// that timed them.
+    #[reflect(range(0.0..=16.0), unit = "count(clock_steps)")]
+    #[setting(default = ONE_STEP_FACTOR, machine = none,
+              origin = "reasoning: the case of the clock of the rule of DEC-103",
+              sources = "project, platform", writer = author)]
+    pub clock_steps: f64,
+}
+
+impl TaskNoiseSettings {
+    /// The rule of the noise.
+    pub fn rule(&self) -> NoiseRule {
+        NoiseRule {
+            iqrs: self.iqrs,
+            clock_steps: self.clock_steps,
+        }
+    }
+}
+
+/// The settings of the domain `task.spin`: the spinning before sleep, a setting of the build
+/// (amendment 26 point 6).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "task.spin_settings", version = 1, default)]
+#[settings(domain = "task.spin", group = none)]
+pub struct TaskSpinSettings {
+    /// The turns of spinning between two reads of the clock: it changes only the cost of the
+    /// spinning, whose duration is `task.spin_before_sleep_ratio.*`. The build gives it
+    /// (`T3DD_TASK_SPIN_CLOCK_READ_EVERY`); the loop of the spinning reads it as a constant.
+    #[reflect(range(SPIN_CLOCK_READ_EVERY_LEAST..=SPIN_CLOCK_READ_EVERY_MOST), unit = "count(turns)")]
+    #[setting(default = SPIN_CLOCK_READ_EVERY_DEFAULT, machine = none,
+              origin = "reasoning: a read of the clock every few tens of turns costs nothing beside them and keeps the spinning within a few turns of its end",
+              writer = author,
+              takes_effect = build(reason = "the period is a constant of the loop of the spinning"))]
+    pub clock_read_every: u64,
+}
+
 /// The settings of the domain `task.service`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.service_settings", version = 1, default)]
@@ -917,7 +1502,7 @@ fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
 pub struct TaskServiceSettings {
     /// The blocking tasks the service family runs at once.
     #[reflect(range(1..=4096), unit = "count(tasks)")]
-    #[setting(default = derived(blocking_rule, reads = ["cpu.levels", "cpu.allowed_units", "cpu.quota", "cpu.occupied_units"]),
+    #[setting(default = derived(blocking_rule, reads = ["cpu.levels", "cpu.allowed_units", "cpu.quota", "cpu.occupied_units", "task.rule.*"]),
               origin = "fact: cpu.levels", sources = "project, platform", writer = author)]
     pub max_blocking: u32,
 
@@ -978,6 +1563,15 @@ pub struct TaskSpinCalibrationSettings {
               sources = "platform", writer = author,
               takes_effect = reload(host, reason = "the calibration runs at start"))]
     pub fallback_percentile: u32,
+
+    /// The longest the calibration of the spinning lasts at start: past it, it stops with
+    /// what it measured.
+    #[reflect(range(1..=1000), unit = "ms")]
+    #[setting(default = 20, machine = none,
+              origin = "reasoning: a bound of the start, a few hundred round trips of a wake hold in it",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the calibration runs at start"))]
+    pub max_ms: u32,
 }
 
 /// The settings of the domain `task.stack_bytes`.
@@ -1000,11 +1594,6 @@ pub struct TaskStackSettings {
     pub service: u64,
 }
 
-/// A mebibyte.
-const MIB: u64 = 1 << 20;
-/// A kibibyte.
-const KIB: u64 = 1 << 10;
-
 /// The settings of the domain `task.stack_bytes.dedicated`, one per role.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.dedicated_stack_settings", version = 1, default)]
@@ -1016,6 +1605,21 @@ pub struct TaskDedicatedStackSettings {
               origin = "reasoning: a small stack for the thread of the link",
               sources = "project", writer = author)]
     pub link: u64,
+
+    /// The stack of a thread that waits for a device; taken when the thread is made.
+    #[reflect(range(65536..=67108864), unit = "bytes")]
+    #[setting(default = 256 * KIB, machine = none,
+              origin = "reasoning: a thread of a device waits for it and plays neither systems nor a recursion of the scene, as the link",
+              sources = "project, platform", writer = author)]
+    pub peripheral: u64,
+
+    /// The stack of a thread of a device whose clock leads the loop; taken when the thread
+    /// is made.
+    #[reflect(range(65536..=67108864), unit = "bytes")]
+    #[setting(default = 256 * KIB, machine = none,
+              origin = "reasoning: a thread of a device waits for it and plays neither systems nor a recursion of the scene, as the link",
+              sources = "project, platform", writer = author)]
+    pub peripheral_clock: u64,
 }
 
 /// The settings of the domain `task.dedicated_class`, one per role.
@@ -1124,7 +1728,7 @@ pub struct TaskStealSettings {
 /// The settings of the domain `task.perf_hint`.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "task.perf_hint_settings", version = 1, default)]
-#[settings(domain = "task.perf_hint", group = none)]
+#[settings(domain = "task.perf_hint", group = none, check = perf_hint_valid)]
 pub struct TaskPerfHintSettings {
     /// The places of the queue of the reports to the owner of the session.
     #[reflect(range(8..=4096), unit = "count(slots)")]
@@ -1133,6 +1737,48 @@ pub struct TaskPerfHintSettings {
               sources = "project", writer = author,
               takes_effect = reload(host, reason = "the queue is made at start"))]
     pub queue_slots: u32,
+
+    /// The part of the queue of the reports filled that wakes its owner: never a wake per
+    /// lot; at least one place of the queue (REG-6).
+    #[reflect(range(0.0..=1.0), unit = "ratio")]
+    #[setting(default = 1.0 / 2.0, machine = none,
+              origin = "reasoning: at half the queue the owner passes the reports on before it fills",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the queue is made at start"))]
+    pub wake_fill_fraction: f64,
+}
+
+/// The fill that wakes the owner of the session holds at least one place of its queue
+/// (REG-6): a fraction under one place would wake it at every lot.
+fn perf_hint_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    wake_fill_valid(
+        set.read(TaskPerfHintSettings::QUEUE_SLOTS.field).as_float(),
+        set.read(TaskPerfHintSettings::WAKE_FILL_FRACTION.field)
+            .as_float(),
+    )
+}
+
+/// The fill that wakes the owner of the session of the performance hint: one place of its
+/// queue at least. The product is read after the tolerance of the rounding of the engine
+/// (`t3dd_base::noise::whole_of`, the one `whole_rounded_up` shares, amendment 26 point
+/// 19 (e)): a part of exactly one place in reals, 1/49 of 49 places, is one place, as the
+/// engine takes it.
+pub(crate) fn wake_fill_valid(
+    slots: Option<f64>,
+    fraction: Option<f64>,
+) -> Result<(), CombinationError> {
+    if let (Some(slots), Some(fraction)) = (slots, fraction)
+        && t3dd_base::noise::whole_of(fraction * slots) == 0
+    {
+        return Err(CombinationError {
+            settings: &[
+                "task.perf_hint.wake_fill_fraction",
+                "task.perf_hint.queue_slots",
+            ],
+            reason: "the fill that wakes the owner of the session is one place of its queue at least",
+        });
+    }
+    Ok(())
 }
 
 /// The settings of the domain `task.editor`.
@@ -1186,7 +1832,7 @@ pub struct TaskThrottleSettings {
 
     /// The margin of the factor above the ratio of the levels.
     #[reflect(range(0.1..=4.0), unit = "ratio")]
-    #[setting(default = DEFAULT_FACTOR_MARGIN, machine = none,
+    #[setting(default = 0.25, machine = none,
               origin = "to_measure: TM-3, false alarms without bridle",
               sources = "platform", writer = author)]
     pub factor_margin: f64,
@@ -1242,23 +1888,84 @@ pub struct TaskThrottleSettings {
               sources = "platform", writer = author)]
     pub confirmations: u32,
 
-    /// Past this age of the last probe, the fact `cpu.throttled` is absent: ten intervals of
-    /// rereading.
+    /// Past this age of the last probe, the fact `cpu.throttled` is absent:
+    /// `task.throttle.max_probe_age_intervals` intervals of rereading.
     #[reflect(range(1000..=3600000), unit = "ms")]
-    #[setting(default = derived(probe_age_rule, reads = ["task.topology.reread_interval_ms"]),
-              origin = "reasoning: ten intervals of rereading", sources = "platform", writer = author)]
+    #[setting(default = derived(probe_age_rule, reads = ["task.topology.reread_interval_ms", "task.throttle.max_probe_age_intervals"]),
+              origin = "reasoning: the intervals of rereading task.throttle.max_probe_age_intervals counts", sources = "platform", writer = author)]
     pub max_probe_age_ms: u32,
+
+    /// The intervals of rereading past which the probe is too old: what the derived default
+    /// of `task.throttle.max_probe_age_ms` counts.
+    #[reflect(range(1..=1000), unit = "count(intervals)")]
+    #[setting(default = 10, machine = none,
+              origin = "reasoning: ten intervals of rereading without a probe say it stopped",
+              sources = "project, platform", writer = author)]
+    pub max_probe_age_intervals: u32,
+
+    /// The runs timed at each length tried while the loop of the probe is calibrated, the
+    /// median of which must reach the length asked: an odd count, so that the median is a
+    /// duration measured (REG-6).
+    #[reflect(range(1..=63), unit = "count(runs)")]
+    #[setting(default = 5, machine = none,
+              origin = "reasoning: five runs keep one interruption from deciding, at five runs of a loop of microseconds",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the loop of the probe is calibrated at start, and when the probe is turned on again; a rereading never calibrates it again: its length follows the resolution of the clock, which does not change"))]
+    pub calibration_runs: u32,
+
+    /// The pieces a run of the loop of the probe is cut in, to read the clock between them
+    /// and stop past the cut: the turns between two reads of the clock. The build gives it
+    /// (`T3DD_TASK_THROTTLE_PROBE_PIECES`); the loop reads it as a constant.
+    #[reflect(range(t3dd_topology::PROBE_PIECES_LEAST..=t3dd_topology::PROBE_PIECES_MOST), unit = "count(pieces)")]
+    #[setting(default = t3dd_topology::PROBE_PIECES_DEFAULT, machine = none,
+              origin = "reasoning: the pieces of the bench of the probe, so that the durations of the engine and of the bench compare",
+              writer = author,
+              takes_effect = build(reason = "the pieces are a constant of the loop of the probe"))]
+    pub probe_pieces: u64,
+}
+
+// The most pieces of a run of the probe a build admits read the clock once per step at most
+// on the shortest length `task.throttle.probe_iterations` admits (amendment 26 point 19 (h)).
+const _: () = assert!(
+    t3dd_topology::PROBE_PIECES_MOST
+        <= *TaskThrottleSettings::PROBE_ITERATIONS_RANGE.start() as u64
+);
+
+/// The settings of the domain `task.threads`: the list of the threads (§3.24).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "task.threads_settings", version = 1, default)]
+#[settings(domain = "task.threads", group = none)]
+pub struct TaskThreadsSettings {
+    /// The threads the list keeps per place of participant: past them, a thread that asks
+    /// to attach is refused, and the refusal names this setting.
+    #[reflect(range(1..=16), unit = "count(threads)")]
+    #[setting(default = 2, machine = none,
+              origin = "reasoning: the thread that holds the place and one attached thread that holds none (a conductor)",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(host, reason = "the list of the threads is made at the start of the scheduler"))]
+    pub per_place: u32,
 }
 
 /// The threshold of return stays under the factor, and an interrupted loop lasts more than
 /// the duration expected (§3.25 point 3, REG-6).
 fn throttle_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let slowdown = set
-        .read(TaskThrottleSettings::SLOWDOWN_FACTOR.field)
-        .as_float();
-    let release = set
-        .read(TaskThrottleSettings::RELEASE_FACTOR.field)
-        .as_float();
+    let real = |field| set.read(field).as_float();
+    factors_valid(
+        real(TaskThrottleSettings::SLOWDOWN_FACTOR.field),
+        real(TaskThrottleSettings::RELEASE_FACTOR.field),
+    )?;
+    interrupt_valid(real(TaskThrottleSettings::LEVEL_INTERRUPT_FACTOR.field))?;
+    calibration_runs_valid(
+        set.read(TaskThrottleSettings::CALIBRATION_RUNS.field)
+            .as_unsigned(),
+    )
+}
+
+/// The threshold of return under the factor of the probe.
+pub(crate) fn factors_valid(
+    slowdown: Option<f64>,
+    release: Option<f64>,
+) -> Result<(), CombinationError> {
     if let (Some(slowdown), Some(release)) = (slowdown, release)
         && release >= slowdown
     {
@@ -1267,13 +1974,41 @@ fn throttle_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
             reason: "the threshold of return must stay under the factor of the probe",
         });
     }
-    let interrupt = set
-        .read(TaskThrottleSettings::LEVEL_INTERRUPT_FACTOR.field)
-        .as_float();
-    if interrupt.is_some_and(|factor| factor <= 1.0) {
+    Ok(())
+}
+
+/// An interrupted loop lasts strictly more than the duration expected.
+pub(crate) fn interrupt_valid(factor: Option<f64>) -> Result<(), CombinationError> {
+    if factor.is_some_and(|factor| factor <= 1.0) {
         return Err(CombinationError {
             settings: &["task.throttle.level_interrupt_factor"],
             reason: "an interrupted loop lasts strictly more than the duration expected",
+        });
+    }
+    Ok(())
+}
+
+/// The runs of a length of the probe: an odd count, which has a middle (an even one, a
+/// multiple of the two halves of a median, has none).
+pub(crate) fn calibration_runs_valid(runs: Option<u64>) -> Result<(), CombinationError> {
+    if runs.is_some_and(|runs| runs.is_multiple_of(u64::from(t3dd_base::noise::MEDIAN_HALVES))) {
+        return Err(CombinationError {
+            settings: &["task.throttle.calibration_runs"],
+            reason: "the runs of a length are an odd count, so that their median is a duration measured",
+        });
+    }
+    Ok(())
+}
+
+/// The lengths of the loop of the probe a calibration chooses among: the least no longer
+/// than the most. The registry gives both from the one setting `task.throttle.probe_iterations`
+/// (one length, or its whole range), which never breaks this; a configuration written by
+/// hand holds two values, judged here (amendment 26 point 22).
+pub(crate) fn iterations_valid(least: u32, most: u32) -> Result<(), CombinationError> {
+    if least > most {
+        return Err(CombinationError {
+            settings: &["task.throttle.probe_iterations"],
+            reason: "the least length of the loop of the probe is no longer than the most",
         });
     }
     Ok(())
@@ -1304,24 +2039,89 @@ pub struct TaskPanicSettings {
 pub struct TaskTopologySettings {
     /// The interval of the rereading of the topology and of the speed probe; 0 runs neither.
     #[reflect(range(0..=600000), unit = "ms")]
-    #[setting(default = DEFAULT_REREAD_INTERVAL_MS, machine = none,
+    #[setting(default = 2_000, machine = none,
               origin = "measure: prep-ordonnanceur E, commit 51bdf39: a reread in 2.96 us at p99",
               sources = "platform", writer = author)]
     pub reread_interval_ms: u32,
+
+    /// Two cores whose capacities (or highest frequencies) are within this ratio of each
+    /// other share a level, where the system gives numbers and not the names of its levels
+    /// (Linux, Android): the cores of one level stand a few hundredths apart, the levels of a
+    /// hybrid processor a quarter or more.
+    #[reflect(range(0.5..=0.99), unit = "ratio")]
+    #[setting(default = 0.9, machine = none,
+              origin = "reasoning: the favoured cores of one level stand a few hundredths apart, the levels of a hybrid processor a quarter or more",
+              sources = "project, platform", writer = author,
+              takes_effect = reload(resource("topology"), reason = "read when the topology is read: at start, then at each reread"))]
+    pub same_level_ratio: f64,
 }
 
-/// The least interval of rereading but 0 (§9: 0, or 500 to 600 000).
-const REREAD_INTERVAL_LEAST_MS: u64 = 500;
+/// Setting bound (task.topology.reread_interval_ms): the least interval of rereading but 0
+/// (§9), held by the check of the set (REG-6). Seen in the crate only:
+/// its module is private, and the crate gives it as `ThrottleConfig::SHORTEST_INTERVAL`.
+pub const REREAD_INTERVAL_LEAST_MS: u64 = 500;
+
+/// The refusal of a shorter interval of rereading, with the range it admits, the number read
+/// from `REREAD_INTERVAL_LEAST_MS` when this compiles: the text never copies it (REG-6,
+/// amendment 26 point 22 (b)).
+const REREAD_INTERVAL_REASON: &str = {
+    match core::str::from_utf8(&REREAD_REASON_BYTES) {
+        Ok(reason) => reason,
+        Err(_) => panic!("the refusal of the interval is text"),
+    }
+};
+
+/// The words of the refusal before the number.
+const REREAD_REASON_HEAD: &[u8] = b"the interval of rereading is 0, or at least ";
+/// The words of the refusal after the number.
+const REREAD_REASON_TAIL: &[u8] = b" ms";
+
+/// The digits of `REREAD_INTERVAL_LEAST_MS` in decimal, by the one writer of the decimals of
+/// the engine (`t3dd_base::write_unsigned_decimal`).
+const REREAD_LEAST_DIGITS: usize = {
+    let mut digits = [0; t3dd_base::DECIMAL_64_BYTES];
+    t3dd_base::write_unsigned_decimal(REREAD_INTERVAL_LEAST_MS, &mut digits)
+};
+
+/// The bytes of the refusal of a shorter interval.
+const REREAD_REASON_LENGTH: usize =
+    REREAD_REASON_HEAD.len() + REREAD_LEAST_DIGITS + REREAD_REASON_TAIL.len();
+
+/// The refusal of a shorter interval, in bytes: its head, the number, its tail.
+const REREAD_REASON_BYTES: [u8; REREAD_REASON_LENGTH] = {
+    let mut bytes = [0; REREAD_REASON_LENGTH];
+    let mut at = 0;
+    while at < REREAD_REASON_HEAD.len() {
+        bytes[at] = REREAD_REASON_HEAD[at];
+        at += 1;
+    }
+    let (_, number) = bytes.split_at_mut(REREAD_REASON_HEAD.len());
+    let digits = t3dd_base::write_unsigned_decimal(REREAD_INTERVAL_LEAST_MS, number);
+    let mut tail = 0;
+    while tail < REREAD_REASON_TAIL.len() {
+        bytes[REREAD_REASON_HEAD.len() + digits + tail] = REREAD_REASON_TAIL[tail];
+        tail += 1;
+    }
+    bytes
+};
 
 /// An interval of rereading is 0 or at least `REREAD_INTERVAL_LEAST_MS`.
 fn topology_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let interval = set
-        .read(TaskTopologySettings::REREAD_INTERVAL_MS.field)
-        .as_unsigned();
-    if interval.is_some_and(|ms| ms != 0 && ms < REREAD_INTERVAL_LEAST_MS) {
+    reread_interval_valid(
+        set.read(TaskTopologySettings::REREAD_INTERVAL_MS.field)
+            .as_unsigned()
+            .map(|ms| ms.saturating_mul(NS_PER_MS)),
+    )
+}
+
+/// The interval of rereading, in nanoseconds, compared without rounding: 0, or at least
+/// `REREAD_INTERVAL_LEAST_MS`.
+pub(crate) fn reread_interval_valid(interval_ns: Option<u64>) -> Result<(), CombinationError> {
+    let least = REREAD_INTERVAL_LEAST_MS.saturating_mul(NS_PER_MS);
+    if interval_ns.is_some_and(|ns| ns != 0 && ns < least) {
         return Err(CombinationError {
             settings: &[REREAD_INTERVAL],
-            reason: "the interval of rereading is 0, or at least 500 ms",
+            reason: REREAD_INTERVAL_REASON,
         });
     }
     Ok(())
@@ -1381,6 +2181,20 @@ pub struct TaskSettingSets {
     pub topology: TaskTopologySettings,
     /// `task.test.*`.
     pub test: TaskTestSettings,
+    /// `task.rule.*`.
+    pub rule: TaskRuleSettings,
+    /// `task.job_slots.*`.
+    pub job_slots: TaskJobSlotsSettings,
+    /// `task.global_queue_slots.*`.
+    pub global_queue_slots: TaskGlobalQueueSlotsSettings,
+    /// `task.fixed_task_slots.*`.
+    pub fixed_task_slots: TaskFixedTaskSlotsSettings,
+    /// `task.noise.*`.
+    pub noise: TaskNoiseSettings,
+    /// `task.spin.*`, fixed by the build.
+    pub spin: TaskSpinSettings,
+    /// `task.threads.*`.
+    pub threads: TaskThreadsSettings,
 }
 
 /// Declares every set `task.*` in `builder`: the facade calls it with the sets of the
@@ -1409,14 +2223,18 @@ pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> 
         TaskPanicSettings::DECL,
         TaskTopologySettings::DECL,
         TaskTestSettings::DECL,
+        TaskRuleSettings::DECL,
+        TaskJobSlotsSettings::DECL,
+        TaskGlobalQueueSlotsSettings::DECL,
+        TaskFixedTaskSlotsSettings::DECL,
+        TaskNoiseSettings::DECL,
+        TaskSpinSettings::DECL,
+        TaskThreadsSettings::DECL,
     ] {
         builder.add_set(TASK_MODULE, decl)?;
     }
     Ok(())
 }
-
-/// Milliseconds in nanoseconds.
-const MS: u64 = 1_000_000;
 
 /// A count the author set, or the scheduler's rule.
 fn count(authored: bool, value: u32) -> Count {
@@ -1437,147 +2255,231 @@ fn bytes(value: u64) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }
 
+/// A setting in milliseconds, as a duration.
+fn millis(value: u32) -> NanoDuration {
+    NanoDuration(u64::from(value).saturating_mul(NS_PER_MS))
+}
+
+/// What the scheduler runs with that is no setting of this crate (§9): the arena of each
+/// participant (`memory.arena.*`), the fact `clock.resolution_ns`, the period of the image
+/// and `job.max_running`. The facade gives them; `apply_to` keeps those a configuration
+/// holds.
+#[derive(Clone, Copy)]
+struct OtherDomains {
+    arena_initial_bytes: Option<usize>,
+    arena_retention: t3dd_alloc::settings::ArenaRetention,
+    arena_high_water_window: NanoDuration,
+    clock_resolution: NanoDuration,
+    initial_frame_period: Option<NanoDuration>,
+    command_places: u32,
+}
+
+impl OtherDomains {
+    /// Their values before the facade gives any: the rule of the arena on the page read,
+    /// the policy of the arenas in force, a clock of one nanosecond, no period of the image
+    /// (amendment 26 point 9), the default of `job.max_running`.
+    fn before_the_facade() -> Self {
+        let arena = t3dd_alloc::settings::arena_policy_in_force();
+        Self {
+            arena_initial_bytes: None,
+            arena_retention: arena.retention,
+            arena_high_water_window: arena.high_water_window,
+            clock_resolution: NanoDuration(1),
+            initial_frame_period: None,
+            command_places: t3dd_command::settings::defaults::JOB_MAX_RUNNING,
+        }
+    }
+
+    /// The values `config` holds.
+    fn of(config: &SchedulerConfig) -> Self {
+        Self {
+            arena_initial_bytes: config.arena_initial_bytes,
+            arena_retention: config.arena_retention,
+            arena_high_water_window: config.arena_high_water_window,
+            clock_resolution: config.clock_resolution,
+            initial_frame_period: config.initial_frame_period,
+            command_places: config.jobs.command_places,
+        }
+    }
+}
+
 impl TaskSettingSets {
     /// Writes the settings `task.*` into `config` (§9, amendment 5 point 6): a setting whose
     /// default is a rule of the machine reaches the scheduler only when `authored(name)` says
     /// a source other than the declared default gave it — the scheduler resolves the rule
     /// itself, on the topology it reads, otherwise. What is not a setting of this crate
-    /// (`memory.arena.initial_bytes`, the fact `clock.resolution_ns`, the period of the image,
+    /// (`memory.arena.*`, the fact `clock.resolution_ns`, the period of the image,
     /// `job.max_running`) is left as `config` holds it.
     pub fn apply_to(&self, config: &mut SchedulerConfig, authored: &dyn Fn(&str) -> bool) {
+        *config = self.config(authored, OtherDomains::of(config));
+    }
+
+    /// The configuration of these values, none written by an author, the values of the other
+    /// domains at theirs: what `SchedulerConfig::default()` gives on the declared defaults.
+    pub(crate) fn defaults_config(&self) -> SchedulerConfig {
+        self.config(&|_| false, OtherDomains::before_the_facade())
+    }
+
+    /// The whole configuration: every field written here, once, from the settings and from
+    /// `other`.
+    fn config(&self, authored: &dyn Fn(&str) -> bool, other: OtherDomains) -> SchedulerConfig {
         let task = &self.task;
-        config.frame_workers = count(authored("task.frame_workers"), task.frame_workers);
-        config.service_workers = count(authored("task.service_workers"), task.service_workers);
-        config.max_blocking = count(
-            authored("task.service.max_blocking"),
-            self.service.max_blocking,
-        );
-        config.max_participants = count(authored("task.max_participants"), task.max_participants);
-        config.attached_participants_max = task.attached_participants_max;
-        config.global_queue_slots =
-            count(authored("task.global_queue_slots"), task.global_queue_slots);
-        config.fixed_task_slots = count(authored("task.fixed_task_slots"), task.fixed_task_slots);
-        config.boxed_task_slots = count(authored("task.boxed_task_slots"), task.boxed_task_slots);
-        config.pin_workers =
-            authored_or(authored("task.pin_workers"), task.pin_workers.placement());
-        config.local_queue_slots = task.local_queue_slots;
-        config.attached_inbox_slots = task.attached_inbox_slots;
-        config.frame_class = task.frame_class.class();
-        config.conductor_class = task.conductor_class.class();
-        config.service_class =
-            authored_or(authored("task.service_class"), task.service_class.class());
-        config.dedicated_class = self.dedicated_class.link.class();
-        config.peripheral_class = self.dedicated_class.peripheral.class();
-        config.peripheral_clock_class = self.dedicated_class.peripheral_clock.class();
-        config.realtime_audio_fallback_class = match task.realtime_audio_fallback_class {
-            AudioFallback::Critical => ThreadClass::Critical,
-            AudioFallback::FixedRealtime => ThreadClass::FixedRealtime,
-        };
-        config.service_helps_frame = if authored("task.service_helps_frame") {
-            match task.service_helps_frame {
-                ServiceHelps::Steal => Choice::On,
-                ServiceHelps::Never => Choice::Off,
-            }
-        } else {
-            Choice::Auto
-        };
-        config.tail_fast_only = match task.tail_fast_only {
-            AutoOff::Auto => Choice::Auto,
-            AutoOff::Off => Choice::Off,
-        };
-        config.steal_domain_first = self.steal.domain_first.choice();
-        config.spin_ratio_frame = self.spin_ratio.frame;
-        config.spin_ratio_service = authored_or(
-            authored("task.spin_before_sleep_ratio.service"),
-            self.spin_ratio.service,
-        );
-        config.spin_max_fraction = task.spin_before_sleep_max_fraction;
-        config.spin_round_trips = self.spin_calibration.round_trips;
-        config.spin_max_dispersion = self.spin_calibration.max_dispersion;
-        config.spin_fallback_percentile = self.spin_calibration.fallback_percentile;
-        config.wake_policy = match task.wake_policy {
-            WakeChoice::Chain => WakePolicy::Chain,
-            WakeChoice::Burst => WakePolicy::Burst,
-        };
-        config.wake_burst_ratio = task.wake_burst_ratio;
-        config.max_searching_ratio = task.max_searching_ratio;
-        config.steal_retries = task.steal_retries;
-        config.batch_budget_fraction = task.batch_budget_fraction;
-        config.background_step_budget_fraction = task.background_step_budget_fraction;
-        config.frame_helps_background = match task.frame_helps_background {
-            FrameHelps::Never => FrameHelpsBackground::Never,
-            FrameHelps::LoadingOnly => FrameHelpsBackground::LoadingOnly,
-            FrameHelps::BetweenRuns => FrameHelpsBackground::BetweenRuns,
-        };
-        config.counters = task.counters;
-        config.overflow_report_interval =
-            NanoDuration(u64::from(task.overflow_report_interval_ms) * MS);
-        config.stack_bytes_frame = bytes(self.stack.frame);
-        config.stack_bytes_service = bytes(self.stack.service);
-        config.stack_bytes_dedicated = bytes(self.dedicated_stack.link);
-        config.max_dedicated_threads = task.max_dedicated_threads;
-        config.perf_hint = task.perf_hint == AutoOff::Auto;
-        config.perf_hint_queue_slots = self.perf_hint.queue_slots;
-        self.apply_throttle(config, authored);
-        self.apply_graphs(config);
-        config.lanes.max_lanes = task.max_lanes;
-        config.timers.max_timers = task.max_timers;
-        config.timers.tolerance_fraction = self.timer.tolerance_fraction;
-        config.timers.service_timer_slack_us = self.service.timer_slack_us;
-        config.jobs.job_slots = count(authored("task.job_slots"), task.job_slots);
-        config.jobs.step_overruns_before_demotion = task.step_overruns_before_demotion;
-        config.jobs.respect_energy = self.background.respect_energy;
-        config.jobs.pause_at_thermal = self.background.pause_at_thermal.level();
+        SchedulerConfig {
+            frame_workers: count(authored("task.frame_workers"), task.frame_workers),
+            service_workers: count(authored("task.service_workers"), task.service_workers),
+            max_blocking: count(
+                authored("task.service.max_blocking"),
+                self.service.max_blocking,
+            ),
+            max_participants: count(authored("task.max_participants"), task.max_participants),
+            attached_participants_max: task.attached_participants_max,
+            worker_rules: self.rule.rules(),
+            global_queue_slots: count(authored("task.global_queue_slots"), task.global_queue_slots),
+            global_queue_rule: self.global_queue_slots.rule(),
+            fixed_task_slots: count(authored("task.fixed_task_slots"), task.fixed_task_slots),
+            fixed_task_rule: self.fixed_task_slots.rule(),
+            boxed_task_slots: count(authored("task.boxed_task_slots"), task.boxed_task_slots),
+            pin_workers: authored_or(authored("task.pin_workers"), task.pin_workers.placement()),
+            local_queue_slots: task.local_queue_slots,
+            attached_inbox_slots: task.attached_inbox_slots,
+            frame_class: task.frame_class.class(),
+            conductor_class: task.conductor_class.class(),
+            service_class: authored_or(authored("task.service_class"), task.service_class.class()),
+            dedicated_class: self.dedicated_class.link.class(),
+            peripheral_class: self.dedicated_class.peripheral.class(),
+            peripheral_clock_class: self.dedicated_class.peripheral_clock.class(),
+            realtime_audio_fallback_class: task.realtime_audio_fallback_class.class(),
+            service_helps_frame: if authored("task.service_helps_frame") {
+                match task.service_helps_frame {
+                    ServiceHelps::Steal => Choice::On,
+                    ServiceHelps::Never => Choice::Off,
+                }
+            } else {
+                Choice::Auto
+            },
+            tail_fast_only: task.tail_fast_only.choice(),
+            steal_domain_first: self.steal.domain_first.choice(),
+            spin_ratio_frame: self.spin_ratio.frame,
+            spin_ratio_service: authored_or(
+                authored("task.spin_before_sleep_ratio.service"),
+                self.spin_ratio.service,
+            ),
+            spin_max_fraction: task.spin_before_sleep_max_fraction,
+            spin_round_trips: self.spin_calibration.round_trips,
+            spin_max_dispersion: self.spin_calibration.max_dispersion,
+            spin_fallback_percentile: self.spin_calibration.fallback_percentile,
+            spin_calibration_max: millis(self.spin_calibration.max_ms),
+            spins_before_yield: task.spins_before_yield,
+            wake_policy: match task.wake_policy {
+                WakeChoice::Chain => WakePolicy::Chain,
+                WakeChoice::Burst => WakePolicy::Burst,
+            },
+            wake_burst_ratio: task.wake_burst_ratio,
+            max_searching_ratio: task.max_searching_ratio,
+            steal_retries: task.steal_retries,
+            batch_budget_fraction: task.batch_budget_fraction,
+            background_step_budget_fraction: task.background_step_budget_fraction,
+            frame_helps_background: match task.frame_helps_background {
+                FrameHelps::Never => FrameHelpsBackground::Never,
+                FrameHelps::LoadingOnly => FrameHelpsBackground::LoadingOnly,
+                FrameHelps::BetweenRuns => FrameHelpsBackground::BetweenRuns,
+            },
+            counters: task.counters,
+            overflow_report_interval: millis(task.overflow_report_interval_ms),
+            stack_bytes_frame: bytes(self.stack.frame),
+            stack_bytes_service: bytes(self.stack.service),
+            stack_bytes_dedicated: bytes(self.dedicated_stack.link),
+            stack_bytes_peripheral: bytes(self.dedicated_stack.peripheral),
+            stack_bytes_peripheral_clock: bytes(self.dedicated_stack.peripheral_clock),
+            max_dedicated_threads: task.max_dedicated_threads,
+            threads_per_place: self.threads.per_place,
+            perf_hint: task.perf_hint == AutoOff::Auto,
+            perf_hint_queue_slots: self.perf_hint.queue_slots,
+            perf_hint_wake_fill_fraction: self.perf_hint.wake_fill_fraction,
+            same_level_ratio: self.topology.same_level_ratio,
+            arena_initial_bytes: other.arena_initial_bytes,
+            arena_retention: other.arena_retention,
+            arena_high_water_window: other.arena_high_water_window,
+            clock_resolution: other.clock_resolution,
+            initial_frame_period: other.initial_frame_period,
+            throttle: self.throttle_config(authored),
+            graph: self.graph_config(),
+            lanes: LaneConfig {
+                max_lanes: task.max_lanes,
+            },
+            timers: TimerConfig {
+                max_timers: task.max_timers,
+                tolerance_fraction: self.timer.tolerance_fraction,
+                service_timer_slack_us: self.service.timer_slack_us,
+            },
+            jobs: JobConfig {
+                job_slots: count(authored("task.job_slots"), task.job_slots),
+                job_slots_rule: self.job_slots.rule(),
+                command_places: other.command_places,
+                step_overruns_before_demotion: task.step_overruns_before_demotion,
+                respect_energy: self.background.respect_energy,
+                pause_at_thermal: self.background.pause_at_thermal.level(),
+            },
+        }
     }
 
     /// The speed probe and the measure of the ratio of the levels.
-    fn apply_throttle(&self, config: &mut SchedulerConfig, authored: &dyn Fn(&str) -> bool) {
+    fn throttle_config(&self, authored: &dyn Fn(&str) -> bool) -> ThrottleConfig {
         let throttle = &self.throttle;
-        let probe = &mut config.throttle;
-        probe.probe = throttle.probe == AutoOff::Auto;
-        probe.interval = NanoDuration(u64::from(self.topology.reread_interval_ms) * MS);
-        if let Some(iterations) = throttle.probe_iterations {
-            // An author's length: the calibration takes it as it is.
-            probe.least_iterations = iterations;
-            probe.most_iterations = iterations;
+        // An author's length: the calibration takes it as it is; none, it calibrates within
+        // the bounds of the setting.
+        let lengths = TaskThrottleSettings::PROBE_ITERATIONS_RANGE;
+        let (least_iterations, most_iterations) = match throttle.probe_iterations {
+            Some(iterations) => (iterations, iterations),
+            None => (*lengths.start(), *lengths.end()),
+        };
+        ThrottleConfig {
+            probe: throttle.probe == AutoOff::Auto,
+            interval: millis(self.topology.reread_interval_ms),
+            most_iterations,
+            least_iterations,
+            min_resolution_multiple: throttle.min_resolution_multiple,
+            calibration_runs: throttle.calibration_runs,
+            slowdown_factor: probe_value(authored(SLOWDOWN_FACTOR), throttle.slowdown_factor),
+            release_factor: probe_value(authored(RELEASE_FACTOR), throttle.release_factor),
+            factor_margin: throttle.factor_margin,
+            level_ratio: probe_value(authored(LEVEL_RATIO), throttle.level_ratio),
+            level_calibration: millis(throttle.level_calibration_ms),
+            level_interrupt_factor: throttle.level_interrupt_factor,
+            level_least_durations: throttle.level_least_durations,
+            noise: self.noise.rule(),
+            confirmations: throttle.confirmations,
+            max_probe_age: authored_or(
+                authored("task.throttle.max_probe_age_ms"),
+                millis(throttle.max_probe_age_ms),
+            ),
+            max_probe_age_intervals: throttle.max_probe_age_intervals,
+            confined_probes: throttle.confined_probes,
         }
-        probe.min_resolution_multiple = throttle.min_resolution_multiple;
-        probe.slowdown_factor = probe_value(authored(SLOWDOWN_FACTOR), throttle.slowdown_factor);
-        probe.release_factor = probe_value(authored(RELEASE_FACTOR), throttle.release_factor);
-        probe.factor_margin = throttle.factor_margin;
-        probe.level_ratio = probe_value(authored(LEVEL_RATIO), throttle.level_ratio);
-        probe.level_calibration = NanoDuration(u64::from(throttle.level_calibration_ms) * MS);
-        probe.level_interrupt_factor = throttle.level_interrupt_factor;
-        probe.level_least_durations = throttle.level_least_durations;
-        probe.confirmations = throttle.confirmations;
-        probe.max_probe_age = authored_or(
-            authored("task.throttle.max_probe_age_ms"),
-            NanoDuration(u64::from(throttle.max_probe_age_ms) * MS),
-        );
-        probe.confined_probes = throttle.confined_probes;
     }
 
     /// The graphs.
-    fn apply_graphs(&self, config: &mut SchedulerConfig) {
+    fn graph_config(&self) -> GraphConfig {
         let task = &self.task;
-        let graph = &mut config.graph;
-        graph.graphs_initial = self.graphs.initial;
-        graph.graphs_limit = self.graphs.limit;
-        graph.ports_max = self.ports.max;
-        graph.inline_plans_max = task.inline_plans_max;
-        graph.batches_per_participant = task.batches_per_participant;
-        graph.min_blocks_per_batch = task.min_blocks_per_batch;
-        graph.chain_exclusive = task.chain_exclusive;
-        graph.wake_worth_ratio = task.wake_worth_ratio;
-        graph.cost_learning_weight = task.cost_learning_weight;
-        graph.cost_sample_period = task.cost_sample_period;
-        graph.node_timing = task.node_timing;
-        graph.capture_backtrace = self.panic.capture_backtrace;
-        graph.panic_on_system = match self.panic.on_system {
-            OnPanic::Suspend => PanicPolicy::Suspend,
-            OnPanic::Stop => PanicPolicy::Stop,
-        };
-        graph.shuffle_seed = self.test.shuffle_seed;
+        GraphConfig {
+            graphs_initial: self.graphs.initial,
+            graphs_limit: self.graphs.limit,
+            ports_max: self.ports.max,
+            inline_plans_max: task.inline_plans_max,
+            batches_per_participant: task.batches_per_participant,
+            min_blocks_per_batch: task.min_blocks_per_batch,
+            chain_exclusive: task.chain_exclusive,
+            wake_worth_ratio: task.wake_worth_ratio,
+            cost_learning_weight: task.cost_learning_weight,
+            cost_sample_period: task.cost_sample_period,
+            node_timing: task.node_timing,
+            panic_on_system: match self.panic.on_system {
+                OnPanic::Suspend => PanicPolicy::Suspend,
+                OnPanic::Stop => PanicPolicy::Stop,
+            },
+            capture_backtrace: self.panic.capture_backtrace,
+            shuffle_seed: self.test.shuffle_seed,
+        }
     }
 
     /// The class of the frame workers of `host` (§3.24 point 4): in the editor host, while a
@@ -1676,7 +2578,7 @@ mod tests {
         assert_eq!(frame_workers_rule(&view), SettingValue::Unsigned(1));
         assert_eq!(
             global_queue_rule(&view),
-            SettingValue::Unsigned(u64::from(GLOBAL_SLOTS_MIN))
+            SettingValue::Unsigned(u64::from(TaskGlobalQueueSlotsSettings::LEAST_DEFAULT))
         );
         assert_eq!(level_ratio_setting_rule(&view), SettingValue::Empty);
     }
@@ -1726,7 +2628,7 @@ mod tests {
         let Some(one) = least_machine() else {
             panic!("the least machine is described");
         };
-        let rule = plan_workers(&one, 0, &WorkerRules::default());
+        let rule = plan_workers(&one, 0, &TaskRuleSettings::default().rules());
         let least = least_plan();
         assert_eq!(
             (
@@ -1745,6 +2647,220 @@ mod tests {
                 rule.units,
                 rule.fast_units
             )
+        );
+    }
+
+    /// Amendment 26 point 22 (g): the workers of the two families hold within the places of
+    /// participant written: four workers of service and two of frame on four places are
+    /// refused, the three keys named; as many workers as places are taken.
+    #[test]
+    fn the_workers_hold_within_the_participants() {
+        let Err(refused) = task_valid(&set_of(4, 2, 4)) else {
+            panic!("more workers than places is refused");
+        };
+        for key in [
+            "task.frame_workers",
+            "task.service_workers",
+            "task.max_participants",
+        ] {
+            assert!(refused.settings.contains(&key), "{key}");
+        }
+        assert_eq!(task_valid(&set_of(4, 2, 2)), Ok(()));
+    }
+
+    /// Amendment 26 point 22 (g): with every count left to its rule, up to the most places of
+    /// participant, the counts derived are those of before the workers of service were
+    /// counted — the frame workers of the plan, the participants the larger of the units and of
+    /// one more than the frame workers — on the least machine, the machine of measure, a very
+    /// large one and one at the most places: no default changes. Past the most places, the
+    /// workers of the two families fill them, the service at the count of its rule. No value
+    /// derived is refused.
+    #[test]
+    fn the_participants_derived_do_not_change() {
+        let range = TaskSettings::MAX_PARTICIPANTS_RANGE;
+        let most = *range.end();
+        for levels in [
+            vec![level("performance", 1, 1)],
+            vec![level("performance", 8, 8), level("efficiency", 4, 4)],
+            vec![
+                level("performance", 2_048, 2_048),
+                level("efficiency", 1_024, 1_024),
+            ],
+            vec![level("performance", most, most)],
+            vec![level("performance", 5_000, 5_000)],
+            vec![level("performance", 8_192, 8_192)],
+        ] {
+            let facts = facts(levels, "linux");
+            let view = FactView::of_facts(&facts, READS);
+            let plan = plan_of_facts(&view);
+            let unsigned = |value: SettingValue| {
+                value
+                    .as_unsigned()
+                    .and_then(|count| u32::try_from(count).ok())
+            };
+            let (Some(frame), Some(service), Some(participants)) = (
+                unsigned(frame_workers_rule(&view)),
+                unsigned(service_workers_rule(&view)),
+                unsigned(participants_max_rule(&view)),
+            ) else {
+                panic!("a count derived is not a whole number: {plan:?}");
+            };
+            let units = participants_possible(&view);
+            if units <= most {
+                assert_eq!(frame, plan.frame, "{plan:?}");
+                let before = units.max(plan.frame + 1).clamp(*range.start(), most);
+                assert_eq!(participants, before, "{plan:?}");
+            } else {
+                assert_eq!(frame + service, most, "{plan:?}");
+                assert_eq!(service, service_workers_within(plan.service), "{plan:?}");
+                assert_eq!(participants, most, "{plan:?}");
+            }
+            let derived = set_of(participants, frame, service);
+            assert_eq!(task_valid(&derived), Ok(()), "{plan:?}");
+        }
+    }
+
+    /// Where the view gives neither count, the rule of `task.max_participants` makes the plan
+    /// of the workers once, not once per count: it allocates as one plan does.
+    #[test]
+    fn the_rule_of_the_participants_makes_one_plan() {
+        let facts = facts(
+            vec![level("performance", 8, 8), level("efficiency", 4, 4)],
+            "linux",
+        );
+        let view = FactView::of_facts(&facts, READS);
+        let one_plan = allocation_counter::measure(|| {
+            let _ = plan_of_facts(&view);
+        })
+        .count_total;
+        let rule = allocation_counter::measure(|| {
+            let _ = participants_max_rule(&view);
+        })
+        .count_total;
+        assert!(one_plan > 0);
+        assert_eq!(rule, one_plan);
+    }
+
+    /// The set `task` with `participants`, `frame` and `service` workers.
+    fn set_of(participants: u32, frame: u32, service: u32) -> TaskSettings {
+        TaskSettings {
+            frame_workers: frame,
+            service_workers: service,
+            max_participants: participants,
+            ..TaskSettings::default()
+        }
+    }
+
+    /// Amendment 26 point 19 (c) and zone 1 N13: on a machine past the most units the counts
+    /// admit, the rules of `task.frame_workers` and `task.max_participants` stop at the most
+    /// of their ranges, by the functions the scheduler reads too.
+    #[test]
+    fn the_counts_of_the_rules_stay_within_their_ranges() {
+        let (frame, participants) = (
+            TaskSettings::FRAME_WORKERS_RANGE,
+            TaskSettings::MAX_PARTICIPANTS_RANGE,
+        );
+        let past = participants.end().saturating_mul(2);
+        assert_eq!(frame_workers_within(past, 0), *frame.end());
+        // Amendment 26 point 22 (g): beside the service workers, within the most places.
+        assert_eq!(frame_workers_within(past, past), *frame.start());
+        assert_eq!(
+            frame_workers_within(past, *frame.end()),
+            participants.end() - frame.end()
+        );
+        assert_eq!(participants_within(past, past, past), *participants.end());
+        // At the bottom: none told, the least participants.
+        assert_eq!(participants_within(0, 0, 0), *participants.start());
+        // One more than the frame workers, past the units.
+        assert_eq!(participants_within(4, 8, 1), 9);
+        // The workers of the two families past the units and one more than the frame workers.
+        assert_eq!(participants_within(4, 2, 4), 6);
+        // On a machine past the most places, the frame workers of the rule leave their places
+        // to the service workers of the rule (amendment 26 point 22 (g)).
+        let wide = facts(vec![level("performance", past, past)], "linux");
+        let view = FactView::of_facts(&wide, READS);
+        let service_of_rule = service_workers_within(plan_of_facts(&view).service);
+        assert_eq!(
+            frame_workers_rule(&view),
+            SettingValue::Unsigned(u64::from(participants.end() - service_of_rule))
+        );
+        // Amendment 26 point 22 (a): the service and its blocking tasks on two levels of
+        // three times the most blocking tasks, the machine of
+        // `the_counts_resolved_stay_within_their_ranges`, stop at the most of their ranges.
+        let (service, blocking) = (
+            TaskSettings::SERVICE_WORKERS_RANGE,
+            TaskServiceSettings::MAX_BLOCKING_RANGE,
+        );
+        let each = blocking.end() * 3;
+        let two = facts(
+            vec![
+                level("performance", each, each),
+                level("efficiency", each, each),
+            ],
+            "linux",
+        );
+        let view = FactView::of_facts(&two, READS);
+        assert_eq!(
+            service_workers_rule(&view),
+            SettingValue::Unsigned(u64::from(*service.end()))
+        );
+        assert_eq!(
+            blocking_rule(&view),
+            SettingValue::Unsigned(u64::from(*blocking.end()))
+        );
+    }
+
+    /// REG-6 and amendment 26 point 22 (b): the refusal of a shorter interval of rereading
+    /// gives the range it admits, its number read from the bound.
+    #[test]
+    fn the_refusal_of_an_interval_gives_its_range() {
+        let shorter = REREAD_INTERVAL_LEAST_MS.saturating_mul(NS_PER_MS) - 1;
+        let Err(refused) = reread_interval_valid(Some(shorter)) else {
+            panic!("a shorter interval is refused");
+        };
+        assert_eq!(
+            refused.reason,
+            format!("the interval of rereading is 0, or at least {REREAD_INTERVAL_LEAST_MS} ms")
+        );
+    }
+
+    /// Zone 2 F4: without a scheduler, `task.topology.simulate` reads the values of the rule
+    /// the registry resolved (`rules_in`), not the declared defaults.
+    #[test]
+    fn the_rules_in_a_registry_are_those_it_resolved() {
+        use t3dd_settings::{
+            EntryValue, FileLayer, FileOrigin, FilePosition, ParsedSettingsFile, SettingsBuilder,
+        };
+
+        let origin = |layer: FileLayer, path: &str| FileOrigin {
+            layer,
+            path: Box::from(path),
+            content: t3dd_collections::ContentHash::of(path.as_bytes()),
+        };
+        let mut builder =
+            SettingsBuilder::new(&[], HostKind::Game, t3dd_base::HostProfile::Development);
+        if let Err(error) = super::super::declare_sets(&mut builder) {
+            panic!("the sets are taken: {error}");
+        }
+        let written = *TaskRuleSettings::FRAME_MIN_SHARE_RANGE.end();
+        let mut project = ParsedSettingsFile::new(origin(FileLayer::Project, "project.toml"));
+        project.push_value(
+            builder.decl_index(),
+            "task.rule.frame_min_share",
+            EntryValue::Value(SettingValue::Float(written)),
+            FilePosition { line: 1, column: 1 },
+        );
+        builder.add_source_file(project);
+        let registry = match builder.freeze() {
+            Ok((registry, _)) => registry,
+            Err(error) => panic!("the registry freezes: {error}"),
+        };
+        let rules = rules_in(&registry);
+        assert_eq!(rules.frame_min_share, written);
+        assert_ne!(written, TaskRuleSettings::FRAME_MIN_SHARE_DEFAULT);
+        assert_eq!(
+            rules.service_min_share,
+            TaskRuleSettings::SERVICE_MIN_SHARE_DEFAULT
         );
     }
 }

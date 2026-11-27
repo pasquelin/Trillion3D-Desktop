@@ -45,7 +45,7 @@ pub(crate) struct NodeBody {
     pub(crate) preds: u32,
 }
 
-/// The units a milestone waits for: its being made ready and its signal.
+/// Fixed (structure): the units a milestone waits for: its being made ready and its signal.
 pub(crate) const MILESTONE_UNITS: u32 = 2;
 
 /// The bit of a word of a milestone that says a signal was taken in its step.
@@ -398,8 +398,8 @@ pub(crate) const NO_PLAN: WorkPlan = WorkPlan {
     rows: None,
 };
 
-/// The bits of the blocks and of the batch in the word of a plan, each: `MOST_BLOCKS` fits,
-/// and a batch holds at most the blocks of its plan.
+/// Fixed (structure): the bits of the blocks and of the batch in the word of a plan, each:
+/// `MOST_BLOCKS` fits, and a batch holds at most the blocks of its plan.
 const QUARTER: u32 = 16;
 
 /// Where the blocks sit in the word of a plan, above the batch, itself above the rows.
@@ -436,13 +436,14 @@ fn plan_of_word(word: u64) -> (WorkPlan, u32) {
     )
 }
 
-/// What an exclusive node gave (`ExclusiveOutcome`), kept in its state.
+/// Fixed (structure): what an exclusive node gave (`ExclusiveOutcome`), kept in its state:
+/// `Continue`, the first of the four.
 pub(crate) const OUTCOME_CONTINUE: u8 = 0;
-/// `RepeatStep`.
+/// Fixed (structure): `RepeatStep`.
 pub(crate) const OUTCOME_REPEAT: u8 = 1;
-/// `Finish`.
+/// Fixed (structure): `Finish`.
 pub(crate) const OUTCOME_FINISH: u8 = 2;
-/// `EndRun`.
+/// Fixed (structure): `EndRun`.
 pub(crate) const OUTCOME_END: u8 = 3;
 
 impl NodeState {

@@ -16,10 +16,10 @@ use std::task::Poll;
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, CancelledNotificationParam,
-    ClientJsonRpcMessage, ClientRequest, ContentBlock, ErrorCode, GetMeta, Implementation,
-    InitializeResult, InputRequiredResult, JsonRpcMessage, ListToolsResult, PaginatedRequestParams,
-    ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId, ServerCapabilities,
-    ServerConfig,
+    ClientJsonRpcMessage, ClientRequest, ContentBlock, DiscoverResult, ErrorCode, GetMeta,
+    Implementation, InitializeResult, InputRequiredResult, JsonRpcMessage, ListToolsResult,
+    PaginatedRequestParams, ProgressNotificationParam, ProgressToken, ProtocolVersion, RequestId,
+    ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{NotificationContext, RequestContext};
 use rmcp::transport::async_rw::AsyncRwTransport;
@@ -49,14 +49,20 @@ const END_OF_INPUT: &str = "t3dd.end_of_input";
 const VERSIONS: [ProtocolVersion; PROTOCOL_VERSIONS.len()] =
     [ProtocolVersion::V_2026_07_28, ProtocolVersion::V_2025_11_25];
 
-/// The handler `rmcp` calls: our server, shared with the router of `tools/list`, and the places
-/// of the calls served at once (`mcp.concurrent_calls`).
+/// The handler `rmcp` calls: our server, shared with the router of `tools/list`, with the turn of
+/// the reading of its catalogue; and the places of the calls served at once
+/// (`mcp.concurrent_calls`).
 #[derive(Clone)]
 struct Adapter {
     server: Arc<Mutex<McpServer>>,
+    reading: Arc<Reading>,
     places: Arc<Places>,
     serving: Arc<Serving>,
 }
+
+/// The turn of the reading of the catalogue of a server (amendment 33 point 13 (d)): one at a
+/// time, whatever number of requests found the catalogue stale together.
+type Reading = tokio::sync::Mutex<()>;
 
 /// What `rmcp` handed to the adapter and is still served: the calls of tools, from their
 /// handing to the end of their service (the cancellation of their job included), and the
@@ -115,30 +121,37 @@ fn lost() -> ErrorData {
     error_of(call_failed())
 }
 
-/// Reads the catalogue again when the host froze a new one, holding the lock of the server
-/// only to look and to store (amendment 30, F9): the catalogue is read and built out of it.
-fn refresh_out_of_lock(server: &Mutex<McpServer>) -> Result<bool, RpcError> {
-    let host = lock(server).host();
-    let generation = host.generation();
-    let settings = {
+/// Reads the catalogue again when the host froze a new one, off the threads of `rmcp`, since
+/// reading a catalogue may take a while: for a request whose caller found the catalogue stale
+/// in its own look under the lock. The lock of the server is held only to look and to store
+/// (amendment 30, F9): the catalogue is read and built out of it. One reading at a time, in its
+/// turn (`reading`): once a request has the turn, at once or after waiting for a reading going
+/// on, it looks under the lock here, on the thread of the server; it finds the catalogue fresh
+/// when a reading put it in place meanwhile, and goes on with no thread of blocking and no
+/// reading; otherwise its thread of blocking only reads the catalogue and puts it in place. The
+/// pages it serves are those of the catalogue of now, as for the request that read it.
+async fn refreshed(
+    server: &Arc<Mutex<McpServer>>,
+    reading: &Arc<Reading>,
+) -> Result<bool, RpcError> {
+    // The turn goes with the reading itself, whatever becomes of the request that waits for it.
+    let turn = Arc::clone(reading).lock_owned().await;
+    let (host, generation, settings) = {
         let server = lock(server);
-        if !server.stale(generation) {
+        let Some(generation) = server.stale_generation() else {
             return Ok(false);
-        }
-        server.settings().clone()
+        };
+        (server.host(), generation, server.settings().clone())
     };
-    let fetched = fetch(host.as_ref(), generation, &settings);
-    lock(server).install(fetched)
-}
-
-/// [`refresh_out_of_lock`], off the threads of `rmcp`, since reading a catalogue may take a
-/// while: for a request that found the catalogue stale, in the one look it takes under the
-/// lock.
-async fn refreshed(server: &Arc<Mutex<McpServer>>) -> Result<bool, RpcError> {
     let server = Arc::clone(server);
-    tokio::task::spawn_blocking(move || refresh_out_of_lock(&server))
-        .await
-        .unwrap_or_else(|_| Err(call_failed()))
+    tokio::task::spawn_blocking(move || {
+        let fetched = fetch(host.as_ref(), generation, &settings);
+        let installed = lock(&server).install(fetched);
+        drop(turn);
+        installed
+    })
+    .await
+    .unwrap_or_else(|_| Err(call_failed()))
 }
 
 /// The first of `first` and `second` to end: `Some` of what `first` gives, `None` when
@@ -222,6 +235,24 @@ impl ServerHandler for Adapter {
         Cow::Owned(VERSIONS.to_vec())
     }
 
+    async fn discover(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<DiscoverResult, ErrorData> {
+        // A copy of the settings the host posted, applied first (amendment 33 point 12 (e)): the
+        // freshness the discovery says is `mcp.list_ttl_ms`, as on the plan B.
+        let ttl_ms = {
+            let mut server = self.lock();
+            server.take_posted();
+            server.settings().list_ttl_ms()
+        };
+        Ok(DiscoverResult::from_server_info(
+            self.supported_protocol_versions().into_owned(),
+            self.get_info(),
+        )
+        .with_ttl_ms(ttl_ms))
+    }
+
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
@@ -239,6 +270,8 @@ impl ServerHandler for Adapter {
         // One look under the lock: the freshness of the catalogue, and the call prepared.
         let (stale, prepared, host) = {
             let mut server = self.lock();
+            // A copy of the settings the host posted since the last request, applied first.
+            server.take_posted();
             let stale = !server.fresh();
             let prepared = server.prepare(&id, &params).map(|mut call| {
                 server.begin(&mut call);
@@ -247,7 +280,10 @@ impl ServerHandler for Adapter {
             (stale, prepared, server.host())
         };
         // A catalogue the host gives unreadable does not stop a call.
-        let changed = stale && refreshed(&self.server).await.unwrap_or(false);
+        let changed = stale
+            && refreshed(&self.server, &self.reading)
+                .await
+                .unwrap_or(false);
         // Told before any refusal: a client learns its list changed whatever the call gives.
         if changed {
             let _untold = context.peer.notify_tool_list_changed().await;
@@ -648,6 +684,7 @@ pub async fn serve_rmcp(
     let (ours, theirs) = pipe(server.settings());
     let (lines, mut writes) = output_queue(server.settings());
     let server = Arc::new(Mutex::new(server));
+    let reading = Arc::new(Reading::default());
     let serving = Arc::new(Serving::default());
     let end_of_input = Arc::new(EndOfInput::default());
     let (their_read, their_write) = tokio::io::split(theirs);
@@ -658,6 +695,7 @@ pub async fn serve_rmcp(
     // failure; a failure of a session it served is one.
     let adapter = Adapter {
         server: Arc::clone(&server),
+        reading: Arc::clone(&reading),
         places,
         serving: Arc::clone(&serving),
     };
@@ -730,7 +768,9 @@ pub async fn serve_rmcp(
                     if let Some((id, params)) = request_of(&message) {
                         // One look under the lock when the catalogue is fresh.
                         let served_now = {
-                            let server = lock(&server);
+                            let mut server = lock(&server);
+                            // A copy of the settings the host posted, applied first.
+                            server.take_posted();
                             let fresh = server.fresh();
                             if fresh {
                                 tools_list(&server, &id, &params, Ok(false), &mut answered);
@@ -738,7 +778,7 @@ pub async fn serve_rmcp(
                             fresh
                         };
                         if !served_now {
-                            let refreshed = refreshed(&server).await;
+                            let refreshed = refreshed(&server, &reading).await;
                             tools_list(&lock(&server), &id, &params, refreshed, &mut answered);
                         }
                     }
@@ -945,5 +985,71 @@ mod tests {
         let id = ping_id(Some(&highest));
         assert_eq!(id, format!("{END_OF_INPUT}.{}.0", u64::MAX));
         assert!(end_of_input_ranks(&id).is_some_and(|ranks| ranks.as_slice() > highest.as_slice()));
+    }
+
+    /// What a host of the test saw: the readings of its catalogue, and the looks at its
+    /// generation made on another thread than the one of the server.
+    struct Seen {
+        serving: std::thread::ThreadId,
+        readings: AtomicUsize,
+        looks_elsewhere: AtomicUsize,
+    }
+
+    /// A host whose catalogue (`session.info` alone) is read and counted, and which counts the
+    /// looks at its generation off the thread of the server.
+    struct Looked(Arc<Seen>);
+
+    impl McpHost for Looked {
+        fn generation(&self) -> u64 {
+            if std::thread::current().id() != self.0.serving {
+                self.0.looks_elsewhere.fetch_add(1, Ordering::AcqRel);
+            }
+            1
+        }
+
+        fn catalog(&self) -> Vec<u8> {
+            self.0.readings.fetch_add(1, Ordering::AcqRel);
+            crate::server::tests::SESSION_INFO_CATALOGUE.to_vec()
+        }
+
+        fn call(&self, _call: &crate::host::HostCall<'_>) -> Vec<u8> {
+            crate::server::tests::DONE.to_vec()
+        }
+    }
+
+    /// A request whose caller found the catalogue stale, and which takes the turn of the
+    /// reading at once, a reading having ended just before: the window the turn closes, played
+    /// in that order on the thread of the server (`current_thread`), as `rmcp` runs it.
+    #[test]
+    fn the_turn_taken_once_a_reading_ended_reads_nothing_and_takes_no_thread() -> Result<(), String>
+    {
+        let seen = Arc::new(Seen {
+            serving: std::thread::current().id(),
+            readings: AtomicUsize::new(0),
+            looks_elsewhere: AtomicUsize::new(0),
+        });
+        let settings = McpSettings::default();
+        let blocking = settings.blocking_threads();
+        let server = Arc::new(Mutex::new(McpServer::new(
+            Box::new(Looked(Arc::clone(&seen))),
+            settings,
+        )));
+        let reading = Arc::new(Reading::default());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(blocking)
+            .build()
+            .map_err(|error| error.to_string())?;
+        runtime.block_on(async {
+            // A reading: the catalogue read and put in place, the turn given back.
+            assert!(refreshed(&server, &reading).await.is_ok());
+            assert_eq!(seen.readings.load(Ordering::Acquire), 1);
+            let elsewhere = seen.looks_elsewhere.load(Ordering::Acquire);
+            // The next request has the turn at once: it finds the catalogue fresh here, reads
+            // nothing, and looks at nothing on a thread of blocking.
+            assert!(matches!(refreshed(&server, &reading).await, Ok(false)));
+            assert_eq!(seen.readings.load(Ordering::Acquire), 1);
+            assert_eq!(seen.looks_elsewhere.load(Ordering::Acquire), elsewhere);
+        });
+        Ok(())
     }
 }

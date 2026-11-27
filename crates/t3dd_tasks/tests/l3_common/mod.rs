@@ -55,14 +55,18 @@ pub fn one_level(cores: u16) -> CpuTopology {
     }
 }
 
-/// The settings of a test with `frame` workers of frame and none of service, the probe off,
+/// The settings of a test with `frame` workers of frame and one of service, the probe off,
 /// small stacks so that hundreds of workers fit.
 pub fn config(frame: u32) -> SchedulerConfig {
     let mut config = SchedulerConfig::default();
     config.throttle.probe = false;
     config.frame_workers = t3dd_tasks::Count::Set(frame);
     config.service_workers = t3dd_tasks::Count::Set(1);
-    config.max_participants = t3dd_tasks::Count::Set(frame + 1);
+    // The frame workers and two more. The first place past the frame workers holds the worker
+    // of service, and is also the one more than them the range of `task.frame_workers` asks.
+    // The second keeps two places at least, the range of `task.max_participants`, with no
+    // frame worker; with frame workers, it stays free.
+    config.max_participants = t3dd_tasks::Count::Set(frame + 2);
     config.stack_bytes_frame = 256 << 10;
     config.stack_bytes_service = 256 << 10;
     config.arena_initial_bytes = Some(64 << 10);
@@ -339,11 +343,13 @@ pub static FILL: TaskKind = TaskKind {
     run: fill,
 };
 
-/// The settings of a test whose queues are filled: four places each.
+/// The settings of a test whose queues are filled: each at the fewest places its setting
+/// admits.
 pub fn small_queues(frame: u32) -> SchedulerConfig {
     let mut config = config(frame);
-    config.local_queue_slots = 4;
-    config.global_queue_slots = t3dd_tasks::Count::Set(4);
+    config.local_queue_slots = *t3dd_tasks::TaskSettings::LOCAL_QUEUE_SLOTS_RANGE.start();
+    config.global_queue_slots =
+        t3dd_tasks::Count::Set(*t3dd_tasks::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start());
     config
 }
 

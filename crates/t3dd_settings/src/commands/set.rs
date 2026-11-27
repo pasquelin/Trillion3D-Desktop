@@ -931,6 +931,9 @@ pub mod commands {
     }
 
     /// Set a value, or a limit of the device, in a platform file, keeping its form.
+    ///
+    /// For a platform that does not apply here, the value is checked alone; its combination is
+    /// judged where the file applies.
     #[command(name = "setting.platform.set", effect = persist, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = platform_set_prepare,

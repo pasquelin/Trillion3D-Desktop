@@ -1,5 +1,235 @@
 //! The graph of a step: its template and phases, the boundary and closing nodes, the
-//! variants of the template, the boundary hook, and the boundary budget read from the
-//! settings version applied to the track's world.
+//! variants of the template, and the hook of end of the lots of steps. The boundary hook and
+//! the boundary budget read from the settings version applied to the track's world come with
+//! frame-L3b.
 //!
-//! Written by the lot frame-L3.
+//! Written by the lot frame-L3 (`docs/design/frame.md` §3.7, §3.15, §3.16 point 9).
+//!
+//! - **One graph per step, re-armed.** The template orders the phases `boundary`,
+//!   `simulate`, `react`, `publish` and `send`: node 1 (boundary and clock, exclusive), the
+//!   systems of `simulate`, the point of application after them (`t3dd_ecs::apply_nodes`),
+//!   the systems of `react`, their point of application, the systems of `publish` and the
+//!   nodes a variant places beside them, the systems of `send` (none without a module that
+//!   sends: the phase costs nothing), and node 10 (the closing node, exclusive, final). Node 10
+//!   re-arms the graph for the next step of the lot, or gives the input back to the port.
+//! - **A fixed order.** The rank of each node is its place in the template: phases in their
+//!   order, the systems of a phase in the order their constraints and their declaration give,
+//!   the passes of a family of sub-steps one after the other. Nothing depends on the workers.
+//! - **The world comes in the lot.** The input of a lot of steps is the track's `TrackLot`;
+//!   the exclusive nodes of the world (`t3dd_ecs`) receive its world, through `OnWorld`.
+//! - **Out of a step between two steps.** Node 1 does its work at the version of the boundary,
+//!   then opens the step one version later (`World::open_step`); node 10 closes it
+//!   (`World::written_in`). A pause is decided before the step opens: a lot with no step left
+//!   ends at node 1, the world out of a step. A run that fails, or ends inside a step, leaves
+//!   the step through the hook of end of the lots of steps (`World::abandon_step`), on the
+//!   worker, before the lot comes back.
+//! - **Compiled once.** A variant is chosen when the graph is compiled, never per step; the
+//!   set of the nodes node 10 gives `written_in` (the systems placed, but the later passes of
+//!   a family of sub-steps) is made there too.
+
+mod boundary;
+mod close;
+mod on_world;
+mod phase;
+mod resources;
+mod template;
+#[cfg(test)]
+pub(crate) mod tests;
+mod variant;
+
+pub(crate) use close::place_step_hooks;
+pub use on_world::OnWorld;
+pub(crate) use on_world::lot_of;
+pub use phase::PhaseName;
+pub use resources::STEP_RESOURCES;
+pub(crate) use template::FRAME_MODULE;
+pub use template::{
+    CompiledStep, STEP_GRAPH, StepBindRefused, StepGraph, StepSystem, StepTarget, StepTemplate,
+};
+pub use variant::{ActionFeed, ActionSource, PublishPolicy, SideNodes, StepVariant};
+
+/// The codes of the domain `frame` that the graph of a step gives.
+pub mod codes {
+    t3dd_base::error_code!(
+        /// An exclusive node of a step received an input that is not the lot of a track.
+        pub NODE_INPUT_NOT_LOT = "frame.node_input_not_lot"
+    );
+    t3dd_base::error_code!(
+        /// A system declares a phase the template of the step does not have.
+        pub UNKNOWN_PHASE = "frame.unknown_phase"
+    );
+    t3dd_base::error_code!(
+        /// The constraints of order of the systems of a phase make a cycle.
+        pub ORDER_CYCLE = "frame.order_cycle"
+    );
+    t3dd_base::error_code!(
+        /// A step closed past the room its slot reserved for the steps of a lot.
+        pub SEGMENT_INDEX_FULL = "frame.segment_index_full"
+    );
+    t3dd_base::error_code!(
+        /// Node 1 found the list of returns of its track full with a version due: the list
+        /// holds twice the mailbox, so it is a fault, never a version put off.
+        pub RETURNS_FULL = "frame.returns_full"
+    );
+}
+
+/// The errors of the graph of a step, built off the frame.
+pub(crate) mod errors {
+    use t3dd_base::{EngineError, ErrorCode, ErrorMessage, HasErrorCode, MessageTemplate, message};
+    use t3dd_ecs::EcsError;
+
+    use super::codes;
+    use super::phase::PhaseName;
+    use crate::track::FrameError;
+
+    /// A system of a phase the template does not have.
+    pub(crate) fn unknown_phase(system: &'static str, phase: &'static str) -> FrameError {
+        EngineError::new(
+            codes::UNKNOWN_PHASE,
+            message!("the system {system} declares the phase {phase}, which the step does not have", system = system, phase = phase;
+                     hint = "declare it in simulate, react, publish or send"),
+        )
+    }
+
+    /// The constraints of order of a phase make a cycle through `system`.
+    pub(crate) fn order_cycle(system: &'static str) -> FrameError {
+        EngineError::new(
+            codes::ORDER_CYCLE,
+            message!("the constraints of order of the systems make a cycle through {system}", system = system;
+                     hint = "remove one of the constraints after or before"),
+        )
+    }
+
+    /// The template of the refusal of a constraint the order of the phases contradicts: a text
+    /// built off the frame, which names four things.
+    static ORDER_AGAINST_PHASES: MessageTemplate = MessageTemplate::checked(
+        "{what}",
+        &["what"],
+        Some("remove the constraint, or declare the system in a phase the order allows"),
+        None,
+    );
+
+    /// What a constraint the order of the phases contradicts aims at.
+    pub(crate) enum Against {
+        /// A system, by its name.
+        System(&'static str),
+        /// A module none of whose systems runs in the phase of the constraint, and all in
+        /// phases the order contradicts.
+        Module(&'static str),
+    }
+
+    /// The constraint of `system`, of the phase `phases.0`, to run after (`after`) or before
+    /// what `against` names, of the phase `phases.1` (for a module, the nearest of its phases),
+    /// which the order of the phases contradicts. Off the frame.
+    pub(crate) fn order_against_phases(
+        system: &'static str,
+        against: &Against,
+        after: bool,
+        phases: (Option<PhaseName>, Option<PhaseName>),
+    ) -> FrameError {
+        let name = |phase: Option<PhaseName>| phase.map_or("", PhaseName::name);
+        let (way, side) = if after {
+            ("after", "later")
+        } else {
+            ("before", "earlier")
+        };
+        let other = name(phases.1);
+        let target = match against {
+            Against::System(target) => format!("the system {target}, of the {side} phase {other}"),
+            Against::Module(module) => format!(
+                "the module {module}, whose systems all run in {side} phases (the nearest: {other})"
+            ),
+        };
+        let text = format!(
+            "the constraints of order make a cycle: the system {system}, of the phase {phase}, runs {way} {target}: the order of the phases says the opposite",
+            phase = name(phases.0),
+        );
+        built(codes::ORDER_CYCLE, &ORDER_AGAINST_PHASES, text)
+    }
+
+    /// The template of the refusal of a system ordered against its own module: a text built
+    /// off the frame, which names the system and the module whole.
+    static ORDER_OWN_MODULE: MessageTemplate = MessageTemplate::checked(
+        "{what}",
+        &["what"],
+        Some("order the system against the other systems of its module by their names"),
+        None,
+    );
+
+    /// The system `system` ordered after or before its own module `module`, which holds it.
+    /// Off the frame.
+    pub(crate) fn order_own_module(system: &'static str, module: &'static str) -> FrameError {
+        let text = format!(
+            "the constraints of order make a cycle: the system {system} runs after or before its own module {module}, which holds it"
+        );
+        built(codes::ORDER_CYCLE, &ORDER_OWN_MODULE, text)
+    }
+
+    /// An error of `code` said by `text`, built off the frame, with the hint of `template`.
+    fn built(code: ErrorCode, template: &'static MessageTemplate, text: String) -> FrameError {
+        EngineError::new(code, ErrorMessage::built(template, text, Vec::new()))
+    }
+
+    /// A system that must run between two members of the family `family` of several passes,
+    /// or a cycle inside it, through `system`.
+    pub(crate) fn order_cycle_in_family(family: &'static str, system: &'static str) -> FrameError {
+        EngineError::new(
+            codes::ORDER_CYCLE,
+            message!("the constraints of order make a cycle between the family {family} and the system {system}: a family of several passes runs as one block", family = family, system = system;
+                     hint = "order the system before or after the whole family"),
+        )
+    }
+
+    /// A family of several passes whose members `first` and `second` declare two phases.
+    pub(crate) fn family_across_phases(
+        family: &'static str,
+        first: &'static str,
+        second: &'static str,
+    ) -> FrameError {
+        EngineError::new(
+            crate::family::codes::FAMILY_ACROSS_PHASES,
+            message!("the family {family} has several passes, and its systems {first} and {second} declare two phases", family = family, first = first, second = second;
+                     hint = "declare every system of a family of sub-steps in one phase"),
+        )
+    }
+
+    /// The template of the refusal of a system by the world: a text built off the frame, which
+    /// holds the reason the world gives whole.
+    static SYSTEM_REFUSED: MessageTemplate =
+        MessageTemplate::checked("{what}", &["what"], None, None);
+
+    /// The template of the refusal of the declaration of a system when it is built, which only
+    /// the quota outside a family gives: the same text, with its hint.
+    static DECLARATION_REFUSED: MessageTemplate = MessageTemplate::checked(
+        "{what}",
+        &["what"],
+        Some("declare the system in a family (family = \"…\"), or take the quota away"),
+        None,
+    );
+
+    /// A system the world refused to build or to gather in the graph of the step: its code and
+    /// the reason the world gives, whole, for the author of the system. Off the frame.
+    pub(crate) fn of_system(error: EcsError, system: &'static str) -> FrameError {
+        let template = match error {
+            EcsError::DeclarationRefused { .. } => &DECLARATION_REFUSED,
+            _ => &SYSTEM_REFUSED,
+        };
+        let text = format!(
+            "the graph of the step could not be made: the system {system} is refused: {error}"
+        );
+        built(error.code(), template, text)
+    }
+
+    /// An error of the world or of the scheduler, by its code, while a graph of the step is
+    /// made.
+    pub(crate) fn of_code(code: ErrorCode, what: &'static str) -> FrameError {
+        EngineError::new(
+            code,
+            message!(
+                "the graph of the step could not be made: {what} refused it ({code})",
+                what = what,
+                code = code.as_str()
+            ),
+        )
+    }
+}
