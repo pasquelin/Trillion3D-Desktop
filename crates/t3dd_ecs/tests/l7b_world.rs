@@ -1113,7 +1113,7 @@ fn a_batch_birth_gets_its_companion() -> Outcome {
     assert_eq!(with_spot, rows);
     // Once warm, the companion given by the batch costs it nothing more than the companion
     // said by the caller: the same allocations (those of a batch, made once each).
-    let mut cost = |world: &mut World, with_companion: bool| -> Result<u64, EcsError> {
+    let cost = |world: &mut World, with_companion: bool| -> Result<u64, EcsError> {
         let mut batch = if with_companion {
             batch_of(world, 32, Spot)?
         } else {
