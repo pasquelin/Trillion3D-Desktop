@@ -7,7 +7,7 @@
 | **Date** | 2026-11-27 |
 | **Specs d'entrée** | `docs/specs/rhi.md` (relue le 2026-11-27, commit `b6c5c42b`) ; pour ce qu'elles demandent à cette couche : `docs/specs/render-graph.md`, `docs/specs/shaders-et-pipelines.md`, `docs/specs/presentation-et-latence.md` |
 | **Crates concernées** | `t3dd_gpu` (le modèle unique et le module `gpu`), `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12` (les trois réalisations) ; six neuves, demandées par ce design, toutes en couche 2 : `t3dd_metal_bridge`, `t3dd_vulkan_bridge`, `t3dd_d3d12_bridge` (crates-frontière, §10), `t3dd_offload` (le répartiteur processeur et carte graphique, DEC-173, §3.22), `t3dd_gpu_work_graphs` (le module des graphes de travail, §3.3), `t3dd_gpu_kernels` (les noyaux de calcul communs, §3.15 ; son code attend `shaders-et-pipelines.md`) |
-| **Designs dont celui-ci dépend** | `core.md`, `ordonnanceur.md`, `frame.md`, `reglages.md`, `commandes.md`, `ecs.md`, `workspace.md` (tous `VALIDÉ` ; pris tels quels, rien n'y est modifié ; ce qui leur est demandé est au §13.6) |
+| **Designs dont celui-ci dépend** | `core.md`, `ordonnanceur.md`, `frame.md`, `reglages.md`, `commandes.md`, `ecs.md`, `workspace.md` (tous `VALIDÉ` ; pris tels quels, rien n'y est modifié ; ce qui leur est demandé est au §13.6 ; seule exception, par l'amendement 2 : la seconde partie de `metal-pont-L1` ajoute l'étape `bridge-alloc` à `tools/check.sh` et son profil au `Cargo.toml` racine, deux fichiers des lots de `workspace.md`, à qui la liste des étapes et `.github/workflows/ci.yml` sont demandés au §13.6) |
 
 Ce que ce design change pour le mainteneur, en une phrase : le moteur parle aux trois API
 graphiques (Metal, Vulkan, Direct3D 12) par **un seul modèle**, écrit une fois en Rust sûr,
@@ -429,7 +429,9 @@ capacité (entre crochets ci-dessous) et la valeur l'un des chemins de la ligne 
   renforcées ; Vulkan 1.3 ; Metal 4 en voie principale dès que la famille et le système le
   portent, avec un chemin Metal 3 écrit. **Sous Apple, le plancher est décidé** (DEC-241,
   questions 4 et 5 du §13.4) : la famille de GPU **Apple7** au moins, et **macOS 15, iOS 18 et
-  iPadOS 18** au moins. Ce sont deux constantes nommées de `t3dd_metal_bridge`
+  iPadOS 18** au moins. tvOS et visionOS n'ont pas de plancher décidé : ouvrir l'appareil y est
+  refusé par son nom (`gpu.system_floor_undecided`), sans constante de version pour eux, en
+  attendant la question 10 du §13.4 (amendement 2, ligne 12). Ce sont deux constantes nommées de `t3dd_metal_bridge`
   (`APPLE_FAMILY_FLOOR`, `APPLE_SYSTEM_FLOOR` : table des constantes, §9), vérifiées à
   l'ouverture : la famille par la question que l'appareil Metal pose sur ses familles, le
   système par sa version lue au démarrage, et la cible de compilation des systèmes d'Apple est
@@ -505,8 +507,9 @@ processeur, en cache), `DeviceVisible` (mémoire du GPU que le processeur écrit
 mémoire unifiée, ou fenêtre visible d'une carte séparée). Chaque réalisation dit quel type
 natif sert chaque genre ; sur une mémoire unifiée, `Device` et `DeviceVisible` se confondent
 et l'envoi devient une écriture directe ; sur une carte séparée, l'envoi passe par une copie,
-sauf pour les petites données que `DeviceVisible` reçoit directement (fait
-`gpu.unified_memory`, taille de la fenêtre lue).
+sauf pour les petites données qu'un anneau d'envoi placé en `DeviceVisible` reçoit directement,
+toujours par une tranche de cet anneau (F12) (fait `gpu.unified_memory`, taille de la fenêtre
+lue).
 
 **Tas et sous-allocation.** Toute ressource durable vit dans un **tas** de
 `gpu.heap.block_bytes` (défaut dérivé d'une règle sur le budget ; `to_measure`, B-GPU-5),
@@ -531,6 +534,23 @@ render graph.
 `gpu.upload.bytes_per_image` octets en `Upload` (ou `DeviceVisible`). Un enregistreur y prend
 des morceaux de `gpu.upload.chunk_bytes` par un ajout atomique, sans verrou ; il écrit dans son
 morceau sans plus rien partager. La région revient quand le compteur de l'image est atteint.
+**Règle de sûreté, posée sur la région et non sur le genre de mémoire** (amendement 2, ligne 8 ;
+§10 invariant 2, P30) : aucune région qu'une tranche du processeur peut écrire n'est jamais
+destination d'une écriture de la carte, où que vive l'anneau (`Upload` ou `DeviceVisible`). La
+frontière la tient ainsi :
+- **la marque** se pose à la création, par F6 : la description de tampon de la frontière porte
+  un champ « anneau d'envoi », que seul l'anneau de `t3dd_gpu` remplit ; un tampon ainsi marqué,
+  de genre `Upload` ou `DeviceVisible`, **est refusé à sa création s'il demande un usage
+  d'écriture de la carte** (destination de copie, stockage, cible : `gpu.usage_mismatch`), une
+  comparaison hors image ;
+- F12 ne donne de tranche que dans un tampon marqué ;
+- toute écriture de la carte vers lui est alors refusée par la comparaison d'usage que la
+  frontière fait déjà à l'encodage et à la création de vue (P17, P56) : **aucune comparaison de
+  plus sur le chemin d'une image**.
+
+Un tampon `DeviceVisible` non marqué ne donne jamais de tranche : la carte peut y écrire. Essai
+`device_visible_upload_ring_refuses_gpu_writes` (un anneau en `DeviceVisible` : création avec
+un usage d'écriture refusée ; copie vers lui et vue modifiable refusées).
 Région pleine : `gpu.upload_full`, avec la taille demandée et la place restante ; jamais de
 croissance pendant une image ; la région s'agrandit au point de service suivant, comptée,
 hors de la fenêtre de C-2.
@@ -551,6 +571,101 @@ Direct3D 12 : l'éviction ne vise que des tas que leur propriétaire a marqués 
 P-15). Éviction, retour en résidence et priorité de mémoire (Vulkan, quand l'extension est
 lue) passent par la fonction F20, au point de service : un tas n'est évincé qu'une fois atteinte
 la dernière valeur qui l'emploie, et rendu résident avant toute soumission qui le nomme (P151).
+
+**Sous Metal, une ressource n'est nommée qu'une fois résidente** (amendement 2, ligne 11 ;
+P180). Un command buffer de Metal 4 ne rend rien résident de lui-même (ses encodeurs n'ont plus
+les méthodes de résidence : un ensemble posé sur la file ou le command buffer les remplace,
+*Understanding the Metal 4 core API*, lu) ; sous Metal 3, la règle de l'accès par
+indice n'est pas relue (non vérifiée, §13.3), et la même règle s'y applique, par prudence. Apple : les ajouts et retraits d'un ensemble de résidence « ne
+prennent effet qu'à l'appel de `commit()` », et Metal attache les ensembles de la file à un
+command buffer « quand vous le validez » (fiche `MTLResidencySet`, lue le 2026-11-27). D'où :
+- une ressource **placée dans un tas déjà résident** est résidente dès sa création (« ajouter …
+  une ressource qui vient d'un tas rend le tas entier résident », même fiche) : nommable tout
+  de suite ;
+- une ressource **de son allocation propre** entre dans l'ensemble au point de service suivant,
+  qui valide l'ensemble **une fois** pour tout ce qu'il a ajouté, puis lève le **bit « prête »
+  du mot d'état** de chaque case (un `fetch_or`). Elle est donc **nommable après ce point de
+  service** (une image peut enjamber un point de service : c'est le point, pas l'image, qui
+  compte). Avant, un lot qui la nomme saute la commande et le dit
+  (`gpu.not_resident_yet`) ; le contrôle ne coûte **aucune lecture de plus** : la lecture de la
+  table lit déjà ce mot d'état (statut, génération) et y teste un bit de plus. Un second mot
+  « prête », lu à part, coûterait une lecture `Acquire` par objet lu : écarté. `bench/prep-gpu-liaison`
+  (B-GPU-1) chiffre la lecture de la table avec ce bit. Essai
+  `own_allocation_is_named_from_the_next_image` ;
+- **une vue** (F7) n'écrit sa case que si sa ressource est prête. Sinon, la case est réservée :
+  elle garde **la vue neutre** qu'elle tient depuis son dernier rendu (§3.12 point 6), ou depuis
+  l'ouverture pour une case jamais servie (F2 remplit toute la table de la vue neutre, une fois,
+  hors image ; amendement 2), si bien
+  qu'un shader qui lit cet indice pendant l'image lit la texture ou le tampon neutre, jamais une
+  ressource non résidente ; elle est posée sur une pile sans verrou chaînée dans les métadonnées
+  des cases elles-mêmes (rien ne s'alloue), que le point de service **prend entière en un seul
+  échange** (aucune case ne peut revenir sous un ancien sommet : pas de problème ABA) ; il écrit
+  chaque case juste après la validation qui rend sa ressource résidente (la vue retient sa
+  ressource, P13 et §3.12 point 5). L'appelant n'a rien à refaire. Essai
+  `view_case_waits_for_residency`.
+
+**Ce que voit l'appelant, et pourquoi le délai reste** (amendement 2, ligne 11). Sous Metal, une
+ressource **de son allocation propre** (au-delà de `gpu.heap.dedicated_min_bytes`) n'est
+nommable qu'après le point de service qui l'a rendue résidente ; avant, la commande qui la
+nomme est sautée et comptée (`gpu.not_resident_yet`, publié par `gpu.status`), jamais un accès
+invalide, et une vue sur elle lit la vue neutre. Les ressources placées dans un tas, dont toutes
+les ressources transitoires du graphe de rendu, n'ont aucun délai. Vulkan et Direct3D 12 n'en
+ont pas.
+
+**La voie demandée, étudiée : un ensemble de résidence porté par le lot.** Apple permet
+d'attacher un ensemble à un command buffer (`useResidencySet(_:)`, macOS 15, iOS 18 ; « chaque
+command buffer peut tenir une liste d'au plus 32 ensembles », fiche lue le 2026-11-27 ; Metal 4
+de même, *Simplifying GPU resource management with residency sets*, lu) ; Metal rend les
+allocations de l'ensemble résidentes « avant que le GPU exécute les passes du command buffer »
+(même article). Chaque lot aurait son ensemble, dans ses pièces ; en encodant, il y ajouterait
+toute ressource qu'il nomme dont le bit « prête » est bas, et ne validerait l'ensemble, puis ne
+l'attacherait, qu'à la soumission et seulement s'il en a ajouté une. Elle **ne tient pas**, pour
+deux raisons écrites :
+1. **elle ne couvre pas la lecture par indice**, qui est la voie ordinaire des shaders (§3.7) :
+   une case de vue est lue par tout lot qui a l'indice, sans que ce lot la nomme. La case ne peut
+   donc toujours être écrite qu'après que la ressource est dans l'ensemble de la file, et la vue
+   neutre reste lue pendant cette image : le délai visible ne disparaît pas ;
+2. **le rendu d'une ressource ajoutée à l'ensemble d'un lot** demanderait de savoir quels lots
+   la tiennent : Apple ne dit pas si un ensemble retient ses allocations (fiche lue), donc
+   l'ensemble du lot ne doit jamais nommer une ressource rendue ; il faudrait une liste par lot
+   des ressources ajoutées, à capacité bornée, et un compte par ressource, pour un gain limité
+   aux commandes qui nomment la ressource directement (copie vers elle, cible).
+
+Le délai reste donc, et c'est une **limite dite**, posée au mainteneur par la **question 12 du
+§13.4** (ses options : cette voie pour les seules commandes qui nomment, ou un ensemble par file
+vidé sous le jeton de soumission, qui lève tout). D'ici sa réponse :
+- **l'appelant lit l'état d'une ressource** au lieu de suivre une « image de création » qu'il ne
+  connaît pas (une ressource se crée souvent sur une tâche de fond, §5) :
+  `GpuDevice::buffer_state(id)` et `texture_state(id)` rendent `Ready` ou `AwaitingResidency` (une
+  lecture du mot d'état, par F11 `is_ready`) ; sous Vulkan et le backend de référence, toujours
+  `Ready` ; sous Direct3D 12, `AwaitingResidency` pour une ressource évincée, jusqu'au point de
+  service qui la rend résidente (P151) ; méthode `DeviceBackend::is_ready` de chaque réalisation ;
+- **le point de service est demandé, puis l'image suivante** (amendement 2, ligne 11) :
+  - une création de son allocation propre sous Metal **demande le point de service** qui la
+    rendra prête, comme une destruction le fait (§3.12 point 4) : `t3dd_gpu` réveille le
+    conducteur par son `WakeHandle` (une écriture, sans verrou ni allocation), qui fait un point
+    de service même au repos ; quand une image tourne, le point de service qui la suit suffit et
+    le réveil n'ajoute rien ;
+  - **le point de service qui rend prête au moins une ressource créée depuis le précédent demande
+    l'image suivante**, que la ressource ait été nommée ou non, par la demande d'image que
+    `frame.md` prévoit déjà (§13.6) : une image qui a sauté une commande, montré la vue neutre,
+    ou attendu l'état `Ready`, est suivie d'une image juste, même quand rien d'autre ne change
+    (D16, l'éditeur au repos) ;
+  - coût : un réveil par création propre sous Metal, et au plus une demande d'image par point de
+    service qui a rendu une ressource prête, rien sinon ; non mesuré, `bench/scene-immobile-gpu`
+    le compte (réveils et images). Essai `readiness_requests_the_next_image` : un éditeur au
+    repos, une texture sans vue créée par une tâche de fond, son état lu `AwaitingResidency`,
+    puis, sans autre événement, un point de service et une image où elle paraît ;
+- un cas du jeu de conformité, `own_allocation_named_in_its_creation_image`, dit « exécutée » ou
+  « sautée et comptée » selon le backend.
+
+L'autre voie, un ensemble par fil créateur, est écartée aussi : les méthodes d'un ensemble ne
+sont pas sûres entre fils (fiche lue), une file en porte au plus 32 (*Metal Feature Set Tables*,
+page 8, lue) alors que le nombre de fils se lit au démarrage (DEC-148), et le retrait au rendu
+toucherait l'ensemble d'un autre fil.
+
+Vulkan et Direct3D 12 n'ont pas cette attente : une ressource y est résidente à sa création
+(§3.7), sauf l'éviction de Direct3D 12 (P151).
 
 ### 3.9 Files, compteurs, coupures de synchronisation (T-GPU-3, T-GPU-9, R2, R3, EX-4, EX-5, EX-15)
 
@@ -609,6 +724,31 @@ barrières dont l'« après » est l'étage fragment (§3.2 P-8), Metal 3 passe 
 passes de rendu. Une fence attendue est toujours une fence mise à jour plus tôt dans l'ordre de
 soumission, et la paire d'un transfert de propriété de Vulkan (libération, acquisition) est
 émise des deux côtés à partir d'une même coupure : la frontière écrit les deux (P139, P140).
+
+**Les coupures sous Metal, règles lues** (amendement 2, ligne 7 ; pages d'Apple lues le
+2026-11-27 : *Resource synchronization*, *Synchronizing passes with a fence*, *Synchronizing
+passes with consumer barriers*, fiches `MTLFence` et
+`MTL4CommandEncoder.barrier(afterQueueStages:beforeStages:visibilityOptions:)`) :
+- **Metal 4** : une coupure `Stages` entre passes devient **une** barrière de file consommatrice
+  posée dans la passe qui consomme, avec les étages attendus et les étages qui attendent dans le
+  même appel : Apple dit qu'une barrière « ordonne le travail, pas les autres barrières », et que
+  deux barrières ne se composent pas par un étage commun sans travail entre elles ; la frontière
+  n'enchaîne donc jamais deux barrières pour en faire une. Les étages peuvent nommer des étages
+  sans rapport avec l'encodeur courant (fiche lue). Dans une passe : la barrière d'encodeur ;
+- **Metal 3** : une fence mise à jour par la passe qui produit, attendue par la passe qui
+  consomme ; la passe qui produit est encodée, ou son command buffer validé, **avant** celle qui
+  consomme (fiche `MTLFence`, « Submit producing passes before consuming passes ») ; une fence
+  reprise dans une même passe s'attend d'abord, puis se met à jour ;
+- sous Metal 4, une fence ne vaut que dans une file ; entre files, l'événement de la file (§3.11).
+
+Les ressources sont créées sans suivi (§3.2 P-8) : sans ces coupures, deux commandes d'un même
+lot qui touchent la même ressource ne sont ordonnées par rien. **Lot** : l'écriture native des
+coupures (F16j, P139) va à la **seconde partie de `metal-pont-L1`** ; le premier aperçu en a
+besoin (effacer puis copier la même texture dans un lot). **Non vérifié** : l'étage auquel compte
+l'écriture des attaches d'une passe de rendu pour une barrière ou une fence qui suit n'est écrit
+dans aucune page lue (P139, §13.3) ; la frontière prend d'ici là l'étage le plus large de la
+passe. L'essai `clear_then_copy_is_ordered_by_its_cut` le rejoue sur les deux chemins, mais un
+essai qui réussit ne prouve pas l'absence d'une course : il ne remplace pas la règle.
 
 **Pas d'état déduit par ressource en production** (T-GPU-9, EX-12 du graphe) : la couche ne
 déduit aucune coupure ; elle exécute celles qu'elle reçoit. Elle ne garde que deux choses, pour
@@ -877,6 +1017,76 @@ suspendues et reprises dans un même envoi, M6) ; sous Metal 3, par l'encodeur p
 Sous Metal 3, l'encodeur parallèle natif est ouvert et fermé par la frontière seule, chaque
 sous-encodeur fini avant lui (P141 de l'annexe du §10).
 
+**Un lot connaît sa réserve, et une réserve n'est jamais lâchée sous la carte** (amendement 2,
+lignes 1, 2 et 10) :
+- **un lot porte l'identité de sa réserve** (appareil, genre, rang) jusqu'à son retour : la
+  frontière refuse de le rendre à une autre réserve (`gpu.pool_mismatch`), et la plus haute
+  valeur soumise de la réserve se note **à la soumission** de chacun de ses lots, jamais à son
+  retour. Une réserve ne se remet donc à zéro qu'une fois atteinte la dernière valeur de **ses**
+  lots (P38). Essai `batch_returned_to_another_pool_is_refused` : deux réserves sur la même file,
+  le lot de l'une rendu à l'autre, refusé ; la seconde ne se remet pas à zéro sous son lot ouvert ;
+- **un lot ou une réserve lâchés pendant que la carte travaille** (code appelant fautif, ou arrêt) :
+  rien n'attend, puisque cela peut arriver sur un worker de frame, et rien ne s'alloue. Leurs
+  objets natifs reviennent à la place que leur origine leur réserve depuis leur prise (un lot à
+  sa réserve, une réserve à son réservoir) ; la réserve ne se remet à zéro, et le réservoir ne la
+  redonne, qu'une fois sa valeur atteinte (P38), et la destruction de l'appareil les rend avec
+  le reste. Apple le demande pour Metal 4 : un command buffer se rend « pendant l'encodage ou
+  après que le GPU a fini de l'exécuter » (*Understanding the Metal 4 core API*, lu le
+  2026-11-27), et un allocateur ne se remet à zéro que si « tous les command buffers dont la
+  mémoire vient de lui sont finis » (fiche `MTL4CommandAllocator.reset()`, lue). Ce chemin est
+  celui d'une faute : il est compté, le compte publié par `gpu.status`, et dit
+  (`gpu.pool_dropped_in_flight`). **Cette garde reste, même là où la machine de mesure ne la
+  montre pas utile** (amendement 2, ligne 22) : sous Metal 4, Apple n'autorise le rendu d'un
+  command buffer que pendant l'encodage ou une fois fini, et ne dit rien d'un allocateur rendu en
+  vol ; sous Metal 3, la fiche `MTLCommandBuffer` (lue le 2026-11-27) ne dit pas que la file
+  retient un command buffer validé. Qu'une machine retienne ces objets elle-même n'est pas un
+  contrat (non vérifié, §13.3) ; la garde ne coûte rien sur le chemin d'une image (elle ne joue
+  que sur un lot ou une réserve lâchés en vol) ;
+- **un tas lâché par son créateur pendant que la carte lit une ressource placée dans ce tas**
+  (P182) : le créateur (`HeapCreator`) ne rend jamais le tas à sa mort ; le tas revient au point
+  de service, comme à son retrait, et n'est rendu qu'en deux temps, une fois ses dépendants nuls
+  (chaque ressource placée le retient, §3.12 point 5) et l'époque notée atteinte, après sa sortie
+  de l'ensemble de résidence (P82). Qu'une ressource placée retienne elle-même son tas sous
+  Metal n'est écrit dans aucune page lue : rien n'en dépend. Coût : nul sur le chemin d'une
+  image (le tas passe de main en main, P172). Essai `heap_creator_dropped_in_flight_keeps_its_heap` ;
+- **le point de service lâché pendant que la carte travaille** (P183) : il possède l'ensemble de
+  résidence, attaché aux files. À sa mort, l'ensemble et ses listes reviennent à l'appareil, qui
+  en redonne la garde au prochain point de service demandé, et ne le rend qu'à la destruction de
+  l'appareil (F3, après l'attente unique). Que les files retiennent un ensemble attaché n'est
+  écrit dans aucune page lue (non vérifié) : rien n'en dépend. Coût : nul sur le chemin d'une
+  image. Essai `service_point_dropped_in_flight_keeps_the_set` ;
+- **la destruction de l'appareil** (F3, P4), hors image (arrêt du module), dans cet ordre :
+  (1) le veilleur cesse d'armer des notifications ; (2) **une seule** attente, au plus
+  `gpu.device.close_wait_ms`, que chaque file atteigne sa dernière valeur soumise (elle couvre
+  aussi les valeurs armées, qui n'en dépassent aucune) ; (3) atteinte : tout est rendu, lots et
+  réserves revenus en vol compris, bloc et écouteur du veilleur en dernier. Délai dépassé (carte
+  bloquée) : les objets natifs, bloc et écouteur compris, sont **gardés jusqu'à la fin du
+  processus**, jamais rendus sous la carte ; leur nombre est dit par `gpu.device.closed`.
+  **L'arrêt du module est donc retenu une fois, au plus `gpu.device.close_wait_ms`** (2 s par
+  défaut). **Après une perte de l'appareil**, la frontière n'attend pas (les valeurs peuvent ne
+  jamais venir, et ce que la carte fait encore n'est pas vérifié, P4) : les objets de l'appareil
+  perdu sont gardés jusqu'à la fin du processus ; avec `gpu.lost.policy = reopen`, cela fait au
+  plus les objets de `gpu.lost.max_reopens` + 1 appareils, dits par `gpu.device.closed`. Essai
+  `device_dropped_with_work_in_flight_frees_nothing_early` ;
+- **les réservoirs restent dans la frontière.** `FramePool`, `BackgroundPool`, `KeptPool`, le
+  réservoir de secours, l'emprunt au réservoir de fond et la croissance au point de service
+  (P114 à P116, P152) sont écrits par la frontière, comme le dit F15. Les déplacer dans la
+  réalisation obligerait la frontière à rendre public le compte et les valeurs de chaque
+  réserve, une surface de plus, pour aucun gain : la prise d'une réserve coûte la même
+  comparaison des deux côtés. Lots : `FramePool`, `BackgroundPool`, secours et emprunt dans la
+  seconde partie de `metal-pont-L1` ; `KeptPool` et `encode_kept` avec `metal-pont-L2`.
+  **Rendre un lot à sa réserve** (amendement 2, ligne 2) : deux fonctions de F15, un seul code de
+  refus, `gpu.pool_mismatch` (le seul nom ; le code ne garde pas d'autre nom). `recycle` rend un
+  lot soumis : ses pièces reviennent à sa réserve, qui ne les rouvre qu'une fois la valeur de ce
+  lot atteinte. `discard` rend un lot encodé qu'on ne soumet pas (la passe annulée du §3.11) : il
+  ferme l'encodeur ouvert et le command buffer, suit la chaîne de ses cases de lecture (lien lu
+  avant `Writing → Free`, §3.13), ferme son jeton d'époque et rend ses pièces, sans attente ni
+  allocation ; rien n'a été soumis, la carte n'en a rien. Essais
+  `batch_returned_to_another_pool_is_refused` (les deux fonctions),
+  `discarded_batch_frees_its_readback_slots`. `gpu.pool_busy` reste le refus de la frontière quand on lui tend une réserve encore occupée
+  (une faute de l'appelant, que `reserve_frame_pools` n'a pas) ; `gpu.pool_exhausted` dit qu'il
+  n'y a plus rien de libre.
+
 **Les réserves d'une image se prennent au début de l'image, avant tout enregistrement et toute
 acquisition d'une image de surface.** La règle ci-dessus s'applique une fois par image, par
 `reserve_frame_pools` (F15), que le nœud qui ouvre la part GPU de l'image appelle en premier
@@ -1040,6 +1250,104 @@ la file native (un drapeau atomique, tenu par la crate-frontière, §10 invarian
 dans une file sans verrou que le nœud suivant vide ; aucun verrou, deux soumissions ne se
 croisent jamais sur une même file native (Vulkan l'exige).
 
+**Les attentes d'un envoi se donnent à la soumission, jamais à l'ouverture d'un lot**
+(amendement 2, ligne 3). Les lots d'une image s'encodent en parallèle, puis `SubmitTask` les
+soumet file par file : un lot de la file B peut donc attendre le lot de la file A **de la même
+image**, dont la valeur n'existe qu'à la soumission de A (la valeur signalée est rendue par la
+frontière, P73). Prendre les attentes à l'ouverture l'interdirait, ou sérialiserait l'encodage.
+La valeur attendue est comparée à la valeur soumise de sa file **au moment de `submit`** (P74,
+refus `gpu.wait_not_submitted`). Par API :
+- **Metal 4** : `waitForEvent(_:value:)` de la file, posé avant l'envoi de ses command buffers ;
+  Apple : « attendre un événement … avant de poursuivre tout travail GPU futur » (fiche
+  `MTL4CommandQueue`, lue le 2026-11-27) ;
+- **Metal 3** : l'attente s'écrit dans un command buffer, avant les passes qu'elle retient. La
+  frontière valide donc, sous le jeton de soumission et **juste avant** les command buffers de
+  l'envoi, un petit command buffer qui ne contient que les attentes
+  (`encodeWaitForEvent(_:value:)`, une par file attendue, la plus haute valeur seulement). Il est
+  rangé dans le premier lot de l'envoi, qui le garde jusqu'à sa valeur comme son propre command
+  buffer : rien ne s'alloue de notre côté, et il a une fin.
+  Pourquoi cela retient les lots qui suivent : « les commandes qui sont après cet événement **sur
+  la file** ne s'exécutent pas tant que la valeur de l'événement n'est pas au moins celle
+  donnée » (*About synchronization events*, Apple, lu le 2026-11-27) ; la fiche de la méthode
+  dit « les passes suivantes du buffer » (`encodeWaitForEvent(_:value:)`, lue) ; et « tous les
+  command buffers envoyés à une même file s'exécutent dans l'ordre où ils ont été mis en file »
+  (guide de programmation de Metal, archive, lu). **Coût** : seulement pour un envoi qui attend
+  une autre file, un command buffer de plus (une création, une attente par file attendue, une
+  validation), pas par lot ; zéro pour un envoi sans attente. Compte d'opérations, non mesuré :
+  `bench/gpu-soumission` le chiffre. Essai `metal3_wait_buffer_holds_the_next_batch` : la file
+  attend une valeur que le processeur signale après avoir écrit un tampon ; le lot qui suit le
+  command buffer d'attente copie ce tampon et lit les octets écrits, et sa valeur n'est pas
+  atteinte avant le signal ;
+- Vulkan, Direct3D 12 : inchangés (attentes de l'envoi, fence attendue par la file).
+
+**Sous Metal 3, la voie qui garde l'attente dans le lot, écartée** : réserver dès l'ouverture la
+valeur que le lot de l'autre file signalera, pour encoder l'attente avant les commandes. Il
+faudrait alors qu'un lot jeté signale quand même sa valeur réservée (sinon la file qui l'attend
+ne repart jamais) : une soumission vide par lot jeté, et un ordre des valeurs fixé à l'ouverture
+plutôt qu'à la soumission, contre P73 (la valeur vient de la soumission). Le command buffer
+d'attente coûte moins, et seulement aux envois qui attendent.
+
+Une file n'attend que des valeurs déjà soumises : aucune attente ne peut se boucler.
+
+**Les objets que Metal rend « à libérer plus tard »** (objets *autoreleased* ; amendement 2,
+ligne 4 ; P181). Selon la règle de mémoire d'Objective-C, l'appelant ne possède que les objets
+rendus par une méthode dont le nom commence par `alloc`, `new`, `copy` ou `mutableCopy`
+(*Basic Memory Management Rules*, Apple, lu le 2026-11-27) ; les autres peuvent être posés dans
+la réserve de libération du fil. Le guide de Metal le dit des command buffers et des encodeurs :
+« leurs méthodes de création rendent des objets à libérer plus tard » (archive, lu) ; la fiche
+de `CAMetalLayer` demande la même réserve autour du rendu, pour rendre les images à présenter
+tôt et « éviter des interblocages » (lue). Sur un fil qui n'est pas créé par Cocoa, sans réserve,
+« les objets s'accumulent et l'empreinte mémoire grossit » (*Using Autorelease Pool Blocks*,
+lu). La reprise rapide de la valeur de retour par `objc2` n'est pas garantie. **La frontière le
+règle elle-même** : tout appel qui rend un objet et n'est pas de la famille
+`alloc`, `new`, `copy`, `mutableCopy`, `init`, et tout appel qui rend une erreur par pointeur
+(`NSError`), s'exécute dans `objc2::rc::autoreleasepool` (forme sûre), et l'objet gardé est
+repris en `Retained` avant la sortie de la réserve. Sur le chemin d'une image, ce sont :
+- la création de chaque encodeur (Metal 4 et Metal 3 : rendu, calcul, copie, parallèle) ;
+- la création d'un command buffer de Metal 3 (lots et command buffer d'attente) ;
+- `nextDrawable` et la texture de l'image à présenter (surface) ;
+- les lectures d'objets d'un descripteur (attaches d'une passe).
+
+Les command buffers de Metal 4 n'en ont pas besoin : ils naissent par `newCommandBuffer`, de la
+famille `new`, et la frontière les possède. **Chaque création d'encodeur, celle de copie de
+Metal 3 comprise, reste dans la réserve de l'appel de la frontière qui la fait**, même là où la machine de mesure montre que la
+reprise rapide d'`objc2` a tenu : Apple dit que ces créations rendent des objets à libérer plus
+tard (guide, lu), et la reprise rapide n'est pas un contrat (amendement 2, ligne 22).
+
+**Où poser la réserve : deux formes étudiées** (amendement 2, ligne 4). Une réserve se vide sur
+le fil qui l'a ouverte, dans l'ordre : elle ne peut pas couvrir un lot, qui change de fil entre
+deux appels. Restent :
+- **une réserve par appel natif** (une par encodeur ouvert, par command buffer de Metal 3, par
+  image acquise) : juste, mais une ouverture et une fermeture par encodeur ;
+- **une réserve par appel d'une fonction de la frontière** : un encodage de bloc (F16), une
+  ouverture de lot (F15), une soumission (F18), une acquisition (F21) se font chacun sur un seul
+  fil, du début à la fin ; une réserve autour de l'appel couvre tous les encodeurs d'un bloc.
+
+**Retenue : la réserve par appel de la frontière**, la moins chère qui reste juste : chaque
+objet gardé est repris en `Retained` avant la sortie de la fonction, et rien de ce qui est
+« à libérer plus tard » ne vit au-delà de l'appel. **Coût** : une ouverture et une fermeture
+de la réserve du fil par appel de F15, F16, F18 et F21 sur le chemin d'une image, soit une par
+bloc encodé (au lieu d'une par encodeur), une par ouverture de lot, une par soumission, une par
+image acquise ; rien par commande. Compte d'opérations, non mesuré : `bench/gpu-enregistrement`
+compare les deux formes, `bench/gpu-soumission` chiffre la soumission (§12). Hors image (F1, F2,
+F8, F27 et leurs erreurs par pointeur), même forme.
+
+**Les allocations de la réserve** : la page de la réserve du fil. Le code source ouvert de
+l'environnement d'exécution d'Objective-C d'Apple (`objc4`, `runtime/NSObject.mm`, lu le
+2026-11-27) dit qu'à la fermeture d'une réserve « les pages restent allouées pour être
+réemployées », et que seules les pages filles vides sont rendues (avec une marge) : la première
+page d'un fil est donc faite une fois, à son premier objet, et gardée. C'est du code lu, pas un
+contrat documenté (non vérifié comme règle). D'où : **amorçage** par la tâche d'amorçage de
+chaque worker (§10 invariant 5 (a)), qui ouvre et ferme une réserve où passe un objet ; et, pour
+voir ce que l'allocateur qui compte de C-2 ne voit pas, `bench/gpu-enregistrement` et
+`bench/gpu-soumission` **relèvent les allocations du système** par l'outil d'Apple sur une
+fenêtre d'images en régime, comme pour les notifications : une allocation par appel y serait
+vue, et la réserve englobante d'un fil (ouverte par sa boucle, demandée alors à
+`ordonnanceur.md`) deviendrait la forme retenue. Essai
+`autoreleased_objects_end_with_their_call` : une référence faible (`objc2::rc::Weak`) vers
+chaque encodeur et command buffer créé est morte dès que la fonction de la frontière a rendu,
+sur un grand nombre de lots.
+
 **Le fil de veille** (un par appareil : `t3dd-gpu-watch-<n>`, créé par
 `Scheduler::spawn_dedicated`, rôle `Service`, occupation `Sleeping`, classe
 `gpu.watch.thread_class`). Il attend, en dormant dans le système, que l'une des valeurs
@@ -1070,6 +1378,16 @@ timeoutMS:)`, macOS 12, iOS 15, A13), par tranches de `gpu.watch.metal_slice_us`
 d'une file est armée ; le retard d'une autre file est alors borné par une tranche, et rien
 d'armé, le fil dort toujours sans délai. Versions minimales : celles de ces deux fiches, toutes
 deux sous le plancher des systèmes d'Apple décidé (macOS 15, iOS 18, DEC-241, §3.6).
+
+**Le bloc et l'écouteur vivent plus longtemps que la dernière notification armée** (amendement
+2, ligne 6 ; P81). La fiche `notify(_:atValue:block:)` d'Apple (lue le 2026-11-27) ne dit ni que
+Metal copie le bloc, ni qu'il retient l'écouteur : la frontière ne s'appuie sur aucune des deux
+conventions. Le veilleur note la plus haute valeur armée par file ; à la destruction de
+l'appareil (F3, §3.10), il n'arme plus rien, et c'est **l'attente unique de F3** qui couvre ses
+notifications : les valeurs armées ne dépassent pas les valeurs soumises. Atteinte, il rend bloc
+et écouteur ; sinon, ou après une perte, bloc et écouteur sont gardés jusqu'à la fin du processus (la fermeture qu'ils
+portent ne tient que des valeurs `Send + Sync + 'static`). Essai
+`watcher_outlives_its_armed_notifications`.
 
 Pourquoi un fil et pas l'interrogation à chaque réveil du conducteur : le conducteur dort
 parfois longtemps (scène immobile), une lecture prête attendrait ; une panne (délai dépassé)
@@ -1223,7 +1541,8 @@ trompait). Le premier contrôle peut manquer sans danger ; le second, jamais.
 4. **Hors des images.** Rien ne dépend d'une image : une destruction dans un éditeur au repos
    arme le fil de veille sur les valeurs déjà soumises (`arm_wake`) ; quand elles sont
    atteintes, il demande un point de service au conducteur par son `WakeHandle`, et le rendu se
-   fait là. Tant que des demandes restent en file, chaque point de service en redemande un
+   fait là. Une création de son allocation propre sous Metal demande de même le point de service
+   qui la rend prête (§3.8, amendement 2). Tant que des demandes restent en file, chaque point de service en redemande un
    autre : sans image, aucun lot n'est ouvert, les deux avances d'époque se font sur deux points
    de service de suite, et le rendu suit.
 
@@ -1259,7 +1578,7 @@ trompait). Le premier contrôle peut manquer sans danger ; le second, jamais.
    | tampon de commandes indirectes (gardé ou encodé par le GPU) | pipelines, tampons qu'il contient | — | — | tampon indirect | encodé par le processeur : compteur de chaque objet écrit ; encodé par le GPU : il ne peut nommer que ce qu'offre une **liste de pipelines** ou une case de table (ci-dessous) |
    | liste de pipelines du niveau 2 | pipelines | signature de commandes → signature racine | ensemble d'exécution indirecte → pipelines ; disposition de commandes → disposition de pipeline | tampon d'arguments de pipelines lu par le noyau d'encodage | la liste est un objet de la frontière ; compteur de chaque pipeline |
    | pipeline | ce qu'il exige vivant après sa création | signature racine (non vérifié : si elle doit survivre au pipeline) ; bibliothèque de pipelines (non vérifié) | disposition de pipeline (non vérifié) | aucun lien trouvé | compteur pris **par prudence** sur chaque objet de création, rendu avec le pipeline ; à confirmer par le lot de chaque réalisation |
-   | ensemble de résidence | tas et allocations | liste de résidence | — | ensemble de résidence (A13) | le tas sort de l'ensemble au point de service, avant son rendu en deux temps ; une ressource éparse n'y entre jamais (« les ensembles de résidence ne portent ni tas ni textures éparses », A13) |
+   | ensemble de résidence | tas et allocations | liste de résidence | — | ensemble de résidence (A13) | le tas, ou la ressource propre, sort de l'ensemble au point de service : tous les retraits, une seule validation, puis le rendu en deux temps (P82, amendement 2 ; essai `released_object_leaves_the_committed_set_first`) ; une ressource éparse n'y entre jamais (« les ensembles de résidence ne portent ni tas ni textures éparses », A13) |
    | table d'arguments (Metal 4) | tampon d'identifiants, échantillonneurs | — | — | table d'arguments | objets de l'appareil, vivent autant que lui |
    | chaîne d'images | surface, fenêtre | chaîne d'échange → fenêtre | chaîne d'images → surface → fenêtre | couche → vue | la surface possède sa fenêtre (§3.20) et ses images ; une image acquise porte la génération de sa surface |
    | tas de requêtes, tas de compteurs | tampon de résolution | tas de requêtes | réserve de requêtes | tas de compteurs (Metal 4) | compteur du tampon |
@@ -1327,7 +1646,25 @@ création, par usage (horodatages, identifiant d'objet au pixel de l'éditeur, t
 d'une structure d'accélération, statistiques, captures). `request` enregistre une copie dans
 une bande et rend un ticket ; `try_take(ticket)` rend `Ready(&[u8])`, `NotYet` ou `Lost`,
 **sans jamais attendre**. Une case n'est reprise qu'une fois lue ou abandonnée. Toutes les
-cases prises : `request` rend `gpu.readback_full`, compté.
+cases prises : `request` rend `gpu.readback_full`, compté. **Les cases qu'un lot écrit**
+(amendement 2, ligne 16) : la frontière doit, à la soumission, noter sur chacune la file et la
+valeur de son écrivain. Elle ne les range pas dans une liste du lot, dont la capacité refuserait
+un jour un lot légitime (un lot peut écrire dans plusieurs anneaux, et un anneau peut être plus
+grand que `gpu.readback.slots`) : chaque case passée à `Writing` porte un champ « suivante »
+qui nomme **l'anneau et la case** suivants (un rang d'anneau de l'appareil et un indice, ou la
+marque de fin), et le lot ne garde que la tête de cette chaîne, de même forme. Une case jamais
+servie, ou rendue libre, a ce champ à la marque de fin. Tant qu'elle est `Writing`, la case
+appartient à ce seul écrivain : écrire ou lire ce champ ne partage rien, sur la ligne de mémoire
+que la prise de la case vient de toucher. **L'ordre** : pour chaque case de la chaîne, la
+frontière lit d'abord son champ « suivante », **puis** fait passer la case à son état de sortie
+(`Written` ou `Dropped` à la soumission ; `Free` quand le lot est jeté ou lâché sans être
+soumis, depuis `Writing` ou `WritingDropped`). Lire le champ après ce passage serait faux : dès
+qu'elle n'est plus `Writing`, la case peut être empruntée, rendue, puis reprise par un autre lot
+qui récrit son champ. **Aucune capacité, aucun refus, aucune mémoire par lot** ; une lecture de
+plus par case à la soumission et au jet, non mesurée (`bench/gpu-soumission`). Essai
+`readback_chain_across_two_rings_and_a_discarded_batch` : une chaîne sur deux anneaux soumise,
+une autre jetée, et une case abandonnée pendant que son lot l'écrit ; chaque case finit dans
+l'état attendu, aucune ne reste `Writing`.
 
 **Lire une mémoire que le GPU écrit, sans faute de mémoire du processeur.** C'est
 l'invariant 2 du §10 ; tout ce qui suit est tenu **dans la crate-frontière**.
@@ -1335,7 +1672,8 @@ l'invariant 2 du §10 ; tout ce qui suit est tenu **dans la crate-frontière**.
 - **Aucun shader n'écrit la mémoire d'envoi ni de lecture.** La frontière **refuse de créer**
   une vue modifiable (vue d'accès non ordonné de Direct3D 12, descripteur de stockage de
   Vulkan, texture ou tampon à écriture par shader de Metal) sur une allocation de genre
-  `Upload` ou `Readback`, et ne place jamais leur adresse GPU dans la table des ressources
+  `Upload` ou `Readback`, **ou sur un tampon marqué « anneau d'envoi », quel que soit son
+  genre** (amendement 2, ligne 8), et ne place jamais leur adresse GPU dans la table des ressources
   (`gpu.view_not_allowed`). Une adresse GPU d'envoi n'est donnée qu'aux données poussées et aux
   constantes, et un pipeline dont la réflexion déclare une **écriture** par ces liaisons est
   refusé à sa création (`gpu.pipeline_writes_upload`). Une case de lecture n'est jamais que la
@@ -1353,8 +1691,10 @@ l'invariant 2 du §10 ; tout ce qui suit est tenu **dans la crate-frontière**.
      un autre état (empruntée, ou déjà écrite par un lot en cours), la commande est **refusée à
      l'encodage**, sautée et dite (`gpu.readback_in_use`) : la marque « écrivain en attente »
      existe dès l'encodage, avant toute soumission.
-  2. **Soumettre** ce lot fait `Writing → Written` (après l'appel natif) ; le **jeter** fait
-     `Writing → Free`.
+  2. **Soumettre** ce lot fait `Writing → Written` (après l'appel natif) ; le **jeter**, ou le
+     lâcher sans le soumettre, fait `Writing → Free` (et `WritingDropped → Free`). Dans les deux
+     cas, la frontière suit la chaîne des cases du lot et lit le champ « suivante » de chaque case
+     **avant** de changer son état (ci-dessus).
   3. **Emprunter** (`try_take` qui rend `Ready`) demande `Written → Borrowed`, et seulement si
      le compteur natif de la file a atteint la valeur notée ; sinon `NotYet`. L'emprunt est un
      `MappedRead<'_>` : sa destruction fait `Borrowed → Free`. Pour que le processeur lise les
@@ -1368,10 +1708,13 @@ l'invariant 2 du §10 ; tout ce qui suit est tenu **dans la crate-frontière**.
      2026-11-27). Ce décalage se compte depuis le début de **l'objet mémoire**, pas du tampon :
      la frontière lit cette valeur à l'ouverture, place l'anneau de lecture dans son tas à un
      décalage lui-même multiple de cette valeur, et chaque case de lecture à un décalage et à une
-     taille arrondis à ce multiple dans l'anneau, si bien que la plage invalidée est la case
-     elle-même (au plus un atome de plus par case, en mémoire). Sous Direct3D 12 et Metal, la visibilité au
+     taille arrondis au pas `READBACK_SLOT_ALIGNMENT` (le plus grand de cette valeur, de
+     l'alignement d'une copie de texture vers un tampon et de la plus grande taille de pixel des
+     formats admis, P53) dans l'anneau, si bien que la plage invalidée est la case
+     elle-même (au plus un atome de plus par case, en mémoire). Sous Direct3D 12, la visibilité au
      processeur après la fin du GPU sur une mémoire de lecture partagée : **non vérifiée**, lue
-     par les lots `d3d12-L1` et `metal-L1`. Sans elle, ce serait une lecture d'anciens octets,
+     par le lot `d3d12-L1` ; sous Metal, lue (P33 : il suffit que l'écriture soit finie,
+     fiche `MTLStorageMode.shared`, amendement 2). Sans elle, ce serait une lecture d'anciens octets,
      pas une faute de sûreté.
   4. **Abandonner** une case (son ticket est jeté sans lecture) : `Writing → WritingDropped`
      (le lot n'est pas encore soumis) ou `Written → Dropped` (il l'est). Soumettre un lot dont
@@ -2081,11 +2424,69 @@ La couche offre :
      - Toute autre sorte est refusée par son nom (`gpu.surface.window_kind_unsupported`, avec la
        sorte reçue), avant tout message.
      - **L'attache de la couche à la vue** se fait par messages Objective-C directs (`objc2`), sur
-       le fil principal (P154). Avant tout autre message, la frontière vérifie la classe de la
-       vue (`NSView` ou `UIView`). Puis elle attache : sous AppKit, la couche devient celle de la
-       vue ; sous UIKit, où la couche d'une vue ne se remplace pas, elle est ajoutée en
-       sous-couche, à la taille de la vue. Ce que chaque système exige exactement de ces messages
-       (sélecteurs, types, ordre) n'est pas relu aujourd'hui : lot `metal-pont-L1` (P169, P170) ;
+       le fil principal (P154 ; `NSView` et `UIView` sont déclarées `@MainActor`, fiches lues le
+       2026-11-27). Avant tout autre message, la frontière vérifie la classe de la vue (`NSView`
+       ou `UIView`). Puis, **sans jamais toucher la couche de la vue reçue** (amendement 2,
+       ligne 17 ; P170) :
+       - **sous AppKit**, la frontière crée **sa propre vue fille**, qui héberge la couche de
+         Metal. La procédure, sur le fil principal, une fois à la création de la surface :
+         1. lire `bounds` de la vue reçue ; créer la vue fille (`NSView`, initialisée à ce
+            cadre : sa taille de départ est celle de la vue reçue) ;
+         2. sur cette vue neuve, dont `wantsLayer` vaut faux (« la valeur par défaut est faux »,
+            fiche `NSView.wantsLayer`), poser `layer` à la `CAMetalLayer` **d'abord**, puis
+            `wantsLayer` à vrai (« l'ordre est crucial », même fiche) ;
+         3. poser son masque de redimensionnement à « largeur et hauteur variables » : AppKit
+            la redimensionne avec la vue reçue (`autoresizingMask` et
+            `resize(withOldSuperviewSize:)`, fiche lue), tant que la vue reçue garde
+            `autoresizesSubviews` à vrai (sa valeur par défaut) ; comme la frontière ne le
+            garantit pas, `resize_layer` repose aussi le cadre de la vue fille à celui de la vue
+            reçue, sur le fil principal, à chaque changement de taille (rien par image), avec
+            la taille en pixels de la couche (`drawableSize`) ;
+         4. l'ajouter par `addSubview(_:positioned:relativeTo:)` avec « en dessous » et sans vue
+            de référence : elle passe **sous toutes les sous-vues déjà là** (« si l'autre vue
+            est nulle, la vue est ajoutée en dessous de toutes ses nouvelles sœurs », fiche lue).
+            Elle ne cache donc rien. Le test des clics rend la vue la plus profonde qui contient
+            le point (`hitTest(_:)`, fiche lue) ; que, entre deux sœurs, il essaie d'abord celle
+            posée au-dessus n'est pas écrit dans la fiche lue (non vérifié, §13.3) : l'essai
+            `child_view_stays_under_existing_subviews` montre qu'aucun clic destiné à une autre
+            vue ne lui arrive. Un clic sur une
+            zone qu'elle seule couvre remonte à la vue reçue, qui devient son répondeur suivant
+            (même fiche) : le comportement par défaut d'un répondeur est de passer l'événement
+            le long de la chaîne (fiche `NSView`, lue) ;
+         5. à la destruction de la surface, `removeFromSuperview()` (la vue mère la rend, fiche
+            `addSubview`), sur le fil principal.
+
+         **Coût** : une vue de plus dans la hiérarchie, créée une fois ; rien par image. Son
+         effet sur la composition et sur la latence de présentation n'est écrit nulle part (non
+         vérifié, §13.3) : `bench/gpu-presentation-copie` le mesure, vue fille contre couche
+         posée sur la vue reçue dans un essai de comparaison. **Ce que voit l'éditeur** dans sa
+         hiérarchie : une sous-vue de plus sous la vue reçue, la première de ses sous-vues
+         (`subviews[0]`), à la taille de la vue. Cette voie couvre **la vue déjà adossée à une
+         couche** : `winit` 0.30.13, la bibliothèque retenue par `presentation.md`, pose
+         `wantsLayer` à vrai sur sa vue de contenu, sans lui donner de couche
+         (`src/platform_impl/macos/window_delegate.rs`, code lu le 2026-11-27) : c'est une vue
+         adossée, pas une vue qui héberge. La voie écartée, faire de la vue reçue elle-même la
+         vue qui héberge la couche, ne marche que si `wantsLayer` est encore faux (ce n'est pas
+         le cas avec `winit`), interdit ensuite toute sous-vue (même fiche), et prend la couche
+         de la vue de la bibliothèque. La sous-couche posée sur la couche d'une vue adossée est
+         écartée aussi : la fiche demande de ne pas toucher directement la couche d'une vue
+         adossée ;
+       - **sous UIKit**, `layer` est en lecture seule, jamais nul, et son délégué ne se change
+         jamais (fiche `UIView.layer`) : la couche de Metal s'ajoute par `addSublayer(_:)`, et
+         son cadre et son échelle se reposent à chaque `resize_layer` ; elle est retirée de sa
+         couche mère à la destruction de la surface.
+
+       `CAMetalLayer` est déclarée `Sendable` et n'est pas `@MainActor`. `nextDrawable` se fait
+       dans une réserve de libération (P181), comme la fiche de `CAMetalLayer` le demande.
+       **Limite dite** : sous AppKit, une vue reçue qui **héberge** déjà une couche posée par son
+       propriétaire ne doit pas recevoir de sous-vue (fiche `NSView.wantsLayer`), et aucune API
+       publique lue ne distingue une telle vue d'une vue adossée. `winit` 0.30.13 n'en fait pas
+       (code lu, ci-dessus) ; une autre bibliothèque, ou une vue d'éditeur, pourrait en faire :
+       non vérifié (§13.3). La limite est posée au mainteneur par la **question 11 du §13.4**.
+       Essais
+       `apple_layer_calls_need_the_main_thread`, `metal_child_view_hosts_the_layer`,
+       `child_view_passes_events_to_its_parent`, `child_view_stays_under_existing_subviews` (une
+       sous-vue posée avant la surface reste visible et reçoit ses clics) ;
   2. **acceptée : le lien d'affichage de Metal** (macOS 14, iOS 17 ; fiche `CAMetalDisplayLink`
      d'Apple citée par `presentation.md`, A3 et A4, non relue ici, lot `metal-L1`). La couche le
      crée sur la couche de la surface, le pose sur la boucle du fil principal dans les modes
@@ -2402,12 +2803,15 @@ pub struct BindIndex(pub u32);  pub struct SamplerIndex(pub u32);
 pub struct BufferDesc { pub bytes: u64, pub kind: MemoryKind, pub usage: BufferUsage, pub account: MemoryAccount, pub name: NameId }
 pub struct TextureDesc { /* extent, format, mips, layers, samples, usage, transient: bool, account, name */ }
 pub struct Placement { pub heap: HeapId, pub offset: u64 }   // render-graph aliasing
+pub enum ResourceState { Ready, AwaitingResidency }  // AwaitingResidency: Metal, own allocation, before the service point that commits it; Direct3D 12, evicted, before the service point that makes it resident again (P151); Vulkan and the reference backend: always Ready (amendment 2 line 11)
 impl GpuDevice {
-    pub fn create_buffer(&self, desc: &BufferDesc, at: Option<Placement>) -> Result<BufferId, GpuError>;
-    pub fn create_texture(&self, desc: &TextureDesc, at: Option<Placement>) -> Result<TextureId, GpuError>;
+    pub fn create_buffer(&self, desc: &BufferDesc, at: Option<Placement>) -> Result<BufferId, GpuError>;  // placed: nameable at once; own allocation under Metal: nameable once buffer_state (texture_state) says Ready (after the next service point); a command naming it earlier is skipped and counted (gpu.not_resident_yet), a view on it reads the neutral view, and the next image is requested (amendment 2 line 11)
+    pub fn create_texture(&self, desc: &TextureDesc, at: Option<Placement>) -> Result<TextureId, GpuError>;  // same residency rule as create_buffer
     pub fn create_view(&self, view: &ViewDesc) -> Result<BindIndex, GpuError>;          // gpu.table_full when full
     pub fn create_sampler(&self, desc: &SamplerDesc) -> Result<SamplerIndex, GpuError>;
     pub fn create_heap(&self, desc: &HeapDesc) -> Result<HeapId, GpuError>;
+    pub fn buffer_state(&self, id: BufferId) -> ResourceState;    // one atomic read through DeviceBackend::is_ready (amendment 2 line 11)
+    pub fn texture_state(&self, id: TextureId) -> ResourceState;  // same
     pub fn destroy(&self, object: GpuObject);                  // any thread; retired after every queue passed (§3.12)
     pub fn create_pipeline(&self, desc: &PipelineDesc<'_>) -> PipelineId;                // Pending at once; built off-frame; desc holds SealedArtifact values only
 pub struct VerifiedPackage { /* built only by the boundary (verify_package): the signed table whose Ed25519 signature it checked (key fixed at build: gpu.shader.trust_key), keyed by the BLAKE3 hash of the table bytes; per artifact: its hash and the capability bits it requires */ }
@@ -2495,7 +2899,7 @@ pub trait DeviceBackend: Send + Sync {
     fn release(&self, slot: NativeSlot) -> Result<(), NotYet>; // the proof is here: epochs, dependants, then null written and a second wait (§3.12)
     fn service(&self);                                          // once per service point: advances the epoch if the previous one is closed (§3.12 point 3)
     fn encode(&self, block: &[&CommandTape], handles: &HandleTable, out: &mut NativeBatch) -> EncodeReport;  // one call per block
-    fn submit(&self, queue: NativeQueue, batches: &mut BatchList, waits: &[NativeWait]) -> Result<u64, GpuError>;  // drains the list (reused, reserved: no allocation): each batch moved out once; returns the value the boundary signals (next of that native queue)
+    fn submit(&self, queue: NativeQueue, batches: &mut BatchList, waits: &[NativeWait]) -> Result<u64, GpuError>;  // drains the list (reused, reserved: no allocation): each batch moved out once; returns the value the boundary signals (next of that native queue); waits are taken here, never when a batch opens, each checked against the value already submitted on its queue (Metal 3: a wait-only command buffer committed just before, amendment 2 line 3)
     fn resubmit_kept(&self, queue: NativeQueue, kept: &KeptBatch, waits: &[NativeWait]) -> Result<u64, KeptStale>;  // device, pending state, then retirements (§3.10); returns the signalled value
 // NativeQueue: index into this device's native queues, checked against their count; NativeWait { queue, value }: value checked to be already
 // submitted on that queue and within the device's timeline limit. Neither carries a DeviceId: an index from another device can only name
@@ -2503,6 +2907,7 @@ pub trait DeviceBackend: Send + Sync {
     fn wait_any(&self, armed: &[NativeWait], timeout: NanoDuration) -> WaitOutcome;  // the watcher thread only
     fn completed(&self, queue: NativeQueue) -> u64;
     fn read_fault(&self, out: &mut FaultInfo);                 // device fault, DRED, encoder status
+    fn is_ready(&self, slot: NativeSlot) -> bool;              // residency of an object (Metal: the ready bit of its state word; Direct3D 12: not evicted; others: true) (amendment 2 line 11)
 }
 
 // t3dd_offload (module `offload`)
@@ -2790,7 +3195,7 @@ Règle : `docs/regles/09-tout-pilotable.md`. Domaine `gpu` (le nom du module, `c
 
 | Commande ou requête | Arguments | Résultat | Effet | Destructrice ? | Événements émis |
 |---------------------|-----------|----------|-------|:---:|-----------------|
-| `gpu.status` | — | réalisation, génération d'API, adaptateur ouvert, files (natives, repliées, compteurs soumis et atteints), mémoire (budget, usage, pression), état (`open`, `lost`, `reopening`, `off`, `blocked` et sa raison), images en vol permises ; pannes rattachées à une passe ou non (§3.21) ; réservoirs de réserves : taille, refus, croissances (§3.10) | `observe` | non | — |
+| `gpu.status` | — | réalisation, génération d'API, adaptateur ouvert, files (natives, repliées, compteurs soumis et atteints), mémoire (budget, usage, pression), état (`open`, `lost`, `reopening`, `off`, `blocked` et sa raison), images en vol permises ; pannes rattachées à une passe ou non (§3.21) ; réservoirs de réserves : taille, refus, croissances (§3.10) ; lots et réserves lâchés en vol (§3.10) ; commandes sautées faute de résidence, `gpu.not_resident_yet` (§3.8, amendement 2) | `observe` | non | — |
 | `gpu.adapter.list` | — | adaptateurs : identité, genre, mémoire, écrans pilotés, verdict du plancher et ce qui manque | `observe` | non | — |
 | `gpu.adapter.reread` | — | adaptateurs ajoutés et retirés | `control` | non | `gpu.adapter.changed` |
 | `gpu.device.open` | `adapter?` (identifiant ou rang ; défaut : la règle de `gpu.adapter.choice`), `dry_run?` | appareil ouvert, ou refus nommé | `control` (arrête puis rallume les modules qui requièrent `gpu`) | non | `gpu.device.opened` |
@@ -2827,7 +3232,40 @@ Règle : `docs/regles/09-tout-pilotable.md`. Domaine `gpu` (le nom du module, `c
 `gpu.device.reopened`, `gpu.device.hung`, `gpu.epoch_stalled`, `gpu.adapter.changed`,
 `gpu.memory.pressure_changed`, `gpu.memory.trimmed`, `gpu.pipeline.created_after_load`,
 `gpu.validation.error`, `gpu.crash.reported`, `gpu.surface.lost`, `gpu.surface.changed`,
-`offload.variant.changed`.
+`offload.variant.changed`, `gpu.pool_dropped_in_flight` (amendement 2 : un lot ou une réserve
+lâchés pendant que la carte travaille, revenus à leur origine). `gpu.device.closed`
+dit aussi le nombre d'objets natifs gardés jusqu'à la fin du processus quand l'attente de
+`gpu.device.close_wait_ms` a expiré.
+
+**Les refus nommés des crates-frontière** (amendement 2, ligne 14). Chaque refus a un seul code
+et un seul sens ; la variante Rust porte le même nom. Ceux du reste du design (`gpu.stale_handle`,
+`gpu.already_retiring`, `gpu.pool_exhausted`, `gpu.readback_full`, `gpu.readback_in_use`,
+`gpu.cut_missing`, `gpu.access_undeclared`, `gpu.access_records_full`, `gpu.object_shared`,
+`gpu.not_main_thread`, `gpu.surface.*`, `gpu.path_blocked`, `gpu.adapter_below_floor`) gardent
+le leur. Les seize codes que l'écriture de `metal-pont-L1` a fait naître sont rangés ainsi :
+
+| Code | Sens | Décision |
+|------|------|----------|
+| `gpu.out_of_bounds` | une plage, un indice de case ou de case de lecture, ou un placement hors de sa ressource, de sa table ou de son tas | gardé ; prend aussi le placement hors du tas (P10) et l'indice de case de lecture hors de l'anneau |
+| `gpu.usage_mismatch` | la ressource n'a pas l'usage que la commande demande | gardé |
+| `gpu.invalid_description` | une description refusée pour une autre raison que les bornes (format, genre, taille nulle) | gardé ; ne sert plus aux placements |
+| `gpu.wait_not_submitted` | une attente vers une valeur pas encore soumise sur sa file, comparée à `submit` | gardé |
+| `gpu.native_refused` | l'API a refusé une création (objet nul ou erreur rendue) | gardé, **réservé** aux refus de l'API ; un état interne impossible se tient par le type, jamais par un code |
+| `gpu.case_taken` | la case demandée pour une vue est occupée | gardé |
+| `gpu.queue_busy` | le jeton de soumission de la file est tenu | gardé |
+| `gpu.unknown_queue` | un rang de file que l'appareil n'a pas | gardé |
+| `gpu.adapter_not_found` | l'adaptateur demandé n'existe plus à l'ouverture | gardé |
+| `gpu.device_opens_exhausted` | 2³² ouvertures dans le processus (P3) | gardé |
+| `gpu.not_resident_yet` | une ressource de son allocation propre nommée avant le point de service qui la rend résidente (P180) | gardé |
+| `gpu.pool_busy` | une réserve tendue à `open_batch` dont la dernière valeur n'est pas atteinte | gardé, sens restreint (§3.10) ; « plus rien de libre » est `gpu.pool_exhausted` |
+| `gpu.readback_marks_full` | — | **retiré** : les cases d'un lot se chaînent dans les cases elles-mêmes (§3.13), sans capacité ni refus |
+| `gpu.watch_thread` | — | **renommé** `gpu.not_watch_thread`, sur le modèle de `gpu.not_main_thread` ; variante `NotWatchThread` |
+| `gpu.waits_full` | — | **retiré** : les attentes se donnent à `submit` (§3.11), aucune place n'est réservée dans le lot |
+| `gpu.readback_not_requested` | — | **découpé** : indice hors de l'anneau, `gpu.out_of_bounds` ; anneau sans mémoire (d'un autre appareil, ou rendu), `gpu.readback_unavailable` ; case libre (rien de demandé, emprunt ou abandon), `gpu.readback_not_requested` ; case abandonnée pendant un emprunt, `gpu.readback_abandoned` |
+
+Codes neufs de l'amendement 2 : `gpu.pool_mismatch` (un lot rendu à une autre réserve que la
+sienne, §3.10), `gpu.readback_unavailable`, `gpu.readback_abandoned` (le découpage ci-dessus),
+`gpu.system_floor_undecided` (tvOS et visionOS, en attendant la question 10 du §13.4) ; nom neuf d'un code existant : `gpu.not_watch_thread`.
 
 **Ce qui n'est pas une commande, et pourquoi.** Enregistrer une passe, soumettre, créer une
 ressource dans une image : ce sont des appels du moteur faits par ses systèmes, pas des
@@ -2845,7 +3283,9 @@ n'est un défaut. **Chaque défaut fixe porte `machine = none`** (`reglages.md` 
 auteur déclare que la bonne valeur ne dépend pas de la machine ; tout ce qui en dépend (cache,
 mémoire, cadence, nombre de workers) a un défaut dérivé d'un fait lu. La colonne « par niveau
 de rendu » est vide presque partout : une couche d'accès ne choisit pas une qualité d'image ;
-seuls le mesh et les rayons, qui changent un chemin de rendu, en ont une.
+seuls le mesh et les rayons, qui changent un chemin de rendu, en ont une. La table a 81 lignes
+et 87 clés : trois lignes portent plusieurs clés de même forme (deux, deux et cinq) ; le compte
+des réglages est celui des clés.
 
 | Réglage | Type | Défaut, et d'où il vient | Bornes | Unité | Portée | Prise d'effet | Valeur par niveau de rendu |
 |---------|------|--------------------------|--------|-------|--------|:---:|----------------------------|
@@ -2896,6 +3336,7 @@ seuls le mesh et les rayons, qui changent un chemin de rendu, en ont une.
 | `gpu.watch.metal_slice_us` | entier | 1 000 ; `machine = none` ; `reasoning` : en repli `slices`, une file armée qui n'est pas la plus ancienne est vue au plus une milliseconde après sa fin, soit la période d'un écran à 1 000 Hz ; `to_measure` `bench/gpu-soumission` | 50 à 100 000 | µs | global | immédiat | — |
 | `gpu.watch.thread_class` | choix (classes de l'ordonnanceur) | `prompt` ; `reasoning` : le réveil sert la borne d'images en vol | — | — | global | rechargement (module) | — |
 | `gpu.wait.max_ms` | entier | 10 000 ; `reasoning` : borne des attentes des outils (`gpu.queue.wait`) | 1 à 600 000 | ms | global | immédiat | — |
+| `gpu.device.close_wait_ms` | entier | règle : la valeur de `gpu.watch.hang_ms` ; `reasoning` : à la destruction de l'appareil (hors image), on attend une fois la fin du travail en vol aussi longtemps qu'une carte saine peut le faire ; au-delà, la carte est tenue pour bloquée et les objets natifs sont gardés jusqu'à la fin du processus, jamais rendus sous elle (P4, P81, amendement 2) | 0 à 600 000 | ms | global | rechargement (module) ; raison : la frontière ne dépend d'aucune crate du moteur et sa destruction ne prend pas d'argument, la valeur lui est donc donnée avec les options d'ouverture ; un changement vaut pour l'appareil ouvert ensuite | — |
 | `gpu.tile.mode` | choix `auto`, `on`, `off` | `auto` : la capacité lue (§3.16) | — | — | global | rechargement (module) | — |
 | `gpu.path.force` | réglage à clé (clé : nom d'une capacité de la table des chemins sans réglage propre, §3.5 ; valeur : un chemin de la ligne ou `off`) | vide (toutes les capacités suivent ce qui est lu) ; `machine = none` | les clés et chemins de la table ; une valeur inconnue est refusée par son nom | — | global | rechargement (module) | — |
 | `gpu.metal.kept_tape_icb` | choix `auto`, `off` | `auto` : une bande gardée qui s'y prête devient un tampon indirect réexécuté (§3.10) ; `to_measure` `bench/gpu-enregistrement`, `bench/scene-immobile-gpu` | — | — | global | rechargement (module) | — |
@@ -2934,7 +3375,11 @@ seuls le mesh et les rayons, qui changent un chemin de rendu, en ont une.
 
 | Constante | Valeur | Raison |
 |-----------|--------|--------|
-| planchers d'API | Direct3D 12 modèle 6.6 et barrières renforcées ; Vulkan 1.3 ; Metal 4 en voie principale, chemin Metal 3 écrit ; sous Apple, famille Apple7 (`APPLE_FAMILY_FLOOR`) et macOS 15, iOS 18, iPadOS 18 (`APPLE_SYSTEM_FLOOR`), constantes de `t3dd_metal_bridge` | décision du mainteneur (DEC-158) ; les changer est une décision, pas un réglage. la famille Apple et les systèmes d'Apple minimaux sont décidés par DEC-241 (questions 4 et 5 du §13.4) ; un Mac à processeur Intel est refusé par son nom (§3.6) |
+| planchers d'API | Direct3D 12 modèle 6.6 et barrières renforcées ; Vulkan 1.3 ; Metal 4 en voie principale, chemin Metal 3 écrit ; sous Apple, famille Apple7 (`APPLE_FAMILY_FLOOR`) et macOS 15, iOS 18, iPadOS 18 (`APPLE_SYSTEM_FLOOR`), constantes de `t3dd_metal_bridge` | décision du mainteneur (DEC-158) ; les changer est une décision, pas un réglage. la famille Apple et les systèmes d'Apple minimaux sont décidés par DEC-241 (questions 4 et 5 du §13.4) ; un Mac à processeur Intel est refusé par son nom (§3.6). Les noms `APPLE_FAMILY_FLOOR` et `APPLE_SYSTEM_FLOOR` sont ceux du code. Les ensembles de résidence existent dès macOS 15, iOS 18 et iPadOS 18 (fiche `MTLResidencySet`, lue le 2026-11-27), ce qui fonde ce plancher. tvOS et visionOS n'ont **pas** de plancher décidé : la frontière y refuse l'ouverture par son nom (`gpu.system_floor_undecided`), sans constante de version pour eux ; le choix est la question 10 du §13.4 (amendement 2, ligne 12) |
+| plus grand côté d'une texture 2D, par famille Apple (`APPLE_TEXTURE_2D_SIDE_BY_FAMILY`) | Apple7, Apple8, Apple9 : 16 384 pixels ; Apple10, Apple11 : 32 768 pixels | **imposée par l'API** : *Metal Feature Set Tables*, page 8, ligne « Maximum 2D texture width and height » (version du 23 octobre 2026, lue le 2026-11-27) ; aucune méthode de l'appareil ne la donne. La frontière prend la valeur de la plus haute famille de la table que l'appareil porte (`supportsFamily`) : une famille plus récente que la table garde la valeur de la plus haute qu'elle porte aussi, qui est un minimum sûr (note 1 de la fiche : tout appareil Metal 3 et Metal 4 porte au moins les limites d'Apple7). Si `objc2-metal` 0.3.2 ne nomme pas une famille de la table (Apple10, Apple11), la frontière ne la demande pas : la plus haute famille nommée qu'elle peut demander donne la valeur, toujours un minimum sûr (par exemple 16 384 si Apple9 est la plus haute nommée). Vérifiée avant chaque création de texture (P9) |
+| alignement des copies de tampon à tampon (`APPLE_BUFFER_COPY_ALIGNMENT`) | 4 octets (décalages et taille), sur tous les systèmes d'Apple | **imposée par l'API** : fiche `copy(from:sourceOffset:to:destinationOffset:size:)` (« sous macOS … un multiple de 4, mais toute valeur sous iOS et tvOS », lue le 2026-11-27). La valeur la plus stricte vaut partout, parce qu'un binaire compilé pour iOS peut tourner sous macOS (application d'iPad sur Mac) : un choix à la compilation y serait faux. Ce qu'on perd : sous iOS, une copie à un décalage non multiple de 4 est refusée alors que Metal l'accepterait ; les régions du moteur sont toujours alignées. Vérifiée avant chaque copie (P53) |
+| alignement d'une copie de texture vers un tampon (`APPLE_TEXTURE_TO_BUFFER_ALIGNMENT`) | 16 octets | **imposée par l'API** : *Metal Feature Set Tables*, page 8, ligne « Buffer alignment for copying an existing texture to a buffer », 16 octets d'Apple3 à Apple11 (lue). S'ajoute à la règle des fiches de copie entre tampon et texture : décalage, octets par rangée et par image multiples de la taille du pixel, octets par rangée au plus la taille du pixel fois le plus grand côté (P53) |
+| cibles de couleur par passe de rendu (`APPLE_COLOR_TARGETS_PER_PASS`) | 8 | **imposée par l'API** : *Metal Feature Set Tables*, page 8, « Maximum number of color render targets per render pass descriptor », 8 d'Apple2 à Apple11 (lue) ; borne l'indice d'une attache (P40) |
 | largeur du compteur d'une file | 64 bits | invariant de structure : il ne revient jamais à zéro (à un milliard de valeurs par seconde, il dure plus de cinq siècles), et les trois API natives ont des compteurs de 64 bits (fences, sémaphores à compteur, événements partagés) |
 | longueur maximale d'une plage d'exécution d'un tampon indirect sous Metal 3 | 16 384 commandes | **imposée par l'API** : la fiche d'Apple le dit (A11, lue le 2026-11-27) ; aucune méthode de l'appareil ne la donne, elle ne peut donc pas être lue au démarrage : constante nommée de `t3dd_metal_bridge`, vérifiée à chaque encodage (invariant 3) ; si Apple publie une méthode qui la donne, elle sera lue |
 | alignement de l'adresse de la plage d'exécution sous Metal 4 | 4 octets | **imposée par l'API** (A8) ; non lisible sur l'appareil : constante nommée de `t3dd_metal_bridge`, vérifiée à l'encodage |
@@ -3116,12 +3561,16 @@ frame, ni au point de service.
    `kept_indirect_buffer_after_destroy_is_not_executed`, `leaked_guard_stalls_and_is_reported`,
    `snapshot_ring_full_delays_but_never_frees_early`.
 2. **Mémoire visible du processeur.** *Aucune écriture du GPU par un shader* : la frontière
-   refuse toute vue modifiable d'une allocation `Upload` ou `Readback`, ne met jamais leur
+   refuse toute vue modifiable d'une allocation `Upload` ou `Readback` **ou d'un tampon marqué
+   « anneau d'envoi », quel que soit son genre** (la règle tient à la région que le processeur
+   écrit, pas au genre de mémoire ; amendement 2, ligne 8), ne met jamais leur
    adresse dans la table, et refuse un pipeline dont la réflexion écrit par une liaison
    d'envoi (§3.13). *Écritures du processeur* : par une tranche `&mut [u8]` bornée par la
    longueur du tampon et par la région que l'anneau a donnée ; deux tranches données ne se
    recouvrent jamais ; la frontière refuse un dépassement ; une région d'envoi n'est jamais
-   destination d'une commande. Le GPU peut la lire pendant qu'on l'écrit : résultat faux, pas
+   destination d'une commande : un tampon marqué « anneau d'envoi » est refusé **à sa création**
+   s'il demande un usage d'écriture de la carte (destination de copie, stockage, cible), et
+   n'en reçoit donc jamais. Le GPU peut la lire pendant qu'on l'écrit : résultat faux, pas
    de faute de mémoire du processeur, et l'anneau l'empêche en ne rendant une région qu'après
    son compteur. *Lectures du processeur* : l'état de chaque case de lecture (`Free`,
    `Writing`, `Written`, `Borrowed`, `WritingDropped`, `Dropped`), changé par comparaison et
@@ -3211,8 +3660,14 @@ frame, ni au point de service.
        ni `Clone`, ni `Send`, et ne rend jamais d'`Arc`. Une lecture meurt donc avant la fermeture
        du jeton (la soumission ou la destruction du lot), donc avant la clôture de son époque.
        Le dernier compte d'un objet ne peut tomber que dans le `store(None)` du point de
-       service, jamais sur un worker de frame. Essai de compilation
-       `native_read_cannot_outlive_its_guard` ;
+       service, jamais sur un worker de frame. **Ce qui le prouve** (amendement 2, ligne 13) :
+       aucune fonction publique de la frontière ne rend une `NativeRead` (le type est
+       `pub(crate)`), et sa durée de vie est liée au jeton par la signature de `read` ;
+       l'argument est écrit ici, au lieu d'un essai de compilation refusée, qu'un doctest ne
+       peut pas écrire sur un type privé à la crate sans dépendance neuve ni surface élargie.
+       Ce qui s'essaie sans dépendance : `native_read_is_neither_send_nor_clone`, une
+       vérification à la compilation dans les essais de la crate (deux implantations d'un
+       trait à nous qui deviennent ambiguës si le type gagne `Send` ou `Clone`) ;
      - **ce que fait un `load()` dans le cas courant**, d'après le source : un accès au stockage
        du fil, un échange `SeqCst` sur une place du fil, une lecture `SeqCst` de la case, et une
        comparaison-échange à la fin de la lecture. Tout cela porte sur une ligne de mémoire
@@ -3384,6 +3839,16 @@ Pour Vulkan, rien n'est à chercher : une poignée est une valeur, rangée dans 
 - **Les ressources, les tas, les allocateurs de commandes de Metal 4, la couche d'affichage** :
   aucune page lue ne dit leur règle. C'est **non vérifié**, et chaque ligne ci-dessous dit son
   lot.
+- **Relu le 2026-11-27 (amendement 2, ligne 17)**, fiches d'Apple : `MTLResource`, `MTLBuffer`,
+  `MTLHeap`, `MTL4CommandAllocator` et `MTL4ArgumentTable` ne disent rien des fils, et aucun
+  n'est déclaré `Sendable` dans l'interface Swift d'Apple ; `MTLCommandQueue`,
+  `MTL4CommandQueue` et `MTLFence` le sont, et `CAMetalLayer` aussi ; `NSView` et `UIView` sont
+  déclarés `@MainActor` (le fil principal), `CAMetalLayer` ne l'est pas ; `CAMetalDrawable` ne
+  dit rien. Une recherche (forums des développeurs d'Apple compris) ne trouve aucune table des
+  règles de fils par classe. L'allocateur de Metal 4 ne se remet à zéro que quand ses command
+  buffers sont finis (fiche `reset()`), et Metal 4 permet d'encoder chaque command buffer sur
+  son propre fil et de valider depuis n'importe quel fil (*Understanding the Metal 4 core
+  API*). Ce qui reste non vérifié est dit ligne par ligne (P171, P174, P177, P179).
 - **`block2` 0.6.2** : « les blocs sûrs entre fils ne sont pas encore représentables », et
   `RcBlock` n'est ni `Send` ni `Sync` (docs.rs, lu).
 - **Les types que `objc2-metal` 0.3.2 marque déjà**, d'après le relevé de l'auteur de
@@ -3398,14 +3863,14 @@ choisit) des époques et des cases.
 
 | Type enveloppé | Marque | Ce qui tient la règle dans notre code |
 |----------------|--------|---------------------------------------|
-| ressources et objets de création rangés dans la table (tampons, textures, échantillonneurs, pipelines, états de profondeur et de gabarit, fences de Metal 3, structures d'accélération, tampons de commandes indirectes, bibliothèques ; pour `metal-pont-L2` : tas de compteurs, compilateur de Metal 4, archives) | `Send` et `Sync` (P171) | depuis les workers, rien que des messages qui ne changent pas l'objet (le passer en argument, lire son adresse ou sa longueur). **Un message qui le change part seulement quand l'objet n'est pas partagé**, et le type le prouve : avant sa publication, par `Arc::get_mut` sur l'`Arc` neuf (l'étiquette se pose dans la description de création) ; après son retrait, par `Arc::try_unwrap`. Après la publication, un tel message est refusé par son nom (`gpu.object_shared`) tant que la règle d'Apple n'est pas lue |
+| ressources et objets de création rangés dans la table (tampons, textures, échantillonneurs, pipelines, états de profondeur et de gabarit, fences de Metal 3, structures d'accélération, tampons de commandes indirectes, bibliothèques ; pour `metal-pont-L2` : tas de compteurs, compilateur de Metal 4, archives), **et les tampons et textures que la frontière tient hors de la table** sous la même enveloppe (le tampon de la table de liaison, l'anneau des cases de lecture, la texture neutre, les vues de texture) : par lot, la liste de P171 | `Send` et `Sync` (P171) | depuis les workers, rien que des messages qui ne changent pas l'objet (le passer en argument, lire son adresse ou sa longueur). **Un message qui le change part seulement quand l'objet n'est pas partagé**, et le type le prouve : avant sa publication, par `Arc::get_mut` sur l'`Arc` neuf (l'étiquette se pose dans la description de création) ; après son retrait, par `Arc::try_unwrap`. Après la publication, un tel message est refusé par son nom (`gpu.object_shared`) tant que la règle d'Apple n'est pas lue |
 | tas (`HeapCreator`) | `Send` seul (P172) | **un seul fil à la fois, par passage de main**. Le tas n'est pas dans la table : aucun worker ne le nomme en encodant, puisque la résidence se pose par ensemble (plancher d'Apple, DEC-241). Créé sur un worker de service, il passe au point de service, qui l'ajoute à l'ensemble de résidence ; il passe ensuite à son seul `HeapCreator`, qui y crée les ressources placées (`&mut`) ; il revient au point de service pour son retrait. Chaque passage est un déplacement (`Send`) : deux fils ne le tiennent jamais en même temps |
-| lot natif (command buffer de Metal 4 et de Metal 3, ses encodeurs) | `Send` seul (P173) | possession : un lot appartient à un worker, puis passe à `SubmitTask` (règle du guide : un fil à la fois) |
+| lot natif (command buffer de Metal 4 et de Metal 3, ses encodeurs, ses descripteurs de passe et d'attache, et le command buffer d'attente de Metal 3) | `Send` seul (P173) | possession : un lot appartient à un worker, puis passe à `SubmitTask` (règle du guide : un fil à la fois) |
 | allocateur de commandes de Metal 4 | `Send` seul (P174) | `WorkerLocal` et réservoirs : un fil à la fois, par possession |
 | ensemble de résidence | `Send` seul (P175) | changé seulement par `service`, à appelant unique (A13 : non sûr entre fils) |
 | bloc de notification (`RcBlock`) | `Send` seul (P176) | **le fil de veille le possède seul** : il le reçoit à l'ouverture, arme lui-même les notifications (`SubmitTask` lui passe les valeurs par `arm_wake`, §3.11), et le détruit après l'arrêt de l'écouteur et la dernière notification. Rien ne le partage par référence entre fils, donc `Sync` n'est pas demandé ; la fermeture est bornée `Send + Sync + 'static` à sa construction, parce que Metal l'appelle sur la file de distribution de l'écouteur |
-| couche d'affichage et images de la couche | `Send` seul (P177) | la surface n'est pas `Sync` ; les appels de la couche sur le fil principal par le marqueur (P154), le reste sur le fil de présentation |
-| tables d'arguments de Metal 4 | `Send` seul (P179) | une table par genre d'encodeur et par worker, dans `WorkerLocal` : un fil à la fois, par possession ; règle d'Apple non lue, lot `metal-pont-L1` |
+| couche d'affichage et images de la couche | `Send` seul (P177) | la surface n'est pas `Sync` ; les appels de la couche sur le fil principal par le marqueur (P154), le reste sur le fil de présentation ; la couche est déclarée `Sendable` par Apple (lu), l'image à présenter n'a pas de règle écrite |
+| tables d'arguments de Metal 4 | `Send` seul (P179) | une table par genre d'encodeur et par worker, dans `WorkerLocal` : un fil à la fois, par possession ; règle d'Apple non écrite dans la fiche (lue) ; lot `metal-pont-L2`, qui crée les tables |
 | Direct3D 12 : interfaces de `windows` que la crate ne marquerait pas | selon la même règle : ressources et pipelines `Send` et `Sync` ; listes et allocateurs `Send` seul (P178) | même discipline ; les marques de `windows` : non vérifiées, lot `d3d12-pont-L1` |
 
 **La voie sans aucune marque, écartée par écrit** : garder tout objet Metal sur un seul fil, et
@@ -3435,7 +3900,12 @@ sûres, sous les mêmes noms ; c'est la réalisation qui les appelle pour rempli
 (§4). Une fonction qu'une API n'a pas (les graphes de travail hors de Direct3D 12) est écrite
 dans les trois crates-frontière et rend « bloquée, raison » là où l'API manque : elle n'est pas
 absente. Rien d'autre n'est public dans une crate-frontière ; une fonction nouvelle n'y entre
-qu'avec sa ligne dans la table de recoupement et ses lignes dans l'audit.
+qu'avec sa ligne dans la table de recoupement et ses lignes dans l'audit. **Une seule façade**
+(amendement 2, ligne 9) : `src/lib.rs` réexporte les fonctions F1 à F32 et leurs types d'entrée
+et de sortie ; chaque module est `pub(crate)`, et les mécanismes internes (époques et jeton
+d'époque hors de son emprunt, compteurs de file, jeton de soumission, cases de lecture et leurs
+marques, étapes de rendu, constructeur d'identité d'appareil) ne se voient pas du dehors. Un
+essai ou un doctest qui aurait besoin d'un type interne s'écrit dans la crate.
 
 **La table de recoupement : chaque section du design, ce qu'elle demande à la carte, la
 fonction qui le porte.** C'est elle qui prouve que la surface est complète : je l'ai faite en
@@ -3450,7 +3920,7 @@ relisant le design section par section, lots du §14 compris.
 | §3.8 | tas, ressources placées ou propres, mémoire transitoire, anneau d'envoi, `RangeBuffer`, alias ; réécrire une région de l'anneau avant la soumission, boîte aux lettres | F5, F6, F12, F16h, F16j |
 | §3.8 | lire le budget mémoire, son avis (Direct3D 12) ; éviction et résidence (Direct3D 12), priorité de mémoire (Vulkan) | F25, F20 |
 | §3.9 | files à l'ouverture, priorité basse à la création (Vulkan), priorité dynamique (Direct3D 12) ; compteurs ; coupures ; chaîne des dispositions ; fences et barrières de Metal ; paire d'un transfert de propriété | F2, F30, F18, F19, F16j |
-| §3.10 | ouvrir un lot dans une réserve ; réservoir de secours ou de fond vide : refus, puis croissance au point de service ; encoder un bloc ; suspension et reprise ; formes gardées et leur vérification ; tampon indirect gardé (Metal) ; réserves prises au début de l'image, emprunt au réservoir de fond ; encodeur parallèle (Metal 3) ; création du tampon indirect gardé | F15, F11, F16, F16a, F17, F16n |
+| §3.10 | ouvrir un lot dans une réserve ; rendre un lot soumis à sa réserve (amendement 2) ; réservoir de secours ou de fond vide : refus, puis croissance au point de service ; encoder un bloc ; suspension et reprise ; formes gardées et leur vérification ; tampon indirect gardé (Metal) ; réserves prises au début de l'image, emprunt au réservoir de fond ; encodeur parallèle (Metal 3) ; création du tampon indirect gardé | F15, F11, F16, F16a, F17, F16n |
 | §3.11 | soumettre, valeur signalée rendue ; fil de veille, attente de plusieurs valeurs, notifications (Metal) | F18, F19 |
 | §3.12 | retrait, rendu, point de service, case nulle, dépendants | F11, F7 |
 | §3.13 | cases de lecture, copie vers une case, dépendance vers l'hôte, emprunt, abandon ; anneau de marqueurs après une perte | F6, F16o, F13, F14 |
@@ -3466,6 +3936,7 @@ relisant le design section par section, lots du §14 compris.
 | §3.22 | travaux de fond sur la file de fond, dans une réserve de fond | F15, F16, F18, F30 |
 | §3.23 | toute l'interface d'un backend | toutes |
 | §10 invariant 5, les `unsafe` de structure | ranger et lire les objets natifs depuis plusieurs fils (`arc-swap`, `AtomicU64`) ; marques `Send` et `Sync` des types enveloppés | structure (P171 à P179), F11 |
+| §3.8, §3.11 (amendement 2) | sous Metal, la résidence avant de nommer une ressource ou d'écrire sa case ; la réserve de libération autour des appels qui rendent un objet à libérer plus tard ; le command buffer d'attente de Metal 3 | F7, F11, F16, F20 (P180) ; F1, F2, F8, F15, F16, F18, F21, F27 (P181) ; F18 (P74) ; F5, F6, F11, F20 (P182, P183, tas et point de service lâchés en vol) |
 | §3.24 | aucune (pas de crate-frontière WebGPU en P2) | — |
 | §8, T-LAT-5 | marqueurs de faible latence des pilotes (extensions Vulkan, bibliothèque de Direct3D 12) ; sommeil, mode, rapport des outils des fabricants | F31 |
 | §9 | `gpu.resource.read`, `gpu.texture.export`, `gpu.surface.export` (copie puis lecture) ; `gpu.memory.trim` ; `gpu.adapter.reread` ; `gpu.device.*` ; `gpu.queue.wait` ; `gpu.crash.simulate` ; `gpu.capture.export` | F16h, F13 ; F11 ; F1, F26 ; F2, F3 ; F19 ; F32 ; F22 |
@@ -3477,23 +3948,23 @@ relisant le design section par section, lots du §14 compris.
 | # | Fonction sûre de la frontière | Ce qu'elle fait |
 |---|-------------------------------|-----------------|
 | F1 | `adapters()` | liste les adaptateurs et leurs capacités |
-| F2 | `open(adapter, options) -> BridgeDevice` | ouvre l'appareil, ses files (priorités de création comprises), ses tables, sa table d'objets, ses réservoirs ; options posées avant la création (validation, DRED, état par encodeur)  ; donne le `DeviceId` |
-| F3 | destruction de `BridgeDevice` | détruit tout, après les rendus possibles |
+| F2 | `open(adapter, options) -> BridgeDevice` | ouvre l'appareil, ses files (priorités de création comprises), ses tables, sa table d'objets, ses réservoirs ; options posées avant la création (validation, DRED, état par encodeur) ; les options portent les valeurs des réglages, dont les cinq limites `gpu.objects.*` séparées et `gpu.device.close_wait_ms` (amendement 2, ligne 15) ; sous tvOS et visionOS, refuse l'ouverture par son nom (`gpu.system_floor_undecided`, P2) tant que la question 10 du §13.4 n'est pas tranchée ; donne le `DeviceId` |
+| F3 | destruction de `BridgeDevice` | détruit tout, après les rendus possibles : attend au plus `gpu.device.close_wait_ms` que chaque file atteigne sa dernière valeur soumise, sinon garde les objets jusqu'à la fin du processus (amendement 2, ligne 1) |
 | F4 | `lost()`, `read_fault()` | lit la perte et la faute |
 | F5 | `create_heap(desc)` | crée un tas |
-| F6 | `create_buffer(desc, at)`, `create_texture(desc, at)` | crée une ressource, placée ou propre, sans mémoire ou paresseuse |
+| F6 | `create_buffer(desc, at)`, `create_texture(desc, at)` | crée une ressource, placée ou propre, sans mémoire ou paresseuse ; la description de tampon porte la marque « anneau d'envoi », que seul l'anneau de `t3dd_gpu` pose, et un tampon marqué qui demande un usage d'écriture de la carte est refusé (`gpu.usage_mismatch`, amendement 2, ligne 8) |
 | F7 | `create_view(resource, desc, case)`, `create_sampler(desc, case)` | crée une vue (dont retour d'échantillonnage et structure de bas niveau en table) ou un échantillonneur et écrit sa case |
 | F8 | `verify_package(table, signature) -> VerifiedPackage`, `create_pipeline(artifacts: &[SealedArtifact], desc)`, `create_pipeline_list(pipelines)` | vérifie la signature d'un paquet, une fois ; crée un pipeline (empreinte et capacités exigées de chaque artefact comparées), une liste de pipelines du niveau 2 |
 | F9 | `create_accel(desc)`, `create_compacted_accel(source)`, `create_query_heap(desc)` | crée une structure d'accélération ; crée la destination d'une compaction ou d'un clonage, à la taille que la frontière a relevée ; crée un tas de requêtes |
 | F10 | `map_sparse(resource, pages, heap)` | pose ou retire des correspondances éparses (hors image) |
-| F11 | `retire(slot)`, `release(slot)`, `service()` | le protocole du §3.12 |
+| F11 | `retire(slot)`, `release(slot)`, `service()`, `is_ready(slot)` | le protocole du §3.12 ; `is_ready` lit le bit « prête » du mot d'état (P180 ; amendement 2, ligne 11) |
 | F12 | `upload_slice(region) -> &mut [u8]`, `rewrite_before_submit(region, bytes)`, `mailbox(slot) -> MailboxWriter` | donne une tranche de l'anneau d'envoi ; réécrit une région de l'image en cours avant sa soumission ; donne la boîte aux lettres écrite après la soumission (§3.20, demande 7) |
 | F13 | `try_borrow(case) -> MappedRead`, `abandon(case)` | lit une case de lecture, l'abandonne |
 | F14 | `copy_markers(out)` | recopie l'anneau de marqueurs par lectures volatiles, après une perte ou pendant une pause d'essai (§3.21) |
-| F15 | `reserve_frame_pools(workers) -> Result<FramePools, PoolExhausted>`, `open_batch(queue, pool: FramePool or BackgroundPool) -> Result<NativeBatch, PoolExhausted>` | prend les réserves d'une image à son début (secours, puis emprunt au réservoir de fond de la même famille, sinon refus) ; ouvre un lot dans une réserve d'image ou de fond (jeton d'époque, compte de la réserve) ; réservoir de fond vide : refus nommé (§3.10) |
+| F15 | `reserve_frame_pools(workers) -> Result<FramePools, PoolExhausted>`, `open_batch(queue, pool: FramePool or BackgroundPool) -> Result<NativeBatch, PoolRefused>` (`gpu.pool_busy`, `gpu.pool_exhausted`), `recycle(pool, batch: SpentBatch) -> Result<(), PoolRefused>` et `discard(pool, batch: NativeBatch) -> Result<(), PoolRefused>` (`gpu.pool_mismatch`) | prend les réserves d'une image à son début (secours, puis emprunt au réservoir de fond de la même famille, sinon refus) ; ouvre un lot dans une réserve d'image ou de fond (jeton d'époque, compte de la réserve), **sans attente** : les attentes se donnent à F18 ; rend à sa réserve un lot soumis (`recycle`) ou un lot encodé qu'on ne soumet pas (`discard`, §3.11 : il est jeté dans la même image), chacun portant l'identité de sa réserve et ne se rendant qu'à elle (`gpu.pool_mismatch`, P38) ; réservoir de fond vide : refus nommé (§3.10 ; amendement 2, lignes 2, 3 et 10) |
 | F16 | `encode(block, handles, batch)` | encode un bloc de bandes : toutes les commandes du format des bandes (lignes F16a à F16u) |
 | F17 | `encode_kept(tape, pool: KeptPool) -> KeptBatch`, `encode_kept_icb(tape)` (Metal), `verify(kept, guard)` | fait naître une forme gardée dans une réserve gardée, la vérifie |
-| F18 | `submit(queue, batches, waits) -> u64`, `resubmit_kept(queue, kept, waits) -> u64` | soumet, rend la valeur signalée |
+| F18 | `submit(queue, batches, waits) -> u64`, `resubmit_kept(queue, kept, waits) -> u64` | soumet un ou plusieurs lots dans l'ordre, avec les attentes de l'envoi (comparées ici aux valeurs déjà soumises ; Metal 3 : un command buffer d'attente validé juste avant, §3.11), note la valeur soumise de chaque réserve, rend la valeur signalée (amendement 2, ligne 3) |
 | F19 | `completed(queue)`, `wait_any(armed, timeout)`, `arm_notify(queue, value)` (Metal), `arm_shared(counter, value)` | lit et attend les compteurs (fil de veille) |
 | F20 | `residency_update()` | met à jour la résidence (point de service) |
 | F21 | `create_surface(target)`, `configure(desc)`, `set_hdr_metadata(meta)`, `acquire(timeout)`, `present(image, output, compose, target)`, `recreate(extent)`, `resize_layer(extent, main)` (Apple), `display_link(desc, sink, main)` (Metal), `wait_frame_latency(timeout)` (DXGI), `set_present_mode(mode)` (Vulkan), `release_unpresented(image)` (Vulkan, bloquée jusqu'à `vulkan-L4`), `presented_times()` | la surface (demandes 1 à 5 de `presentation.md`, §3.20) |
@@ -3539,7 +4010,7 @@ une précondition ci-dessous.
 
 **L'audit.** Une ligne par **précondition de l'appel natif** que fait la fonction et, depuis
 l'amendement 1, une ligne par **`unsafe` de structure** (une marque `Send` ou `Sync` posée à la
-main : P171 à P178, la fonction y est « structure »), sur les trois
+main : P171 à P179, la fonction y est « structure »), sur les trois
 API (« D », « V », « M » : Direct3D 12, Vulkan, Metal), avec sa source ou « non vérifiée » et le
 lot qui la lira. **Statut** dit ce qui la tient, d'un seul mot : `type` (le compilateur),
 `possession` (une valeur déplacée ou possédée), `frontière` (la valeur n'est pas fournie par
@@ -3550,12 +4021,12 @@ production : limite connue du mainteneur, DEC-241). « Valeur de » dit d'où vi
 | # | Fonction | Précondition de l'appel natif (API ; source) | Statut | Valeur de | Classe | Écrit au corps |
 |---|----------|-----------------------------------------------|--------|-----------|--------|----------------|
 | P1 | F2 | l'adaptateur existe et n'a pas été retiré (D, V, M ; non vérifiée pour le retrait à chaud, lot `*-L1`) | `contrôle` — contrôle | appelant (identifiant), relu à l'ouverture | appareil d'origine | §3.6 ; §10 classes « création » |
-| P2 | F2 | les extensions et fonctions demandées sont portées (V : règles de création de l'appareil ; D, M : niveaux et familles) | `contrôle` — contrôle | frontière (demande ce qu'elle a lu) | sorte | §3.6 ; « création » |
+| P2 | F2 | les extensions et fonctions demandées sont portées (V : règles de création de l'appareil ; D, M : niveaux et familles) ; sous Apple, le système a un plancher décidé (amendement 2, ligne 12) | `contrôle` — contrôle ; sous tvOS et visionOS, aucun plancher n'est décidé : ouverture refusée par son nom (`gpu.system_floor_undecided`) avant tout appel natif, sans constante de version ; le refus se voit comme celui d'un adaptateur sous le plancher : verdict de chaque adaptateur dans `gpu.adapter.list`, module `gpu` bloqué avec sa raison (`module.blocked`, §3.3) ; essai `undecided_apple_system_is_refused_by_name` (la fonction qui décide, essayée sur toute machine avec le nom et la version du système en entrée ; sur ces systèmes mêmes, conçu sans être mesuré) | frontière (demande ce qu'elle a lu) | sorte | §3.6 ; « création » |
 | P3 | F2 | moins de 2³² ouvertures dans le processus (étiquette d'appareil unique) | `contrôle` — contrôle | frontière | appareil d'origine | §10 invariant 7 |
-| P4 | F3 | aucun travail du GPU en vol au moment de détruire les objets et l'appareil (V : règles de destruction ; D, M : non vérifiée) ; après une perte : non vérifiée (lots `*-L4`) | `contrôle` — contrôle (attente bornée de la fin, sinon objets gardés jusqu'à la fin du processus) | frontière | durée de vie ; perte | §3.21 appareil perdu ; §10 « ce qui n'est pas fermé » |
+| P4 | F3 | aucun travail du GPU en vol au moment de détruire les objets et l'appareil (V : règles de destruction ; D, M : non vérifiée ; M3 : la fiche `MTLCommandBuffer`, lue le 2026-11-27, ne dit pas qu'une file retient un command buffer validé, et la garde des pièces d'un lot en vol reste, amendement 2, ligne 22) ; après une perte : non vérifiée (lots `*-L4`) | `contrôle` — contrôle (attente bornée de la fin, au plus `gpu.device.close_wait_ms`, sinon objets gardés jusqu'à la fin du processus) ; un lot ou une réserve lâchés en vol reviennent à la place que leur origine leur réserve (réserve, réservoir), sans attente ni allocation, et ne sont redonnés ou remis à zéro qu'une fois leur valeur atteinte ; après une perte, aucune attente, objets gardés jusqu'à la fin du processus (§3.10) (M4 : un command buffer se rend pendant l'encodage ou une fois fini, *Understanding the Metal 4 core API*, lu ; amendement 2, ligne 1) ; essai `device_dropped_with_work_in_flight_frees_nothing_early` | frontière | durée de vie ; perte | §3.10 « un lot connaît sa réserve » ; §3.21 appareil perdu ; §10 « ce qui n'est pas fermé » |
 | P5 | F3 | aucun objet de l'appareil encore emprunté (`MappedRead`, tranche d'envoi) | `type` — type (les emprunts empruntent l'appareil) | — | mémoire vue par le processeur | §4 (`MappedRead`) ; invariant 2 |
 | P6 | F4 | lire la faute seulement après la perte (V : `VK_EXT_device_fault` ; D : DRED ; M : état par encodeur) | `contrôle` — contrôle | frontière | perte | §3.21 étage 3 |
-| P7 | F5 | taille et alignement du tas dans les limites de l'appareil (D, V, M) | `contrôle` — contrôle | appelant, comparé aux limites lues | bornes ; valeur contrainte | §3.8 tas ; « création » |
+| P7 | F5 | taille et alignement du tas dans les limites de l'appareil (D, V ; M : la fiche `MTLHeap`, lue le 2026-11-27, ne donne aucune limite de taille ; la frontière refuse la taille nulle et le genre non admis ; **non vérifiée sous Metal** : ce que fait la création d'un tas plus grand que ce que l'appareil peut donner (objet nul, ou autre) n'est écrit dans aucune page lue, lot `metal-pont-L2` ; un objet nul rendu est refusé par `gpu.native_refused` ; amendement 2, ligne 15) | `contrôle` — contrôle (D, V ; M : taille non nulle et genre seulement) | appelant, comparé aux limites lues (D, V) ; M : rien de lu à comparer | bornes ; valeur contrainte | §3.8 tas ; « création » |
 | P8 | F5 | genre de tas admis par le palier (D : paliers de tas) | `contrôle` — contrôle | appelant | sorte | §3.8 classes de tas ; « création » |
 | P9 | F6 | description valide : taille non nulle, format admis pour l'usage, mips et couches dans les limites (D, V, M) | `contrôle` — contrôle | appelant | sorte ; bornes | « création » |
 | P10 | F6 | placement : décalage aligné et ressource tenant dans le tas (D : ressources placées ; V : liaison à un décalage ; M : tas de placement) | `contrôle` — contrôle | appelant, comparé à l'alignement et à la taille lus | bornes | §3.8 placement ; « création » |
@@ -3565,7 +4036,7 @@ production : limite connue du mainteneur, DEC-241). « Valeur de » dit d'où vi
 | P14 | F7 | format et plage de la vue compatibles avec la ressource (D, V, M) | `contrôle` — contrôle | appelant | sorte ; bornes | « création » |
 | P15 | F7 | la case est dans la table et libre (aucune autre vue ne l'occupe) | `contrôle` — contrôle | appelant (indice), comparé à la table | bornes | §3.7 écriture d'une case ; « création » |
 | P16 | F7 | écrire la case pendant que du travail est en vol : seulement si aucun travail ne l'emploie (V : `UPDATE_UNUSED_WHILE_PENDING`, chapitre des jeux de descripteurs, lu ; D : *Descriptor Heaps Overview*, lu ; M : non vérifiée, lot `metal-L1`) | `non tenue` — contrôle pour le travail correct (une case libre n'est employée par aucun lot correct) ; **non tenue** pour un shader qui lit un indice périmé | frontière (case libre) | ce que fait la carte | §3.12 point 6 ; classe « ce que fait la carte » |
-| P17 | F7 | vue modifiable interdite sur la mémoire d'envoi et de lecture (règle à nous, invariant 2) | `contrôle` — contrôle | appelant | mémoire vue par le processeur | §3.13 ; invariant 2 ; « création » |
+| P17 | F7 | vue modifiable interdite sur la mémoire de lecture, sur la mémoire d'envoi et sur tout tampon marqué « anneau d'envoi », quel que soit son genre (règle à nous, invariant 2, posée sur la région ; amendement 2, ligne 8) | `contrôle` — contrôle | appelant | mémoire vue par le processeur | §3.13 ; invariant 2 ; « création » |
 | P18 | F8 | artefacts du shader valides pour l'API ; ce qu'ils exigent de l'appareil : P119 (V : « du SPIR-V valide », « respecter les règles de validation d'un module », VUID-VkShaderModuleCreateInfo-pCode-08736 et -08737, lus ; D : l'empreinte du validateur n'est pas une protection, contournable ; M : non vérifié, lot `metal-L2`) | `contrôle` — seuls des `SealedArtifact` sont acceptés : une signature Ed25519 par paquet, faite hors du processus du jeu après validation par le validateur de l'API, vérifiée une fois par paquet (l'état vérifié est la valeur `VerifiedPackage`, rangée sous l'empreinte des octets de la table, jamais sous un nom) ; une empreinte BLAKE3 par artefact, calculée sur les octets lus | appelant (artefact), vérifié | création ; sorte | §3.14 artefacts scellés |
 | P19 | F8 | données poussées et liaisons dans les limites (taille du bloc, 256 octets au plus sous D, 128 au moins sous V) | `contrôle` — contrôle | appelant | valeur contrainte | §3.7 ; classe « valeur contrainte » |
 | P20 | F8 | formats des attachements du pipeline déclarés (empreinte gardée pour la comparaison à la pose) | `frontière` — frontière | frontière | sorte | classe « sorte » (empreinte) |
@@ -3578,17 +4049,17 @@ production : limite connue du mainteneur, DEC-241). « Valeur de » dit d'où vi
 | P27 | F11 | `release` : aucun travail du GPU ne nomme encore l'objet, directement ou par un autre objet | `contrôle` — contrôle (époques, dépendants, rendu en deux temps) | frontière | durée de vie ; objet nommé | §3.12 points 3, 5, 6 |
 | P28 | F11 | `retire` : rang de cet appareil, génération à jour, pas déjà en retrait | `contrôle` — contrôle | appelant | appareil ; durée de vie | §3.12 point 7 |
 | P29 | F11 | ensemble de résidence : méthodes appelées d'un seul fil (M : « pas sûres entre fils », A13) | `type` — type (`service` à appelant unique, drapeau) | — | fil | classe « fil » |
-| P30 | F12 | la tranche reste dans la région et dans le tampon ; deux tranches ne se recouvrent pas | `contrôle` — contrôle | frontière (l'anneau donne la région) | bornes ; mémoire vue | §3.8 anneau d'envoi ; invariant 2 |
+| P30 | F12 | la tranche reste dans la région et dans le tampon ; deux tranches ne se recouvrent pas ; aucune région qu'une tranche peut écrire n'est destination d'une écriture de la carte, quel que soit le genre de mémoire de l'anneau (amendement 2, ligne 8) | `contrôle` — contrôle : la marque « anneau d'envoi » se pose par F6, et un tampon marqué qui demande un usage d'écriture de la carte est refusé à sa création (`gpu.usage_mismatch`) ; une tranche ne se donne que dans un tampon marqué ; toute écriture de la carte vers lui est refusée par la comparaison d'usage déjà faite (P17, P56) ; essai `device_visible_upload_ring_refuses_gpu_writes` ; lot : seconde partie de `metal-pont-L1` | frontière (l'anneau donne la région) | bornes ; mémoire vue | §3.8 anneau d'envoi ; invariant 2 |
 | P31 | F12 | la mémoire est projetée et reste projetée tant que la tranche vit (D : `Map` ; V : `vkMapMemory` ; M : `contents`) | `type` — type (la tranche emprunte l'anneau, qui emprunte l'appareil) | — | durée de vie ; mémoire vue | invariant 2 |
 | P32 | F12 | écrire une région que le GPU ne lit plus (sinon valeurs fausses, pas d'appel invalide) | `contrôle` — contrôle (région rendue après son compteur) | frontière | mémoire vue | §3.8 anneau d'envoi |
-| P33 | F13 | lire seulement des octets que le GPU a fini d'écrire et rendus visibles (V : dépendance vers l'hôte et invalidation, chapitre de la synchronisation, lu ; plage invalidée alignée sur `nonCoherentAtomSize` ou jusqu'à la fin de la mémoire, VUID-VkMappedMemoryRange-offset-00687, -size-01390, lus ; D, M : non vérifiée, lots `*-L1`) | `contrôle` — contrôle (mot d'état, compteur atteint, barrière vers l'hôte) ; alignement, compté depuis le début de l'objet mémoire : la frontière place l'anneau dans son tas à un décalage multiple de `nonCoherentAtomSize` lu, et chaque case à un décalage et une taille arrondis à ce multiple | frontière | mémoire vue | §3.13 transition 3 ; classe « mémoire vue par le processeur » |
+| P33 | F13 | lire seulement des octets que le GPU a fini d'écrire et rendus visibles (V : dépendance vers l'hôte et invalidation, chapitre de la synchronisation, lu ; plage invalidée alignée sur `nonCoherentAtomSize` ou jusqu'à la fin de la mémoire, VUID-VkMappedMemoryRange-offset-00687, -size-01390, lus ; M : mémoire partagée, « assurez-vous que tous les changements que vous programmez sur le CPU ou le GPU sont finis avant d'accéder à la ressource sur l'autre processeur », fiche `MTLStorageMode.shared`, lue le 2026-11-27 : la valeur atteinte suffit, sans autre geste ; D : non vérifiée, lot `d3d12-L1`) | `contrôle` — contrôle (mot d'état, compteur atteint, barrière vers l'hôte) ; alignement, compté depuis le début de l'objet mémoire : la frontière place l'anneau dans son tas à un décalage multiple de `nonCoherentAtomSize` lu, et chaque case à un décalage et une taille arrondis à ce multiple | frontière | mémoire vue | §3.13 transition 3 ; classe « mémoire vue par le processeur » |
 | P34 | F13 | aucune écriture du GPU pendant l'emprunt | `contrôle` — contrôle (mot d'état) | frontière | mémoire vue | §3.13 transitions 1 à 3 ; classe « mémoire vue par le processeur » |
 | P35 | F13 | abandon : la case ne redevient libre qu'à la fin de son écrivain | `contrôle` — contrôle (`Dropped`) | frontière | mémoire vue | §3.13 transitions 4 et 5 ; classe « mémoire vue par le processeur » |
 | P36 | F14 | lire après une perte une mémoire peut-être encore écrite : par lectures volatiles seulement ; la mémoire reste projetée après une perte : **non vérifiée** (lots `*-L4`) | `non vérifiée` — contrôle (lectures volatiles) ; projection : non vérifiée | — | perte | §3.13 anneau de marqueurs |
 | P37 | F15 | la réserve du worker n'est employée que par ce worker (V : réserve « synchronisée de l'extérieur » ; D : allocateur d'un seul fil, fiche `Reset`, lue) | `type` — type (`WorkerLocal`, lot `Send` sans `Sync`) | — | fil | §3.10 (`WorkerLocal`) ; classe « fil » |
-| P38 | F15 | une réserve n'est remise à zéro que si aucun lot pris chez elle n'est ouvert, gardé ou en vol (D : « comportement indéfini » sinon, fiche `ID3D12CommandAllocator::Reset`, lue ; V : `vkResetCommandPool` remet tous ses command buffers à l'état initial, chapitre des command buffers, lu) | `contrôle` — compte de lots vivants par réserve et plus haute valeur soumise par file ; remise à zéro seulement à compte nul et valeurs atteintes | frontière | durée de vie | §3.10 règle des réserves |
+| P38 | F15 | une réserve n'est remise à zéro que si aucun lot pris chez elle n'est ouvert, gardé ou en vol (D : « comportement indéfini » sinon, fiche `ID3D12CommandAllocator::Reset`, lue ; V : `vkResetCommandPool` remet tous ses command buffers à l'état initial, chapitre des command buffers, lu) | `contrôle` — compte de lots vivants par réserve et plus haute valeur soumise par file, **notée à la soumission** ; chaque lot porte l'identité de sa réserve et ne se rend qu'à elle, par `recycle` ou `discard` (`gpu.pool_mismatch`) ; remise à zéro seulement à compte nul et valeurs atteintes (M4 : « tous les command buffers dont la mémoire vient de cet allocateur sont finis », fiche `MTL4CommandAllocator.reset()`, lue le 2026-11-27 ; amendement 2, ligne 2) ; essai `batch_returned_to_another_pool_is_refused` | frontière | durée de vie | §3.10 règle des réserves |
 | P39 | F15 | une forme gardée n'est jamais dans une réserve remise à zéro (V-1) | `contrôle` — contrôle (réserve propre, compteur de dépendants) | frontière | objet nommé | §3.10 « Garder » et règle des réserves |
-| P40 | F16a passe de rendu | cibles vivantes, de cet appareil, avec l'usage de cible, formats et tailles compatibles entre elles (D : passes de rendu, M6 ; V : rendu dynamique ; M : descripteur de passe) | `contrôle` — contrôle | appelant | durée de vie ; sorte ; bornes | classes « durée de vie », « sorte », « bornes » |
+| P40 | F16a passe de rendu | cibles vivantes, de cet appareil, avec l'usage de cible, formats et tailles compatibles entre elles (D : passes de rendu, M6 ; V : rendu dynamique ; M : descripteur de passe) ; l'indice d'une attache de couleur est inférieur à `APPLE_COLOR_TARGETS_PER_PASS` (M : *Metal Feature Set Tables*, lue ; amendement 2, ligne 20) | `contrôle` — contrôle | appelant | durée de vie ; sorte ; bornes | classes « durée de vie », « sorte », « bornes » |
 | P41 | F16a | pas de passe imbriquée ; une passe ne s'étend pas sur deux listes sauf suspension et reprise dans le même envoi (D : M6, lu) | `possession` — possession (l'ordre vient du format de la bande, écrit par `PassRecorder`) ; même envoi : contrôle à la soumission | frontière | ordre des appels | §3.10 ; classe « ordre des appels » |
 | P42 | F16a | dans une passe de rendu, pas de copie, d'effacement hors passe, de lancement de calcul (D : liste des appels interdits, M6, lu ; V, M : règles équivalentes, non relues aujourd'hui) | `contrôle` — contrôle (le format des bandes refuse ces codes dans une passe de rendu, à l'enregistrement) | frontière | ordre des appels | classe « ordre des appels » |
 | P43 | F16a | dispositions des cibles conformes (V, D) | `contrôle` — contrôle (chaîne des dispositions, §3.9) | appelant (coupures), vérifié | sorte | §3.9 chaîne des dispositions |
@@ -3601,7 +4072,7 @@ production : limite connue du mainteneur, DEC-241). « Valeur de » dit d'où vi
 | P50 | F16e | les arguments écrits par le GPU sont valides (sommets dans les tampons) | `non tenue` — **non tenue** (données du GPU) ; robustesse | GPU | ce que fait la carte | classe « ce que fait la carte » |
 | P51 | F16f mesh | groupes dans les limites lues de l'appareil et du pipeline (D, V, M : A1) | `contrôle` — contrôle (arguments directs) ; indirects : comme P50 | appelant | bornes | classe « bornes » |
 | P52 | F16g lancement de calcul | groupes dans les limites ; arguments indirects : comme P48 et P50 | `contrôle` — contrôle ; indirects : non tenue pour le contenu | appelant | bornes | classe « bornes » |
-| P53 | F16h copies | plages dans les tampons et sous-ressources dans les textures, alignements de rangées et de décalages (D : `CopyTextureRegion` et empreintes ; V : règles des copies ; M : A12) | `contrôle` — contrôle | appelant | bornes ; valeur contrainte | classes « bornes », « valeur contrainte » |
+| P53 | F16h copies | plages dans les tampons et sous-ressources dans les textures, alignements de rangées et de décalages (D : `CopyTextureRegion` et empreintes ; V : règles des copies ; M, lues le 2026-11-27 : tampon à tampon, décalages et taille multiples de `APPLE_BUFFER_COPY_ALIGNMENT` ; entre tampon et texture, décalage, octets par rangée et par image multiples de la taille du pixel de la texture, octets par rangée au plus la taille du pixel fois le plus grand côté, octets par image nuls pour une texture 2D, fiches des deux copies ; texture vers tampon, décalage multiple de `APPLE_TEXTURE_TO_BUFFER_ALIGNMENT` en plus ; les cases de lecture sont espacées d'un pas `READBACK_SLOT_ALIGNMENT`, calculé à l'ouverture : le plus grand de `APPLE_TEXTURE_TO_BUFFER_ALIGNMENT` (16), de la plus grande taille de pixel des formats admis (16 octets, quatre composantes de 32 bits) et, sous Vulkan, de `nonCoherentAtomSize` lu (P33), si bien que tout format admis s'y copie ; amendement 2, ligne 16) | `contrôle` — contrôle | appelant | bornes ; valeur contrainte | classes « bornes », « valeur contrainte » |
 | P54 | F16h | formats compatibles (M : « même format de pixels et même nombre d'échantillons », A12 ; D, V : classes de compatibilité, non relues aujourd'hui) | `contrôle` — contrôle | appelant | sorte | classe « sorte » |
 | P55 | F16h | source et destination ne se recouvrent pas dans une même ressource (D, V, M : non relue aujourd'hui) | `contrôle` — contrôle | appelant | bornes | classe « bornes » |
 | P56 | F16h | usages de copie (source, destination) présents | `contrôle` — contrôle | appelant | sorte | classe « sorte » |
@@ -3622,21 +4093,21 @@ production : limite connue du mainteneur, DEC-241). « Valeur de » dit d'où vi
 | P71 | F17 `verify` | appelée dans un jeton ouvert de cet appareil | `type` — type (`&EpochGuard`) ; `DeviceId` : contrôle | — | durée de vie ; appareil | §3.12 point 3 |
 | P72 | F18 `submit` | chaque lot est fermé, de cet appareil, et soumis une seule fois (V : command buffer exécutable ou en attente, VUID-vkQueueSubmit-pCommandBuffers-00070, lu) | `possession` — possession (le lot est déplacé hors de la liste) ; `DeviceId` : contrôle | — | ordre des appels ; appareil | §4 `submit` ; classe « ordre des appels » |
 | P73 | F18 | valeur signalée plus grande que la valeur courante, à moins de la limite de l'appareil (V : VUID-VkSubmitInfo2-semaphore-03882, -03883, lus ; D : fences, non contraintes d'après ce qui a été lu ; M : événement partagé, non vérifiée, lot `metal-L1`) | `frontière` — frontière (la valeur est rendue, jamais fournie) | frontière | valeur contrainte | §3.9 |
-| P74 | F18 | valeur attendue déjà soumise et à moins de la limite (V : VUID-VkSubmitInfo2-semaphore-03884, lu) | `contrôle` — contrôle | appelant | valeur contrainte | §3.9 |
+| P74 | F18 | valeur attendue déjà soumise et à moins de la limite (V : VUID-VkSubmitInfo2-semaphore-03884, lu ; M : une attente retient les commandes qui la suivent sur la file, *About synchronization events* et fiche `encodeWaitForEvent(_:value:)`, lues le 2026-11-27) | `contrôle` — contrôle **à `submit`**, jamais à l'ouverture d'un lot (amendement 2, ligne 3) ; Metal 3 : les attentes dans un command buffer d'attente validé juste avant les lots, sous le même jeton ; Metal 4 : attente de la file ; refus `gpu.wait_not_submitted` ; essai `metal3_wait_buffer_holds_the_next_batch` | appelant | valeur contrainte | §3.9 |
 | P75 | F18 | accès de l'hôte à la file synchronisé (V : « l'accès de l'hôte à la file doit être synchronisé de l'extérieur », fiche `vkQueueSubmit`, lue ; D : non vérifiée ; M : non vérifiée) | `contrôle` — contrôle (jeton de soumission) | — | fil | §3.11 jeton ; invariant 6 |
 | P76 | F18 | une suspension de passe et sa reprise sont dans le même envoi (D : M6, lu) | `contrôle` — contrôle | frontière (l'encodage marque les lots liés) | ordre des appels | classe « ordre des appels » |
 | P77 | F18 `resubmit_kept` | la copie gardée n'est pas encore en vol (V : sans usage simultané, pas en attente, VUID-vkQueueSubmit-pCommandBuffers-00071, lu ; D : non vérifiée, même règle par prudence) | `contrôle` — contrôle (valeur de sa soumission précédente atteinte) | frontière | ordre des appels | classe « ordre des appels » |
 | P78 | F18 `resubmit_kept` | tout ce qu'elle nomme vit, sa réserve aussi | `contrôle` — contrôle (`verify`, dépendants) | frontière | durée de vie ; objet nommé | §3.10 vérification des formes gardées |
 | P79 | F18 | appareil non perdu | `contrôle` — contrôle (drapeau de perte) | frontière | perte | classe « perte » |
 | P80 | F19 `wait_any` | sémaphores et fences de cet appareil, délai borné (V : `vkWaitSemaphores` ; D : événement sur plusieurs fences ; M, repli `slices` : attente bornée de l'événement de la file armée la plus ancienne, A13) | `contrôle` — contrôle | frontière | appareil | §3.11 fil de veille (hors image) |
-| P81 | F19 `arm_notify` (M) | écouteur et bloc vivants tant que la notification peut partir | `possession` — possession (bloc et écouteur faits à l'ouverture, détruits avec l'appareil, après la dernière notification) | frontière | durée de vie | §3.11 notifications |
-| P82 | F20 | un tas sort de l'ensemble de résidence avant d'être rendu ; aucun ensemble avec une ressource éparse (M : « les ensembles de résidence ne portent ni tas ni textures éparses », A13) | `contrôle` — contrôle | frontière | objet nommé ; sorte | §3.12 point 5, table des liens |
+| P81 | F19 `arm_notify` (M) | écouteur et bloc vivants tant que la notification peut partir | `possession` — possession (bloc et écouteur faits à l'ouverture, possédés par le veilleur ; à la destruction de l'appareil, il n'arme plus, et l'attente unique de F3 couvre ses valeurs armées ; atteinte, il les rend ; sinon, ou après une perte, il les garde jusqu'à la fin du processus). La fiche `notify(_:atValue:block:)` (lue le 2026-11-27) ne dit ni la copie du bloc ni la retenue de l'écouteur : rien n'en dépend (amendement 2, ligne 6) ; essai `watcher_outlives_its_armed_notifications` | frontière | durée de vie | §3.11 notifications |
+| P82 | F20 | un tas, ou une ressource de son allocation propre, sort de l'ensemble de résidence avant d'être rendu, et le retrait n'a d'effet qu'à la validation de l'ensemble (M : « les ajouts et retraits ne prennent effet qu'à l'appel de `commit()` », fiche `MTLResidencySet`, lue le 2026-11-27 ; la fiche ne dit pas si l'ensemble retient ses allocations, rien n'en dépend) ; aucun ensemble avec une ressource éparse (M : « les ensembles de résidence ne portent ni tas ni textures éparses », A13) | `contrôle` — contrôle : au point de service, **tous les retraits, une seule validation, puis le rendu** des objets retirés (amendement 2, ligne 5) ; essai `released_object_leaves_the_committed_set_first` | frontière | objet nommé ; sorte | §3.12 point 5, table des liens |
 | P83 | F21 `create_surface` | la fenêtre native vit pendant toute la vie de la surface | `possession` — possession (`SurfaceWindow`) ; fenêtre retirée par le système : surface détruite d'abord (§3.20) | appelant (fenêtre), possédée | durée de vie | §3.20 |
 | P84 | F21 `create_surface` | couche Metal : copie seulement avec `framebufferOnly` faux, au même format (A12) | `frontière` — frontière (règle la couche selon le chemin) | frontière | sorte | §3.20 chemins `compose`, `copy` |
 | P85 | F21 | usages de la chaîne d'images dans ceux que la surface permet (V : usages permis de la surface ; D : non relue) | `contrôle` — contrôle | frontière (demande ce qu'elle a lu) | sorte | §3.20 chemin `copy` |
 | P86 | F21 `acquire` | une image à la fois par acquisition, pas plus d'images acquises que la chaîne n'en permet (V, D, M : non relues aujourd'hui, lots `*-L1`) | `possession` — possession (l'image acquise est une valeur unique, consommée par `present`) ; compte : contrôle ; une image acquise non présentée est tenue et reprise, et comptée (P150) | frontière | ordre des appels | §3.20 ; classe « ordre des appels » |
 | P87 | F21 `present` | image acquise de cette surface, de sa génération courante, dans la disposition de présentation (V, D) | `possession` — possession ; génération : contrôle ; disposition : chaîne (§3.9) | appelant (image), vérifié | ordre des appels ; sorte | classe « ordre des appels » ; §3.9 |
-| P88 | F21 | le fil qu'impose le système pour la couche et la chaîne d'échange | `non vérifiée` — **non vérifiée** (lots `*-L1` et `presentation.md`) ; `GpuSurface` n'est pas `Sync` | — | fil | classe « fil » |
+| P88 | F21 | le fil qu'impose le système pour la couche et la chaîne d'échange (M, lu le 2026-11-27 : la vue sur le fil principal, la couche de Metal libre de passer d'un fil à l'autre, P170 et P177) | `non vérifiée` — **non vérifiée** pour Vulkan et Direct3D 12 (lots `*-L1` et `presentation.md`) ; `GpuSurface` n'est pas `Sync` | — | fil | classe « fil » |
 | P89 | F21 `recreate` | recréer est permis quand des images de l'ancienne chaîne sont prises (V : l'ancienne chaîne est retirée, fiche `VkSwapchainCreateInfoKHR`, lue) ; l'ancienne chaîne n'est détruite qu'une fois finis tous les usages soumis de ses images (VUID-vkDestroySwapchainKHR-swapchain-01282, lue) et ses sémaphores vidés par un envoi vide, choisis au rendu de la chaîne, une fois chaque lot qui la nomme soumis ou jeté : ceux dont le signal est en attente et l'attente non soumise, chacun une fois (VUID-vkDestroySemaphore-semaphore-05149, lue ; le signal en attente d'une acquisition : non vérifié, voie prudente) ; après une perte, rendue à la destruction de l'appareil ; D, M : non relues, lots `d3d12-L1`, `metal-L1` | `contrôle` — les images tenues et perdues sortent du compte à la recréation ; l'ancienne chaîne passe à la file de retrait, rendue par le point de service quand la valeur de la dernière soumission de chaque image et celle de l'envoi vide sont atteintes | frontière | durée de vie | §3.20 cycle de vie d'une image de la chaîne |
 | P90 | F22 | étiquette et capture : chaînes valides, capture permise au lancement (M : gestionnaire de captures) | `contrôle` — contrôle | appelant (texte borné) | sorte | §3.21 captures (hors image) |
 | P91 | F23 | allocation exportable créée comme telle, poignée valide pour l'autre appareil ou processus (D : tas partagés ; V : mémoire externe ; M : surface partagée ; non relues aujourd'hui, lot `gpu-L9` et `*-L4`) | `non vérifiée` — contrôle (genre de création) ; validité de la poignée importée : **non vérifiée** | appelant (poignée importée) | sorte ; appareil | §3.19 ; « création » |
@@ -3687,7 +4158,7 @@ production : limite connue du mainteneur, DEC-241). « Valeur de » dit d'où vi
 | P136 | F2 crochets des fabricants | une bibliothèque de diagnostic d'un fabricant n'est appelée que si elle est présente, et s'initialise avant la création de l'appareil (règles non relues, licences à lire, lots `*-L4`, DEC-156) | `frontière` — la frontière la charge, l'initialise dans l'ordre, ou s'en passe | frontière | création ; ordre des appels | §3.21 étage 3 |
 | P137 | F8 pipelines en morceaux | les morceaux sont vivants, de cet appareil et compatibles entre eux (V : bibliothèques de pipelines, règles de liaison non relues, lot `vulkan-L2` ; M : pipeline non spécialisé puis spécialisé, non relu, lot `metal-L2` ; D : non établi, bloqué) | `contrôle` — vie, `DeviceId` et empreinte de compatibilité notée à la création de chaque morceau ; compteur de dépendants | appelant | objet nommé ; sorte | §3.14 pipelines en morceaux |
 | P138 | F16 (toutes) liaison des tables | le tas visible des shaders (D), le tas ou le tampon de descripteurs (V), la table d'arguments (M4) ou les tas déclarés (M3) sont liés au début de chaque liste ou encodeur, avant tout dessin ou lancement qui lit une table (règles non relues mot à mot aujourd'hui, lots `*-L1`) | `frontière` — la frontière les pose elle-même à l'ouverture de chaque liste ou encodeur | frontière | ordre des appels | §3.7 coût d'une liaison |
-| P139 | F16j coupures sous Metal | Metal 3 : une fence attendue a été mise à jour plus tôt dans l'ordre de soumission ; Metal 4 : une barrière de file ne nomme que des étages que la file connaît (non relues, lot `metal-L1`) | `frontière` — mise à jour et attente sont écrites par la frontière à partir d'une même coupure | frontière | ordre des appels | §3.9 coupures |
+| P139 | F16j coupures sous Metal | Metal 3 : la passe qui met à jour une fence est encodée, ou son command buffer validé, avant celle qui l'attend ; dans une même passe, l'attente avant la mise à jour (fiche `MTLFence`, lue le 2026-11-27) ; Metal 4 : une barrière ordonne le travail, pas les autres barrières, donc chaque dépendance tient dans une seule barrière qui nomme ses deux étages ; une fence ne vaut que dans une file (fiche `barrier(afterQueueStages:beforeStages:visibilityOptions:)` et *Synchronizing passes with a fence*, lues) ; **non vérifiée** : l'étage auquel compte l'écriture des attaches d'une passe de rendu (chargement, stockage) pour une barrière ou une fence qui suit, qu'aucune page lue n'écrit ; la frontière prend d'ici là l'étage le plus large de la passe, voie prudente, lot `metal-pont-L1` | `frontière` — mise à jour et attente, ou la barrière, sont écrites par la frontière à partir d'une même coupure (§3.9 ; amendement 2, ligne 7) ; lot : seconde partie de `metal-pont-L1` ; essai `clear_then_copy_is_ordered_by_its_cut` | frontière | ordre des appels | §3.9 coupures |
 | P140 | F16j coupure `Handoff` (V) | la libération sur la file source et l'acquisition sur la file cible portent les mêmes familles, la même plage et les mêmes dispositions (chapitre de la synchronisation, « Queue Family Ownership Transfer », lu pour le contenu « poison » ; règles de la paire non relues mot à mot, lot `vulkan-L1`) | `frontière` — les deux moitiés sont écrites par la frontière à partir d'une même coupure | frontière | sorte ; ordre des appels | §3.9 coupures |
 | P141 | F16a encodeur parallèle (M3) | chaque sous-encodeur est fini avant la fin de l'encodeur parallèle ; un sous-encodeur n'est employé que par un fil (non relu, lot `metal-L1`) | `frontière` — la frontière ouvre et ferme l'encodeur parallèle, et donne un sous-encodeur par bloc, possédé par le worker du bloc | frontière | ordre des appels ; fil | §3.10 |
 | P142 | F17 `encode_kept`, `encode_kept_icb` | V : command buffer gardé enregistré sans le drapeau d'usage unique ; D : liste fermée ; M : tampon indirect créé pour les genres de commandes et le nombre de liaisons qu'on y encode, ses commandes dans sa capacité (A8 ; genres et liaisons non relus mot à mot, lot `metal-L2`) | `frontière` — la frontière crée la forme gardée à partir de la bande qu'elle encode, à sa taille | frontière | sorte ; bornes | §3.10 « Garder » |
@@ -3718,22 +4189,29 @@ production : limite connue du mainteneur, DEC-241). « Valeur de » dit d'où vi
 | P167 | F12 `mailbox` | écriture de l'hôte pendant que la carte lit, et capacité garantie (V, D, M : non vérifiées, lots `*-L2`) | `non vérifiée` — tranche bornée et écritures volatiles ; au pire une valeur fausse (invariant 2), jamais une faute de la mémoire du processeur | appelant (octets) | mémoire vue | §3.20 demande 7 (b) |
 | P168 | F16j alias sans coupure | une ressource placée sur la plage d'une autre n'est accédée qu'après une coupure `Alias` qui les nomme (D : barrière d'alias, lu ; V : non relue) | `non tenue` — **non tenue** en production : chaque ressource a son enregistrement, et l'oubli de la coupure n'est pas vu (le vérificateur strict le voit en développement) ; une coupure donnée est vérifiée (P60) ; limite dite (§3.9) | appelant | sorte (barrières) | §3.9 contrôle des accès déclarés, les alias |
 | P169 | F21 `create_surface` (M), poignée de la vue | la vue reçue est un objet vivant pendant l'appel, d'une sorte que la frontière sait attacher | `type` — la frontière ne prend qu'une `WindowHandle<'_>` de `raw-window-handle` 0.6.2, dont la construction depuis une valeur brute est `unsafe` et dont les pointeurs sont garantis valides pour sa durée de vie (docs.rs, lu) ; sortes autres qu'AppKit (macOS) et UIKit (iOS, iPadOS) refusées par leur nom (`gpu.surface.window_kind_unsupported`) | appelant (fenêtre), emprunté | durée de vie ; sorte | §3.20 demande 1, poignée de fenêtre |
-| P170 | F21 attache de la couche à la vue (M) | la vue est un `NSView` (AppKit) ou un `UIView` (UIKit) ; sous AppKit, la couche devient celle de la vue ; sous UIKit, elle est ajoutée en sous-couche ; fil principal (P154) ; sélecteurs et types de chaque message (non relus, lot `metal-pont-L1`) | `non vérifiée` — classe vérifiée par la frontière avant tout autre message ; la procédure d'attache et les types des messages ne sont pas relus : lot `metal-pont-L1` | frontière | sorte ; fil | §3.20 demande 1, poignée de fenêtre |
-| P171 | structure : ressources et objets de création rangés dans la table (M) `Send` et `Sync` (liste fermée à la table des marques, §10 ; pour `metal-pont-L1` : tampons, textures, échantillonneurs, pipelines, états de profondeur et de gabarit, fences de Metal 3, structures, tampons indirects, bibliothèques ; pour `metal-pont-L2` : tas de compteurs, compilateur et archives de Metal 4) | Metal permet d'employer ces objets depuis plusieurs fils **sans les changer** (aucune page lue : non vérifiée, lot `metal-pont-L1`, et `metal-pont-L2` pour ses types) | `non vérifiée` — depuis les workers, seulement des messages qui ne changent pas l'objet ; un message qui le change part avant la publication (`Arc::get_mut`) ou après le retrait (`Arc::try_unwrap`), sinon il est refusé (`gpu.object_shared`) : le type prouve qu'il n'est pas partagé à ce moment ; ce que le lot lit chez Apple : l'emploi concurrent sans changement, et si un message qui change l'objet pendant qu'un encodeur d'un autre fil l'emploie est permis (tant que ce n'est pas lu, il est refusé) ; sanitiseur de fils et modèle d'entrelacements | frontière | fil | §10, les `unsafe` de structure ; invariant 5 |
-| P172 | structure : tas (`HeapCreator`) (M) `Send` | un tas employé par un fil à la fois (règle d'Apple sur l'emploi concurrent non lue, lot `metal-pont-L1` ; ce design ne le partage jamais) | `possession` — le tas n'est pas dans la table et aucun worker ne le nomme ; il passe de main en main (création, résidence au point de service, `HeapCreator` pour les placements, retrait), chaque passage un déplacement : deux fils ne le tiennent jamais en même temps | frontière | fil | §10, les `unsafe` de structure |
-| P173 | structure : lot natif (M) `Send` | « un seul fil du processeur peut accéder à un command buffer à la fois » (guide de programmation de Metal, lu) | `possession` — le lot est possédé par un worker, puis par `SubmitTask` ; il n'est pas `Sync` | frontière | fil | §10, les `unsafe` de structure ; P69 |
-| P174 | structure : allocateur de commandes de Metal 4 `Send` | un allocateur employé par un fil à la fois (règle d'Apple non lue, lot `metal-pont-L1`) | `non vérifiée` — `WorkerLocal` et réservoirs, par possession, un fil à la fois | frontière | fil | §10, les `unsafe` de structure ; P37 |
+| P170 | F21 attache de la couche à la vue (M) | la vue est un `NSView` (AppKit) ou un `UIView` (UIKit), messages sur le fil principal (les deux classes sont déclarées `@MainActor`, fiches lues le 2026-11-27 ; P154). **AppKit** : une vue fille créée par la frontière au cadre de la vue reçue héberge la couche ; sur elle, `layer` posé **d'abord**, puis `wantsLayer` à vrai, « l'ordre est crucial », sur une vue neuve dont `wantsLayer` vaut faux par défaut ; masque de redimensionnement ; ajoutée par `addSubview(_:positioned:relativeTo:)` **sous toutes les sous-vues** (autre vue nulle), ce qui fait de la vue reçue son répondeur suivant ; `removeFromSuperview()` à la destruction (fiches `NSView.wantsLayer`, `NSView.layer`, `addSubview(_:positioned:relativeTo:)`, `hitTest(_:)`, `autoresizingMask`, lues). **UIKit** : `layer` en lecture seule et jamais nul ; la couche de Metal s'y ajoute par `addSublayer(_:)`, sans toucher au délégué (fiches `UIView.layer`, `CALayer.addSublayer(_:)`, lues) | `contrôle` — classe vérifiée avant tout autre message ; la couche de la vue reçue n'est jamais touchée, ce qui couvre une vue déjà adossée à une couche (`winit` 0.30.13, code lu) ou qui a des sous-vues ; la vue fille, sous ses sœurs, ne cache rien et ne prend aucun clic qui leur est destiné ; ordre des deux messages fixé par le code sur une vue neuve ; fil principal par le marqueur (P154) ; **ce que ses fiches ne couvrent pas** : une vue reçue qui héberge déjà une couche posée par son propriétaire (non détectable, question 11 du §13.4) ; essais `apple_layer_calls_need_the_main_thread`, `metal_child_view_hosts_the_layer`, `child_view_passes_events_to_its_parent`, `child_view_stays_under_existing_subviews` (amendement 2, ligne 17) | frontière | sorte ; fil | §3.20 demande 1, poignée de fenêtre |
+| P171 | structure : ressources et objets de création rangés dans la table (M) `Send` et `Sync` (liste fermée à la table des marques, §10, accordée au §14 par l'amendement 2, ligne 15 ; pour `metal-pont-L1` : tampons, textures et leurs vues, et ceux que la frontière tient hors de la table sous la même enveloppe — tampon de la table de liaison, anneau des cases de lecture, texture neutre —, et les fences de Metal 3 de sa seconde partie ; pour `metal-pont-L2` : échantillonneurs, pipelines, états de profondeur et de gabarit, structures, tampons indirects, bibliothèques, tas de compteurs, compilateur et archives de Metal 4) | Metal permet d'employer ces objets depuis plusieurs fils **sans les changer**. Lu le 2026-11-27 : `MTLFence` est déclaré `Sendable` par Apple ; les fiches `MTLResource`, `MTLBuffer` et `MTLTexture` ne disent rien des fils et ne sont pas `Sendable` ; aucune page d'Apple ne donne de règle par classe. **Ce qui manque** : une phrase d'Apple sur l'emploi concurrent d'une ressource sans la changer (non vérifiée ; lots `metal-pont-L1`, `metal-pont-L2`) | `non vérifiée` — depuis les workers, seulement des messages qui ne changent pas l'objet ; un message qui le change part avant la publication (`Arc::get_mut`) ou après le retrait (`Arc::try_unwrap`), sinon il est refusé (`gpu.object_shared`) : le type prouve qu'il n'est pas partagé à ce moment ; ce que le lot lit chez Apple : l'emploi concurrent sans changement, et si un message qui change l'objet pendant qu'un encodeur d'un autre fil l'emploie est permis (tant que ce n'est pas lu, il est refusé) ; sanitiseur de fils et modèle d'entrelacements | frontière | fil | §10, les `unsafe` de structure ; invariant 5 |
+| P172 | structure : tas (`HeapCreator`) (M) `Send` | un tas employé par un fil à la fois (la fiche `MTLHeap`, lue le 2026-11-27, ne dit rien des fils et le tas n'est pas `Sendable` ; ce design ne le partage jamais, il le passe de main en main, ce qui ne demande que `Send`) | `possession` — le tas n'est pas dans la table et aucun worker ne le nomme ; il passe de main en main (création, résidence au point de service, `HeapCreator` pour les placements, retrait), chaque passage un déplacement : deux fils ne le tiennent jamais en même temps | frontière | fil | §10, les `unsafe` de structure |
+| P173 | structure : lot natif (M) `Send` — command buffer, encodeur ouvert, descripteurs de passe et d'attache du lot, command buffer d'attente de Metal 3 (amendement 2, ligne 15) | « un seul fil du processeur peut accéder à un command buffer à la fois » (guide de programmation de Metal, lu) ; Metal 4 : chaque command buffer s'encode sur son propre fil (*Understanding the Metal 4 core API*, lu le 2026-11-27) | `possession` — le lot est possédé par un worker, puis par `SubmitTask` ; il n'est pas `Sync` | frontière | fil | §10, les `unsafe` de structure ; P69 |
+| P174 | structure : allocateur de commandes de Metal 4 `Send` | un allocateur employé par un fil à la fois. Lu le 2026-11-27 : un allocateur sert « un command buffer à la fois », et ne se remet à zéro que ses command buffers finis (*Understanding the Metal 4 core API*, fiche `reset()`) ; **ce qui manque** : une règle d'Apple sur le passage d'un fil à l'autre (la fiche n'en dit rien, et l'allocateur n'est pas `Sendable`) | `non vérifiée` — `WorkerLocal` et réservoirs, par possession, un fil à la fois | frontière | fil | §10, les `unsafe` de structure ; P37 |
 | P175 | structure : ensemble de résidence (M) `Send` | « méthodes pas sûres entre fils » (A13, lu) | `possession` — changé seulement par `service`, à appelant unique (P29) | frontière | fil | §10, les `unsafe` de structure ; P29 |
 | P176 | structure : bloc de notification (`RcBlock`) `Send` | « les blocs sûrs entre fils ne sont pas encore représentables » dans `block2` (docs.rs, lu) ; le bloc est appelé sur la file de distribution de l'écouteur | `possession` — possédé par le seul fil de veille, qui arme les notifications (§3.11) ; rien ne le partage par référence, donc pas de `Sync` ; fermeture bornée `Send + Sync + 'static` à la construction ; détruit une fois, après l'arrêt de l'écouteur et la dernière notification (P81) | frontière | fil ; durée de vie | §10, les `unsafe` de structure ; §3.11 |
-| P177 | structure : couche d'affichage et ses images (M) `Send` | les appels de la couche qui ne sont pas sur le fil principal, faits depuis le fil de présentation (règle d'Apple non lue ; lot `metal-pont-L1`, qui pose la marque et lit la règle) | `non vérifiée` — la surface n'est pas `Sync` ; le fil principal par le marqueur (P154) | frontière | fil | §10, les `unsafe` de structure ; §3.20 |
+| P177 | structure : couche d'affichage et ses images (M) `Send` | les appels de la couche qui ne sont pas sur le fil principal, faits depuis le fil de présentation. Lu le 2026-11-27 : `CAMetalLayer` est déclarée `Sendable` par Apple et n'est pas `@MainActor` (fiche lue) : **la couche peut passer d'un fil à l'autre** ; `nextDrawable` attend jusqu'à une seconde quand toutes les images sont prises, puis rend nul (fiche lue), et la couche demande une réserve de libération autour du rendu (P181). **Ce qui manque** : une règle d'Apple pour l'image à présenter (`CAMetalDrawable`, dont la fiche ne dit rien des fils) employée sur un autre fil que celui qui l'a prise | `non vérifiée` (l'image seule) — la surface n'est pas `Sync` ; le fil principal par le marqueur (P154) ; l'image passe du fil de présentation à `SubmitTask` par possession, un fil à la fois (amendement 2, ligne 17) | frontière | fil | §10, les `unsafe` de structure ; §3.20 |
 | P178 | structure : interfaces de Direct3D 12 non marquées par `windows` | ressources et pipelines employés depuis plusieurs fils, listes et allocateurs un fil à la fois (règles non relues, lot `d3d12-pont-L1`) | `non vérifiée` — même discipline que P171 à P174 | frontière | fil | §10, les `unsafe` de structure |
-| P179 | structure : tables d'arguments de Metal 4 `Send` | une table employée par un fil à la fois (règle d'Apple non lue, lot `metal-pont-L1`) | `non vérifiée` — une table par genre d'encodeur et par worker, dans `WorkerLocal`, par possession | frontière | fil | §10, les `unsafe` de structure |
+| P179 | structure : tables d'arguments de Metal 4 `Send` | une table employée par un fil à la fois (la fiche `MTL4ArgumentTable`, lue le 2026-11-27, ne dit rien des fils et la table n'est pas `Sendable` ; **ce qui manque** : la règle du passage d'un fil à l'autre ; lot `metal-pont-L2`, qui crée les tables, amendement 2, ligne 15) | `non vérifiée` — une table par genre d'encodeur et par worker, dans `WorkerLocal`, par possession | frontière | fil | §10, les `unsafe` de structure |
+| P180 | F7, F16, F20 (M) résidence | une ressource n'est nommée par un lot, ni écrite dans une case, qu'une fois dans un ensemble de résidence validé (M : ajouts et retraits sans effet avant `commit()`, ensembles de la file attachés au command buffer à sa validation, ressource d'un tas résident résidente avec lui, fiche `MTLResidencySet`, lue le 2026-11-27) | `contrôle` — bit « prête » du mot d'état de la case, levé par `fetch_or` au point de service après la validation, testé dans la lecture du mot d'état que la lecture de la table fait déjà (aucune lecture de plus) ; une ressource placée dans un tas résident est prête à sa création ; avant : commande sautée et dite (`gpu.not_resident_yet`) ; la case d'une vue sur une ressource pas encore prête est réservée et écrite par le point de service après la validation (§3.8 ; amendement 2, ligne 11) ; une case jamais servie tient la vue neutre, posée à l'ouverture ; l'état se lit par F11 `is_ready`, et le point de service demande l'image suivante ; essais `view_case_waits_for_residency`, `own_allocation_is_named_from_the_next_image`, `readiness_requests_the_next_image` ; limite dite, question 12 du §13.4 | frontière | durée de vie ; ce que fait la carte | §3.8 « sous Metal, une ressource n'est nommée qu'une fois résidente » |
+| P181 | F1, F2, F8, F15, F16, F18, F21, F27 (M) objets à libérer plus tard | un objet rendu « à libérer plus tard » est rendu avant la fin de l'appel, et le fil a sa réserve (règle de mémoire d'Objective-C : seules les méthodes `alloc`, `new`, `copy`, `mutableCopy` donnent l'objet à l'appelant ; guide de Metal : command buffers et encodeurs rendus à libérer plus tard ; `CAMetalLayer` : réserve autour du rendu ; *Using Autorelease Pool Blocks* : un fil sans réserve accumule ; tous lus le 2026-11-27) | `frontière` — la frontière enveloppe **chaque appel de ses fonctions** qui fait un appel concerné (§3.11, la liste) dans `objc2::rc::autoreleasepool`, une réserve par appel de F15, F16, F18 et F21 sur le chemin d'une image, et reprend chaque objet gardé en `Retained` avant la sortie ; page de la réserve amorcée par la tâche d'amorçage de chaque worker, gardée ensuite d'après le code source d'`objc4` (lu, pas un contrat) ; allocations du système relevées par `bench/gpu-enregistrement` et `bench/gpu-soumission` ; coût : une ouverture et une fermeture par appel de ces fonctions, non mesuré ; essai `autoreleased_objects_end_with_their_call` (amendement 2, ligne 4) | frontière | durée de vie (tout objet pris a une fin) | §3.11 « les objets que Metal rend à libérer plus tard » |
+| P182 | F5, F6 (M) tas lâché par son créateur | un tas n'est pas rendu tant qu'une ressource placée dans ce tas vit ou que la carte peut la lire (M : qu'une ressource placée retienne son tas n'est écrit dans aucune page lue) | `contrôle` — la mort du `HeapCreator` ne rend pas le tas : il revient au point de service, rendu en deux temps à dépendants nuls et époque notée atteinte, après sa sortie de l'ensemble (P82) ; essai `heap_creator_dropped_in_flight_keeps_its_heap` (amendement 2, ligne 22) | frontière | durée de vie ; objet nommé | §3.10 « un lot connaît sa réserve » |
+| P183 | F11, F20 (M) point de service lâché | l'ensemble de résidence attaché aux files vit tant qu'un command buffer qui l'emploie peut être en vol (M : que les files le retiennent n'est écrit dans aucune page lue) | `possession` — la mort du point de service rend l'ensemble et ses listes à l'appareil, qui les redonne au point de service suivant et ne les rend qu'à F3, après l'attente unique ; essai `service_point_dropped_in_flight_keeps_the_set` (amendement 2, ligne 22) | frontière | durée de vie | §3.10 « un lot connaît sa réserve » |
 
-**Les comptes** (après la relecture contre la table de recoupement) : 32 fonctions, 179
-préconditions (dont neuf `unsafe` de structure, P171 à P179).
-- **29** tenues par le compilateur : 12 par le type, 17 par la possession ;
-- **28** tenues par la frontière, qui calcule elle-même la valeur contrainte ;
-- **98** tenues par un contrôle de la frontière, toujours actif (dont P102, dont la limite d'un
+**Les comptes** (après la relecture contre la table de recoupement, refaits par l'amendement 2) :
+32 fonctions, 183 préconditions (dont neuf `unsafe` de structure, P171 à P179 ; P180, la
+résidence sous Metal, P181, les objets à libérer plus tard, P182, le tas lâché par son créateur,
+et P183, le point de service lâché, viennent de l'amendement 2).
+- **30** tenues par le compilateur : 12 par le type, 18 par la possession (P183 en plus) ;
+- **29** tenues par la frontière, qui calcule elle-même la valeur contrainte (P181 en plus) ;
+- **101** tenues par un contrôle de la frontière (P170, l'attache de la couche, lue, P180 et P182
+  en plus), toujours actif (dont P102, dont la limite d'un
   fichier forgé exprès est déclarée, DEC-241) ; chacune renvoie, dans sa
   dernière colonne, à la section ou à la ligne de la table par classes qui écrit ce contrôle et
   son coût ;
@@ -3744,17 +4222,22 @@ préconditions (dont neuf `unsafe` de structure, P171 à P179).
   et P50 (le contenu des tampons et des arguments que le GPU lit), P144 (l'indice du niveau 2,
   borné par notre noyau, mais qu'un autre shader pourrait récrire). P18 n'en est plus : les
   artefacts sont scellés (§3.14) ;
-- **17** non vérifiées, chacune avec le lot qui la lira : P36 (la mémoire projetée après une
-  perte, lots `*-L4`), P88 (le fil qu'impose le système pour la surface, lots `*-L1` et
-  `presentation.md`), P91 (la validité d'une poignée importée, `gpu-L9` et lots `*-L4`), P109
+- **16** non vérifiées, chacune avec le lot qui la lira et, pour Apple, ce qui manque après la
+  lecture du 2026-11-27 : P36 (la mémoire projetée après une
+  perte, lots `*-L4`), P88 (le fil qu'impose le système pour la surface, Vulkan et Direct3D 12 : lots `*-L1` et
+  `presentation.md` ; Metal, lu), P91 (la validité d'une poignée importée, `gpu-L9` et lots `*-L4`), P109
   (les marqueurs de faible latence, lot de `presentation.md`), P113 (les images d'un runtime XR,
   module `xr`), P146 (la validité d'un compteur importé, `gpu-L9` et lots `*-L4`), P148 (les transferts de la
   surface partagée et la confiance entre les deux processus, `gpu-L9` et `vulkan-L4`), P157 (l'image
   du lien d'affichage non présentée, `metal-L1`), P161 (la chaîne de composition, `d3d12-L4`), P165
   (la libération d'une image sans présentation, `vulkan-L4`), P167 (la boîte aux lettres, lots
-  `*-L2`), P170 (l'attache de la couche à la vue, `metal-pont-L1`), P171, P174 et P177 (les règles de fil d'Apple pour les
-  ressources, les allocateurs de Metal 4 et la couche, `metal-pont-L1` et `metal-L1`), P178 (les marques de
-  `windows`, `d3d12-pont-L1`), P179 (les tables d'arguments de Metal 4, `metal-pont-L1`) ;
+  `*-L2`), P171, P174 et P177 (les règles de fil d'Apple pour les ressources employées sans
+  changement, le passage d'un allocateur de Metal 4 d'un fil à l'autre, et l'image à présenter :
+  aucune page d'Apple ne les écrit ; `metal-pont-L1` et `metal-L1`), P178 (les marques de
+  `windows`, `d3d12-pont-L1`), P179 (les tables d'arguments de Metal 4, `metal-pont-L2`). P170
+  n'en est plus : la procédure d'attache est lue (amendement 2, ligne 17). Deux lignes tenues
+  autrement gardent une part non vérifiée sous Metal, dite dans leur texte : P7 (ce que rend la
+  création d'un tas trop grand) et P139 (l'étage des attaches d'une passe de rendu) ;
 - **2** sans objet : P61 (sauter un transfert de propriété n'est pas un appel invalide, d'après
   la spécification lue) et P106 (sans graphes de travail, aucun appel natif).
 
@@ -3763,7 +4246,8 @@ le disent dans leur texte (« non relue », avec le lot qui la relira).
 
 **Les valeurs fournies par l'appelant que l'API contraint** (colonne « Valeur de »), qui ont
 fait naître la classe neuve de la table : P7, P10, P19, P45, P48, P53, P74, P111. Chacune est
-comparée à la limite lue ou à la constante imposée. La plus contrainte de toutes, la valeur
+comparée à la limite lue ou à la constante imposée, sauf P7 sous Metal, où aucune limite de
+tas n'est lue (amendement 2). La plus contrainte de toutes, la valeur
 signalée (P73), ne vient plus de l'appelant ; la taille de la destination d'une compaction
 (P125) non plus.
 
@@ -3815,10 +4299,10 @@ préparatoire ne peut pas contenir d'`unsafe` : ceux qui appellent une API non s
 
 | Banc | Mesure | Décide | Machine |
 |------|--------|--------|---------|
-| `bench/gpu-enregistrement` (annoncé) | ns par commande enregistrée et encodée ; bande contre encodage direct ; 1, 4 et tous les workers ; Metal 4 contre Metal 3 ; coût fixe d'un command buffer natif et coût d'un mot, par API ; image dont toutes les bandes sont gardées, avec et sans tampons indirects réexécutés | Q-2, `gpu.metal.api`, `gpu.tape.*`, `gpu.encode.min_block_words`, `gpu.metal.kept_tape_icb` | M2 Max |
-| `bench/gpu-soumission` (annoncé) | temps processeur d'une soumission de 1 à 200 bandes ; sous Metal, retard de réveil d'une file qui n'est pas la plus ancienne et allocations du système par notification posée (outil d'Apple), modes `notify` et `slices` | cible du §6, `gpu.watch.metal_mode`, `gpu.watch.metal_slice_us` | M2 Max |
+| `bench/gpu-enregistrement` (annoncé) | ns par commande enregistrée et encodée ; bande contre encodage direct ; 1, 4 et tous les workers ; Metal 4 contre Metal 3 ; coût fixe d'un command buffer natif et coût d'un mot, par API ; image dont toutes les bandes sont gardées, avec et sans tampons indirects réexécutés ; amendement 2 : la réserve de libération par appel de la frontière contre par appel natif, et les allocations du système relevées par l'outil d'Apple sur une fenêtre d'images en régime | Q-2, `gpu.metal.api`, `gpu.tape.*`, `gpu.encode.min_block_words`, `gpu.metal.kept_tape_icb` | M2 Max |
+| `bench/gpu-soumission` (annoncé) | temps processeur d'une soumission de 1 à 200 bandes ; sous Metal, retard de réveil d'une file qui n'est pas la plus ancienne et allocations du système par notification posée (outil d'Apple), modes `notify` et `slices` ; amendement 2 : sous Metal 3, le coût d'un envoi avec son command buffer d'attente contre sans attente ; la réserve de libération de la soumission ; le parcours de la chaîne des cases de lecture ; les allocations du système sur une fenêtre d'images en régime | cible du §6, `gpu.watch.metal_mode`, `gpu.watch.metal_slice_us` | M2 Max |
 | `bench/scene-immobile-gpu` (annoncé) | scène immobile sans redessin puis présentée à la cadence de l'écran : soumissions, réveils du fil de veille, temps GPU par seconde | C-5 côté GPU, `gpu.metal.kept_tape_icb` | M2 Max |
-| `bench/prep-gpu-liaison` (B-GPU-1, après `metal-pont-L1`) | écriture d'une case, ajout et retrait d'un tas dans un ensemble de résidence, lecture par indice | `gpu.table.*`, résidence | M2 Max ; Vulkan, D3D12 à venir |
+| `bench/prep-gpu-liaison` (B-GPU-1, après `metal-pont-L1`) | écriture d'une case, ajout et retrait d'un tas dans un ensemble de résidence, lecture par indice ; amendement 2 : lecture de la table des objets avec le bit « prête » du mot d'état, validation de l'ensemble au point de service par nombre d'objets ajoutés et retirés | `gpu.table.*`, résidence | M2 Max ; Vulkan, D3D12 à venir |
 | `bench/prep-gpu-barrieres` (B-GPU-2) | aucune coupure, par passe, par ressource ; suivi du pilote Metal 3 contre nos coupures | T-GPU-9, EX-15 | M2 Max |
 | `bench/prep-gpu-files` (B-GPU-3) | deux files Metal 4 sur des paires de passes (bande passante contre calcul) | `gpu.queue.compute` sur Metal | M2 Max |
 | `bench/prep-gpu-tuiles` (B-GPU-4) | passe à phases avec cibles sans mémoire contre passes séparées | T-GPU-8, C-10 | M2 Max |
@@ -3826,7 +4310,7 @@ préparatoire ne peut pas contenir d'`unsafe` : ceux qui appellent une API non s
 | `bench/prep-gpu-indirect` (B-GPU-6) | lot indirect de 10³ à 10⁶ objets : tampon indirect encodé par le GPU contre dessins indirects un à un, en Metal 4 et en Metal 3 (plages de 16 384 commandes) ; niveau 2 (un pipeline par commande) contre niveau 1 | T-GPU-11, T-GPU-12 sur Metal | M2 Max ; autres bloqués |
 | `bench/prep-gpu-marqueurs` (B-GPU-11) | coût des marqueurs de passe et des aides d'API ; rapport sur une panne provoquée | `gpu.diag.*` | M2 Max |
 | `bench/gpu-sceau-shaders` (annoncé) | temps de chargement de N artefacts en P paquets avec et sans le sceau (P signatures, N empreintes), à 1 et à tous les workers de service ; latence ajoutée au rechargement à chaud d'un artefact | la forme du sceau (§3.14) ; la boucle d'un auteur de shaders | M2 Max |
-| `bench/gpu-presentation-copie` (annoncé) | coût de l'entrée de l'image de sortie dans l'image acquise, à la résolution native : passe de rendu (couche en cible seule) contre copie (couche avec `framebufferOnly` faux, A12) | `gpu.surface.final_copy` | M2 Max |
+| `bench/gpu-presentation-copie` (annoncé) | coût de l'entrée de l'image de sortie dans l'image acquise, à la résolution native : passe de rendu (couche en cible seule) contre copie (couche avec `framebufferOnly` faux, A12) ; amendement 2 : sous AppKit, couche dans la vue fille contre couche posée sur la vue reçue (composition, latence de présentation) | `gpu.surface.final_copy` | M2 Max |
 | `bench/offload` (annoncé) | stabilité du temps d'image avec et sans travaux de fond ; hystérésis | `offload.*` | M2 Max |
 | B-GPU-7, B-GPU-8 | pipelines et shaders | à `shaders-et-pipelines.md` | — |
 | B-GPU-9 | graphe immobile | à `render-graph.md` | — |
@@ -3897,7 +4381,10 @@ essai qui le prend, y compris le profil WebGPU et un appareil sans `drawIndirect
 | `out_of_bounds_ranges_are_refused`, `usage_mismatch_is_refused`, `copy_format_mismatch_is_refused`, `pipeline_pass_mismatch_is_refused`, `wrong_layout_is_refused_in_production`, `device_lost_refuses_new_borrows` | les classes « bornes », « sorte » et « perte de l'appareil » du §10 |
 | `surface_owns_its_window` | essai de compilation : une fenêtre ne peut pas être rendue avant la surface qui la possède |
 | `native_table_concurrent_create_encode_release` | créations, encodages et rendus concurrents sur la table des objets natifs, à fils réels, sans verrou et sans lecture d'une case rendue |
-| `encode_never_touches_the_shared_count`, `native_read_cannot_outlive_its_guard` (essai de compilation) | pendant un encodage chargé sur tous les workers, le compteur partagé d'aucun objet de la table ne bouge ; une lecture de la table ne peut pas sortir de la durée de vie de son jeton d'époque (amendement 1, ligne 28) |
+| `encode_never_touches_the_shared_count`, `native_read_is_neither_send_nor_clone` (vérification à la compilation, sans dépendance) | pendant un encodage chargé sur tous les workers, le compteur partagé d'aucun objet de la table ne bouge ; une lecture de la table n'est ni `Send` ni `Clone`, et sa durée de vie est liée au jeton par la signature de `read`, argument écrit au §10 invariant 5 (c) (amendement 1, ligne 28 ; amendement 2, ligne 13) |
+| `device_dropped_with_work_in_flight_frees_nothing_early`, `batch_returned_to_another_pool_is_refused`, `metal3_wait_buffer_holds_the_next_batch`, `autoreleased_objects_end_with_their_call`, `released_object_leaves_the_committed_set_first`, `watcher_outlives_its_armed_notifications`, `clear_then_copy_is_ordered_by_its_cut`, `view_case_waits_for_residency`, `own_allocation_is_named_from_the_next_image`, `metal_child_view_hosts_the_layer`, `child_view_passes_events_to_its_parent`, `child_view_stays_under_existing_subviews`, `device_visible_upload_ring_refuses_gpu_writes`, `readback_chain_across_two_rings_and_a_discarded_batch`, `readiness_requests_the_next_image`, `undecided_apple_system_is_refused_by_name`, `discarded_batch_frees_its_readback_slots`, `heap_creator_dropped_in_flight_keeps_its_heap`, `service_point_dropped_in_flight_keeps_the_set` (Metal ; amendement 2) | l'appareil détruit en vol ne rend rien sous la carte ; un lot rendu à une autre réserve est refusé ; le command buffer d'attente retient le lot qui suit ; aucun objet à libérer plus tard ne survit à son appel ; un objet rendu sort d'abord de l'ensemble validé ; le veilleur survit à ses notifications ; effacer puis copier dans un lot est ordonné par la coupure ; une case de vue et une ressource propre attendent la résidence ; la vue fille d'AppKit héberge la couche dans l'ordre écrit, reste sous les sous-vues déjà là, et les événements remontent à la vue reçue ; un anneau en `DeviceVisible` refuse toute écriture de la carte ; la chaîne des cases de lecture finit chaque case dans son état, soumise ou jetée ; un point de service qui rend une ressource prête demande l'image suivante ; tvOS et visionOS refusés par leur nom ; un lot jeté libère ses cases ; un tas et un ensemble de résidence survivent à leur détenteur lâché en vol |
+| essai d'allocation par fonction du chemin d'une image de la frontière Metal (`reserve_frame_pools`, `open_batch`, encodage d'un bloc, `upload_slice`, `submit`, `recycle`, `discard`, `arm_notify`, lecture de la table, `try_take`, `acquire`), essais qui demandent une carte sautés sans carte (amendement 2) | après amorçage, l'allocateur qui compte ne voit rien sur un cycle « réserver, ouvrir, effacer, envoyer, copier, lire, soumettre, rendre, acquérir » ; sur une machine sans adaptateur au plancher, chaque essai d'appareil sort tôt en disant pourquoi, et un essai à part dit qu'il n'y a pas de carte. **Étape `bridge-alloc` de `tools/check.sh`** (amendement 2, ligne 23) : sous les assertions de mise au point, `objc2` vérifie chaque message, et cette vérification alloue ; les essais ordinaires la gardent (elle protège le code `unsafe`), et les essais d'allocation des crates-frontière, marqués « ignorés » dans les essais ordinaires, tournent dans cette étape, **une étape par défaut** de `tools/check.sh` : `cargo test --profile bridge-alloc -p t3dd_metal_bridge -p t3dd_vulkan_bridge -p t3dd_d3d12_bridge -- --ignored`, au profil `bridge-alloc` du `Cargo.toml` racine (le profil de développement sans assertions de mise au point). **Le choix de la plateforme ne vit pas dans `tools/check.sh`**, qui reste une liste d'étapes sans logique (`workspace.md`) : le code et les essais de chaque crate-frontière sont sous `cfg` de leur plateforme, et ailleurs elles compilent vides, sans rien à lancer. **Ce que l'étape prouve, et où** : sur une machine qui a une carte au plancher, ses essais tournent ; sur une machine sans carte, ils disent « skipped » et l'étape le rapporte tel quel. Les machines macOS hébergées de la CI n'ont pas d'appareil Metal (§3.2) : **la preuve « zéro allocation » de la frontière Metal est tenue par le contrôle complet d'avant fusion, lancé sur une machine qui a une carte, pas par la CI** ; c'est une limite dite (§13.2). Coût : une seconde compilation des crates-frontière et de leurs dépendances dans ce profil, un dossier de build de plus (effacé avec les autres, DEC-131), non mesuré. Lot : la seconde partie de `metal-pont-L1` écrit l'étape et le profil ; elle ne modifie pas la CI : l'étape est demandée à `workspace.md` (§13.6) |
+| `own_allocation_named_in_its_creation_image` (cas du jeu de conformité, amendement 2) | une ressource de son allocation propre nommée dans l'image de sa création : exécutée (Vulkan, Direct3D 12, référence) ou sautée et comptée (Metal) ; le cas dit lequel |
 | `metal_watch_wakes_on_first_queue` (Metal) | une copie finie sur la file de copie réveille le fil de veille avant la fin de la file principale |
 | `two_devices_side_by_side`, `two_surfaces_one_device` | deux appareils, deux surfaces, sans état global |
 | `range_buffer_sends_only_changes` | une plage inchangée d'un `RangeBuffer` n'envoie rien |
@@ -3915,7 +4402,11 @@ la couche Metal avant que la fenêtre existe. L'exemple à fenêtre du brief
 
 **Étapes de `tools/check.sh`.** La CI joue le jeu de conformité sur lavapipe (Linux) et WARP
 (Windows) ; une étape nommée, `gpu-metal`, le joue sur la machine de mesure (elle n'est pas
-dans la CI, faute d'appareil Metal établi sur les machines hébergées, §3.2).
+dans la CI, faute d'appareil Metal établi sur les machines hébergées, §3.2). Une étape par défaut,
+`bridge-alloc` (amendement 2), lance les essais d'allocation des crates-frontière sans les
+assertions de mise au point ; elle ne prouve rien pour Metal là où il n'y a pas de carte (CI
+comprise), seulement au contrôle complet d'avant fusion sur une machine qui en a une (ligne de
+l'essai d'allocation, ci-dessus).
 
 **Les modules au choix (DEC-101)** : `gpu_off_costs_nothing`, `offload_off_costs_nothing` et
 `work_graphs_off_costs_nothing` prouvent le coût nul éteint ; le poids de chacun des trois
@@ -3935,7 +4426,7 @@ modules dans un jeu livré (avec et sans) se mesure par la taille du binaire de
 | Les graphes de travail sont un module à crate propre (`t3dd_gpu_work_graphs`) | une crate de plus, vide hors de Windows | `core.md` §3.6 point 1 veut une crate par module ; non choisi, le niveau 3 n'est pas compilé |
 | La capture d'une image en fichier ne propose que PNG en P2 | pas d'image HDR en fichier | les formats à grande plage (EXR) viennent avec `image-finale.md` (P3c), après lecture de leur licence |
 | **Écart partiel à T-GPU-9** (MUST : pas d'état par ressource en production) : la frontière garde, en production, (1) la disposition courante des images qui changent de disposition (cibles, profondeurs, images de stockage et de la chaîne d'échange), sous Vulkan et Direct3D 12 ; (2) depuis DEC-241 (question 8 (b)), le dernier accès déclaré de chaque ressource, sur les trois API, pour **vérifier** les coupures reçues | (1) une lecture, une comparaison et une écriture par sous-ressource et par coupure `Layout` ou `Handoff`, rien sous Metal, et sous Vulkan avec la disposition unifiée seulement les images présentées ; (2) une lecture, au plus quatre comparaisons de masques et une écriture par ressource déclarée et par passe, un test de bit par ressource nommée par une commande ; les deux en série dans `SubmitTask`, rien d'alloué, non mesurés | raison : une disposition fausse, comme une barrière manquante entre accès déclarés, mène l'API hors de ses règles, ce qu'une fonction sûre ne doit pas permettre (§3.9 ; décision du mainteneur, DEC-241) ; la couche ne **déduit** toujours aucune barrière, elle vérifie celles que le render graph écrit, ce qui garde l'esprit de T-GPU-9 ; le coût se publie par `bench/gpu-soumission` |
-| La famille Apple et la version de système minimales | décidées : Apple7, macOS 15, iOS 18, iPadOS 18 (DEC-241) ; Mac à processeur Intel refusés | constantes nommées (§3.6, §9) ; plus de question ouverte |
+| La famille Apple et la version de système minimales | décidées : Apple7, macOS 15, iOS 18, iPadOS 18 (DEC-241) ; Mac à processeur Intel refusés ; tvOS et visionOS : non décidés, ouverture refusée par son nom (`gpu.system_floor_undecided`) | constantes nommées (§3.6, §9) ; question 10 du §13.4 ouverte (amendement 2) |
 
 **Faits déjà décidés, rappelés ici (ce ne sont pas des questions).**
 
@@ -3968,6 +4459,11 @@ modules dans un jeu livré (avec et sans) se mesure par la taille du binaire de
 | Un lot encodé jamais soumis ni jeté retient la clôture d'une époque, donc le rendu des objets | un lot natif est soumis ou jeté dans l'image où il est encodé (le nœud `SubmitTask` jette ce qu'il ne soumet pas) ; essai `release_refused_while_batch_open` |
 | Une image employée sur une autre file sans `Handoff` en mode exclusif de Vulkan donne des valeurs fausses (« poison »), pas un appel invalide ; la barrière manquante entre accès déclarés est fermée en production (DEC-241) | le contrôle des accès déclarés refuse aussi un changement de file sans attente ; le coût du contrôle se publie par `bench/gpu-soumission` |
 | La mémoire projetée pour le processeur n'est peut-être plus lisible après une perte de l'appareil | non vérifié ; nouveaux emprunts refusés après la perte ; lu au lot du diagnostic de chaque réalisation |
+| Sous Metal, une ressource de son allocation propre n'est nommable qu'après le point de service qui suit sa création (amendement 2) | limite dite au contrat (§4) et au graphe de rendu (§13.6) ; l'appelant lit son état (`buffer_state`, `texture_state`) ; la création demande le point de service et celui-ci l'image suivante ; les ressources transitoires sont placées dans des tas, sans délai ; cas du jeu de conformité `own_allocation_named_in_its_creation_image` ; question 12 du §13.4 |
+| Sous AppKit, une vue reçue qui héberge déjà une couche posée par son propriétaire ne doit pas recevoir notre vue fille, et rien ne la distingue d'une vue adossée (amendement 2) | `winit` 0.30.13 n'en fait pas (code lu) ; une autre bibliothèque ou une vue d'éditeur : non vérifié ; question 11 du §13.4 ; essai `metal_child_view_hosts_the_layer` sur la vue de `winit` |
+| L'environnement d'Objective-C rend la page de la réserve de libération d'un fil, et chaque appel alloue (amendement 2) | les allocations du système relevées par `bench/gpu-enregistrement` et `bench/gpu-soumission` ; sinon, une réserve englobante ouverte par la boucle de chaque fil, demandée à `ordonnanceur.md` |
+| Les essais d'allocation de la frontière Metal ne tournent pas en CI : les machines macOS hébergées n'ont pas de carte, et l'étape `bridge-alloc` y dit « skipped » (amendement 2) | la preuve est tenue par le contrôle complet d'avant fusion sur une machine qui a une carte, dit au rapport de chaque lot |
+| La destruction de l'appareil retient l'arrêt du module jusqu'à `gpu.device.close_wait_ms` (amendement 2) | une seule attente bornée (le veilleur n'attend plus après elle) ; aucune attente sur un appareil perdu |
 | Sous Direct3D 12, la priorité dynamique « au repos » est refusée ou change tout le groupe d'ordonnancement | tranches bornées, comme sous Metal (§3.9) ; la file de fond a son groupe à elle |
 
 ### 13.3 Ce qui n'a pas pu être vérifié dans la documentation des plateformes
@@ -3988,17 +4484,32 @@ WARP en 2026 ; la présence de Metal sur les machines macOS de GitHub ; Vulkan :
 mémoire paginable et priorités (non relus) ; si une barrière manquante est, sous Vulkan et
 Direct3D 12, une valeur indéfinie ou un comportement indéfini de l'API ; les objets qu'un
 pipeline exige vivants après sa création (signature racine, bibliothèque de pipelines,
-disposition de pipeline) ; le fil qu'imposent la couche d'affichage et les chaînes d'échange ;
+disposition de pipeline) ; le fil qu'imposent les chaînes d'échange de Vulkan et de Direct3D 12 (sous Metal, lu : la vue sur le fil principal, la couche libre de passer d'un fil à l'autre, amendement 2) ;
 la resoumission d'une liste encore en vol sous Direct3D 12 ; la mémoire projetée et la
 destruction des objets après une perte de l'appareil ; la couverture réelle de `mtl-rs` (documentation non
 construite) ; la fusion automatique de passes par le pilote Apple (aucune page ; on ne s'y fie
-pas).
+pas). **Ajouts de l'amendement 2** (Metal) : que l'environnement d'Objective-C garde la page de
+la réserve de libération d'un fil (lu dans son code source, pas un contrat documenté) ; si un
+ensemble de résidence retient ses allocations (la fiche ne le dit pas ; rien n'en dépend) ;
+l'étage auquel compte l'écriture des attaches d'une passe de rendu pour une coupure qui suit
+(P139) ; ce que rend la création d'un tas trop grand (P7) ; la règle de résidence de l'accès par
+indice sous Metal 3 ; l'emploi concurrent d'une ressource sans la changer, le passage d'un
+allocateur de Metal 4 ou d'une table d'arguments d'un fil à l'autre, et l'image à présenter sur
+un autre fil (P171, P174, P177, P179) ; si une vue reçue sous AppKit héberge déjà une couche
+posée par son propriétaire (aucune API publique lue ne le dit ; `winit` 0.30.13, lu, n'en fait
+pas) ; l'effet d'une vue fille de plus sur la composition et la latence de présentation ; ce que
+deviennent, sous une vue fille, les zones de suivi et les curseurs que la vue reçue a posés ;
+qu'entre deux sœurs le test des clics essaie d'abord celle du dessus ; qu'une file retienne un
+command buffer validé de Metal 3, ou un allocateur de Metal 4 rendu en vol (la garde reste,
+§3.10) ; qu'une ressource placée retienne son tas (P182) ; que les files retiennent un ensemble
+de résidence attaché (P183).
 
 ### 13.4 Questions pour le mainteneur
 
-**Toutes tranchées** par le mainteneur le 2026-11-27 (DEC-241, DEC-242) : sa réponse suit chaque
-question, et les options non retenues restent écrites, comme écartées. Aucune question n'est
-ouverte. Recommandation en premier, sauf aux questions 3 et 8, qui n'en avaient pas (la conduite
+Les questions 1 à 9 sont **toutes tranchées** par le mainteneur le 2026-11-27 (DEC-241, DEC-242) :
+sa réponse suit chaque question, et les options non retenues restent écrites, comme écartées.
+**Les questions 10, 11 et 12 sont ouvertes** (amendement 2 : le plancher de tvOS et de visionOS ;
+la vue de fenêtre qui héberge déjà une couche ; l'image neutre sous Metal). Recommandation en premier, sauf aux questions 3 et 8, qui n'en avaient pas (la conduite
 du chantier ; la règle du projet contre son coût) ; pour chacune, en une phrase simple, ce que le
 choix change pour vous.
 
@@ -4147,6 +4658,86 @@ choix change pour vous.
    n'est pas mesuré (même banc).
    **Réponse du mainteneur (DEC-241)** : (a), le cache est relu et la limite déclarée (§3.14) ; (b) est écartée.
 
+10. **(Ouverte, amendement 2, ligne 12.) Le moteur s'ouvre-t-il sur Apple TV (tvOS) et sur le
+    casque d'Apple (visionOS) ?** Ce que ça change pour vous : un jeu fait avec le moteur peut
+    tourner, ou non, sur ces deux appareils ; aujourd'hui, la couche graphique y refuse de
+    démarrer, en le disant. Le plancher validé (DEC-241) ne nomme que macOS 15, iOS 18 et
+    iPadOS 18.
+    (a) **Recommandé** : ajouter **tvOS 18 et visionOS 2**, sous la même famille de carte
+    (Apple7). Raisons : les ensembles de résidence, qui fondent le plancher actuel, existent dès
+    ces versions (fiche `MTLResidencySet`, lue le 2026-11-27) ; le chemin visionOS est déjà
+    décidé, écrit avec OpenXR et bloqué sans appareil (DEC-184, DEC-142) ; aucune fonction n'est
+    absente faute d'une machine (DEC-142). Ce que cela demande au reste du design :
+    - la table des chemins (§3.5) : sa colonne d'Apple devient « macOS, iOS, iPadOS, tvOS,
+      visionOS (Metal) » ;
+    - la poignée de fenêtre (§3.20, P169) : la sorte UIKit est acceptée aussi sous tvOS et
+      visionOS, avec la même attache en sous-couche (P170) ;
+    - `APPLE_SYSTEM_FLOOR` prend les deux versions ; `APPLE_BUFFER_COPY_ALIGNMENT` est déjà la
+      valeur la plus stricte, partout (§9) : rien à changer ;
+    - le jeu de conformité tourne sur ces systèmes quand une machine les porte ; d'ici là,
+      conçu sans être mesuré ;
+    - le code `gpu.system_floor_undecided` est retiré, et les passages qui disent « non décidé »
+      sont repris : §3.6 (plancher), §9 (constantes et codes), §13.1, P2, F2 et l'essai
+      `undecided_apple_system_is_refused_by_name`, qui devient un essai du plancher ;
+    - ce que la famille Apple7 laisse de côté sur ces appareils : d'après la fiche des familles
+      (*Metal Feature Set Tables*, page 2, lue), une puce A12 est Apple5 et une A15 est Apple8 ;
+      un appareil à puce A12 reste donc refusé. Quels modèles d'Apple TV portent quelle puce
+      n'est pas vérifié ici.
+    (b) Garder le plancher de DEC-241 : tvOS et visionOS restent refusés par leur nom
+    (`gpu.system_floor_undecided`) ; le chemin visionOS de DEC-184 n'a pas de couche graphique
+    où s'ouvrir tant que (b) tient. Rien d'autre ne change.
+    **En attendant la réponse** : (b) s'applique, sans constante de version pour ces deux
+    systèmes dans le code.
+11. **(Ouverte, amendement 2, ligne 17.) Sous macOS, que faire d'une vue de fenêtre qui porte
+    déjà une couche posée par son propriétaire ?** Ce que ça change pour vous : le moteur dessine
+    dans sa propre petite vue, posée sous les autres vues de la fenêtre ; une vue qui « héberge »
+    déjà sa propre couche ne doit pas recevoir de vue en plus (règle d'Apple), et rien ne permet
+    de la reconnaître. La bibliothèque de fenêtres retenue (`winit` 0.30.13, code lu) ne fait pas
+    de telles vues.
+    (a) **Recommandé** : accepter la limite, dite au §3.20 et au §13.2. Raison : la bibliothèque
+    retenue n'en fait pas, et un éditeur pose ses vues à côté de celle du moteur. Coût : rien.
+    (b) Demander à `presentation.md` que la couche des fenêtres crée, pour chaque surface, une vue
+    faite pour elle, que le moteur reçoit : la limite disparaît. Coût : une vue de plus que
+    `presentation.md` crée et tient, et un amendement de ce design-là.
+    **En attendant la réponse** : (a) s'applique.
+12. **(Ouverte, amendement 2, ligne 11.) Sous Metal, une ressource neuve peut-elle montrer une
+    image neutre pendant une image ?** Ce que ça change pour vous : sur Mac et iPhone, une texture
+    ou un tampon de grande taille, créé à part (hors des grands blocs de mémoire), n'est
+    utilisable par la carte qu'après le point de service qui suit sa création. Sous Windows,
+    Linux et Android, pas de délai. Les ressources du graphe de rendu, placées dans les grands
+    blocs, ne sont pas touchées.
+    (a) **Recommandé** : garder ce délai, dit au contrat.
+    - Ce que voit le joueur : si la ressource sert dans l'image même où elle est créée, cette
+      image montre une texture neutre à sa place (ou ne fait pas la copie qui la remplit), puis
+      l'image suivante, demandée tout de suite, est juste ; une ressource chargée en fond avant
+      d'être employée, le cas ordinaire, ne montre rien de tel.
+    - Ce que cela coûte : rien sur le chemin d'une image ; quand c'est arrivé, un réveil par
+      création et une image de plus, une fois.
+    - Raison : c'est la seule option sans aucun coût par image ; le délai ne touche que les
+      grandes ressources propres employées dans l'image de leur création, et l'appelant peut le
+      voir (`buffer_state`, `texture_state`).
+    (b) Un ensemble de résidence porté par chaque lot, pour les seules commandes qui nomment la
+    ressource (copie vers elle, cible).
+    - Ce que voit le joueur : la copie qui remplit la ressource se fait dès l'image de création ;
+      les shaders qui la lisent par indice voient encore la texture neutre pendant une image.
+    - Ce que cela coûte : par lot qui nomme une ressource neuve, une validation d'ensemble et son
+      attache à la soumission (non mesuré, `bench/gpu-soumission`) ; une liste bornée par lot et
+      un compte par ressource, en mémoire.
+    - Ce que cela rouvre : §3.8 (la règle), §3.10 (les pièces d'un lot portent leur ensemble),
+      P27 et P180 (le rendu d'une ressource tenue par l'ensemble d'un lot), la seconde partie de
+      `metal-pont-L1`, ses essais.
+    (c) Un ensemble de résidence par file, que chaque soumission vide de ses ressources neuves
+    sous son jeton.
+    - Ce que voit le joueur : rien, aucun délai.
+    - Ce que cela coûte : une lecture atomique par soumission et par file, toujours ; une
+      validation d'ensemble par soumission dans une image qui crée une telle ressource (non
+      mesuré, `bench/gpu-soumission`).
+    - Ce que cela rouvre : P29 et P175 (les méthodes de cet ensemble ne sont plus appelées par le
+      seul point de service, mais par la soumission sous le jeton de sa file, qui le possède),
+      P180, P183, §3.11 (la soumission), §3.12 (le retrait, fait sous le jeton au point de
+      service), la seconde partie de `metal-pont-L1`, ses essais ; un mécanisme de plus.
+    **En attendant la réponse** : (a) s'applique.
+
 ### 13.5 Questions pour le lecteur de specs
 
 1. `rhi.md` §6 dit l'acquisition de l'image Metal faite sur le fil qui encode les commandes natives, « établi par
@@ -4192,6 +4783,11 @@ choix change pour vous.
 
 **`render-graph.md`** (P2) :
 
+- (amendement 2, ligne 11) placer ses ressources transitoires dans des tas, comme il le fait déjà
+  (§3.8) : sous Metal, elles sont nommables tout de suite. Pour une ressource **de son allocation
+  propre**, lire son état (`GpuDevice::buffer_state` ou `texture_state`, `Ready` ou `AwaitingResidency`) avant de
+  la nommer ; nommée en attente, la commande est sautée et comptée (`gpu.not_resident_yet`), et
+  une vue sur elle lit la vue neutre jusqu'au point de service suivant ;
 - appeler `reserve_frame_pools` au début du graphe de chaque image, avant d'enregistrer, et
   sauter l'image sur son refus (`gpu.pool_exhausted`, §3.10) ;
 - poser chaque coupure **à la frontière de la passe qui lit ou écrit** la ressource, du côté de
@@ -4271,7 +4867,12 @@ dépendance `rustversion` est à vérifier par `cargo deny` au premier lot de `t
 - **une tâche d'amorçage par worker** (amendement 1, ligne 28) : lancer une fois, hors image, une
   tâche donnée sur chaque worker de frame et de service, et sur tout worker ajouté en marche avant
   qu'il reçoive du travail. La frontière y fait le premier `load()` d'`arc-swap`, qui alloue le nœud
-  du fil (§10, invariant 5) ;
+  du fil (§10, invariant 5), et, sous Apple, ouvre et ferme une réserve de libération où passe un
+  objet, pour faire la page de la réserve du fil (§3.11, amendement 2) ;
+- **une réserve de libération englobante par fil, demande conditionnelle, non encore faite**
+  (amendement 2) : si `bench/gpu-enregistrement` ou `bench/gpu-soumission` voit une allocation
+  du système par réserve ouverte, la boucle de chaque fil de l'ordonnanceur ouvrira une réserve
+  qui englobe son travail, et ce sera un amendement demandé à `ordonnanceur.md` ;
 
 - **amendement « choix de la version d'un nœud »** (à faire par l'agent qui conduit, DEC-233,
   avant `offload-L1`) : DEC-173 n'a posé que la déclaration (`gpu_variant`, « jamais choisie
@@ -4286,6 +4887,13 @@ dépendance `rustversion` est à vérifier par `cargo deny` au premier lot de `t
 
 **`frame.md`** (P1) :
 
+- (amendement 2, ligne 11) la **demande d'image du système** que `frame.md` prévoit déjà en P2
+  (sa table « ce qui réveille » : « une entrée ou une demande d'image du système ») sert à `gpu`
+  de deux façons : un réveil par `WakeHandle` pour obtenir un point de service quand une
+  ressource de son allocation propre est créée au repos, et, au point de service qui a rendu une
+  ressource prête, une demande d'image. **Ce qui manque à `frame.md`** : que cette demande donne
+  une image de plus même quand la simulation n'a rien produit de neuf (seule la carte a changé) ;
+  au plus une par point de service ;
 - le graphe de l'image accueille `NativeEncodeTask` et `SubmitTask` (posés par le render graph et
   la présentation) ; `FrameLoad::gpu_ns` et `PresentationClock::last_gpu_end` sont nourris par
   les portées de temps (§3.21) ; réponse à `frame.md` §6 : l'étage GPU n'utilise pas le port de
@@ -4305,6 +4913,10 @@ suit l'écart déjà déclaré par `commandes.md` §13 (`destroy` ne s'annule pa
 **`workspace.md`** (P0) : les chronologies GPU du profileur (`GpuTimeline`) sont tenues par
 chaque réalisation, une par file native ; le coût des verrous du client du profileur avec de
 vraies zones GPU se mesure ici (DEC-093), dans `bench/gpu-soumission` en build instrumenté.
+**Demande neuve** (amendement 2, ligne 23) : nommer l'étape `bridge-alloc` dans la liste des
+étapes de `tools/check.sh` et l'ajouter à `.github/workflows/ci.yml` ; accepter que la seconde
+partie de `metal-pont-L1` écrive l'étape dans `tools/check.sh` et le profil `bridge-alloc` dans
+le `Cargo.toml` racine. Sur les machines hébergées, ses essais Metal disent « skipped ».
 
 
 ## 14. Découpage en lots
@@ -4315,6 +4927,13 @@ ce design, crates-frontière comprises : chaque lot ajoute **une ligne** `mod` d
 `src/lib.rs` de sa crate, que le lot L1 de cette crate possède (par exemple `metal-pont-L2`
 dans le `src/lib.rs` de `metal-pont-L1`) ; chaque lot de `t3dd_gpu` ajoute **une ligne**
 d'enregistrement (ses commandes, ses réglages) dans `src/module.rs`, que `gpu-L1` possède.
+Pour une crate-frontière, le lot L2 ajoute aussi, dans les fichiers du lot L1, **ses
+réexportations** dans la façade de `src/lib.rs` (une ligne par fonction ou type de la surface
+F1 à F32 qu'il écrit) et **les options d'`objc2-metal`** (ou de sa liaison) qu'il emploie, dans le
+`Cargo.toml` de la crate (amendement 2, ligne 19). La seconde partie de `metal-pont-L1` ajoute
+aussi l'étape `bridge-alloc` à `tools/check.sh` et son profil au `Cargo.toml` racine (§12 ;
+amendement 2, ligne 23), une étape et un profil, comme une crate ajoute sa ligne au registre ;
+elle ne touche pas `.github/workflows/ci.yml` : l'étape y est demandée à `workspace.md` (§13.6).
 Chaque lot qui **crée une crate** ajoute en plus, en une ligne chacun : sa ligne dans
 `tools/crates.tsv` (DEC-226), la crate aux membres et aux dépendances du workspace dans le
 `Cargo.toml` racine, et la carte régénérée `docs/architecture/crates.md` (fichier produit par
@@ -4348,12 +4967,12 @@ de ce design** (`gpu-L1` et la suite, les réalisations, `offload-L1`, `travaux-
 | Lot | Contenu | Fichiers possédés | Dépend de | Critère de fin |
 |-----|---------|-------------------|-----------|----------------|
 | `gpu-L1` contrat et appareil | module `gpu` (déclaration, `prepare`, `install`, `stop`), `GpuSystem`, adaptateurs, capacités, identité, planchers (règle du §3.6), table des chemins (valeurs, sélection par profil, `gpu.path.force`), traits de backend, faits `gpu.*`, réglages de base, backend de référence (adaptateurs et ouverture), commandes `gpu.status`, `gpu.adapter.*`, `gpu.device.*`, `gpu.capability.*` | `crates/t3dd_gpu/Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/system.rs`, `src/device.rs`, `src/backend.rs`, `src/model/{handles,capability,identity,error,path}.rs`, `src/settings/base.rs`, `src/facts.rs`, `src/reference/{mod,open}.rs`, `src/commands/{mod,status}.rs` | P1 (table ci-dessus) | `gpu_off_costs_nothing`, `adapter_below_floor_is_named`, `capability_paths_follow_profiles`, `two_devices_side_by_side` ; `tools/check.sh` |
-| `gpu-L2` mémoire, tables, compteurs, retrait | genres de mémoire, tas et sous-allocateur, placement, anneau d'envoi, `RangeBuffer`, budget et pression, tables de liaison (cases libres, écriture, descripteur nul au rendu), files logiques et repli, compteurs, file de retrait (ordre ; la preuve est dans les frontières et le backend de référence) ; commandes `gpu.memory.*`, `gpu.queue.list`, `gpu.resource.list`, `gpu.resource.get` | `src/memory/{kinds,heap,suballoc,upload_ring,range_buffer,budget}.rs`, `src/binding/{mod,table}.rs`, `src/queue/{mod,timeline,fold}.rs`, `src/retire.rs`, `src/settings/memory.rs`, `src/commands/{memory,queue}.rs`, `src/reference/{memory,retire}.rs` | `gpu-L1` | `retired_resource_outlives_every_queue`, `null_descriptor_after_release` (référence, sans lot encore : le backend de référence n'a pas d'époque ouverte en L2, le rendu n'y attend que les compteurs), `table_update_needs_no_heap_copy`, `folded_queue_keeps_semantics`, `retire_without_allocation`, `range_buffer_sends_only_changes`, `memory_pressure_trims` ; `rewrite_before_submit_refused_after_submission` |
-| `gpu-L3` bandes, encodage natif, soumission, veille, lectures | format complet des bandes, réservoir de morceaux et refus d'une bande pleine, `PassRecorder`, coupures, bandes gardées et leur vérification avant resoumission, `NativeEncodeTask` (blocs équilibrés), `HandleTable`, `SubmitTask` et jeton de soumission, fil de veille et `arm_wake`, `wait_until` borné, `ReadbackRing` et son emprunt ; backend de référence qui exécute les bandes (copies, effacements, remplissages, lots indirects sur le processeur) ; **jeu de conformité** (option `conformance`) ; commandes `gpu.queue.wait`, `gpu.resource.read`, `gpu.texture.export` (PNG) ; **exemple `examples/p2-image-d-essai`** | `src/tape/{format,chunk_pool,recorder,cut,kept}.rs`, `src/encode.rs`, `src/handle_table.rs`, `src/submit.rs`, `src/watch.rs`, `src/readback.rs`, `src/settings/{tape,watch}.rs`, `src/reference/execute.rs`, `src/conformance/{mod,copies,cuts,timelines,indirect,retire,readback}.rs`, `src/commands/read.rs`, `examples/p2-image-d-essai/**` | `gpu-L2` | `tape_records_without_allocation`, `tape_pool_exhausted_refuses_the_pass`, `encode_blocks_follow_worker_count`, `kept_tape_after_destroy_is_not_resubmitted`, `release_refused_while_batch_open`, `double_retire_is_refused`, `wrong_device_is_refused`, `kept_batch_after_reopen_is_refused`, `submitted_batch_cannot_be_reused`, `kept_resubmit_refused_while_pending`, `wrong_layout_is_refused_in_production`, `out_of_bounds_ranges_are_refused`, `usage_mismatch_is_refused`, `epoch_advances_every_service_point_under_load`, `resubmit_crossing_release_never_frees_early`, `leaked_guard_stalls_and_is_reported`, `snapshot_ring_full_delays_but_never_frees_early` (les époques arrivent avec l'encodage, dans ce lot ; backend de référence), `kept_tape_writing_readback_is_refused`, `background_batch_survives_frame_pool_reset`, `busy_pool_is_never_reset`, `submission_without_allocation`, `no_gpu_wait_on_frame_threads`, `idle_scene_submits_nothing`, `readback_never_waits`, `readback_borrow_blocks_writer`, `readback_writer_blocks_borrow`, `dropped_slot_waits_for_its_writer_on_another_queue`, `indirect_batch_count_from_gpu` (référence) ; l'exemple écrit sa mire en PNG sur le backend de référence ; `undeclared_direct_access_is_skipped` (DEC-241) |
+| `gpu-L2` mémoire, tables, compteurs, retrait | genres de mémoire, tas et sous-allocateur, placement, anneau d'envoi, `RangeBuffer`, budget et pression, tables de liaison (cases libres, écriture, descripteur nul au rendu), files logiques et repli, compteurs, file de retrait (ordre ; la preuve est dans les frontières et le backend de référence) ; commandes `gpu.memory.*`, `gpu.queue.list`, `gpu.resource.list`, `gpu.resource.get` ; amendement 2 : `ResourceState`, `GpuDevice::buffer_state` et `texture_state`, la méthode `DeviceBackend::is_ready` (backend de référence : toujours prête ; chaque réalisation l'écrit dans son lot L1 : Metal par F11 `is_ready`, Direct3D 12 par l'éviction, Vulkan toujours prête) | `src/memory/{kinds,heap,suballoc,upload_ring,range_buffer,budget}.rs`, `src/binding/{mod,table}.rs`, `src/queue/{mod,timeline,fold}.rs`, `src/retire.rs`, `src/settings/memory.rs`, `src/commands/{memory,queue}.rs`, `src/reference/{memory,retire}.rs` | `gpu-L1` | `retired_resource_outlives_every_queue`, `null_descriptor_after_release` (référence, sans lot encore : le backend de référence n'a pas d'époque ouverte en L2, le rendu n'y attend que les compteurs), `table_update_needs_no_heap_copy`, `folded_queue_keeps_semantics`, `retire_without_allocation`, `range_buffer_sends_only_changes`, `memory_pressure_trims` ; `rewrite_before_submit_refused_after_submission` |
+| `gpu-L3` bandes, encodage natif, soumission, veille, lectures | format complet des bandes, réservoir de morceaux et refus d'une bande pleine, `PassRecorder`, coupures, bandes gardées et leur vérification avant resoumission, `NativeEncodeTask` (blocs équilibrés), `HandleTable`, `SubmitTask` et jeton de soumission, fil de veille et `arm_wake`, `wait_until` borné, `ReadbackRing` et son emprunt ; backend de référence qui exécute les bandes (copies, effacements, remplissages, lots indirects sur le processeur) ; **jeu de conformité** (option `conformance`) ; commandes `gpu.queue.wait`, `gpu.resource.read`, `gpu.texture.export` (PNG) ; **exemple `examples/p2-image-d-essai`** ; amendement 2 : au point de service, la demande d'image quand une ressource est devenue prête, et le réveil par `WakeHandle` à la création d'une ressource de son allocation propre sous Metal (§3.8) | `src/tape/{format,chunk_pool,recorder,cut,kept}.rs`, `src/encode.rs`, `src/handle_table.rs`, `src/submit.rs`, `src/watch.rs`, `src/readback.rs`, `src/settings/{tape,watch}.rs`, `src/reference/execute.rs`, `src/conformance/{mod,copies,cuts,timelines,indirect,retire,readback,residency}.rs`, `src/commands/read.rs`, `examples/p2-image-d-essai/**` | `gpu-L2` | `tape_records_without_allocation`, `tape_pool_exhausted_refuses_the_pass`, `encode_blocks_follow_worker_count`, `kept_tape_after_destroy_is_not_resubmitted`, `release_refused_while_batch_open`, `double_retire_is_refused`, `wrong_device_is_refused`, `kept_batch_after_reopen_is_refused`, `submitted_batch_cannot_be_reused`, `kept_resubmit_refused_while_pending`, `wrong_layout_is_refused_in_production`, `out_of_bounds_ranges_are_refused`, `usage_mismatch_is_refused`, `epoch_advances_every_service_point_under_load`, `resubmit_crossing_release_never_frees_early`, `leaked_guard_stalls_and_is_reported`, `snapshot_ring_full_delays_but_never_frees_early` (les époques arrivent avec l'encodage, dans ce lot ; backend de référence), `kept_tape_writing_readback_is_refused`, `background_batch_survives_frame_pool_reset`, `busy_pool_is_never_reset`, `submission_without_allocation`, `no_gpu_wait_on_frame_threads`, `idle_scene_submits_nothing`, `readback_never_waits`, `readback_borrow_blocks_writer`, `readback_writer_blocks_borrow`, `dropped_slot_waits_for_its_writer_on_another_queue`, `indirect_batch_count_from_gpu` (référence), `own_allocation_named_in_its_creation_image` (cas de conformité, `residency.rs`, amendement 2) ; l'exemple écrit sa mire en PNG sur le backend de référence ; `undeclared_direct_access_is_skipped` (DEC-241) |
 | `gpu-L4` surfaces | `GpuSurface` : création depuis un `SurfaceWindow` possédé, images d'un runtime, hors écran ; formats, acquisition bornée, image de sortie et `present` (chemins `compose`, `copy`, `direct`), horodatages ramenés à l'horloge monotone, comptes ; commandes `gpu.surface.list`, `gpu.surface.export` | `src/surface/{mod,present,times}.rs`, `src/settings/surface.rs`, `src/commands/surface.rs`, `src/reference/surface.rs` | `gpu-L3` | `acquire_never_inside_encoding`, `surface_owns_its_window`, `two_surfaces_one_device` (référence) ; conformité des surfaces hors écran ; `surface_moves_between_threads`, `present_target_time_is_kept_or_said_estimated` |
-| `metal-pont-L1` frontière Metal, premier jeu | appareil, files Metal 4 et Metal 3, événements partagés et leurs notifications (écouteur, bloc fait une fois par file), tampons, textures, tas et placement, ensemble de résidence, command buffers, passe de rendu (effacement), copie, couche de présentation depuis une poignée de fenêtre empruntée (`WindowHandle<'_>`, sortes AppKit et UIKit, attache sur le fil principal) (réglage de `framebufferOnly`, format de pixels), image à présenter ; table des objets natifs en cases `ArcSwapOption` (aucun `unsafe` de table), les marques `Send` et `Sync` des lignes P171 à P177 et P179 (liste des types fermée au §10), l'amorçage d'`arc-swap` sur chaque worker et la lecture `NativeRead` liée au jeton, rien d'autre comme `unsafe` hors des appels audités ; époques, rendu en deux temps par l'époque notée (§10, les `unsafe` de structure), compteur de retraits, emprunts des cases de lecture, jeton de soumission : les sept invariants du §10 | `crates/t3dd_metal_bridge/**` (`Cargo.toml` à sa table de lints propre, `src/{lib,device,queue,event,memory,residency,encode,surface,table,epoch,readback}.rs`) | validation de ce design ; `arc-swap` admis par `cargo deny` ; inscription par l'agent qui conduit (DEC-086) | essais de la frontière (sanitiseurs), dont `native_table_concurrent_create_encode_release`, `view_keeps_its_resource`, `heap_kept_while_resource_placed`, `null_descriptor_before_destroy`, `wrong_device_is_refused`, `batch_is_not_sync`, `resubmit_crossing_release_never_frees_early`, `readback_writer_blocks_borrow` et `upload_memory_refuses_writable_view` ; chaque bloc `unsafe` a son `// SAFETY:` ; `apple_layer_calls_need_the_main_thread`, `window_handle_of_another_kind_is_refused` ; rien du contrôle des accès déclarés (il vient avec `metal-pont-L2`, §3.9) |
-| `metal-L1` réalisation Metal, premier jeu | ouverture (Metal 4), capacités par famille, files et compteurs, tas, tables (Metal 4), encodage des copies, effacements et coupures, soumission, veille (notifications, repli à tranches), surface (couche ; chemin `copy` : `framebufferOnly` faux et image de sortie au format de la couche ; chemin `compose` écrit, essayé après `metal-L2`) | `crates/t3dd_gpu_metal/{Cargo.toml,src/lib.rs,src/adapter.rs,src/device.rs,src/queue.rs,src/memory.rs,src/table.rs,src/encode_base.rs,src/surface.rs,src/watch.rs}` | `gpu-L4`, `metal-pont-L1` | jeu de conformité (sous-ensemble de base), `metal_watch_wakes_on_first_queue` et `p2-image-d-essai` sur la machine de mesure ; étape `gpu-metal` ; `mac_with_intel_processor_is_refused_by_name`, `display_link_drawable_is_held_when_not_presented` |
-| `metal-pont-L2` frontière Metal, second jeu | calcul, tables d'arguments, tampons indirects (encodés par le processeur et par le GPU, plages Metal 4 et Metal 3), compilateur et archives, tas de compteurs, structures d'accélération, surfaces partagées et événements entre processus, gestionnaire de captures, état par encodeur ; le contrôle des accès déclarés (§3.9, DEC-241) : table des enregistrements d'accès, entrée des accès déclarés de `submit`, règle et refus | `crates/t3dd_metal_bridge/src/{compute,argument_table,indirect,compile,counters,accel,share,capture,diag}.rs` | `metal-pont-L1` | essais de la frontière ; `missing_cut_is_refused_in_production`, `cross_queue_access_without_wait_is_refused`, `write_after_reads_on_two_queues_waits_both`, `declared_access_check_allocates_nothing`, `access_records_full_is_named` (listes d'accès écrites à la main) |
+| `metal-pont-L1` frontière Metal, premier jeu | appareil, files Metal 4 et Metal 3, événements partagés et leurs notifications (écouteur, bloc fait une fois par file), tampons, textures, tas et placement, ensemble de résidence, command buffers, passe de rendu (effacement), copie, couche de présentation depuis une poignée de fenêtre empruntée (`WindowHandle<'_>`, sortes AppKit et UIKit, attache sur le fil principal) (réglage de `framebufferOnly`, format de pixels), image à présenter ; table des objets natifs en cases `ArcSwapOption` (aucun `unsafe` de table), les marques `Send` et `Sync` des lignes P171 à P177 (liste des types fermée au §10 ; P179 va à `metal-pont-L2`, qui crée les tables d'arguments), l'amorçage d'`arc-swap` sur chaque worker et la lecture `NativeRead` liée au jeton, rien d'autre comme `unsafe` hors des appels audités ; époques, rendu en deux temps par l'époque notée (§10, les `unsafe` de structure), compteur de retraits, emprunts des cases de lecture, jeton de soumission : les sept invariants du §10. **Seconde partie** (amendement 2, lignes 19 et 22 ; colonne « seconde partie » de la table « Les appels natifs de Metal, lot par lot », qui fait foi) : la surface (`surface.rs` : création et attache par la vue fille sous AppKit, placée sous les sous-vues, configuration, métadonnées HDR, acquisition, présentation, recréation, taille, lien d'affichage, heures de présentation ; P169, P170, P177, P181) ; les coupures sous Metal 3 et Metal 4 (F16j, P139) ; la marque « anneau d'envoi » et la tranche `upload_slice` (F6, F12, P17, P30 à P32) ; `FramePool`, `BackgroundPool`, le réservoir de secours, l'emprunt au réservoir de fond, la croissance, le retour à l'origine en vol (F15, P114, P115, P152) ; plusieurs lots par envoi (F18) et les attentes à `submit`, avec le command buffer d'attente de Metal 3 (P74) ; la chaîne des cases de lecture (F16o, F18, `discard`) ; la résidence par le bit « prête », `is_ready` et la case réservée des vues (F7, F11, F20, P180) ; l'ouverture reprise (F2 : limites, `close_wait`, refus de tvOS et de visionOS, table remplie de la vue neutre) et la destruction reprise (F3 : ordre, attente unique) ; les codes découpés de F13 ; le tas et le point de service lâchés en vol (P182, P183) ; les constantes imposées du §9 ; l'étape `bridge-alloc` de `tools/check.sh` et son profil (§12) | `crates/t3dd_metal_bridge/Cargo.toml` (à sa table de lints propre), `src/{lib,device,queue,event,memory,residency,encode,surface,table,epoch,readback}.rs`, et pour la seconde partie `src/{upload,pool,cut,autorelease}.rs` (amendement 2, ligne 19 : la liste est fermée ; les fichiers de `metal-pont-L2` ne sont pas à ce lot) | validation de ce design ; `arc-swap` admis par `cargo deny` ; inscription par l'agent qui conduit (DEC-086) | essais de la frontière (sanitiseurs), dont `native_table_concurrent_create_encode_release`, `view_keeps_its_resource`, `heap_kept_while_resource_placed`, `null_descriptor_before_destroy`, `wrong_device_is_refused`, `batch_is_not_sync`, `resubmit_crossing_release_never_frees_early`, `readback_writer_blocks_borrow` et `upload_memory_refuses_writable_view` ; chaque bloc `unsafe` a son `// SAFETY:` ; `apple_layer_calls_need_the_main_thread`, `window_handle_of_another_kind_is_refused` ; amendement 2 : `native_read_is_neither_send_nor_clone`, `device_dropped_with_work_in_flight_frees_nothing_early`, `batch_returned_to_another_pool_is_refused`, `metal3_wait_buffer_holds_the_next_batch`, `autoreleased_objects_end_with_their_call`, `released_object_leaves_the_committed_set_first`, `watcher_outlives_its_armed_notifications`, `clear_then_copy_is_ordered_by_its_cut`, `view_case_waits_for_residency`, `own_allocation_is_named_from_the_next_image`, `metal_child_view_hosts_the_layer`, `child_view_passes_events_to_its_parent`, `child_view_stays_under_existing_subviews`, `device_visible_upload_ring_refuses_gpu_writes`, `readback_chain_across_two_rings_and_a_discarded_batch`, `undecided_apple_system_is_refused_by_name`, `discarded_batch_frees_its_readback_slots`, `heap_creator_dropped_in_flight_keeps_its_heap`, `service_point_dropped_in_flight_keeps_the_set`, et un essai d'allocation par fonction du chemin d'une image, lancé par l'étape `bridge-alloc`, qui passe sur la machine de mesure ; un essai qui demande une carte se dit sauté, sans paniquer, sur une machine sans adaptateur au plancher ; rien du contrôle des accès déclarés (il vient avec `metal-pont-L2`, §3.9) |
+| `metal-L1` réalisation Metal, premier jeu | ouverture (Metal 4), capacités par famille, files et compteurs, tas, `is_ready` par F11 (amendement 2), table des ressources (le tampon d'identifiants ; les tables d'arguments de Metal 4 viennent avec `metal-L2`, qui dépend de `metal-pont-L2`, amendement 2), encodage des copies, effacements et coupures, soumission, veille (notifications, repli à tranches), surface (couche ; chemin `copy` : `framebufferOnly` faux et image de sortie au format de la couche ; chemin `compose` écrit, essayé après `metal-L2`) | `crates/t3dd_gpu_metal/{Cargo.toml,src/lib.rs,src/adapter.rs,src/device.rs,src/queue.rs,src/memory.rs,src/table.rs,src/encode_base.rs,src/surface.rs,src/watch.rs}` | `gpu-L4`, `metal-pont-L1` | jeu de conformité (sous-ensemble de base, dont `own_allocation_named_in_its_creation_image`, qui dit « sautée et comptée » sous Metal), `readiness_requests_the_next_image` (la demande d'image du point de service, amendement 2), `metal_watch_wakes_on_first_queue` et `p2-image-d-essai` sur la machine de mesure ; étape `gpu-metal` ; `mac_with_intel_processor_is_refused_by_name`, `display_link_drawable_is_held_when_not_presented` |
+| `metal-pont-L2` frontière Metal, second jeu | calcul, tables d'arguments (P179), échantillonneurs, états de profondeur et de gabarit, `KeptPool` et `encode_kept`, `rewrite_before_submit` et `mailbox` (F12, P166, P167), la détection de perte et la lecture de la faute (F4, P6 ; amendement 2, ligne 18), et tout ce que la table « Les appels natifs de Metal, lot par lot » lui donne, tampons indirects (encodés par le processeur et par le GPU, plages Metal 4 et Metal 3), compilateur et archives, tas de compteurs, structures d'accélération, surfaces partagées et événements entre processus, gestionnaire de captures, état par encodeur ; le contrôle des accès déclarés (§3.9, DEC-241) : table des enregistrements d'accès, entrée des accès déclarés de `submit`, règle et refus | `crates/t3dd_metal_bridge/src/{compute,argument_table,indirect,compile,counters,accel,share,capture,diag,kept,mailbox,sampler,draw,depth_stencil,sparse,memoryless,budget,adapter_watch,blocked}.rs` (liste fermée ; chaque fonction a son fichier dans la table « Les appels natifs de Metal, lot par lot », amendement 2, ligne 19) | `metal-pont-L1` | essais de la frontière ; `missing_cut_is_refused_in_production`, `cross_queue_access_without_wait_is_refused`, `write_after_reads_on_two_queues_waits_both`, `declared_access_check_allocates_nothing`, `access_records_full_is_named` (listes d'accès écrites à la main) |
 | `metal-L2` dessins, calcul, pilotage, temps | pipelines (création asynchrone par le compilateur de Metal 4, permission des tampons indirects), dessins, lancements, lot indirect niveaux 1 et 2 (tampon encodé par le GPU), bandes gardées en tampons indirects (`gpu.metal.kept_tape_icb`), portées de temps et étalonnage | `crates/t3dd_gpu_metal/src/{pipeline,encode_draw,indirect,kept,timing}.rs` | `metal-L1`, `metal-pont-L2`, `gpu-L6`, `gpu-L7` ; pour l'encodage par le GPU : `noyaux-L1` | conformité complète des niveaux 1 et 2 ; `kept_indirect_buffer_after_destroy_is_not_executed` ; B-GPU-6 lancé |
 | `metal-L3` tuiles et Metal 3 | cibles sans mémoire, passes à phases (mélange programmable, shaders de tuile), chemin Metal 3 complet (tampon d'arguments de rang 2, fences, résidence par ensemble ou par tas, plages indirectes de 16 384 commandes) | `crates/t3dd_gpu_metal/src/{tile,metal3}.rs` | `metal-L2` | `memoryless_attachment_validates` ; conformité sous `gpu.metal.api = metal3` ; B-GPU-4 lancé |
 | `metal-L4` mesh, rayons, partage, diagnostic | mesh direct (indirect écrit et bloqué sur Apple8), structures d'accélération, allocations exportables et surfaces partagées, marqueurs et état par encodeur, captures | `crates/t3dd_gpu_metal/src/{mesh,accel,share,diag}.rs` | `metal-L3`, `gpu-L8`, `gpu-L9`, `gpu-L10` | `paused_pass_is_named_by_markers` sur Metal (pause permise par l'API, §3.21 ; le lot relit la fiche de l'attente d'un événement) ; conformité complète |
@@ -4384,6 +5003,40 @@ de ce design** (`gpu-L1` et la suite, les réalisations, `offload-L1`, `travaux-
 l'outillage de `shaders-et-pipelines.md` (la même voie que tous les shaders du moteur), et la
 crate n'embarque que leurs artefacts et leur forme ; si ce design-là exige un script de build,
 il le justifie chez lui.
+
+**Les appels natifs de Metal, lot par lot** (amendement 2, ligne 18 : tout appel natif est dans
+la frontière, et chacun a un lot de frontière, un seul ; « bloquée » : écrite, rend
+`gpu.path_blocked` ou `module_not_chosen` là où Metal ne l'a pas) :
+
+| Fonction | `metal-pont-L1`, première partie (écrite, puis reprise par la seconde) | `metal-pont-L1`, seconde partie | `metal-pont-L2`, et son fichier |
+|----------|-------------------------------------------|---------------------------------|-----------------|
+| F1, F5, F11 (sauf `is_ready`), F19 | toutes | — (F19 : l'attente unique de F3 couvre les valeurs armées) | — |
+| F2 | première version | les cinq limites `gpu.objects.*`, `close_wait`, le refus de tvOS et de visionOS (P2), la table remplie de la vue neutre | — |
+| F3 | garde sans attente | l'ordre de destruction et l'attente unique bornée, le rendu des objets revenus en vol | — |
+| F4 `lost`, `read_fault` | — | — | toutes (`diag.rs`) |
+| F6 | tampons, textures, propres et placés | la marque « anneau d'envoi » et son refus des usages d'écriture | ressources réservées (`sparse.rs`), cibles sans mémoire (`memoryless.rs`) |
+| F7 | vues de tampons et de textures | case réservée d'une vue en attente de résidence (P180) | `create_sampler` (`sampler.rs`), vues de structures (`accel.rs`) |
+| F8, F27 | — | — | toutes (`compile.rs`) |
+| F9 | — | — | toutes (`accel.rs`) |
+| F10 | — | — | toutes (`sparse.rs`) |
+| F11 `is_ready`, F20 | rendu en deux temps des ressources propres | bit « prête » du mot d'état, une validation par point de service | — |
+| F12 | — | `upload_slice` | `rewrite_before_submit`, `mailbox` (`mailbox.rs`) |
+| F13 | première version | codes découpés (`gpu.readback_unavailable`, `gpu.readback_not_requested`, `gpu.readback_abandoned`), pas `READBACK_SLOT_ALIGNMENT` | — |
+| F14, F32 | — | — | toutes (`diag.rs`) |
+| F15 | `open_batch`, `recycle`, `discard` (code `gpu.pool_mismatch`) | `reserve_frame_pools`, `FramePool`, `BackgroundPool`, secours, emprunt, croissance, retour à l'origine en vol | `KeptPool` (`kept.rs`) |
+| F16 | effacement (F16a, F16i), copies (F16h), copie vers une case (F16o) | coupures (F16j) ; chaîne des cases de lecture (F16o) ; alignements de P53 | calcul et ses données poussées et pipelines (`compute.rs`) ; dessins, pose de pipeline (F16b), données poussées (F16c), mesh (F16f), tuiles et encodeur parallèle de Metal 3, P141 (`draw.rs`) ; états de profondeur et de gabarit (`depth_stencil.rs`) ; indirect, niveau 2 (F16e, F16q, F16u, `indirect.rs`) ; exécution d'un tampon gardé (F16n, `kept.rs`) ; structures (`accel.rs`) ; portées de temps (`counters.rs`) ; marqueurs et étiquettes (F16k, F16l, F16t, `diag.rs`) |
+| F17 | `verify` | — | `encode_kept`, `encode_kept_icb` (`kept.rs`) |
+| F18 | `submit` d'un lot | plusieurs lots par envoi, attentes à `submit`, command buffer d'attente de Metal 3, chaîne des cases suivie avant leur passage d'état | `resubmit_kept` (`kept.rs`) |
+| F21 | — | `create_surface`, `configure`, `set_hdr_metadata`, `acquire`, `present`, `recreate`, `resize_layer`, `display_link` (l'essai `display_link_drawable_is_held_when_not_presented` de `metal-L1` en dépend), `presented_times` | `wait_frame_latency`, `set_present_mode`, `release_unpresented`, bloquées sous Metal (`blocked.rs`) |
+| F22 | — | — | `set_label` (`diag.rs`, avec les étiquettes de F16) ; `capture_begin`, `capture_end` (`capture.rs`) |
+| F23 | — | — | toutes (`share.rs`) |
+| F24 | — | — | toutes (`counters.rs`) |
+| F25 | — | — | toutes (`budget.rs`) |
+| F26 | — | — | toutes (`adapter_watch.rs`) |
+| F28, F29, F30, F31 | — | — | bloquées sous Metal (`blocked.rs` ; F29 : contrat écrit, chemin en P4) |
+
+Le corps qui dit « lot `metal-L1` » pour le lien d'affichage (§3.20) parle de la lecture de
+sa fiche ; l'appel natif est à la seconde partie de `metal-pont-L1`.
 
 **Le premier aperçu, au plus tôt, sans faire de Metal le cas général.** Pour qu'un exemple
 montre une image d'essai dans une fenêtre sur la machine de mesure, il faut, de ce design :
@@ -4468,6 +5121,65 @@ Essais ajoutés (§12) :
 
 Réglage ajouté : `gpu.validate.declared_accesses`. Aucune question ouverte au §13.4 ; la demande 10
 de `presentation.md` est rendue au mainteneur.
+
+**Amendement 2 (2026-11-27)** : ce que l'écriture de la première partie de `metal-pont-L1`, sa
+conformité courte, les deux conformités de cet amendement et le retour de l'auteur sur son
+premier jeu de corrections ont montré. Les lignes 2, 4, 5 et 9 écrivent ce que l'agent qui
+conduit a déjà décidé et envoyé à l'auteur, et la ligne 23 ce qu'il a décidé ensuite. **La
+ligne 1 en diffère** : il avait demandé la même attente bornée pour une réserve ou un lot lâchés
+en vol que pour la destruction de l'appareil ; le design dit qu'une réserve ou un lot lâchés en
+vol **n'attendent pas** (cela peut arriver sur un worker de frame) et reviennent à leur origine,
+et que seule la destruction de l'appareil attend. Les autres lignes sont tranchées ici, toujours
+pour l'option la plus performante, après lecture des pages d'Apple le 2026-11-27. Toutes sont
+des précisions sans question (**DEC-233**), à consigner dans `docs/plan/decisions.md` par
+l'agent qui conduit, **sauf trois décisions laissées au mainteneur**, les questions 10, 11 et 12
+du §13.4 (lignes 12, 17 et 11), dont l'option recommandée s'applique d'ici sa réponse (sauf la
+question 10, où c'est l'option (b), le plancher validé). Le statut et le bloc « Validation » ne
+changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | Détruire l'appareil : une seule attente, au plus `gpu.device.close_wait_ms` (réglage neuf, défaut : la valeur de `gpu.watch.hang_ms`), que chaque file atteigne sa dernière valeur soumise, puis tout est rendu, bloc et écouteur du veilleur en dernier ; sinon, ou après une perte (sans attente), les objets sont gardés jusqu'à la fin du processus. Un lot ou une réserve lâchés en vol ne font rien attendre et n'allouent rien : ils reviennent à leur origine (événement `gpu.pool_dropped_in_flight`, compté dans `gpu.status`). **Diffère de la demande de l'agent qui conduit** (en-tête) | §3.10, §3.11, §9, F3, P4, P81 |
+| 2 | Un lot porte l'identité de sa réserve et ne se rend qu'à elle, par `recycle` (lot soumis) ou `discard` (lot encodé qu'on ne soumet pas), un seul code `gpu.pool_mismatch` ; la dernière valeur d'une réserve se note à la soumission ; `open_batch` rend `PoolRefused` (`gpu.pool_busy`, `gpu.pool_exhausted`) | §3.10, F15, P38, table de recoupement |
+| 3 | Les attentes d'un envoi se donnent à `submit`, jamais à l'ouverture d'un lot ; sous Metal 3, un command buffer qui ne contient que les attentes est validé juste avant les lots, sous le même jeton, et gardé par le premier lot jusqu'à sa valeur ; sous Metal 4, l'attente de la file ; coût : un command buffer de plus par envoi qui attend une autre file, rien sinon ; la voie qui garde l'attente dans le lot est écartée par écrit | §3.11, §4, F15, F18, P74 |
+| 4 | Les objets que Metal rend « à libérer plus tard » : une réserve de libération **par appel d'une fonction de la frontière** (F15, F16, F18, F21 sur le chemin d'une image ; F1, F2, F8, F27 hors image), retenue contre la réserve par appel natif, plus chère ; page amorcée par la tâche d'amorçage, gardée d'après le code source d'`objc4` (lu, pas un contrat) ; allocations du système relevées par les bancs ; ligne d'audit neuve P181 | §3.11, §12, §13.6, P181 |
+| 5 | Le rendu d'un objet : tous les retraits de l'ensemble de résidence, une seule validation par point de service, puis le rendu | §3.12 (table des liens), P82 |
+| 6 | Le veilleur ne rend bloc et écouteur qu'après l'attente unique de F3, sinon les garde ; rien ne dépend de la copie du bloc par Metal, que la fiche ne dit pas | §3.11, P81 |
+| 7 | Les coupures sous Metal (fences de Metal 3, barrières de Metal 4) : règles d'Apple lues et écrites ; l'étage des attaches d'une passe de rendu reste non vérifié ; données à la seconde partie de `metal-pont-L1` | §3.9, P139, §13.3, §14 |
+| 8 | La règle de l'invariant 2 s'écrit par **région** : aucune région qu'une tranche du processeur peut écrire n'est écrite par la carte, où que vive l'anneau. La marque « anneau d'envoi » se pose par F6, et un tampon marqué qui demande un usage d'écriture de la carte est refusé à sa création ; P17 et l'invariant 2 le disent ; `upload_slice` à la seconde partie de `metal-pont-L1`, `rewrite_before_submit` et `mailbox` à `metal-pont-L2` | §3.8, §3.13, §10 invariant 2, F6, P17, P30, §14 |
+| 9 | Une seule façade publique dans une crate-frontière : F1 à F32 et leurs types, le reste `pub(crate)` ; le lot L2 y ajoute ses réexportations | §10 annexe, §14 (règle de partage) |
+| 10 | Les réservoirs (`FramePool`, `BackgroundPool`, secours, emprunt, croissance) restent dans la frontière, raison écrite ; `KeptPool` et `encode_kept` à `metal-pont-L2` ; `gpu.pool_busy` gardé au sens restreint | §3.10, §14 |
+| 11 | Sous Metal, une ressource n'est nommée qu'une fois résidente : placée dans un tas résident, tout de suite ; de son allocation propre, après le point de service qui l'a rendue résidente, sinon commande sautée et comptée (`gpu.not_resident_yet`) ; une case de vue sur une ressource pas encore prête garde la vue neutre (la table est remplie de la vue neutre à l'ouverture), puis est écrite par ce point de service ; contrôle par un bit du mot d'état, sans lecture de plus ; l'appelant lit l'état (`ResourceState`, `buffer_state`, `texture_state`, `DeviceBackend::is_ready`, F11 `is_ready` ; lots `gpu-L2`, `gpu-L3`, `metal-L1`) ; une création propre sous Metal demande le point de service qui la rendra prête, et le point de service qui rend prête une ressource demande l'image suivante, par la demande d'image du système que `frame.md` prévoit déjà (ce qui lui manque est demandé au §13.6). La voie d'un ensemble porté par le lot est étudiée et ne tient pas (lecture par indice ; rendu des ressources ajoutées) ; la voie d'un ensemble par fil créateur est écartée. Limite dite, **question 12 du §13.4** ; ligne d'audit neuve P180 | §3.8, §4, §13.2, §13.4, §13.6, F11, P180 |
+| 12 | Constantes imposées lues et écrites au §9 : plus grand côté d'une texture 2D par famille (et la règle quand `objc2-metal` ne nomme pas une famille), alignement des copies de tampon (4 octets sur tous les systèmes d'Apple), alignement d'une copie vers un tampon, cibles de couleur par passe ; noms `APPLE_FAMILY_FLOOR` et `APPLE_SYSTEM_FLOOR` tenus par le code. **Le plancher reste celui de DEC-241** ; tvOS et visionOS : ouverture refusée par son nom (`gpu.system_floor_undecided`, F2, P2, son essai, vu par `gpu.adapter.list` et `module.blocked`), sans constante de version, **question 10 du §13.4** | §3.6, §9, §13.1, §13.4, F2, P2, P9, P40, P53 |
+| 13 | L'essai de compilation refusée `native_read_cannot_outlive_its_guard` est remplacé par l'argument écrit et par `native_read_is_neither_send_nor_clone`, sans dépendance neuve | §10 invariant 5 (c), §12 |
+| 14 | Les seize codes de refus nés de `metal-pont-L1` : gardés, renommé (`gpu.not_watch_thread`), retirés (`gpu.waits_full`, `gpu.readback_marks_full`) ou découpé ; codes neufs `gpu.pool_mismatch` (seul nom, le code de l'auteur s'y range), `gpu.readback_unavailable`, `gpu.readback_abandoned`, `gpu.system_floor_undecided` | §9 |
+| 15 | P7 sous Metal (aucune limite de tas lue : non vérifiée sur ce point) ; les cinq limites `gpu.objects.*` passées séparément ; P171 et P173 nomment tout ce que leurs marques couvrent ; la liste de P171 s'accorde au §14 ; **la ligne 30 de l'amendement 1 est renversée** : les états de profondeur et de gabarit, et les tables d'arguments (P179), passent à `metal-pont-L2` | P7, F2, P171, P173, P179, §10 |
+| 16 | P53 : la règle d'alignement des copies entre tampon et texture lue chez Apple ; le pas des cases de lecture `READBACK_SLOT_ALIGNMENT` nommé, au §3.13 aussi ; les cases qu'un lot écrit se chaînent dans les cases elles-mêmes (lien qui nomme l'anneau et la case, lu avant tout changement d'état, à la soumission comme au jet), sans capacité ni refus | P53, §3.13 |
+| 17 | Pages d'Apple lues : P170 passe de « non vérifiée » à « contrôle » (sous AppKit, une vue fille de la frontière, au cadre de la vue reçue, sous ses sous-vues, héberge la couche, sans toucher la vue reçue ; sous UIKit, une sous-couche ; fil principal) ; la vue qui héberge déjà une couche est la **question 11 du §13.4** ; P33, P74, P81, P82 sourcées ; P139 sourcée sauf l'étage des attaches ; P171, P174, P177 et P179 restent « non vérifiées », avec ce qui manque ; P172 garde sa possession ; P88 lue pour Metal | §3.13, §3.20, §10, §13.3, §13.4 |
+| 18 | Tout appel natif de Metal a un lot de frontière, un seul, et un fichier : table « Les appels natifs de Metal, lot par lot », avec la part de la seconde partie dans ce que la première a écrit ; F4 à `metal-pont-L2` ; le lien d'affichage à la seconde partie de `metal-pont-L1` ; `metal-L1` ne fait que la table des ressources | §14 |
+| 19 | La ligne de `metal-pont-L1` dit sa seconde partie, sa liste fermée de fichiers et ses essais ; celle de `metal-pont-L2` ses ajouts et sa liste fermée complète ; la règle de partage des fichiers s'étend aux réexportations, aux options d'`objc2-metal` du lot L2, à l'étape `bridge-alloc` et à son profil ; le cas de conformité neuf est au lot `gpu-L3` (`residency.rs`) | §14 |
+| 20 | P40 : l'indice d'une attache de couleur est borné par `APPLE_COLOR_TARGETS_PER_PASS` | P40, §9 |
+| 21 | **Ce qui bouge face au design validé**, en entier : (a) réglage neuf `gpu.device.close_wait_ms` ; (b) l'arrêt du module peut être retenu **une fois**, au plus `gpu.device.close_wait_ms` (2 s par défaut), et après une perte les objets de l'appareil perdu sont gardés jusqu'à la fin du processus, soit au plus ceux de `gpu.lost.max_reopens` + 1 appareils ; (c) sous Metal seulement, une ressource de son allocation propre n'est nommable qu'après le point de service suivant, une vue posée sur elle lit la vue neutre pendant une image, et l'image suivante est demandée (limite neuve, question 12) ; (d) sous AppKit, la couche vit dans une vue fille de la frontière, sous les sous-vues de la vue reçue : une vue reçue qui héberge déjà une couche ne doit pas la recevoir (limite neuve, non détectable, question 11) ; aucune vue n'est plus refusée pour ses sous-vues ; (e) sous iOS, une copie de tampon à un décalage non multiple de 4 est refusée ; (f) P7 sous Metal ne compare plus la taille à une limite lue (non vérifiée sur ce point) ; P139 garde une part non vérifiée ; P170 passe à « contrôle » ; P180, P181, P182 et P183 sont neuves ; (g) sous Metal 3, un command buffer de plus par envoi qui attend une autre file ; (h) la surface validée change : les options d'ouverture (F2 : cinq limites séparées, attente de fermeture), la marque « anneau d'envoi » de la description d'un tampon (F6), `recycle` et `discard` dans F15 et le type d'erreur d'`open_batch`, `is_ready` dans F11, `buffer_state` et `texture_state` dans `GpuDevice` (§4) ; (i) F2, F3, F6, F7, F11, F12, F13, F15, F16, F17, F18, F20 et F21 sont partagées entre les lots de la frontière Metal, part par part (table du §14), et `metal-pont-L1` gagne trois critères : un essai d'allocation par fonction du chemin d'une image, les essais sautés sans carte, l'étape `bridge-alloc` ; (j) la ligne 30 de l'amendement 1 est renversée (ligne 15) ; (k) codes et événement : ligne 14 et `gpu.pool_dropped_in_flight` ; (l) tvOS et visionOS refusés en attendant la question 10 ; (m) demandes aux autres designs : à `frame.md`, une image de plus sur la demande d'image du système même sans nouveauté de la simulation ; à `ordonnanceur.md`, l'amorçage de la réserve de libération et, si les bancs le demandent, une réserve englobante ; à `render-graph.md`, lire l'état d'une ressource propre avant de la nommer ; à `workspace.md`, l'étape `bridge-alloc` dans la liste des étapes et dans `.github/workflows/ci.yml`, et son écriture par `metal-pont-L1` dans `tools/check.sh` et le `Cargo.toml` racine ; (n) trois questions ouvertes au §13.4 (10, 11, 12) ; (o) la commande validée `gpu.status` rend deux champs de plus : les lots et réserves lâchés en vol, les commandes sautées faute de résidence ; (p) la preuve « zéro allocation » de la frontière Metal est tenue par le contrôle complet d'avant fusion sur une machine qui a une carte, pas par la CI | toutes les sections citées |
+| 22 | Ce que l'auteur a remonté de son premier jeu : `discard` entre dans F15 (ligne 2) ; la réserve de libération autour de chaque création d'encodeur et la garde des pièces d'un lot en vol **restent** (Apple ne garantit ni la reprise rapide, ni qu'une file retienne un command buffer ou un allocateur en vol) ; un tas lâché par son créateur et un point de service lâché en vol ont leur règle (P182, P183) | §3.10, §3.11, P182, P183 |
+| 23 | Les essais d'allocation des crates-frontière tournent dans l'étape par défaut `bridge-alloc` de `tools/check.sh` (profil sans assertions de mise au point ; la plateforme choisie par `cfg` dans les crates, pas dans le script) ; les essais ordinaires gardent la vérification des messages d'`objc2`. Le contrôle complet la lance sur une machine qui a une carte ; sur une machine sans carte, CI comprise, ses essais disent « skipped » : la preuve est tenue avant fusion, pas par la CI. Lot : la seconde partie de `metal-pont-L1` écrit l'étape et le profil, sans toucher la CI ; la liste des étapes et `ci.yml` sont demandés à `workspace.md` ; l'en-tête du design le dit | en-tête, §12, §13.2, §13.6, §14 |
+
+Essais ajoutés (§12) : `native_read_is_neither_send_nor_clone`,
+`device_dropped_with_work_in_flight_frees_nothing_early`, `batch_returned_to_another_pool_is_refused`,
+`metal3_wait_buffer_holds_the_next_batch`, `autoreleased_objects_end_with_their_call`,
+`released_object_leaves_the_committed_set_first`, `watcher_outlives_its_armed_notifications`,
+`clear_then_copy_is_ordered_by_its_cut`, `view_case_waits_for_residency`,
+`own_allocation_is_named_from_the_next_image`, `metal_child_view_hosts_the_layer`,
+`child_view_passes_events_to_its_parent`, `child_view_stays_under_existing_subviews`,
+`device_visible_upload_ring_refuses_gpu_writes`, `readback_chain_across_two_rings_and_a_discarded_batch`,
+`readiness_requests_the_next_image`, `undecided_apple_system_is_refused_by_name`,
+`discarded_batch_frees_its_readback_slots`, `heap_creator_dropped_in_flight_keeps_its_heap`,
+`service_point_dropped_in_flight_keeps_the_set` ; cas de conformité
+`own_allocation_named_in_its_creation_image` ; un essai d'allocation par fonction du chemin d'une
+image de la frontière Metal, dans l'étape `bridge-alloc` ; les essais qui demandent une carte se
+disent sautés sur une machine sans adaptateur au plancher. Essai retiré :
+`native_read_cannot_outlive_its_guard`.
+
+Réglage ajouté : `gpu.device.close_wait_ms`. Questions ouvertes : 10, 11 et 12 du §13.4.
 
 ## 16. Validation
 
