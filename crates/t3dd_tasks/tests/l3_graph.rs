@@ -2061,6 +2061,9 @@ fn overruns_are_counted_per_run() {
     within(|| {
         let mut config = config(2);
         config.graph.node_timing = true;
+        // The budget of a batch is a fraction of the period of the image: without one, no
+        // batch overruns (amendment 26 point 9). The period the conductor gives at 120 Hz.
+        config.initial_frame_period = Some(NanoDuration(8_333_333));
         let mut harness = Harness::new(&config, &one_level(4));
         // `SLOW` nodes of one batch each, slow in the first run only. A loaded machine may make
         // a fast batch overrun too: the second run counts fewer than `SLOW`, never `SLOW` again.

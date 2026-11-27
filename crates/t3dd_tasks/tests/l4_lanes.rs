@@ -377,7 +377,12 @@ static LONG_ELEMENT: TaskKind = TaskKind {
 #[test]
 fn a_drain_gives_the_hand_back_and_keeps_its_place() {
     within(|| {
-        let scheduler = Scheduler::start(&workers(1, 1), &one_level(4))?;
+        // The budget of a step is a fraction of the period of the image: without one, a drain
+        // never gives the hand back (amendment 26 point 9). The period the conductor gives at
+        // 120 Hz.
+        let mut config = workers(1, 1);
+        config.initial_frame_period = Some(t3dd_base::NanoDuration(8_333_333));
+        let scheduler = Scheduler::start(&config, &one_level(4))?;
         const LONG: u64 = 20;
         let lane = scheduler.open_lane(spec("test.yields", 1, 64, Band::Service))?;
         for at in 0..LONG {

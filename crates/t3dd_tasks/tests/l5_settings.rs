@@ -12,9 +12,9 @@ use t3dd_settings::{
     SettingsBuilder, SettingsRegistry, synthetic_machines,
 };
 use t3dd_tasks::{
-    Count, ProbeValue, SchedulerConfig, ServiceClass, ServiceHelps, TaskRuleSettings,
-    TaskSettingSets, TaskSettings, TaskThrottleSettings, TaskTopologySettings, ThrottleConfig,
-    declare_sets, probe_age_rule_ms, service_class_rule,
+    Count, ProbeValue, SchedulerConfig, ServiceClass, ServiceHelps, TaskPerfHintSettings,
+    TaskRuleSettings, TaskSettingSets, TaskSettings, TaskThrottleSettings, TaskTopologySettings,
+    ThrottleConfig, declare_sets, probe_age_rule_ms, service_class_rule,
 };
 use t3dd_topology::{CpuTopology, LevelDescription, SystemKind, TopologyDescription, plan_workers};
 
@@ -401,4 +401,165 @@ fn the_age_of_the_probe_stays_within_its_bounds() {
     assert_eq!(probe_age_rule_ms(2_000, 10), 20_000);
     // More intervals, an older probe: `task.throttle.max_probe_age_intervals`.
     assert_eq!(probe_age_rule_ms(2_000, 20), 40_000);
+}
+
+/// The machine of the test of the derived numbers: 8 fast cores and 4 slow ones.
+fn eight_and_four() -> CpuTopology {
+    match CpuTopology::from_description(&TopologyDescription::of_levels(
+        vec![
+            LevelDescription::cores("performance", 8),
+            LevelDescription::cores("efficiency", 4),
+        ],
+        0,
+        0,
+    )) {
+        Ok(topology) => topology,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// `task.rule.*` (amendment 26 point 4): the derived numbers of workers read them, and the
+/// scheduler receives them.
+#[test]
+fn the_values_of_the_rule_change_the_numbers_of_workers() {
+    let topology = eight_and_four();
+    let defaults = TaskRuleSettings::default().rules();
+    let wide = t3dd_topology::WorkerRules {
+        frame_min_share: 1.0,
+        ..defaults
+    };
+    let (before, after) = (
+        plan_workers(&topology, 0, &defaults),
+        plan_workers(&topology, 0, &wide),
+    );
+    assert_ne!(before.frame, after.frame, "the share moves the rule");
+    let authored = registry_with(
+        HostProfile::Development,
+        reference_facts(),
+        &[("task.rule.frame_min_share", SettingValue::Float(1.0))],
+    );
+    assert_eq!(
+        value(&authored, "task.frame_workers"),
+        SettingValue::Unsigned(u64::from(after.frame))
+    );
+    let mut sets = TaskSettingSets::default();
+    sets.rule.frame_min_share = 1.0;
+    sets.rule.count_hardware_threads = true;
+    let mut config = SchedulerConfig::default();
+    sets.apply_to(&mut config, &|_| false);
+    assert_eq!(config.worker_rules.frame_min_share, 1.0);
+    assert!(config.worker_rules.count_hardware_threads);
+}
+
+/// `task.job_slots.*`, `task.global_queue_slots.*`, `task.fixed_task_slots.*` (amendment 26
+/// point 4): the derived places of each reserve read its rule, and the scheduler receives it.
+#[test]
+fn the_rules_of_the_reserves_change_their_places() {
+    let defaults = registry(HostProfile::Development, reference_facts());
+    for (reserve, least) in [
+        ("task.job_slots", 1_024_u64),
+        ("task.global_queue_slots", 2_048),
+        ("task.fixed_task_slots", 8_192),
+    ] {
+        let name = format!("{reserve}.least");
+        let authored = registry_with(
+            HostProfile::Development,
+            reference_facts(),
+            &[(name.as_str(), SettingValue::Unsigned(least))],
+        );
+        assert_ne!(value(&defaults, reserve), SettingValue::Unsigned(least));
+        assert_eq!(
+            value(&authored, reserve),
+            SettingValue::Unsigned(least),
+            "{reserve}"
+        );
+    }
+    // Twelve participants possible on the machine of measure: per participant, past the least.
+    let per = registry_with(
+        HostProfile::Development,
+        reference_facts(),
+        &[(
+            "task.fixed_task_slots.per_participant",
+            SettingValue::Unsigned(1_000),
+        )],
+    );
+    assert_eq!(
+        value(&per, "task.fixed_task_slots"),
+        SettingValue::Unsigned(12_000)
+    );
+    let mut sets = TaskSettingSets::default();
+    sets.job_slots.least = 1_024;
+    sets.global_queue_slots.per_participant = 32;
+    sets.fixed_task_slots.least = 8_192;
+    let mut config = SchedulerConfig::default();
+    sets.apply_to(&mut config, &|_| false);
+    assert_eq!(config.jobs.job_slots_rule.least, 1_024);
+    assert_eq!(config.global_queue_rule.per_participant, 32);
+    assert_eq!(config.fixed_task_rule.least, 8_192);
+}
+
+/// The settings of amendment 26 point 4 that the scheduler reads as they are: each reaches
+/// its configuration.
+#[test]
+fn the_new_settings_reach_the_scheduler() {
+    let mut sets = TaskSettingSets::default();
+    sets.task.spins_before_yield = 8;
+    sets.spin_calibration.max_ms = 5;
+    sets.perf_hint.wake_fill_fraction = 0.25;
+    sets.topology.same_level_ratio = 0.8;
+    sets.noise.iqrs = 2.0;
+    sets.noise.clock_steps = 3.0;
+    sets.throttle.calibration_runs = 7;
+    sets.throttle.max_probe_age_intervals = 20;
+    let mut config = SchedulerConfig::default();
+    sets.apply_to(&mut config, &|_| false);
+    assert_eq!(config.spins_before_yield, 8);
+    assert_eq!(config.spin_calibration_max, NanoDuration(5_000_000));
+    assert_eq!(config.perf_hint_wake_fill_fraction, 0.25);
+    assert_eq!(config.same_level_ratio, 0.8);
+    assert_eq!(config.throttle.noise.iqrs, 2.0);
+    assert_eq!(config.throttle.noise.clock_steps, 3.0);
+    assert_eq!(config.throttle.calibration_runs, 7);
+    assert_eq!(config.throttle.max_probe_age_intervals, 20);
+    // The age of the probe follows the intervals asked, without an age authored.
+    assert_eq!(
+        config.throttle.probe_age_limit(),
+        NanoDuration(20 * u64::from(sets.topology.reread_interval_ms) * 1_000_000)
+    );
+    // What `setting.get` shows follows them too.
+    let authored = registry_with(
+        HostProfile::Development,
+        reference_facts(),
+        &[(
+            "task.throttle.max_probe_age_intervals",
+            SettingValue::Unsigned(20),
+        )],
+    );
+    let interval = match value(&authored, "task.topology.reread_interval_ms") {
+        SettingValue::Unsigned(interval) => interval,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        value(&authored, "task.throttle.max_probe_age_ms"),
+        SettingValue::Unsigned(interval * 20)
+    );
+}
+
+/// The combinations of the new settings that cannot run are refused.
+#[test]
+fn the_combinations_of_the_new_settings_are_checked() {
+    let mut hint = TaskPerfHintSettings {
+        queue_slots: 4,
+        wake_fill_fraction: 0.1,
+    };
+    assert!(check(TaskPerfHintSettings::DECL, &hint).is_err());
+    hint.wake_fill_fraction = 0.25;
+    assert!(check(TaskPerfHintSettings::DECL, &hint).is_ok());
+    let mut throttle = TaskThrottleSettings {
+        calibration_runs: 4,
+        ..TaskThrottleSettings::default()
+    };
+    assert!(check(TaskThrottleSettings::DECL, &throttle).is_err());
+    throttle.calibration_runs = 3;
+    assert!(check(TaskThrottleSettings::DECL, &throttle).is_ok());
 }

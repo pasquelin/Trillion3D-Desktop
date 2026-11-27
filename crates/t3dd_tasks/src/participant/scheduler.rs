@@ -1418,3 +1418,108 @@ pub(crate) fn set_current_timer_slack(_ns: Option<NonZeroU64>) -> Result<(), Tas
         what: "the timer slack of a thread",
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroUsize;
+    use core::sync::atomic::Ordering;
+
+    use t3dd_alloc::settings::ArenaRetention;
+    use t3dd_base::NanoDuration;
+    use t3dd_topology::ThreadClass;
+
+    use super::{Scheduler, perf_hint_wake_at};
+    use crate::participant::{Count, Family, SchedulerConfig, given_machine, lock};
+    use crate::threads::{DedicatedRole, NoThreads};
+
+    /// A scheduler of `config` without any thread of its own, on one fast core.
+    fn quiet(config: &SchedulerConfig) -> Scheduler {
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        match Scheduler::start_with(config, &topology, Box::new(NoThreads)) {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("no scheduler: {error}"),
+        }
+    }
+
+    /// No worker, no probe.
+    fn alone() -> SchedulerConfig {
+        let mut config = SchedulerConfig::default();
+        config.throttle.probe = false;
+        config.frame_workers = Count::Set(0);
+        config.service_workers = Count::Set(0);
+        config
+    }
+
+    /// Amendment 26 point 9: before the conductor gives a period, the period is unknown and
+    /// no budget that is a part of it applies — no family spins before it sleeps, no batch
+    /// and no step of a job is cut; the period given, they do.
+    #[test]
+    fn no_frame_period_waits_nothing() {
+        let scheduler = quiet(&alone());
+        let tunables = &scheduler.shared.tunables;
+        assert_eq!(tunables.frame_period_ns.load(Ordering::Relaxed), 0);
+        assert_eq!(tunables.batch_budget_ns.load(Ordering::Relaxed), 0);
+        assert_eq!(tunables.step_budget_ns.load(Ordering::Relaxed), 0);
+        for family in Family::ALL {
+            assert_eq!(tunables.spin_ns[family.index()].load(Ordering::Relaxed), 0);
+        }
+        scheduler.set_target_frame_period(NanoDuration(8_333_333));
+        assert!(tunables.batch_budget_ns.load(Ordering::Relaxed) > 0);
+        assert!(tunables.step_budget_ns.load(Ordering::Relaxed) > 0);
+    }
+
+    /// Amendment 26 point 10: each role of a dedicated thread is made with its own class.
+    #[test]
+    fn each_dedicated_role_has_its_class() {
+        let mut config = alone();
+        config.dedicated_class = ThreadClass::Prompt;
+        config.peripheral_class = ThreadClass::Economy;
+        config.peripheral_clock_class = ThreadClass::Critical;
+        let scheduler = quiet(&config);
+        let classes = lock(&scheduler.shared.creation).dedicated_classes;
+        assert_eq!(classes[DedicatedRole::Service.index()], ThreadClass::Prompt);
+        assert_eq!(
+            classes[DedicatedRole::Peripheral { clock: false }.index()],
+            ThreadClass::Economy
+        );
+        assert_eq!(
+            classes[DedicatedRole::Peripheral { clock: true }.index()],
+            ThreadClass::Critical
+        );
+    }
+
+    /// Core amendment 24 point 11: a new policy of the arenas moves the epoch each worker
+    /// reads at its rest; the same policy moves nothing.
+    #[test]
+    fn a_new_policy_of_the_arenas_reaches_the_workers() {
+        let mut config = alone();
+        let scheduler = quiet(&config);
+        let shared = &scheduler.shared;
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let epoch = || shared.tunables.arena_epoch.load(Ordering::Acquire);
+        let before = epoch();
+        assert!(scheduler.apply(&config, &topology).is_ok());
+        assert_eq!(epoch(), before, "the same policy moves nothing");
+        config.arena_retention = ArenaRetention::HighWater;
+        config.arena_high_water_window = NanoDuration(1_000_000_000);
+        assert!(scheduler.apply(&config, &topology).is_ok());
+        assert_eq!(epoch(), before + 1);
+        let held = *lock(&shared.arena_policy);
+        assert_eq!(held.retention, ArenaRetention::HighWater);
+        assert_eq!(held.high_water_window, NanoDuration(1_000_000_000));
+    }
+
+    /// `task.perf_hint.wake_fill_fraction` (amendment 26 point 4): the owner of the session is
+    /// woken at that share of its queue, one place at least.
+    #[test]
+    fn the_fill_that_wakes_the_owner_follows_its_fraction() {
+        let slots = NonZeroUsize::new(64).unwrap_or(NonZeroUsize::MIN);
+        assert_eq!(perf_hint_wake_at(slots, 0.5), 32);
+        assert_eq!(perf_hint_wake_at(slots, 0.25), 16);
+        assert_eq!(perf_hint_wake_at(slots, 1.0), 64);
+    }
+}

@@ -15,6 +15,7 @@ use std::time::Instant;
 
 use l2_common::{levels, one_level, quiet_config, until, within};
 use t3dd_base::NanoDuration;
+use t3dd_topology::{CpuTopology, LevelDescription, TopologyDescription};
 use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Count, Counter, NativeThreads, Scheduler, SchedulerConfig,
     SchedulerStatus, TaskContext, TaskError, TaskKind, TaskPayload, TaskTraits, ThreadProvider,
@@ -37,6 +38,16 @@ fn nudge(scheduler: &Scheduler) -> bool {
 
 fn probes(status: &SchedulerStatus) -> u64 {
     status.counter(Counter::ProbesRun)
+}
+
+/// `config` with the service family of the standard class. On two levels, the rule gives the
+/// service the lowest class of the system (`idle` under macOS), which a loaded machine keeps
+/// off the cores for tens of seconds; the stop waits for every worker to leave, so a test on
+/// two levels would end only when the machine lets its service run. These tests prove the
+/// probe and the measure, not the class: theirs is the one of a machine at rest.
+fn standard_service(mut config: SchedulerConfig) -> SchedulerConfig {
+    config.service_class = Some(t3dd_topology::ThreadClass::Standard);
+    config
 }
 
 /// The settings of a probe that runs every `interval_ms`.
@@ -173,7 +184,7 @@ fn main_thread_class_reread_at_probe_rhythm() {
 fn level_calibration_after_spin_calibration_never_together() {
     within(|| {
         let scheduler = Scheduler::start(
-            &SchedulerConfig::default(),
+            &standard_service(SchedulerConfig::default()),
             &levels(&[("Performance", 2), ("Efficiency", 2)]),
         )?;
         let calibration = scheduler.status().calibration;
@@ -252,7 +263,7 @@ fn rested(scheduler: &Scheduler) -> bool {
 #[test]
 fn level_remeasure_waits_for_nothing_in_flight() {
     within(|| {
-        let mut config = probing(10);
+        let mut config = standard_service(probing(10));
         // A window long enough that the run opened below always falls in it, even on a
         // busy machine that stalls the test between the launch and the opening.
         config.throttle.level_calibration = NanoDuration(1_500_000_000);
@@ -318,7 +329,7 @@ fn level_remeasure_waits_for_nothing_in_flight() {
 #[test]
 fn a_measure_of_no_length_ends_at_once_and_leaves_no_worker_idle() {
     within(|| {
-        let mut config = SchedulerConfig::default();
+        let mut config = standard_service(SchedulerConfig::default());
         config.throttle.level_calibration = NanoDuration(0);
         let scheduler =
             Scheduler::start(&config, &levels(&[("Performance", 2), ("Efficiency", 2)]))?;
@@ -394,7 +405,7 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         let mut config = SchedulerConfig {
             frame_workers: Count::Set(2),
             service_workers: Count::Set(2),
-            ..SchedulerConfig::default()
+            ..standard_service(SchedulerConfig::default())
         };
         config.throttle.level_calibration = NanoDuration(100_000_000);
         let kept_off = Arc::new(KeptOff::default());
@@ -413,6 +424,55 @@ fn a_start_never_waits_for_workers_of_service_kept_off_the_cores() {
         );
         // The measure at start is read all the same, by the starting thread.
         assert!(scheduler.status().calibration.level.ended.is_some());
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// Amendment 26 point 8: a ratio of the levels, or a factor, that the rule gives past the
+/// most its setting declares is brought to that most, and the reading says so.
+#[test]
+fn a_rule_past_the_bounds_of_its_setting_is_brought_to_them() {
+    within(|| {
+        let mut description = TopologyDescription::of_levels(
+            vec![
+                LevelDescription::cores("performance", 2),
+                LevelDescription::cores("efficiency", 2),
+            ],
+            0,
+            0,
+        );
+        // Capacities a hundred times apart: past the most ratio of the levels.
+        if let [fast, slow] = &mut description.levels[..] {
+            fast.capacity = Some(1_000.0);
+            slow.capacity = Some(10.0);
+        }
+        let topology = match CpuTopology::from_description(&description) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        };
+        let mut config = standard_service(quiet_config());
+        // The widest margin: the factor of the ratio brought back passes its most too.
+        config.throttle.factor_margin = 4.0;
+        let scheduler = Scheduler::start(&config, &topology)?;
+        let reading = scheduler.throttle_reading();
+        assert_eq!(reading.level_ratio, Some(50.0), "{reading:?}");
+        assert!(reading.level_ratio_capped);
+        assert_eq!(reading.slowdown_factor, Some(100.0), "{reading:?}");
+        assert!(reading.slowdown_factor_capped);
+        // Within the bounds, neither is brought back.
+        config.throttle.factor_margin = 0.25;
+        if let [fast, slow] = &mut description.levels[..] {
+            fast.capacity = Some(1_000.0);
+            slow.capacity = Some(500.0);
+        }
+        let near = match CpuTopology::from_description(&description) {
+            Ok(topology) => topology,
+            Err(error) => panic!("{error}"),
+        };
+        let scheduler = Scheduler::start(&config, &near)?;
+        let reading = scheduler.throttle_reading();
+        assert!(!reading.level_ratio_capped && !reading.slowdown_factor_capped);
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

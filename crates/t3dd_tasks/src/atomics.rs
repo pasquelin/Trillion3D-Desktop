@@ -76,6 +76,30 @@ impl Backoff {
     }
 }
 
+#[cfg(test)]
+mod backoff_tests {
+    use super::{Backoff, take_spins_before_yield};
+    use crate::commands::TaskSettings;
+
+    /// `task.spins_before_yield` (amendment 26 point 4): a wait spins the turns its thread
+    /// took, then gives the hand back; another thread keeps its own.
+    #[test]
+    fn the_turns_of_a_wait_follow_the_setting() {
+        let spun = std::thread::spawn(|| {
+            take_spins_before_yield(3);
+            let mut wait = Backoff::default();
+            for _ in 0..8 {
+                wait.snooze();
+            }
+            (wait.most, wait.spun)
+        })
+        .join();
+        assert_eq!(spun.ok(), Some((3, 3)));
+        let other = std::thread::spawn(|| Backoff::default().most).join();
+        assert_eq!(other.ok(), Some(TaskSettings::SPINS_BEFORE_YIELD_DEFAULT));
+    }
+}
+
 /// The model checker of a protocol: two switches where a thread could have gone on by
 /// default, `LOOM_MAX_PREEMPTIONS` up to three.
 #[cfg(test)]
