@@ -11,9 +11,10 @@ use t3dd_ecs::{
     TestWorld, World,
 };
 
-pub use crate::shared::{DIRTY_TREES, LEVELS, forest, is_exact, placement, read, recursive, spawn};
+pub use crate::shared::{
+    DIRTY_TREES, LEVELS, forest, is_exact, placement, read, recursive, rules, spawn,
+};
 
-use crate::machine;
 use crate::runner::Shape;
 
 /// The outcome of a test.
@@ -22,11 +23,7 @@ pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 /// A test world of the types of `components` (those of the module `spatial` among them) and of
 /// the resources of `spatial`, that keeps its hierarchy; small chunks put a tree across many.
 pub fn world_of(components: &[&'static ComponentSet]) -> Result<TestWorld, EcsError> {
-    let mut world = TestWorld::new(
-        components,
-        &[&SPATIAL_RESOURCES],
-        &machine::rules_with_chunk(1024, 1),
-    )?;
+    let mut world = TestWorld::new(components, &[&SPATIAL_RESOURCES], &rules())?;
     world.keep_hierarchy()?;
     Ok(world)
 }

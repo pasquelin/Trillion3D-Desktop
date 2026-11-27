@@ -73,8 +73,29 @@ pub fn calibrate_propagation(
     workers: u32,
     wake_ns: f64,
 ) -> Result<PropagationCosts, EcsError> {
+    calibrate_on_machine(types, rules, spatial, (workers, wake_ns)).map(|found| found.costs)
+}
+
+/// `calibrate` on the monotonic clock of the machine.
+pub(crate) fn calibrate_on_machine(
+    types: &FrozenTypes,
+    rules: &EcsRules,
+    spatial: &SpatialRules,
+    scheduler: (u32, f64),
+) -> Result<Calibration, EcsError> {
     let clock = MonotonicClock::start();
-    calibrate(types, rules, spatial, (workers, wake_ns), &|| clock.now().0).map(|found| found.costs)
+    calibrate(types, rules, spatial, scheduler, &|| clock.now().0)
+}
+
+/// What the timed runs of a calibration counted, both forms together.
+#[derive(Default)]
+struct Tally {
+    /// The moves of the root, one before each run.
+    moves: u32,
+    /// The timed runs, their repetitions all counted.
+    repetitions: u32,
+    /// The rounds.
+    rounds: u32,
 }
 
 /// `calibrate_propagation` on the clock `clock`, read in nanoseconds: with what its tree and
@@ -100,9 +121,7 @@ pub(crate) fn calibrate(
     )?;
     let tick_ns = tick_of(clock);
     let span = tick_ns.saturating_mul(u64::from(spatial.calibration_min_ticks));
-    let mut moves = 0_u32;
-    let mut repetitions = 0_u32;
-    let mut rounds = 0_u32;
+    let mut tally = Tally::default();
     let mut timed = |world: &mut World, form| {
         time(
             world,
@@ -110,7 +129,7 @@ pub(crate) fn calibrate(
             form,
             spatial.calibration_rounds,
             (clock, span),
-            (&mut moves, &mut repetitions, &mut rounds),
+            &mut tally,
         )
     };
     let (in_series_ns, in_series) = timed(&mut world, PropagationForm::DirtyTrees)?;
@@ -127,8 +146,8 @@ pub(crate) fn calibrate(
         applications: status.applications,
         nodes: status.nodes,
         depth: status.depth,
-        rounds,
-        repetitions,
+        rounds: tally.rounds,
+        repetitions: tally.repetitions,
         tick_ns,
         in_series,
         by_depths,
@@ -200,8 +219,7 @@ pub(crate) fn make_tree(
         .collect();
     batch.use_reserved(root, handles.get(..1).unwrap_or_default())?;
     batch.use_reserved(below, &rows)?;
-    let rest = &rows;
-    let rest_rows = u32::try_from(rest.len()).unwrap_or(u32::MAX);
+    let rest_rows = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     batch.group(&[(root, 0, 1), (below, 0, rest_rows)])?;
     loop {
         let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
@@ -220,9 +238,8 @@ fn time(
     form: PropagationForm,
     rounds: u32,
     clock: (&dyn Fn() -> u64, u64),
-    counts: (&mut u32, &mut u32, &mut u32),
+    tally: &mut Tally,
 ) -> Result<(f64, Ran), EcsError> {
-    let (moves, total, rounds_run) = counts;
     let (clock, span) = clock;
     let mut best = f64::INFINITY;
     let mut last = Ran::default();
@@ -232,7 +249,7 @@ fn time(
         .map(|slot| slot.entity)
         .ok_or(EcsError::NoSuchRow)?;
     for _ in 0..rounds {
-        *rounds_run = rounds_run.saturating_add(1);
+        tally.rounds = tally.rounds.saturating_add(1);
         let step = one_version(world.version().0.saturating_add(1));
         world.open_step(step)?;
         let outcome = (|| {
@@ -247,9 +264,9 @@ fn time(
             let start = clock();
             let mut repetitions = 0_u32;
             loop {
-                *moves = moves.wrapping_add(1);
+                tally.moves = tally.moves.wrapping_add(1);
                 let moved = Placement {
-                    position: WorldPosition::from_array([f64::from(*moves); AXES]),
+                    position: WorldPosition::from_array([f64::from(tally.moves); AXES]),
                     ..Placement::default()
                 };
                 write_row(&world.cells, keys.placement, root, moved, step.start.0)?;
@@ -257,7 +274,7 @@ fn time(
                 last = Ran::default();
                 run_blocks(&run, &work, 0..1, &mut last)?;
                 repetitions = repetitions.saturating_add(1);
-                *total = total.saturating_add(1);
+                tally.repetitions = tally.repetitions.saturating_add(1);
                 let took = clock().saturating_sub(start);
                 if took >= span {
                     return Ok::<f64, EcsError>(real(took) / f64::from(repetitions));

@@ -16,7 +16,7 @@ use t3dd_alloc::{TrimReport, TrimScope, declare_account};
 use t3dd_ecs::spatial::{HIERARCHY_ACCOUNT, SPATIAL_RESOURCES, SPATIAL_TYPES};
 use t3dd_ecs::{TestWorld, World};
 
-use shared::{placement, spawn};
+use shared::{placement, rules, spawn};
 
 /// Ten thousand nodes attached under one root, then all destroyed and the world trimmed: the
 /// account of the hierarchy went up with them, and comes back near where it started — a page
@@ -26,11 +26,7 @@ use shared::{placement, spawn};
 fn the_table_gives_its_memory_back() -> Result<(), Box<dyn std::error::Error>> {
     let account = declare_account(HIERARCHY_ACCOUNT)?;
     let start = account.stats().reserved_bytes;
-    let mut world = TestWorld::new(
-        &[&SPATIAL_TYPES],
-        &[&SPATIAL_RESOURCES],
-        &machine::rules_with_chunk(0, 1),
-    )?;
+    let mut world = TestWorld::new(&[&SPATIAL_TYPES], &[&SPATIAL_RESOURCES], &rules())?;
     world.keep_hierarchy()?;
     let world: &mut World = &mut world;
     let here = placement([1.0; 3], 0.1, [1.0; 3]);

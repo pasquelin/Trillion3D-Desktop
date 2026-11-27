@@ -6,8 +6,15 @@
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement, PropagationCosts};
-use t3dd_ecs::{Component, EcsError, EntityHandle, ReflectedValues, SameBits, World};
+use t3dd_ecs::{Component, EcsError, EcsRules, EntityHandle, ReflectedValues, SameBits, World};
 use t3dd_math::{Quat, Vec3, WorldPosition};
+
+/// The rules of the worlds of the tests of the placement, on the machine of the tests
+/// (`machine.rs`, which every includer of this file declares beside it): chunks of a page, the
+/// least a world takes, so that a forest fills several.
+pub fn rules() -> EcsRules {
+    super::machine::rules_with_chunk(0, 1)
+}
 
 /// The costs that make the propagation go in series whatever moves.
 pub const DIRTY_TREES: PropagationCosts = PropagationCosts {

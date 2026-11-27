@@ -5,6 +5,7 @@
 //! written once, in `tests/l7_spatial/shared.rs`; the machine of the tests, in
 //! `tests/common/machine.rs`.
 
+use t3dd_base::MonotonicClock;
 use t3dd_tasks::NodeRank;
 
 use crate::change::step::one_version;
@@ -12,12 +13,12 @@ use crate::change::{NodeSet, VersionRange, WorldVersion};
 use crate::entity::EntityHandle;
 use crate::entity::ReflectedValues;
 use crate::entity::world::{StorageShare, World};
+use crate::query::SameBits;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::TypeRegistry;
-use crate::registry::rules::EcsRules;
 use crate::settings::SpatialRules;
-use crate::spatial::calibrate::{Calibration, calibrate};
+use crate::spatial::calibrate::{Calibration, calibrate, calibrate_on_machine};
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{GlobalPlacement, HierarchyDepth, Placement};
 use crate::spatial::propagate::{Propagation, PropagationState};
@@ -32,15 +33,9 @@ mod machine;
 #[path = "../../tests/l7_spatial/shared.rs"]
 pub(super) mod shared;
 
-use shared::{DIRTY_TREES, LEVELS, is_exact, placement, spawn};
+use shared::{DIRTY_TREES, LEVELS, is_exact, placement, rules, spawn};
 
-/// The rules of the worlds of the tests: chunks of a page, the least a world takes, so that a
-/// forest fills several.
-fn rules() -> EcsRules {
-    machine::rules_with_chunk(0, 1)
-}
-
-/// A world of the module `spatial` keeping its hierarchy, of the rules `rules()`.
+/// A world of the module `spatial` keeping its hierarchy, of the rules `shared::rules()`.
 pub(super) fn world() -> Result<World, EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&SPATIAL_TYPES);
@@ -49,6 +44,11 @@ pub(super) fn world() -> Result<World, EcsError> {
     let mut world = World::new(&types, &rules())?;
     world.keep_hierarchy()?;
     Ok(world)
+}
+
+/// The keys of the module `spatial` in `world`.
+pub(super) fn keys(world: &World) -> Result<SpatialKeys, EcsError> {
+    SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)
 }
 
 /// A placement turned by `turn` at `x`.
@@ -70,7 +70,7 @@ pub(super) fn forest(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
 fn propagation_allocates_nothing() -> Result<(), EcsError> {
     let mut world = world()?;
     let made = forest(&mut world)?;
-    let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+    let keys = keys(&world)?;
     let mut state = PropagationState::for_keys(keys);
     let share = share_of(&world)?;
     let moved: Vec<EntityHandle> = made.iter().step_by(17).copied().collect();
@@ -109,7 +109,7 @@ fn propagation_allocates_nothing() -> Result<(), EcsError> {
 fn depth_rows_share_no_chunk() -> Result<(), EcsError> {
     let mut world = world()?;
     forest(&mut world)?;
-    let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+    let keys = keys(&world)?;
     let stores = &world.cells.stores;
     let depths = stores.borrow_store(keys.depth)?;
     let layouts = stores.read_layouts()?;
@@ -159,17 +159,14 @@ fn calibrated(
     rules: &SpatialRules,
     scheduler: (u32, f64),
 ) -> Result<Calibration, EcsError> {
-    let clock = t3dd_base::MonotonicClock::start();
-    calibrate(world.types(), world.rules(), rules, scheduler, &|| {
-        clock.now().0
-    })
+    calibrate_on_machine(world.types(), world.rules(), rules, scheduler)
 }
 
 /// The tick of the clock of trial: a millisecond, in nanoseconds.
 const COARSE_TICK_NS: u64 = 1_000_000;
 
 /// A clock of a tick of a millisecond: the clock of the machine, rounded down.
-fn coarse_clock(clock: &t3dd_base::MonotonicClock) -> u64 {
+fn coarse_clock(clock: &MonotonicClock) -> u64 {
     clock.now().0 / COARSE_TICK_NS * COARSE_TICK_NS
 }
 
@@ -212,7 +209,7 @@ fn calibration_settings_shape_the_tree() -> Result<(), EcsError> {
     let three = calibrated(&world, &shape(21, 4, 3, 1), (1, 0.0))?;
     assert_eq!(bushy.rounds, 2);
     assert_eq!(three.rounds, 2 * 3);
-    let machine = t3dd_base::MonotonicClock::start();
+    let machine = MonotonicClock::start();
     let clock = || coarse_clock(&machine);
     let (types, rules) = (world.types(), world.rules());
     let few = calibrate(types, rules, &shape(21, 4, 1, 1), (1, 0.0), &clock)?;
@@ -232,7 +229,7 @@ fn calibration_settings_shape_the_tree() -> Result<(), EcsError> {
 #[test]
 fn a_coarse_clock_never_gives_a_zero_cost() -> Result<(), EcsError> {
     let mut world = world()?;
-    let machine = t3dd_base::MonotonicClock::start();
+    let machine = MonotonicClock::start();
     let clock = || coarse_clock(&machine);
     let (types, rules) = (world.types(), world.rules());
     let found = calibrate(types, rules, &shape(64, 4, 1, 2), (1, 0.0), &clock)?;
@@ -251,7 +248,7 @@ fn open_moved_step(
     moved: &[EntityHandle],
     turn: u16,
 ) -> Result<VersionRange, EcsError> {
-    let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+    let keys = keys(world)?;
     let step = one_version(world.version().0.saturating_add(1));
     world.open_step(step)?;
     for (at, entity) in moved.iter().enumerate() {
@@ -352,7 +349,7 @@ fn an_abandoned_step_loses_no_row() -> Result<(), EcsError> {
         let mut world = world()?;
         world.set_propagation_costs(costs)?;
         let made = forest(&mut world)?;
-        let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+        let keys = keys(&world)?;
         let share = share_of(&world)?;
         let mut passes = [PropagationState::for_keys(keys)];
         play(&mut world, &share, &mut passes, &[], 0, true)?;
@@ -379,7 +376,7 @@ fn the_plans_of_the_passes_share_one_decision() -> Result<(), EcsError> {
     in_series.set_propagation_costs(DIRTY_TREES)?;
     let made = forest(&mut in_passes)?;
     let twins = forest(&mut in_series)?;
-    let keys = SpatialKeys::of(in_passes.types()).ok_or(EcsError::UnknownType)?;
+    let keys = keys(&in_passes)?;
     let passes_share = share_of(&in_passes)?;
     let series_share = share_of(&in_series)?;
     let mut four: Vec<PropagationState> = (0..4)
@@ -416,7 +413,7 @@ fn the_plans_of_the_passes_share_one_decision() -> Result<(), EcsError> {
             let (Some(held), Some(twin_held)) = (held, twin_held) else {
                 return Err(EcsError::NoComponent);
             };
-            assert!(crate::query::SameBits::same_bits(&held, &twin_held));
+            assert!(held.same_bits(&twin_held));
         }
         assert!(is_exact(&mut in_passes, &made)?);
     }
@@ -457,7 +454,7 @@ fn measured_step(
 fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
     let mut world = world()?;
     let mut made = forest(&mut world)?;
-    let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+    let keys = keys(&world)?;
     let share = share_of(&world)?;
     let mut state = PropagationState::for_keys(keys);
     for costs in [DIRTY_TREES, LEVELS] {
@@ -576,7 +573,7 @@ fn a_failed_plan_loses_no_row() -> Result<(), EcsError> {
         let mut world = world()?;
         world.set_propagation_costs(costs)?;
         let made = forest(&mut world)?;
-        let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+        let keys = keys(&world)?;
         let share = share_of(&world)?;
         let mut passes = [PropagationState::for_keys(keys)];
         world
@@ -604,7 +601,7 @@ fn a_failed_task_raises_the_type_version() -> Result<(), EcsError> {
     let mut world = world()?;
     world.set_propagation_costs(DIRTY_TREES)?;
     let made = forest(&mut world)?;
-    let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+    let keys = keys(&world)?;
     let share = share_of(&world)?;
     let mut passes = [PropagationState::for_keys(keys)];
     play(&mut world, &share, &mut passes, &[], 0, true)?;
