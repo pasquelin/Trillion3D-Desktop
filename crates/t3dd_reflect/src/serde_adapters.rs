@@ -327,7 +327,7 @@ impl<S: Serializer> ValueVisitor for ScalarSink<S> {
         let len = value.write_text(&mut out);
         self.emit_ascii(&out[..len]);
     }
-    fn world_position(&mut self, value: [f64; 3]) {
+    fn world_position(&mut self, value: [f64; t3dd_math::AXES]) {
         if !value.iter().all(|coordinate| coordinate.is_finite()) {
             return self.not_finite();
         }

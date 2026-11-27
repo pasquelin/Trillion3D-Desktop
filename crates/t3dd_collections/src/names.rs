@@ -19,9 +19,7 @@ use t3dd_base::{ArgWriter, EncodeArg, ErrorCode, HasErrorCode, NameLookup};
 use crate::codes;
 use crate::hash::SeededHash;
 use crate::rules;
-use crate::settings::{
-    DEFAULT_NAME_MAX_BYTES, NAME_MAX_BYTES_HIGHEST, NAME_MAX_BYTES_LOWEST, NameSettingsValues,
-};
+use crate::settings::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
 
 /// An interned name: equal numbers, equal texts. Its number is its rank in the table of
 /// the process, given at the first interning of its text; it never changes and is never
@@ -180,10 +178,10 @@ fn shard_bits(hash: u64) -> u64 {
     (hash >> SHARD_HASH_SHIFT) & u64::from(u32::MAX)
 }
 
-/// The bits of a hash that pick its shard start this many bits up. The table inside a
-/// shard takes its bucket from the low bits and its tag from the top seven: the shard reads
-/// the bits between, so that the names of one shard do not all share a bucket or a tag. An
-/// invariant of the layout.
+/// Fixed (structure): the bits of a hash that pick its shard start this many bits up. The
+/// table inside a shard takes its bucket from the low bits and its tag from the top seven:
+/// the shard reads the bits between, so that the names of one shard do not all share a
+/// bucket or a tag. An invariant of the layout.
 const SHARD_HASH_SHIFT: u32 = 20;
 
 /// The table from a text to its number.
@@ -196,8 +194,10 @@ struct InternTable {
 }
 
 impl InternTable {
+    /// A table of `shards` shards: at least one, which the values in force and the rule
+    /// always give (`shards_for_a_new_table`).
     fn new(shards: u32) -> Self {
-        let shards = (0..shards.max(rules::INTERN_SHARDS_MIN))
+        let shards = (0..shards)
             .map(|_| CacheAligned(RwLock::new(HashTable::new())))
             .collect();
         Self {
@@ -326,20 +326,14 @@ pub fn name_status() -> NameStatus {
 }
 
 /// Applies the values of the name settings, as the facade hands them over at the start of
-/// the host, before any module declares anything; each value is first brought within the
-/// bounds of its setting (`NAME_MAX_BYTES_*`, `rules::INTERN_SHARDS_*`). `name.max_bytes`
-/// holds for every later interning; `name.intern_shards` is taken when the table is
-/// created, so it takes effect at the next start of the host if a name was interned
-/// already. Returns the shards in force.
+/// the host, before any module declares anything. The values arrive checked by the
+/// registry, and are put in force as they are: none is brought back within its bounds.
+/// `name.max_bytes` holds for every later interning; `name.intern_shards` is taken when the
+/// table is created, so it takes effect at the next start of the host if a name was
+/// interned already. Returns the shards in force.
 pub fn apply_name_settings(values: &NameSettingsValues) -> u32 {
-    let max_bytes = values
-        .max_bytes
-        .clamp(NAME_MAX_BYTES_LOWEST, NAME_MAX_BYTES_HIGHEST);
-    let shards = values
-        .intern_shards
-        .clamp(rules::INTERN_SHARDS_MIN, rules::INTERN_SHARDS_MAX);
-    MAX_BYTES.store(max_bytes, Ordering::Relaxed);
-    SHARDS_ASKED.store(shards, Ordering::Relaxed);
+    MAX_BYTES.store(values.max_bytes, Ordering::Relaxed);
+    SHARDS_ASKED.store(values.intern_shards, Ordering::Relaxed);
     name_status().shards
 }
 
