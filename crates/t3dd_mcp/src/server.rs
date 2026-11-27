@@ -512,6 +512,15 @@ impl McpServer {
         !self.stale(self.host.generation())
     }
 
+    /// The generation of the host when its catalogue is still to read ([`McpServer::stale`]),
+    /// in one look; `None` when the catalogue is fresh (the server on `rmcp`, in its turn of
+    /// reading).
+    #[cfg(feature = "rmcp")]
+    pub(crate) fn stale_generation(&self) -> Option<u64> {
+        let generation = self.host.generation();
+        self.stale(generation).then_some(generation)
+    }
+
     /// Whether the catalogue of `generation` is still to read: neither the one served, nor one
     /// found unreadable; or the one served, its pages made under settings that changed since.
     pub(crate) fn stale(&self, generation: u64) -> bool {

@@ -121,50 +121,34 @@ fn lost() -> ErrorData {
     error_of(call_failed())
 }
 
-/// Reads the catalogue again when the host froze a new one, holding the lock of the server
-/// only to look and to store (amendment 30, F9): the catalogue is read and built out of it.
-fn refresh_out_of_lock(server: &Mutex<McpServer>) -> Result<bool, RpcError> {
-    let host = lock(server).host();
-    let generation = host.generation();
-    let settings = {
-        let server = lock(server);
-        if !server.stale(generation) {
-            return Ok(false);
-        }
-        server.settings().clone()
-    };
-    let fetched = fetch(host.as_ref(), generation, &settings);
-    lock(server).install(fetched)
-}
-
-/// [`refresh_out_of_lock`], off the threads of `rmcp`, since reading a catalogue may take a
-/// while: for a request that found the catalogue stale, in the one look it takes under the
-/// lock. One reading at a time, in its turn (`reading`): a request that takes the turn at
-/// once reads, with no look more than the one its caller made; a request that finds a reading
-/// going on waits for its end, asleep, holding no thread, then looks again under the lock,
-/// here, and finds the catalogue fresh, put in place by that reading: it goes on with no thread
-/// of blocking and no reading; the pages it serves are those of the catalogue of now, as for
-/// the request that read it.
+/// Reads the catalogue again when the host froze a new one, off the threads of `rmcp`, since
+/// reading a catalogue may take a while: for a request that found the catalogue stale, in the
+/// one look it takes under the lock. The lock of the server is held only to look and to store
+/// (amendment 30, F9): the catalogue is read and built out of it. One reading at a time, in its
+/// turn (`reading`): once a request has the turn, at once or after waiting for a reading going
+/// on, it looks under the lock here, on the thread of the server; it finds the catalogue fresh
+/// when a reading put it in place meanwhile, and goes on with no thread of blocking and no
+/// reading; otherwise its thread of blocking only reads the catalogue and puts it in place. The
+/// pages it serves are those of the catalogue of now, as for the request that read it.
 async fn refreshed(
     server: &Arc<Mutex<McpServer>>,
     reading: &Arc<Reading>,
 ) -> Result<bool, RpcError> {
     // The turn goes with the reading itself, whatever becomes of the request that waits for it.
-    let turn = match Arc::clone(reading).try_lock_owned() {
-        Ok(turn) => turn,
-        Err(_) => {
-            let turn = Arc::clone(reading).lock_owned().await;
-            if lock(server).fresh() {
-                return Ok(false);
-            }
-            turn
-        }
+    let turn = Arc::clone(reading).lock_owned().await;
+    let (host, generation, settings) = {
+        let server = lock(server);
+        let Some(generation) = server.stale_generation() else {
+            return Ok(false);
+        };
+        (server.host(), generation, server.settings().clone())
     };
     let server = Arc::clone(server);
     tokio::task::spawn_blocking(move || {
-        let refreshed = refresh_out_of_lock(&server);
+        let fetched = fetch(host.as_ref(), generation, &settings);
+        let installed = lock(&server).install(fetched);
         drop(turn);
-        refreshed
+        installed
     })
     .await
     .unwrap_or_else(|_| Err(call_failed()))
