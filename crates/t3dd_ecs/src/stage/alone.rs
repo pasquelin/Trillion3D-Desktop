@@ -286,7 +286,8 @@ impl TestWorld {
     /// Sets the mode of authority of the world as a host does (docs/design/ecs.md amendment 25
     /// point 32 (b)): the nodes of the systems kept, bound to the world, are let go first, the
     /// mode set (`World::set_authority_check`, refused while a graph is bound), then every
-    /// system kept built again for it. The same mode changes nothing.
+    /// system kept built again for it, or, refused, for the mode the world keeps. The same mode
+    /// changes nothing.
     pub fn set_authority_check(&mut self, mode: AuthorityCheck) -> Result<(), EcsError> {
         if self.world.authority_check() == mode {
             return Ok(());
@@ -294,13 +295,11 @@ impl TestWorld {
         for kept in &mut self.kept {
             kept.node = None;
         }
-        if let Err(refused) = self.world.set_authority_check(mode) {
-            // Refused (a graph bound elsewhere): the systems kept are built again for the mode
-            // the world keeps, so that they still run, then the refusal is said.
-            self.rebuild()?;
-            return Err(refused);
-        }
-        self.rebuild()
+        // Taken or refused (a graph bound elsewhere), the systems kept are built again for the
+        // mode the world then holds, so that they still run; then the refusal, if any, is said.
+        let set = self.world.set_authority_check(mode);
+        self.rebuild()?;
+        set
     }
 
     /// The rank after those of the systems kept.
@@ -358,7 +357,8 @@ mod tests {
 
     use super::TestWorld;
     use crate::deferred::AuthorityCheck;
-    use crate::{EcsError, EcsFacts, EcsRules};
+    use crate::stage::tests::facts;
+    use crate::{EcsError, EcsRules};
 
     /// The runs of `beat`.
     static BEATS: AtomicU64 = AtomicU64::new(0);
@@ -366,19 +366,6 @@ mod tests {
     #[crate::system(module = "bench", always)]
     fn beat() {
         BEATS.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// A machine of the tests.
-    fn facts() -> EcsFacts {
-        EcsFacts {
-            l1d_bytes: Some(32 * 1024),
-            page_bytes: 4 * 1024,
-            allowed_bytes: 1 << 30,
-            returns_to_system: true,
-            memory_budget_bytes: 1 << 29,
-            max_backlog_ticks: 16,
-            step_nanos: 8_333_333,
-        }
     }
 
     /// A mode refused while a graph is bound elsewhere leaves the systems kept running in the

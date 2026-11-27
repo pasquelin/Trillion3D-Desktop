@@ -198,7 +198,7 @@ fn react(movers: Query<'_, &Speed>, added: RowsAdded<'_, Speed>) -> Result<(), E
 }
 
 /// The facts of a machine of a cache of 32 KiB and pages of 4 KiB.
-fn facts() -> EcsFacts {
+pub(super) fn facts() -> EcsFacts {
     EcsFacts {
         l1d_bytes: Some(32 * 1024),
         page_bytes: 4 * 1024,

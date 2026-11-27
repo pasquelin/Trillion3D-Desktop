@@ -1168,12 +1168,25 @@ mod tests {
 
     /// A world of the sparks and the rings, made of `settings`.
     fn ring_world(settings: &EcsSettings) -> Result<World, EcsError> {
+        ring_world_of(&EcsRules::from_settings(settings, facts()))
+    }
+
+    /// A world of the sparks and the rings made with `rules`.
+    fn ring_world_of(rules: &EcsRules) -> Result<World, EcsError> {
         let mut types = TypeRegistry::new();
         types.declare(&RING_TYPES);
-        World::new(
-            &types.freeze()?,
-            &EcsRules::from_settings(settings, facts()),
-        )
+        World::new(&types.freeze()?, rules)
+    }
+
+    /// The rows per chunk of the archetype of a spark and a ring of `world`, made with one
+    /// entity, which stays.
+    fn ringed_rows(world: &mut World) -> Result<u32, EcsError> {
+        let ringed = world.create_now(&mut ReflectedValues(&[
+            (Spark::DECL, &Spark { heat: 1.0 }),
+            (Ring::DECL, &Ring { at: 1 }),
+        ]))?;
+        let archetype = world.place(ringed)?.archetype;
+        Ok(world.cells.archetypes()?.get(archetype)?.rows_per_chunk())
     }
 
     /// Closes a step of `world`: where the rows left empty are compared.
@@ -1564,12 +1577,7 @@ mod tests {
             world.status()?.chunk_target_bytes,
             running.chunk.target_bytes
         );
-        let ringed = world.create_now(&mut ReflectedValues(&[
-            (Spark::DECL, &Spark { heat: 1.0 }),
-            (Ring::DECL, &Ring { at: 1 }),
-        ]))?;
-        let archetype = world.place(ringed)?.archetype;
-        let rows = world.cells.archetypes()?.get(archetype)?.rows_per_chunk();
+        let rows = ringed_rows(&mut world)?;
         let row = size_of::<Spark>() + size_of::<Ring>();
         assert_eq!(rows, rows_of(&running, row));
         assert_ne!(rows, rows_of(&made, row));
@@ -1851,13 +1859,6 @@ mod tests {
         Ok(())
     }
 
-    /// A world of the sparks and the rings made with `rules`.
-    fn ring_world_of(rules: &EcsRules) -> Result<World, EcsError> {
-        let mut types = TypeRegistry::new();
-        types.declare(&RING_TYPES);
-        World::new(&types.freeze()?, rules)
-    }
-
     /// The size of a chunk, resolved once when the world is made, is what the rule gave at
     /// each creation of an archetype before: a size given, a size by the rule on the cache
     /// read, a size by the rule on the cache unknown (amendment 25 point 34 (e)).
@@ -1874,12 +1875,7 @@ mod tests {
             let mut world = ring_world_of(&rules)?;
             let target = rules.chunk_target();
             assert_eq!(world.status()?.chunk_target_bytes, target);
-            let ringed = world.create_now(&mut ReflectedValues(&[
-                (Spark::DECL, &Spark { heat: 1.0 }),
-                (Ring::DECL, &Ring { at: 1 }),
-            ]))?;
-            let archetype = world.place(ringed)?.archetype;
-            let rows = world.cells.archetypes()?.get(archetype)?.rows_per_chunk();
+            let rows = ringed_rows(&mut world)?;
             let row = size_of::<Spark>() + size_of::<Ring>();
             assert_eq!(
                 rows,
