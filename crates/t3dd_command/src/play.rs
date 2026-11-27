@@ -195,12 +195,14 @@ pub struct PlayLimits {
 /// plays. The default is the declared default of each setting, both rules `auto`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PlayValues {
-    /// `command.play.max_per_second`: actions per second and per player. With
-    /// `max_per_tick`, the quota applied is the stricter of the two.
+    /// `command.play.max_per_second`: actions per second and per player. It serves only the
+    /// rule `auto` of `max_per_tick`; a `max_per_tick` given takes its place, and it then
+    /// applies to nothing.
     pub max_per_second: u32,
-    /// `command.play.max_per_tick`; `None` for `auto`, ⌈`max_per_second` ÷ the rate⌉ in the
-    /// range of the setting: past `PLAY_MAX_PER_TICK_MOST`, the quota per step is the stricter
-    /// of the two and cuts under `max_per_second`.
+    /// `command.play.max_per_tick`, the one quota applied, per step and per player; `None` for
+    /// `auto`: ⌈`max_per_second` ÷ the rate⌉, brought into the range of the setting, so that
+    /// past `PLAY_MAX_PER_TICK_MOST` the quota per step is the stricter and cuts under
+    /// `max_per_second`.
     pub max_per_tick: Option<u32>,
     /// `command.play.max_lead_ms`.
     pub max_lead_ms: u32,
@@ -315,8 +317,8 @@ impl PlayLimits {
         let (num, den) = (u64::from(rate.num()), u64::from(rate.den()));
         let max_per_tick = max_per_tick.unwrap_or_else(|| {
             let per_tick = (u64::from(max_per_second) * den).div_ceil(num);
-            // In the range of the setting: past its upper bound, the quota per step is the
-            // stricter of the two and cuts under `max_per_second`.
+            // In the range of the setting: past its upper bound, the quota per step `auto` cuts
+            // under `max_per_second`.
             u32::try_from(per_tick.min(u64::from(PLAY_MAX_PER_TICK_MOST)))
                 .unwrap_or(PLAY_MAX_PER_TICK_MOST)
                 .max(PLAY_MAX_PER_TICK_LEAST)
