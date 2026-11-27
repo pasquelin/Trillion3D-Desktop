@@ -1000,7 +1000,9 @@ file of Rust (status `2`), so that a misspelt path never checks nothing.
 
 A path given by hand reads what the default path reads: a folder that holds a package
 (`crates/t3dd_math`) is read without its `tests/`, `benches/`, `examples/` and `target/`; a
-folder of tests named itself (`crates/t3dd_math/tests`) is read, since it is what was asked.
+folder of tests named itself (`crates/t3dd_math/tests`) is read, since it is what was asked. A
+folder inside a crate (`crates/t3dd_math/src/vector`) leaves out the modules of tests that the
+files above it declare (`#[cfg(test)] mod tests;` in `src/vector.rs`), as the whole crate does.
 The written numbers of the variants of an enumeration are admitted when the documentation of
 the enumeration starts with `Fixed (<kind>):` and a reason, as for a constant:
 

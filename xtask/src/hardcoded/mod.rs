@@ -17,6 +17,7 @@ pub mod reader;
 #[cfg(test)]
 mod tests;
 
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
@@ -192,8 +193,16 @@ fn module_parts(root: &Path, file: &Path) -> Vec<String> {
 pub fn check(root: &Path, options: &Options) -> Result<Report> {
     let files = listed_files(root, &options.paths)?;
     let read = read_all(&files, &options.allowed_literals)?;
+    // A path given by hand inside a crate: the files that declare its modules, above it, say
+    // which of them are tests, as when the whole crate is read.
+    let declaring = declaring_files(&files);
+    let declared = read_all(&declaring, &options.allowed_literals)?;
     let mut left_out: Vec<PathBuf> = Vec::new();
-    for (file, outcome) in files.iter().zip(&read) {
+    for (file, outcome) in files
+        .iter()
+        .zip(&read)
+        .chain(declaring.iter().zip(&declared))
+    {
         for module in &outcome.test_modules {
             left_out.extend(module_places(file, module));
         }
@@ -253,6 +262,42 @@ pub fn check(root: &Path, options: &Options) -> Result<Report> {
         .collect();
     report.checked_bounds = checks::checked_bounds(&crates);
     Ok(report)
+}
+
+/// The files, not among `files`, that declare the modules of `files`: the root of a library or
+/// a program and the `mod.rs` of each folder above them, and the file of the same name beside
+/// each such folder, up to the `src` of the package or its manifest. Read for their modules of
+/// tests only.
+fn declaring_files(files: &[PathBuf]) -> Vec<PathBuf> {
+    let listed: HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
+    let mut seen: HashSet<&Path> = HashSet::new();
+    let mut found: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut keep = |candidate: PathBuf| {
+        if candidate.is_file() && !listed.contains(candidate.as_path()) {
+            found.insert(candidate);
+        }
+    };
+    for file in files {
+        let mut folder = file.parent();
+        while let Some(current) = folder {
+            if !seen.insert(current) {
+                break;
+            }
+            for name in MODULE_FOLDER_FILES {
+                keep(current.join(name));
+            }
+            if current
+                .file_name()
+                .is_some_and(|name| name == SOURCE_FOLDER)
+                || current.join(PACKAGE_MANIFEST).is_file()
+            {
+                break;
+            }
+            keep(current.with_extension(RUST_EXTENSION));
+            folder = current.parent();
+        }
+    }
+    found.into_iter().collect()
 }
 
 /// The file `file` as a report names it: relative to `root`, its parts separated by `/`.

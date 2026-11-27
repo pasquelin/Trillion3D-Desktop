@@ -323,6 +323,36 @@ fn a_package_given_by_hand_leaves_its_tests_out() -> Result<()> {
     Ok(())
 }
 
+/// A folder of a crate given by hand leaves out the module of tests its file declares beside
+/// it, as when the whole crate is read.
+#[test]
+fn a_folder_given_by_hand_leaves_the_tests_its_module_declares_out() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-declared")?;
+    directory.write("crates/t3dd_a/Cargo.toml", "[package]\nname = \"t3dd_a\"\n")?;
+    directory.write("crates/t3dd_a/src/lib.rs", "mod foo;\n")?;
+    directory.write(
+        "crates/t3dd_a/src/foo.rs",
+        "mod inner;\n#[cfg(test)]\nmod tests;\n",
+    )?;
+    directory.write(
+        "crates/t3dd_a/src/foo/inner.rs",
+        "fn a() -> u32 {\n    5\n}\n",
+    )?;
+    directory.write(
+        "crates/t3dd_a/src/foo/tests.rs",
+        "fn t() -> u32 {\n    6\n}\n",
+    )?;
+    let report = checked(directory.path(), &["crates/t3dd_a/src/foo"])?;
+    let files: Vec<&str> = report
+        .findings
+        .iter()
+        .map(|finding| finding.file.as_str())
+        .collect();
+    assert_eq!(files, ["crates/t3dd_a/src/foo/inner.rs"]);
+    assert_eq!((report.files, report.test_files), (1, 1));
+    Ok(())
+}
+
 /// Another working tree is read through its root, given absolute, the paths relative to it; a
 /// relative root, a folder inside a repository and a folder in none are refused.
 #[test]
