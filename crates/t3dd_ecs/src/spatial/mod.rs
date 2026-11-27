@@ -3,17 +3,21 @@
 //!
 //! - **The components**: `Placement` (local, what an author edits), `GlobalPlacement` (in the
 //!   world, an affine placement that carries the shear), `ParentLink` (the link to the parent),
-//!   `HierarchyLinks` (the links of a tree, kept by the world). `Placement`, `ParentLink` and
-//!   `GlobalPlacement` are `predicted`; `GlobalPlacement` and `HierarchyLinks` are `derived`.
+//!   `HierarchyLinks` (the links of a tree, kept by the world), `HierarchyDepth` (the depth, the
+//!   key that groups the rows of a depth in their own chunks). `Placement`, `ParentLink` and
+//!   `GlobalPlacement` are `predicted`; `GlobalPlacement`, `HierarchyLinks` and `HierarchyDepth`
+//!   are `derived`.
 //! - **The table of the hierarchy** (`HierarchyTable`, a resource), kept by an observer of the
-//!   structure at the points of application: per tree, one segment in the order of the walk.
+//!   structure at the points of application: per tree, one segment in the order of the walk,
+//!   the segments in blocks.
 //! - **The propagation** (`PROPAGATE`, the system `spatial.propagate`, phase `react`,
-//!   `predicted` and `derived`): by dirty trees or by levels, the form chosen at each step by
-//!   the costs calibrated on the machine (`calibrate_propagation`); the same result to the bit
-//!   in both forms.
+//!   `predicted` and `derived`): the entities alone by chunks, the trees in series by dirty
+//!   subtrees or by depths, the form chosen at each step by the costs calibrated on the machine
+//!   (`calibrate_propagation`); the same result to the bit in both forms.
 //! - **The jump**: the switch of `Placement` (`World::mark_jump_now`).
 //! - **The link `spatial.parent`**: the hierarchy read as a link (`World::parent_of`,
-//!   `World::for_each_child`).
+//!   `World::for_each_child`), and a parent given at a place among the siblings
+//!   (`World::set_parent_now`).
 //!
 //! A world keeps its hierarchy once its types hold the module (`SPATIAL_TYPES`,
 //! `SPATIAL_RESOURCES`) and `World::keep_hierarchy` placed the table and its keeper: what the
@@ -28,9 +32,12 @@ mod propagate;
 mod rows;
 mod table;
 
-pub use calibrate::{CalibrationShape, calibrate_propagation};
-pub use links::PARENT_LINK_NAME;
-pub use placement::{GlobalPlacement, HierarchyLinks, ParentLink, Placement};
+pub use calibrate::calibrate_propagation;
+pub use links::{ChildPlace, PARENT_LINK_NAME};
+pub use placement::{
+    GLOBAL_PLACEMENT_BYTES, GlobalPlacement, HIERARCHY_LINKS_BYTES, HierarchyDepth, HierarchyLinks,
+    PARENT_LINK_BYTES, PLACEMENT_BYTES, ParentLink, Placement,
+};
 pub use propagate::{PROPAGATE, Propagation, PropagationForm, PropagationState, propagate};
 pub use table::{HIERARCHY_ACCOUNT, HierarchyStatus, HierarchyTable, PropagationCosts};
 
@@ -54,6 +61,7 @@ pub static SPATIAL_TYPES: ComponentSet = ComponentSet {
         GlobalPlacement::DECL,
         ParentLink::DECL,
         HierarchyLinks::DECL,
+        HierarchyDepth::DECL,
     ],
 };
 
@@ -77,7 +85,9 @@ impl World {
             return Ok(());
         }
         let account = declare_account(HIERARCHY_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
-        self.insert_resource(HierarchyTable::new(account))?;
+        // The blocks of the table follow the rule of the chunks of the world.
+        let block_bytes = usize::try_from(self.rules().chunk_target()).unwrap_or(usize::MAX);
+        self.insert_resource(HierarchyTable::new(block_bytes, account))?;
         self.add_structure_observer(Box::new(HierarchyKeeper::default()));
         Ok(())
     }

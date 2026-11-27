@@ -1,120 +1,222 @@
-//! The calibration of the propagation (docs/design/ecs.md §3.12): on the machine where the
-//! world runs, out of a frame, the cost of one node by each form, timed on a synthetic
-//! hierarchy, so that the choice between them at each step follows this machine and no
-//! threshold written for another. A pure function of the types and the rules of a world: a
-//! task of the frame workers runs it, before the first batch and again when the topology of
-//! the machine changes, and the world receives the costs (`World::set_propagation_costs`).
+//! The calibration of the propagation (docs/design/ecs.md §3.12, amendment 27 point 9): on
+//! the machine where the world runs, out of a frame, the cost of one node by each form, timed
+//! on a tree of trial, so that the choice between them at each step follows this machine and no
+//! threshold written for another. The tree is made in one creation batch (its keeper builds it
+//! once: a cost linear in its nodes), and each timed run moves its root first, so that every
+//! row is computed and written. A pure function of the types, the rules and the settings of a
+//! world: a task of the frame workers runs it (`core-L7b`), before the first batch and again
+//! when the topology of the machine changes, and the world receives the costs
+//! (`World::set_propagation_costs`, by `frame-L3b`).
 
 use t3dd_base::MonotonicClock;
 use t3dd_math::{AXES, Quat, Vec3, WorldPosition};
+use t3dd_tasks::NodeRank;
 
-use crate::entity::ReflectedValues;
+use crate::change::NodeSet;
+use crate::change::step::one_version;
+use crate::deferred::CreationBatch;
+use crate::entity::EntityHandle;
+use crate::entity::observer::BatchOrigin;
 use crate::entity::world::World;
-use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
 use crate::registry::rules::EcsRules;
+use crate::settings::SpatialRules;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{GlobalPlacement, ParentLink, Placement};
-use crate::spatial::propagate::{PropagationForm, Ran, Run, Stores, Work};
+use crate::spatial::propagate::{PropagationForm, Ran, Run, plan_trees, run_blocks};
+use crate::spatial::rows::write_row;
 use crate::spatial::table::{HierarchyTable, PropagationCosts};
 
-/// The synthetic hierarchy the calibration times: one tree of `nodes` nodes, each parent with
-/// `children` children (a complete tree, its depth the logarithm of `nodes` in base
-/// `children`), each form timed `rounds` times after one run that writes every row, the
-/// fastest kept.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct CalibrationShape {
-    /// The nodes of the tree.
-    pub nodes: u32,
-    /// The children of each parent.
-    pub children: u32,
-    /// The timed runs of each form.
-    pub rounds: u32,
+/// What a calibration found: the costs, and what its tree and its runs were.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Calibration {
+    /// The costs.
+    pub(crate) costs: PropagationCosts,
+    /// The applications of changes of structure its keeper built trees for.
+    pub(crate) applications: u64,
+    /// The nodes and the depth of its tree.
+    pub(crate) nodes: u32,
+    pub(crate) depth: u16,
+    /// What the last timed run of each form did.
+    pub(crate) in_series: Ran,
+    pub(crate) by_depths: Ran,
 }
 
-/// The cost of one node by each form of the propagation on this machine, timed on a world of
-/// the types `types` made with `rules` (they must hold the module `spatial`), shaped by
-/// `shape`. Out of a frame: it makes a world of its own, then drops it.
+/// The costs of one node by each form of the propagation on this machine, timed on a world of
+/// the types `types` made with `rules` (they must hold the module `spatial`), its tree shaped
+/// by `spatial` (`ecs.spatial.calibration_*`), with the frame workers `workers` and the cost of
+/// a wake `wake_ns` the scheduler gives. Out of a frame: it makes a world of its own, then
+/// drops it.
 ///
 /// # Errors
 ///
-/// The types do not hold the module `spatial` (`UnknownType`), the shape is empty
-/// (`NoSuchRow`), or the world could not be made.
+/// The types do not hold the module `spatial` (`UnknownType`), or the world could not be
+/// made.
 pub fn calibrate_propagation(
     types: &FrozenTypes,
     rules: &EcsRules,
-    shape: CalibrationShape,
+    spatial: &SpatialRules,
+    workers: u32,
+    wake_ns: f64,
 ) -> Result<PropagationCosts, EcsError> {
-    if shape.nodes == 0 || shape.children == 0 || shape.rounds == 0 {
-        return Err(EcsError::NoSuchRow);
-    }
+    calibrate(types, rules, spatial, workers, wake_ns).map(|found| found.costs)
+}
+
+/// `calibrate_propagation`, with what its tree and its runs were.
+pub(crate) fn calibrate(
+    types: &FrozenTypes,
+    rules: &EcsRules,
+    spatial: &SpatialRules,
+    workers: u32,
+    wake_ns: f64,
+) -> Result<Calibration, EcsError> {
     let keys = SpatialKeys::of(types).ok_or(EcsError::UnknownType)?;
+    let nodes = spatial.calibration_nodes.max(1);
     let mut world = World::new(types, rules)?;
     world.keep_hierarchy()?;
-    let mut made = Vec::with_capacity(usize::try_from(shape.nodes).unwrap_or(0));
-    for node in 0..shape.nodes {
+    make_tree(
+        &mut world,
+        types,
+        keys,
+        nodes,
+        spatial.calibration_children.max(1),
+    )?;
+    let clock = MonotonicClock::start();
+    let mut moves = 0_u32;
+    let mut timed = |world: &mut World, form| time(world, keys, form, spatial, &clock, &mut moves);
+    let (in_series_ns, in_series) = timed(&mut world, PropagationForm::DirtyTrees)?;
+    let (by_depths_ns, by_depths) = timed(&mut world, PropagationForm::Levels)?;
+    let status = world.hierarchy_status()?;
+    let per_node =
+        |nanos: u64| f64::from(u32::try_from(nanos).unwrap_or(u32::MAX)) / f64::from(nodes);
+    Ok(Calibration {
+        costs: PropagationCosts {
+            dirty_trees_ns: per_node(in_series_ns),
+            levels_ns: per_node(by_depths_ns),
+            workers,
+            wake_ns,
+        },
+        applications: status.applications,
+        nodes: status.nodes,
+        depth: status.depth,
+        in_series,
+        by_depths,
+    })
+}
+
+/// The tree of trial: `nodes` nodes, each parent with `children` children, in one creation
+/// batch of one group, applied whole.
+fn make_tree(
+    world: &mut World,
+    types: &FrozenTypes,
+    keys: SpatialKeys,
+    nodes: u32,
+    children: u32,
+) -> Result<(), EcsError> {
+    let mut handles = vec![EntityHandle::DANGLING; usize::try_from(nodes).unwrap_or(0)];
+    world.reserve_entities(&mut handles)?;
+    let mut batch = CreationBatch::new(types);
+    let root = batch.section(&[keys.placement, keys.global])?;
+    let below = batch.section(&[keys.placement, keys.global, keys.parent])?;
+    let global = GlobalPlacement::default();
+    for node in 0..nodes {
         let placement = Placement {
             position: WorldPosition::from_array([f64::from(node); AXES]),
             rotation: Quat::IDENTITY,
             scale: Vec3::ONE,
         };
-        let global = GlobalPlacement::default();
-        let parent = node
+        let section = if node == 0 { root } else { below };
+        batch
+            .column(section, keys.placement)?
+            .push_reflected(&placement)?;
+        batch
+            .column(section, keys.global)?
+            .push_reflected(&global)?;
+        if let Some(parent) = node
             .checked_sub(1)
-            .map(|before| before / shape.children)
-            .and_then(|parent| made.get(usize::try_from(parent).ok()?).copied());
-        let entity = match parent {
-            Some(parent) => world.create_now(&mut ReflectedValues(&[
-                (Placement::DECL, &placement),
-                (GlobalPlacement::DECL, &global),
-                (ParentLink::DECL, &ParentLink { parent }),
-            ]))?,
-            None => world.create_now(&mut ReflectedValues(&[
-                (Placement::DECL, &placement),
-                (GlobalPlacement::DECL, &global),
-            ]))?,
-        };
-        made.push(entity);
-    }
-    let table = world.resource::<HierarchyTable>()?;
-    let run = Run {
-        cells: &world.cells,
-        keys,
-        version: world.version().0,
-        since: 0,
-        table: &table,
-    };
-    let stores = Stores::borrow(&run)?;
-    let mut work = Work::default();
-    let clock = MonotonicClock::start();
-    let mut fastest = |form: PropagationForm| -> Result<u64, EcsError> {
-        work.mark_all(&table);
-        let mut ran = Ran::default();
-        work.trees(&run, &stores, form, &mut ran)?;
-        let mut best = u64::MAX;
-        for _ in 0..shape.rounds {
-            let start = clock.now();
-            work.trees(&run, &stores, form, &mut ran)?;
-            best = best.min(clock.now().saturating_since(start).0);
+            .map(|before| before / children)
+            .and_then(|parent| handles.get(usize::try_from(parent).ok()?))
+        {
+            batch
+                .column(below, keys.parent)?
+                .push_reflected(&ParentLink { parent: *parent })?;
         }
-        Ok(best)
-    };
-    let dirty = fastest(PropagationForm::DirtyTrees)?;
-    let levels = fastest(PropagationForm::Levels)?;
-    let per_node =
-        |nanos: u64| f64::from(u32::try_from(nanos).unwrap_or(u32::MAX)) / f64::from(shape.nodes);
-    Ok(PropagationCosts {
-        dirty_trees_ns: per_node(dirty),
-        levels_ns: per_node(levels),
-    })
+    }
+    let (first, rest) = handles.split_at(handles.len().min(1));
+    batch.use_reserved(root, first)?;
+    batch.use_reserved(below, rest)?;
+    let rest_rows = u32::try_from(rest.len()).unwrap_or(u32::MAX);
+    batch.group(&[(root, 0, 1), (below, 0, rest_rows)])?;
+    loop {
+        let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+        if progress.groups_left == 0 {
+            return Ok(());
+        }
+    }
 }
 
-impl World {
-    /// Gives the world the costs of the propagation calibrated on this machine
-    /// (`calibrate_propagation`): the choice of its form reads them from its next run.
-    pub fn set_propagation_costs(&mut self, costs: PropagationCosts) -> Result<(), EcsError> {
-        self.resource_mut::<HierarchyTable>()?.costs = Some(costs);
-        Ok(())
+/// The fastest of `ecs.spatial.calibration_rounds` runs of the trees in `form`, after one run
+/// untimed; each run moves the root first, so that every row is computed and written. The
+/// time, and what the last run did.
+fn time(
+    world: &mut World,
+    keys: SpatialKeys,
+    form: PropagationForm,
+    spatial: &SpatialRules,
+    clock: &MonotonicClock,
+    moves: &mut u32,
+) -> Result<(u64, Ran), EcsError> {
+    let mut best = u64::MAX;
+    let mut last = Ran::default();
+    let root = world
+        .resource::<HierarchyTable>()?
+        .live_trees()
+        .next()
+        .and_then(|(number, _)| {
+            world
+                .resource::<HierarchyTable>()
+                .ok()?
+                .node(number, 0)
+                .copied()
+        })
+        .map(|node| node.entity)
+        .ok_or(EcsError::NoSuchRow)?;
+    for round in 0..=spatial.calibration_rounds {
+        *moves = moves.wrapping_add(1);
+        let step = one_version(world.version().0.saturating_add(1));
+        world.open_step(step)?;
+        let moved = Placement {
+            position: WorldPosition::from_array([f64::from(*moves); AXES]),
+            ..Placement::default()
+        };
+        write_row(&world.cells, keys.placement, root, moved, step.start.0)?;
+        world
+            .cells
+            .stores
+            .raise_type_version(keys.placement, step.start.0);
+        let ran = {
+            let table = world.resource::<HierarchyTable>()?;
+            let mut work = table.step.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            let run = Run {
+                cells: &world.cells,
+                keys,
+                version: step.start.0,
+                table: &table,
+            };
+            plan_trees(&run, &mut work, form, step.start.0.saturating_sub(1))?;
+            let start = clock.now();
+            let ran = run_blocks(&run, &work, 0..1)?;
+            let took = clock.now().saturating_since(start).0;
+            if round > 0 {
+                best = best.min(took);
+            }
+            ran
+        };
+        let mut executed = NodeSet::with_capacity(1);
+        executed.insert(NodeRank(0));
+        world.written_in(step, &executed);
+        last = ran;
     }
+    Ok((best, last))
 }

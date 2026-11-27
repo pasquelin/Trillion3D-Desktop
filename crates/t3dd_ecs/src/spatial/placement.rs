@@ -8,16 +8,17 @@ use t3dd_reflect::Reflect;
 
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
-use crate::registry::decl::{Component, ComponentDecl, Role, Tracking};
+use crate::registry::decl::{Component, ComponentDecl, GroupKey, Role, Tracking};
 use crate::registry::error::EcsError;
 
 /// The placement of an entity relative to its parent, or to the world for an entity without
 /// one: a position in `f64` (a child may be far from its parent without a loss), a rotation and
 /// a scale on each axis. What an author edits. 56 bytes.
 ///
-/// Its switch is the bit of the jump: on, the entity jumped since the last publication (a
-/// respawn, a load), and is not slid from its former place; on at the birth of an entity,
-/// which appears rather than slides in (`World::mark_jump_now`).
+/// Its switch is the bit of the jump, reversed: off, the entity jumped since the last
+/// publication (a respawn, a load) and is not slid from its former place; on otherwise, as at
+/// the birth of an entity: a birth is no jump, its appearance is a flag of the publication
+/// (docs/design/ecs.md amendment 27 point 7). `World::mark_jump_now` turns it off.
 #[derive(Clone, Copy, PartialEq, Debug, Reflect)]
 #[reflect(name = "spatial.placement", version = 1, default)]
 pub struct Placement {
@@ -132,25 +133,117 @@ impl Default for ParentLink {
 }
 
 /// The links of an entity in its hierarchy, kept by the world at the point of application
-/// (never written by a system): its first child, its next and previous siblings in the order
-/// of their attachment, and its depth (0 for the root of a tree). Carried by the entities of a
-/// tree only: an entity without a parent nor a child carries none. 28 bytes.
+/// (never written by a system, nor by a game: its fields are read, never set): its first child,
+/// its next and previous siblings in the order of their attachment, and where its node lies in
+/// the table of the hierarchy (its tree and its rank in the walk of the tree). Carried by the
+/// entities of a tree only: an entity without a parent nor a child carries none. 32 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(name = "spatial.hierarchy_links", version = 1, default)]
 pub struct HierarchyLinks {
     /// The first child.
     #[reflect(read_only)]
-    pub first_child: Option<EntityHandle>,
+    first_child: Option<EntityHandle>,
     /// The next sibling.
     #[reflect(read_only)]
-    pub next_sibling: Option<EntityHandle>,
+    next_sibling: Option<EntityHandle>,
     /// The previous sibling.
     #[reflect(read_only)]
-    pub previous_sibling: Option<EntityHandle>,
-    /// The depth: 0 for a root.
+    previous_sibling: Option<EntityHandle>,
+    /// The number of its tree in the table of the hierarchy.
     #[reflect(read_only)]
-    pub depth: u16,
+    tree: u32,
+    /// Its rank in the walk of its tree, parents before children.
+    #[reflect(read_only)]
+    rank: u32,
 }
+
+impl HierarchyLinks {
+    /// The links the keeper of the hierarchy writes.
+    pub(crate) const fn new(
+        first_child: Option<EntityHandle>,
+        siblings: (Option<EntityHandle>, Option<EntityHandle>),
+        tree: u32,
+        rank: u32,
+    ) -> Self {
+        Self {
+            first_child,
+            next_sibling: siblings.1,
+            previous_sibling: siblings.0,
+            tree,
+            rank,
+        }
+    }
+
+    /// The first child.
+    pub const fn first_child(&self) -> Option<EntityHandle> {
+        self.first_child
+    }
+
+    /// The next sibling, in the order of attachment.
+    pub const fn next_sibling(&self) -> Option<EntityHandle> {
+        self.next_sibling
+    }
+
+    /// The previous sibling, in the order of attachment.
+    pub const fn previous_sibling(&self) -> Option<EntityHandle> {
+        self.previous_sibling
+    }
+
+    /// The number of its tree in the table of the hierarchy.
+    pub const fn tree(&self) -> u32 {
+        self.tree
+    }
+
+    /// Its rank in the walk of its tree: 0 for the root.
+    pub const fn rank(&self) -> u32 {
+        self.rank
+    }
+}
+
+/// The depth of an entity in its tree, 0 for a root: the key that groups the rows of the
+/// archetypes of the nodes of trees, so that a chunk holds the rows of one depth only, which
+/// the propagation by depths writes while it reads their parents in the chunks of the depth
+/// before (docs/design/ecs.md amendment 27 point 1). Kept by the world, with the links.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
+#[reflect(name = "spatial.hierarchy_depth", version = 1, default)]
+pub struct HierarchyDepth(#[reflect(read_only)] u16);
+
+impl HierarchyDepth {
+    /// The depth `depth`.
+    pub(crate) const fn new(depth: u16) -> Self {
+        Self(depth)
+    }
+
+    /// The depth: 0 for a root.
+    pub const fn value(&self) -> u16 {
+        self.0
+    }
+}
+
+impl GroupKey for HierarchyDepth {
+    fn group_value(&self) -> u128 {
+        u128::from(self.0)
+    }
+}
+
+/// Fixed (format): the bytes of a `Placement`, three `f64`, a quaternion and a vector of
+/// `f32` (docs/design/ecs.md §3.12); checked when the crate compiles.
+pub const PLACEMENT_BYTES: usize = 56;
+
+/// Fixed (format): the bytes of a `GlobalPlacement`, three `f64` and a 3 × 3 matrix of `f32`.
+pub const GLOBAL_PLACEMENT_BYTES: usize = 64;
+
+/// Fixed (format): the bytes of a `ParentLink`, one handle.
+pub const PARENT_LINK_BYTES: usize = 8;
+
+/// Fixed (format): the bytes of `HierarchyLinks`, three optional handles and two ranks
+/// (docs/design/ecs.md amendment 27 point 5).
+pub const HIERARCHY_LINKS_BYTES: usize = 32;
+
+const _: () = assert!(size_of::<Placement>() == PLACEMENT_BYTES);
+const _: () = assert!(size_of::<GlobalPlacement>() == GLOBAL_PLACEMENT_BYTES);
+const _: () = assert!(size_of::<ParentLink>() == PARENT_LINK_BYTES);
+const _: () = assert!(size_of::<HierarchyLinks>() == HIERARCHY_LINKS_BYTES);
 
 impl Component for Placement {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<Placement>()
@@ -180,6 +273,12 @@ impl Component for HierarchyLinks {
         .with_tracking(Tracking::Rows);
 }
 
+impl Component for HierarchyDepth {
+    const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<HierarchyDepth>()
+        .with_role(Role::Derived)
+        .with_group_key::<HierarchyDepth>();
+}
+
 crate::query::same_bits_by_parts!(fields Placement { position, rotation, scale });
 crate::query::same_bits_by_parts!(fields GlobalPlacement { position, linear });
 crate::query::same_bits_by_parts!(fields ParentLink { parent });
@@ -187,30 +286,32 @@ crate::query::same_bits_by_parts!(fields HierarchyLinks {
     first_child,
     next_sibling,
     previous_sibling,
-    depth,
+    tree,
+    rank,
 });
+crate::query::same_bits_by_parts!(wrapping HierarchyDepth);
 
 impl World {
-    /// Marks that `entity` jumped (a respawn, a load): the switch of its `Placement`, read by
-    /// the publication with its row, which does not slide it from its former place, and
-    /// cleared after it (`clear_jump_now`). Returns whether the bit changed. `NoComponent`
-    /// for an entity without a placement.
+    /// Marks that `entity` jumped (a respawn, a load): the switch of its `Placement` turned
+    /// off, read by the publication with its row, which does not slide it from its former
+    /// place, and cleared after it (`clear_jump_now`). Returns whether the bit changed.
+    /// `NoComponent` for an entity without a placement.
     pub fn mark_jump_now(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
-        let key = self.placement_key()?;
-        self.set_enabled_now(entity, key, true)
-    }
-
-    /// Clears the bit of the jump of `entity`, once its row is published. Returns whether the
-    /// bit changed.
-    pub fn clear_jump_now(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
         let key = self.placement_key()?;
         self.set_enabled_now(entity, key, false)
     }
 
-    /// Whether `entity` jumped since its bit was last cleared.
+    /// Clears the bit of the jump of `entity`, once its row is published: its switch on again.
+    /// Returns whether the bit changed.
+    pub fn clear_jump_now(&mut self, entity: EntityHandle) -> Result<bool, EcsError> {
+        let key = self.placement_key()?;
+        self.set_enabled_now(entity, key, true)
+    }
+
+    /// Whether `entity` jumped since its bit was last cleared: its switch off.
     pub fn jumped(&self, entity: EntityHandle) -> Result<bool, EcsError> {
         let key = self.placement_key()?;
-        self.is_enabled(entity, key)
+        Ok(!self.is_enabled(entity, key)?)
     }
 
     /// The key of `Placement` in this build; `UnknownType` when the module `spatial` is not

@@ -13,6 +13,7 @@ use crate::registry::error::EcsError;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{HierarchyLinks, ParentLink};
 use crate::spatial::rows::read_row;
+use crate::spatial::table::HierarchyTable;
 
 /// The stable name of the link of the hierarchy, as `entity.relation.list` shows it: the name
 /// of `ParentLink`, read from its declaration.
@@ -41,32 +42,56 @@ impl World {
         let keys = self.spatial_keys()?;
         let link = ParentLink { parent };
         let mut child = read_row::<HierarchyLinks>(&self.cells, keys.links, parent)?
-            .and_then(|links| links.first_child);
+            .and_then(|links| links.first_child());
         while let Some(at) = child {
             f(at, &link);
             child = read_row::<HierarchyLinks>(&self.cells, keys.links, at)?
-                .and_then(|links| links.next_sibling);
+                .and_then(|links| links.next_sibling());
         }
         Ok(())
     }
 
-    /// Gives `child` the parent `parent`, or none, at once: its link taken off, then given
-    /// again, two changes of structure the keeper of the hierarchy follows; the child is
-    /// attached last among the children of its parent. A link refused (a cycle, a parent that
-    /// is not live) is taken off by the keeper and counted. An exclusive node, a tool or a
-    /// test.
+    /// Gives `child` the parent `parent`, or none, at once, at the place `place` among the
+    /// children of its parent: its link taken off, then given again, two changes of structure
+    /// the keeper of the hierarchy follows. A link refused (a cycle, a parent that is not live)
+    /// is taken off by the keeper and counted. An exclusive node, a tool or a test.
+    /// `NoSuchRow` for a sibling named by `place` that is not a child of `parent`.
     pub fn set_parent_now(
         &mut self,
         child: EntityHandle,
         parent: Option<EntityHandle>,
+        place: ChildPlace,
     ) -> Result<(), EcsError> {
         let keys = self.spatial_keys()?;
+        if let (Some(parent), ChildPlace::Before(sibling) | ChildPlace::After(sibling)) =
+            (parent, place)
+            && (sibling == child || self.parent_of(sibling)? != Some(parent))
+        {
+            return Err(EcsError::NoSuchRow);
+        }
         if self.has(child, keys.parent)? {
             self.remove_now(child, keys.parent)?;
         }
         if let Some(parent) = parent {
-            self.insert_now(child, ParentLink { parent })?;
+            self.resource_mut::<HierarchyTable>()?.placing = Some((child, place));
+            let given = self.insert_now(child, ParentLink { parent });
+            self.resource_mut::<HierarchyTable>()?.placing = None;
+            given?;
         }
         Ok(())
     }
+}
+
+/// Where a child is attached among the children of its parent (docs/design/ecs.md amendment
+/// 27 point 19).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ChildPlace {
+    /// The first child.
+    First,
+    /// The last child: the order of attachment.
+    Last,
+    /// Just before this sibling.
+    Before(EntityHandle),
+    /// Just after this sibling.
+    After(EntityHandle),
 }

@@ -1,27 +1,42 @@
-//! The table of the hierarchy in the order of the walk (docs/design/ecs.md §3.12): per tree (a
-//! root and its descendants), one contiguous segment of nodes `{ entity, rank of the parent in
-//! the segment, archetype, row }`, parents before children and the children of a node in the
-//! order of their attachment. Kept by the observer of the structure at the points of
-//! application (`keeper`), read by the propagation: a resource of the world.
+//! The table of the hierarchy in the order of the walk (docs/design/ecs.md §3.12, amendment 27
+//! point 5): per tree (a root and its descendants), one contiguous segment of nodes
+//! `{ entity, rank of the parent, rank past its subtree, tree, archetype, row }`, parents
+//! before children and the children of a node in the order of their attachment. The segments
+//! live in blocks, as the columns do: a block holds whole segments, a tree bigger than a block
+//! has its own, the table grows by a block and never copies itself whole, a block is compacted
+//! when its dead nodes outnumber its live ones. Kept by the keeper of the structure, read by the
+//! propagation: a resource of the world.
+//!
+//! A node is found by its tree and its rank, which its row of `HierarchyLinks` holds: no hash
+//! table on the way of a step. The keeper alone keeps the tree and the rank of each entity by
+//! its index, to find the trees of the entities destroyed.
 //!
 //! The archetype and the row of a node are where the entity was when its tree was last built:
 //! the propagation checks them against the entity of that row, one read, and finds the entity
-//! by the table of the entities when it moved since (a change of structure elsewhere in its
-//! archetype); it is never wrong, only slower until the tree is built again.
+//! by the table of the entities when it moved since; it is never wrong, only slower until the
+//! tree is built again (amendment 27 point 12: `ecs-L7c` follows the moves).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::MemoryAccount;
-use t3dd_collections::FastMap;
+use t3dd_collections::{BitSet, FastMap};
 
 use crate::entity::EntityHandle;
 use crate::registry::ArchetypeId;
 use crate::resource::{Resource, ResourceDecl};
 use crate::settings::SpatialRules;
+use crate::spatial::placement::GlobalPlacement;
+use crate::spatial::propagate::StepWork;
 use crate::storage::Row;
 
 /// Fixed (structure): the rank of the parent of the root of a segment, which has none.
 pub(crate) const NO_PARENT: u32 = u32::MAX;
+
+/// Fixed (structure): the dead nodes per live node of a block past which the block is
+/// compacted: at one for one, a compaction moves at most as many nodes as died since the last,
+/// so its cost stays amortised, as the growth of a vector by doubling.
+const DEAD_PER_LIVE: usize = 1;
 
 /// The name of the memory account of the table of the hierarchy (docs/design/ecs.md §6.2).
 pub const HIERARCHY_ACCOUNT: &str = "ecs.hierarchy";
@@ -33,6 +48,10 @@ pub(crate) struct TreeNode {
     pub(crate) entity: EntityHandle,
     /// The rank of its parent in the segment; `NO_PARENT` for the root.
     pub(crate) parent: u32,
+    /// The rank past its subtree: its subtree is the ranks from its own to this one.
+    pub(crate) end: u32,
+    /// The number of its tree.
+    pub(crate) tree: u32,
     /// Its archetype when the tree was last built.
     pub(crate) archetype: ArchetypeId,
     /// Its row in that archetype then.
@@ -42,34 +61,49 @@ pub(crate) struct TreeNode {
 /// One tree: its segment of nodes and when it was last built.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Tree {
-    /// The first node of its segment.
+    /// The block of its segment.
+    pub(crate) block: u32,
+    /// The first node of its segment in the block.
     pub(crate) start: u32,
     /// The nodes of its segment; 0 for a tree retired, whose number waits to be taken again.
     pub(crate) len: u32,
     /// The version of the world it was last built at: the propagation computes it again
     /// whole when that is after its last run.
     pub(crate) built_at: u64,
-    /// The depth of its deepest node.
-    pub(crate) depth: u16,
 }
 
-impl Tree {
-    /// The range of its segment in the nodes of the table.
-    pub(crate) fn range(&self) -> core::ops::Range<usize> {
-        let start = usize::try_from(self.start).unwrap_or(usize::MAX);
-        start..start.saturating_add(usize::try_from(self.len).unwrap_or(usize::MAX))
+/// A block of the table: whole segments, its room fixed when it is made.
+#[derive(Debug)]
+pub(crate) struct TableBlock {
+    /// The nodes of its segments, back to back; those of retired trees wait to be compacted.
+    pub(crate) nodes: Vec<TreeNode>,
+    /// The bit of its first node in the set of the dirty nodes of the propagation: the room
+    /// of the blocks before it.
+    pub(crate) first_bit: usize,
+    /// Its nodes of retired trees.
+    dead: usize,
+}
+
+impl TableBlock {
+    /// The room of the block, in nodes.
+    pub(crate) fn room(&self) -> usize {
+        self.nodes.capacity()
     }
 }
 
-/// The cost of one node by each form of the propagation, calibrated at start on the machine
-/// where the world runs (`calibrate_propagation`), in nanoseconds.
+/// The cost of one node by each form of the propagation, calibrated on the machine where the
+/// world runs (`calibrate_propagation`), with what the choice needs of the scheduler.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PropagationCosts {
-    /// A node by dirty trees: a linear read of the table, a read of `Placement` and a write
-    /// of `GlobalPlacement` at random, the parent read in the work table.
+    /// A node in series, by dirty subtrees, in nanoseconds.
     pub dirty_trees_ns: f64,
-    /// A node by levels: a linear read and write of the columns, one read of the parent.
+    /// A node by depths, in nanoseconds.
     pub levels_ns: f64,
+    /// The frame workers the passes by depths are shared among.
+    pub workers: u32,
+    /// The cost of waking the workers for one pass, in nanoseconds: the wake the scheduler
+    /// calibrates (docs/design/ordonnanceur.md §3.9).
+    pub wake_ns: f64,
 }
 
 /// What the propagation and the table counted since the world was made: what a step pays,
@@ -80,11 +114,17 @@ pub struct HierarchyStatus {
     pub trees: u32,
     /// The nodes of the trees: the entities attached, and the roots that have a child.
     pub nodes: u32,
+    /// The depth of the deepest node.
+    pub depth: u16,
+    /// The blocks of the table.
+    pub blocks: u32,
+    /// The applications of changes of structure the keeper built trees again for.
+    pub applications: u64,
     /// The runs of the propagation that found something to compute.
     pub runs: u64,
-    /// Those of them that went by dirty trees.
+    /// Those of them whose trees went in series.
     pub dirty_tree_runs: u64,
-    /// Those of them that went by levels.
+    /// Those of them whose trees went by depths.
     pub level_runs: u64,
     /// The nodes of trees computed.
     pub nodes_computed: u64,
@@ -92,24 +132,24 @@ pub struct HierarchyStatus {
     pub lone_computed: u64,
     /// The rows of `GlobalPlacement` written: those whose value changed.
     pub rows_written: u64,
+    /// The rows the plans read to mark the dirty subtrees.
+    pub rows_marked: u64,
+    /// The passes by depths played.
+    pub depth_passes: u64,
     /// The links to a parent refused: a cycle, an entity that is not live, or itself.
     pub links_refused: u64,
-    /// The rows of `ParentLink` written in place, without a change of structure: the link
-    /// keeps the parent the table knows; a change of parent is made by taking the link off and
-    /// giving it again (`World::set_parent_now`).
-    pub links_written_in_place: u64,
 }
 
-/// The counters of the propagation: written by its one task while the table is read in shared
+/// The counters of the propagation: written once per task while the table is read in shared
 /// mode, so atomics, without a lock, and never a write of the resource (which would wake the
 /// propagation itself again).
 #[derive(Debug, Default)]
 pub(crate) struct PropagationCounters {
     /// The runs that found something to compute.
     pub(crate) runs: AtomicU64,
-    /// Those that went by dirty trees.
+    /// Those whose trees went in series.
     pub(crate) dirty_tree_runs: AtomicU64,
-    /// Those that went by levels.
+    /// Those whose trees went by depths.
     pub(crate) level_runs: AtomicU64,
     /// The nodes of trees computed.
     pub(crate) nodes_computed: AtomicU64,
@@ -117,8 +157,10 @@ pub(crate) struct PropagationCounters {
     pub(crate) lone_computed: AtomicU64,
     /// The rows of `GlobalPlacement` written.
     pub(crate) rows_written: AtomicU64,
-    /// The rows of `ParentLink` found written in place.
-    pub(crate) links_written_in_place: AtomicU64,
+    /// The rows the plans read to mark the dirty subtrees.
+    pub(crate) rows_marked: AtomicU64,
+    /// The passes by depths played.
+    pub(crate) depth_passes: AtomicU64,
 }
 
 impl PropagationCounters {
@@ -134,35 +176,51 @@ impl PropagationCounters {
 /// `World::keep_hierarchy` with the observer that keeps it.
 #[derive(Debug)]
 pub struct HierarchyTable {
-    /// The segments of the trees, back to back; the segments of trees retired wait for the
-    /// next compaction.
-    pub(crate) nodes: Vec<TreeNode>,
-    /// The tree of each node of `nodes`.
-    pub(crate) node_tree: Vec<u32>,
+    /// The blocks of the segments.
+    pub(crate) blocks: Vec<TableBlock>,
     /// The trees, by number; a retired one has no node.
     pub(crate) trees: Vec<Tree>,
     /// The numbers of the trees retired, to take again.
     free_trees: Vec<u32>,
-    /// The node of each entity of a tree, by the index of the entity.
-    slots: FastMap<u32, u32>,
-    /// The nodes of `nodes` that belong to no tree any more.
-    garbage: usize,
+    /// The tree and the rank of each entity of a tree, by the index of the entity: the keeper's
+    /// alone, to find the tree of an entity destroyed; never read in a step.
+    slots: FastMap<u32, (u32, u32)>,
+    /// The nodes a block holds when its trees are small: `ecs.chunk.target_bytes` over the
+    /// bytes of a node.
+    nodes_per_block: usize,
+    /// The room of all the blocks, in nodes: the bits of the set of the dirty nodes.
+    bits: usize,
+    /// The nodes of the live trees, by depth.
+    depth_counts: Vec<u32>,
     /// The nodes of the live trees.
     live_nodes: usize,
     /// The live trees.
     live_trees: usize,
+    /// The nodes of the biggest live tree.
+    biggest: usize,
     /// The latest version a tree was built at.
     pub(crate) built_at: u64,
-    /// The costs of a node by each form, once calibrated; until then, the propagation goes by
-    /// dirty trees, which computes only what changed.
+    /// The costs of a node by each form, once calibrated; until then, the propagation goes in
+    /// series, which computes only what changed.
     pub(crate) costs: Option<PropagationCosts>,
     /// The rules of `ecs.spatial.*` the propagation reads, applied by
     /// `World::apply_spatial_rules`.
     pub(crate) rules: SpatialRules,
+    /// The place among its siblings asked for the next attachment of an entity
+    /// (`World::set_parent_now`).
+    pub(crate) placing: Option<(EntityHandle, crate::spatial::links::ChildPlace)>,
     /// The links to a parent refused.
     pub(crate) links_refused: u64,
+    /// The applications the keeper built trees again for.
+    pub(crate) applications: u64,
     /// What the propagation counted.
     pub(crate) counters: PropagationCounters,
+    /// The decision of the step: written by the plan of the propagation, read by its tasks.
+    pub(crate) step: AtomicRefCell<StepWork>,
+    /// The global placements of the subtree the task in series computes.
+    pub(crate) segment: AtomicRefCell<Vec<GlobalPlacement>>,
+    /// The depths of the nodes of a segment, while a tree is retired.
+    depths: Vec<u16>,
     /// The account of the memory of the table.
     account: MemoryAccount,
     /// The bytes the account holds for the table now.
@@ -181,183 +239,252 @@ impl Resource for HierarchyTable {
 }
 
 impl HierarchyTable {
-    /// An empty table, its memory counted in `account`.
-    pub(crate) fn new(account: MemoryAccount) -> Self {
+    /// An empty table, its blocks of `block_bytes` bytes, its memory counted in `account`.
+    pub(crate) fn new(block_bytes: usize, account: MemoryAccount) -> Self {
         Self {
-            nodes: Vec::new(),
-            node_tree: Vec::new(),
+            blocks: Vec::new(),
             trees: Vec::new(),
             free_trees: Vec::new(),
             slots: FastMap::default(),
-            garbage: 0,
+            nodes_per_block: (block_bytes / size_of::<TreeNode>()).max(1),
+            bits: 0,
+            depth_counts: Vec::new(),
             live_nodes: 0,
             live_trees: 0,
+            biggest: 0,
             built_at: 0,
             costs: None,
             rules: SpatialRules::default(),
+            placing: None,
             links_refused: 0,
+            applications: 0,
             counters: PropagationCounters::default(),
+            step: AtomicRefCell::new(StepWork::default()),
+            segment: AtomicRefCell::new(Vec::new()),
+            depths: Vec::new(),
             account,
             counted: 0,
         }
     }
 
-    /// The node of `entity`, if it is in a tree: its rank in `nodes`.
-    pub(crate) fn node_of(&self, entity: EntityHandle) -> Option<usize> {
-        let node = *self.slots.get(&entity.raw().index())?;
-        let at = usize::try_from(node).ok()?;
-        (self.nodes.get(at)?.entity == entity).then_some(at)
+    /// The tree and the rank of `entity`, if it is in a tree: the keeper's lookup.
+    pub(crate) fn slot_of(&self, entity: EntityHandle) -> Option<(u32, u32)> {
+        let &(tree, rank) = self.slots.get(&entity.raw().index())?;
+        (self.node(tree, rank)?.entity == entity).then_some((tree, rank))
     }
 
-    /// The tree of the node `node` and its rank in the segment.
-    pub(crate) fn tree_of_node(&self, node: usize) -> Option<(u32, u32)> {
-        let tree = *self.node_tree.get(node)?;
-        let start = self.trees.get(usize::try_from(tree).ok()?)?.start;
-        let rank = u32::try_from(node).ok()?.checked_sub(start)?;
-        Some((tree, rank))
+    /// The tree `tree`.
+    pub(crate) fn tree(&self, tree: u32) -> Option<&Tree> {
+        self.trees.get(index(tree))
     }
 
     /// The segment of the tree `tree`.
     pub(crate) fn segment(&self, tree: u32) -> &[TreeNode] {
-        usize::try_from(tree)
-            .ok()
-            .and_then(|tree| self.trees.get(tree))
-            .and_then(|tree| self.nodes.get(tree.range()))
+        self.tree(tree)
+            .filter(|tree| tree.len > 0)
+            .and_then(|tree| {
+                let start = index(tree.start);
+                self.blocks
+                    .get(index(tree.block))?
+                    .nodes
+                    .get(start..start.saturating_add(index(tree.len)))
+            })
             .unwrap_or_default()
+    }
+
+    /// The node of rank `rank` of the tree `tree`.
+    pub(crate) fn node(&self, tree: u32, rank: u32) -> Option<&TreeNode> {
+        self.segment(tree).get(index(rank))
+    }
+
+    /// The bit of the node of rank `rank` of the tree `tree` in the set of the dirty nodes.
+    pub(crate) fn bit_of(&self, tree: u32, rank: u32) -> Option<usize> {
+        let tree = self
+            .tree(tree)
+            .filter(|tree| tree.len > 0 && rank < tree.len)?;
+        let block = self.blocks.get(index(tree.block))?;
+        Some(
+            block
+                .first_bit
+                .saturating_add(index(tree.start))
+                .saturating_add(index(rank)),
+        )
     }
 
     /// Retires the tree `tree`: its entities leave the table, its number waits to be taken
-    /// again, its segment to be compacted.
+    /// again, its block is compacted when its dead nodes outnumber its live ones.
     pub(crate) fn retire(&mut self, tree: u32) {
-        let Some(slot) = usize::try_from(tree)
-            .ok()
-            .and_then(|at| self.trees.get_mut(at))
-        else {
+        let Some(&found) = self.tree(tree) else {
             return;
         };
-        if slot.len == 0 {
+        if found.len == 0 {
             return;
         }
-        let range = slot.range();
-        slot.len = 0;
-        for (rank, node) in self
-            .nodes
-            .get(range.clone())
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-        {
-            let index = node.entity.raw().index();
-            let at = u32::try_from(range.start.saturating_add(rank)).unwrap_or(u32::MAX);
-            if self.slots.get(&index) == Some(&at) {
-                self.slots.remove(&index);
+        let segment_len = index(found.len);
+        self.depths.clear();
+        let Self {
+            blocks,
+            slots,
+            depths,
+            ..
+        } = self;
+        let start = index(found.start);
+        let segment = blocks
+            .get(index(found.block))
+            .and_then(|block| block.nodes.get(start..start.saturating_add(segment_len)))
+            .unwrap_or_default();
+        for (rank, node) in segment.iter().enumerate() {
+            let depth = match depths.get(index(node.parent)) {
+                Some(&parent) if node.parent != NO_PARENT => parent.saturating_add(1),
+                _ => 0,
+            };
+            depths.push(depth);
+            let index_of_entity = node.entity.raw().index();
+            let at = u32::try_from(rank).unwrap_or(u32::MAX);
+            if slots.get(&index_of_entity) == Some(&(tree, at)) {
+                slots.remove(&index_of_entity);
             }
         }
-        self.garbage = self.garbage.saturating_add(range.len());
-        self.live_nodes = self.live_nodes.saturating_sub(range.len());
+        for &depth in &self.depths {
+            if let Some(count) = self.depth_counts.get_mut(usize::from(depth)) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        if let Some(slot) = self.trees.get_mut(index(tree)) {
+            slot.len = 0;
+        }
+        self.live_nodes = self.live_nodes.saturating_sub(segment_len);
         self.live_trees = self.live_trees.saturating_sub(1);
         self.free_trees.push(tree);
+        if let Some(block) = self.blocks.get_mut(index(found.block)) {
+            block.dead = block.dead.saturating_add(segment_len);
+        }
+        self.compact_if_sparse(found.block);
     }
 
-    /// Adds a tree of the segment `segment`, built at `version`, `depth` deep.
-    pub(crate) fn add_tree(&mut self, segment: &[TreeNode], depth: u16, version: u64) {
-        let (Ok(start), Ok(len)) = (
-            u32::try_from(self.nodes.len()),
-            u32::try_from(segment.len()),
-        ) else {
+    /// A number for a new tree: one retired, or a new one.
+    pub(crate) fn take_tree_number(&mut self) -> u32 {
+        if let Some(number) = self.free_trees.pop() {
+            return number;
+        }
+        let number = u32::try_from(self.trees.len()).unwrap_or(u32::MAX);
+        self.trees.push(Tree {
+            block: 0,
+            start: 0,
+            len: 0,
+            built_at: 0,
+        });
+        number
+    }
+
+    /// Places the tree of number `number` (taken by `take_tree_number`), of the segment
+    /// `segment` whose nodes have the depths `depths`, built at `version`.
+    pub(crate) fn add_tree(
+        &mut self,
+        number: u32,
+        segment: &[TreeNode],
+        depths: &[u16],
+        version: u64,
+    ) {
+        let len = segment.len();
+        let block = self.block_for(len);
+        let Some(target) = self.blocks.get_mut(block) else {
             return;
         };
-        let tree = Tree {
-            start,
-            len,
-            built_at: version,
-            depth,
-        };
-        let number = match self.free_trees.pop() {
-            Some(number) => {
-                if let Some(slot) = usize::try_from(number)
-                    .ok()
-                    .and_then(|at| self.trees.get_mut(at))
-                {
-                    *slot = tree;
-                }
-                number
-            }
-            None => {
-                let Ok(number) = u32::try_from(self.trees.len()) else {
-                    return;
-                };
-                self.trees.push(tree);
-                number
-            }
-        };
-        for (rank, node) in segment.iter().enumerate() {
-            let at = start.saturating_add(u32::try_from(rank).unwrap_or(u32::MAX));
-            self.slots.insert(node.entity.raw().index(), at);
+        let start = target.nodes.len();
+        target.nodes.extend_from_slice(segment);
+        for node in target.nodes.iter_mut().skip(start) {
+            node.tree = number;
         }
-        self.nodes.extend_from_slice(segment);
-        self.node_tree
-            .extend(core::iter::repeat_n(number, segment.len()));
-        self.live_nodes = self.live_nodes.saturating_add(segment.len());
+        for (rank, node) in segment.iter().enumerate() {
+            let rank = u32::try_from(rank).unwrap_or(u32::MAX);
+            self.slots.insert(node.entity.raw().index(), (number, rank));
+        }
+        for &depth in depths {
+            let depth = usize::from(depth);
+            if self.depth_counts.len() <= depth {
+                self.depth_counts.resize(depth.saturating_add(1), 0);
+            }
+            if let Some(count) = self.depth_counts.get_mut(depth) {
+                *count = count.saturating_add(1);
+            }
+        }
+        if let Some(slot) = self.trees.get_mut(index(number)) {
+            *slot = Tree {
+                block: u32::try_from(block).unwrap_or(u32::MAX),
+                start: u32::try_from(start).unwrap_or(u32::MAX),
+                len: u32::try_from(len).unwrap_or(u32::MAX),
+                built_at: version,
+            };
+        }
+        self.live_nodes = self.live_nodes.saturating_add(len);
         self.live_trees = self.live_trees.saturating_add(1);
+        self.biggest = self.biggest.max(len);
         self.built_at = self.built_at.max(version);
     }
 
-    /// Compacts the segments when the nodes of retired trees outnumber those of the live
-    /// ones: the live segments slide down in their order, without allocation.
-    pub(crate) fn compact_if_sparse(&mut self) {
-        if self.garbage <= self.live_nodes {
-            self.recount();
+    /// The block a segment of `len` nodes goes in: the last one when it has the room, else a
+    /// new one, of the room of a block, or of the segment when it is bigger.
+    fn block_for(&mut self, len: usize) -> usize {
+        if let Some(last) = self.blocks.last()
+            && last.room().saturating_sub(last.nodes.len()) >= len
+        {
+            return self.blocks.len().saturating_sub(1);
+        }
+        let room = len.max(self.nodes_per_block);
+        self.blocks.push(TableBlock {
+            nodes: Vec::with_capacity(room),
+            first_bit: self.bits,
+            dead: 0,
+        });
+        self.bits = self.bits.saturating_add(room);
+        self.recount();
+        self.blocks.len().saturating_sub(1)
+    }
+
+    /// Compacts the block `block` when its dead nodes outnumber its live ones
+    /// (`DEAD_PER_LIVE`): its live segments slide down in their order, within its room.
+    fn compact_if_sparse(&mut self, block: u32) {
+        let Some(found) = self.blocks.get_mut(index(block)) else {
+            return;
+        };
+        let live = found.nodes.len().saturating_sub(found.dead);
+        if found.dead <= live.saturating_mul(DEAD_PER_LIVE) {
             return;
         }
-        // One walk in the order of the nodes: a node is kept when it lies in the segment of its
-        // live tree (a number taken again marks the nodes of the retired tree as garbage, out
-        // of the new segment), and slides down; the segments keep their order.
+        let trees = &mut self.trees;
         let mut to = 0_usize;
-        for from in 0..self.nodes.len() {
-            let tree = self.node_tree.get(from).copied().unwrap_or(u32::MAX);
-            let kept = usize::try_from(tree)
-                .ok()
-                .and_then(|tree| self.trees.get(tree))
-                .is_some_and(|tree| tree.len > 0 && tree.range().contains(&from));
-            if !kept {
-                continue;
+        // The segment being slid: its nodes run to this rank of the block as it was.
+        let mut sliding_until = 0_usize;
+        for from in 0..found.nodes.len() {
+            let Some(&node) = found.nodes.get(from) else {
+                break;
+            };
+            if from >= sliding_until {
+                // The first node of a live segment of this block, or a dead node.
+                let Some(tree) = trees.get_mut(index(node.tree)) else {
+                    continue;
+                };
+                if tree.len == 0 || tree.block != block || index(tree.start) != from {
+                    continue;
+                }
+                sliding_until = from.saturating_add(index(tree.len));
+                tree.start = u32::try_from(to).unwrap_or(u32::MAX);
             }
             if from != to {
-                self.nodes.swap(from, to);
-                self.node_tree.swap(from, to);
+                found.nodes.swap(from, to);
             }
             to = to.saturating_add(1);
         }
-        self.nodes.truncate(to);
-        self.node_tree.truncate(to);
-        // Each segment starts where the first of its nodes now is; the slots follow.
-        let mut previous = None;
-        for (at, (&tree, node)) in self.node_tree.iter().zip(&self.nodes).enumerate() {
-            let Ok(node_at) = u32::try_from(at) else {
-                break;
-            };
-            if previous != Some(tree)
-                && let Some(slot) = usize::try_from(tree)
-                    .ok()
-                    .and_then(|tree| self.trees.get_mut(tree))
-            {
-                slot.start = node_at;
-            }
-            previous = Some(tree);
-            self.slots.insert(node.entity.raw().index(), node_at);
-        }
-        self.garbage = 0;
-        self.recount();
+        found.nodes.truncate(to);
+        found.dead = 0;
     }
 
     /// Brings the memory account up to the room of the table.
     fn recount(&mut self) {
         let room = self
-            .nodes
-            .capacity()
+            .bits
             .saturating_mul(size_of::<TreeNode>())
-            .saturating_add(self.node_tree.capacity().saturating_mul(size_of::<u32>()))
             .saturating_add(self.trees.capacity().saturating_mul(size_of::<Tree>()));
         if room == self.counted {
             return;
@@ -371,6 +498,41 @@ impl HierarchyTable {
         self.counted = room;
     }
 
+    /// Makes the room of the work of the propagation, out of a step: the set of the dirty
+    /// nodes for every node the blocks can hold, the global placements of the biggest tree.
+    pub(crate) fn reserve_work(&mut self) {
+        if let Ok(mut step) = self.step.try_borrow_mut()
+            && step.dirty.capacity() < self.bits
+        {
+            step.dirty = BitSet::with_capacity(self.bits);
+        }
+        if let Ok(mut segment) = self.segment.try_borrow_mut()
+            && segment.capacity() < self.biggest
+        {
+            segment.reserve(self.biggest);
+        }
+    }
+
+    /// The nodes of the live trees.
+    pub(crate) fn node_count(&self) -> usize {
+        self.live_nodes
+    }
+
+    /// Whether the table holds no tree.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.live_trees == 0
+    }
+
+    /// The depth of the deepest node of the live trees, from the counts by depth: no walk of
+    /// the trees.
+    pub(crate) fn depth(&self) -> u16 {
+        self.depth_counts
+            .iter()
+            .rposition(|&count| count > 0)
+            .and_then(|depth| u16::try_from(depth).ok())
+            .unwrap_or(0)
+    }
+
     /// The live trees, by number.
     pub(crate) fn live_trees(&self) -> impl Iterator<Item = (u32, &Tree)> {
         self.trees.iter().enumerate().filter_map(|(number, tree)| {
@@ -380,19 +542,6 @@ impl HierarchyTable {
         })
     }
 
-    /// The nodes of the live trees.
-    pub(crate) fn node_count(&self) -> usize {
-        self.live_nodes
-    }
-
-    /// The depth of the deepest node of the live trees.
-    pub(crate) fn depth(&self) -> u16 {
-        self.live_trees()
-            .map(|(_, tree)| tree.depth)
-            .max()
-            .unwrap_or(0)
-    }
-
     /// What the table and the propagation counted.
     pub(crate) fn status(&self) -> HierarchyStatus {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
@@ -400,16 +549,25 @@ impl HierarchyTable {
         HierarchyStatus {
             trees: u32::try_from(self.live_trees).unwrap_or(u32::MAX),
             nodes: u32::try_from(self.live_nodes).unwrap_or(u32::MAX),
+            depth: self.depth(),
+            blocks: u32::try_from(self.blocks.len()).unwrap_or(u32::MAX),
+            applications: self.applications,
             runs: read(&counters.runs),
             dirty_tree_runs: read(&counters.dirty_tree_runs),
             level_runs: read(&counters.level_runs),
             nodes_computed: read(&counters.nodes_computed),
             lone_computed: read(&counters.lone_computed),
             rows_written: read(&counters.rows_written),
+            rows_marked: read(&counters.rows_marked),
+            depth_passes: read(&counters.depth_passes),
             links_refused: self.links_refused,
-            links_written_in_place: read(&counters.links_written_in_place),
         }
     }
+}
+
+/// A rank or a number as an index.
+pub(crate) fn index(value: u32) -> usize {
+    usize::try_from(value).unwrap_or(usize::MAX)
 }
 
 impl Drop for HierarchyTable {

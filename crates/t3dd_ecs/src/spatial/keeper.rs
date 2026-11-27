@@ -1,22 +1,26 @@
 //! The keeper of the table of the hierarchy: the observer of the structure the module
-//! `spatial` registers with the world (docs/design/ecs.md §3.12, §14). At the end of each
-//! application of changes of structure it reads the records that touch the hierarchy — an
-//! entity created with a `ParentLink`, a link given or taken off, an entity of a tree
+//! `spatial` registers with the world (docs/design/ecs.md §3.12, §14, amendment 27). At the end
+//! of each application of changes of structure it reads the records that touch the hierarchy —
+//! an entity created with a `ParentLink`, a link given or taken off, an entity of a tree
 //! destroyed, a derived type of a tree taken off — and builds the trees they touch again, at a
-//! cost in their size, once: never at each step.
+//! cost in their size, once: never at each step. A world without a tree, none of whose
+//! archetypes ever held a `ParentLink`, leaves an application at once (point 6).
 //!
-//! - **A link given** attaches the entity as the last child of its parent, in the order of the
-//!   records: the order of the children is the order of their attachment.
+//! - **A link given** attaches the entity among the children of its parent at the place asked
+//!   (`World::set_parent_now`), last by default: the order of the children is the order of
+//!   their attachment.
 //! - **A link refused**: a parent that is not live, the entity itself, or one of its own
 //!   descendants (a cycle), or a tree deeper than its depth can say: the link is taken off,
 //!   counted (`links_refused`) and said in the journal.
 //! - **A parent destroyed** detaches its children: each becomes the root of its own subtree,
 //!   its link taken off, its placement unchanged.
-//! - **A tree built again**: the links of its entities (`HierarchyLinks`) written, given to
-//!   those that have none, and `GlobalPlacement` given to those that have none, so that the
-//!   propagation finds every node of a tree in the columns; an entity that leaves every tree
-//!   loses its `HierarchyLinks`, and its global placement becomes its own placement at once
-//!   (its placement did not change: the propagation would not look at it).
+//! - **A tree built again**: its entities get their links (`HierarchyLinks`: siblings, tree,
+//!   rank), their depth (`HierarchyDepth`, the key of their group: a depth changed moves the
+//!   row to its group, by taking the depth off and giving it again until the world changes a
+//!   group at once), and `GlobalPlacement` when they have none; an entity that leaves every
+//!   tree loses its links and its depth, and its global placement becomes its own placement at
+//!   once. The room of the work of the propagation is made here when the table grows, never in
+//!   a step.
 //!
 //! It keeps no key of a type from one call to the next: the keys are read in the types of the
 //! world at each call (docs/design/ecs.md amendment 24 point 10), so that a world whose types
@@ -30,7 +34,10 @@ use crate::entity::world::World;
 use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
-use crate::spatial::placement::{GlobalPlacement, HierarchyLinks, ParentLink, Placement};
+use crate::spatial::links::ChildPlace;
+use crate::spatial::placement::{
+    GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, Placement,
+};
 use crate::spatial::rows::{read_row, write_row};
 use crate::spatial::table::{HierarchyTable, NO_PARENT, TreeNode};
 
@@ -44,6 +51,7 @@ pub(crate) struct SpatialKeys {
     pub(crate) global: ComponentKey,
     pub(crate) parent: ComponentKey,
     pub(crate) links: ComponentKey,
+    pub(crate) depth: ComponentKey,
 }
 
 impl SpatialKeys {
@@ -54,6 +62,7 @@ impl SpatialKeys {
             global: types.key_of::<GlobalPlacement>()?,
             parent: types.key_of::<ParentLink>()?,
             links: types.key_of::<HierarchyLinks>()?,
+            depth: types.key_of::<HierarchyDepth>()?,
         })
     }
 }
@@ -69,6 +78,15 @@ enum Ask {
     Gone,
     /// A derived type of a node of a tree was taken off: its tree is built again.
     Repair,
+}
+
+/// A place among the children of a parent, by the nodes of the forest.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Place {
+    First,
+    Last,
+    Before(u32),
+    After(u32),
 }
 
 /// The trees an application touches, loaded in links that can be cut and tied: one node per
@@ -124,10 +142,7 @@ impl Forest {
         if let Some(node) = self.find(entity) {
             return node;
         }
-        let Some((tree, _)) = table
-            .node_of(entity)
-            .and_then(|node| table.tree_of_node(node))
-        else {
+        let Some((tree, _)) = table.slot_of(entity) else {
             return self.push(entity);
         };
         loaded.push(tree);
@@ -135,24 +150,44 @@ impl Forest {
         for node in table.segment(tree) {
             let made = self.push(node.entity);
             if node.parent != NO_PARENT {
-                self.tie(made, base.saturating_add(node.parent));
+                self.tie_at(made, base.saturating_add(node.parent), Place::Last);
             }
         }
         self.find(entity).unwrap_or(NONE)
     }
 
-    /// Ties `node` as the last child of `parent`.
-    fn tie(&mut self, node: u32, parent: u32) {
-        let last = get(&self.last, parent);
+    /// Ties `node` under `parent` at `place`: first, last, or beside a child of `parent`;
+    /// last when the sibling named is not one.
+    fn tie_at(&mut self, node: u32, parent: u32, place: Place) {
+        let beside = |sibling: u32| {
+            (sibling != NONE && sibling != node && get(&self.parent, sibling) == parent)
+                .then_some(sibling)
+        };
+        let (previous, next) = match place {
+            Place::First => (NONE, get(&self.first, parent)),
+            Place::Before(sibling) => match beside(sibling) {
+                Some(sibling) => (get(&self.previous, sibling), sibling),
+                None => (get(&self.last, parent), NONE),
+            },
+            Place::After(sibling) => match beside(sibling) {
+                Some(sibling) => (sibling, get(&self.next, sibling)),
+                None => (get(&self.last, parent), NONE),
+            },
+            Place::Last => (get(&self.last, parent), NONE),
+        };
         set(&mut self.parent, node, parent);
-        set(&mut self.previous, node, last);
-        set(&mut self.next, node, NONE);
-        if last == NONE {
+        set(&mut self.previous, node, previous);
+        set(&mut self.next, node, next);
+        if previous == NONE {
             set(&mut self.first, parent, node);
         } else {
-            set(&mut self.next, last, node);
+            set(&mut self.next, previous, node);
         }
-        set(&mut self.last, parent, node);
+        if next == NONE {
+            set(&mut self.last, parent, node);
+        } else {
+            set(&mut self.previous, next, node);
+        }
     }
 
     /// Cuts `node` from its parent: it becomes a root.
@@ -241,12 +276,20 @@ fn set(links: &mut [u32], node: u32, value: u32) {
     }
 }
 
+/// The flag `node` of `flags`.
+fn get_bool(flags: &[bool], node: u32) -> bool {
+    flags.get(at(node)).copied().unwrap_or(false)
+}
+
 /// One node of a tree built again: its place in the walk, and its links to write.
 #[derive(Clone, Copy, Debug)]
 struct Built {
     entity: EntityHandle,
     parent: u32,
-    links: HierarchyLinks,
+    end: u32,
+    depth: u16,
+    first_child: Option<EntityHandle>,
+    siblings: (Option<EntityHandle>, Option<EntityHandle>),
 }
 
 /// The observer that keeps the table of the hierarchy. Its lists keep their room from one
@@ -261,13 +304,23 @@ pub(crate) struct HierarchyKeeper {
     unlink: Vec<EntityHandle>,
     /// The nodes of the trees built again, tree after tree, and where each tree ends.
     built: Vec<Built>,
-    trees: Vec<(usize, u16)>,
+    trees: Vec<usize>,
+    /// The numbers of the trees built again, in their order.
+    numbers: Vec<u32>,
     /// The rank of each node of the forest in the walk of its tree.
     rank: Vec<u32>,
     /// The entities that leave every tree.
     leaving: Vec<EntityHandle>,
-    /// The nodes of the trees built again with their places, to give the table.
+    /// The nodes of the trees built again with their places, to give the table, and their
+    /// depths.
     placed: Vec<TreeNode>,
+    depths: Vec<u16>,
+    /// The place asked for the next attachment of an entity.
+    placing: Option<(EntityHandle, ChildPlace)>,
+    /// The archetypes of the world already looked at for a `ParentLink`.
+    archetypes_seen: usize,
+    /// Whether an archetype of the world ever held a `ParentLink`.
+    linked: bool,
 }
 
 impl StructureObserver for HierarchyKeeper {
@@ -284,12 +337,26 @@ impl StructureObserver for HierarchyKeeper {
 }
 
 impl HierarchyKeeper {
+    /// Whether the application can touch no tree: no tree in the table, and no archetype of
+    /// the world ever held a `ParentLink`. Only the archetypes made since the last call are
+    /// looked at.
+    fn nothing_to_keep(&mut self, world: &World, keys: SpatialKeys) -> Result<bool, EcsError> {
+        if !self.linked {
+            let archetypes = world.cells.archetypes()?;
+            for (_, archetype) in archetypes.iter().skip(self.archetypes_seen) {
+                self.linked |= archetype.has(keys.parent);
+            }
+            self.archetypes_seen = archetypes.len();
+        }
+        Ok(!self.linked && world.resource::<HierarchyTable>()?.is_empty())
+    }
+
     /// Follows the records of one application.
     fn keep(&mut self, world: &mut World, records: &[StructureRecord]) -> Result<(), EcsError> {
         let Some(keys) = SpatialKeys::of(world.types()) else {
             return Ok(());
         };
-        if !self.gather(world, records, keys)? {
+        if self.nothing_to_keep(world, keys)? || !self.gather(world, records, keys)? {
             return Ok(());
         }
         self.forest.clear();
@@ -298,10 +365,11 @@ impl HierarchyKeeper {
         let mut refused = 0_u64;
         {
             let table = world.resource::<HierarchyTable>()?;
+            self.placing = table.placing;
             for &(ask, entity) in &self.asks {
                 match ask {
                     Ask::Gone | Ask::Detach | Ask::Repair => {
-                        if table.node_of(entity).is_some() {
+                        if table.slot_of(entity).is_some() {
                             self.forest.load(entity, &table, &mut self.loaded);
                         }
                     }
@@ -355,9 +423,24 @@ impl HierarchyKeeper {
             }
         }
         self.walk_trees();
+        // The trees touched leave the table, and the new ones take their numbers, before the
+        // links that name them are written.
+        let version = world.version;
+        {
+            let mut table = world.resource_mut::<HierarchyTable>()?;
+            for &tree in &self.loaded {
+                table.retire(tree);
+            }
+            self.numbers.clear();
+            for _ in &self.trees {
+                let number = table.take_tree_number();
+                self.numbers.push(number);
+            }
+        }
         self.write(world, keys)?;
         // The places are read once every change of structure of the application is made.
         self.placed.clear();
+        self.depths.clear();
         {
             let entities = world.cells.entities()?;
             for built in &self.built {
@@ -365,27 +448,28 @@ impl HierarchyKeeper {
                 self.placed.push(TreeNode {
                     entity: built.entity,
                     parent: built.parent,
+                    end: built.end,
+                    tree: NONE,
                     archetype: location.archetype,
                     row: location.row,
                 });
+                self.depths.push(built.depth);
             }
         }
-        let version = world.version;
         let mut table = world.resource_mut::<HierarchyTable>()?;
-        for &tree in &self.loaded {
-            table.retire(tree);
-        }
         let mut start = 0_usize;
-        for &(end, depth) in &self.trees {
+        for (&end, &number) in self.trees.iter().zip(&self.numbers) {
             table.add_tree(
+                number,
                 self.placed.get(start..end).unwrap_or_default(),
-                depth,
+                self.depths.get(start..end).unwrap_or_default(),
                 version,
             );
             start = end;
         }
         table.links_refused = table.links_refused.saturating_add(refused);
-        table.compact_if_sparse();
+        table.applications = table.applications.saturating_add(1);
+        table.reserve_work();
         if refused > 0 {
             t3dd_journal::journal!(
                 warn,
@@ -397,7 +481,10 @@ impl HierarchyKeeper {
         Ok(())
     }
 
-    /// Reads in `records` what touches the hierarchy, into `asks`; whether anything does.
+    /// Reads in `records` what touches the hierarchy, into `asks`; whether anything does. A
+    /// record `Replace` of a `ParentLink` (docs/design/ecs.md amendment 27 point 11, written by
+    /// `ecs-L7b`) is to be read as a link given, `Ask::Attach`, beside `Add`, once the world
+    /// writes that sort of record: it does not yet.
     fn gather(
         &mut self,
         world: &World,
@@ -416,12 +503,12 @@ impl HierarchyKeeper {
                 (StructureKind::Add, Some(key)) if key == keys.parent => Some(Ask::Attach),
                 (StructureKind::Remove, Some(key)) if key == keys.parent => Some(Ask::Detach),
                 (StructureKind::Remove, Some(key))
-                    if (key == keys.global || key == keys.links)
-                        && table.node_of(entity).is_some() =>
+                    if (key == keys.global || key == keys.links || key == keys.depth)
+                        && table.slot_of(entity).is_some() =>
                 {
                     Some(Ask::Repair)
                 }
-                (StructureKind::Destroy, _) if table.node_of(entity).is_some() => Some(Ask::Gone),
+                (StructureKind::Destroy, _) if table.slot_of(entity).is_some() => Some(Ask::Gone),
                 _ => None,
             };
             if let Some(ask) = ask {
@@ -452,9 +539,10 @@ impl HierarchyKeeper {
         }
     }
 
-    /// Attaches `node` under the parent its link names; false when the link is refused: a
-    /// parent that is not live, itself, one of its descendants, or a depth past what a node
-    /// can say. An entity without a link any more has nothing to attach.
+    /// Attaches `node` under the parent its link names, at the place asked for it; false when
+    /// the link is refused: a parent that is not live, itself, one of its descendants, or a
+    /// depth past what a node can say. An entity without a link any more has nothing to
+    /// attach.
     fn attach(
         &mut self,
         world: &World,
@@ -476,7 +564,11 @@ impl HierarchyKeeper {
         if get_bool(&self.forest.gone, parent) || !world.contains(link.parent) {
             return false;
         }
-        if get(&self.forest.parent, node) == parent {
+        let asked = self
+            .placing
+            .filter(|&(placed, _)| placed == entity)
+            .map(|(_, place)| place);
+        if get(&self.forest.parent, node) == parent && asked.is_none() {
             return true;
         }
         let (cycle, depth) = self.forest.ancestry(parent, node);
@@ -489,8 +581,16 @@ impl HierarchyKeeper {
         if deepest > u32::from(u16::MAX) {
             return false;
         }
+        let forest = &self.forest;
+        let sibling = |other: EntityHandle| forest.find(other).unwrap_or(NONE);
+        let place = match asked {
+            None | Some(ChildPlace::Last) => Place::Last,
+            Some(ChildPlace::First) => Place::First,
+            Some(ChildPlace::Before(other)) => Place::Before(sibling(other)),
+            Some(ChildPlace::After(other)) => Place::After(sibling(other)),
+        };
         self.forest.cut(node);
-        self.forest.tie(node, parent);
+        self.forest.tie_at(node, parent, place);
         // A child of a parent destroyed earlier in the application, attached again: its new
         // link stays.
         self.unlink.retain(|&kept| kept != entity);
@@ -498,7 +598,8 @@ impl HierarchyKeeper {
     }
 
     /// Walks each tree of the forest from its root, parents before children, into `built` and
-    /// `trees`; the nodes alone, without a parent nor a child, into `leaving`.
+    /// `trees`, the rank past the subtree of each node with it; the nodes alone, without a
+    /// parent nor a child, into `leaving`.
     fn walk_trees(&mut self) {
         self.built.clear();
         self.trees.clear();
@@ -506,6 +607,7 @@ impl HierarchyKeeper {
         let forest = &self.forest;
         self.rank.clear();
         self.rank.resize(forest.entity.len(), NONE);
+        let entity_of = |node: u32| forest.entity.get(at(node)).copied();
         for root in 0..forest.entity.len() {
             let Ok(root) = u32::try_from(root) else {
                 break;
@@ -514,43 +616,36 @@ impl HierarchyKeeper {
                 continue;
             }
             if get(&forest.first, root) == NONE {
-                if let Some(&entity) = forest.entity.get(at(root)) {
+                if let Some(entity) = entity_of(root) {
                     self.leaving.push(entity);
                 }
                 continue;
             }
             let start = self.built.len();
-            let mut deepest = 0_u16;
             let mut node = root;
             let mut depth = 0_u16;
             loop {
                 let rank = u32::try_from(self.built.len().saturating_sub(start)).unwrap_or(NONE);
                 set(&mut self.rank, node, rank);
-                let up = get(&forest.parent, node);
-                let entity_of = |node: u32| forest.entity.get(at(node)).copied();
+                let (parent, siblings) = if node == root {
+                    (NO_PARENT, (None, None))
+                } else {
+                    (
+                        get(&self.rank, get(&forest.parent, node)),
+                        (
+                            entity_of(get(&forest.previous, node)),
+                            entity_of(get(&forest.next, node)),
+                        ),
+                    )
+                };
                 self.built.push(Built {
                     entity: entity_of(node).unwrap_or(EntityHandle::DANGLING),
-                    parent: if node == root {
-                        NO_PARENT
-                    } else {
-                        get(&self.rank, up)
-                    },
-                    links: HierarchyLinks {
-                        first_child: entity_of(get(&forest.first, node)),
-                        next_sibling: if node == root {
-                            None
-                        } else {
-                            entity_of(get(&forest.next, node))
-                        },
-                        previous_sibling: if node == root {
-                            None
-                        } else {
-                            entity_of(get(&forest.previous, node))
-                        },
-                        depth,
-                    },
+                    parent,
+                    end: rank.saturating_add(1),
+                    depth,
+                    first_child: entity_of(get(&forest.first, node)),
+                    siblings,
                 });
-                deepest = deepest.max(depth);
                 let child = get(&forest.first, node);
                 if child != NONE {
                     node = child;
@@ -559,6 +654,13 @@ impl HierarchyKeeper {
                 }
                 let mut ended = false;
                 loop {
+                    // The subtree of `node` is done: its end is the rank of the next node.
+                    let done =
+                        u32::try_from(self.built.len().saturating_sub(start)).unwrap_or(NONE);
+                    let node_at = start.saturating_add(at(get(&self.rank, node)));
+                    if let Some(built) = self.built.get_mut(node_at) {
+                        built.end = done;
+                    }
                     if node == root {
                         ended = true;
                         break;
@@ -575,13 +677,13 @@ impl HierarchyKeeper {
                     break;
                 }
             }
-            self.trees.push((self.built.len(), deepest));
+            self.trees.push(self.built.len());
         }
     }
 
     /// Writes what the trees built again ask of the world: the links taken off, the links of
-    /// the hierarchy written or given, `GlobalPlacement` given where missing, the links of the
-    /// hierarchy taken from the entities that leave every tree.
+    /// the hierarchy and the depths written or given, `GlobalPlacement` given where missing,
+    /// the links and the depths taken from the entities that leave every tree.
     fn write(&mut self, world: &mut World, keys: SpatialKeys) -> Result<(), EcsError> {
         for &entity in &self.unlink {
             if world.contains(entity) && world.has(entity, keys.parent)? {
@@ -594,6 +696,9 @@ impl HierarchyKeeper {
             }
             if world.has(entity, keys.links)? {
                 world.remove_now(entity, keys.links)?;
+            }
+            if world.has(entity, keys.depth)? {
+                world.remove_now(entity, keys.depth)?;
             }
             // Alone now, its global placement is its own: written here, by the one
             // composition, since its placement did not change and the propagation would not
@@ -609,26 +714,39 @@ impl HierarchyKeeper {
                 )?;
             }
         }
-        for at_built in 0..self.built.len() {
-            let Some(&built) = self.built.get(at_built) else {
-                break;
-            };
-            if !world.contains(built.entity) {
-                continue;
+        let mut start = 0_usize;
+        for (tree_at, &end) in self.trees.iter().enumerate() {
+            let number = self.numbers.get(tree_at).copied().unwrap_or(NONE);
+            for at_built in start..end {
+                let Some(&built) = self.built.get(at_built) else {
+                    break;
+                };
+                if !world.contains(built.entity) {
+                    continue;
+                }
+                if !world.has(built.entity, keys.global)? {
+                    world.insert_now(built.entity, GlobalPlacement::default())?;
+                }
+                let rank = u32::try_from(at_built.saturating_sub(start)).unwrap_or(NONE);
+                let links = HierarchyLinks::new(built.first_child, built.siblings, number, rank);
+                let version = world.version;
+                if !write_row(&world.cells, keys.links, built.entity, links, version)? {
+                    world.insert_now(built.entity, links)?;
+                }
+                let depth = HierarchyDepth::new(built.depth);
+                match read_row::<HierarchyDepth>(&world.cells, keys.depth, built.entity)? {
+                    Some(held) if held == depth => {}
+                    Some(_) => {
+                        // Another group: taken off and given again until the world changes a
+                        // group at once (amendment 27 point 1).
+                        world.remove_now(built.entity, keys.depth)?;
+                        world.insert_now(built.entity, depth)?;
+                    }
+                    None => world.insert_now(built.entity, depth)?,
+                }
             }
-            if !world.has(built.entity, keys.global)? {
-                world.insert_now(built.entity, GlobalPlacement::default())?;
-            }
-            let version = world.version;
-            if !write_row(&world.cells, keys.links, built.entity, built.links, version)? {
-                world.insert_now(built.entity, built.links)?;
-            }
+            start = end;
         }
         Ok(())
     }
-}
-
-/// The flag `node` of `flags`.
-fn get_bool(flags: &[bool], node: u32) -> bool {
-    flags.get(at(node)).copied().unwrap_or(false)
 }
