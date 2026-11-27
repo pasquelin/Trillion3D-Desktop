@@ -28,10 +28,9 @@ use t3dd_mcp::{
 };
 use t3dd_reflect::{NumericRange, Reflected};
 
-/// The servers a test drives: both, with the option `rmcp`; the plan B alone without it.
+// The servers a test drives: both, with the option `rmcp`; the plan B alone without it.
 #[cfg(feature = "rmcp")]
 const BOTH: [Served; 2] = [Served::PlanB, Served::Rmcp];
-/// The servers a test drives: both, with the option `rmcp`; the plan B alone without it.
 #[cfg(not(feature = "rmcp"))]
 const BOTH: [Served; 1] = [Served::PlanB];
 

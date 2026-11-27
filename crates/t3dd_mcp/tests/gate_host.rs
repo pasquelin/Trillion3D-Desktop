@@ -23,6 +23,7 @@ use t3dd_command::{
 use t3dd_mcp::{
     GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads, StdThreads, serve_lines_on,
 };
+use t3dd_reflect::{NumericRange, Reflected};
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -293,17 +294,30 @@ impl Boundary {
 /// test instead of holding it, and a core with it.
 const FACT_WAIT: Duration = Duration::from_secs(30);
 
-/// Looks at `fact` until it holds, the thread yielding between two looks; fails, saying `what`
-/// was waited for, past [`FACT_WAIT`].
+/// The pause between two looks at a fact no event tells: it leaves the core to the threads the
+/// test waits for, and never decides anything (the fact does).
+const LOOK_PAUSE: Duration = Duration::from_millis(1);
+
+/// Looks at `fact` until it holds, the thread parked briefly between two looks; fails, saying
+/// `what` was waited for, past [`FACT_WAIT`].
 fn until(what: &str, mut fact: impl FnMut() -> bool) -> Result<(), String> {
     let deadline = Instant::now() + FACT_WAIT;
     while !fact() {
         if Instant::now() > deadline {
             return Err(format!("{what}: not seen within {FACT_WAIT:?}"));
         }
-        std::thread::yield_now();
+        std::thread::park_timeout(LOOK_PAUSE);
     }
     Ok(())
+}
+
+/// What the thread `handle` returned, once it ended; fails, saying `what` was waited for, past
+/// [`FACT_WAIT`], or when the thread panicked.
+fn joined<T>(handle: std::thread::JoinHandle<T>, what: &str) -> Result<T, String> {
+    until(what, || handle.is_finished())?;
+    handle
+        .join()
+        .map_err(|_| format!("{what}: the thread panicked"))
 }
 
 /// The source of the connection of the tests: of the origin `link`, made by an agent, with
@@ -368,7 +382,7 @@ fn gate_host_answers_each_call_with_its_own_envelope() -> Outcome {
     boundary.apply(&registry, queued)?;
     let mut invocations = HashSet::new();
     for caller in callers {
-        let (value, answer) = caller.join().map_err(|_| "a caller panicked")?;
+        let (value, answer) = joined(caller, "the answer of a call")?;
         let answer = json_of(&answer)?;
         assert_eq!(answer["status"], "done", "{answer}");
         assert_eq!(answer["result"]["value"], value, "{answer}");
@@ -396,10 +410,14 @@ fn gate_host_router_sleeps_at_rest() -> Outcome {
         std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(3))))
     };
     boundary.apply(&registry, 1)?;
-    let answer = json_of(&waiting.join().map_err(|_| "the caller panicked")?)?;
+    let answer = json_of(&joined(waiting, "the answer of the call at the boundary")?)?;
     assert_eq!(answer["result"]["value"], 3, "{answer}");
+    // The round that handed it is over (a round is counted at its end): the router is asleep
+    // again, no wake waiting.
+    until("the round that handed the answer, over", || {
+        gate.router_rounds() > first
+    })?;
     let woken = gate.router_rounds();
-    assert!(woken > first);
     // Asleep again: the same calls at once and an empty boundary leave its rounds as they are.
     for value in 0..64 {
         gate.call(&HostCall::new("relay.value.get", &value_args(value)));
@@ -426,9 +444,10 @@ impl ServeThreads for HeldRouter {
         std::thread::Builder::new()
             .name(name.to_owned())
             .spawn(move || {
-                if go.recv().is_ok() {
-                    body();
-                }
+                // The word of the test, or the test gone (it failed on the way): the router
+                // starts either way, and no close waits for it for ever.
+                let _word = go.recv();
+                body();
             })
             .map(drop)
     }
@@ -470,7 +489,7 @@ fn gate_host_close_answers_waiting_calls() -> Outcome {
     };
     // Each waiting call hears `link.interrupted`: never a silence.
     for caller in callers {
-        let answer = caller.join().map_err(|_| "a caller panicked")?;
+        let answer = joined(caller, "the answer of a waiting call")?;
         assert!(
             interrupted(&answer)?,
             "{}",
@@ -484,7 +503,7 @@ fn gate_host_close_answers_waiting_calls() -> Outcome {
     // The router starts, finds no call waiting for the envelopes, leaves them, and ends: the
     // close returns, and again at once.
     go.send(())?;
-    closing.join().map_err(|_| "the close panicked")?;
+    joined(closing, "the end of the close")?;
     gate.close();
     assert_eq!(gate.unclaimed_envelopes(), u64::from(queued));
     Ok(())
@@ -505,7 +524,9 @@ fn gate_host_closes_while_a_call_is_in_the_gate() -> Outcome {
     };
     // The call is in the gate, the source under its lock: the close neither waits for it nor
     // panics, and a call after it hears `link.interrupted` at once.
-    inside_told.recv()?;
+    inside_told
+        .recv_timeout(FACT_WAIT)
+        .map_err(|_| "the call in the gate")?;
     gate.close();
     gate.close();
     assert!(interrupted(
@@ -513,7 +534,7 @@ fn gate_host_closes_while_a_call_is_in_the_gate() -> Outcome {
     )?);
     // The call deposited gets its one answer: the gate answered it.
     word.send(())?;
-    let answer = json_of(&held.join().map_err(|_| "the caller panicked")?)?;
+    let answer = json_of(&joined(held, "the answer of the call held in the gate")?)?;
     assert_eq!(answer["status"], "done", "{answer}");
     assert_eq!(answer["result"]["value"], 5, "{answer}");
     Ok(())
@@ -577,8 +598,16 @@ fn link_interrupted_reads_as_an_envelope() -> Outcome {
         &mut written,
         &StdThreads,
     )?;
-    let result: Value = serde_json::from_slice(&written)?;
-    let result = &result["result"];
+    let lines: Vec<Value> = written
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(serde_json::from_slice)
+        .collect::<Result<_, _>>()?;
+    let answer = lines
+        .iter()
+        .find(|line| line["id"] == 1)
+        .ok_or("the answer of the call")?;
+    let result = &answer["result"];
     assert_eq!(result["isError"], true, "{result}");
     assert_eq!(result["structuredContent"]["error"]["code"], code);
     Ok(())
@@ -618,7 +647,7 @@ fn wake_until(
             std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(2))))
         };
         boundary.apply(registry, 1)?;
-        waiting.join().map_err(|_| "the caller panicked")?;
+        joined(waiting, "the answer of the call that wakes the router")?;
     }
     Ok(())
 }
@@ -646,13 +675,12 @@ fn the_router_serves_the_waits_of_its_source() -> Outcome {
         "the ends of the two jobs and the answer of the wait met, counted",
         || gate.unclaimed_envelopes() >= 3,
     )?;
+    // A wait whose time is past is served at a wake after it (a call answered at a boundary
+    // wakes the router), its answer of end counted, whatever wakes came between: nothing is
+    // asked of them (a long wait, above, is what keeps its place).
     let third = launched(&gate)?;
     assert_eq!(waited(&gate, &third, 1)?["status"], "pending");
-    // A wait whose time is not past yet keeps its place: the next is refused.
     let fourth = launched(&gate)?;
-    assert_eq!(waited(&gate, &fourth, LONG_WAIT_MS)?["error"]["code"], busy);
-    // Its time passes: served at a wake after it (a call answered at a boundary wakes the
-    // router), its answer of end counted.
     let counted = gate.unclaimed_envelopes();
     wake_until(
         &gate,
@@ -677,15 +705,7 @@ fn every_answer_of_a_wait_is_counted_while_calls_cross_the_router() -> Outcome {
     let gate = gate(&registry)?;
     // Calls through the gate, one after the other, as long as the test runs: each takes the
     // source, and may come while the router hands the answers of the waits.
-    let stop = Arc::new(AtomicBool::new(false));
-    let crossing = {
-        let (gate, stop) = (gate.clone(), Arc::clone(&stop));
-        std::thread::spawn(move || {
-            while !stop.load(Ordering::Acquire) {
-                gate.call(&HostCall::new("relay.value.get", &value_args(0)));
-            }
-        })
-    };
+    let crossing = Crossing::start(&gate);
     let mut rounds = Ok(());
     for round in 0..CROSSINGS {
         // Two waits whose time passes at once: answered by one service of the waits, two
@@ -708,9 +728,53 @@ fn every_answer_of_a_wait_is_counted_while_calls_cross_the_router() -> Outcome {
         }
         assert_eq!(gate.unclaimed_envelopes(), counted + 2, "round {round}");
     }
-    stop.store(true, Ordering::Release);
-    crossing.join().map_err(|_| "the crossing calls panicked")?;
+    crossing.stop()?;
     Ok(rounds?)
+}
+
+/// Calls through a gate, one after the other, until stopped, or dropped (a test that failed on
+/// the way): never left running.
+struct Crossing {
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Crossing {
+    /// The calls through `gate`, started.
+    fn start(gate: &GateHost) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = {
+            let (gate, stop) = (gate.clone(), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Acquire) {
+                    gate.call(&HostCall::new("relay.value.get", &value_args(0)));
+                }
+            })
+        };
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Stops the calls and waits for their thread.
+    fn stop(mut self) -> Result<(), String> {
+        self.stop.store(true, Ordering::Release);
+        match self.thread.take() {
+            Some(thread) => joined(thread, "the end of the crossing calls"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Crossing {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            // Past its bound, the thread is left: the test has failed already.
+            let _ended = joined(thread, "the end of the crossing calls");
+        }
+    }
 }
 
 #[test]
@@ -749,7 +813,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
         std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(1))))
     };
     boundary.apply(&registry, 1)?;
-    waiting.join().map_err(|_| "the caller panicked")?;
+    joined(waiting, "the answer of the call at the boundary")?;
     let record = registry.calls_page(MAIN_TRACK, 0, 16);
     let applied = record.calls.first().ok_or("the call recorded")?;
     assert_eq!(applied.origin, CallOrigin::Link as u8);
@@ -912,7 +976,7 @@ impl Serving {
     /// Waits for the server to return: whether the input was dropped by then, and every line
     /// written that the test had not read.
     fn returned(self) -> Result<(bool, Vec<Value>), Box<dyn std::error::Error>> {
-        let dropped = self.serving.join().map_err(|_| "the server panicked")??;
+        let dropped = joined(self.serving, "the end of the server")??;
         let rest = self
             .written
             .try_iter()
@@ -1027,7 +1091,7 @@ fn recorded_server() -> (McpServer, Arc<Mutex<HashSet<ThreadId>>>, Weak<()>) {
 fn lines_served_on_given_threads() -> Outcome {
     let (server, callers, _alive) = recorded_server();
     let threads = Arc::new(RecordedThreads::default());
-    let given: Arc<dyn ServeThreads> = Arc::clone(&threads) as Arc<dyn ServeThreads>;
+    let given: Arc<dyn ServeThreads> = threads.clone();
     let mut serving = Serving::open(server, given, None);
     // Calls sent at once: the group grows to serve them.
     for id in 1..=4 {
@@ -1036,7 +1100,10 @@ fn lines_served_on_given_threads() -> Outcome {
     // Answered in the order the calls end, whatever the order they came in.
     let mut answered = HashSet::new();
     while answered.len() < 4 {
-        let line = serving.written.recv_timeout(FACT_WAIT)?;
+        let line = serving
+            .written
+            .recv_timeout(FACT_WAIT)
+            .map_err(|_| format!("the answers of the four calls; seen {answered:?}"))?;
         let line: Value = serde_json::from_slice(&line)?;
         if let Some(id) = line["id"].as_u64() {
             answered.insert(id);
@@ -1186,11 +1253,28 @@ fn no_line_written_is_a_request() -> Outcome {
     Ok(())
 }
 
+/// The least `mcp.concurrent_calls` its declaration admits.
+fn least_concurrent_calls() -> Result<u32, Box<dyn std::error::Error>> {
+    let range = McpSettings::CONCURRENT_CALLS
+        .decl()
+        .and_then(|decl| decl.path.first())
+        .and_then(|rank| usize::try_from(*rank).ok())
+        .and_then(|rank| McpSettings::TYPE_DESC.fields.get(rank))
+        .and_then(|field| field.range);
+    match range {
+        Some(NumericRange::Unsigned { min, .. }) => Ok(u32::try_from(min)?),
+        other => Err(format!("mcp.concurrent_calls has unsigned bounds: {other:?}").into()),
+    }
+}
+
 #[test]
 fn a_cancelled_call_gets_nothing_and_its_place_comes_back_with_its_envelope() -> Outcome {
     let (registry, mut boundary) = registry()?;
-    let settings =
-        McpSettings::default().with_grants(&[Effect::Observe, Effect::Control], false, &[]);
+    // One call served at once: the next call is served only from the place of the cancelled
+    // one.
+    let settings = McpSettings::default()
+        .with_grants(&[Effect::Observe, Effect::Control], false, &[])
+        .with_concurrent_calls(least_concurrent_calls()?)?;
     let (go, held) = mpsc::channel();
     let router = HeldRouter {
         go: Mutex::new(Some(held)),
