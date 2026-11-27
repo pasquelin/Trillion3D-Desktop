@@ -161,9 +161,9 @@ const PATTERN_QUOTE: char = '"';
 /// What ends a pattern of `.gitattributes`, unless the pattern is quoted.
 const PATTERN_END: char = ' ';
 
-/// What separates a key from its value in a line of `git config --get-regexp`
-/// (`git-config(1)`, git 2.54): the space that ends a pattern of `.gitattributes`.
-const CONFIG_SEPARATOR: char = PATTERN_END;
+/// What separates a key from its value in a line `git config --get-regexp` writes, the
+/// form of its output (`git-config(1)`, git 2.54).
+const CONFIG_SEPARATOR: char = ' ';
 
 /// `pattern` as `.gitattributes` reads it: as it is, or, only where git needs it (a space,
 /// which ends a pattern, or a double quote or the mark of a comment at its head), between
