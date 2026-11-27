@@ -191,6 +191,10 @@ fn settings_task_allocates_nothing_in_steady_state() {
         set: &THROTTLE_SET,
         field: t3dd_settings::FieldIndex(2),
     };
+    let release = SettingRef {
+        set: &THROTTLE_SET,
+        field: t3dd_settings::FieldIndex(1),
+    };
     let steps = SettingRef {
         set: &crate::kit::KIT_SET,
         field: t3dd_settings::FieldIndex(3),
@@ -237,6 +241,17 @@ fn settings_task_allocates_nothing_in_steady_state() {
             step,
             scalar_write(workers, Address::Common, SettingValue::Unsigned(3 + parity)),
         );
+        // A dry run of a scalar in a set with a check, judged in place in the task
+        // (`docs/design/reglages.md`, amendment 19, point 57 (a)): under the slowdown, admitted.
+        let SettingsEntry::Write(mut tried) = scalar_write(
+            release,
+            Address::Common,
+            SettingValue::Float(1.3 + 0.05 * parity as f64),
+        ) else {
+            panic!("a write");
+        };
+        tried.dry_run = true;
+        batch.push(step, SettingsEntry::Write(tried));
         // A switch of profile, a color space a project names, a clear by constant.
         let odd = usize::from(parity == 1);
         batch.push(
@@ -280,12 +295,12 @@ fn settings_task_allocates_nothing_in_steady_state() {
             assert_eq!(
                 (task.count_total, task.count_current),
                 (0, 0),
-                "round {step}: the task allocates and frees nothing for scalars, clears, \
-                 profiles, color spaces, files and a value imposed"
+                "round {step}: the task allocates and frees nothing for scalars, a dry run, \
+                 clears, profiles, color spaces, files and a value imposed"
             );
             assert_eq!(step_1c, 0, "round {step}: step 1c allocates nothing");
         }
-        assert_eq!(out.replies.len(), 9);
+        assert_eq!(out.replies.len(), 10);
         assert!(all_done(out), "{:?}", out.replies);
         // The profile chosen reached the main world: low gives two cascades, high three.
         let Some(shadow) = worlds[0].get(&SHADOW_SET) else {
