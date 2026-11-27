@@ -73,9 +73,12 @@ pub(crate) fn attach_spins(spins: u32) -> u64 {
 
 /// The attachment `name` of this thread leaves. The last one gives the thread back the
 /// turns it found; one that leaves before a later one passes them to it, so that leaving
-/// changes nothing for an attachment that stays.
+/// changes nothing for an attachment that stays. Called from a destructor: where the thread
+/// already destroyed its list (an attachment dropped as the thread ends), there is nothing
+/// left to give back, and nothing is done.
 pub(crate) fn give_back_spins(name: u64) {
-    ATTACHED_TURNS.with_borrow_mut(|attached| {
+    let _ = ATTACHED_TURNS.try_with(|attached| {
+        let mut attached = attached.borrow_mut();
         let Some(at) = attached.iter().position(|(owner, _)| *owner == name) else {
             return;
         };

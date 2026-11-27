@@ -144,8 +144,10 @@ mod tests {
             });
             loop {
                 // `done` is taken before the read: once it is set, the read that follows comes
-                // after the last write, and is always whole.
-                let finished = done.load(Ordering::Acquire);
+                // after the last write, and is always whole. A writer that ended without
+                // setting it (a panic) ends the loop too: the test fails at the join instead of
+                // hanging.
+                let finished = done.load(Ordering::Acquire) || writer.is_finished();
                 if let Some((policy, sequence)) = words.read() {
                     assert!(policy == first || policy == second, "{policy:?}");
                     if sequence != start && !finished {
