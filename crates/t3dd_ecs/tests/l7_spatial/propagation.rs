@@ -3,8 +3,9 @@
 //! world whose authority is elsewhere; any count of workers.
 
 use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE, Placement, PropagationCosts, PropagationForm};
-use t3dd_ecs::{AuthorityCheck, World};
+use t3dd_ecs::{AuthorityCheck, SystemSetup, World};
 use t3dd_math::{Mat3, Quat, Vec3, WorldPosition};
+use t3dd_tasks::NodeRank;
 
 use crate::runner::{Machine, Runner, Shape};
 use crate::support::{
@@ -61,15 +62,10 @@ fn propagation_forms_agree() -> Outcome {
 fn an_immobile_world_propagates_nothing() -> Outcome {
     let mut world = world()?;
     forest(&mut world, 3, 10, 200)?;
-    assert!(
-        world
-            .run_alone_at(&PROPAGATE, t3dd_tasks::NodeRank(0))?
-            .blocks
-            > 0
-    );
+    assert!(world.run_alone_at(&PROPAGATE, NodeRank(0))?.blocks > 0);
     let before = world.hierarchy_status()?;
     for _ in 0..5 {
-        let report = world.run_alone_at(&PROPAGATE, t3dd_tasks::NodeRank(0))?;
+        let report = world.run_alone_at(&PROPAGATE, NodeRank(0))?;
         assert_eq!(report.blocks, 0);
     }
     assert_eq!(world.hierarchy_status()?, before);
@@ -223,6 +219,15 @@ fn derived_system_ignores_entity_filter() -> Outcome {
         Some(parent),
     )?;
     world.run(&PROPAGATE)?;
+    // Built for the resimulation of a track in the scope `marked` and for a world whose
+    // authority is elsewhere: predicted, derived, kept in the graph.
+    let types = world.types().clone();
+    let setup = SystemSetup::new(world.id(), &types, NodeRank(1))
+        .with_resim(true)
+        .with_authority(AuthorityCheck::Remote);
+    let built = PROPAGATE.build_for(&setup)?;
+    assert!(built.classes.predicted && built.classes.derived);
+    assert!(!built.left_out());
     world.set_authority_check(AuthorityCheck::Remote);
     assert_eq!(world.left_out().count(), 0);
     // The state received: the parent moves.

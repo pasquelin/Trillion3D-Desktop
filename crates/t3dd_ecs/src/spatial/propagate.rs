@@ -35,6 +35,7 @@ use crate::entity::table::EntityTable;
 use crate::entity::world::{StorageShare, WorldCells};
 use crate::query::{AccessMode, SameBits};
 use crate::registry::ArchetypeId;
+use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
 use crate::resource::ResourceRead;
 use crate::settings::SpatialRules;
@@ -736,6 +737,14 @@ impl SystemNeed for Propagation<'_> {
 
     fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
         let keys = SpatialKeys::of(need.types()).ok_or(EcsError::UnknownType)?;
+        // It computes every entity of a tree it touches, received or predicted: it cannot keep
+        // the entities predicted alone, so a system that would be filtered so is refused.
+        if need.keeps_predicted_rows() {
+            return Err(EcsError::QueryRefused {
+                ty: GlobalPlacement::DECL.stable_name(),
+                reason: "the propagation computes every entity of a tree, predicted or received: its system is `derived`, never filtered by entity",
+            });
+        }
         let accesses = need.accesses();
         accesses.push(AccessKey::Component(keys.placement), AccessMode::Read);
         accesses.push(AccessKey::Component(keys.parent), AccessMode::Read);

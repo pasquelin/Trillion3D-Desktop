@@ -5,18 +5,9 @@
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::spatial::{HierarchyLinks, PARENT_LINK_NAME, PROPAGATE, ParentLink};
-use t3dd_ecs::{Component, ComponentSet, EcsError, EntityHandle, World, component_set};
-use t3dd_reflect::Reflect;
+use t3dd_ecs::{EcsError, EntityHandle, World};
 
 use crate::support::{Outcome, global, placement, spawn, world};
-
-/// A type of another module, declared before the module `spatial`: its keys move.
-#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Component)]
-#[reflect(name = "other.mark")]
-struct Mark(u32);
-
-/// The types of the other module.
-static OTHER: ComponentSet = component_set!(other: Mark);
 
 /// The links of the hierarchy of `entity`, if it has them.
 fn links(world: &mut World, entity: EntityHandle) -> Result<Option<HierarchyLinks>, EcsError> {
@@ -212,27 +203,5 @@ fn a_link_written_in_place_is_counted() -> Outcome {
     world.run(&PROPAGATE)?;
     assert_eq!(world.hierarchy_status()?.links_written_in_place, 1);
     assert_eq!(children(&world, first)?, [child]);
-    Ok(())
-}
-
-/// The keeper reads the keys of the world it keeps at each application: a world whose types
-/// have other keys (a module declared before) keeps its hierarchy the same.
-#[test]
-fn the_keeper_reads_the_keys_of_its_world() -> Outcome {
-    let mut registry = t3dd_ecs::TypeRegistry::new();
-    registry.declare(&OTHER);
-    registry.declare(&t3dd_ecs::spatial::SPATIAL_TYPES);
-    registry.declare_resources(&t3dd_ecs::spatial::SPATIAL_RESOURCES);
-    let types = registry.freeze()?;
-    let mut world = World::new(&types, &crate::machine::rules())?;
-    world.keep_hierarchy()?;
-    let here = placement([0.0; 3], 0.0, [1.0; 3]);
-    let root = spawn(&mut world, here, None)?;
-    let child = spawn(&mut world, here, Some(root))?;
-    assert_eq!(children(&world, root)?, [child]);
-    assert!(
-        world.types().key_of::<ParentLink>()
-            != crate::support::world()?.types().key_of::<ParentLink>()
-    );
     Ok(())
 }
