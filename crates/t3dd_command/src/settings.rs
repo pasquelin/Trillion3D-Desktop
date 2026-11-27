@@ -377,7 +377,9 @@ pub struct CommandSettingsValues {
     /// `command.max_waiting_calls`: the calls of one source that wait for an answer at
     /// once (a source per connection); the next request reads it.
     pub max_waiting_calls: u32,
-    /// `command.inbound_capacity`: calls per track.
+    /// `command.inbound_capacity`: calls per track, taken by a track at the first opening of
+    /// its place; a track opened again keeps its queue, a new value applies to every track at
+    /// the next start of the host.
     pub inbound_capacity: u32,
     /// `command.outbound_capacity`: envelopes.
     pub outbound_capacity: u32,

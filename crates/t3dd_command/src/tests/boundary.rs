@@ -230,6 +230,48 @@ fn busy_delay_follows_its_setting() -> Outcome {
 }
 
 #[test]
+fn track_opened_again_keeps_the_places_of_its_queue() -> Outcome {
+    use crate::settings::bounds::INBOUND_CAPACITY_LEAST;
+    use core::sync::atomic::Ordering;
+    let first = 2 * INBOUND_CAPACITY_LEAST;
+    let mut values = settings();
+    values.inbound_capacity = first;
+    let registry = registry_with(&values, host(true), |_| Ok(()))?;
+    let mut track = Track::open(&registry, MAIN)?;
+    let places = track.commands.inbound_places();
+    assert_eq!(u32::try_from(places.get())?, first);
+    // Closed, the setting changed smaller then larger, opened again: the queue it keeps is
+    // the one of its first opening, and so are the places its tables are sized by.
+    for changed in [INBOUND_CAPACITY_LEAST, 2 * first] {
+        registry.close_track(MAIN);
+        registry
+            .live
+            .inbound_capacity
+            .store(changed, Ordering::Relaxed);
+        track.commands = registry.open_track(MAIN, &track.limits)?;
+        assert_eq!(track.commands.inbound_places(), places, "after {changed}");
+    }
+    track.world = TestWorld::new(&track.limits, track.commands.inbound_places());
+    // A full queue: every call taken, none lost, none refused.
+    let mut source = interface();
+    for value in 1..=first {
+        let ticket = registry.call(
+            &mut source,
+            CallRequest::json("demo.set", &format!("{{\"value\":{value}}}")).on(MAIN),
+        );
+        assert!(matches!(ticket, CallTicket::Queued(_)), "{value}");
+    }
+    track.step(&registry);
+    let answers = drain(&registry);
+    assert_eq!(answers.len(), places.get());
+    assert!(
+        answers.iter().all(|answer| answer.status == Status::Done),
+        "{answers:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn tracks_boundaries_share_nothing() -> Outcome {
     let registry = registry_with(&settings(), host(true), |builder| {
         builder.add_set(&WORLD_SET_OF).map(|_| ())

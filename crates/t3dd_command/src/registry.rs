@@ -153,6 +153,9 @@ impl<T> TrackSlots<T> {
 /// publishes.
 pub(crate) struct TrackInbound {
     pub(crate) inbound: BoundedQueue<Box<Envelope>>,
+    /// The places `inbound` was made with, at the first opening of the place, written once:
+    /// a track opened again keeps its queue, and the tables it sizes follow these places.
+    pub(crate) places: NonZeroUsize,
     pub(crate) open: AtomicBool,
     pub(crate) players: PublishedPlayers,
     pub(crate) gestures: crate::boundary::PublishedGestures,
@@ -1224,7 +1227,8 @@ impl Registry {
             .filter(|inbound| inbound.open.load(Ordering::Acquire))
     }
 
-    /// Opens the inbound side of a track, when it is born.
+    /// Opens the inbound side of a track, when it is born: its queue made of `places` at the
+    /// first opening of its place, kept after (the callers fill it without a lock).
     pub(crate) fn open_inbound(
         &self,
         track: TrackId,
@@ -1235,6 +1239,7 @@ impl Registry {
             .tracks
             .get_or_init(usize::from(track.to_raw()), || TrackInbound {
                 inbound: BoundedQueue::new(places),
+                places,
                 open: AtomicBool::new(false),
                 players: PublishedPlayers::new(limits.max_players),
                 gestures: crate::boundary::PublishedGestures::new(),

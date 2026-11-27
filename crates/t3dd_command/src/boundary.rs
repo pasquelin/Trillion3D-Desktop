@@ -268,7 +268,7 @@ pub struct TrackCommands {
         reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
     )]
     order: Vec<Box<Envelope>>,
-    /// The places of its inbound queue, converted when the track opened.
+    /// The places of its inbound queue, as the queue was made.
     capacity: NonZeroUsize,
     /// The ring of its record; none at `session.calls_capacity` 0, which records nothing.
     pub(crate) record: Option<SequencedRing<CallRecordEntry>>,
@@ -291,8 +291,9 @@ impl TrackCommands {
         self.deferred.len()
     }
 
-    /// The places of the inbound queue of the track, converted when it opened: what its table
-    /// of reads (`BoundaryReads::new`) is sized by.
+    /// The places of the inbound queue of the track, those its queue was made with at the
+    /// first opening of its place (kept by a track opened again): what its table of reads
+    /// (`BoundaryReads::new`) is sized by.
     pub fn inbound_places(&self) -> NonZeroUsize {
         self.capacity
     }
@@ -384,9 +385,12 @@ impl Registry {
         limits: &PlayLimits,
     ) -> Result<TrackCommands, CommandError> {
         limits.checked()?;
-        // The places of its queues, converted once here, where the track opens: a value of
-        // 0 is refused with its range, never raised to one place.
-        let places = capacity(LiveSettings::get(&self.live.inbound_capacity)).ok_or_else(|| {
+        // The live value, converted and judged at each opening: 0 is refused with its range,
+        // never raised to one place. It makes the inbound queue at the first opening of the
+        // place of the track; a track opened again keeps its queue, and its tables follow the
+        // places of that queue (`command.inbound_capacity` applies to every track at the next
+        // start of the host).
+        let asked = capacity(LiveSettings::get(&self.live.inbound_capacity)).ok_or_else(|| {
             built(
                 codes::INVALID_ARGUMENTS,
                 crate::settings::out_of_range_text(
@@ -398,8 +402,9 @@ impl Registry {
             )
         })?;
         let inbound = self
-            .open_inbound(track, limits, places)
+            .open_inbound(track, limits, asked)
             .ok_or_else(|| crate::gate::unknown_track(track))?;
+        let places = inbound.places;
         inbound.next_tick.store(0, Ordering::Release);
         inbound.players.forget();
         inbound.history_bytes.store(0, Ordering::Release);
