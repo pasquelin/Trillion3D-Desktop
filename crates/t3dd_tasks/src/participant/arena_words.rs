@@ -135,7 +135,8 @@ mod tests {
             reading.store(true, Ordering::Release);
             let mut read = 0_u64;
             loop {
-                // Read, then look at `done`: the read after the last write is always whole.
+                // `done` is taken before the read: once it is set, the read that follows comes
+                // after the last write, and is always whole.
                 let finished = done.load(Ordering::Acquire);
                 if let Some((policy, _)) = words.read() {
                     assert!(policy == first || policy == second, "{policy:?}");
