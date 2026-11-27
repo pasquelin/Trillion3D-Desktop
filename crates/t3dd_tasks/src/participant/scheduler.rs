@@ -1959,9 +1959,9 @@ mod tests {
     }
 
     /// Amendment 26 point 17: the stop does not wait for a worker of service asleep, and
-    /// always for a worker of frame, asleep or not. A worker not begun, and one woken but kept
-    /// off before its work, are the tests of the stop in `tests/l2_probe.rs` and
-    /// `tests/l2_threads.rs`.
+    /// always for a worker of frame, asleep or not. A worker not begun is the test of the stop
+    /// in `tests/l2_probe.rs`; one woken but kept off before its work,
+    /// `stop_never_waits_for_a_worker_of_service_woken_and_kept_off_the_cores`, below.
     #[test]
     fn the_stop_waits_for_no_worker_of_service_asleep() {
         let mut config = alone();
