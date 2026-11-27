@@ -908,8 +908,8 @@ mod calibration_tests {
     /// `task.spin_calibration.max_ms` (amendment 26 point 16 (j)): a pinger that no ponger
     /// answers calibrates as long as its bound, and no shorter: the shortest bound the setting
     /// admits ends it sooner than the default. Bounded below by each bound, and above by the
-    /// default for the shortest: a margin of the default less the shortest (19 ms at the
-    /// declared values), not a promise. The calibrating thread held off its core longer than
+    /// default for the shortest: a margin of the default less the shortest, read from the
+    /// declared values, not a promise. The calibrating thread held off its core longer than
     /// that fails it on a loaded machine; a failure at rest says the bound was not kept.
     #[test]
     fn the_calibration_lasts_its_bound() -> Result<(), TaskError> {
