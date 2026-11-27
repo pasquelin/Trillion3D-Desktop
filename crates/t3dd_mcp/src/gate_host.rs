@@ -26,7 +26,7 @@
 //! its place, and one whose time passed is served at the next wake.
 
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::thread::Thread;
 
@@ -80,6 +80,22 @@ struct Table {
     /// boundary answered before the call took its place. The router takes nothing more from the
     /// registry until that call took it or left it.
     held: Option<Box<Envelope>>,
+    /// The router found the source held by a call on its way through the gate: that call wakes
+    /// it once it gave the source back, to serve the waits of the source.
+    waits_due: bool,
+}
+
+/// Where the router's thread stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Life {
+    /// Started, held: it takes nothing until the gate is made, or refused.
+    Held,
+    /// Let go: it serves.
+    Released,
+    /// The gate was refused: it ends without a round.
+    Refused,
+    /// It ended.
+    Ended,
 }
 
 /// What the router reads and the waker of the registry writes.
@@ -93,10 +109,12 @@ struct Router {
     /// The rounds it ended: one per wake, never one on its own, counted once the round is over
     /// (its waits served too).
     rounds: AtomicU64,
-    /// It ended.
-    ended: Mutex<bool>,
-    /// Wakes who waits for its end.
-    ended_wake: Condvar,
+    /// The times it fell asleep, no wake waiting: counted once each, by the router alone.
+    sleeps: AtomicU64,
+    /// Where its thread stands.
+    life: Mutex<Life>,
+    /// Wakes the router held at its start, and who waits for its end.
+    life_wake: Condvar,
 }
 
 /// The answers of the calls of a gate: the table, what wakes each call, and the router.
@@ -108,9 +126,6 @@ struct Answers {
     room: Condvar,
     /// A call is on its way through the gate, under the lock of the source: at most one.
     depositing: AtomicBool,
-    /// The router found the source held by a call on its way through the gate: that call wakes
-    /// it once it gave the source back, to serve the waits of the source.
-    waits_due: AtomicBool,
     router: Router,
     /// The envelopes no call waited for, left with the registry.
     unclaimed: AtomicU64,
@@ -134,18 +149,19 @@ impl Answers {
                 slots: (0..places).map(|_| Slot::Free).collect(),
                 closed: false,
                 held: None,
+                waits_due: false,
             }),
             called: (0..places).map(|_| Condvar::new()).collect(),
             room: Condvar::new(),
             depositing: AtomicBool::new(false),
-            waits_due: AtomicBool::new(false),
             router: Router {
                 thread: OnceLock::new(),
                 woken: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
                 rounds: AtomicU64::new(0),
-                ended: Mutex::new(false),
-                ended_wake: Condvar::new(),
+                sleeps: AtomicU64::new(0),
+                life: Mutex::new(Life::Held),
+                life_wake: Condvar::new(),
             },
             unclaimed: AtomicU64::new(0),
         }
@@ -310,29 +326,71 @@ impl Answers {
         drop(source);
     }
 
-    /// The router found the source held: it says so (`waits_due`), then looks again. No
-    /// interleaving with a call that gives the source back loses the wake: the two fences, this
-    /// one and that of [`Answers::source_given_back`], are in one total order. If the call's
-    /// fence comes first, the source it gave back before it is seen free by the look after this
-    /// fence, and the router takes it (or another call holds it again, and gives it back the same
-    /// way). If this fence comes first, the flag stored before it is seen by the call after its
-    /// fence, and the call wakes the router. A round for nothing can come of both, never a wake
-    /// lost.
+    /// The router found the source held: under the lock of the table, it says so (`waits_due`),
+    /// then looks again. No wake is lost, by the exclusion of that lock alone: a call gives the
+    /// source back, and reads the flag, under the same lock ([`Answers::source_given_back`]).
+    /// If the router's look comes first, the call sees the flag and wakes the router. If the
+    /// call's comes first, the source it gave back is seen free by the look, and the router
+    /// takes it; or another call holds it again, and gives it back the same way, under the
+    /// lock, after this look: it sees the flag. The look never blocks: the source is only tried,
+    /// so the router never holds the table while it waits for the source. A call never pays
+    /// more than a read of the flag under a lock it holds already.
     fn second_look<'s>(&self, source: &'s Mutex<CallSource>) -> Option<MutexGuard<'s, CallSource>> {
-        self.waits_due.store(true, Ordering::SeqCst);
-        fence(Ordering::SeqCst);
+        let mut table = self.table();
+        table.waits_due = true;
         let taken = first_look(source)?;
         // Taken after all: no call holds it now, none has to wake the router for it.
-        self.waits_due.store(false, Ordering::SeqCst);
+        table.waits_due = false;
         Some(taken)
     }
 
-    /// After a call gave the source back: the router woken when it found the source held (see
-    /// [`Answers::second_look`] for why no wake is lost).
-    fn source_given_back(&self) {
-        fence(Ordering::SeqCst);
-        if self.waits_due.load(Ordering::SeqCst) && self.waits_due.swap(false, Ordering::AcqRel) {
+    /// After a call gave the source back, under the lock of the table it holds: the router
+    /// woken when it found the source held (see [`Answers::second_look`] for why no wake is
+    /// lost).
+    fn source_given_back(&self, table: &mut Table) {
+        if std::mem::take(&mut table.waits_due) {
             self.wake_router();
+        }
+    }
+
+    /// Whether the router's thread, held at its start, is let go to serve: asleep until the
+    /// gate is made or refused.
+    fn released(&self) -> bool {
+        let mut life = self.life();
+        while *life == Life::Held {
+            life = self
+                .router
+                .life_wake
+                .wait(life)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        *life == Life::Released
+    }
+
+    /// Where the router's thread stands, under its lock; a poisoned lock is taken as it is.
+    fn life(&self) -> MutexGuard<'_, Life> {
+        self.router
+            .life
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Says where the router's thread stands (`life`), to the router held at its start and to
+    /// who waits for its end.
+    fn set_life(&self, life: Life) {
+        *self.life() = life;
+        self.router.life_wake.notify_all();
+    }
+
+    /// Asleep until the router's thread ended.
+    fn router_ended(&self) {
+        let mut life = self.life();
+        while *life != Life::Ended {
+            life = self
+                .router
+                .life_wake
+                .wait(life)
+                .unwrap_or_else(PoisonError::into_inner);
         }
     }
 
@@ -349,10 +407,16 @@ impl Answers {
             }
             // A wake between the round and here is not lost: the flag says it, and an unpark
             // before the park makes the park return at once.
-            while !self.router.woken.load(Ordering::SeqCst)
+            if !self.router.woken.load(Ordering::SeqCst)
                 && !self.router.closing.load(Ordering::SeqCst)
             {
-                std::thread::park();
+                // Asleep, no wake waiting: counted once, whatever returns the park before a wake.
+                self.router.sleeps.fetch_add(1, Ordering::Release);
+                while !self.router.woken.load(Ordering::SeqCst)
+                    && !self.router.closing.load(Ordering::SeqCst)
+                {
+                    std::thread::park();
+                }
             }
         }
     }
@@ -376,18 +440,7 @@ impl Answers {
         }
         self.router.closing.store(true, Ordering::SeqCst);
         self.wake_router();
-        let mut ended = self
-            .router
-            .ended
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        while !*ended {
-            ended = self
-                .router
-                .ended_wake
-                .wait(ended)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
+        self.router_ended();
     }
 }
 
@@ -405,9 +458,7 @@ struct RouterEnded(Arc<Answers>);
 
 impl Drop for RouterEnded {
     fn drop(&mut self) {
-        let router = &self.0.router;
-        *router.ended.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        router.ended_wake.notify_all();
+        self.0.set_life(Life::Ended);
     }
 }
 
@@ -482,7 +533,9 @@ impl GateHost {
     /// `McpSettings::call_threads` places, made now; the router starts on a thread of `threads`
     /// and is installed as the one waker of the registry. An error when its thread does not
     /// start, or when the registry already wakes another endpoint (one way out for its
-    /// answers, amendment 33 point 6).
+    /// answers, amendment 33 point 6); either way nothing is left behind: no waker installed
+    /// when the thread did not start, and a router refused ends, waited for, without taking
+    /// anything of the other endpoint.
     pub fn new(
         commands: Arc<Registry>,
         mut source: CallSource,
@@ -491,21 +544,13 @@ impl GateHost {
     ) -> io::Result<Self> {
         source.set_grants(source.grants().without_approve());
         let answers = Arc::new(Answers::new(settings.call_threads()));
-        // The waker first: refused, nothing has started and nothing of the other endpoint is
-        // taken; a wake before the router starts only raises its flag, which its first round
-        // covers.
-        if !commands.set_waker(Box::new(RouterWaker(Arc::clone(&answers)))) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "the registry already wakes another endpoint: its answers have one way out",
-            ));
-        }
         let source = Arc::new(Mutex::new(source));
         let (routed, registry, served) = (
             Arc::clone(&answers),
             Arc::clone(&commands),
             Arc::clone(&source),
         );
+        // Started held: it takes nothing until the waker is installed.
         threads.spawn(
             ROUTER_THREAD,
             Box::new(move || {
@@ -513,13 +558,25 @@ impl GateHost {
                 let ended = RouterEnded(routed);
                 // Bound after `ended`: on an unwind too, they go before it.
                 let (registry, served) = (registry, served);
-                ended.0.run_router(&registry, &served);
+                if ended.0.released() {
+                    ended.0.run_router(&registry, &served);
+                }
                 // The registry and the source go before the router says it ended.
                 drop(served);
                 drop(registry);
                 drop(ended);
             }),
         )?;
+        // A wake before the router is let go only raises its flag, which its first round covers.
+        if !commands.set_waker(Box::new(RouterWaker(Arc::clone(&answers)))) {
+            answers.set_life(Life::Refused);
+            answers.router_ended();
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "the registry already wakes another endpoint: its answers have one way out",
+            ));
+        }
+        answers.set_life(Life::Released);
         Ok(Self {
             gate: Arc::new(Gate {
                 commands,
@@ -547,6 +604,13 @@ impl GateHost {
     /// held, by the close); none at rest. A round is counted once it is over.
     pub fn router_rounds(&self) -> u64 {
         self.gate.answers.router.rounds.load(Ordering::Acquire)
+    }
+
+    /// The times the router fell asleep, no wake waiting: once after its first round, and once
+    /// after each wake it served; written by the router alone, never by a call (amendment 33
+    /// point 13 (e)).
+    pub fn router_sleeps(&self) -> u64 {
+        self.gate.answers.router.sleeps.load(Ordering::Acquire)
     }
 
     /// The envelope `envelope`, as JSON `t3dd.result.v1`.
@@ -617,7 +681,7 @@ impl McpHost for GateHost {
         let deposited = answers.deposited(&mut table, rank, ticket);
         // The source is free for the next call before this one waits.
         drop(source);
-        answers.source_given_back();
+        answers.source_given_back(&mut table);
         match deposited {
             Deposited::Now(envelope) => {
                 drop(table);
@@ -652,28 +716,31 @@ mod tests {
         ))
     }
 
+    /// The two orders of the router's second look and of a call that gives the source back,
+    /// each played whole, one after the other: the logic of each order, step by step. That the
+    /// two never interleave is the exclusion of the lock of the table, which this does not play.
     #[test]
-    fn the_wake_of_a_source_given_back_is_never_lost() {
+    fn either_order_of_a_second_look_and_a_source_given_back_takes_the_source_or_wakes() {
         let answers = Answers::new(1);
         let source = source();
         // A call holds the source: the first look of the router fails.
         let held = source.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(first_look(&source).is_none());
-        // The call gives it back and looks at the flag before the router says anything: it
-        // wakes no one.
+        // The call gives it back first: it finds no flag and wakes no one.
         drop(held);
-        answers.source_given_back();
+        answers.source_given_back(&mut answers.table());
         assert!(!answers.router.woken.load(Ordering::SeqCst));
-        // The router says so, then looks again: it takes the source, the waits are served.
+        // The router's second look after it: it takes the source, the flag down.
         assert!(answers.second_look(&source).is_some());
-        assert!(!answers.waits_due.load(Ordering::SeqCst));
-        // The other order: the router says so while the call holds the source; the call, once
-        // it gave it back, wakes the router.
+        assert!(!answers.table().waits_due);
+        // The other order: the router's second look while the call holds the source raises the
+        // flag; the call, once it gave the source back, wakes the router, the flag down.
         let held = source.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(answers.second_look(&source).is_none());
+        assert!(answers.table().waits_due);
         drop(held);
-        answers.source_given_back();
+        answers.source_given_back(&mut answers.table());
         assert!(answers.router.woken.load(Ordering::SeqCst));
-        assert!(!answers.waits_due.load(Ordering::SeqCst));
+        assert!(!answers.table().waits_due);
     }
 }

@@ -364,12 +364,6 @@ fn gate(registry: &Arc<Registry>) -> io::Result<GateHost> {
     )
 }
 
-/// The rounds of the router once it has made its first: what it made by itself, alone.
-fn started(gate: &GateHost) -> Result<u64, String> {
-    until("the first round of the router", || gate.router_rounds() > 0)?;
-    Ok(gate.router_rounds())
-}
-
 #[test]
 fn gate_host_answers_each_call_with_its_own_envelope() -> Outcome {
     let (registry, mut boundary) = registry()?;
@@ -408,33 +402,39 @@ fn gate_host_answers_each_call_with_its_own_envelope() -> Outcome {
 fn gate_host_router_sleeps_at_rest() -> Outcome {
     let (registry, mut boundary) = registry()?;
     let gate = gate(&registry)?;
-    let first = started(&gate)?;
-    // Calls answered at once, and a boundary with nothing to apply: nothing wakes the router.
+    // Its first round, then asleep: nothing woke it.
+    until("the router asleep after its first round", || {
+        gate.router_sleeps() > 0
+    })?;
+    let (first, asleep) = (gate.router_rounds(), gate.router_sleeps());
+    // Calls answered at once, a job launched, and a boundary with nothing to apply: nothing
+    // wakes the router.
     for value in 0..64 {
         gate.call(&HostCall::new("relay.value.get", &value_args(value)));
     }
+    launched(&gate)?;
     assert_eq!(boundary.step(&registry), 0);
     assert_eq!(gate.router_rounds(), first);
-    // A call answered at the boundary: the registry wakes the router, which hands it.
-    let waiting = {
-        let gate = gate.clone();
-        std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(3))))
-    };
-    boundary.apply(&registry, 1)?;
-    let answer = json_of(&joined(waiting, "the answer of the call at the boundary")?)?;
-    assert_eq!(answer["result"]["value"], 3, "{answer}");
-    // The round that handed it is over (a round is counted at its end): the router is asleep
-    // again, no wake waiting.
-    until("the round that handed the answer, over", || {
-        gate.router_rounds() > first
+    // The end of the job, which no call waits for: one wake of the registry, no call on its
+    // way through the gate. The router's round takes the envelope and counts it; the registry,
+    // which keeps the result for `job.status` then, wakes the endpoint for the waits that end
+    // may meet: one round more, on the router's own thread, before it looks whether to sleep.
+    // Then it falls asleep, no wake waiting: the fact the test waits for.
+    boundary.run_jobs(&registry);
+    until("the router asleep again after the end of the job", || {
+        gate.router_sleeps() > asleep
     })?;
-    let woken = gate.router_rounds();
-    // Asleep again: the same calls at once and an empty boundary leave its rounds as they are.
+    assert_eq!(gate.unclaimed_envelopes(), 1);
+    assert_eq!(gate.router_rounds(), first + 2);
+    assert_eq!(gate.router_sleeps(), asleep + 1);
+    let (woken, asleep) = (gate.router_rounds(), gate.router_sleeps());
+    // Asleep again: the same calls at once and an empty boundary leave it asleep.
     for value in 0..64 {
         gate.call(&HostCall::new("relay.value.get", &value_args(value)));
     }
     assert_eq!(boundary.step(&registry), 0);
     assert_eq!(gate.router_rounds(), woken);
+    assert_eq!(gate.router_sleeps(), asleep);
     Ok(())
 }
 
@@ -1441,7 +1441,13 @@ fn gate_host_refused_by_a_registry_that_wakes_another_endpoint_takes_nothing() -
         refused.err().map(|error| error.kind()),
         Some(io::ErrorKind::AlreadyExists)
     );
-    // Refused before anything started: the envelope is still the other endpoint's.
+    // Its router, started held, ended before the refusal returned (it holds the registry no
+    // more), without a round: the envelope is still the other endpoint's.
+    assert_eq!(
+        Arc::strong_count(&registry),
+        1,
+        "the router refused is left"
+    );
     assert!(registry.take_outbound().is_some());
     Ok(())
 }
@@ -1465,6 +1471,10 @@ fn gate_host_whose_router_does_not_start_is_an_error() -> Outcome {
         &NoThread,
     );
     assert!(refused.is_err());
+    // Nothing left behind: no waker installed, a gate made after it serves the registry.
+    let gate = gate(&registry)?;
+    let answer = json_of(&gate.call(&HostCall::new("relay.value.get", &value_args(6))))?;
+    assert_eq!(answer["result"]["value"], 6, "{answer}");
     Ok(())
 }
 
