@@ -290,8 +290,7 @@ mod tests {
     use crate::arena::WorkerArena;
     use crate::budget::DeviceClass;
     use crate::settings::{ArenaPolicy, ArenaRetention, MemoryRuleFacts};
-    use t3dd_base::MIB;
-    use t3dd_base::NanoDuration;
+    use t3dd_base::{MIB, NanoDuration};
 
     fn values() -> MemorySettingsValues {
         MemorySettingsValues::with_rules(&MemoryRuleFacts {
