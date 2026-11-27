@@ -240,21 +240,13 @@ fn rest_once(scheduler: &Scheduler) -> bool {
         scheduler.status().calibration.level.launched,
     );
     let _ = scheduler.spawn_fixed(&COUNTED, TaskPayload::default(), Band::Frame);
-    let started = Instant::now();
-    loop {
+    poll::until_within(REST_LIMIT, || {
         let status = scheduler.status();
-        if status.calibration.level.launched != launched
+        status.calibration.level.launched != launched
             || (RESTED.load(Ordering::Acquire) > ran
                 && status.searching[frame] == 0
                 && status.asleep[frame] >= status.counts.frame)
-        {
-            return true;
-        }
-        if started.elapsed() > REST_LIMIT {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    })
 }
 
 /// How long `rest_once` waits for the workers to rest: shorter than the bound of a whole test

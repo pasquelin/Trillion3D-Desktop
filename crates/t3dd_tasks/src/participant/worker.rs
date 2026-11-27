@@ -817,10 +817,7 @@ pub(super) mod tests {
             let _ = ctx.spawn_fixed(&AFTER_KIND, TaskPayload::default(), Band::Frame);
         }
         HOLDING.fetch_add(1, Ordering::AcqRel);
-        let started = Instant::now();
-        while !RELEASE.load(Ordering::Acquire) && started.elapsed() < LIMIT {
-            std::thread::yield_now();
-        }
+        let _ = until(|| RELEASE.load(Ordering::Acquire));
     }
 
     static HOLD: TaskKind = TaskKind {
@@ -839,17 +836,23 @@ pub(super) mod tests {
         slot.state.held_at_rest.store(false, Ordering::Release);
     }
 
-    /// Waits until `done`, a pause between two looks, at most `LIMIT`: whether it came. The
-    /// one wait of the tests of the participants.
-    pub(in crate::participant) fn until(mut done: impl FnMut() -> bool) -> bool {
+    /// The one wait of the tests of the participants: until `done`, `pause` between two
+    /// looks, at most `LIMIT`: whether it came.
+    fn wait(mut pause: impl FnMut(), mut done: impl FnMut() -> bool) -> bool {
         let started = Instant::now();
         while !done() {
             if started.elapsed() > LIMIT {
                 return false;
             }
-            std::thread::sleep(POLL);
+            pause();
         }
         true
+    }
+
+    /// Waits until `done`, `POLL` between two looks: the test leaves the cores to what it
+    /// waits for.
+    pub(in crate::participant) fn until(done: impl FnMut() -> bool) -> bool {
+        wait(|| std::thread::sleep(POLL), done)
     }
 
     /// A frame worker that leaves with work in its own queue hands it over: the work runs,
