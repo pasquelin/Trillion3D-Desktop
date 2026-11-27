@@ -168,6 +168,45 @@ fn a_resume_while_a_late_wake_holds_the_task_is_said() -> Outcome {
 }
 
 #[test]
+fn a_cancel_while_a_pause_is_kept_ends_the_job() -> Outcome {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut one = settings();
+    one.job_max_running = 1;
+    let registry = registry_with(&one, host(true), |_| Ok(()))?;
+    let runner = shared_runner(&registry);
+    let finished = [registry.topic("job.finished").ok_or("job.finished")?];
+    registry
+        .subscribe(crate::ids::SourceId::live(1), &finished)
+        .ok_or("subscribed")?;
+    let mut sorter = registry.event_sorter().ok_or("a sorter")?;
+    let job = start(&registry)?;
+    runner.run_once(&registry);
+    // The cancel comes once the step tested it, while the step keeps the task aside for its
+    // pause: it finds nothing to take, and answers that the job is cancelled.
+    let answered = std::sync::Arc::new(AtomicBool::new(false));
+    let said = std::sync::Arc::clone(&answered);
+    registry
+        .jobs
+        .before_paused_kept
+        .set(Box::new(move |registry, job| {
+            said.store(registry.cancel_job(job).unwrap_or(false), Ordering::Relaxed);
+        }))
+        .map_err(|_| "a hook")?;
+    registry.pause_job(job)?;
+    while runner.run_once(&registry) > 0 {}
+    assert!(answered.load(Ordering::Relaxed), "the cancel was answered");
+    // The job ended cancelled, said once, and its place is given back to the next.
+    assert_eq!(
+        registry.job_info(job).map(|info| info.state),
+        Some(JobState::Cancelled)
+    );
+    registry.sort_events(&mut sorter);
+    assert_eq!(registry.read_events(&finished, 0, 16).events.len(), 1);
+    let _next = start(&registry)?;
+    Ok(())
+}
+
+#[test]
 fn job_resumes_from_checkpoint() -> Outcome {
     let registry = registry()?;
     let runner = shared_runner(&registry);

@@ -304,6 +304,19 @@ impl PlayLimits {
         })
     }
 
+    /// The refusal of limits out of their range (`out_of_range`), with
+    /// `command.invalid_arguments`: what the birth of a table of players and the opening of
+    /// a track give back.
+    pub(crate) fn checked(&self) -> Result<(), CommandError> {
+        match self.out_of_range() {
+            Some(outside) => Err(crate::error::built(
+                crate::codes::INVALID_ARGUMENTS,
+                outside,
+            )),
+            None => Ok(()),
+        }
+    }
+
     /// The most steps ahead an action may aim, for a step of `step_ns`.
     pub fn max_lead_steps(self, step_ns: u64) -> u64 {
         if step_ns == 0 {
@@ -437,12 +450,7 @@ impl PlayerTable {
     /// never brought back into it: the limits of a world come checked by the registry of
     /// settings, code without one may hand any.
     pub fn new(limits: &PlayLimits) -> Result<Self, CommandError> {
-        if let Some(outside) = limits.out_of_range() {
-            return Err(crate::error::built(
-                crate::codes::INVALID_ARGUMENTS,
-                outside,
-            ));
-        }
+        limits.checked()?;
         let capacity = usize::try_from(limits.max_players).unwrap_or(usize::MAX);
         let per = usize::try_from(limits.seq_sources_per_player).unwrap_or(usize::MAX);
         Ok(Self {

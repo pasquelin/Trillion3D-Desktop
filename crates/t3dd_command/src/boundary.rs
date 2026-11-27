@@ -363,9 +363,7 @@ impl Registry {
         track: TrackId,
         limits: &PlayLimits,
     ) -> Result<TrackCommands, CommandError> {
-        if let Some(outside) = limits.out_of_range() {
-            return Err(built(codes::INVALID_ARGUMENTS, outside));
-        }
+        limits.checked()?;
         let inbound = self
             .open_inbound(track, limits)
             .ok_or_else(|| crate::gate::unknown_track(track))?;

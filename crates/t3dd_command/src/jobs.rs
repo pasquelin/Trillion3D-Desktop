@@ -135,7 +135,15 @@ pub(crate) struct JobTable {
     ends: AtomicU64,
     /// The jobs running or paused: at most `job.max_running`.
     running: AtomicU32,
+    /// For the tests: called by a step that pauses its job, after its test of a cancel and
+    /// before the task is kept aside.
+    #[cfg(test)]
+    pub(crate) before_paused_kept: std::sync::OnceLock<StepHook>,
 }
+
+/// A call a test places within a step of a job.
+#[cfg(test)]
+pub(crate) type StepHook = Box<dyn Fn(&Registry, JobId) + Send + Sync>;
 
 impl JobTable {
     pub(crate) fn new(count: u32) -> Self {
@@ -158,6 +166,8 @@ impl JobTable {
                 .collect(),
             ends: AtomicU64::new(0),
             running: AtomicU32::new(0),
+            #[cfg(test)]
+            before_paused_kept: std::sync::OnceLock::new(),
         }
     }
 
@@ -1207,6 +1217,10 @@ impl Registry {
             if slot.state.swap(JobState::Paused as u8, Ordering::AcqRel) != JobState::Paused as u8 {
                 self.job_paused_or_resumed(CoreTopic::JobPaused, &task.control);
             }
+            #[cfg(test)]
+            if let Some(hook) = self.jobs.before_paused_kept.get() {
+                hook(self, task.control.id);
+            }
             return self.park(slot, task, true);
         }
         // A job paused that runs again, whoever took it up (a resume, or a wake that came
@@ -1407,13 +1421,15 @@ impl Registry {
             drop(task);
             return JobPoll::Parked;
         }
-        // Read again once kept: a resume or a wake that came between the decision and the
-        // keeping found nothing to take, and takes it now.
+        // Read again once kept: a cancel, a resume or a wake that came between the decision
+        // and the keeping found nothing to take, and takes it now; a task taken again for its
+        // cancel ends at its next step, as `cancel_job` hands it.
+        let cancelled = slot.cancel.load(Ordering::Acquire);
         let resumed = paused && !slot.pause.load(Ordering::Acquire);
         let woken = !paused
             && slot.storage_woken.load(Ordering::Acquire)
             && !slot.pause.load(Ordering::Acquire);
-        if (resumed || woken)
+        if (cancelled || resumed || woken)
             && let Some(task) = slot.parked.pop()
         {
             if resumed {
@@ -1705,19 +1721,26 @@ impl Registry {
     }
 
     /// A job paused runs again: its state goes from `Paused` to `Running` by one atomic
-    /// operation, and `job.resumed` is said only by the one that changed it. Acquire and
-    /// release, as every change of the state of a place: a reader of the state sees what was
-    /// written before it.
+    /// operation, and `job.resumed` is said only by the one that changed it. Read first: at
+    /// almost every step the job runs, and nothing is written.
     fn resumed(&self, slot: &JobSlot, control: &JobControl) {
-        if slot
-            .state
-            .compare_exchange(
-                JobState::Paused as u8,
-                JobState::Running as u8,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_ok()
+        // Who writes this state between `Paused` and `Running`: only the one that holds the
+        // task (a step, `park`, `resume_job`, `cancel_job`, each once the task is out of
+        // `parked` or handed by the runner), and that hand over orders what the last holder
+        // wrote before this read: `Relaxed` sees it. Who reads it without the task
+        // (`job_info`, `pause_job`, `cancel_job`, with `Acquire`): `Release` on the change
+        // gives them what was written before it. A failed exchange uses nothing it read:
+        // `Relaxed`.
+        if slot.state.load(Ordering::Relaxed) == JobState::Paused as u8
+            && slot
+                .state
+                .compare_exchange(
+                    JobState::Paused as u8,
+                    JobState::Running as u8,
+                    Ordering::Release,
+                    Ordering::Relaxed,
+                )
+                .is_ok()
         {
             self.job_paused_or_resumed(CoreTopic::JobResumed, control);
         }

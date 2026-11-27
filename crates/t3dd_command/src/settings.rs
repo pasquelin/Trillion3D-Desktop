@@ -736,15 +736,7 @@ impl CommandSettingsValues {
         .into_iter()
         .find_map(|(key, path)| {
             let path = path.as_deref()?;
-            Some(match PathRefusal::of(path)? {
-                PathRefusal::TooLong => format!(
-                    "`{key}` holds {} bytes, a path setting at most {PATH_SETTING_MAX_BYTES}",
-                    path.as_os_str().len()
-                ),
-                PathRefusal::NotText => format!(
-                    "`{key}` is not text: the settings, the files and the messages of the engine are UTF-8"
-                ),
-            })
+            Some(format!("`{key}`: {}", PathRefusal::of(path)?.said(path)))
         })
     }
 }
@@ -894,16 +886,25 @@ impl PathRefusal {
     /// The refusal of `path`, if any, with its code: what the declaration of a path
     /// setting runs when it is written, so that the refusal reaches its writer.
     pub fn check(path: &std::path::Path) -> Result<(), crate::error::CommandError> {
-        match Self::of(path) {
-            None => Ok(()),
-            Some(Self::NotText) => Err(crate::error::built(
-                crate::codes::PATH_NOT_TEXT,
-                format!("the path {} is not text", path.display()),
-            )),
-            Some(Self::TooLong) => Err(crate::error::built(
-                crate::codes::LIMIT_EXCEEDED,
-                format!("a path setting holds at most {PATH_SETTING_MAX_BYTES} bytes"),
-            )),
+        let Some(refusal) = Self::of(path) else {
+            return Ok(());
+        };
+        let code = match refusal {
+            Self::NotText => crate::codes::PATH_NOT_TEXT,
+            Self::TooLong => crate::codes::LIMIT_EXCEEDED,
+        };
+        Err(crate::error::built(code, refusal.said(path)))
+    }
+
+    /// What the refusal of `path` says: the declaration at its write, the freeze of the
+    /// registry with the key.
+    fn said(self, path: &std::path::Path) -> String {
+        match self {
+            Self::NotText => format!("the path {} is not text", path.display()),
+            Self::TooLong => format!(
+                "a path setting holds at most {PATH_SETTING_MAX_BYTES} bytes, this one {}",
+                path.as_os_str().len()
+            ),
         }
     }
 }
@@ -1405,7 +1406,7 @@ mod tests {
         assert_eq!(
             long.out_of_range(),
             Some(format!(
-                "`job.checkpoint_dir` holds {} bytes, a path setting at most {PATH_SETTING_MAX_BYTES}",
+                "`job.checkpoint_dir`: a path setting holds at most {PATH_SETTING_MAX_BYTES} bytes, this one {}",
                 PATH_SETTING_MAX_BYTES + 1
             ))
         );
@@ -1420,7 +1421,8 @@ mod tests {
             assert!(
                 bytes
                     .out_of_range()
-                    .is_some_and(|text| text.starts_with("`persist.backup_dir` is not text"))
+                    .is_some_and(|text| text.starts_with("`persist.backup_dir`: the path")
+                        && text.ends_with("is not text"))
             );
         }
     }
