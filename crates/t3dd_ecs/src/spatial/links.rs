@@ -8,14 +8,15 @@ use t3dd_reflect::Reflect;
 
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
+use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{HierarchyLinks, ParentLink};
 use crate::spatial::rows::read_row;
 
 /// The stable name of the link of the hierarchy, as `entity.relation.list` shows it: the name
-/// of `ParentLink`.
-pub const PARENT_LINK_NAME: &str = "spatial.parent";
+/// of `ParentLink`, read from its declaration.
+pub const PARENT_LINK_NAME: &str = ParentLink::DECL.stable_name();
 
 impl World {
     /// The keys of the module `spatial`; `UnknownType` when it is not declared.
