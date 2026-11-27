@@ -4,10 +4,13 @@
 //! trim. Each table is checked whole (`HierarchyTable::check`) after the changes it follows; the
 //! counts are counts, never a duration.
 
+use core::sync::atomic::Ordering;
+
 use t3dd_alloc::{TrimReport, TrimScope};
 
 use crate::entity::EntityHandle;
 use crate::entity::world::World;
+use crate::query::SameBits;
 use crate::registry::error::EcsError;
 use crate::spatial::ChildPlace;
 use crate::spatial::calibrate::make_tree;
@@ -57,14 +60,14 @@ fn probes(world: &World) -> Result<(u64, u64), EcsError> {
 fn tree(world: &mut World, nodes: u32, children: u32) -> Result<EntityHandle, EcsError> {
     let types = world.types().clone();
     let keys = keys(world)?;
-    let before = world.resource::<HierarchyTable>()?.walk_order().len();
+    let before = world.resource::<HierarchyTable>()?.node_count();
     make_tree(world, &types, keys, (nodes, children), false)?;
     let table = world.resource::<HierarchyTable>()?;
     // The new tree goes at the end of the order: its root is the first slot past the others.
     table
-        .walk_order()
-        .get(before)
-        .map(|&(entity, _)| entity)
+        .slots_from(0)
+        .nth(before)
+        .map(|(_, slot)| slot.entity)
         .ok_or(EcsError::NoSuchRow)
 }
 
@@ -215,7 +218,7 @@ fn a_chain_made_in_one_application_is_linear() -> Outcome {
                 None => GlobalPlacement::of_root(&own),
             };
             let held = read::<GlobalPlacement>(&mut world, entity)?.ok_or("a global")?;
-            assert!(crate::query::SameBits::same_bits(&held, &expected));
+            assert!(SameBits::same_bits(&held, &expected));
             above = Some(expected);
         }
     }
@@ -280,7 +283,7 @@ fn pages_split_and_merge_agree_with_the_recursive_placement() -> Outcome {
         for (&entity, &twin) in made.iter().zip(&twins) {
             let a = read::<GlobalPlacement>(&mut in_series, entity)?.ok_or("a global")?;
             let b = read::<GlobalPlacement>(&mut by_depths, twin)?.ok_or("a global")?;
-            assert!(crate::query::SameBits::same_bits(&a, &b));
+            assert!(SameBits::same_bits(&a, &b));
         }
         assert!(is_exact(&mut in_series, &made)?);
         pages.push(in_series.hierarchy_status()?.pages);
@@ -401,7 +404,7 @@ fn trim_gives_back_the_empty_pages() -> Outcome {
         let table = world.resource::<HierarchyTable>()?;
         (
             table.spare_with_room(),
-            table.counted.load(core::sync::atomic::Ordering::Relaxed),
+            table.counted.load(Ordering::Relaxed),
         )
     };
     assert!(spare >= 5, "{spare}");
@@ -411,7 +414,7 @@ fn trim_gives_back_the_empty_pages() -> Outcome {
     let table = world.resource::<HierarchyTable>()?;
     let keep = usize::try_from(table.rules.spare_pages)?;
     assert_eq!(table.spare_with_room(), keep);
-    let now = table.counted.load(core::sync::atomic::Ordering::Relaxed);
+    let now = table.counted.load(Ordering::Relaxed);
     assert!(now < counted, "{now} against {counted}");
     let given = report
         .given_back()
@@ -436,10 +439,7 @@ fn the_hierarchy_account_counts_the_keeper_work() -> Outcome {
             .try_borrow()
             .map_err(|_| EcsError::Busy)?
             .room_bytes();
-        (
-            work,
-            table.counted.load(core::sync::atomic::Ordering::Relaxed),
-        )
+        (work, table.counted.load(Ordering::Relaxed))
     };
     assert!(work > 10_000, "{work}");
     assert!(counted > work, "{counted} against {work}");
@@ -450,7 +450,7 @@ fn the_hierarchy_account_counts_the_keeper_work() -> Outcome {
         .try_borrow()
         .map_err(|_| EcsError::Busy)?
         .room_bytes();
-    let now = table.counted.load(core::sync::atomic::Ordering::Relaxed);
+    let now = table.counted.load(Ordering::Relaxed);
     assert!(left < work / 100, "{left}");
     assert!(counted - now >= work - left, "{counted} {now}");
     Ok(())
@@ -529,7 +529,7 @@ fn keeper_writes_resume_after_a_failure() -> Outcome {
         Ok(world
             .resource::<HierarchyTable>()?
             .postponed
-            .load(core::sync::atomic::Ordering::Acquire))
+            .load(Ordering::Acquire))
     };
     assert_eq!(postponed(&world)?, 1);
     checked(&world)?;
@@ -653,7 +653,7 @@ fn page_merge_fill_shapes_the_table() -> Outcome {
     b.sort_by_key(|(entity, _)| **entity);
     assert_eq!(a.len(), b.len());
     for ((_, x), (_, y)) in a.iter().zip(&b) {
-        assert!(crate::query::SameBits::same_bits(*x, *y));
+        assert!(SameBits::same_bits(*x, *y));
     }
     Ok(())
 }

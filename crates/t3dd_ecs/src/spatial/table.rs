@@ -33,6 +33,7 @@ use atomic_refcell::AtomicRefCell;
 use t3dd_alloc::{MemoryAccount, TrimReport};
 
 use crate::entity::EntityHandle;
+use crate::entity::table::Location;
 use crate::registry::ArchetypeId;
 use crate::resource::{Resource, ResourceDecl};
 use crate::settings::SpatialRules;
@@ -408,7 +409,7 @@ impl HierarchyTable {
     pub(crate) fn number_of(
         &self,
         entity: EntityHandle,
-        fresh: &[(EntityHandle, crate::entity::table::Location)],
+        fresh: &[(EntityHandle, Location)],
     ) -> Option<u32> {
         let number = *self.number_of.get(index(entity.raw().index()))?;
         (self.entity_of(number, fresh) == Some(entity)).then_some(number)
@@ -419,7 +420,7 @@ impl HierarchyTable {
     pub(crate) fn entity_of(
         &self,
         number: u32,
-        fresh: &[(EntityHandle, crate::entity::table::Location)],
+        fresh: &[(EntityHandle, Location)],
     ) -> Option<EntityHandle> {
         let entry = self.nodes.get(index(number))?;
         if entry.page == UNPLACED {
@@ -452,8 +453,8 @@ impl HierarchyTable {
     /// Frees the number of the node `number`, whose slot left the pages, and of its entity.
     pub(crate) fn free_number(&mut self, number: u32, entity: EntityHandle) {
         let at = index(entity.raw().index());
-        if self.number_of.get(at) == Some(&number)
-            && let Some(slot) = self.number_of.get_mut(at)
+        if let Some(slot) = self.number_of.get_mut(at)
+            && *slot == number
         {
             *slot = NONE;
         }
@@ -577,6 +578,11 @@ impl HierarchyTable {
         self.live_nodes = if added {
             self.live_nodes.saturating_add(slots.len())
         } else {
+            // The depths left empty at the bottom go, their room kept: the deepest depth is
+            // then the last count, never a walk of the depths a gone tree held.
+            while self.depth_counts.last() == Some(&0) {
+                self.depth_counts.pop();
+            }
             self.live_nodes.saturating_sub(slots.len())
         };
     }
@@ -876,28 +882,12 @@ impl HierarchyTable {
             self.settle(page);
         }
         self.settle(first);
-        let taken = out.len().saturating_sub(start);
-        let Self {
-            depth_counts,
-            live_nodes,
-            ..
-        } = self;
-        for slot in out.iter().skip(start) {
-            if let Some(count) = depth_counts.get_mut(usize::from(slot.depth)) {
-                *count = count.saturating_sub(1);
-            }
-        }
-        *live_nodes = live_nodes.saturating_sub(taken);
+        self.count_depths(out.get(start..).unwrap_or_default(), false);
         height
     }
 
     /// Writes the place of the row of the node `number`, its slot holding `entity`.
-    pub(crate) fn set_row(
-        &mut self,
-        number: u32,
-        entity: EntityHandle,
-        location: crate::entity::table::Location,
-    ) {
+    pub(crate) fn set_row(&mut self, number: u32, entity: EntityHandle, location: Location) {
         let Some(entry) = self.nodes.get(index(number)).copied() else {
             return;
         };
@@ -1062,9 +1052,6 @@ impl HierarchyTable {
             self.number_of.pop();
         }
         self.number_of.shrink_to_fit();
-        while self.depth_counts.last() == Some(&0) {
-            self.depth_counts.pop();
-        }
         self.depth_counts.shrink_to_fit();
         self.by_rank.shrink_to_fit();
         self.spare.shrink_to_fit();
@@ -1098,7 +1085,8 @@ impl HierarchyTable {
         self.live_nodes == 0
     }
 
-    /// The depth of the deepest node, from the counts by depth: no walk of the trees.
+    /// The depth of the deepest node, from the counts by depth, which end on a count above zero:
+    /// no walk of the trees nor of the depths.
     pub(crate) fn depth(&self) -> u16 {
         self.depth_counts
             .iter()
