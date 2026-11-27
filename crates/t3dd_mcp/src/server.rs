@@ -496,10 +496,9 @@ impl McpServer {
     /// under a lock reads the catalogue out of it ([`McpServer::stale`], [`fetch`],
     /// [`McpServer::install`]).
     pub(crate) fn refresh(&mut self) -> Result<bool, RpcError> {
-        let generation = self.host.generation();
-        if !self.stale(generation) {
+        let Some(generation) = self.stale_generation() else {
             return Ok(false);
-        }
+        };
         let fetched = fetch(self.host.as_ref(), generation, &self.settings);
         self.install(fetched)
     }
@@ -509,13 +508,11 @@ impl McpServer {
     /// `rmcp`).
     #[cfg(any(feature = "rmcp", test))]
     pub(crate) fn fresh(&self) -> bool {
-        !self.stale(self.host.generation())
+        self.stale_generation().is_none()
     }
 
     /// The generation of the host when its catalogue is still to read ([`McpServer::stale`]),
-    /// in one look; `None` when the catalogue is fresh (the server on `rmcp`, in its turn of
-    /// reading).
-    #[cfg(feature = "rmcp")]
+    /// in one look; `None` when the catalogue is fresh.
     pub(crate) fn stale_generation(&self) -> Option<u64> {
         let generation = self.host.generation();
         self.stale(generation).then_some(generation)

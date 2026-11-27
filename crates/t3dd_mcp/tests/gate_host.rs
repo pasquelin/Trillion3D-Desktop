@@ -363,6 +363,13 @@ fn gate(registry: &Arc<Registry>) -> io::Result<GateHost> {
     )
 }
 
+/// A call of `relay.value.set` carrying `value` (queued for the boundary) through `gate`, on a
+/// thread of its own: what the gate answers it, once the thread ends.
+fn set_on_a_thread(gate: &GateHost, value: u32) -> std::thread::JoinHandle<Vec<u8>> {
+    let gate = gate.clone();
+    std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(value))))
+}
+
 #[test]
 fn gate_host_answers_each_call_with_its_own_envelope() -> Outcome {
     let (registry, mut boundary) = registry()?;
@@ -404,15 +411,7 @@ fn a_call_waiting_for_a_place_takes_one_given_back() -> Outcome {
     let places = McpSettings::default().call_threads();
     // One call more than places, each queued for the boundary: one waits for a place.
     let callers: Vec<_> = (0..=u32::try_from(places)?)
-        .map(|value| {
-            let gate = gate.clone();
-            std::thread::spawn(move || {
-                (
-                    value,
-                    gate.call(&HostCall::new("relay.value.set", &value_args(value))),
-                )
-            })
-        })
+        .map(|value| (value, set_on_a_thread(&gate, value)))
         .collect();
     until("one call asleep waiting for a place", || {
         gate.calls_waiting_for_a_place() == 1
@@ -421,9 +420,8 @@ fn a_call_waiting_for_a_place_takes_one_given_back() -> Outcome {
     // that waited takes one, and is answered at a boundary after (one boundary applies every
     // call queued: counted all together).
     boundary.apply(&registry, u32::try_from(places + 1)?)?;
-    for caller in callers {
-        let (value, answer) = joined(caller, "the answer of a call")?;
-        let answer = json_of(&answer)?;
+    for (value, caller) in callers {
+        let answer = json_of(&joined(caller, "the answer of a call")?)?;
         assert_eq!(answer["result"]["value"], value, "{answer}");
     }
     assert_eq!(gate.calls_waiting_for_a_place(), 0);
@@ -527,12 +525,7 @@ fn gate_host_close_answers_waiting_calls() -> Outcome {
     )?;
     let queued = 3;
     let callers: Vec<_> = (0..queued)
-        .map(|value| {
-            let gate = gate.clone();
-            std::thread::spawn(move || {
-                gate.call(&HostCall::new("relay.value.set", &value_args(value)))
-            })
-        })
+        .map(|value| set_on_a_thread(&gate, value))
         .collect();
     // Every call deposited and applied: their envelopes wait for the router, not started.
     boundary.apply(&registry, queued)?;
@@ -695,10 +688,7 @@ fn wake_until(
         if Instant::now() > deadline {
             return Err(format!("{what}: not seen within {FACT_WAIT:?}").into());
         }
-        let waiting = {
-            let gate = gate.clone();
-            std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(2))))
-        };
+        let waiting = set_on_a_thread(gate, 2);
         boundary.apply(registry, 1)?;
         joined(waiting, "the answer of the call that wakes the router")?;
     }
@@ -857,10 +847,7 @@ fn gate_host_source_is_an_agent_without_approve() -> Outcome {
     );
     // A call through the gate is of the origin `link`, of the source given, as the record of
     // the boundary keeps it.
-    let waiting = {
-        let gate = gate.clone();
-        std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(1))))
-    };
+    let waiting = set_on_a_thread(&gate, 1);
     boundary.apply(&registry, 1)?;
     joined(waiting, "the answer of the call at the boundary")?;
     let record = registry.calls_page(MAIN_TRACK, 0, 16);
@@ -1594,12 +1581,7 @@ fn gate_host_close_answers_the_calls_waiting_for_a_place() -> Outcome {
     // other; the wake of the close itself must reach all the rest, one call would not do.
     let places = u32::try_from(McpSettings::default().call_threads())?;
     let callers: Vec<_> = (0..=2 * places + 1)
-        .map(|value| {
-            let gate = gate.clone();
-            std::thread::spawn(move || {
-                gate.call(&HostCall::new("relay.value.set", &value_args(value)))
-            })
-        })
+        .map(|value| set_on_a_thread(&gate, value))
         .collect();
     boundary.apply(&registry, places)?;
     // Every call more asleep, waiting for a place, before the close: none finds it closed on
@@ -1784,10 +1766,7 @@ fn two_closes_at_once_both_return() -> Outcome {
     let (registry, _boundary) = registry()?;
     let gate = gate(&registry)?;
     // A call that waits for its envelope, no boundary to answer it.
-    let waiting = {
-        let gate = gate.clone();
-        std::thread::spawn(move || gate.call(&HostCall::new("relay.value.set", &value_args(1))))
-    };
+    let waiting = set_on_a_thread(&gate, 1);
     let closes: Vec<_> = (0..2)
         .map(|_| {
             let gate = gate.clone();
