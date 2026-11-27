@@ -9,8 +9,10 @@
 //! first, the smallest of `ecs.spatial.calibration_tick_reads` gaps between successive changes
 //! of its reading (one gap may hold a pause of the thread); then, from a change of the clock, it
 //! repeats each timed computation until it covers `ecs.spatial.calibration_min_ticks` ticks,
-//! and divides by the repetitions. Only the computation is timed: the plan of the tree is made
-//! once per round, before the clock starts. The cost of a form is the fastest of
+//! and divides by the repetitions. Only the computation is timed, with the move of the root
+//! that comes before each one (a row written, the same for both forms, so that every row is
+//! computed): the plan of the tree is made once per round, before the clock starts. The cost of
+//! a form is the fastest of
 //! `ecs.spatial.calibration_rounds` rounds, none of them a warm-up (docs/design/ecs.md
 //! amendment 31 point 10). In all it lasts at least 2 forms × rounds × ticks. A task of
 //! the frame workers runs it (`core-L7b`), before the first batch and again when the topology
@@ -250,7 +252,8 @@ pub(crate) fn make_tree(
 /// The fastest of `rounds` rounds of the trees in `form`, each in a step of its own: the plan
 /// made once, then, from a change of the clock, the computation repeated until the clock
 /// covers `span` nanoseconds, each repetition moving the root first so that every row is
-/// computed and written; the time of one computation, and what the last did.
+/// computed and written, that move timed with it; the time of one computation, and what the
+/// last did.
 fn time(
     world: &mut World,
     keys: SpatialKeys,

@@ -828,8 +828,10 @@ fn plan_alone(
 /// `HierarchyDepth` changed since the last run (docs/design/ecs.md amendment 29 point 1 (f)), a
 /// column read only in an archetype that holds it; every root at the first run. Returns the
 /// nodes to compute in series (amendment 29 point 5): the nodes marked, a lower bound, as soon
-/// as they pass `limit`, the marking stopped there; else the union of their subtrees, counted
-/// exactly up to past `limit`. Counts in `marked` the rows found changed.
+/// as they pass `limit`, the marking stopped there; without a finite `limit` (no costs given),
+/// the nodes marked too, the series kept whatever their union, which is not counted; else the
+/// union of their subtrees, counted exactly up to past `limit`. Counts in `marked` the rows
+/// found changed.
 fn mark_dirty(
     run: &Run<'_>,
     step: &mut StepWork,
