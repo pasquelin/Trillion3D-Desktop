@@ -412,3 +412,59 @@ fn after_a_module_with_a_substep_family_follows_its_last_pass() {
         assert!(follows(&graph, after, last_pass));
     });
 }
+
+#[test]
+fn order_to_a_module_contradicted_on_two_phases_names_the_nearest() {
+    within(|| {
+        // After a module whose systems run in `react` and in `publish`, from `simulate`: the
+        // message names `react`, the nearest.
+        let Err(error) =
+            try_assemble(&[core(&AFTER_BODY), core(&BODY_LATE), core(&BODY_PUBLISHED)])
+        else {
+            panic!("a constraint the order of the phases contradicts is refused");
+        };
+        assert_eq!(error.code, codes::ORDER_CYCLE);
+        let text = error.to_string();
+        assert!(text.contains("(the nearest: react)"), "{text}");
+    });
+}
+
+#[system(module = "trial", before = "trial_solid")]
+fn before_solid(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[test]
+fn before_a_module_with_a_substep_family_precedes_its_first_pass() {
+    within(|| {
+        // Declared last, before a module whose system is a family of two passes: it precedes
+        // the first pass, which follows it by an edge.
+        let graph = assembled(&[core(&SOLID), core(&BEFORE_SOLID)]);
+        let before = place(&graph, "trial.before_solid", 0);
+        let first_pass = place(&graph, "trial_solid.solid", 0);
+        assert!(before < first_pass);
+        assert!(follows(&graph, first_pass, before));
+    });
+}
+
+#[system(module = "trial", after = "trial_solid", before = "trial.sa")]
+fn wedge(mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    marks.for_each_chunk(|_| {})
+}
+
+#[test]
+fn order_through_a_module_splitting_a_family_is_refused() {
+    within(|| {
+        // `solid`, of the module `trial_solid`, and `sa` are one block, the family of two
+        // passes `trial_order`: after the module and before `sa`, `wedge` would sit inside it.
+        let Err(error) = try_assemble(&[core(&SOLID), core(&SA), core(&WEDGE)]) else {
+            panic!("a system between two members of a family of passes is refused");
+        };
+        assert_eq!(error.code, codes::ORDER_CYCLE);
+        let text = error.to_string();
+        assert!(
+            text.contains("trial_order") && text.contains("trial.wedge"),
+            "{text}"
+        );
+    });
+}
