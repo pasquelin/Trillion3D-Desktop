@@ -14,9 +14,9 @@
 //!   the settings service released is freed) and S6 (the deadline of the settings service,
 //!   `next_due`, written in the return of the lot). S1, S2 and the hook are in the graph of the
 //!   main track only: only its lot carries the service. The nodes of the modules and of the
-//!   scene (S3, S4) belong to their lots. S5 does not trim the world yet: `World::trim` takes
-//!   the scope and the report of `t3dd_alloc`, which this crate does not depend on; the nodes
-//!   per store are frame-L3b's, the modules served core-L6's.
+//!   scene (S3, S4) belong to their lots. S5 trims the world of the track (`World::trim`) when
+//!   the demand of the lot carries the trim, and only then; the parallel nodes per store are
+//!   frame-L3b's, the modules served core-L6's, the room of the slots frame-L4's.
 //! - **Lent without a lock.** The settings service travels boxed in the lot of the main track
 //!   (`MainServiceLoad::settings`): each node reaches it through the owned input, in `&mut`.
 //! - **Nothing is published in the lot**: the conductor delivers the route into the mailboxes

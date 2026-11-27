@@ -3,13 +3,15 @@
 
 use std::sync::Arc;
 
+use t3dd_alloc::{TrimReport, TrimScope};
+use t3dd_base::HasErrorCode;
 use t3dd_base::{MonotonicClock, TickIndex};
 use t3dd_command::Registry;
 use t3dd_settings::PublishTarget;
 use t3dd_settings::commands::SettingsService;
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
-use crate::conductor::{MainServiceLoad, ServiceDue};
+use crate::conductor::{MainServiceLoad, ServiceDemand, ServiceDue};
 use crate::step::lot_of;
 
 /// Node S1, the intake of the settings service: the lot begins, the buffers the tracks and the
@@ -113,8 +115,9 @@ impl ExclusiveTask for SettingsPublication {
 }
 
 /// Node S5, the trim: what the settings service released is freed, off the frame of the
-/// track's steps. The trim of the world, when the demand asks it, is not called yet (see the
-/// module).
+/// track's steps; when the demand of the lot carries the trim (`ServiceDemand::TRIM`), and only
+/// then, the world of the track gives back what it keeps beyond its need (`World::trim`), and
+/// the journal says how much. A lot without the trim pays one read of its demand.
 pub(crate) struct ServiceTrim;
 
 impl ExclusiveTask for ServiceTrim {
@@ -132,7 +135,37 @@ impl ExclusiveTask for ServiceTrim {
         {
             service.free_released();
         }
+        let asked = lot
+            .service
+            .bundle
+            .as_ref()
+            .is_some_and(|bundle| bundle.demand.contains(ServiceDemand::TRIM));
+        if asked {
+            trim_world(&mut lot.world);
+        }
         Ok(ExclusiveOutcome::Continue)
+    }
+}
+
+/// The trim of `world`, asked by the demand of the lot: everything the world keeps beyond its
+/// need — the pools and the buffers, `TrimScope::All` — since the lot of service is the moment
+/// it is out of a step; the nudge of the allocator is not the world's. Off the steady state:
+/// the report allocates.
+fn trim_world(world: &mut t3dd_ecs::World) {
+    let mut report = TrimReport::new();
+    match world.trim(TrimScope::All, &mut report) {
+        Ok(()) => t3dd_journal::journal!(
+            info,
+            "frame",
+            "frame.service_trimmed: the world gave back {} bytes",
+            report.total_bytes()
+        ),
+        Err(error) => t3dd_journal::journal!(
+            warn,
+            "frame",
+            "the trim of the world failed ({}): it is asked again at the next trim",
+            error.code().as_str()
+        ),
     }
 }
 
