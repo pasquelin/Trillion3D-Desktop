@@ -244,9 +244,15 @@ fn system_of(view: &FactView<'_>) -> SystemKind {
 /// workers retained, written or of the rule.
 fn frame_workers_rule(view: &FactView<'_>) -> SettingValue {
     let plan = plan_of_facts(view);
-    let service = resolved_count(view, "task.service_workers")
-        .unwrap_or_else(|| service_workers_within(plan.service));
+    let service = service_retained(view, || &plan);
     SettingValue::Unsigned(u64::from(frame_workers_within(plan.frame, service)))
+}
+
+/// The service workers retained: the count the view gives, written or derived, or else the
+/// rule on the plan `plan` gives, asked only then.
+fn service_retained<'p>(view: &FactView<'_>, plan: impl FnOnce() -> &'p WorkerPlan) -> u32 {
+    resolved_count(view, "task.service_workers")
+        .unwrap_or_else(|| service_workers_within(plan().service))
 }
 
 /// The value of the count `name` the view gives, written or derived; `None` where the view
@@ -317,8 +323,7 @@ fn blocking_rule(view: &FactView<'_>) -> SettingValue {
 fn participants_max_rule(view: &FactView<'_>) -> SettingValue {
     let plan = core::cell::OnceCell::new();
     let plan = || plan.get_or_init(|| plan_of_facts(view));
-    let service = resolved_count(view, "task.service_workers")
-        .unwrap_or_else(|| service_workers_within(plan().service));
+    let service = service_retained(view, plan);
     let frame = resolved_count(view, "task.frame_workers")
         .unwrap_or_else(|| frame_workers_within(plan().frame, service));
     SettingValue::Unsigned(u64::from(participants_within(
