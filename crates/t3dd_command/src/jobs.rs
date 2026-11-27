@@ -2817,14 +2817,17 @@ impl Registry {
     /// the end of the boundary of this track alone, after its pops of the queue and a look at
     /// the list; never another track, so that while a job is listed the list is never seen
     /// empty for it. Every one of these is an operation of a `BoundedQueue`, all in one
-    /// total order between threads (its doc says on what this rests). If the look of the
-    /// boundary misses the job, it comes before the job's push in that order, and the pops
-    /// before it: the job's look at the room, after its push, sees them, and the job takes
-    /// itself up; unless deposits filled the queue again after the pops, and the wake those
-    /// deposits sent brings a boundary whose end finds the job. If the look finds the job,
-    /// the boundary wakes it; a job not kept aside yet finds that wake as it parks (`park`
-    /// reads it again). A boundary that took nothing out leaves the queue full and the job
-    /// listed: it asks for the next lot itself (`boundary_ended`), whose end finds the job.
+    /// total order between threads (its doc says on what this rests). If the looks of the
+    /// boundary (whether the list is empty, then how many entries it walks) miss the job,
+    /// they come before the job's push in that order, and the pops before them: the job's
+    /// look at the room, after its push, sees the pops, and the job takes itself up; an entry
+    /// pushed before the count is among the first it walks, the list being first in, first
+    /// out. The queue may be full again at the end: deposits came after the pops, after the
+    /// lowering of the mark of the track, and their wake brings a boundary whose end finds the
+    /// job. If the look finds the job, the boundary wakes it; a job not kept aside yet finds
+    /// that wake as it parks (`park` reads it again). A boundary that took nothing out leaves
+    /// the queue full and the job listed: it asks for the next lot, or for room, itself
+    /// (`boundary_ended`), and the end of the boundary that follows finds the job.
     ///
     /// At most one entry per job (`JobSlot::room_listed`): a job listed already does not push
     /// again, and passes the same barrier and the same look at the room. Its entry is then in
