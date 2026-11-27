@@ -219,17 +219,6 @@ pub fn swap_held(
     replies
 }
 
-/// The errors of a freeze: path, code and line.
-pub fn freeze_errors(
-    report: &t3dd_settings::FreezeReport,
-) -> Vec<(&str, t3dd_base::ErrorCode, u32)> {
-    report
-        .file_errors
-        .iter()
-        .map(|(path, error)| (&**path, error.code, error.at.line))
-        .collect()
-}
-
 /// The refusals of the check of a set that `out` notes, by their text: a change no answer
 /// carries (a fact, an authority) says them there.
 pub fn noted_refusals(out: &VersionOut) -> Vec<&str> {

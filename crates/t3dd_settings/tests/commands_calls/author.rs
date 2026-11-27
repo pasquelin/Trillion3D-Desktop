@@ -561,9 +561,9 @@ fn selector_deviations_listed() -> Outcome {
     }
     // A level whose profile leaves the budget chooses nothing for it: nothing departs, the
     // budget chosen in the session as it is. A level whose profile gives the free choice
-    // `turbo` as `auto` chooses what its rule gives on this machine, the value it runs.
-    // The session poses the free choice against its rule (the host gives no unit, and the rule
-    // gives `false`): what the level chooses is then read apart from what runs.
+    // `turbo` as `auto` chooses what its rule gives on this machine. The session poses the
+    // free choice against its rule (the host gives no unit, and the rule gives `false`): what
+    // the level chooses is read apart from the value that runs, which the session gives.
     let turbo = host.run("setting.set", r#"{"name":"calls.turbo","value":"true"}"#);
     assert_eq!(turbo.status, Status::Done, "{turbo:?}");
     for (tier, selector, ruled) in [
@@ -710,5 +710,46 @@ fn an_inherited_value_names_the_file_of_its_parent() -> Outcome {
         inherited.origin.starts_with("project:engine/calls.toml"),
         "{inherited:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn the_session_given_up_after_a_save_to_the_project_says_its_refusals() -> Outcome {
+    // The player gives a low bound of 3; the session masks it with 1 and lowers the high bound
+    // to 2. Saving the low bound to the project gives the session up: the player's 3 comes back
+    // over a high bound of 2, a line leaves, and the answer of the save says it
+    // (`docs/design/reglages.md`, amendment 19, point 51 (c)).
+    let mut host = Host::new(Start {
+        project: Some(SHAPED),
+        files: FILES,
+        engine: Some(ENGINE),
+        user_place: true,
+        ..Start::default()
+    });
+    for (command, name, value) in [
+        ("setting.user.set", "duo.low", "3"),
+        ("setting.set", "duo.low", "1"),
+        ("setting.set", "duo.high", "2"),
+    ] {
+        let done = host.run(
+            command,
+            &format!(r#"{{"name":"{name}","value":"{value}"}}"#),
+        );
+        assert_eq!(done.status, Status::Done, "{command} {name}: {done:?}");
+    }
+    let save = host.run("setting.save", r#"{"names":["duo.low"],"to":"project"}"#);
+    assert_eq!(save.status, Status::Done, "{save:?}");
+    let saved = save.result_as::<FileWritten>().ok_or("the files")?;
+    assert!(
+        saved
+            .refused
+            .iter()
+            .any(|entry| entry.name.starts_with("duo.")
+                && entry.code == codes::INVALID_COMBINATION.to_string()),
+        "{saved:?}"
+    );
+    let low: u64 = value(&mut host, "duo.low")?.parse()?;
+    let high: u64 = value(&mut host, "duo.high")?.parse()?;
+    assert!(low < high, "{low} {high}");
     Ok(())
 }

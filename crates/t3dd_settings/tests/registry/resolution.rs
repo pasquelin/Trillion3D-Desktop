@@ -964,6 +964,14 @@ fn profile_value_refused_by_its_set_check() {
         panic!("the registry freezes");
     };
     assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
+    assert!(
+        !report
+            .notes
+            .iter()
+            .any(|note| note.code == codes::INVALID_COMBINATION),
+        "{:?}",
+        report.notes
+    );
     let (replies, _, out) = run(
         &mut registry,
         vec![crate::set("render.bench", SettingValue::Bool(true))],

@@ -17,8 +17,8 @@ use t3dd_settings::{
 
 use crate::sets::{base, key as name_key, name, settings_set};
 use crate::{
-    builder, entry, file, file_at, freeze, freeze_errors, key, noted_refusals, origin, position,
-    prepared, refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
+    builder, entry, file, file_at, freeze, key, noted_refusals, origin, position, prepared,
+    refusals, run, set, swap_errors, swap_held, swap_in, swap_refused, under, value,
 };
 
 /// The two float bounds of a pair, its first two fields, ordered.
@@ -637,8 +637,8 @@ fn faulty_lines_against_the_order_of_keys() {
             panic!("the registry freezes");
         };
         assert_eq!(
-            freeze_errors(&report),
-            [(path, codes::INVALID_COMBINATION, 2)]
+            refusals(&report.file_errors),
+            [(String::from(path), codes::INVALID_COMBINATION, 2, 1)]
         );
         assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
         assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.2));
@@ -740,8 +740,13 @@ fn an_incoherent_project_leaves_a_right_player_line() {
         panic!("the registry freezes");
     };
     assert_eq!(
-        freeze_errors(&report),
-        [("settings/project.toml", codes::INVALID_COMBINATION, 2)]
+        refusals(&report.file_errors),
+        [(
+            String::from("settings/project.toml"),
+            codes::INVALID_COMBINATION,
+            2,
+            1
+        )]
     );
     assert_eq!(value(&registry, "trio.mid"), SettingValue::Unsigned(16));
     assert_eq!(value(&registry, "trio.low"), SettingValue::Unsigned(6));
@@ -930,10 +935,11 @@ fn platforms_judged_by_their_strength_not_their_names() {
         panic!("the registry freezes");
     };
     assert_eq!(
-        freeze_errors(&report),
+        refusals(&report.file_errors),
         [(
-            "settings/platforms/alpha.toml",
+            String::from("settings/platforms/alpha.toml"),
             codes::INVALID_COMBINATION,
+            1,
             1
         )]
     );
@@ -1294,8 +1300,13 @@ fn without_a_selector_that_arrives_the_general_rule_holds() {
         panic!("the registry freezes");
     };
     assert_eq!(
-        freeze_errors(&report),
-        [("settings/project.toml", codes::INVALID_COMBINATION, 1)]
+        refusals(&report.file_errors),
+        [(
+            String::from("settings/project.toml"),
+            codes::INVALID_COMBINATION,
+            1,
+            1
+        )]
     );
     assert_eq!(value(&registry, "pair.low"), SettingValue::Float(1.0));
 }
@@ -1362,10 +1373,20 @@ fn a_value_of_a_profile_refused_at_the_freeze_names_the_file_of_its_profile() {
         panic!("the registry freezes");
     };
     assert_eq!(
-        freeze_errors(&report),
+        refusals(&report.file_errors),
         [
-            ("engine/levels.toml", codes::INVALID_COMBINATION, 1),
-            ("settings/project.toml", codes::INVALID_COMBINATION, 1)
+            (
+                String::from("engine/levels.toml"),
+                codes::INVALID_COMBINATION,
+                1,
+                1
+            ),
+            (
+                String::from("settings/project.toml"),
+                codes::INVALID_COMBINATION,
+                1,
+                1
+            )
         ]
     );
     assert_eq!(value(&registry, "pair.low"), SettingValue::Float(1.0));

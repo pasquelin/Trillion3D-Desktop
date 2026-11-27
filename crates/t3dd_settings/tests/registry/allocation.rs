@@ -52,12 +52,18 @@ fn apply(
     (task, step_1c)
 }
 
-/// Whether every answer of the batch says it was done.
+/// Whether every answer of the batch says it was done, and its judgment refused nothing.
 fn all_done(out: &VersionOut) -> bool {
     out.replies.iter().all(|reply| match &reply.outcome {
-        t3dd_settings::ReplyOutcome::Written(outcome) => outcome.is_ok(),
-        t3dd_settings::ReplyOutcome::Cleared(outcome) => outcome.is_ok(),
-        t3dd_settings::ReplyOutcome::Swapped(swap) => swap.errors.is_empty(),
+        t3dd_settings::ReplyOutcome::Written(outcome) => {
+            outcome.as_ref().is_ok_and(|done| done.refused.is_empty())
+        }
+        t3dd_settings::ReplyOutcome::Cleared(outcome) => {
+            outcome.as_ref().is_ok_and(|done| done.refused.is_empty())
+        }
+        t3dd_settings::ReplyOutcome::Swapped(swap) => {
+            swap.errors.is_empty() && swap.refused.is_empty()
+        }
         _ => false,
     })
 }

@@ -1335,6 +1335,13 @@ fn auto_refused_for_an_optional_text_is_a_text_refused() {
     let [error] = parsed.errors.as_slice() else {
         panic!("one refusal: {:?}", parsed.errors);
     };
+    // The refusal of its length: `auto` is shorter than the motto admits.
+    assert_eq!(error.code, t3dd_settings::codes::OUT_OF_RANGE, "{error:?}");
+    assert!(
+        error.message.contains("shorter than the field admits"),
+        "{}",
+        error.message
+    );
     assert!(!error.message.contains("empty value"), "{}", error.message);
 }
 

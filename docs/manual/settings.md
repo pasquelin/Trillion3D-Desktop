@@ -26,21 +26,31 @@ removed.
 Some settings only make sense together (a least value below a greatest one, for instance): the
 module checks them as a whole, every time one of them changes, at the start of the program and
 when a world or a user profile comes in, on the values they will hold once the change is in. A
-combination the check refuses never stays: one line at a time leaves, until the check passes.
-The line that leaves is one of the settings the refusal names, never a right line of a setting
-it does not name: the one the change just brought, the last written in its file, else the one
-of the strongest source, the last written in it. A value given by default alone never leaves:
-when only defaults are in cause, the start of the program says so once.
+combination the check refuses never stays in effect when a line can mend it: one line at a time
+leaves, until the check passes. The line that leaves is one of the settings the refusal names,
+or one that a named setting's rule reads when that setting holds the value its rule gives;
+never a right line of a setting out of cause: the one the change just brought, the last written
+in its file, else the one of the strongest source, the last written in it. A value given by
+default alone never leaves: when only defaults, or a fact of the device a rule reads, are in
+cause, the start of the program says so once, and while it runs a note of the change says so.
 
 When the change chooses another profile (a level, a free choice) and that profile breaks the
 check, the choice itself is refused: the former profile stays, and the refused one keeps its
-values for a later choice. A write whose value leaves answers
-`setting.invalid_combination`, not `Done`. Every refusal is said in the answer of the change
-that caused it (the write, the clear, the file read, the world or profile that comes in), with
-`setting.invalid_combination` and the file, the line and the column of the line that left,
-which may be another file than the one read; a value of a profile names the file of its
-profile. A line that holds for every world but breaks the check in one of them leaves for all,
-and the refusal names that world.
+values for a later choice. A value imposed on a world by the one that decides for it wins over
+the lines under it, which leave when they contradict it; when no line is left to leave and the
+check still refuses, the imposition of that set is refused instead: the values imposed before
+come back, or none, and so do the lines that left for it.
+
+A write whose value leaves answers `setting.invalid_combination`, not `Done`. The refusals of a
+write, a clear, a file read, or a world or profile that comes in are said in the answer of that
+change, with `setting.invalid_combination` and, for a line read from a file, the file, the line
+and the column of that line, which may be another file than the one read; a value of a profile
+names the file of its profile, and a line a command wrote names no file. When a command gives a
+source up on its own (the session after a save to the project, the starting values of a new user
+profile), what it refuses is in its answer when the answer has a place for it, and a note of
+the change otherwise. The refusals of a fact of the device that changes, or of a value imposed,
+are notes of the change that applied them. A line that holds for every world but breaks the
+check in one of them leaves for all, and the refusal names that world.
 
 Each setting says which sources it accepts. In a shipped game, only the settings declared for
 the player can be changed, and only through the user and session sources.

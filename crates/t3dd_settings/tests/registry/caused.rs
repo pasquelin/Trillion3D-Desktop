@@ -14,8 +14,8 @@ use t3dd_settings::{
 
 use crate::sets::{key as name_key, name};
 use crate::{
-    builder, entry, file, freeze, freeze_errors, key, noted_refusals, origin, position, prepared,
-    refusals, run, set, swap_held, under, value,
+    builder, entry, file, freeze, key, noted_refusals, origin, position, prepared, refusals, run,
+    set, swap_held, under, value,
 };
 
 /// The first set: `x` under `y`.
@@ -136,14 +136,27 @@ fn a_set_another_set_makes_false_is_judged_again_at_the_freeze() {
         panic!("the registry freezes");
     };
     assert_eq!(
-        freeze_errors(&report),
+        refusals(&report.file_errors),
         [
-            ("settings/project.toml", codes::INVALID_COMBINATION, 2),
-            ("settings/project.toml", codes::INVALID_COMBINATION, 3)
+            (
+                String::from("settings/project.toml"),
+                codes::INVALID_COMBINATION,
+                2,
+                1
+            ),
+            (
+                String::from("settings/project.toml"),
+                codes::INVALID_COMBINATION,
+                3,
+                1
+            )
         ]
     );
     assert_eq!(value(&registry, "bx.base"), SettingValue::Unsigned(10));
-    assert_eq!(value(&registry, "bx.top"), SettingValue::Unsigned(12));
+    assert_eq!(
+        value(&registry, "bx.top"),
+        SettingValue::Unsigned(u64::from(BxSettings::TOP_DEFAULT))
+    );
     assert!(both_pass(&registry, t3dd_settings::Address::Common));
 }
 
@@ -286,7 +299,7 @@ fn a_birth_judges_again_what_a_line_that_leaves_makes_false() {
             .and_then(SettingValue::as_unsigned)
     };
     assert_eq!(read("bw.base"), Some(10));
-    assert_eq!(read("bw.top"), Some(12));
+    assert_eq!(read("bw.top"), Some(u64::from(BwSettings::TOP_DEFAULT)));
     assert!(under(read("aw.x"), read("aw.y"), &[]).is_ok());
     // A world born without a line of its own judges nothing: its structure is the common one.
     let before = BW_CHECKS.load(Ordering::Relaxed);
@@ -396,14 +409,27 @@ fn a_profile_another_set_chooses_is_judged_again_at_the_freeze() {
         panic!("the registry freezes");
     };
     assert_eq!(
-        freeze_errors(&report),
+        refusals(&report.file_errors),
         [
-            ("settings/project.toml", codes::INVALID_COMBINATION, 2),
-            ("settings/project.toml", codes::INVALID_COMBINATION, 3)
+            (
+                String::from("settings/project.toml"),
+                codes::INVALID_COMBINATION,
+                2,
+                1
+            ),
+            (
+                String::from("settings/project.toml"),
+                codes::INVALID_COMBINATION,
+                3,
+                1
+            )
         ]
     );
     assert_eq!(value(&registry, "bm.cap"), SettingValue::Unsigned(5));
-    assert_eq!(value(&registry, "bm.base"), SettingValue::Unsigned(2));
+    assert_eq!(
+        value(&registry, "bm.base"),
+        SettingValue::Unsigned(u64::from(BmSettings::BASE_DEFAULT))
+    );
 }
 
 /// A setting no check reads, whose rule counts its calls: what a line that leaves at the
@@ -459,6 +485,7 @@ fn a_line_that_leaves_at_the_freeze_resolves_only_what_it_reaches() {
     let (refused, one) =
         rules_at_freeze(&[("task.throttle.release_factor", SettingValue::Float(2.0))]);
     assert_eq!((none, one), (0, 1));
+    assert!(coherent > 0, "the rule runs at the freeze");
     assert_eq!(refused, coherent);
 }
 
@@ -538,13 +565,22 @@ fn a_common_change_judges_a_set_once_per_context() {
 
 // ----- a write, an authority, a check that names no field ------------------------------------
 
+/// How many times its count a base derived from it holds.
+const TWICE: u64 = 2;
+
+/// The base a count gives.
+fn twice(count: u32) -> u64 {
+    TWICE * u64::from(count)
+}
+
 /// A base its rule takes from the setting written: twice `dx.x`.
 fn twice_x(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(
-        2 * view
-            .setting("dx.x")
-            .and_then(SettingValue::as_unsigned)
-            .unwrap_or_default(),
+        TWICE
+            * view
+                .setting("dx.x")
+                .and_then(SettingValue::as_unsigned)
+                .unwrap_or_default(),
     )
 }
 
@@ -600,8 +636,14 @@ fn a_write_whose_line_leaves_did_not_take() {
         [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
     );
     assert!(refused[0].1.message.starts_with("dx.x: "), "{refused:?}");
-    assert_eq!(value(&registry, "dx.x"), SettingValue::Unsigned(2));
-    assert_eq!(value(&registry, "dx.base"), SettingValue::Unsigned(4));
+    assert_eq!(
+        value(&registry, "dx.x"),
+        SettingValue::Unsigned(u64::from(DxSettings::X_DEFAULT))
+    );
+    assert_eq!(
+        value(&registry, "dx.base"),
+        SettingValue::Unsigned(twice(DxSettings::X_DEFAULT))
+    );
     let (replies, _, _) = run(
         &mut registry,
         vec![set("dx.x", SettingValue::Unsigned(3))],
@@ -619,8 +661,8 @@ fn a_write_whose_line_leaves_did_not_take() {
 #[test]
 fn a_derived_default_is_judged_on_the_structure_that_comes() {
     // A file that poses the count and the top together: the base its rule gives with that
-    // count lies under that top, and both stay; the same count without the top is refused
-    // (point 40 (a)).
+    // count lies under that top, and both stay, though the base of the structure before (the
+    // default count) lies over it; the same count without the top is refused (point 40 (a)).
     let mut registry = freeze(with(&[("dx", DxSettings::DECL)]));
     let mut held = t3dd_settings::SourceSnapshot::default();
     let mut swap = |registry: &mut SettingsRegistry, lines: &[(&str, SettingValue)]| {
@@ -632,17 +674,22 @@ fn a_derived_default_is_judged_on_the_structure_that_comes() {
         );
         crate::swap_refused(&swap_held(registry, &mut held, parsed))
     };
+    let (small, low_top) = (1, 3);
+    assert!(twice(small) < low_top && twice(DxSettings::X_DEFAULT) >= low_top);
     assert_eq!(
         swap(
             &mut registry,
             &[
-                ("dx.x", SettingValue::Unsigned(6)),
-                ("dx.top", SettingValue::Unsigned(20)),
+                ("dx.x", SettingValue::Unsigned(u64::from(small))),
+                ("dx.top", SettingValue::Unsigned(low_top)),
             ]
         ),
         []
     );
-    assert_eq!(value(&registry, "dx.base"), SettingValue::Unsigned(12));
+    assert_eq!(
+        value(&registry, "dx.base"),
+        SettingValue::Unsigned(twice(small))
+    );
     assert_eq!(
         swap(&mut registry, &[("dx.x", SettingValue::Unsigned(6))]),
         [(
@@ -652,7 +699,10 @@ fn a_derived_default_is_judged_on_the_structure_that_comes() {
             1
         )]
     );
-    assert_eq!(value(&registry, "dx.base"), SettingValue::Unsigned(4));
+    assert_eq!(
+        value(&registry, "dx.base"),
+        SettingValue::Unsigned(twice(DxSettings::X_DEFAULT))
+    );
 }
 
 /// A pair whose low bound waits for the reload of its module.
@@ -711,7 +761,10 @@ fn a_write_against_a_value_that_waits_is_refused() {
         ),
         "{replies:?}"
     );
-    assert_eq!(value(&registry, "rx.high"), SettingValue::Unsigned(4));
+    assert_eq!(
+        value(&registry, "rx.high"),
+        SettingValue::Unsigned(u64::from(RxSettings::HIGH_DEFAULT))
+    );
 }
 
 /// A pace an authority imposes on a world, under a cap of the world.
@@ -752,35 +805,158 @@ fn capped() -> SettingsRegistry {
     registry
 }
 
-/// Imposes a pace of 7 on `main`, over its cap, to apply at the next drain.
-fn impose_over_the_cap(registry: &mut SettingsRegistry) {
+/// The pace imposed over the cap of the session.
+const OVER_THE_CAP: u64 = 7;
+
+/// The cap the session of `main` gives.
+const SESSION_CAP: u64 = 6;
+
+/// A pace under that cap.
+const UNDER_THE_CAP: u64 = 3;
+
+/// Imposes a pace of `rate` on `main`, to apply at the next drain.
+fn impose_rate(registry: &mut SettingsRegistry, rate: u64) {
     let mut values = t3dd_settings::ImposedValues::new(TrackId::from_raw(1));
-    values.push(key(registry, "pace.rate"), SettingValue::Unsigned(7));
+    values.push(key(registry, "pace.rate"), SettingValue::Unsigned(rate));
     if let Err(error) = registry.impose(TrackId::from_raw(0), &values, t3dd_base::TickIndex(0)) {
         panic!("imposed: {error}");
     }
 }
 
+/// Imposes a pace over the cap of the session on `main`.
+fn impose_over_the_cap(registry: &mut SettingsRegistry) {
+    impose_rate(registry, OVER_THE_CAP);
+}
+
+/// The pace and the cap of the world `main`, read back.
+fn pace_of_main(registry: &SettingsRegistry) -> (Option<u64>, Option<u64>) {
+    let address = t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(name_key("main")));
+    let read = |name: &str| {
+        registry
+            .effective(key(registry, name), address)
+            .and_then(SettingValue::as_unsigned)
+    };
+    (read("pace.rate"), read("pace.cap"))
+}
+
+/// The refusal of an imposition that leaves, said in its series.
+fn imposition_refused() -> String {
+    format!(
+        "pace.rate: the value imposed by its authority ({OVER_THE_CAP}) breaks the check of \
+         pace.settings: the low bound must stay under the high bound; the imposition leaves, the \
+         values imposed before come back in the world main"
+    )
+}
+
 #[test]
-fn a_refusal_for_values_imposed_is_said_in_their_series() {
-    // The pace imposed breaks the cap of the session in the world: its line leaves, said in
-    // the notes of the series that applied the values, never later, never by a world born
-    // after (point 47 (c)).
+fn a_value_imposed_a_line_mends_is_kept_and_the_line_leaves() {
+    // The project caps the pace over the value imposed: the cap of the session leaves, the cap
+    // of the project holds the pace, and the values read back pass the check (point 50 (c)).
     let mut registry = capped();
+    let project_cap = OVER_THE_CAP + 1;
+    let project = file(
+        registry.decl_index(),
+        FileLayer::Project,
+        "settings/project.toml",
+        &[("pace.cap", SettingValue::Unsigned(project_cap))],
+    );
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::SwapSource(prepared(project))],
+        0,
+    );
+    assert_eq!(crate::swap_refused(&replies), []);
     impose_over_the_cap(&mut registry);
     let (_, _, out) = run(&mut registry, vec![], 0);
-    let said = noted_refusals(&out);
     assert_eq!(
-        said,
+        noted_refusals(&out),
         [
             "pace.cap: the low bound must stay under the high bound; in cause: pace.rate imposed \
              by its authority"
         ]
     );
+    let (rate, cap) = pace_of_main(&registry);
+    assert_eq!((rate, cap), (Some(OVER_THE_CAP), Some(project_cap)));
+    assert!(under(rate, cap, &[]).is_ok());
+}
+
+#[test]
+fn a_value_imposed_nothing_mends_leaves_itself() {
+    // The pace imposed breaks the cap of the session, and the default cap breaks it too: no
+    // line mends it, so the imposition leaves (point 50 (a)): the pace of the world comes back
+    // to its default, the cap of the session stays, and the refusal is a note of the series,
+    // never later, never by a world born after.
+    let mut registry = capped();
+    impose_over_the_cap(&mut registry);
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert_eq!(noted_refusals(&out), [imposition_refused()]);
+    let (rate, cap) = pace_of_main(&registry);
+    assert_eq!(
+        (rate, cap),
+        (
+            Some(u64::from(PaceSettings::RATE_DEFAULT)),
+            Some(SESSION_CAP)
+        )
+    );
+    assert!(under(rate, cap, &[]).is_ok());
     let (_, _, out) = run(&mut registry, vec![], 0);
     assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
     let copies = registry.track_born(TrackId::from_raw(2), Some(name_key("later")), None);
     assert!(copies.refused().is_empty(), "{:?}", copies.refused());
+    // A pace under the cap holds; one over it leaves, and the former one comes back.
+    impose_rate(&mut registry, UNDER_THE_CAP);
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert!(noted_refusals(&out).is_empty(), "{:?}", out.notes);
+    assert_eq!(
+        pace_of_main(&registry),
+        (Some(UNDER_THE_CAP), Some(SESSION_CAP))
+    );
+    impose_over_the_cap(&mut registry);
+    let (_, _, out) = run(&mut registry, vec![], 0);
+    assert_eq!(noted_refusals(&out), [imposition_refused()]);
+    assert_eq!(
+        pace_of_main(&registry),
+        (Some(UNDER_THE_CAP), Some(SESSION_CAP))
+    );
+}
+
+#[test]
+fn a_birth_keeps_the_values_imposed_on_another_world() {
+    // A pace imposed on `main` waits for the next pass; a world born before it, whose scene a
+    // check refuses, judges its birth and leaves that work in place (point 51 (b)): `main`
+    // gets its pace, and its change is said.
+    let mut registry = capped();
+    impose_rate(&mut registry, UNDER_THE_CAP);
+    let born = TrackId::from_raw(2);
+    let scene = file(
+        registry.decl_index(),
+        FileLayer::Scene(born),
+        "scenes/later.toml",
+        &[("pace.rate", SettingValue::Unsigned(OVER_THE_CAP))],
+    );
+    let copies = registry.track_born(born, Some(name_key("later")), Some(*prepared(scene)));
+    assert_eq!(
+        refusals(copies.refused()),
+        [(
+            String::from("scenes/later.toml"),
+            codes::INVALID_COMBINATION,
+            1,
+            1
+        )]
+    );
+    let (_, version, out) = run(&mut registry, vec![], 0);
+    assert_eq!(
+        pace_of_main(&registry),
+        (Some(UNDER_THE_CAP), Some(SESSION_CAP))
+    );
+    assert!(version.is_some(), "the pace imposed goes out");
+    let rate = key(&registry, "pace.rate");
+    assert!(
+        out.events.iter().any(|event| event.key == rate
+            && event.target == Some(t3dd_settings::PublishTarget::Track(TrackId::from_raw(0)))),
+        "{:?}",
+        out.events
+    );
 }
 
 #[test]
@@ -856,14 +1032,20 @@ fn a_check_that_names_no_field_lets_every_field_leave() {
     let Ok((registry, report)) = start.freeze() else {
         panic!("the registry freezes");
     };
-    let lines: Vec<u32> = report
-        .file_errors
-        .iter()
-        .map(|(_, error)| error.at.line)
-        .collect();
-    assert_eq!(lines, [2]);
+    assert_eq!(
+        refusals(&report.file_errors),
+        [(
+            String::from("settings/project.toml"),
+            codes::INVALID_COMBINATION,
+            2,
+            1
+        )]
+    );
     assert_eq!(value(&registry, "sx.a"), SettingValue::Unsigned(3));
-    assert_eq!(value(&registry, "sx.b"), SettingValue::Unsigned(4));
+    assert_eq!(
+        value(&registry, "sx.b"),
+        SettingValue::Unsigned(u64::from(SxSettings::B_DEFAULT))
+    );
     let coverage = t3dd_settings::commands::SettingsSearch::coverage_of(&registry);
     assert!(
         coverage
@@ -874,3 +1056,288 @@ fn a_check_that_names_no_field_lets_every_field_leave() {
         coverage.incomplete
     );
 }
+
+// ----- a derived default named, the file of a line, a birth aimed at -------------------------
+
+/// A base its rule takes from `ex.x`: twice it.
+fn twice_ex(view: &FactView<'_>) -> SettingValue {
+    SettingValue::Unsigned(
+        TWICE
+            * view
+                .setting("ex.x")
+                .and_then(SettingValue::as_unsigned)
+                .unwrap_or_default(),
+    )
+}
+
+/// A count, a base derived from it, and a top; the check names the base alone.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "ex.settings", version = 1, default)]
+#[settings(domain = "ex", group = none, check = ex_valid)]
+pub struct ExSettings {
+    /// The count written.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 2, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub x: u32,
+    /// Twice the count.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = derived(twice_ex, reads = ["ex.x"]), origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub base: u32,
+    /// The top.
+    #[reflect(range(0..=128), unit = "none")]
+    #[setting(default = 10, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub top: u32,
+}
+
+/// The base under the top, naming the base alone: what its rule reads is in cause.
+fn ex_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(ExSettings::BASE.field).as_unsigned(),
+        set.read(ExSettings::TOP.field).as_unsigned(),
+        &["ex.base"],
+    )
+}
+
+#[test]
+fn a_named_field_of_a_derived_default_names_what_its_rule_reads() {
+    // The check names the base alone, which holds no line: the count its rule reads is in
+    // cause, and the write of the count is refused, the count of before back (point 51 (a)).
+    let mut registry = freeze(with(&[("ex", ExSettings::DECL)]));
+    let count = 6;
+    assert!(twice(count) >= u64::from(ExSettings::TOP_DEFAULT));
+    let refused = match crate::write(
+        &mut registry,
+        "ex.x",
+        SettingValue::Unsigned(u64::from(count)),
+    ) {
+        Err(t3dd_settings::Refusal::Judged { refused }) => refused,
+        other => panic!("the write is refused: {other:?}"),
+    };
+    assert_eq!(
+        refusals(&refused),
+        [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
+    );
+    assert_eq!(
+        value(&registry, "ex.x"),
+        SettingValue::Unsigned(u64::from(ExSettings::X_DEFAULT))
+    );
+    assert_eq!(
+        value(&registry, "ex.base"),
+        SettingValue::Unsigned(twice(ExSettings::X_DEFAULT))
+    );
+}
+
+/// The memory under which the base of `fx` grows over its top.
+const FX_MEMORY: u64 = 1 << 30;
+
+/// A base its rule takes from the memory: small with plenty, over its top with little.
+fn base_of_memory(view: &FactView<'_>) -> SettingValue {
+    let little = view
+        .unsigned("memory.allowed_bytes")
+        .is_some_and(|bytes| bytes < FX_MEMORY);
+    SettingValue::Unsigned(if little {
+        u64::from(FxSettings::TOP_DEFAULT) + 1
+    } else {
+        u64::from(FxSettings::TOP_DEFAULT) - 1
+    })
+}
+
+/// A base a fact gives, and a top; the check names the base alone.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "fx.settings", version = 1, default)]
+#[settings(domain = "fx", group = none, check = fx_valid)]
+pub struct FxSettings {
+    /// A rule on the memory.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = derived(base_of_memory, reads = ["memory.allowed_bytes"]),
+              origin = "fact: memory.allowed_bytes", sources = "project, session",
+              writer = player)]
+    pub base: u32,
+    /// The top.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = player)]
+    pub top: u32,
+}
+
+/// The base under the top, naming the base alone.
+fn fx_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(FxSettings::BASE.field).as_unsigned(),
+        set.read(FxSettings::TOP.field).as_unsigned(),
+        &["fx.base"],
+    )
+}
+
+/// The facts of a machine with `bytes` of memory.
+fn memory(bytes: u64) -> t3dd_settings::FactSet {
+    t3dd_settings::FactSet::new().with(
+        "memory.allowed_bytes",
+        t3dd_settings::FactValue::Unsigned(bytes),
+    )
+}
+
+#[test]
+fn a_set_no_line_mends_is_a_note_of_its_series() {
+    // The memory drops and the base its rule gives grows over the top: nothing leaves, and a
+    // note of the series says it (point 51 (a)).
+    let mut start = with(&[("fx", FxSettings::DECL)]);
+    start.add_facts(memory(FX_MEMORY * 2));
+    let mut registry = freeze(start);
+    let (_, _, out) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::Facts(memory(FX_MEMORY / 2))],
+        0,
+    );
+    assert_eq!(
+        noted_refusals(&out),
+        [
+            "fx.settings: its check refuses, and no line can leave: its defaults, or a fact its \
+             rules read, are in cause"
+        ]
+    );
+}
+
+/// A pair of the player and the session; the check names the low bound alone.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "ux.settings", version = 1, default)]
+#[settings(domain = "ux", group = none, check = ux_valid)]
+pub struct UxSettings {
+    /// The low bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 1, machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub low: u32,
+    /// The high bound.
+    #[reflect(range(0..=64), unit = "none")]
+    #[setting(default = 8, machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub high: u32,
+}
+
+/// The low bound under the high one, naming the low bound alone: it is the line that leaves.
+fn ux_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    under(
+        set.read(UxSettings::LOW.field).as_unsigned(),
+        set.read(UxSettings::HIGH.field).as_unsigned(),
+        &["ux.low"],
+    )
+}
+
+/// A low bound that holds under the default high bound, and a high bound under it.
+const UX_LOW: u64 = 5;
+const UX_HIGH: u64 = 4;
+
+#[test]
+fn a_line_a_command_posed_names_no_file() {
+    // The file of the player is read; then a command writes the low bound to the player. An
+    // import after it poses a high bound under it: that line of the player leaves, and its
+    // refusal names no file and no place (point 51 (d)).
+    let mut registry = freeze(with(&[("ux", UxSettings::DECL)]));
+    let player = file(
+        registry.decl_index(),
+        FileLayer::User,
+        "player/settings.json",
+        &[(
+            "ux.high",
+            SettingValue::Unsigned(u64::from(UxSettings::HIGH_DEFAULT)),
+        )],
+    );
+    run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::SwapSource(prepared(player))],
+        0,
+    );
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![crate::write_in(
+            t3dd_settings::Source::User,
+            "ux.low",
+            t3dd_settings::EntryValue::Value(SettingValue::Unsigned(UX_LOW)),
+        )],
+        0,
+    );
+    assert!(
+        matches!(&replies[..], [t3dd_settings::ReplyOutcome::Written(Ok(_))]),
+        "{replies:?}"
+    );
+    // A file imported into the session gives a high bound under the low one.
+    let imported = file(
+        registry.decl_index(),
+        FileLayer::Session,
+        "high.toml",
+        &[("ux.high", SettingValue::Unsigned(UX_HIGH))],
+    );
+    let (replies, _, _) = run(
+        &mut registry,
+        vec![t3dd_settings::SettingsEntry::SwapSource(prepared(imported))],
+        0,
+    );
+    assert_eq!(
+        crate::swap_refused(&replies),
+        [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
+    );
+    assert_eq!(
+        value(&registry, "ux.low"),
+        SettingValue::Unsigned(u64::from(UxSettings::LOW_DEFAULT))
+    );
+}
+
+#[test]
+fn a_line_of_an_older_import_takes_no_other_file() {
+    // `a.toml` poses the low bound in the session; `b.toml`, imported after, poses the high
+    // bound under it. The line of `a.toml` leaves, and its refusal never names `b.toml`
+    // (point 51 (d)).
+    let mut registry = freeze(with(&[("ux", UxSettings::DECL)]));
+    let import = |registry: &mut SettingsRegistry, path: &str, line: (&str, u64)| {
+        let parsed = file(
+            registry.decl_index(),
+            FileLayer::Session,
+            path,
+            &[(line.0, SettingValue::Unsigned(line.1))],
+        );
+        let (replies, _, _) = run(
+            registry,
+            vec![t3dd_settings::SettingsEntry::SwapSource(prepared(parsed))],
+            0,
+        );
+        crate::swap_refused(&replies)
+    };
+    assert_eq!(import(&mut registry, "a.toml", ("ux.low", UX_LOW)), []);
+    let refused = import(&mut registry, "b.toml", ("ux.high", UX_HIGH));
+    assert_eq!(refused, [(String::new(), codes::INVALID_COMBINATION, 0, 0)]);
+    assert_eq!(value(&registry, "ux.high"), SettingValue::Unsigned(UX_HIGH));
+}
+
+#[test]
+fn a_birth_without_a_scene_aimed_at_by_the_command_line_is_judged() {
+    // The world `main` is born without a scene, but the command line aims a count at it whose
+    // base breaks the top: the birth judges, and gives the refusal (point 50 (c)); the count
+    // its base reads is the line that leaves (point 51 (a)).
+    let mut start = with(&[("aw", AwSettings::DECL), ("bw", BwSettings::DECL)]);
+    start.add_command_line(&[t3dd_settings::CommandLineSetting {
+        target: Box::from("aw.x@main"),
+        value: t3dd_settings::EntryValue::Value(SettingValue::Unsigned(AIMED_COUNT)),
+        argument: 0,
+    }]);
+    let mut registry = freeze(start);
+    let copies = registry.track_born(TrackId::from_raw(0), Some(name_key("main")), None);
+    assert_eq!(
+        refusals(copies.refused()),
+        [(String::new(), codes::INVALID_COMBINATION, 0, 0)]
+    );
+    let address = t3dd_settings::Address::Track(t3dd_settings::TrackName::Named(name_key("main")));
+    let read = |name: &str| {
+        registry
+            .effective(key(&registry, name), address)
+            .and_then(SettingValue::as_unsigned)
+    };
+    assert_eq!(read("aw.x"), Some(u64::from(AwSettings::X_DEFAULT)));
+    assert!(under(read("bw.base"), read("bw.top"), &[]).is_ok());
+}
+
+/// A count of `aw` whose base lies over the top of `bw`.
+const AIMED_COUNT: u64 = 3;
