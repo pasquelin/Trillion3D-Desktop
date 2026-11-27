@@ -837,7 +837,9 @@ impl Change<'_> {
     /// Removes the row `row` of `archetype`, dropping its values; the last row of its group
     /// takes its place, returned when a row moved.
     /// With `target`, the value of each type it has a column for moves there instead of being
-    /// dropped (an entity moved out of the world, `World::extract`).
+    /// dropped (an entity moved out of the world, `World::extract`). The caller holds `columns`
+    /// already, taken once for its whole change (docs/design/ecs.md amendment 27 point 22 (g)):
+    /// they are not taken again here.
     pub(crate) fn swap_remove(
         &mut self,
         archetype: ArchetypeId,
@@ -845,7 +847,6 @@ impl Change<'_> {
         row: Row,
         mut target: Option<&mut dyn RowTarget>,
     ) -> Result<Option<RowMove>, EcsError> {
-        self.hold(columns)?;
         let Self {
             stores,
             layouts,

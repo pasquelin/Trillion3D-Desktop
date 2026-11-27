@@ -3475,8 +3475,9 @@ mod tests {
     }
 
     /// The columns an entity leaves are taken once for its move, by the change that decides
-    /// it, never again by the move (docs/design/ecs.md amendment 27 point 21): an addition and
-    /// a removal each take those it leaves once and those of arrival once.
+    /// it, never again by the move (docs/design/ecs.md amendment 27 points 21 and 22 (g)): an
+    /// addition and a removal each take those it leaves once and those of arrival once, a
+    /// destruction those it leaves once.
     #[test]
     fn a_move_takes_its_columns_once() -> Result<(), EcsError> {
         let mut world = move_world()?;
@@ -3497,6 +3498,11 @@ mod tests {
         before = holds(&world);
         world.remove_now(entity, weight)?;
         assert_eq!(holds(&world) - before, 2, "a removal");
+        // A destruction takes the columns of the entity once, by the change that decides it.
+        let other = world.create_now(&mut ReflectedValues(&[(Spot::DECL, &Spot(2.0))]))?;
+        before = holds(&world);
+        world.destroy_now(other)?;
+        assert_eq!(holds(&world) - before, 1, "a destruction");
         // The entity is whole after its moves.
         let spot = world
             .types()
