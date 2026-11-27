@@ -678,7 +678,9 @@ mod tests {
     const STD_STACK_GUARANTEE: usize = 0x5000;
 
     /// Fixed (standard): the guard page of a stack on Windows, the last page of its reserve,
-    /// never given to the thread: a page of 4 KiB, on x86-64 and ARM64.
+    /// never given to the thread: a page of 4 KiB, on x86-64 and ARM64. Source: « Thread Stack
+    /// Size », in the documentation of Microsoft: the stack grows up to its reserved size minus
+    /// one page, used as a guard page.
     #[cfg(windows)]
     const STACK_GUARD_PAGE: usize = 0x1000;
 

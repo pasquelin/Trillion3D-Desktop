@@ -27,8 +27,8 @@ pub const DEFAULT_PATTERN_PROGRAM_CAPACITY: u64 = 256;
 pub const PATTERN_PROGRAM_CAPACITY_MIN: u64 = 16;
 
 /// Fixed (structure): the most instructions a compiled pattern can name: an instruction is
-/// reached by an index of 16 bits. A loop longer than `PATTERN_LOOP_MOST` instructions is
-/// refused as too complex, whatever the room.
+/// reached by an index of 16 bits. A loop is refused as too complex, whatever the room, when
+/// it spans more instructions than a jump reaches: a jump is relative, on 16 signed bits.
 pub const PATTERN_INDEX_LIMIT: u64 = 1 << u16::BITS;
 
 /// Fixed (structure): the most instructions a loop of a compiled pattern spans: a jump is

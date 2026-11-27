@@ -296,7 +296,8 @@ pub const PATTERN_STACK_ROOM_BYTES: usize = STACK_ROOM_SETTING.value_usize();
 /// pattern it gives back); and, for the copies a build may make on the way, one more set of kept
 /// patterns and one more compiled pattern. This holds for the profiles the workspace builds
 /// with, its dev profile (optimization level 1) and release, as the test of a check at its
-/// worst on a stack of exactly this room shows; a build without any optimization (level 0)
+/// worst on a thread given this room and what the platform keeps of its stack shows; a build
+/// without any optimization (level 0)
 /// copies far more, and is not covered. Not counted: the frames of the descent of the compiler
 /// of patterns, as deep as the groups nested in a pattern written in the source code. The other
 /// walks hold less: the reader keeps its patterns in a box, and `pattern_matches` holds one
