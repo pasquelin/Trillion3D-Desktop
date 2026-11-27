@@ -70,7 +70,8 @@ pub(crate) fn write_at<T: Component + SameBits>(
 ) -> Result<bool, EcsError> {
     let store = cells.stores.borrow_store(key)?;
     let mut chunk = store.chunk_mut::<T>(at.archetype, at.block)?;
-    let (rows, marks) = chunk.parts_mut();
+    let (rows, meta) = chunk.parts_mut();
+    let marks = meta.marks_mut();
     let slot = rows.get_mut(at.offset).ok_or(EcsError::NoSuchRow)?;
     if slot.same_bits(&value) {
         return Ok(false);
@@ -92,7 +93,8 @@ pub(crate) fn mark_at<T: Component>(
 ) -> Result<(), EcsError> {
     let store = cells.stores.borrow_store(key)?;
     let mut chunk = store.chunk_mut::<T>(at.archetype, at.block)?;
-    let (rows, marks) = chunk.parts_mut();
+    let (rows, meta) = chunk.parts_mut();
+    let marks = meta.marks_mut();
     if at.offset >= rows.len() {
         return Err(EcsError::NoSuchRow);
     }

@@ -1088,7 +1088,8 @@ fn alone_chunk(
     let mut globals = stores
         .global
         .chunk_mut::<GlobalPlacement>(archetype, block)?;
-    let (rows_out, marks_out) = globals.parts_mut();
+    let (rows_out, meta) = globals.parts_mut();
+    let marks_out = meta.marks_mut();
     let mut changed = false;
     for (row, (local, slot)) in placements
         .rows()
@@ -1352,7 +1353,8 @@ fn write_global<'s>(
         return Ok(false);
     };
     let (chunk, changed) = &mut held.chunk;
-    let (rows, marks) = chunk.parts_mut();
+    let (rows, meta) = chunk.parts_mut();
+    let marks = meta.marks_mut();
     let Some(slot) = rows.get_mut(row) else {
         return Ok(false);
     };
@@ -1505,7 +1507,8 @@ fn depth_chunk<'s>(
             .unwrap_or_default();
         let global = compose(parent.as_ref(), &local);
         ran.nodes = ran.nodes.saturating_add(1);
-        let (rows_out, marks_out) = globals.parts_mut();
+        let (rows_out, meta) = globals.parts_mut();
+        let marks_out = meta.marks_mut();
         if let Some(slot) = rows_out.get_mut(row)
             && write_changed(slot, marks_out, row, global, run.version)
         {
