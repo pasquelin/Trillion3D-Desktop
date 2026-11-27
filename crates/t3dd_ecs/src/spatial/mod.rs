@@ -8,8 +8,8 @@
 //!   `GlobalPlacement` are `predicted`; `GlobalPlacement`, `HierarchyLinks` and `HierarchyDepth`
 //!   are `derived`.
 //! - **The table of the hierarchy** (`HierarchyTable`, a resource), kept by an observer of the
-//!   structure at the points of application: per tree, one segment in the order of the walk,
-//!   the segments in blocks.
+//!   structure at the points of application: the order of the walk of the whole forest, in
+//!   pages, and the forest by node number; a change of structure pays for what moves only.
 //! - **The propagation** (`PROPAGATE`, the system `spatial.propagate`, phase `react`,
 //!   `predicted` and `derived`): the entities alone by chunks, the trees in series by dirty
 //!   subtrees or by depths, the form chosen at each step by the costs calibrated on the machine
@@ -31,6 +31,8 @@ mod placement;
 mod propagate;
 mod rows;
 mod table;
+#[cfg(test)]
+mod table_tests;
 #[cfg(test)]
 mod tests;
 
@@ -88,10 +90,10 @@ impl World {
             return Ok(());
         }
         let account = declare_account(HIERARCHY_ACCOUNT).map_err(|_| EcsError::NoMemoryAccount)?;
-        // The blocks of the table follow the rule of the chunks of the world.
-        let block_bytes = usize::try_from(self.rules().chunk_target()).unwrap_or(usize::MAX);
-        self.insert_resource(HierarchyTable::new(block_bytes, account))?;
-        self.add_structure_observer(Box::new(HierarchyKeeper::default()));
+        // The pages of the table follow the rule of the chunks of the world.
+        let page_bytes = usize::try_from(self.rules().chunk_target()).unwrap_or(usize::MAX);
+        self.insert_resource(HierarchyTable::new(page_bytes, account))?;
+        self.add_structure_observer(Box::new(HierarchyKeeper));
         Ok(())
     }
 

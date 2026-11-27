@@ -45,7 +45,7 @@ fn a_tree_is_linked_in_the_order_of_attachment() -> Outcome {
     assert_eq!(world.parent_of(root)?, None);
     let root_links = links(&mut world, root)?.ok_or("root links")?;
     assert_eq!(root_links.first_child(), Some(a));
-    assert_eq!((root_links.rank(), depth(&mut world, root)?), (0, Some(0)));
+    assert_eq!(depth(&mut world, root)?, Some(0));
     let b_links = links(&mut world, b)?.ok_or("b links")?;
     assert_eq!(
         (
@@ -56,9 +56,8 @@ fn a_tree_is_linked_in_the_order_of_attachment() -> Outcome {
         ),
         (Some(a), Some(c), Some(grand), Some(1))
     );
-    // The walk: root, a, b, grand, c.
-    assert_eq!(b_links.rank(), 2);
-    assert_eq!(b_links.tree(), root_links.tree());
+    // Each node has a number of its own in the table.
+    assert_ne!(b_links.node(), root_links.node());
     assert_eq!(depth(&mut world, grand)?, Some(2));
     assert_eq!(links(&mut world, alone)?, None);
     assert_eq!(depth(&mut world, alone)?, None);
@@ -284,9 +283,45 @@ fn a_child_set_at_a_place_among_its_siblings() -> Outcome {
     Ok(())
 }
 
-/// A node whose row moves without its tree being built again: the last row of its archetype
-/// and of its depth, taken into the place of a row of another tree destroyed. Only the other
-/// tree is built again; the propagation finds the row moved all the same, and stays exact.
+/// What the keeper writes for each edit of a root of ten children, row by row: a leaf set after
+/// the fourth writes its links, its depth and the links of its two new siblings; the sixth
+/// child detached writes the links of its two siblings, takes its own links and depth off and
+/// writes its own global placement; the eighth destroyed writes the links of its two siblings.
+/// Never a row of another child.
+#[test]
+fn edits_rewrite_only_the_touched_links() -> Outcome {
+    let mut world = world()?;
+    let root = spawn(&mut world, placement([5.0, 0.0, 0.0], 0.3, [1.0; 3]), None)?;
+    let mut children = Vec::new();
+    for at in 0..10 {
+        let here = placement([f64::from(at), 1.0, 0.0], 0.2, [1.0; 3]);
+        children.push(spawn(&mut world, here, Some(root))?);
+    }
+    let leaf = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), None)?;
+    let written = |world: &World| {
+        world
+            .hierarchy_status()
+            .map(|status| status.keeper_rows_written)
+    };
+    let mut before = written(&world)?;
+    world.set_parent_now(leaf, Some(root), ChildPlace::After(children[3]))?;
+    assert_eq!(written(&world)? - before, 4);
+    before = written(&world)?;
+    world.set_parent_now(children[5], None, ChildPlace::Last)?;
+    assert_eq!(written(&world)? - before, 5);
+    before = written(&world)?;
+    world.destroy_now(children[7])?;
+    assert_eq!(written(&world)? - before, 2);
+    let mut expected = children.clone();
+    expected.insert(4, leaf);
+    expected.retain(|&child| child != children[5] && child != children[7]);
+    assert_eq!(self::children(&world, root)?, expected);
+    Ok(())
+}
+
+/// A node whose row moves while the keeper writes nothing of it: the last row of its archetype
+/// and of its depth, taken into the place of a row of another tree destroyed; its slot holds
+/// its old place. The propagation finds the row moved all the same, and stays exact.
 #[test]
 fn a_moved_row_of_a_tree_is_found() -> Outcome {
     let mut world = world()?;

@@ -23,7 +23,8 @@ use crate::support::{
 #[reflect(name = "rearrange.order", default)]
 pub struct Order {
     /// 0: attach under `other`; 1: detach; 2: destroy; 3: move under `other`, the link taken
-    /// off and given again in one application.
+    /// off and given again in one application; 4: attach under `other`, and destroy `other`,
+    /// in one application.
     pub kind: u8,
     /// The parent to attach under.
     pub other: EntityHandle,
@@ -79,6 +80,16 @@ pub fn rearrange(
                             parent: order.other,
                         },
                     );
+                    deferred.remove(entity, order_key);
+                }
+                4 => {
+                    deferred.insert(
+                        entity,
+                        ParentLink {
+                            parent: order.other,
+                        },
+                    );
+                    deferred.destroy(order.other);
                     deferred.remove(entity, order_key);
                 }
                 _ => deferred.destroy(entity),
@@ -183,8 +194,8 @@ fn deferred_changes_in_a_step_keep_the_hierarchy() -> Outcome {
 }
 
 /// X, the only child of P1, moved under P2, an entity alone, by a link taken off and given
-/// again in one application: its links are the same bits (the same tree number taken again,
-/// the same rank, no sibling nor child), its placement did not move, nor did the global
+/// again in one application: its links are the same bits (its node number kept, no sibling
+/// nor child), its placement did not move, nor did the global
 /// placement of P2; its link to its parent did, and it is computed again. The form by depths
 /// proves it; in series, P2 gains links of its own and its subtree is computed whatever the
 /// link, so that round proves only that the result is exact. Then P2 destroyed: X becomes a
@@ -219,6 +230,27 @@ fn a_child_moved_under_another_parent_is_recomputed() -> Outcome {
         world.run(&PROPAGATE)?;
         exact(&mut world, child)?;
         exact(&mut world, grandchild)?;
+    }
+    Ok(())
+}
+
+/// An entity attached by a system under a parent the same system destroys, in one application:
+/// a detachment, not a refusal (docs/design/ecs.md amendment 29 point 7): nothing counted, the
+/// entity alone, its global placement its own; in both forms.
+#[test]
+fn a_child_of_a_parent_destroyed_in_the_same_application_is_not_refused() -> Outcome {
+    for costs in [DIRTY_TREES, LEVELS] {
+        let mut world = test_world(costs)?;
+        let parent = spawn(&mut world, placement([10.0, 0.0, 0.0], 0.3, [1.0; 3]), None)?;
+        let child = spawn(&mut world, placement([1.0, 2.0, 3.0], 0.2, [1.0; 3]), None)?;
+        world.run(&PROPAGATE)?;
+        order(&mut world, child, 4, parent)?;
+        world.run(&REARRANGE)?;
+        assert!(!world.contains(parent));
+        assert_eq!(world.parent_of(child)?, None);
+        assert_eq!(world.hierarchy_status()?.links_refused, 0);
+        world.run(&PROPAGATE)?;
+        exact(&mut world, child)?;
     }
     Ok(())
 }

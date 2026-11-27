@@ -1,93 +1,135 @@
-//! The table of the hierarchy in the order of the walk (docs/design/ecs.md §3.12, amendment 27
-//! point 5): per tree (a root and its descendants), one contiguous segment of nodes
-//! `{ entity, rank of the parent, rank past its subtree, tree, archetype, row }`, parents
-//! before children and the children of a node in the order of their attachment. The segments
-//! live in blocks, as the columns do: a block holds whole segments, a tree bigger than a block
-//! has its own, the table grows by a block and never copies itself whole, a block is compacted
-//! when its dead nodes outnumber its live ones. Kept by the keeper of the structure, read by the
-//! propagation: a resource of the world.
+//! The table of the hierarchy (docs/design/ecs.md §3.12, amendment 29 points 1 to 3): the order
+//! of the walk of the whole forest — parents before children, each tree in one run — held in
+//! pages of the same room ranked in an order, and the forest by node number, which the keeper
+//! of the structure edits without reading the world. A resource of the world, kept by the
+//! keeper at the points of application, read by the propagation.
 //!
-//! A node is found by its tree and its rank, which its row of `HierarchyLinks` holds: no hash
-//! table on the way of a step. The keeper alone keeps the tree and the rank of each entity by
-//! its index, to find the trees of the entities destroyed.
+//! - **A slot** holds a node: its number, its depth, its entity, and where its row was when the
+//!   keeper last wrote it. The propagation checks that place against the entity of the row, one
+//!   read, and finds the entity by the table of the entities when its row moved since: never
+//!   wrong, only slower until the keeper writes the node again (amendment 27 point 12:
+//!   `ecs-L7c` follows the moves). The subtree of a node is the slots that follow it while they
+//!   are deeper: neither rank nor end is written.
+//! - **A page** holds its slots at its start and its room at its end. A full page splits in two
+//!   halves, a page under `ecs.spatial.page_merge_fill` of its room gives its slots to a
+//!   neighbour with the room, a page emptied goes to the reserve.
+//! - **The bit of a slot** in the set of the dirty nodes is the rank of its page times the room
+//!   of a page, plus its position: the order of the bits is the order of the walk. The ranks are
+//!   made again once, at the end of an application that changed the order of the pages.
+//! - **A node number** is stable from the attachment of the node to its leaving every tree (the
+//!   smallest free one), written once in its `HierarchyLinks`. Per number, the table holds the
+//!   place of the slot, the parent, the first and the last child and the two siblings: the
+//!   forest an application edits, in which a slot moved rewrites the table only, never a row of
+//!   the world.
 //!
-//! The archetype and the row of a node are where the entity was when its tree was last built:
-//! the propagation checks them against the entity of that row, one read, and finds the entity
-//! by the table of the entities when it moved since; it is never wrong, only slower until the
-//! tree is built again (amendment 27 point 12: `ecs-L7c` follows the moves).
+//! The order of the pages and of the slots, and the numbers, come from the sequence of the
+//! changes only: no hash table is walked.
 
+use core::cmp::Reverse;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::collections::BinaryHeap;
 
 use atomic_refcell::AtomicRefCell;
-use t3dd_alloc::MemoryAccount;
-use t3dd_collections::FastMap;
+use t3dd_alloc::{MemoryAccount, TrimReport};
 
 use crate::entity::EntityHandle;
 use crate::registry::ArchetypeId;
 use crate::resource::{Resource, ResourceDecl};
 use crate::settings::SpatialRules;
+use crate::spatial::keeper::KeeperWork;
 use crate::spatial::placement::ParentFrame;
 use crate::spatial::propagate::{DirtyNodes, HeldRoom, StepWork};
 use crate::storage::Row;
 
-/// Fixed (structure): the rank of the parent of the root of a segment, which has none.
-pub(crate) const NO_PARENT: u32 = u32::MAX;
+/// Fixed (structure): no node, no page, no link.
+pub(crate) const NONE: u32 = u32::MAX;
 
-/// Fixed (structure): the dead nodes per live node of a block past which the block is
-/// compacted: at one for one, a compaction moves at most as many nodes as died since the last,
-/// so its cost stays amortised, as the growth of a vector by doubling.
-const DEAD_PER_LIVE: usize = 1;
+/// Fixed (structure): the page of a live node that has no slot yet (made by the application
+/// being followed, placed at its end).
+pub(crate) const UNPLACED: u32 = u32::MAX - 1;
+
+/// Fixed (structure): the parts a full page splits in: two halves of the same room, so that
+/// either has the room of half a page; any other cut would bet on where the next insertions
+/// fall.
+const PAGE_PARTS: usize = 2;
+
+/// Fixed (format): the bytes of a slot, its entity, its number, its archetype, its row and its
+/// depth (docs/design/ecs.md amendment 29 point 1 (a)); checked when the crate compiles.
+pub(crate) const SLOT_BYTES: usize = 24;
+
+const _: () = assert!(size_of::<Slot>() == SLOT_BYTES);
 
 /// The name of the memory account of the table of the hierarchy (docs/design/ecs.md §6.2).
 pub const HIERARCHY_ACCOUNT: &str = "ecs.hierarchy";
 
-/// One node of a tree, in the order of the walk.
+/// One node in the order of the walk.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct TreeNode {
+pub(crate) struct Slot {
     /// The entity.
     pub(crate) entity: EntityHandle,
-    /// The rank of its parent in the segment; `NO_PARENT` for the root.
-    pub(crate) parent: u32,
-    /// The rank past its subtree: its subtree is the ranks from its own to this one.
-    pub(crate) end: u32,
-    /// The number of its tree.
-    pub(crate) tree: u32,
-    /// Its archetype when the tree was last built.
+    /// Its node number.
+    pub(crate) node: u32,
+    /// Its archetype when the keeper last wrote it.
     pub(crate) archetype: ArchetypeId,
     /// Its row in that archetype then.
     pub(crate) row: Row,
+    /// Its depth in its tree, 0 for a root.
+    pub(crate) depth: u16,
 }
 
-/// One tree: its segment of nodes.
+/// What the table holds of one node number: the place of its slot, and its links in the
+/// forest, each a node number or `NONE`; with the marks the keeper gives it in one application.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Tree {
-    /// The block of its segment.
-    pub(crate) block: u32,
-    /// The first node of its segment in the block.
-    pub(crate) start: u32,
-    /// The nodes of its segment; 0 for a tree retired, whose number waits to be taken again.
-    pub(crate) len: u32,
+pub(crate) struct NodeEntry {
+    /// The page of its slot; `UNPLACED` for a live node without one yet, `NONE` for a number
+    /// free.
+    pub(crate) page: u32,
+    /// The position of its slot in the page; for a node `UNPLACED`, its rank among the nodes
+    /// the application made.
+    pub(crate) position: u32,
+    pub(crate) parent: u32,
+    pub(crate) first_child: u32,
+    pub(crate) last_child: u32,
+    pub(crate) next: u32,
+    pub(crate) previous: u32,
+    /// The application its marks belong to.
+    pub(crate) stamp: u32,
+    /// Its marks in that application (`keeper::mark`).
+    pub(crate) flags: u8,
 }
 
-/// A block of the table: whole segments, its room fixed when it is made.
-#[derive(Debug)]
-pub(crate) struct TableBlock {
-    /// The nodes of its segments, back to back; those of retired trees wait to be compacted.
-    pub(crate) nodes: Vec<TreeNode>,
-    /// Its room, in nodes, fixed when it is made: its nodes never pass it, so never move.
-    room: usize,
-    /// The bit of its first node in the set of the dirty nodes of the propagation: the room
-    /// of the blocks before it.
-    pub(crate) first_bit: usize,
-    /// Its nodes of retired trees.
-    dead: usize,
-}
+impl NodeEntry {
+    /// The entry of a number free.
+    pub(crate) const FREE: Self = Self {
+        page: NONE,
+        position: NONE,
+        parent: NONE,
+        first_child: NONE,
+        last_child: NONE,
+        next: NONE,
+        previous: NONE,
+        stamp: 0,
+        flags: 0,
+    };
 
-impl TableBlock {
-    /// The room of the block, in nodes.
-    pub(crate) fn room(&self) -> usize {
-        self.room
+    /// Whether the node has a slot in a page.
+    pub(crate) const fn is_placed(&self) -> bool {
+        self.page != NONE && self.page != UNPLACED
     }
+}
+
+/// A page of the table: its slots at its start, its room fixed when it is made.
+#[derive(Debug)]
+pub(crate) struct Page {
+    /// The slots, never more than the room of a page: they never move in memory.
+    pub(crate) slots: Vec<Slot>,
+    /// Its rank in the order of the pages, made again at the end of an application.
+    rank: u32,
+    /// The page before it and after it in the order; `NONE` at the ends, or out of the order.
+    previous: u32,
+    next: u32,
+    /// Whether it is in the order: false in the reserve.
+    live: bool,
 }
 
 /// The cost of one node by each form of the propagation, calibrated on the machine where the
@@ -105,19 +147,19 @@ pub struct PropagationCosts {
     pub wake_ns: f64,
 }
 
-/// What the propagation and the table counted since the world was made: what a step pays,
-/// read as numbers (`World::hierarchy_status`).
+/// What the propagation and the table counted since the world was made: what a step and an
+/// application pay, read as numbers (`World::hierarchy_status`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct HierarchyStatus {
-    /// The trees of the table.
+    /// The trees of the table: its roots.
     pub trees: u32,
     /// The nodes of the trees: the entities attached, and the roots that have a child.
     pub nodes: u32,
     /// The depth of the deepest node.
     pub depth: u16,
-    /// The blocks of the table.
-    pub blocks: u32,
-    /// The applications of changes of structure the keeper built trees again for.
+    /// The pages of the table in its order (those of the reserve not counted).
+    pub pages: u32,
+    /// The applications of changes of structure that changed the table.
     pub applications: u64,
     /// The runs of the propagation that found something to compute.
     pub runs: u64,
@@ -139,7 +181,13 @@ pub struct HierarchyStatus {
     /// The parents the form by depths found in the table of the entities: one per run of
     /// siblings, never one per sibling.
     pub parents_located: u64,
-    /// The links to a parent refused: a cycle, an entity that is not live, or itself.
+    /// The slots the keeper moved in the pages: a slot written at another place.
+    pub slots_moved: u64,
+    /// The rows of the world the keeper wrote: a component written, given or taken off.
+    pub keeper_rows_written: u64,
+    /// The links to a parent the keeper refused: a parent that is not live (and not destroyed
+    /// in the same application), the entity itself, one of its descendants (a cycle), or a
+    /// tree deeper than a depth can say.
     pub links_refused: u64,
 }
 
@@ -177,36 +225,49 @@ impl PropagationCounters {
     }
 }
 
+/// What the tests read of the work of the table, never kept out of them.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct TableProbes {
+    /// The pages an append at the end of the order looked at: the last, and each one taken.
+    pub(crate) pages_looked: u64,
+}
+
 /// The table of the hierarchy of a world: a resource of the module `spatial`, placed by
 /// `World::keep_hierarchy` with the observer that keeps it.
 #[derive(Debug)]
 pub struct HierarchyTable {
-    /// The blocks of the segments.
-    pub(crate) blocks: Vec<TableBlock>,
-    /// The trees, by number; a retired one has no node.
-    pub(crate) trees: Vec<Tree>,
-    /// The numbers of the trees retired, to take again.
-    free_trees: Vec<u32>,
-    /// The tree and the rank of each entity of a tree, by the index of the entity: the keeper's
-    /// alone, to find the tree of an entity destroyed; never read in a step.
-    slots: FastMap<u32, (u32, u32)>,
-    /// The nodes a block holds when its trees are small: `ecs.chunk.target_bytes` over the
-    /// bytes of a node.
-    nodes_per_block: usize,
-    /// The room of all the blocks, in nodes: the bits of the set of the dirty nodes.
-    bits: usize,
-    /// The nodes of the live trees, by depth.
+    /// Every page made: those of the order and those of the reserve.
+    pub(crate) pages: Vec<Page>,
+    /// The pages of the reserve, empty, the last taken first.
+    spare: Vec<u32>,
+    /// The first and the last page of the order.
+    first_page: u32,
+    last_page: u32,
+    /// The pages of the order, by rank.
+    by_rank: Vec<u32>,
+    /// Whether the order of the pages changed since the ranks were made.
+    order_changed: bool,
+    /// The slots a page holds: `ecs.chunk.target_bytes` over the bytes of a slot.
+    room: usize,
+    /// The pages that hold their room in memory: in the order, or in the reserve until the
+    /// trim gives it back.
+    rooms: usize,
+    /// What the table holds of each node number.
+    pub(crate) nodes: Vec<NodeEntry>,
+    /// The numbers free, the smallest taken first.
+    free_numbers: BinaryHeap<Reverse<u32>>,
+    /// The node number of each entity of a tree, by the index of the entity; `NONE` for
+    /// another. The keeper's alone, to find the node of a record: never read in a step.
+    number_of: Vec<u32>,
+    /// The slots of the pages, by depth.
     depth_counts: Vec<u32>,
-    /// The nodes of the live trees.
+    /// The slots of the pages.
     live_nodes: usize,
-    /// The live trees.
-    live_trees: usize,
-    /// The nodes of the biggest live tree.
-    biggest: usize,
     /// The costs of a node by each form, once calibrated; until then, the propagation goes in
     /// series, which computes only what changed.
     pub(crate) costs: Option<PropagationCosts>,
-    /// The rules of `ecs.spatial.*` the propagation reads, applied by
+    /// The rules of `ecs.spatial.*` the propagation and the keeper read, applied by
     /// `World::apply_spatial_rules`.
     pub(crate) rules: SpatialRules,
     /// The place among its siblings asked for the next attachment of an entity
@@ -214,24 +275,32 @@ pub struct HierarchyTable {
     pub(crate) placing: Option<(EntityHandle, crate::spatial::links::ChildPlace)>,
     /// The links to a parent refused.
     pub(crate) links_refused: u64,
-    /// The applications the keeper built trees again for.
+    /// The applications that changed the table.
     pub(crate) applications: u64,
+    /// The slots the keeper moved in the pages.
+    pub(crate) slots_moved: u64,
+    /// The rows of the world the keeper wrote.
+    pub(crate) keeper_rows_written: u64,
+    /// The writes of the world the keeper could not make yet: while there is one, the
+    /// propagation plans no tree and does not move its comparison on (amendment 29 point
+    /// 6 (c)). Set by the keeper through a shared borrow.
+    pub(crate) postponed: AtomicUsize,
     /// What the propagation counted.
     pub(crate) counters: PropagationCounters,
     /// The decision of the step: written by the plan of the propagation, read by its tasks.
     pub(crate) step: AtomicRefCell<StepWork>,
-    /// The global placements of the subtree the task in series computes, with their depths.
-    pub(crate) segment: AtomicRefCell<Vec<(Option<ParentFrame>, u16)>>,
+    /// The parent of the node being computed at each depth, widened, for the task in series.
+    pub(crate) frames: AtomicRefCell<Vec<Option<ParentFrame>>>,
     /// The room of the chunks the task in series keeps, one per depth.
     pub(crate) held: HeldRoom,
-    /// The depths of the nodes of a segment, while a tree is retired.
-    depths: Vec<u16>,
+    /// The lists of work of the keeper, kept with their room from one application to the next.
+    pub(crate) work: AtomicRefCell<KeeperWork>,
     /// The account of the memory of the table.
     account: MemoryAccount,
     /// The bytes the account holds for the table now.
-    counted: AtomicUsize,
-    /// The first block that may have room past its nodes: those before it are full.
-    first_room: usize,
+    pub(crate) counted: AtomicUsize,
+    #[cfg(test)]
+    pub(crate) probes: TableProbes,
 }
 
 /// The description of `HierarchyTable`: an opaque value.
@@ -242,285 +311,649 @@ static HIERARCHY_TABLE_DESC: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc::op
 );
 
 impl Resource for HierarchyTable {
-    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&HIERARCHY_TABLE_DESC);
+    const DECL: &'static ResourceDecl =
+        &ResourceDecl::opaque::<Self>(&HIERARCHY_TABLE_DESC).with_trim(trim_table);
+}
+
+/// What the table gives back at `World::trim` (docs/design/ecs.md amendment 29 point 3).
+fn trim_table(value: &mut dyn core::any::Any, report: &mut TrimReport) {
+    if let Some(table) = value.downcast_mut::<HierarchyTable>() {
+        let given = table.trim();
+        if given > 0 {
+            report.record(HIERARCHY_ACCOUNT, u64::try_from(given).unwrap_or(u64::MAX));
+        }
+    }
+}
+
+/// The slots of the pages from a bit on, in the order of the walk, each with its bit.
+pub(crate) struct SlotWalk<'t> {
+    table: &'t HierarchyTable,
+    rank: usize,
+    position: usize,
+}
+
+impl<'t> Iterator for SlotWalk<'t> {
+    type Item = (usize, &'t Slot);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            let page = self
+                .table
+                .pages
+                .get(index(*self.table.by_rank.get(self.rank)?))?;
+            if let Some(slot) = page.slots.get(self.position) {
+                let bit = self
+                    .rank
+                    .saturating_mul(self.table.room)
+                    .saturating_add(self.position);
+                self.position = self.position.saturating_add(1);
+                return Some((bit, slot));
+            }
+            self.rank = self.rank.saturating_add(1);
+            self.position = 0;
+        }
+    }
 }
 
 impl HierarchyTable {
-    /// An empty table, its blocks of `block_bytes` bytes, its memory counted in `account`.
-    pub(crate) fn new(block_bytes: usize, account: MemoryAccount) -> Self {
+    /// An empty table, its pages of `page_bytes` bytes, its memory counted in `account`.
+    pub(crate) fn new(page_bytes: usize, account: MemoryAccount) -> Self {
         Self {
-            blocks: Vec::new(),
-            trees: Vec::new(),
-            free_trees: Vec::new(),
-            slots: FastMap::default(),
-            nodes_per_block: block_bytes / size_of::<TreeNode>(),
-            bits: 0,
+            pages: Vec::new(),
+            spare: Vec::new(),
+            first_page: NONE,
+            last_page: NONE,
+            by_rank: Vec::new(),
+            order_changed: false,
+            room: (page_bytes / SLOT_BYTES).max(PAGE_PARTS),
+            rooms: 0,
+            nodes: Vec::new(),
+            free_numbers: BinaryHeap::new(),
+            number_of: Vec::new(),
             depth_counts: Vec::new(),
             live_nodes: 0,
-            live_trees: 0,
-            biggest: 0,
             costs: None,
             rules: SpatialRules::default(),
             placing: None,
             links_refused: 0,
             applications: 0,
+            slots_moved: 0,
+            keeper_rows_written: 0,
+            postponed: AtomicUsize::new(0),
             counters: PropagationCounters::default(),
             step: AtomicRefCell::new(StepWork::default()),
-            segment: AtomicRefCell::new(Vec::new()),
+            frames: AtomicRefCell::new(Vec::new()),
             held: HeldRoom::default(),
-            depths: Vec::new(),
+            work: AtomicRefCell::new(KeeperWork::default()),
             account,
             counted: AtomicUsize::new(0),
-            first_room: 0,
+            #[cfg(test)]
+            probes: TableProbes::default(),
         }
     }
 
-    /// The tree and the rank of `entity`, if it is in a tree: the keeper's lookup.
-    pub(crate) fn slot_of(&self, entity: EntityHandle) -> Option<(u32, u32)> {
-        let &(tree, rank) = self.slots.get(&entity.raw().index())?;
-        (self.node(tree, rank)?.entity == entity).then_some((tree, rank))
+    /// The slots a page holds.
+    #[cfg(test)]
+    pub(crate) fn room(&self) -> usize {
+        self.room
     }
 
-    /// The tree `tree`.
-    pub(crate) fn tree(&self, tree: u32) -> Option<&Tree> {
-        self.trees.get(index(tree))
+    /// The pages of the order.
+    pub(crate) fn live_pages(&self) -> usize {
+        self.by_rank.len()
     }
 
-    /// The segment of the tree `tree`.
-    pub(crate) fn segment(&self, tree: u32) -> &[TreeNode] {
-        self.tree(tree)
-            .filter(|tree| tree.len > 0)
-            .and_then(|tree| {
-                let start = index(tree.start);
-                self.blocks
-                    .get(index(tree.block))?
-                    .nodes
-                    .get(start..start.saturating_add(index(tree.len)))
-            })
-            .unwrap_or_default()
+    /// The node number of `entity`, if it is a node of a tree: placed, or among the nodes
+    /// `fresh` an application made.
+    pub(crate) fn number_of(
+        &self,
+        entity: EntityHandle,
+        fresh: &[(EntityHandle, crate::entity::table::Location)],
+    ) -> Option<u32> {
+        let number = *self.number_of.get(index(entity.raw().index()))?;
+        (self.entity_of(number, fresh) == Some(entity)).then_some(number)
     }
 
-    /// The node of rank `rank` of the tree `tree`.
-    pub(crate) fn node(&self, tree: u32, rank: u32) -> Option<&TreeNode> {
-        self.segment(tree).get(index(rank))
-    }
-
-    /// The bit of the node of rank `rank` of the tree `tree` in the set of the dirty nodes.
-    pub(crate) fn bit_of(&self, tree: u32, rank: u32) -> Option<usize> {
-        let tree = self
-            .tree(tree)
-            .filter(|tree| tree.len > 0 && rank < tree.len)?;
-        let block = self.blocks.get(index(tree.block))?;
-        Some(
-            block
-                .first_bit
-                .saturating_add(index(tree.start))
-                .saturating_add(index(rank)),
-        )
-    }
-
-    /// Retires the tree `tree`: its entities leave the table, its number waits to be taken
-    /// again, its block is compacted when its dead nodes outnumber its live ones.
-    pub(crate) fn retire(&mut self, tree: u32) {
-        let Some(&found) = self.tree(tree) else {
-            return;
-        };
-        if found.len == 0 {
-            return;
+    /// The entity of the node `number`: from its slot, or for a node not placed yet from the
+    /// nodes `fresh` the application made.
+    pub(crate) fn entity_of(
+        &self,
+        number: u32,
+        fresh: &[(EntityHandle, crate::entity::table::Location)],
+    ) -> Option<EntityHandle> {
+        let entry = self.nodes.get(index(number))?;
+        if entry.page == UNPLACED {
+            return fresh.get(index(entry.position)).map(|(entity, _)| *entity);
         }
-        let segment_len = index(found.len);
-        self.depths.clear();
-        let Self {
-            blocks,
-            slots,
-            depths,
-            depth_counts,
-            ..
-        } = self;
-        let start = index(found.start);
-        let segment = blocks
-            .get(index(found.block))
-            .and_then(|block| block.nodes.get(start..start.saturating_add(segment_len)))
-            .unwrap_or_default();
-        for (rank, node) in segment.iter().enumerate() {
-            let depth = match depths.get(index(node.parent)) {
-                Some(&parent) if node.parent != NO_PARENT => parent.saturating_add(1),
-                _ => 0,
-            };
-            depths.push(depth);
-            if let Some(count) = depth_counts.get_mut(usize::from(depth)) {
-                *count = count.saturating_sub(1);
-            }
-            let index_of_entity = node.entity.raw().index();
-            let at = u32::try_from(rank).unwrap_or(u32::MAX);
-            if slots.get(&index_of_entity) == Some(&(tree, at)) {
-                slots.remove(&index_of_entity);
-            }
-        }
-        if let Some(slot) = self.trees.get_mut(index(tree)) {
-            slot.len = 0;
-        }
-        self.live_nodes = self.live_nodes.saturating_sub(segment_len);
-        self.live_trees = self.live_trees.saturating_sub(1);
-        self.free_trees.push(tree);
-        if let Some(block) = self.blocks.get_mut(index(found.block)) {
-            block.dead = block.dead.saturating_add(segment_len);
-        }
-        self.compact_if_sparse(found.block);
+        self.slot_of(number).map(|slot| slot.entity)
     }
 
-    /// A number for a new tree: one retired, or a new one.
-    pub(crate) fn take_tree_number(&mut self) -> u32 {
-        if let Some(number) = self.free_trees.pop() {
+    /// Records that `entity` is the node `number`, or none.
+    pub(crate) fn set_number_of(&mut self, entity: EntityHandle, number: u32) {
+        let at = index(entity.raw().index());
+        if self.number_of.len() <= at {
+            self.number_of.resize(at.saturating_add(1), NONE);
+        }
+        if let Some(slot) = self.number_of.get_mut(at) {
+            *slot = number;
+        }
+    }
+
+    /// A number for a new node: the smallest free, or a new one.
+    pub(crate) fn take_number(&mut self) -> u32 {
+        if let Some(Reverse(number)) = self.free_numbers.pop() {
             return number;
         }
-        let number = u32::try_from(self.trees.len()).unwrap_or(u32::MAX);
-        self.trees.push(Tree {
-            block: 0,
-            start: 0,
-            len: 0,
-        });
+        let number = u32::try_from(self.nodes.len()).unwrap_or(NONE);
+        self.nodes.push(NodeEntry::FREE);
         number
     }
 
-    /// Places the tree of number `number` (taken by `take_tree_number`), of the segment
-    /// `segment` whose nodes have the depths `depths`.
-    pub(crate) fn add_tree(&mut self, number: u32, segment: &[TreeNode], depths: &[u16]) {
-        let len = segment.len();
-        let block = self.block_for(len);
-        let Some(target) = self.blocks.get_mut(block) else {
+    /// Frees the number of the node `number`, whose slot left the pages, and of its entity.
+    pub(crate) fn free_number(&mut self, number: u32, entity: EntityHandle) {
+        let at = index(entity.raw().index());
+        if self.number_of.get(at) == Some(&number)
+            && let Some(slot) = self.number_of.get_mut(at)
+        {
+            *slot = NONE;
+        }
+        if let Some(entry) = self.nodes.get_mut(index(number)) {
+            *entry = NodeEntry::FREE;
+            self.free_numbers.push(Reverse(number));
+        }
+    }
+
+    /// The slot of the node `number`.
+    pub(crate) fn slot_of(&self, number: u32) -> Option<&Slot> {
+        let entry = self.nodes.get(index(number))?;
+        if !entry.is_placed() {
+            return None;
+        }
+        self.pages
+            .get(index(entry.page))?
+            .slots
+            .get(index(entry.position))
+    }
+
+    /// The slot of the parent of the node `number`.
+    pub(crate) fn parent_slot(&self, number: u32) -> Option<&Slot> {
+        self.slot_of(self.nodes.get(index(number))?.parent)
+    }
+
+    /// The bit of the node `number` in the set of the dirty nodes.
+    pub(crate) fn bit_of(&self, number: u32) -> Option<usize> {
+        let entry = self.nodes.get(index(number))?;
+        if !entry.is_placed() {
+            return None;
+        }
+        let rank = self.pages.get(index(entry.page))?.rank;
+        Some(
+            index(rank)
+                .saturating_mul(self.room)
+                .saturating_add(index(entry.position)),
+        )
+    }
+
+    /// The slots from the bit `bit` on, in the order of the walk.
+    pub(crate) fn slots_from(&self, bit: usize) -> SlotWalk<'_> {
+        SlotWalk {
+            table: self,
+            rank: bit / self.room,
+            position: bit % self.room,
+        }
+    }
+
+    /// The height of the subtree of the node `number`: the deepest slot of its run below its
+    /// own, 0 for a node without a descendant.
+    pub(crate) fn height_of(&self, number: u32) -> u16 {
+        let Some(bit) = self.bit_of(number) else {
+            return 0;
+        };
+        let mut walk = self.slots_from(bit);
+        let Some((_, root)) = walk.next() else {
+            return 0;
+        };
+        let top = root.depth;
+        walk.map(|(_, slot)| slot.depth)
+            .take_while(|&depth| depth > top)
+            .max()
+            .map_or(0, |depth| depth.saturating_sub(top))
+    }
+
+    /// The first root of the order, if any.
+    pub(crate) fn first_root(&self) -> Option<&Slot> {
+        self.slots_from(0)
+            .map(|(_, slot)| slot)
+            .find(|slot| slot.depth == 0)
+    }
+
+    /// The slots of the page `page`.
+    fn page_len(&self, page: u32) -> usize {
+        self.pages
+            .get(index(page))
+            .map_or(0, |page| page.slots.len())
+    }
+
+    /// Writes the place of each slot of the page `page` from the position `from` on in the
+    /// entry of its node; counts the slots that were somewhere else.
+    fn reseat(&mut self, page: u32, from: usize) {
+        let Self {
+            pages,
+            nodes,
+            slots_moved,
+            ..
+        } = self;
+        let Some(found) = pages.get(index(page)) else {
             return;
         };
-        let start = target.nodes.len();
-        target.nodes.extend_from_slice(segment);
-        for node in target.nodes.iter_mut().skip(start) {
-            node.tree = number;
+        for (position, slot) in found.slots.iter().enumerate().skip(from) {
+            let Some(entry) = nodes.get_mut(index(slot.node)) else {
+                continue;
+            };
+            let position = u32::try_from(position).unwrap_or(NONE);
+            if entry.is_placed() && (entry.page, entry.position) != (page, position) {
+                *slots_moved = slots_moved.saturating_add(1);
+            }
+            entry.page = page;
+            entry.position = position;
         }
-        for (rank, node) in segment.iter().enumerate() {
-            let rank = u32::try_from(rank).unwrap_or(u32::MAX);
-            self.slots.insert(node.entity.raw().index(), (number, rank));
-        }
-        for &depth in depths {
-            let depth = usize::from(depth);
-            if self.depth_counts.len() <= depth {
+    }
+
+    /// Adds the slots `slots` to the counts by depth, or takes them off.
+    pub(crate) fn count_depths(&mut self, slots: &[Slot], added: bool) {
+        for slot in slots {
+            let depth = usize::from(slot.depth);
+            if added && self.depth_counts.len() <= depth {
                 self.depth_counts.resize(depth.saturating_add(1), 0);
             }
             if let Some(count) = self.depth_counts.get_mut(depth) {
-                *count = count.saturating_add(1);
-            }
-        }
-        if let Some(slot) = self.trees.get_mut(index(number)) {
-            *slot = Tree {
-                block: u32::try_from(block).unwrap_or(u32::MAX),
-                start: u32::try_from(start).unwrap_or(u32::MAX),
-                len: u32::try_from(len).unwrap_or(u32::MAX),
-            };
-        }
-        self.live_nodes = self.live_nodes.saturating_add(len);
-        self.live_trees = self.live_trees.saturating_add(1);
-        self.biggest = self.biggest.max(len);
-    }
-
-    /// The block a segment of `len` nodes goes in: the first one with the room past its
-    /// nodes (a block compacted is filled again), else a new one, of the room of a block, or,
-    /// for a segment bigger than a block, of the power of two above it: a tree that grows node
-    /// by node takes a new block only when it doubles, and the blocks it leaves take the trees
-    /// that come after. Out of a step: a walk of the blocks.
-    fn block_for(&mut self, len: usize) -> usize {
-        let has_room = |block: &TableBlock| block.room > block.nodes.len();
-        while self
-            .blocks
-            .get(self.first_room)
-            .is_some_and(|block| !has_room(block))
-        {
-            self.first_room = self.first_room.saturating_add(1);
-        }
-        if let Some(found) = self
-            .blocks
-            .iter()
-            .skip(self.first_room)
-            .position(|block| block.room.saturating_sub(block.nodes.len()) >= len)
-        {
-            return found.saturating_add(self.first_room);
-        }
-        let room = if len > self.nodes_per_block {
-            len.checked_next_power_of_two().unwrap_or(len)
-        } else {
-            self.nodes_per_block
-        };
-        self.blocks.push(TableBlock {
-            nodes: Vec::with_capacity(room),
-            room,
-            first_bit: self.bits,
-            dead: 0,
-        });
-        self.bits = self.bits.saturating_add(room);
-        self.recount();
-        self.blocks.len().saturating_sub(1)
-    }
-
-    /// Compacts the block `block` when its dead nodes outnumber its live ones
-    /// (`DEAD_PER_LIVE`): its live segments slide down in their order, within its room.
-    fn compact_if_sparse(&mut self, block: u32) {
-        let Some(found) = self.blocks.get_mut(index(block)) else {
-            return;
-        };
-        let live = found.nodes.len().saturating_sub(found.dead);
-        if found.dead <= live.saturating_mul(DEAD_PER_LIVE) {
-            return;
-        }
-        let trees = &mut self.trees;
-        let mut to = 0_usize;
-        // The segment being slid: its nodes run to this rank of the block as it was.
-        let mut sliding_until = 0_usize;
-        for from in 0..found.nodes.len() {
-            let Some(&node) = found.nodes.get(from) else {
-                break;
-            };
-            if from >= sliding_until {
-                // The first node of a live segment of this block, or a dead node.
-                let Some(tree) = trees.get_mut(index(node.tree)) else {
-                    continue;
+                *count = if added {
+                    count.saturating_add(1)
+                } else {
+                    count.saturating_sub(1)
                 };
-                if tree.len == 0 || tree.block != block || index(tree.start) != from {
-                    continue;
-                }
-                sliding_until = from.saturating_add(index(tree.len));
-                tree.start = u32::try_from(to).unwrap_or(u32::MAX);
             }
-            if from != to {
-                found.nodes.swap(from, to);
-            }
-            to = to.saturating_add(1);
         }
-        found.nodes.truncate(to);
-        found.dead = 0;
-        self.first_room = self.first_room.min(index(block));
+        self.live_nodes = if added {
+            self.live_nodes.saturating_add(slots.len())
+        } else {
+            self.live_nodes.saturating_sub(slots.len())
+        };
+    }
+
+    /// A page linked into the order after `after`, or first when the order is empty (`after`
+    /// is `NONE`): from the reserve, or made with the room of a page.
+    fn page_after(&mut self, after: u32) -> u32 {
+        let room = self.room;
+        let page = match self.spare.pop() {
+            Some(page) => page,
+            None => {
+                self.pages.push(Page {
+                    slots: Vec::new(),
+                    rank: 0,
+                    previous: NONE,
+                    next: NONE,
+                    live: false,
+                });
+                u32::try_from(self.pages.len().saturating_sub(1)).unwrap_or(NONE)
+            }
+        };
+        let next = match self.pages.get(index(after)) {
+            Some(found) => found.next,
+            None => self.first_page,
+        };
+        if let Some(made) = self.pages.get_mut(index(page)) {
+            if made.slots.capacity() < room {
+                made.slots.reserve_exact(room);
+                self.rooms = self.rooms.saturating_add(1);
+            }
+            made.previous = after;
+            made.next = next;
+            made.live = true;
+        }
+        match self.pages.get_mut(index(after)) {
+            Some(before) => before.next = page,
+            None => self.first_page = page,
+        }
+        match self.pages.get_mut(index(next)) {
+            Some(after_it) => after_it.previous = page,
+            None => self.last_page = page,
+        }
+        self.order_changed = true;
+        #[cfg(test)]
+        {
+            self.probes.pages_looked = self.probes.pages_looked.saturating_add(1);
+        }
+        page
+    }
+
+    /// Takes the page `page`, empty, out of the order, into the reserve.
+    fn unlink_page(&mut self, page: u32) {
+        let Some(found) = self.pages.get_mut(index(page)) else {
+            return;
+        };
+        if !found.live {
+            return;
+        }
+        let (previous, next) = (found.previous, found.next);
+        found.previous = NONE;
+        found.next = NONE;
+        found.live = false;
+        match self.pages.get_mut(index(previous)) {
+            Some(before) => before.next = next,
+            None => self.first_page = next,
+        }
+        match self.pages.get_mut(index(next)) {
+            Some(after) => after.previous = previous,
+            None => self.last_page = previous,
+        }
+        self.spare.push(page);
+        self.order_changed = true;
+    }
+
+    /// Moves the slots of the page `from` to the end of the page `to`, or before the slots of
+    /// `to` when `to_front`; `from` goes to the reserve.
+    fn give_slots(&mut self, from: u32, to: u32, to_front: bool) {
+        let Some(found) = self.pages.get_mut(index(from)) else {
+            return;
+        };
+        let mut moved = core::mem::take(&mut found.slots);
+        let count = moved.len();
+        let mut start = 0_usize;
+        if let Some(target) = self.pages.get_mut(index(to)) {
+            start = target.slots.len();
+            target.slots.extend_from_slice(&moved);
+            if to_front {
+                target.slots.rotate_right(count);
+                start = 0;
+            }
+        }
+        moved.clear();
+        if let Some(found) = self.pages.get_mut(index(from)) {
+            found.slots = moved;
+        }
+        self.reseat(to, start);
+        self.unlink_page(from);
+    }
+
+    /// After slots left the page `page`: an empty page goes to the reserve, a page under
+    /// `ecs.spatial.page_merge_fill` of its room gives its slots to a neighbour that has the
+    /// room for them.
+    fn settle(&mut self, page: u32) {
+        let Some(found) = self.pages.get(index(page)) else {
+            return;
+        };
+        if !found.live {
+            return;
+        }
+        let len = found.slots.len();
+        if len == 0 {
+            self.unlink_page(page);
+            return;
+        }
+        let room = self.room;
+        let as_real = |count: usize| t3dd_base::noise::real(u64::try_from(count).unwrap_or(0));
+        if as_real(len) >= self.rules.page_merge_fill * as_real(room) {
+            return;
+        }
+        let (previous, next) = (found.previous, found.next);
+        if previous != NONE && self.page_len(previous).saturating_add(len) <= room {
+            self.give_slots(page, previous, false);
+        } else if next != NONE && self.page_len(next).saturating_add(len) <= room {
+            self.give_slots(page, next, true);
+        }
+    }
+
+    /// Appends `slots` to the page `page`, then to pages linked after it as each fills; the
+    /// last page written.
+    fn fill(&mut self, mut page: u32, slots: &[Slot]) -> u32 {
+        let room = self.room;
+        let mut rest = slots;
+        loop {
+            let len = self.page_len(page);
+            let (now, later) = rest.split_at(room.saturating_sub(len).min(rest.len()));
+            if !now.is_empty() {
+                if let Some(found) = self.pages.get_mut(index(page)) {
+                    found.slots.extend_from_slice(now);
+                }
+                self.reseat(page, len);
+            }
+            rest = later;
+            if rest.is_empty() {
+                return page;
+            }
+            page = self.page_after(page);
+        }
+    }
+
+    /// Inserts `run`, its depths set, right after the slot of the node `after`: in its page
+    /// when it has the room; else the page split in two halves, the run in the half of its
+    /// place; a run longer than half a page goes to pages of its own, the end of the page after
+    /// it. `spill` is room of the keeper's.
+    pub(crate) fn insert_after(&mut self, after: u32, run: &[Slot], spill: &mut Vec<Slot>) {
+        let Some(entry) = self.nodes.get(index(after)).copied() else {
+            return;
+        };
+        if !entry.is_placed() || run.is_empty() {
+            return;
+        }
+        self.count_depths(run, true);
+        self.insert_at(
+            entry.page,
+            index(entry.position).saturating_add(1),
+            run,
+            spill,
+        );
+    }
+
+    /// Inserts `run` at the position `at` of the page `page`.
+    fn insert_at(&mut self, page: u32, at: usize, run: &[Slot], spill: &mut Vec<Slot>) {
+        let room = self.room;
+        let len = self.page_len(page);
+        let count = run.len();
+        if len.saturating_add(count) <= room {
+            if let Some(found) = self.pages.get_mut(index(page)) {
+                found.slots.extend_from_slice(run);
+                if let Some(moved) = found.slots.get_mut(at..) {
+                    moved.rotate_right(count);
+                }
+            }
+            self.reseat(page, at);
+            return;
+        }
+        let half = room / PAGE_PARTS;
+        if count <= half {
+            let second = self.page_after(page);
+            let mut taken = self
+                .pages
+                .get_mut(index(second))
+                .map(|found| core::mem::take(&mut found.slots))
+                .unwrap_or_default();
+            if let Some(found) = self.pages.get_mut(index(page)) {
+                taken.extend(found.slots.drain(half..));
+            }
+            if let Some(found) = self.pages.get_mut(index(second)) {
+                found.slots = taken;
+            }
+            self.reseat(second, 0);
+            if at <= half {
+                self.insert_at(page, at, run, spill);
+            } else {
+                self.insert_at(second, at.saturating_sub(half), run, spill);
+            }
+            return;
+        }
+        spill.clear();
+        if let Some(found) = self.pages.get_mut(index(page)) {
+            spill.extend(found.slots.drain(at..));
+        }
+        let last = self.fill(page, run);
+        let last = self.fill(last, spill);
+        spill.clear();
+        self.settle(last);
+    }
+
+    /// Appends `run`, its depths set, at the end of the order: in the last page while it has
+    /// the room, then in pages taken from the reserve or made (amendment 29 point 2: no page
+    /// is searched).
+    pub(crate) fn append_end(&mut self, run: &[Slot]) {
+        if run.is_empty() {
+            return;
+        }
+        self.count_depths(run, true);
+        let last = if self.last_page == NONE {
+            self.page_after(NONE)
+        } else {
+            #[cfg(test)]
+            {
+                self.probes.pages_looked = self.probes.pages_looked.saturating_add(1);
+            }
+            self.last_page
+        };
+        self.fill(last, run);
+    }
+
+    /// Takes the run of the node `number` — its slot and the deeper ones that follow — out of
+    /// the pages, appended to `out`, its depths off the counts; returns its height, 0 for a
+    /// node without a descendant. The entries of the nodes taken keep their old place until the
+    /// run is placed again.
+    pub(crate) fn take_run(&mut self, number: u32, out: &mut Vec<Slot>) -> u16 {
+        let Some(entry) = self.nodes.get(index(number)).copied() else {
+            return 0;
+        };
+        let Some(&root) = self.slot_of(number) else {
+            return 0;
+        };
+        let start = out.len();
+        out.push(root);
+        let (first, at) = (entry.page, index(entry.position));
+        let mut height = 0_u16;
+        let mut page = first;
+        let mut position = at.saturating_add(1);
+        while let Some(found) = self.pages.get(index(page)) {
+            match found.slots.get(position) {
+                Some(slot) if slot.depth > root.depth => {
+                    out.push(*slot);
+                    height = height.max(slot.depth.saturating_sub(root.depth));
+                    position = position.saturating_add(1);
+                }
+                Some(_) => break,
+                None => {
+                    page = found.next;
+                    position = 0;
+                }
+            }
+        }
+        // The run ends before the slot `position` of `page` (`NONE` past the last page).
+        if page == first {
+            if let Some(found) = self.pages.get_mut(index(first)) {
+                found.slots.drain(at..position);
+            }
+            self.reseat(first, at);
+        } else {
+            if let Some(found) = self.pages.get_mut(index(first)) {
+                found.slots.truncate(at);
+            }
+            let mut between = self
+                .pages
+                .get(index(first))
+                .map_or(NONE, |found| found.next);
+            while between != page && between != NONE {
+                let next = self
+                    .pages
+                    .get(index(between))
+                    .map_or(NONE, |found| found.next);
+                if let Some(found) = self.pages.get_mut(index(between)) {
+                    found.slots.clear();
+                }
+                self.unlink_page(between);
+                between = next;
+            }
+            if let Some(found) = self.pages.get_mut(index(page)) {
+                found.slots.drain(..position);
+            }
+            self.reseat(page, 0);
+            self.settle(page);
+        }
+        self.settle(first);
+        let taken = out.len().saturating_sub(start);
+        let Self {
+            depth_counts,
+            live_nodes,
+            ..
+        } = self;
+        for slot in out.iter().skip(start) {
+            if let Some(count) = depth_counts.get_mut(usize::from(slot.depth)) {
+                *count = count.saturating_sub(1);
+            }
+        }
+        *live_nodes = live_nodes.saturating_sub(taken);
+        height
+    }
+
+    /// Writes the place of the row of the node `number`, its slot holding `entity`.
+    pub(crate) fn set_row(
+        &mut self,
+        number: u32,
+        entity: EntityHandle,
+        location: crate::entity::table::Location,
+    ) {
+        let Some(entry) = self.nodes.get(index(number)).copied() else {
+            return;
+        };
+        if !entry.is_placed() {
+            return;
+        }
+        if let Some(slot) = self
+            .pages
+            .get_mut(index(entry.page))
+            .and_then(|page| page.slots.get_mut(index(entry.position)))
+            && slot.entity == entity
+        {
+            slot.archetype = location.archetype;
+            slot.row = location.row;
+        }
+    }
+
+    /// Makes the ranks of the pages again when their order changed: a walk of the order.
+    pub(crate) fn rerank(&mut self) {
+        if !self.order_changed {
+            return;
+        }
+        self.order_changed = false;
+        self.by_rank.clear();
+        let mut page = self.first_page;
+        while let Some(found) = self.pages.get_mut(index(page)) {
+            found.rank = u32::try_from(self.by_rank.len()).unwrap_or(NONE);
+            self.by_rank.push(page);
+            page = found.next;
+        }
     }
 
     /// Brings the memory account up to the room of the table and of the work of the
-    /// propagation: the blocks, the trees, the slots of the keeper, the counts by depth, the set
-    /// of the dirty nodes, the room of a subtree and of the chunks kept per depth, and the lists
-    /// of the plan (docs/design/ecs.md §6.2).
+    /// propagation and of the keeper: the pages, the entries of the numbers, the lists, the set
+    /// of the dirty nodes, the parents and the chunks kept per depth, and the lists of the plan
+    /// (docs/design/ecs.md §6.2, amendment 29 point 3).
     pub(crate) fn recount(&self) {
         let bytes = |count: usize, each: usize| count.saturating_mul(each);
-        let slot_bytes = size_of::<u32>().saturating_add(size_of::<(u32, u32)>());
-        let mut room = bytes(self.bits, size_of::<TreeNode>())
-            .saturating_add(bytes(self.blocks.capacity(), size_of::<TableBlock>()))
-            .saturating_add(bytes(self.trees.capacity(), size_of::<Tree>()))
-            .saturating_add(bytes(self.free_trees.capacity(), size_of::<u32>()))
-            .saturating_add(bytes(self.slots.capacity(), slot_bytes))
-            .saturating_add(bytes(self.depth_counts.capacity(), size_of::<u32>()))
-            .saturating_add(bytes(self.depths.capacity(), size_of::<u16>()));
-        if let Ok(segment) = self.segment.try_borrow() {
-            room = room.saturating_add(bytes(
-                segment.capacity(),
-                size_of::<(Option<ParentFrame>, u16)>(),
-            ));
+        let slots = self.rooms.saturating_mul(self.room);
+        let mut room = bytes(slots, SLOT_BYTES)
+            .saturating_add(bytes(self.pages.capacity(), size_of::<Page>()))
+            .saturating_add(bytes(self.spare.capacity(), size_of::<u32>()))
+            .saturating_add(bytes(self.by_rank.capacity(), size_of::<u32>()))
+            .saturating_add(bytes(self.nodes.capacity(), size_of::<NodeEntry>()))
+            .saturating_add(bytes(self.free_numbers.capacity(), size_of::<u32>()))
+            .saturating_add(bytes(self.number_of.capacity(), size_of::<u32>()))
+            .saturating_add(bytes(self.depth_counts.capacity(), size_of::<u32>()));
+        if let Ok(frames) = self.frames.try_borrow() {
+            room = room.saturating_add(bytes(frames.capacity(), size_of::<Option<ParentFrame>>()));
         }
         room = room.saturating_add(self.held.room_bytes());
         if let Ok(step) = self.step.try_borrow() {
             room = room.saturating_add(step.room_bytes());
+        }
+        if let Ok(work) = self.work.try_borrow() {
+            room = room.saturating_add(work.room_bytes());
         }
         let counted = self.counted.swap(room, Ordering::Relaxed);
         if room == counted {
@@ -550,26 +983,109 @@ impl HierarchyTable {
     }
 
     /// Makes the room of the work of the propagation, out of a step: the set of the dirty
-    /// nodes for every node the blocks can hold, the global placements of the biggest tree, a
-    /// chunk kept per depth.
+    /// nodes for every slot the pages of the order can hold, the parents and the chunks kept
+    /// for every depth.
     pub(crate) fn reserve_work(&mut self) {
+        let bits = self.live_pages().saturating_mul(self.room);
         if let Ok(mut step) = self.step.try_borrow_mut()
-            && step.dirty.capacity() < self.bits
+            && step.dirty.capacity() < bits
         {
-            step.dirty = DirtyNodes::with_capacity(self.bits);
-        }
-        if let Ok(mut segment) = self.segment.try_borrow_mut()
-            && segment.capacity() < self.biggest
-        {
-            segment.reserve(self.biggest);
+            step.dirty = DirtyNodes::with_capacity(bits);
         }
         let depths = usize::from(self.depth()).saturating_add(1);
+        if let Ok(mut frames) = self.frames.try_borrow_mut()
+            && frames.capacity() < depths
+        {
+            let more = depths.saturating_sub(frames.len());
+            frames.reserve(more);
+        }
         if let Ok(mut held) = self.held.0.try_borrow_mut()
             && held.capacity() < depths
         {
-            held.reserve(depths);
+            let more = depths.saturating_sub(held.len());
+            held.reserve(more);
         }
         self.recount();
+    }
+
+    /// Gives back what the table holds past its need (docs/design/ecs.md amendment 29 point 3),
+    /// at `World::trim`, never at a point of application nor in a step: the pages of the
+    /// reserve past `ecs.spatial.spare_pages`, the lists of the keeper, the set of the dirty
+    /// nodes past the pages of the order, the parents and the chunks kept past the deepest
+    /// depth, the entries past the greatest live number, the lists of the plan past their need.
+    /// The bytes given back.
+    pub(crate) fn trim(&mut self) -> usize {
+        let before = self.counted.load(Ordering::Relaxed);
+        let keep = usize::try_from(self.rules.spare_pages).unwrap_or(usize::MAX);
+        if self.live_nodes == 0 {
+            // No slot: every page is empty, in the reserve; the first pages kept with their
+            // room, the others dropped, the order empty.
+            self.pages.truncate(keep);
+            for page in &mut self.pages {
+                page.slots.clear();
+                page.previous = NONE;
+                page.next = NONE;
+                page.live = false;
+            }
+            self.spare.clear();
+            self.spare
+                .extend((0..self.pages.len()).filter_map(|page| u32::try_from(page).ok()));
+            self.first_page = NONE;
+            self.last_page = NONE;
+            self.by_rank.clear();
+            self.order_changed = false;
+        } else {
+            // The pages of the reserve the next splits take first are kept with their room.
+            for &page in self.spare.iter().rev().skip(keep) {
+                if let Some(found) = self.pages.get_mut(index(page)) {
+                    found.slots = Vec::new();
+                }
+            }
+        }
+        self.pages.shrink_to_fit();
+        self.rooms = self
+            .pages
+            .iter()
+            .filter(|page| page.slots.capacity() > 0)
+            .count();
+        // The entries past the greatest live number, and the numbers free among them.
+        while self.nodes.last().is_some_and(|entry| entry.page == NONE) {
+            self.nodes.pop();
+        }
+        let live = u32::try_from(self.nodes.len()).unwrap_or(NONE);
+        let mut free = core::mem::take(&mut self.free_numbers).into_vec();
+        free.retain(|Reverse(number)| *number < live);
+        free.shrink_to_fit();
+        self.free_numbers = BinaryHeap::from(free);
+        self.nodes.shrink_to_fit();
+        while self.number_of.last() == Some(&NONE) {
+            self.number_of.pop();
+        }
+        self.number_of.shrink_to_fit();
+        while self.depth_counts.last() == Some(&0) {
+            self.depth_counts.pop();
+        }
+        self.depth_counts.shrink_to_fit();
+        self.by_rank.shrink_to_fit();
+        self.spare.shrink_to_fit();
+        let depths = usize::from(self.depth()).saturating_add(1);
+        if let Ok(mut frames) = self.frames.try_borrow_mut() {
+            frames.clear();
+            frames.shrink_to(depths);
+        }
+        if let Ok(mut held) = self.held.0.try_borrow_mut() {
+            held.clear();
+            held.shrink_to(depths);
+        }
+        let bits = self.live_pages().saturating_mul(self.room);
+        if let Ok(mut work) = self.work.try_borrow_mut() {
+            work.trim();
+            if let Ok(mut step) = self.step.try_borrow_mut() {
+                step.trim(bits, work.plan_need());
+            }
+        }
+        self.recount();
+        before.saturating_sub(self.counted.load(Ordering::Relaxed))
     }
 
     /// The nodes of the live trees.
@@ -579,11 +1095,10 @@ impl HierarchyTable {
 
     /// Whether the table holds no tree.
     pub(crate) fn is_empty(&self) -> bool {
-        self.live_trees == 0
+        self.live_nodes == 0
     }
 
-    /// The depth of the deepest node of the live trees, from the counts by depth: no walk of
-    /// the trees.
+    /// The depth of the deepest node, from the counts by depth: no walk of the trees.
     pub(crate) fn depth(&self) -> u16 {
         self.depth_counts
             .iter()
@@ -592,24 +1107,15 @@ impl HierarchyTable {
             .unwrap_or(0)
     }
 
-    /// The live trees, by number.
-    pub(crate) fn live_trees(&self) -> impl Iterator<Item = (u32, &Tree)> {
-        self.trees
-            .iter()
-            .enumerate()
-            .filter(|(_, tree)| tree.len > 0)
-            .filter_map(|(number, tree)| Some((u32::try_from(number).ok()?, tree)))
-    }
-
     /// What the table and the propagation counted.
     pub(crate) fn status(&self) -> HierarchyStatus {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         let counters = &self.counters;
         HierarchyStatus {
-            trees: u32::try_from(self.live_trees).unwrap_or(u32::MAX),
+            trees: self.depth_counts.first().copied().unwrap_or(0),
             nodes: u32::try_from(self.live_nodes).unwrap_or(u32::MAX),
             depth: self.depth(),
-            blocks: u32::try_from(self.blocks.len()).unwrap_or(u32::MAX),
+            pages: u32::try_from(self.live_pages()).unwrap_or(u32::MAX),
             applications: self.applications,
             runs: read(&counters.runs),
             dirty_tree_runs: read(&counters.dirty_tree_runs),
@@ -620,12 +1126,145 @@ impl HierarchyTable {
             rows_marked: read(&counters.rows_marked),
             depth_passes: read(&counters.depth_passes),
             parents_located: read(&counters.parents_located),
+            slots_moved: self.slots_moved,
+            keeper_rows_written: self.keeper_rows_written,
             links_refused: self.links_refused,
         }
     }
 }
 
-/// A rank or a number as an index.
+#[cfg(test)]
+impl HierarchyTable {
+    /// What is wrong in the table, if anything: the pages linked and ranked in their order,
+    /// none empty nor past its room; each slot where the entry of its node says, under the last
+    /// slot a depth above as its parent, its entity numbered so; the siblings of each node
+    /// linked both ways, its last child the last; the counts by depth; the numbers free.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        let mut above: Vec<u32> = Vec::new();
+        let mut counts: Vec<u32> = Vec::new();
+        let mut children = vec![0_u32; self.nodes.len()];
+        let (mut page, mut previous, mut rank) = (self.first_page, NONE, 0_usize);
+        while page != NONE {
+            let found = self.pages.get(index(page)).ok_or("a page past the pages")?;
+            if !found.live || found.previous != previous || index(found.rank) != rank {
+                return Err(format!("page {page}: its links or its rank"));
+            }
+            if self.by_rank.get(rank) != Some(&page) {
+                return Err(format!("page {page}: not at its rank"));
+            }
+            if found.slots.is_empty() || found.slots.len() > self.room {
+                return Err(format!("page {page}: {} slots", found.slots.len()));
+            }
+            for (position, slot) in found.slots.iter().enumerate() {
+                let entry = self.nodes.get(index(slot.node)).ok_or("a number past")?;
+                if (entry.page, index(entry.position)) != (page, position) {
+                    return Err(format!("node {}: its entry says another place", slot.node));
+                }
+                let depth = usize::from(slot.depth);
+                if depth > above.len() {
+                    return Err(format!("node {}: a depth skipped", slot.node));
+                }
+                above.truncate(depth);
+                let parent = above.last().copied().unwrap_or(NONE);
+                if entry.parent != parent {
+                    return Err(format!(
+                        "node {}: its parent is not the slot above",
+                        slot.node
+                    ));
+                }
+                if let Some(count) = children.get_mut(index(parent)) {
+                    *count += 1;
+                }
+                above.push(slot.node);
+                if self.number_of.get(index(slot.entity.raw().index())) != Some(&slot.node) {
+                    return Err(format!("node {}: its entity has another number", slot.node));
+                }
+                if counts.len() <= depth {
+                    counts.resize(depth + 1, 0);
+                }
+                counts[depth] += 1;
+            }
+            previous = page;
+            page = found.next;
+            rank += 1;
+        }
+        if self.last_page != previous || self.by_rank.len() != rank {
+            return Err("the end of the order".into());
+        }
+        let mut held = self.depth_counts.clone();
+        while held.last() == Some(&0) {
+            held.pop();
+        }
+        if held != counts || self.live_nodes != counts.iter().sum::<u32>() as usize {
+            return Err(format!("the counts by depth: {held:?} against {counts:?}"));
+        }
+        for (number, entry) in self.nodes.iter().enumerate() {
+            let number = u32::try_from(number).map_err(|_| "a number")?;
+            if entry.page == NONE {
+                continue;
+            }
+            if !entry.is_placed() {
+                return Err(format!("node {number}: live without a slot"));
+            }
+            let (mut child, mut before, mut seen) = (entry.first_child, NONE, 0_u32);
+            while child != NONE {
+                let found = self.nodes.get(index(child)).ok_or("a child past")?;
+                if found.parent != number || found.previous != before {
+                    return Err(format!(
+                        "node {number}: its child {child} is not linked back"
+                    ));
+                }
+                before = child;
+                child = found.next;
+                seen += 1;
+            }
+            if entry.last_child != before || children.get(index(number)) != Some(&seen) {
+                return Err(format!("node {number}: its children"));
+            }
+            if entry.parent == NONE && entry.first_child == NONE {
+                return Err(format!("node {number}: alone in the table"));
+            }
+        }
+        for Reverse(free) in self.free_numbers.iter() {
+            if self
+                .nodes
+                .get(index(*free))
+                .is_some_and(|entry| entry.page != NONE)
+            {
+                return Err(format!("number {free}: free and live"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The pages of the reserve that hold their room.
+    pub(crate) fn spare_with_room(&self) -> usize {
+        self.spare
+            .iter()
+            .filter(|&&page| {
+                self.pages
+                    .get(index(page))
+                    .is_some_and(|found| found.slots.capacity() > 0)
+            })
+            .count()
+    }
+
+    /// Where the slots of the first page of the order are in memory.
+    pub(crate) fn first_page_slots(&self) -> Option<*const Slot> {
+        self.pages
+            .get(index(self.first_page))
+            .map(|page| page.slots.as_ptr())
+    }
+
+    /// The entities of the slots in the order of the walk, with their depths.
+    pub(crate) fn walk_order(&self) -> Vec<(EntityHandle, u16)> {
+        self.slots_from(0)
+            .map(|(_, slot)| (slot.entity, slot.depth))
+            .collect()
+    }
+}
+
+/// A number or a position as an index.
 pub(crate) fn index(value: u32) -> usize {
     usize::try_from(value).unwrap_or(usize::MAX)
 }

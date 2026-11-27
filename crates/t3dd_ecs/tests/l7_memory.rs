@@ -1,0 +1,56 @@
+//! The memory of the table of the hierarchy (docs/design/ecs.md amendment 29 point 3): what it
+//! takes is counted in the account `ecs.hierarchy`, and given back at the trim. A program of its
+//! own, with one test, so that no other world counts in the same account while it reads it.
+
+#[path = "common/machine.rs"]
+mod machine;
+
+#[path = "l7_spatial/shared.rs"]
+#[expect(
+    dead_code,
+    reason = "the helpers both sides of the tests of the placement share; this one makes nodes only"
+)]
+mod shared;
+
+use t3dd_alloc::{TrimReport, TrimScope, declare_account};
+use t3dd_ecs::spatial::{HIERARCHY_ACCOUNT, SPATIAL_RESOURCES, SPATIAL_TYPES};
+use t3dd_ecs::{TestWorld, World};
+
+use shared::{placement, spawn};
+
+/// Ten thousand nodes attached under one root, then all destroyed and the world trimmed: the
+/// account of the hierarchy went up with them, and comes back near where it started — a page
+/// kept in reserve (`ecs.spatial.spare_pages`), and the room of the lists of the plan for the
+/// chunks the storage still holds, a few bytes per chunk — and no page is left in the order.
+#[test]
+fn the_table_gives_its_memory_back() -> Result<(), Box<dyn std::error::Error>> {
+    let account = declare_account(HIERARCHY_ACCOUNT)?;
+    let start = account.stats().reserved_bytes;
+    let mut world = TestWorld::new(
+        &[&SPATIAL_TYPES],
+        &[&SPATIAL_RESOURCES],
+        &machine::rules_with_chunk(0, 1),
+    )?;
+    world.keep_hierarchy()?;
+    let world: &mut World = &mut world;
+    let here = placement([1.0; 3], 0.1, [1.0; 3]);
+    let root = spawn(world, here, None)?;
+    let mut made = vec![root];
+    for _ in 0..10_000 {
+        made.push(spawn(world, here, Some(root))?);
+    }
+    let peak = account.stats().reserved_bytes - start;
+    assert!(world.hierarchy_status()?.pages > 50);
+    for &entity in made.iter().rev() {
+        world.destroy_now(entity)?;
+    }
+    world.trim(TrimScope::All, &mut TrimReport::new())?;
+    let left = account.stats().reserved_bytes - start;
+    let page = u64::from(world.rules().chunk_target());
+    assert_eq!(world.hierarchy_status()?.pages, 0);
+    assert!(
+        left >= page / 2 && left < peak / 50,
+        "{left} bytes left of {peak}"
+    );
+    Ok(())
+}

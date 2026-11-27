@@ -9,16 +9,19 @@
 //!   the machine where the world runs (`PropagationCosts`): by depths when
 //!   `n × c_levels / W + passes × c_wake < ecs.spatial.level_pass_margin × d × c_dirty`, in
 //!   series otherwise, and in series until the costs are known. The plan stops marking as soon
-//!   as the series cannot win any more.
+//!   as the nodes marked pass what the series can win; else it counts the union of their
+//!   subtrees exactly (amendment 29 point 5), and the form is chosen on that count.
 //! - **The inputs of a row** (docs/design/ecs.md amendment 29 point 1 (f)): its rows of
 //!   `Placement`, of `ParentLink` and of `HierarchyDepth`, and the global placement of its
 //!   parent. `HierarchyLinks` is not one: its siblings change without moving it. A node without
 //!   `Placement` has the neutral placement (`Placement::default()`), by the same composition
 //!   (point 4); what an archetype of nodes holds is read once, when the plan first sees it.
 //! - **In series, by dirty subtrees**: the plan sets one bit per node one of whose rows changed
-//!   (found by the tree and the rank its row of links holds, no hash table); one task computes,
-//!   for each bit in order, the subtree of its node (a contiguous run of its segment), its
-//!   parent read once in the column, and skips the subtrees nested in it.
+//!   (found by the node number its row of links holds, then its slot in the table: no hash
+//!   table); one task walks, for each bit in order, the subtree of its node — the slots that
+//!   follow it while they are deeper, from page to page — the parent of each slot the last one
+//!   seen a depth above, widened once, the parent of the root of the subtree read by the table;
+//!   and skips the subtrees nested in it.
 //! - **By depths**: the rows of a depth are grouped (`HierarchyDepth`), so a chunk holds one
 //!   depth. A row is computed when one of its inputs changed since the last run; its parent is
 //!   read in the chunks of the depth before, finished, and read and widened once for all its
@@ -35,7 +38,9 @@
 //! world where nothing moved does not run the system at all: its plan reads one version per
 //! type it reads. No allocation once the keeper made the room of the work; the counters, one
 //! addition per task. A plan that fails leaves no decision; a task that fails raises the
-//! version of the type it wrote and adds its counters before it gives its error (point 6).
+//! version of the type it wrote and adds its counters before it gives its error; while the
+//! keeper has writes of the world left, the plan computes the entities alone only and does not
+//! move the comparison on (point 6).
 //!
 //! Never filtered by entity (a system `derived`): a client recomputes the global placement of
 //! the entities it receives as of those it predicts.
@@ -59,11 +64,9 @@ use crate::registry::{ArchetypeId, ComponentKey};
 use crate::resource::ResourceRead;
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{
-    GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentFrame, ParentLink, Placement,
+    GlobalPlacement, HierarchyLinks, ParentFrame, ParentLink, Placement,
 };
-use crate::spatial::table::{
-    HierarchyTable, NO_PARENT, PropagationCosts, PropagationCounters, TreeNode, index,
-};
+use crate::spatial::table::{HierarchyTable, PropagationCosts, PropagationCounters, Slot, index};
 use crate::stage::{AccessKey, NeedBuild, NeedPlan, RunCtx, SystemNeed};
 use crate::storage::{BlockIndex, ChunkExclusive, ChunkShared, LayoutsGuard, StoreGuard};
 
@@ -279,6 +282,20 @@ impl StepWork {
     pub(crate) fn dirty_room(&self) -> usize {
         self.dirty.capacity()
     }
+
+    /// Gives back the room past the need, at `World::trim`: the set of the dirty nodes to
+    /// `bits` bits, the lists of the plan to the room the keeper last made for the world
+    /// (`need`: chunks of entities alone, chunks of nodes, archetypes).
+    pub(crate) fn trim(&mut self, bits: usize, need: (usize, usize, usize)) {
+        if self.dirty.capacity() > bits {
+            self.dirty = DirtyNodes::with_capacity(bits);
+        }
+        let (alone_chunks, node_chunks, archetypes) = need;
+        self.lone.shrink_to(alone_chunks);
+        self.depth_chunks.shrink_to(node_chunks);
+        self.alone.shrink_to(archetypes);
+        self.nodes.shrink_to(archetypes);
+    }
 }
 
 /// Fixed (format): the bits of a word of the set of the dirty nodes.
@@ -424,29 +441,37 @@ impl<'a> Stores<'a> {
 }
 
 /// What a task of the trees borrows more, once, before its first block, for its life: the
-/// store of the depths, the layouts, the table of the entities and the graph of the
-/// archetypes; and the store of the parents for the form by depths only, the series reading
-/// its parents in the table.
+/// layouts, the table of the entities and the graph of the archetypes; and the stores of the
+/// parents and of the depths for the form by depths only, the series reading the parents and
+/// the depths in the table.
 struct TreeStores<'a> {
-    parent: Option<StoreGuard<'a>>,
-    depth: StoreGuard<'a>,
+    by_depths: Option<DepthStores<'a>>,
     layouts: LayoutsGuard<'a>,
     entities: AtomicRef<'a, EntityTable>,
     archetypes: AtomicRef<'a, ArchetypeGraph>,
 }
 
+/// The stores the form by depths reads more: the links to the parents and the depths.
+struct DepthStores<'a> {
+    parent: StoreGuard<'a>,
+    depth: StoreGuard<'a>,
+}
+
 impl<'a> TreeStores<'a> {
-    /// The stores of the trees of `run`, the parents with them when `by_depths`.
+    /// The stores of the trees of `run`, those of the form by depths with them when
+    /// `by_depths`.
     fn borrow(run: &Run<'a>, by_depths: bool) -> Result<Self, EcsError> {
         let stores = &run.cells.stores;
-        let parent = if by_depths {
-            Some(stores.borrow_store(run.keys.parent)?)
+        let by_depths = if by_depths {
+            Some(DepthStores {
+                parent: stores.borrow_store(run.keys.parent)?,
+                depth: stores.borrow_store(run.keys.depth)?,
+            })
         } else {
             None
         };
         Ok(Self {
-            parent,
-            depth: stores.borrow_store(run.keys.depth)?,
+            by_depths,
             layouts: stores.read_layouts()?,
             entities: run.cells.entities()?,
             archetypes: run.cells.archetypes()?,
@@ -538,12 +563,19 @@ fn plan_pass(
         step.finished.store(0, Ordering::Release);
         step.planned = blocks;
         step.plans = 1;
-        step.pending = Some(run.version);
+        // While the keeper has writes left, the trees wait: the comparison does not move on.
+        step.pending = (!writes_waiting(run.table)).then_some(run.version);
     } else {
         step.planned = step.planned.saturating_add(blocks);
         step.plans = step.plans.saturating_add(1);
     }
     Ok(blocks)
+}
+
+/// Whether the keeper has writes of the world left (docs/design/ecs.md amendment 29 point
+/// 6 (c)): the trees wait for them.
+fn writes_waiting(table: &HierarchyTable) -> bool {
+    table.postponed.load(Ordering::Acquire) > 0
 }
 
 /// The decision of a step, by the first pass: the decision before it moves the comparison on
@@ -570,7 +602,7 @@ fn decide(run: &Run<'_>, step: &mut StepWork, compiled: u32) -> Result<(), EcsEr
     step.deepest = table.depth();
     let attached = u32::try_from(table.node_count()).unwrap_or(u32::MAX);
     let mut marked = 0_u64;
-    if attached > 0 {
+    if attached > 0 && !writes_waiting(table) {
         let rules = &table.rules;
         step.passes = passes_of(compiled, rules.depth_passes, step.deepest);
         let costs = table.costs.map(|costs| as_compiled(costs, compiled));
@@ -671,8 +703,7 @@ pub(crate) fn plan_trees(
         PropagationForm::Levels => PassWork::AllDepths,
     };
     step.dirty.clear();
-    let mut count = 0_u32;
-    mark_roots(table, &mut step.dirty, &mut count, f64::INFINITY);
+    mark_roots(table, &mut step.dirty);
     Ok(())
 }
 
@@ -742,9 +773,10 @@ fn plan_alone(
 
 /// Marks the dirty nodes: each node whose row of `Placement`, of `ParentLink` or of
 /// `HierarchyDepth` changed since the last run (docs/design/ecs.md amendment 29 point 1 (f)), a
-/// column read only in an archetype that holds it; every root at the first run. Stops as soon
-/// as their subtrees pass `limit` nodes. Returns the nodes of their subtrees (a nested subtree
-/// counted again: an upper bound), and counts in `marked` the rows found changed.
+/// column read only in an archetype that holds it; every root at the first run. Returns the
+/// nodes to compute in series (amendment 29 point 5): the nodes marked, a lower bound, as soon
+/// as they pass `limit`, the marking stopped there; else the union of their subtrees, counted
+/// exactly up to past `limit`. Counts in `marked` the rows found changed.
 fn mark_dirty(
     run: &Run<'_>,
     step: &mut StepWork,
@@ -758,10 +790,12 @@ fn mark_dirty(
     let every = step.every;
     let StepWork { dirty, nodes, .. } = step;
     dirty.clear();
-    let mut count = 0_u32;
     if every {
-        mark_roots(table, dirty, &mut count, limit);
-        return Ok(count);
+        let all = u32::try_from(table.node_count()).unwrap_or(u32::MAX);
+        if f64::from(all) <= limit {
+            mark_roots(table, dirty);
+        }
+        return Ok(all);
     }
     let keys = run.keys;
     let moved = |key| {
@@ -771,11 +805,12 @@ fn mark_dirty(
             .map(|version| version > compare)
     };
     if !moved(keys.placement)? && !moved(keys.parent)? && !moved(keys.depth)? {
-        return Ok(count);
+        return Ok(0);
     }
     let links = run.cells.stores.borrow_store(keys.links)?;
     let parents = run.cells.stores.borrow_store(keys.parent)?;
     let depths = run.cells.stores.borrow_store(keys.depth)?;
+    let mut distinct = 0_u32;
     for &archetype in nodes.iter() {
         let id = archetype.id;
         let column_moved =
@@ -828,8 +863,13 @@ fn mark_dirty(
                         continue;
                     }
                     *marked = marked.saturating_add(1);
-                    if mark(table, dirty, (held.tree(), held.rank()), &mut count, limit) {
-                        return Ok(true);
+                    if let Some(bit) = table.bit_of(held.node())
+                        && dirty.insert(bit)
+                    {
+                        distinct = distinct.saturating_add(1);
+                        if f64::from(distinct) > limit {
+                            return Ok(true);
+                        }
                     }
                 }
                 Ok(false)
@@ -841,36 +881,51 @@ fn mark_dirty(
         })?;
         failure?;
         if stop {
-            break;
+            return Ok(distinct);
         }
     }
-    Ok(count)
+    Ok(union_count(table, dirty, limit))
 }
 
-/// Sets the bit of the node `node` (tree, rank) when it is not set yet, its subtree added to
-/// `count`; whether `count` passed `limit`.
-fn mark(
-    table: &HierarchyTable,
-    dirty: &mut DirtyNodes,
-    node: (u32, u32),
-    count: &mut u32,
-    limit: f64,
-) -> bool {
-    let (tree, rank) = node;
-    if let (Some(bit), Some(found)) = (table.bit_of(tree, rank), table.node(tree, rank))
-        && dirty.insert(bit)
-    {
-        *count = count.saturating_add(found.end.saturating_sub(rank));
+/// The nodes of the union of the subtrees of the dirty nodes: the bits in order, the subtree of
+/// each read in the table (the slots that follow it while they are deeper), the subtrees nested
+/// in one already counted skipped; stops once past `limit`.
+fn union_count(table: &HierarchyTable, dirty: &DirtyNodes, limit: f64) -> u32 {
+    let mut count = 0_u32;
+    let mut skip_until = 0_usize;
+    for bit in dirty.iter() {
+        if bit < skip_until {
+            continue;
+        }
+        let mut walk = table.slots_from(bit);
+        let Some((_, root)) = walk.next() else {
+            continue;
+        };
+        let top = root.depth;
+        count = count.saturating_add(1);
+        skip_until = usize::MAX;
+        for (next, slot) in walk {
+            if slot.depth <= top {
+                skip_until = next;
+                break;
+            }
+            count = count.saturating_add(1);
+            if f64::from(count) > limit {
+                return count;
+            }
+        }
+        if f64::from(count) > limit {
+            return count;
+        }
     }
-    f64::from(*count) > limit
+    count
 }
 
-/// Sets the bit of the root of every live tree, in the order of their numbers, until `count`
-/// passes `limit`.
-fn mark_roots(table: &HierarchyTable, dirty: &mut DirtyNodes, count: &mut u32, limit: f64) {
-    for (number, _) in table.live_trees() {
-        if mark(table, dirty, (number, 0), count, limit) {
-            return;
+/// Sets the bit of every root of the table, in the order of the walk.
+fn mark_roots(table: &HierarchyTable, dirty: &mut DirtyNodes) {
+    for (bit, slot) in table.slots_from(0) {
+        if slot.depth == 0 {
+            dirty.insert(bit);
         }
     }
 }
@@ -998,11 +1053,12 @@ fn write_changed(
     true
 }
 
-/// Where the row of `node` is now: its place in the table when the entity is still there, or
-/// else its place in the table of the entities (until `ecs-L7c` follows the moves).
+/// Where the row of the node of `node` is now: the place its slot holds when the entity is
+/// still there, or else its place in the table of the entities (until `ecs-L7c` follows the
+/// moves).
 fn place_of(
     trees: &TreeStores<'_>,
-    node: &TreeNode,
+    node: &Slot,
 ) -> Result<(ArchetypeId, BlockIndex, usize), EcsError> {
     if let Ok((block, offset)) = trees.layouts.block_of(node.archetype, node.row)
         && trees.layouts.entity_at(node.archetype, block, offset) == Ok(node.entity)
@@ -1022,22 +1078,22 @@ fn entity_place(
     Ok((location.archetype, block, index(offset)))
 }
 
-/// In series: for each dirty node in order, its subtree, its parent read once in the column,
-/// the subtrees nested in it skipped; one chunk kept per depth for the task, from the room
-/// the keeper made.
+/// In series: for each dirty node in order, its subtree, the subtrees nested in it skipped; one
+/// chunk kept per depth for the task, and one parent widened per depth, from the room the
+/// keeper made.
 fn by_dirty_subtrees(task: TreeTask<'_, '_>, ran: &mut Ran) -> Result<(), EcsError> {
     let (run, step, _, _) = task;
     let table = run.table;
-    let mut segment = table.segment.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+    let depths = usize::from(step.deepest).saturating_add(1);
+    let mut frames = table.frames.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+    frames.clear();
+    frames.resize(depths, None);
     let mut room = table.held.0.try_borrow_mut().map_err(|_| EcsError::Busy)?;
     // An empty list of a longer life is one of this life as it is: only the way back is
     // collected again.
     let mut held: Vec<DepthHeld<'_>> = core::mem::take(&mut *room);
-    held.resize_with(
-        usize::from(step.deepest).saturating_add(1),
-        DepthHeld::default,
-    );
-    let outcome = walk_dirty_subtrees(task, &mut segment, &mut held, ran);
+    held.resize_with(depths, DepthHeld::default);
+    let outcome = walk_dirty_subtrees(task, &mut frames, &mut held, ran);
     for slot in &mut held {
         release(slot.global.take(), run.version);
     }
@@ -1045,99 +1101,79 @@ fn by_dirty_subtrees(task: TreeTask<'_, '_>, ran: &mut Ran) -> Result<(), EcsErr
     outcome
 }
 
-/// The walk of `by_dirty_subtrees`: each node of a subtree pushed in `segment` with its depth,
-/// widened as a parent when it has children, the chunks kept in `held`, by depth.
+/// The walk of `by_dirty_subtrees`: for each dirty node, its slot and the deeper slots that
+/// follow it, from page to page. The parent of a slot is the last one seen a depth above: the
+/// slot just before it when it is the first child, widened then, once, for all its children;
+/// the parent of the root of a subtree is read by the table.
 fn walk_dirty_subtrees<'s>(
     task: TreeTask<'s, '_>,
-    segment: &mut Vec<(Option<ParentFrame>, u16)>,
+    frames: &mut [Option<ParentFrame>],
     held: &mut [DepthHeld<'s>],
     ran: &mut Ran,
 ) -> Result<(), EcsError> {
     let (run, step, stores, trees) = task;
     let table = run.table;
     let mut skip_until = 0_usize;
-    let mut cursor = 0_usize;
     for bit in step.dirty.iter() {
         if bit < skip_until {
             continue;
         }
-        while table
-            .blocks
-            .get(cursor)
-            .is_some_and(|block| bit >= block.first_bit.saturating_add(block.room()))
-        {
-            cursor = cursor.saturating_add(1);
-        }
-        let Some(block) = table.blocks.get(cursor) else {
-            break;
-        };
-        let position = bit.saturating_sub(block.first_bit);
-        let Some(&first) = block.nodes.get(position) else {
+        let mut walk = table.slots_from(bit);
+        let Some((_, root)) = walk.next() else {
             continue;
         };
-        let Some(tree) = table.tree(first.tree) else {
-            continue;
-        };
-        let start = index(tree.start);
-        let rank = u32::try_from(position.saturating_sub(start)).unwrap_or(u32::MAX);
-        let end = start.saturating_add(index(first.end));
-        skip_until = block.first_bit.saturating_add(end);
-        // The depth of the root of the subtree, read once in its row.
-        let (archetype, chunk, row) = place_of(trees, &first)?;
-        let root_depth = trees
-            .depth
-            .chunk::<HierarchyDepth>(archetype, chunk)?
-            .rows()
-            .get(row)
-            .map(HierarchyDepth::value)
-            .ok_or(EcsError::NoSuchRow)?;
-        let parent_global = if first.parent == NO_PARENT {
-            None
-        } else {
-            let parent = block
-                .nodes
-                .get(start.saturating_add(index(first.parent)))
-                .ok_or(EcsError::NoSuchRow)?;
+        let top = root.depth;
+        if let Some(above) = usize::from(top).checked_sub(1) {
+            let parent = table.parent_slot(root.node).ok_or(EcsError::NoSuchRow)?;
             let place = place_of(trees, parent)?;
-            let above = usize::from(root_depth)
-                .checked_sub(1)
-                .and_then(|depth| held.get(depth));
-            Some(read_global(stores, place, above)?.as_parent())
-        };
-        segment.clear();
-        for (offset, node) in block
-            .nodes
-            .get(position..end)
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-        {
-            let (above, depth) = if segment.is_empty() {
-                (parent_global, root_depth)
-            } else {
-                match segment.get(index(node.parent.saturating_sub(rank))) {
-                    Some(&(parent, depth)) => (parent, depth.saturating_add(1)),
-                    None => (None, root_depth),
-                }
-            };
-            let place = place_of(trees, node)?;
-            let slot = held
-                .get_mut(usize::from(depth))
-                .ok_or(EcsError::NoSuchRow)?;
-            let local = read_placement(task, place, &mut slot.placement)?;
-            let global = compose(above.as_ref(), &local);
-            // A node with children is widened once, for all of them.
-            let own_rank = rank.saturating_add(u32::try_from(offset).unwrap_or(u32::MAX));
-            let parent_of_next =
-                (node.end > own_rank.saturating_add(1)).then(|| global.as_parent());
-            segment.push((parent_of_next, depth));
-            if write_global(task, place, global, &mut slot.global)? {
-                ran.written = ran.written.saturating_add(1);
+            let frame = read_global(stores, place, held.get(above))?.as_parent();
+            if let Some(slot) = frames.get_mut(above) {
+                *slot = Some(frame);
             }
-            ran.nodes = ran.nodes.saturating_add(1);
+        }
+        let mut last = compute_slot(task, root, frames, held, ran)?;
+        skip_until = usize::MAX;
+        for (next, slot) in walk {
+            if slot.depth <= top {
+                skip_until = next;
+                break;
+            }
+            if let Some(above) = usize::from(slot.depth).checked_sub(1)
+                && usize::from(last.0) == above
+                && let Some(frame) = frames.get_mut(above)
+            {
+                *frame = Some(last.1.as_parent());
+            }
+            last = compute_slot(task, slot, frames, held, ran)?;
         }
     }
     Ok(())
+}
+
+/// Computes the node of `slot` under the parent widened for its depth, its chunks kept in
+/// `held`; its depth and its global placement.
+fn compute_slot<'s>(
+    task: TreeTask<'s, '_>,
+    slot: &Slot,
+    frames: &[Option<ParentFrame>],
+    held: &mut [DepthHeld<'s>],
+    ran: &mut Ran,
+) -> Result<(u16, GlobalPlacement), EcsError> {
+    let depth = slot.depth;
+    let parent = usize::from(depth)
+        .checked_sub(1)
+        .and_then(|above| frames.get(above).copied().flatten());
+    let place = place_of(task.3, slot)?;
+    let kept = held
+        .get_mut(usize::from(depth))
+        .ok_or(EcsError::NoSuchRow)?;
+    let local = read_placement(task, place, &mut kept.placement)?;
+    let global = compose(parent.as_ref(), &local);
+    if write_global(task, place, global, &mut kept.global)? {
+        ran.written = ran.written.saturating_add(1);
+    }
+    ran.nodes = ran.nodes.saturating_add(1);
+    Ok((depth, global))
 }
 
 /// The global placement at `place`: from the chunk kept for its depth, when it is that one,
@@ -1344,16 +1380,18 @@ fn depth_chunk<'s>(
     let (archetype, block) = at;
     let id = archetype.id;
     let compare = step.compare;
-    let depths = trees.depth.chunk_meta(id, block)?;
+    let by_depths = trees.by_depths.as_ref().ok_or(EcsError::Busy)?;
+    let depths = by_depths.depth.chunk_meta(id, block)?;
     let depth_marks = depths.marks();
     let placements = if archetype.placed {
         Some(stores.placement.chunk::<Placement>(id, block)?)
     } else {
         None
     };
-    let links_to_parents = match (&trees.parent, archetype.linked && depth > 0) {
-        (Some(store), true) => Some(store.chunk::<ParentLink>(id, block)?),
-        _ => None,
+    let links_to_parents = if archetype.linked && depth > 0 {
+        Some(by_depths.parent.chunk::<ParentLink>(id, block)?)
+    } else {
+        None
     };
     let placed_marks = placements.as_ref().map(|chunk| chunk.meta().marks());
     let linked_marks = links_to_parents.as_ref().map(|chunk| chunk.meta().marks());

@@ -406,6 +406,57 @@ fn nested_dirty_subtrees_computed_once() -> Outcome {
     Ok(())
 }
 
+/// A chain of twenty whose every node moves, as the bones of a skeleton: the subtrees of the
+/// nodes are nested, and their union, the chain, is counted once (docs/design/ecs.md amendment
+/// 29 point 5). With a node by depths costing the margin times a node in series, the rule
+/// stands at its equality, so the series is kept: every row found, every node computed once,
+/// exact. Counting each subtree apart would give 210 nodes, and the form by depths.
+#[test]
+fn nested_dirty_subtrees_counted_once() -> Outcome {
+    let mut world = world()?;
+    let margin = world.spatial_rules()?.level_pass_margin;
+    world.set_propagation_costs(PropagationCosts {
+        dirty_trees_ns: 1.0,
+        levels_ns: margin,
+        workers: 1,
+        wake_ns: 0.0,
+    })?;
+    let chain = chain(&mut world, 20)?;
+    world.run(&PROPAGATE)?;
+    let before = world.hierarchy_status()?;
+    move_leaves(&mut world, &chain, 19, 4.0)?;
+    place(&mut world, chain[0], placement([2.0; 3], 0.6, [1.0; 3]))?;
+    world.run(&PROPAGATE)?;
+    let after = world.hierarchy_status()?;
+    assert_eq!(after.dirty_tree_runs - before.dirty_tree_runs, 1);
+    assert_eq!(after.level_runs, before.level_runs);
+    assert_eq!(after.rows_marked - before.rows_marked, 20);
+    assert_eq!(after.nodes_computed - before.nodes_computed, 20);
+    all_exact(&mut world, &chain)?;
+    Ok(())
+}
+
+/// The same chain of twenty, every node moved, a node four times cheaper by depths: the series
+/// loses past 20 / 4 nodes, and the marking stops on the sixth distinct node marked, a bound
+/// below the union, then goes by depths; counting each subtree apart would stop on the first.
+#[test]
+fn the_plan_stops_on_distinct_marked_nodes() -> Outcome {
+    let mut world = world()?;
+    world.set_propagation_costs(CHEAPER_BY_LEVELS)?;
+    let chain = chain(&mut world, 20)?;
+    world.run(&PROPAGATE)?;
+    let before = world.hierarchy_status()?;
+    move_leaves(&mut world, &chain, 19, 4.0)?;
+    place(&mut world, chain[0], placement([2.0; 3], 0.6, [1.0; 3]))?;
+    world.run(&PROPAGATE)?;
+    let after = world.hierarchy_status()?;
+    assert_eq!(after.rows_marked - before.rows_marked, 6);
+    assert_eq!(after.level_runs - before.level_runs, 1);
+    assert_eq!(after.nodes_computed - before.nodes_computed, 20);
+    all_exact(&mut world, &chain)?;
+    Ok(())
+}
+
 /// By depths, a node whose placement, links and parent did not change is not computed: a
 /// child moved computes itself and its own subtree, never its siblings nor its parent.
 #[test]
@@ -476,24 +527,46 @@ fn the_plan_stops_marking_past_the_threshold() -> Outcome {
     Ok(())
 }
 
-/// A leaf attached to a tree of ten: its tree is built again, but only the rows whose inputs
-/// changed are computed: the new leaf alone, never the sibling before it, whose links changed
-/// (links are no input of a row), nor the whole tree, in both forms.
+/// A leaf attached in the middle of a tree — a root, under it A with five leaves, then B with
+/// five leaves; the leaf made under A, last among its children, so that B and its leaves come
+/// after it in the walk — computes the leaf alone, never the sibling before it whose links
+/// changed (links are no input of a row), nor what follows; in both forms. A tree of three
+/// attached under the last leaf of a tree of six computes its three nodes, never its host.
 #[test]
-fn a_leaf_attached_computes_no_whole_tree() -> Outcome {
+fn a_leaf_attached_mid_tree_recomputes_one_node() -> Outcome {
     for costs in [DIRTY_TREES, LEVELS] {
         let mut world = world()?;
         world.set_propagation_costs(costs)?;
-        let mut tree = fan(&mut world, 9)?;
+        let mut tree = fan(&mut world, 0)?;
         let root = tree[0];
+        for branch in 0..2 {
+            let here = placement([f64::from(branch), 1.0, 0.0], 0.2, [1.0; 3]);
+            let node = spawn(&mut world, here, Some(root))?;
+            tree.push(node);
+            for at in 0..5 {
+                let leaf = placement([f64::from(at), 0.0, 1.0], 0.3, [1.0, 2.0, 1.0]);
+                tree.push(spawn(&mut world, leaf, Some(node))?);
+            }
+        }
         world.run(&PROPAGATE)?;
         let before = world.hierarchy_status()?;
         let leaf = placement([9.0, 1.0, 0.0], 0.4, [1.0; 3]);
-        tree.push(spawn(&mut world, leaf, Some(root))?);
+        tree.push(spawn(&mut world, leaf, Some(tree[1]))?);
         world.run(&PROPAGATE)?;
         let after = world.hierarchy_status()?;
         assert_eq!(after.nodes_computed - before.nodes_computed, 1);
         all_exact(&mut world, &tree)?;
+        // A tree of three under the last leaf of the tree of six.
+        let guest = chain(&mut world, 3)?;
+        world.run(&PROPAGATE)?;
+        let host = *tree.last().ok_or("a leaf")?;
+        let before = world.hierarchy_status()?;
+        world.set_parent_now(guest[0], Some(host), ChildPlace::Last)?;
+        world.run(&PROPAGATE)?;
+        let after = world.hierarchy_status()?;
+        assert_eq!(after.nodes_computed - before.nodes_computed, 3);
+        all_exact(&mut world, &tree)?;
+        all_exact(&mut world, &guest)?;
     }
     Ok(())
 }

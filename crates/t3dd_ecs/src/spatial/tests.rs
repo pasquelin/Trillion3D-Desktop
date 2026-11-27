@@ -1,8 +1,9 @@
 //! What only the crate sees of the module `spatial`: the plan and the tasks of the propagation
 //! called one by one, so that their allocations and their faults are read exactly; the
-//! calibration and what its tree and its runs were; the blocks of the table. The helpers both
-//! sides of the tests share are written once, in `tests/l7_spatial/shared.rs`; the machine of
-//! the tests, in `tests/common/machine.rs`.
+//! calibration and what its tree and its runs were. The table and its keeper are seen in
+//! `table_tests.rs`, with the helpers here. The helpers both sides of the tests share are
+//! written once, in `tests/l7_spatial/shared.rs`; the machine of the tests, in
+//! `tests/common/machine.rs`.
 
 use t3dd_tasks::NodeRank;
 
@@ -21,7 +22,7 @@ use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{GlobalPlacement, HierarchyDepth, Placement};
 use crate::spatial::propagate::{Propagation, PropagationState};
 use crate::spatial::rows::write_row;
-use crate::spatial::table::{HierarchyTable, PropagationCosts, TreeNode};
+use crate::spatial::table::{HierarchyTable, PropagationCosts};
 use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use crate::stage::{NeedPlan, SystemNeed};
 
@@ -29,7 +30,7 @@ use crate::stage::{NeedPlan, SystemNeed};
 mod machine;
 
 #[path = "../../tests/l7_spatial/shared.rs"]
-mod shared;
+pub(super) mod shared;
 
 use shared::{DIRTY_TREES, LEVELS, is_exact, placement, spawn};
 
@@ -40,7 +41,7 @@ fn rules() -> EcsRules {
 }
 
 /// A world of the module `spatial` keeping its hierarchy, of the rules `rules()`.
-fn world() -> Result<World, EcsError> {
+pub(super) fn world() -> Result<World, EcsError> {
     let mut registry = TypeRegistry::new();
     registry.declare(&SPATIAL_TYPES);
     registry.declare_resources(&SPATIAL_RESOURCES);
@@ -51,13 +52,13 @@ fn world() -> Result<World, EcsError> {
 }
 
 /// A placement turned by `turn` at `x`.
-fn local(x: f64, turn: f32) -> Placement {
+pub(super) fn local(x: f64, turn: f32) -> Placement {
     placement([x, 1.0, -2.0], turn, [1.0, 2.0, 0.5])
 }
 
 /// A forest of 900 entities drawn from one seed: twenty roots and the nodes under them, one in
 /// eight of them alone.
-fn forest(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
+pub(super) fn forest(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
     shared::forest(world, 5, 20, 880)
 }
 
@@ -136,91 +137,6 @@ fn depth_rows_share_no_chunk() -> Result<(), EcsError> {
     }
     // The forest has depths 0 to 5 at least: several chunks.
     assert!(chunks > 5, "{chunks}");
-    Ok(())
-}
-
-/// The table grows by blocks, never copied whole: the blocks made stay where they are as trees
-/// are added, a tree bigger than a block has its own, and the room of the work is made with it.
-#[test]
-fn the_table_grows_by_blocks() -> Result<(), EcsError> {
-    // Blocks of the target size of a chunk (a page at least) over the bytes of a node.
-    let mut world = world()?;
-    let block_bytes = usize::try_from(world.rules().chunk_target()).unwrap_or(0);
-    let per_block = block_bytes / size_of::<TreeNode>();
-    let root = spawn(&mut world, local(0.0, 0.0), None)?;
-    spawn(&mut world, local(1.0, 0.0), Some(root))?;
-    let first_block = {
-        let table = world.resource::<HierarchyTable>()?;
-        assert_eq!(table.blocks.len(), 1);
-        assert_eq!(
-            table.blocks.first().map(|block| block.room()),
-            Some(per_block)
-        );
-        table.blocks.first().map(|block| block.nodes.as_ptr())
-    };
-    // Small trees of two nodes: in the first block while it has the room, then in a second.
-    let mut children = Vec::new();
-    for at in 0..per_block / 2 {
-        let root = spawn(
-            &mut world,
-            local(f64::from(u32::try_from(at).unwrap_or(0)), 0.0),
-            None,
-        )?;
-        children.push(spawn(&mut world, local(1.0, 0.0), Some(root))?);
-    }
-    {
-        let table = world.resource::<HierarchyTable>()?;
-        assert_eq!(table.blocks.len(), 2);
-        // The first block never moved.
-        assert_eq!(
-            table.blocks.first().map(|block| block.nodes.as_ptr()),
-            first_block
-        );
-        assert_eq!(world.hierarchy_status()?.blocks, 2);
-    }
-    // The small trees taken apart, then twice as many made again: the two blocks compacted
-    // take them, the first one too (beside the first tree, still in it); no block is added.
-    for &child in &children {
-        world.set_parent_now(child, None, crate::spatial::ChildPlace::Last)?;
-    }
-    for at in 0..per_block - 1 {
-        let root = spawn(
-            &mut world,
-            local(f64::from(u32::try_from(at).unwrap_or(0)), 0.0),
-            None,
-        )?;
-        spawn(&mut world, local(1.0, 0.0), Some(root))?;
-    }
-    assert_eq!(world.hierarchy_status()?.blocks, 2);
-    // A tree bigger than a block: a block of its own, of its size.
-    let big = spawn(&mut world, local(0.0, 0.0), None)?;
-    for _ in 0..per_block * 2 {
-        spawn(&mut world, local(1.0, 0.0), Some(big))?;
-    }
-    let table = world.resource::<HierarchyTable>()?;
-    let biggest = table
-        .blocks
-        .iter()
-        .map(|block| block.room())
-        .max()
-        .unwrap_or(0);
-    assert!(biggest > per_block * 2, "{biggest}");
-    // Grown node by node, it took a new block only when it doubled.
-    assert!(table.blocks.len() <= 5, "{}", table.blocks.len());
-    assert_eq!(
-        table.blocks.first().map(|block| block.nodes.as_ptr()),
-        first_block
-    );
-    // The room of the work follows the table.
-    let rooms: usize = table.blocks.iter().map(|block| block.room()).sum();
-    assert!(
-        table
-            .step
-            .try_borrow()
-            .map(|step| step.dirty_room())
-            .unwrap_or(0)
-            >= rooms
-    );
     Ok(())
 }
 
@@ -392,7 +308,7 @@ fn close_step(world: &mut World, step: VersionRange) {
 /// One step: `moved` placed anew, then the plans of the passes `passes` one after the other,
 /// each followed by its tasks, one block each, when `tasks`; the step closed when its tasks
 /// ran, abandoned otherwise or on an error. The blocks of each pass.
-fn play(
+pub(super) fn play(
     world: &mut World,
     share: &StorageShare,
     passes: &mut [PropagationState],
@@ -422,7 +338,7 @@ fn play(
 }
 
 /// The share of the storage of `world`.
-fn share_of(world: &World) -> Result<StorageShare, EcsError> {
+pub(super) fn share_of(world: &World) -> Result<StorageShare, EcsError> {
     let mut binding = world.storage_binding()?;
     Ok(binding.share())
 }

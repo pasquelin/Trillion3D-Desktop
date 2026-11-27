@@ -91,7 +91,13 @@ pub(crate) fn calibrate(
     let nodes = spatial.calibration_nodes;
     let mut world = World::new(types, rules)?;
     world.keep_hierarchy()?;
-    make_tree(&mut world, types, keys, nodes, spatial.calibration_children)?;
+    make_tree(
+        &mut world,
+        types,
+        keys,
+        (nodes, spatial.calibration_children),
+        false,
+    )?;
     let tick_ns = tick_of(clock);
     let span = tick_ns.saturating_mul(u64::from(spatial.calibration_min_ticks));
     let mut moves = 0_u32;
@@ -144,21 +150,27 @@ fn tick_of(clock: &dyn Fn() -> u64) -> u64 {
 }
 
 /// The tree of trial: `nodes` nodes, each parent with `children` children, in one creation
-/// batch of one group, applied whole.
-fn make_tree(
+/// batch of one group, applied whole; its nodes below the root recorded from the root down, or
+/// from the last up when `upwards`.
+pub(crate) fn make_tree(
     world: &mut World,
     types: &FrozenTypes,
     keys: SpatialKeys,
-    nodes: u32,
-    children: u32,
+    shape: (u32, u32),
+    upwards: bool,
 ) -> Result<(), EcsError> {
+    let (nodes, children) = shape;
     let mut handles = vec![EntityHandle::DANGLING; usize::try_from(nodes).unwrap_or(0)];
     world.reserve_entities(&mut handles)?;
     let mut batch = CreationBatch::new(types);
     let root = batch.section(&[keys.placement, keys.global])?;
     let below = batch.section(&[keys.placement, keys.global, keys.parent])?;
     let global = GlobalPlacement::default();
-    for node in 0..nodes {
+    let mut order: Vec<u32> = (0..nodes).collect();
+    if upwards {
+        order.get_mut(1..).unwrap_or_default().reverse();
+    }
+    for &node in &order {
         let placement = Placement {
             position: WorldPosition::from_array([f64::from(node); AXES]),
             rotation: Quat::IDENTITY,
@@ -181,9 +193,14 @@ fn make_tree(
                 .push_reflected(&ParentLink { parent: *parent })?;
         }
     }
-    let (first, rest) = handles.split_at(handles.len().min(1));
-    batch.use_reserved(root, first)?;
-    batch.use_reserved(below, rest)?;
+    let rows: Vec<EntityHandle> = order
+        .iter()
+        .skip(1)
+        .filter_map(|&node| handles.get(usize::try_from(node).ok()?).copied())
+        .collect();
+    batch.use_reserved(root, handles.get(..1).unwrap_or_default())?;
+    batch.use_reserved(below, &rows)?;
+    let rest = &rows;
     let rest_rows = u32::try_from(rest.len()).unwrap_or(u32::MAX);
     batch.group(&[(root, 0, 1), (below, 0, rest_rows)])?;
     loop {
@@ -209,15 +226,11 @@ fn time(
     let (clock, span) = clock;
     let mut best = f64::INFINITY;
     let mut last = Ran::default();
-    let root = {
-        let table = world.resource::<HierarchyTable>()?;
-        table
-            .live_trees()
-            .next()
-            .and_then(|(number, _)| table.node(number, 0))
-            .map(|node| node.entity)
-    }
-    .ok_or(EcsError::NoSuchRow)?;
+    let root = world
+        .resource::<HierarchyTable>()?
+        .first_root()
+        .map(|slot| slot.entity)
+        .ok_or(EcsError::NoSuchRow)?;
     for _ in 0..rounds {
         *rounds_run = rounds_run.saturating_add(1);
         let step = one_version(world.version().0.saturating_add(1));

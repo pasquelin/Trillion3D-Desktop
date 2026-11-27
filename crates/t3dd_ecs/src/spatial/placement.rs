@@ -168,9 +168,10 @@ impl Default for ParentLink {
 
 /// The links of an entity in its hierarchy, kept by the world at the point of application
 /// (never written by a system, nor by a game: its fields are read, never set): its first child,
-/// its next and previous siblings in the order of their attachment, and where its node lies in
-/// the table of the hierarchy (its tree and its rank in the walk of the tree). Carried by the
-/// entities of a tree only: an entity without a parent nor a child carries none. 32 bytes.
+/// its next and previous siblings in the order of their attachment, and its node number in the
+/// table of the hierarchy, stable from its attachment to its leaving every tree
+/// (docs/design/ecs.md amendment 29 point 1 (b)). Carried by the entities of a tree only: an
+/// entity without a parent nor a child carries none. 28 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
 #[reflect(name = "spatial.hierarchy_links", version = 1, default)]
 pub struct HierarchyLinks {
@@ -183,12 +184,9 @@ pub struct HierarchyLinks {
     /// The previous sibling.
     #[reflect(read_only)]
     previous_sibling: Option<EntityHandle>,
-    /// The number of its tree in the table of the hierarchy.
+    /// Its node number in the table of the hierarchy.
     #[reflect(read_only)]
-    tree: u32,
-    /// Its rank in the walk of its tree, parents before children.
-    #[reflect(read_only)]
-    rank: u32,
+    node: u32,
 }
 
 impl HierarchyLinks {
@@ -196,15 +194,13 @@ impl HierarchyLinks {
     pub(crate) const fn new(
         first_child: Option<EntityHandle>,
         siblings: (Option<EntityHandle>, Option<EntityHandle>),
-        tree: u32,
-        rank: u32,
+        node: u32,
     ) -> Self {
         Self {
             first_child,
             next_sibling: siblings.1,
             previous_sibling: siblings.0,
-            tree,
-            rank,
+            node,
         }
     }
 
@@ -223,14 +219,9 @@ impl HierarchyLinks {
         self.previous_sibling
     }
 
-    /// The number of its tree in the table of the hierarchy.
-    pub const fn tree(&self) -> u32 {
-        self.tree
-    }
-
-    /// Its rank in the walk of its tree: 0 for the root.
-    pub const fn rank(&self) -> u32 {
-        self.rank
+    /// Its node number in the table of the hierarchy.
+    pub const fn node(&self) -> u32 {
+        self.node
     }
 }
 
@@ -270,9 +261,9 @@ pub const GLOBAL_PLACEMENT_BYTES: usize = 64;
 /// Fixed (format): the bytes of a `ParentLink`, one handle.
 pub const PARENT_LINK_BYTES: usize = 8;
 
-/// Fixed (format): the bytes of `HierarchyLinks`, three optional handles and two ranks
-/// (docs/design/ecs.md amendment 27 point 5).
-pub const HIERARCHY_LINKS_BYTES: usize = 32;
+/// Fixed (format): the bytes of `HierarchyLinks`, three optional handles and a node number
+/// (docs/design/ecs.md amendment 29 point 1 (b): no more than the 32 of the tree and the rank).
+pub const HIERARCHY_LINKS_BYTES: usize = 28;
 
 const _: () = assert!(size_of::<Placement>() == PLACEMENT_BYTES);
 const _: () = assert!(size_of::<GlobalPlacement>() == GLOBAL_PLACEMENT_BYTES);
@@ -321,8 +312,7 @@ crate::query::same_bits_by_parts!(fields HierarchyLinks {
     first_child,
     next_sibling,
     previous_sibling,
-    tree,
-    rank,
+    node,
 });
 crate::query::same_bits_by_parts!(wrapping HierarchyDepth);
 

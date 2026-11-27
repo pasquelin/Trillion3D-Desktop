@@ -1,13 +1,71 @@
-//! One row of one dense type of one entity, read or written by its handle, typed: what the
-//! keeper of the hierarchy and the reads of the links do in an exclusive node or a tool, never
-//! in a task.
+//! One row of one dense type of one entity, read or written by its handle or by its place,
+//! typed: what the keeper of the hierarchy and the reads of the links do in an exclusive node or
+//! a tool, never in a task.
 
 use crate::entity::EntityHandle;
 use crate::entity::world::WorldCells;
 use crate::query::SameBits;
-use crate::registry::ComponentKey;
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
+use crate::registry::{ArchetypeId, ComponentKey};
+use crate::storage::BlockIndex;
+
+/// Where a row is: its archetype, its chunk, and its offset in the chunk.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct ChunkRow {
+    pub(crate) archetype: ArchetypeId,
+    pub(crate) block: BlockIndex,
+    pub(crate) offset: usize,
+}
+
+/// The row of the live `entity`; `Stale` for an entity that is not live.
+fn chunk_row(cells: &WorldCells, entity: EntityHandle) -> Result<ChunkRow, EcsError> {
+    let location = cells.entities()?.locate(entity)?;
+    let (block, offset) = cells.stores.block_of(location.archetype, location.row)?;
+    Ok(ChunkRow {
+        archetype: location.archetype,
+        block,
+        offset: usize::try_from(offset).map_err(|_| EcsError::NoSuchRow)?,
+    })
+}
+
+/// The value of the type `key` (of `T`) of the row at `at`; `None` when its archetype has none.
+pub(crate) fn read_at<T: Component + Copy>(
+    cells: &WorldCells,
+    key: ComponentKey,
+    at: ChunkRow,
+) -> Result<Option<T>, EcsError> {
+    if !cells.archetypes()?.get(at.archetype)?.has(key) {
+        return Ok(None);
+    }
+    let store = cells.stores.borrow_store(key)?;
+    let rows = store.block::<T>(at.archetype, at.block)?;
+    Ok(rows.get(at.offset).copied())
+}
+
+/// Writes `value` into the row at `at` of the type `key` (of `T`), which its archetype holds,
+/// when its bits differ, the row marked at `version`, as a tracked write; whether it wrote.
+/// Moves nothing.
+pub(crate) fn write_at<T: Component + SameBits>(
+    cells: &WorldCells,
+    key: ComponentKey,
+    at: ChunkRow,
+    value: T,
+    version: u64,
+) -> Result<bool, EcsError> {
+    let store = cells.stores.borrow_store(key)?;
+    let mut chunk = store.chunk_mut::<T>(at.archetype, at.block)?;
+    let (rows, marks) = chunk.parts_mut();
+    let slot = rows.get_mut(at.offset).ok_or(EcsError::NoSuchRow)?;
+    if slot.same_bits(&value) {
+        return Ok(false);
+    }
+    *slot = value;
+    marks.mark(at.offset, version);
+    chunk.raise_column_version(version);
+    cells.stores.raise_type_version(key, version);
+    Ok(true)
+}
 
 /// The value of the type `key` (of `T`) of `entity`; `None` when it has none. `Stale` for an
 /// entity that is not live.
@@ -16,44 +74,22 @@ pub(crate) fn read_row<T: Component + Copy>(
     key: ComponentKey,
     entity: EntityHandle,
 ) -> Result<Option<T>, EcsError> {
-    let location = cells.entities()?.locate(entity)?;
-    if !cells.archetypes()?.get(location.archetype)?.has(key) {
-        return Ok(None);
-    }
-    let (block, offset) = cells.stores.block_of(location.archetype, location.row)?;
-    let store = cells.stores.borrow_store(key)?;
-    let rows = store.block::<T>(location.archetype, block)?;
-    Ok(usize::try_from(offset)
-        .ok()
-        .and_then(|offset| rows.get(offset))
-        .copied())
+    read_at(cells, key, chunk_row(cells, entity)?)
 }
 
 /// Writes `value` into the row of the type `key` (of `T`) of `entity` when its bits differ, the
-/// row marked at `version`, as a tracked write; returns whether the entity has the type. Moves
-/// nothing.
+/// row marked at `version`, as a tracked write; `None` when the entity has not the type, else
+/// whether it wrote. Moves nothing.
 pub(crate) fn write_row<T: Component + SameBits>(
     cells: &WorldCells,
     key: ComponentKey,
     entity: EntityHandle,
     value: T,
     version: u64,
-) -> Result<bool, EcsError> {
-    let location = cells.entities()?.locate(entity)?;
-    if !cells.archetypes()?.get(location.archetype)?.has(key) {
-        return Ok(false);
+) -> Result<Option<bool>, EcsError> {
+    let at = chunk_row(cells, entity)?;
+    if !cells.archetypes()?.get(at.archetype)?.has(key) {
+        return Ok(None);
     }
-    let (block, offset) = cells.stores.block_of(location.archetype, location.row)?;
-    let offset = usize::try_from(offset).map_err(|_| EcsError::NoSuchRow)?;
-    let store = cells.stores.borrow_store(key)?;
-    let mut chunk = store.chunk_mut::<T>(location.archetype, block)?;
-    let (rows, marks) = chunk.parts_mut();
-    let slot = rows.get_mut(offset).ok_or(EcsError::NoSuchRow)?;
-    if !slot.same_bits(&value) {
-        *slot = value;
-        marks.mark(offset, version);
-        chunk.raise_column_version(version);
-        cells.stores.raise_type_version(key, version);
-    }
-    Ok(true)
+    write_at(cells, key, at, value, version).map(Some)
 }

@@ -13,7 +13,7 @@ use crate::registry::error::{EcsError, ParentRefusal};
 use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{HierarchyLinks, ParentLink};
 use crate::spatial::rows::read_row;
-use crate::spatial::table::HierarchyTable;
+use crate::spatial::table::{HierarchyTable, NONE, index};
 
 /// The stable name of the link of the hierarchy, as `entity.relation.list` shows it: the name
 /// of `ParentLink`, read from its declaration.
@@ -57,9 +57,10 @@ impl World {
     ///
     /// The parent is checked first, and nothing changes when it is refused (docs/design/ecs.md
     /// amendment 29 point 7): `ParentRefused` with `NotLive`, `Itself`, `Descendant` (by a walk
-    /// up from the parent, in its depth) or `TooDeep` (its depth, plus one, plus the height of
-    /// the subtree of `child`, past what a depth can say); `NoSuchRow` for a sibling named by
-    /// `place` that is not a live child of `parent`.
+    /// up the parents of the table, in the depth of the parent) or `TooDeep` (the depth of the
+    /// parent, plus one, plus the height of the subtree of `child`, read in the slots of its
+    /// run, past what a depth can say); `NoSuchRow` for a sibling named by `place` that is not
+    /// a live child of `parent`.
     ///
     /// # Errors
     ///
@@ -74,7 +75,7 @@ impl World {
     ) -> Result<(), EcsError> {
         let keys = self.spatial_keys()?;
         if let Some(parent) = parent {
-            self.check_parent(child, parent, keys)?;
+            self.check_parent(child, parent)?;
             if let ChildPlace::Before(sibling) | ChildPlace::After(sibling) = place
                 && (sibling == child
                     || !self.contains(sibling)
@@ -96,13 +97,9 @@ impl World {
     }
 
     /// Whether `parent` may be given to `child`: live, not `child`, not one of its descendants,
-    /// and not so deep that the subtree of `child` would pass what a depth can say.
-    fn check_parent(
-        &self,
-        child: EntityHandle,
-        parent: EntityHandle,
-        keys: SpatialKeys,
-    ) -> Result<(), EcsError> {
+    /// and not so deep that the subtree of `child` would pass what a depth can say. Read in the
+    /// table: the parents of `parent` up to its root, and the slots of the run of `child`.
+    fn check_parent(&self, child: EntityHandle, parent: EntityHandle) -> Result<(), EcsError> {
         let refused = |refusal| Err(EcsError::ParentRefused(refusal));
         if !self.contains(parent) {
             return refused(ParentRefusal::NotLive);
@@ -110,48 +107,28 @@ impl World {
         if parent == child {
             return refused(ParentRefusal::Itself);
         }
-        let mut depth = 0_u32;
-        let mut at = parent;
-        while let Some(up) = self.parent_of(at)? {
-            if up == child {
+        let table = self.resource::<HierarchyTable>()?;
+        let below = table.number_of(child, &[]);
+        let above = table.number_of(parent, &[]);
+        let mut up = above;
+        while let Some(node) = up {
+            if Some(node) == below {
                 return refused(ParentRefusal::Descendant);
             }
-            depth = depth.saturating_add(1);
-            at = up;
+            up = table
+                .nodes
+                .get(index(node))
+                .map(|entry| entry.parent)
+                .filter(|&up| up != NONE);
         }
-        let height = self.subtree_height(child, keys)?;
+        let depth = above
+            .and_then(|node| table.slot_of(node))
+            .map_or(0, |slot| u32::from(slot.depth));
+        let height = below.map_or(0, |node| u32::from(table.height_of(node)));
         if depth.saturating_add(1).saturating_add(height) > u32::from(u16::MAX) {
             return refused(ParentRefusal::TooDeep);
         }
         Ok(())
-    }
-
-    /// The height of the subtree of `root` in its tree, 0 for a node without a child: a walk of
-    /// its links down and back up, without a list.
-    fn subtree_height(&self, root: EntityHandle, keys: SpatialKeys) -> Result<u32, EcsError> {
-        let links = |entity| read_row::<HierarchyLinks>(&self.cells, keys.links, entity);
-        let mut deepest = 0_u32;
-        let mut depth = 0_u32;
-        let mut at = root;
-        loop {
-            if let Some(child) = links(at)?.and_then(|links| links.first_child()) {
-                at = child;
-                depth = depth.saturating_add(1);
-                deepest = deepest.max(depth);
-                continue;
-            }
-            loop {
-                if at == root {
-                    return Ok(deepest);
-                }
-                if let Some(next) = links(at)?.and_then(|links| links.next_sibling()) {
-                    at = next;
-                    break;
-                }
-                at = self.parent_of(at)?.ok_or(EcsError::NoSuchRow)?;
-                depth = depth.saturating_sub(1);
-            }
-        }
     }
 }
 
