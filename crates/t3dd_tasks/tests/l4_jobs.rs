@@ -2,8 +2,7 @@
 //! amendment 21 points 2 to 9; lot L4): a job of a command never runs on a frame worker, and
 //! its job goes with a registry gone; a job in steps is taken by the service while a run is
 //! open, cancelled between two steps or before its first; only the jobs of priority
-//! `Background` give way to energy, and a job of a command paused so and cancelled by its
-//! registry gives its place back; a blocking task never runs on a frame worker; a token a
+//! `Background` give way to energy; a blocking task never runs on a frame worker; a token a
 //! full shelf refused comes back.
 
 mod image_period;
