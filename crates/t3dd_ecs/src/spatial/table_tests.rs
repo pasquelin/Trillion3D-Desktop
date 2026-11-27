@@ -921,8 +921,9 @@ fn leaves_destroyed_together_close_each_page_once() -> Outcome {
 /// placed tree of two nodes, a root between two other roots. The tree attached under the node
 /// at depth 7 by `insert_now(ParentLink)` would reach depth 9: the keeper refuses it, counts
 /// it, leaves it a root with its child; then `set_parent_now` refuses it before any change. The
-/// roots beside it gain no link, the leaf keeps its own, the table and the placements are exact
-/// (docs/design/ecs.md amendment 31 point 9).
+/// roots beside it gain no link, the leaf keeps its own, the table and the placements are exact.
+/// The tree refused is then attached elsewhere, under the root before it, where it fits
+/// (docs/design/ecs.md amendment 31 points 9 and 13 (f)).
 #[test]
 fn a_subtree_too_deep_is_refused_by_both_ways() -> Outcome {
     let mut world = world()?;
@@ -965,14 +966,21 @@ fn a_subtree_too_deep_is_refused_by_both_ways() -> Outcome {
         .chain([leaf, before, moved, below, after])
         .collect();
     assert!(is_exact(&mut world, &all)?);
-    checked(&world)
+    checked(&world)?;
+    world.set_parent_now(moved, Some(before), ChildPlace::Last)?;
+    assert_eq!(world.parent_of(moved)?, Some(before));
+    assert_eq!(world.parent_of(below)?, Some(moved));
+    checked(&world)?;
+    propagate(&mut world)?;
+    assert!(is_exact(&mut world, &all)?);
+    Ok(())
 }
 
 /// New archetypes that hold a link, each in an application that asks nothing else of the
 /// keeper, the room of the plan made large beforehand so that it does not grow: a rank given to
-/// a child, then to a child without `Placement`, then to a child made with its rank. The account
-/// of the table follows the room of the list of the archetypes that hold a link: a recount
-/// after each finds it as it was (docs/design/ecs.md amendment 31 point 13 (c)).
+/// each child of a root, every other one after its `Placement` is taken off. The account of the
+/// table follows the room of the list of the archetypes that hold a link: a recount after each
+/// application finds it as it was (docs/design/ecs.md amendment 31 point 13 (c)).
 #[test]
 fn a_new_linked_archetype_is_counted() -> Outcome {
     let mut world = doomed_world()?;

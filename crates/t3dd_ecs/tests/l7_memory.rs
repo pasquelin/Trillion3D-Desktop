@@ -20,8 +20,9 @@ use shared::{placement, rules, spawn};
 
 /// Ten thousand nodes attached under one root, then all destroyed and the world trimmed: the
 /// account of the hierarchy went up with them, and comes back near where it started — the pages
-/// kept in reserve (`ecs.spatial.spare_pages`, read), and the room of the lists of the plan for the
-/// chunks the storage still holds, a few bytes per chunk — and no page is left in the order.
+/// kept in reserve (`ecs.spatial.spare_pages`, read), and the room of the lists of the plan for
+/// the chunks the storage still holds, a few bytes per chunk, never nothing whatever the pages
+/// kept — and no page is left in the order.
 #[test]
 fn the_table_gives_its_memory_back() -> Result<(), Box<dyn std::error::Error>> {
     let account = declare_account(HIERARCHY_ACCOUNT)?;
@@ -46,7 +47,7 @@ fn the_table_gives_its_memory_back() -> Result<(), Box<dyn std::error::Error>> {
     let page = u64::from(world.rules().chunk_target());
     assert_eq!(world.hierarchy_status()?.pages, 0);
     assert!(
-        left >= spare * page / 2 && left < peak / 50 + spare * page,
+        left > 0 && left >= spare * page / 2 && left < peak / 50 + spare * page,
         "{left} bytes left of {peak}"
     );
     Ok(())
