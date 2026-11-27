@@ -309,7 +309,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     let _ = t3dd_journal::register_current_thread();
     // Its panics are captured by the switch of its scheduler (amendment 25 point 13).
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
-    let mut family = start.family;
+    let family = start.family;
     name_for_profiler(family, place);
     take_class(shared, start.thread_place, shared.tunables.class_of(family));
     if family == Family::Service {
@@ -396,13 +396,6 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         let now_class = shared.tunables.class_epoch.load(Ordering::Acquire);
         if now_class != class_epoch {
             class_epoch = now_class;
-            if let Some(now_family) = slot.occupant().family() {
-                if now_family != family {
-                    name_for_profiler(now_family, place);
-                }
-                family = now_family;
-                seeker = super::Seeker::new(place, slot.occupant());
-            }
             take_class(shared, start.thread_place, shared.tunables.class_of(family));
         }
         // At rest: a placement or a topology changed, the worker places itself again.
