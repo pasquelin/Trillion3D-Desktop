@@ -1,17 +1,37 @@
 //! A setting per key whose key is in the middle of its name (`name = "…"` of the derivation,
 //! `docs/design/reglages.md`, amendment 20, point 4), compiled against the registry: each key
-//! has its name, read from a file, found by a former name, read and written by rank.
+//! has its name, read from a file, found by a former name, read by a rule through the family
+//! of its prefix, read and written by rank.
 
 use t3dd_base::{HostKind, HostProfile, ModuleName, NameKey};
 use t3dd_collections::ContentHash;
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    Address, EntryValue, FieldIndex, FileLayer, FileOrigin, FilePosition, KeyedSetting, Lookup,
-    ParsedSettingsFile, SettingSetValue, SettingValue, Settings, SettingsBuilder, SettingsRegistry,
+    Address, EntryValue, FactView, FieldIndex, FileLayer, FileOrigin, FilePosition, KeyedSetting,
+    Lookup, ParsedSettingsFile, SettingSetValue, SettingValue, Settings, SettingsBuilder,
+    SettingsRegistry,
 };
 
+/// The keys of `demo_families`.
+const FAMILIES: &[&str] = &["physics", "npc"];
+
+/// The budget of every family: the sum of each `demo.family.<family>.budget_permille` the
+/// rule sees through the family `demo.family.*`.
+fn total_budget_rule(view: &FactView<'_>) -> SettingValue {
+    let total = FAMILIES
+        .iter()
+        .filter_map(
+            |family| match view.setting(&format!("demo.family.{family}.budget_permille")) {
+                Some(SettingValue::Unsigned(budget)) => Some(*budget),
+                _ => None,
+            },
+        )
+        .sum();
+    SettingValue::Unsigned(total)
+}
+
 /// The budget of each family, its key in the middle of its name, beside a level per family
-/// whose key stays at the end.
+/// whose key stays at the end, and the budget of every family, a rule that reads them all.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(name = "demo.family_budgets", version = 1, default)]
 #[settings(domain = "demo", group = none)]
@@ -27,15 +47,23 @@ pub struct FamilyBudgets {
     #[setting(default = 2, machine = none, origin = "reasoning: a test",
               sources = "project, session", writer = author, keys = "demo_families")]
     pub level: KeyedSetting<u8>,
+    /// The budget of every family, per mille of the step.
+    #[reflect(range(0..=2000), unit = "none")]
+    #[setting(default = derived(total_budget_rule, reads = ["demo.family.*"]),
+              origin = "reasoning: a test", sources = "project, session", writer = author)]
+    pub total_budget_permille: u32,
 }
 
 /// A registry of a development host with the budgets, the families `physics` and `npc`, and a
 /// project file that sets `values`, each by the name written.
 fn registry_with_file(values: &[(&str, SettingValue)]) -> SettingsRegistry {
-    let families = ["physics", "npc"].map(|text| match NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    });
+    let families: Vec<NameKey> = FAMILIES
+        .iter()
+        .map(|text| match NameKey::new(text) {
+            Ok(key) => key,
+            Err(error) => panic!("{text} is a key: {error:?}"),
+        })
+        .collect();
     let mut builder = SettingsBuilder::new(&[], HostKind::Game, HostProfile::Development);
     builder.declare_keys("demo_families", &families);
     if let Err(error) = builder.add_set(ModuleName("demo"), FamilyBudgets::DECL) {
@@ -81,7 +109,14 @@ fn keyed_name_with_the_key_in_the_middle() {
         .iter()
         .map(|setting| setting.name)
         .collect();
-    assert_eq!(names, ["demo.family.*.budget_permille", "demo.level.*"]);
+    assert_eq!(
+        names,
+        [
+            "demo.family.*.budget_permille",
+            "demo.level.*",
+            "demo.total_budget_permille"
+        ]
+    );
     assert_eq!(FamilyBudgets::BUDGET_PERMILLE.field, FieldIndex(0));
     // Each key takes the place of the `*`: read from a file by that name, or by the former
     // name whose key was at the end.
@@ -99,6 +134,11 @@ fn keyed_name_with_the_key_in_the_middle() {
     assert_eq!(
         value(&registry, "demo.family.physics.budget_permille"),
         SettingValue::Unsigned(600)
+    );
+    // A rule that reads the family `demo.family.*` sees each key of the name.
+    assert_eq!(
+        value(&registry, "demo.total_budget_permille"),
+        SettingValue::Unsigned(1000)
     );
     assert!(matches!(
         registry.decl_index().lookup("demo.family_budget.npc"),
