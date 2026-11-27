@@ -87,10 +87,7 @@ pub use participant::{
 pub use probe::install_allocation_probe;
 pub use probe::{ProbeStatus, ProbedTask};
 pub use queue::Band;
-pub use sleep::{
-    SPIN_CLOCK_READ_EVERY, SPIN_CLOCK_READ_EVERY_DEFAULT, SPIN_CLOCK_READ_EVERY_LEAST,
-    SPIN_CLOCK_READ_EVERY_MOST,
-};
+pub use sleep::{SPIN_CLOCK_READ_EVERY, SPIN_CLOCK_READ_EVERY_DEFAULT};
 pub use threads::{
     CoreOccupancy, DedicatedContext, DedicatedRole, DedicatedSpec, DedicatedThread, NativeThreads,
     NoThreads, PinState, ThreadKind, ThreadProvider, ThreadRecord, ThreadState,

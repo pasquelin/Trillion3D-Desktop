@@ -237,9 +237,10 @@ fn service_workers_rule(view: &FactView<'_>) -> SettingValue {
     SettingValue::Unsigned(u64::from(plan_of_facts(view).service))
 }
 
-/// `task.service.max_blocking`: max(1, ⌊s × `task.rule.blocking_share`⌋).
+/// `task.service.max_blocking`: max(1, ⌊s × `task.rule.blocking_share`⌋), the floor of the
+/// rule kept by `plan_workers` itself.
 fn blocking_rule(view: &FactView<'_>) -> SettingValue {
-    SettingValue::Unsigned(u64::from(plan_of_facts(view).blocking.max(1)))
+    SettingValue::Unsigned(u64::from(plan_of_facts(view).blocking))
 }
 
 /// `task.max_participants`: the sum of the most units of the levels, and at least the frame
@@ -1008,7 +1009,8 @@ pub struct TaskSettings {
     pub realtime_audio_fallback_class: AudioFallback,
 }
 
-/// The queue of a participant holds a power of two of places.
+/// The queue of a participant holds a power of two of places, and the frame workers leave a
+/// place of participant for the conductor.
 fn task_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
     let whole = |field| set.read(field).as_unsigned();
     local_queue_valid(whole(TaskSettings::LOCAL_QUEUE_SLOTS.field))?;
@@ -1669,11 +1671,11 @@ pub struct TaskThrottleSettings {
               sources = "platform", writer = author)]
     pub confirmations: u32,
 
-    /// Past this age of the last probe, the fact `cpu.throttled` is absent: ten intervals of
-    /// rereading.
+    /// Past this age of the last probe, the fact `cpu.throttled` is absent:
+    /// `task.throttle.max_probe_age_intervals` intervals of rereading.
     #[reflect(range(1000..=3600000), unit = "ms")]
     #[setting(default = derived(probe_age_rule, reads = ["task.topology.reread_interval_ms", "task.throttle.max_probe_age_intervals"]),
-              origin = "reasoning: ten intervals of rereading", sources = "platform", writer = author)]
+              origin = "reasoning: the intervals of rereading task.throttle.max_probe_age_intervals counts", sources = "platform", writer = author)]
     pub max_probe_age_ms: u32,
 
     /// The intervals of rereading past which the probe is too old: what the derived default
