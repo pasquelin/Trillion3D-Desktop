@@ -1772,6 +1772,41 @@ mod tests {
         })
     }
 
+    /// The mode that waits, read directly and read in the state of the world, says the same in
+    /// each case: nothing waits, a mode waits, the mode taken, a mode replaced by a direct call
+    /// (amendment 25 point 34 (c)).
+    #[test]
+    fn the_waiting_mode_reads_the_same_directly_and_in_the_status() -> Outcome {
+        let both = |world: &World, expected: Option<AuthorityCheck>| -> Outcome {
+            assert_eq!(world.authority_check_waiting(), expected);
+            assert_eq!(world.status()?.authority_check_waiting, expected);
+            Ok(())
+        };
+        let made = EcsSettings::default();
+        let mut world = world_of(&made)?;
+        both(&world, None)?;
+        let mut running = made.clone();
+        running.authority.check = AuthorityCheck::Remote;
+        let rules = EcsRules::from_settings(&running, facts());
+        // A mode received while a graph is bound waits.
+        let bound = world.storage_binding()?.share();
+        world.apply_rules(&rules)?;
+        both(&world, Some(AuthorityCheck::Remote))?;
+        // Taken at the next application made with no graph bound.
+        drop(bound);
+        world.apply_rules(&rules)?;
+        both(&world, None)?;
+        assert_eq!(world.authority_check(), AuthorityCheck::Remote);
+        // Waiting again, then replaced by a direct call.
+        let bound = world.storage_binding()?.share();
+        world.apply_rules(&EcsRules::from_settings(&made, facts()))?;
+        both(&world, Some(AuthorityCheck::Off))?;
+        drop(bound);
+        world.set_authority_check(AuthorityCheck::Remote)?;
+        both(&world, None)?;
+        Ok(())
+    }
+
     /// A reader asking a window of the log inside a step is refused, its window unchanged: a
     /// call of the boundary (amendment 25 point 34 (a)).
     #[test]

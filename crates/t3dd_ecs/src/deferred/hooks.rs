@@ -143,6 +143,16 @@ impl World {
         self.rules.authority_check
     }
 
+    /// The mode of authority received through the rules that waits for the graph bound to be
+    /// let go; `None` when none waits (docs/design/ecs.md amendment 25 point 34 (c)). One
+    /// comparison, without the state of the world: what a host reads at each batch, to release
+    /// the graph, set the mode (`set_authority_check`) and prepare the world again.
+    /// `world.status` gives the same, through this.
+    pub fn authority_check_waiting(&self) -> Option<AuthorityCheck> {
+        (self.given.authority_check != self.rules.authority_check)
+            .then_some(self.given.authority_check)
+    }
+
     /// Sets the mode of authority of the world at once: refused (`AuthorityWhileBound`, under
     /// `ecs.binding_open`) while a graph is bound to it, built for the mode it binds with;
     /// release the graph first, then prepare the world for one built again

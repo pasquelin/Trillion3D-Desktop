@@ -1541,8 +1541,7 @@ impl World {
             chunk_used_bytes: tail.used,
             tail_fragmented_warnings: self.tail_fragmented_warnings,
             rules_waiting: RulesApplied::between(&self.rules, &self.given).fields(),
-            authority_check_waiting: (self.given.authority_check != self.rules.authority_check)
-                .then_some(self.given.authority_check),
+            authority_check_waiting: self.authority_check_waiting(),
         })
     }
 }
