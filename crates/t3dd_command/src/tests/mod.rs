@@ -696,7 +696,7 @@ impl Track {
         registry: &Registry,
         hook: Option<&mut dyn crate::play::BoundaryHook>,
     ) -> BoundaryReport {
-        let report = self.lot(registry, hook);
+        let report = self.lot(registry, hook, true);
         self.tick += 1;
         report
     }
@@ -704,16 +704,18 @@ impl Track {
     /// A lot that opens no step (a track paused): node 1, then node 2 with every read, at
     /// the step still to open.
     pub(crate) fn lot_without_step(&mut self, registry: &Registry) -> BoundaryReport {
-        self.lot(registry, None)
+        self.lot(registry, None, false)
     }
 
-    /// Node 1 with `hook`, then node 2 with every read, the step unchanged.
+    /// Node 1 with `hook`, opening the step or not, then node 2 with every read; the step
+    /// unchanged.
     fn lot(
         &mut self,
         registry: &Registry,
         hook: Option<&mut dyn crate::play::BoundaryHook>,
+        opens_step: bool,
     ) -> BoundaryReport {
-        let report = self.node1(registry, hook);
+        let report = self.node1(registry, hook, opens_step);
         let reads = crate::boundary::boundary_read_count(&self.world);
         crate::boundary::play_boundary_reads(registry, &self.world, 0..reads, Nanos(u64::MAX));
         report
@@ -721,16 +723,17 @@ impl Track {
 
     /// One step whose node 2 plays no read: they stay with it, holding their places.
     pub(crate) fn step_leaving_reads(&mut self, registry: &Registry) -> BoundaryReport {
-        let report = self.node1(registry, None);
+        let report = self.node1(registry, None, true);
         self.tick += 1;
         report
     }
 
-    /// Node 1 of the step, with `hook`.
+    /// Node 1 of the step, with `hook`, in a lot that opens the step or not.
     fn node1(
         &mut self,
         registry: &Registry,
         hook: Option<&mut dyn crate::play::BoundaryHook>,
+        opens_step: bool,
     ) -> BoundaryReport {
         crate::boundary::apply_surface_writes(
             registry,
@@ -738,6 +741,7 @@ impl Track {
                 world: &mut self.world,
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
+                opens_step,
                 track: self.id,
                 budget: self.budget,
                 play_limits: self.limits,

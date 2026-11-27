@@ -281,6 +281,7 @@ impl Boundary {
                 world: &mut self.world,
                 steps: &mut self.history,
                 tick: TickIndex(self.tick),
+                opens_step: true,
                 track: MAIN_TRACK,
                 budget: self.budget,
                 play_limits: self.limits,

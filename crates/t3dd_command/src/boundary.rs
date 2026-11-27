@@ -409,6 +409,10 @@ pub struct BoundaryInput<'w> {
     pub steps: &'w mut dyn StepSink,
     /// The step that begins.
     pub tick: TickIndex,
+    /// Whether this lot opens the step `tick`. A lot without a step (a track paused, settings
+    /// alone) applies the calls of the surfaces and plays no game action: those dated for
+    /// `tick` wait for the lot that opens it.
+    pub opens_step: bool,
     /// The track.
     pub track: TrackId,
     /// The budget of the boundary.
@@ -605,6 +609,7 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         world,
         steps,
         tick,
+        opens_step,
         track,
         budget,
         play_limits,
@@ -698,18 +703,21 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             commands.deferred.push_back(envelope);
         }
     }
-    // 3. (a′) The game actions of this step, in the order of their stamps, out of the budget.
-    play_actions(
-        registry,
-        world,
-        tick,
-        budget,
-        play_limits,
-        commands,
-        lend(&mut hook),
-        &mut report,
-        &mut woke,
-    );
+    // 3. (a′) The game actions of this step, in the order of their stamps, out of the budget;
+    // none in a lot without a step, whose step is still to open.
+    if opens_step {
+        play_actions(
+            registry,
+            world,
+            tick,
+            budget,
+            play_limits,
+            commands,
+            lend(&mut hook),
+            &mut report,
+            &mut woke,
+        );
+    }
     // 4. The other calls, in their order of arrival, under the budget.
     while let Some(mut envelope) = commands.deferred.pop_front() {
         let now = registry.clock.now().0;

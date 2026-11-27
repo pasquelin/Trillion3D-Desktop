@@ -526,8 +526,11 @@ fn two_boundaries_of_a_step_share_one_run_of_ranks() -> Outcome {
     let registry = registry()?;
     let mut track = track_of(&registry, 1)?;
     let mut ui = interface();
+    let mut player = agent(60, 0);
     let tick = track.tick;
-    // A lot without a step, at the step still to open: the calls of the interface.
+    // A lot without a step, at the step still to open: the calls of the interface; the game
+    // action dated for that step waits.
+    moved(&registry, &mut player, 1)?;
     for value in 1..=2 {
         let _ = registry.call(
             &mut ui,
@@ -535,8 +538,9 @@ fn two_boundaries_of_a_step_share_one_run_of_ranks() -> Outcome {
         );
     }
     track.lot_without_step(&registry);
-    // Then the commands of the systems for that step, and the lot that opens it, with one
-    // call more: their ranks go on from those of the lot without a step.
+    // Then the commands of the systems for that step, and the lot that opens it, which plays
+    // the game action, with one call more: their ranks go on from those of the lot without
+    // a step.
     send_from_systems(&registry, &mut track);
     let _ = registry.call(&mut ui, CallRequest::json("demo.set", "{\"value\":3}"));
     track.step(&registry);
@@ -552,10 +556,39 @@ fn two_boundaries_of_a_step_share_one_run_of_ranks() -> Outcome {
             (1, ui.id()),
             (2, SourceId::SYSTEM),
             (3, SourceId::SYSTEM),
-            (4, ui.id()),
+            (4, player.id()),
+            (5, ui.id()),
         ],
         "one order for the step, no gap, no rank twice: {ranks:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_lot_without_step_plays_no_dated_action() -> Outcome {
+    let registry = registry()?;
+    let mut track = track_of(&registry, 1)?;
+    let mut player = agent(60, 0);
+    let tick = track.tick;
+    let action = moved(&registry, &mut player, 7)?;
+    // A lot without a step: nothing played, nothing answered, nothing lost.
+    let report = track.lot_without_step(&registry);
+    assert_eq!(report.play_applied, 0);
+    assert!(track.world.moves.is_empty());
+    assert_eq!(track.commands.dated(), 1);
+    assert!(drain(&registry).is_empty());
+    // The lot that opens its step plays it there.
+    let report = track.step(&registry);
+    assert_eq!(report.play_applied, 1);
+    assert_eq!(track.world.moves, [(0, 7)]);
+    assert_eq!(track.commands.dated(), 0);
+    let answered = drain(&registry);
+    assert!(
+        answered.iter().any(|envelope| envelope.invocation == action
+            && envelope.applied_at_tick == Some(TickIndex(tick))),
+        "{answered:?}"
+    );
+    assert_eq!(ranks_at(&registry, tick), [(0, player.id(), true, 0)]);
     Ok(())
 }
 
