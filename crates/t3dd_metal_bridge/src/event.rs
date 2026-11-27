@@ -9,11 +9,16 @@
 //! boundary makes (a thread of the system, not ours); it only raises a flag and wakes the watch
 //! thread, which sleeps on its own system wake with its fault delay.
 //!
+//! **The life of the blocks and the listener (P81).** Each arming counts one notification in
+//! flight; the block takes it back as the last thing it does. The watcher that dies with none in
+//! flight lets them go; one that dies with a notification still armed (a value never reached)
+//! keeps its listener and its blocks until the end of the process: Metal may still call them.
+//!
 //! The fallback (`gpu.watch.metal_mode = slices`): the bounded wait of the event of the oldest
 //! armed queue (`waitUntilSignaledValue:timeoutMS:`), by slices ([`Watcher::wait_slice`]).
 
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
@@ -102,6 +107,8 @@ struct WakeShared {
     /// Set once, by the watch thread; read by the blocks on the listener's thread, without a
     /// lock.
     sleeper: ArcSwapOption<Thread>,
+    /// The notifications armed whose block has not ended yet.
+    in_flight: AtomicU64,
 }
 
 /// The watcher of a device: it arms the notifications of the queues and sleeps until one comes.
@@ -141,6 +148,7 @@ impl Watcher {
                 .map(|_| AtomicBool::new(false))
                 .collect(),
             sleeper: ArcSwapOption::empty(),
+            in_flight: AtomicU64::new(0),
         });
         let blocks = (0..events.events.len())
             .map(|queue| {
@@ -154,6 +162,9 @@ impl Watcher {
                     if let Some(sleeper) = &*shared.sleeper.load() {
                         sleeper.unpark();
                     }
+                    // The last thing the block does. `Release`: the block's work happens before
+                    // the death of the watcher that reads the count with `Acquire`.
+                    shared.in_flight.fetch_sub(1, Ordering::Release);
                 };
                 assert_send_sync_static(&wake);
                 NotifyBlock(RcBlock::new(wake))
@@ -207,11 +218,13 @@ impl Watcher {
             .blocks
             .get(queue.index())
             .ok_or(BridgeError::UnknownQueue)?;
-        // SAFETY: P81 — the listener and the block are alive as long as the watcher, which
-        // owns them from the opening to the destruction of the device; Metal is given the block
-        // for a later call and, by the convention of Objective-C for a block kept past the call,
-        // copies it (its own count; not read in the page of `notifyListener:atValue:block:`,
-        // `metal-pont-L1`). The pointer is the block's, of the type Metal takes.
+        // Counted before the arming, so that the block's taking back never comes first.
+        self.shared.in_flight.fetch_add(1, Ordering::Relaxed);
+        // SAFETY: P81 — the listener and the block live as long as a notification can call
+        // them: the watcher owns them, and counts each arming until its block ends; a watcher that
+        // dies with one still in flight keeps them until the end of the process (its `Drop`).
+        // Whether Metal also takes its own count of them is not read (`metal-pont-L1`); nothing
+        // here rests on it. The pointer is the block's, of the type Metal takes.
         unsafe {
             event.notifyListener_atValue_block(&self.listener, value, RcBlock::as_ptr(&block.0))
         };
@@ -257,6 +270,34 @@ impl Watcher {
         self.events
             .get(queue.index())
             .is_some_and(|event| event.waitUntilSignaledValue_timeoutMS(value, milliseconds))
+    }
+}
+
+impl Drop for Watcher {
+    /// The watcher dies after the last notification it armed (P81): with one still in flight, its
+    /// listener and its blocks are kept until the end of the process, never given back under
+    /// Metal. One atomic read.
+    fn drop(&mut self) {
+        if self.shared.in_flight.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        keep_forever(&self.listener);
+        for block in self.blocks.iter() {
+            let _kept: *mut block2::Block<NotifyFn> = RcBlock::into_raw(RcBlock::clone(&block.0));
+        }
+    }
+}
+
+#[cfg(test)]
+impl Watcher {
+    /// The notifications armed whose block has not ended.
+    pub(crate) fn in_flight(&self) -> u64 {
+        self.shared.in_flight.load(Ordering::Acquire)
+    }
+
+    /// A count of what the blocks share, whose number of holders says which blocks live.
+    pub(crate) fn shared_count(&self) -> Arc<impl Sized + use<>> {
+        Arc::clone(&self.shared)
     }
 }
 

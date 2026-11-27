@@ -1427,6 +1427,38 @@ mod tests {
         assert_eq!(opened.service.commits(), commits + 1);
     }
 
+    /// `watcher_outlives_its_notifications` (P81): a watcher whose notifications all ran lets its
+    /// blocks go when it dies; one that dies with a notification still armed keeps its listener
+    /// and every block, which Metal may still call.
+    #[test]
+    fn watcher_outlives_its_notifications() {
+        for reached in [true, false] {
+            let opened = open_on(ApiPath::Metal3);
+            let OpenedDevice {
+                device, watcher, ..
+            } = opened;
+            let queue = device.queue(0).must();
+            let shared = watcher.shared_count();
+            // A value reached at once, or one never submitted.
+            let value = if reached { 0 } else { u64::MAX };
+            watcher.arm(queue, value).must();
+            if reached {
+                let start = std::time::Instant::now();
+                while watcher.in_flight() != 0 {
+                    assert!(start.elapsed() < FAULT_DELAY, "the notification never came");
+                    std::thread::yield_now();
+                }
+            } else {
+                assert_eq!(watcher.in_flight(), 1);
+            }
+            let blocks = device.queue_count();
+            drop(watcher);
+            // Held by the test alone, or also by every block kept.
+            let holders = if reached { 1 } else { 1 + blocks };
+            assert_eq!(Arc::strong_count(&shared), holders);
+        }
+    }
+
     /// A kept form is checked in the guard of the batch that executes it again: one that names
     /// a retired object is stale.
     #[test]
