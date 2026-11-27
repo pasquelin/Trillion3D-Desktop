@@ -2416,8 +2416,14 @@ fn move_entity(
     let from_columns = from_archetype.columns();
     let to_columns = to_archetype.columns();
     let mut entities = cells.entities_mut()?;
-    let to_row = change.allocate_row(to, to_columns, group, entity)?;
-    let moved = change.move_row(
+    // The columns of arrival taken first, when the archetype changes; a change of group stays
+    // in the columns its caller holds (amendment 27 point 22 (e)).
+    let to_row = if to == location.archetype {
+        change.allocate_held_row(to, to_columns, group, entity)?
+    } else {
+        change.allocate_row(to, to_columns, group, entity)?
+    };
+    let moved = change.move_held_row(
         RowAt {
             archetype: location.archetype,
             columns: from_columns,
@@ -2893,13 +2899,18 @@ fn place_all(
         let from_archetype = graph.get(from)?;
         let to_archetype = graph.get(to)?;
         let mut entities = cells.entities_mut()?;
-        let to_row = change.allocate_row(to, to_archetype.columns(), group, entity)?;
+        // The columns of the archetype left are held since the start (`hold_from`).
+        let to_row = if to == from {
+            change.allocate_held_row(to, to_archetype.columns(), group, entity)?
+        } else {
+            change.allocate_row(to, to_archetype.columns(), group, entity)?
+        };
         // One value replaced takes its new value in the move; the others move, then take it.
         let replaced = inserting
             .iter()
             .find(|inserted| inserted.staged && inserted.had)
             .map(|inserted| inserted.key);
-        let moved = change.move_row(
+        let moved = change.move_held_row(
             RowAt {
                 archetype: from,
                 columns: from_archetype.columns(),
@@ -3465,6 +3476,49 @@ mod tests {
             .ok_or(EcsError::UnknownType)?;
         let read = world.read_reflected(entity, spot)?;
         assert_eq!(t3dd_reflect::value_as::<Spot>(&*read), Some(&Spot(1.0)));
+        Ok(())
+    }
+
+    /// A change of group takes the columns of its row once, by the change that decides it;
+    /// an addition and a removal take those of arrival once more, when the archetype changes
+    /// (docs/design/ecs.md amendment 27 point 22 (e)), at once and by several types.
+    #[test]
+    fn a_group_change_takes_its_columns_once() -> Result<(), EcsError> {
+        let mut world = move_world()?;
+        let entity = world.create_now(&mut ReflectedValues(&[
+            (Spot::DECL, &Spot(1.0)),
+            (Team::DECL, &Team(1)),
+        ]))?;
+        let weight = world
+            .types()
+            .key_of::<Weight>()
+            .ok_or(EcsError::UnknownType)?;
+        // The archetypes made first: what is counted is a move, not a new archetype.
+        world.insert_now(entity, Weight(1))?;
+        world.remove_now(entity, weight)?;
+        let holds = |world: &World| world.cells.stores.column_holds.load(Ordering::Relaxed);
+        let mut before = holds(&world);
+        world.insert_now(entity, Team(2))?;
+        assert_eq!(holds(&world) - before, 1, "a change of group");
+        before = holds(&world);
+        world.insert_all_now(entity, &mut ReflectedValues(&[(Team::DECL, &Team(3))]))?;
+        assert_eq!(
+            holds(&world) - before,
+            1,
+            "a change of group of several types"
+        );
+        before = holds(&world);
+        world.insert_now(entity, Weight(3))?;
+        assert_eq!(holds(&world) - before, 2, "an addition");
+        before = holds(&world);
+        world.remove_now(entity, weight)?;
+        assert_eq!(holds(&world) - before, 2, "a removal");
+        let team = world
+            .types()
+            .key_of::<Team>()
+            .ok_or(EcsError::UnknownType)?;
+        let read = world.read_reflected(entity, team)?;
+        assert_eq!(t3dd_reflect::value_as::<Team>(&*read), Some(&Team(3)));
         Ok(())
     }
 

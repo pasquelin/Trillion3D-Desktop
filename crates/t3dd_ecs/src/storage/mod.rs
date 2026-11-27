@@ -181,6 +181,10 @@ pub(crate) struct Stores {
     /// point 1).
     #[cfg(test)]
     pub(crate) type_version_writes: AtomicU64,
+    /// The passes of a change over the stores of a list of columns to take them (`hold`),
+    /// counted for the tests only (docs/design/ecs.md amendment 27 point 22 (e)).
+    #[cfg(test)]
+    pub(crate) column_holds: AtomicU64,
 }
 
 /// A slot or an offset of a row as an index.
@@ -221,6 +225,8 @@ impl Stores {
             tails: CacheAligned(TailSums::default()),
             #[cfg(test)]
             type_version_writes: AtomicU64::new(0),
+            #[cfg(test)]
+            column_holds: AtomicU64::new(0),
         })
     }
 
@@ -639,6 +645,8 @@ impl Change<'_> {
     /// Takes and keeps, in exclusive mode, the store of each of `keys` that has one: what the
     /// change touches, named before it changes anything. `Busy` when one is borrowed.
     pub(crate) fn hold(&mut self, keys: &[ComponentKey]) -> Result<(), EcsError> {
+        #[cfg(test)]
+        self.stores.column_holds.fetch_add(1, Ordering::Relaxed);
         for &key in keys {
             if self.stores.has_store(key) {
                 held_store(&mut self.held, self.stores, key)?;
@@ -733,6 +741,19 @@ impl Change<'_> {
         entity: EntityHandle,
     ) -> Result<Row, EcsError> {
         self.hold(columns)?;
+        self.allocate_held_row(archetype, columns, group, entity)
+    }
+
+    /// `allocate_row`, every column of `columns` held already by the change (an entity that
+    /// changes group in its archetype): they are not taken again (docs/design/ecs.md
+    /// amendment 27 point 22 (e)).
+    pub(crate) fn allocate_held_row(
+        &mut self,
+        archetype: ArchetypeId,
+        columns: &[ComponentKey],
+        group: u128,
+        entity: EntityHandle,
+    ) -> Result<Row, EcsError> {
         let Self {
             stores,
             layouts,
@@ -783,13 +804,15 @@ impl Change<'_> {
     /// after; the others drop theirs. The last row of the group of `row` takes its place in
     /// `from`, returned when a row moved. `from` and `to` may be the same archetype (a row
     /// that changes group).
-    pub(crate) fn move_row(
+    ///
+    /// Every column of `from` is held already by the change (its caller took them to decide
+    /// the move): they are not taken again (docs/design/ecs.md amendment 27 point 22 (e)).
+    pub(crate) fn move_held_row(
         &mut self,
         from: RowAt<'_>,
         to: RowAt<'_>,
         replaced: Option<ComponentKey>,
     ) -> Result<Option<RowMove>, EcsError> {
-        self.hold(from.columns)?;
         let Self {
             stores,
             layouts,
