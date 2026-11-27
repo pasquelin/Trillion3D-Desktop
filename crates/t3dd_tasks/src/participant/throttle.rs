@@ -146,8 +146,6 @@ struct ProbeState {
     release: Option<f64>,
     /// The factor of the rule was brought to the most of its setting.
     factor_capped: bool,
-    /// The ratio of the rule was brought to the most of its setting.
-    level_ratio_capped: bool,
     hysteresis: Hysteresis,
     by_speed: bool,
     last_ratio: Option<f64>,
@@ -292,7 +290,6 @@ impl Throttle {
                 factor: None,
                 release: None,
                 factor_capped: false,
-                level_ratio_capped: false,
                 hysteresis: Hysteresis::default(),
                 by_speed: false,
                 last_ratio: None,
@@ -391,7 +388,8 @@ impl Throttle {
     /// and why: a value posed empty, or no ratio of the levels (amendment 25 point 15).
     pub(crate) fn refresh_factor(&self, shared: &Shared) {
         let config = self.settings();
-        let (ratio, ratio_capped) = self.level_ratio(shared, &config);
+        // Whether the ratio was brought to its most is read again by `reading`.
+        let (ratio, _) = self.level_ratio(shared, &config);
         let most = *TaskThrottleSettings::SLOWDOWN_FACTOR_RANGE.end();
         let mut factor_capped = false;
         let factor = config.slowdown_factor.or_rule(|| {
@@ -419,7 +417,6 @@ impl Throttle {
         state.factor = factor;
         state.release = release;
         state.factor_capped = factor_capped;
-        state.level_ratio_capped = ratio_capped;
         // A clock too coarse, found by the calibration, stays: no value of the author lifts
         // it, and no other reason takes its place. Any other reason is the one judged now.
         if state.blocked != Some(ProbeBlocked::ClockTooCoarse) {
@@ -1101,8 +1098,7 @@ mod measure_tests {
         assert_eq!(report.launched, before + 1);
         assert!(report.ended.is_some(), "{report:?}");
         // A worker that turned without work would never let the count rest; at most a minute
-        // of looks, each
-        // of a fifth of a second.
+        // of looks, each of a fifth of a second.
         let empty = || scheduler.status().counter(crate::Counter::EmptySearches);
         let settled = (0..LOOKS).any(|_| {
             let seen = empty();

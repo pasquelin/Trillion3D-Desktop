@@ -51,30 +51,20 @@ pub(crate) fn take_spins_before_yield(spins: u32) {
 
 /// A wait on another thread: the turns of spinning of this thread
 /// (`task.spins_before_yield`), then the hand given back at each turn.
+#[derive(Default)]
 pub(crate) struct Backoff {
-    /// The turns spun.
-    spun: u32,
-    /// The turns to spin.
-    most: u32,
-}
-
-impl Default for Backoff {
-    /// A wait of this thread: its turns read once, when the wait begins.
-    #[inline]
-    fn default() -> Self {
-        Self {
-            spun: 0,
-            most: SPINS_BEFORE_YIELD.get(),
-        }
-    }
+    /// The turns left to spin: read once, at the first turn of the wait, so that a wait
+    /// that never turns reads nothing.
+    left: Option<u32>,
 }
 
 impl Backoff {
     /// One turn of the wait.
     #[inline]
     pub(crate) fn snooze(&mut self) {
-        if self.spun < self.most {
-            self.spun += 1;
+        let left = self.left.get_or_insert_with(|| SPINS_BEFORE_YIELD.get());
+        if *left > 0 {
+            *left -= 1;
             core::hint::spin_loop();
         } else {
             std::thread::yield_now();
@@ -88,21 +78,34 @@ mod backoff_tests {
     use crate::commands::TaskSettings;
 
     /// `task.spins_before_yield` (amendment 26 point 4): a wait spins the turns its thread
-    /// took, then gives the hand back; another thread keeps its own.
+    /// took, then gives the hand back; another thread keeps its own; a wait that never turns
+    /// reads nothing.
     #[test]
     fn the_turns_of_a_wait_follow_the_setting() {
         let spun = std::thread::spawn(|| {
             take_spins_before_yield(3);
             let mut wait = Backoff::default();
-            for _ in 0..8 {
+            let unread = wait.left;
+            wait.snooze();
+            wait.snooze();
+            let one_left = wait.left;
+            for _ in 0..6 {
                 wait.snooze();
             }
-            (wait.most, wait.spun)
+            (unread, one_left, wait.left)
         })
         .join();
-        assert_eq!(spun.ok(), Some((3, 3)));
-        let other = std::thread::spawn(|| Backoff::default().most).join();
-        assert_eq!(other.ok(), Some(TaskSettings::SPINS_BEFORE_YIELD_DEFAULT));
+        assert_eq!(spun.ok(), Some((None, Some(1), Some(0))));
+        let other = std::thread::spawn(|| {
+            let mut wait = Backoff::default();
+            wait.snooze();
+            wait.left
+        })
+        .join();
+        assert_eq!(
+            other.ok(),
+            Some(Some(TaskSettings::SPINS_BEFORE_YIELD_DEFAULT - 1))
+        );
     }
 }
 

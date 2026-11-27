@@ -28,7 +28,7 @@ pub struct TaskKind {
 pub struct TaskPayload(pub [u64; PAYLOAD_WORDS]);
 
 /// Fixed (structure): the words of the payload of a task of fixed payload: an invariant of
-/// the structure of the reserve (§9), shared by every crate that posts one.
+/// the structure of the reserve (§9).
 pub(crate) const PAYLOAD_WORDS: usize = 4;
 
 /// What a boxed task declares of itself (§3.10, §3.13).

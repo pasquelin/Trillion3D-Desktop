@@ -101,12 +101,8 @@ impl Counter {
 }
 
 /// Words of a line of the counters: the bytes of a line of `CacheAligned` in words of 64
-/// bits; every counter holds in it (checked when this compiles).
-const LINE_WORDS: usize = {
-    let words = t3dd_alloc::CACHE_ALIGNMENT_BYTES as usize / size_of::<u64>();
-    assert!(Counter::ALL.len() <= words);
-    words
-};
+/// bits; every counter holds in it (checked below, when this compiles).
+const LINE_WORDS: usize = t3dd_alloc::CACHE_ALIGNMENT_BYTES as usize / size_of::<u64>();
 
 /// The counters of one participant: one line, written by it alone, and the baseline of the
 /// last clear, written off the frame by who clears.

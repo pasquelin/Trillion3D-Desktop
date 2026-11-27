@@ -261,9 +261,6 @@ impl AttachedThread {
         self.place.map(AttachedId)
     }
 
-    /// Poses its class again when `task.conductor_class` changed (§9: at once, here at its
-    /// next call), and reads it back. Only its own class counts: a change of the classes of
-    /// the workers costs it one read, never a call to the system nor the lock of the list.
     /// Takes the turns of spinning of its scheduler again when they moved since it took them
     /// (`task.spins_before_yield`, amendment 26 point 16 (d)): at the entry of a wait, one
     /// atomic read, never on a post.
@@ -279,6 +276,9 @@ impl AttachedThread {
         }
     }
 
+    /// Poses its class again when `task.conductor_class` changed (§9: at once, here at its
+    /// next call), and reads it back. Only its own class counts: a change of the classes of
+    /// the workers costs it one read, never a call to the system nor the lock of the list.
     fn refresh_class(&mut self) {
         let wanted = attached_class(&self.shared, self.role);
         if wanted == self.class {

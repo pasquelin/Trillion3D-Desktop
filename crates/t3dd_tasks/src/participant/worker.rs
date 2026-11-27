@@ -325,7 +325,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         .state
         .arena_sequence
         .store(arena_sequence, Ordering::Release);
-    take_spins_before_yield(shared.tunables.spins_before_yield.load(Ordering::Relaxed));
+    let mut spins = shared.tunables.spins_before_yield.load(Ordering::Relaxed);
+    take_spins_before_yield(spins);
     let mut stage = Stage::now(shared);
     super::scheduler::worker_ready(shared, family);
     while !shared.gate_open.load(Ordering::Acquire) && !shared.stopping.load(Ordering::Acquire) {
@@ -402,7 +403,11 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
                 .arena_sequence
                 .store(sequence, Ordering::Release);
         }
-        take_spins_before_yield(shared.tunables.spins_before_yield.load(Ordering::Relaxed));
+        let now_spins = shared.tunables.spins_before_yield.load(Ordering::Relaxed);
+        if now_spins != spins {
+            spins = now_spins;
+            take_spins_before_yield(spins);
+        }
         // The measure of the ratio of the levels, when one runs and this worker has a place
         // in it it has not taken yet; a measure past its deadline is closed by who sees it.
         if let Some(epoch) = shared.throttle.place_for(shared, joined_epoch) {

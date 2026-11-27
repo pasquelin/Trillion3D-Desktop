@@ -147,7 +147,7 @@ impl Seeker {
             return Some(task);
         }
         let shelf = Shelf::Band(band);
-        if (!tail || shared.globals.len(shelf) > 1)
+        if (!tail || shared.globals.len(shelf) >= TAIL_LEAST)
             && let Some(task) = crate::job::take_shelf(shared, shelf)
         {
             return Some(found(task));
@@ -326,7 +326,8 @@ fn band_has_for(shared: &Shared, band: Band, tail: bool) -> bool {
     if !tail {
         return band_has(shared, band);
     }
-    band_queues_hold(shared, band, TAIL_LEAST) || shared.globals.len(Shelf::Band(band)) > 1
+    band_queues_hold(shared, band, TAIL_LEAST)
+        || shared.globals.len(Shelf::Band(band)) >= TAIL_LEAST
 }
 
 /// After a post of a frame band, whether a slow helper under the tail rule takes a task now
@@ -339,7 +340,7 @@ pub(crate) fn helper_takes_after_post(shared: &Shared, band: Band, queue: Option
     queue
         .and_then(|place| shared.slots.get(place))
         .is_some_and(|slot| slot.queues[band.index()].len() >= TAIL_LEAST)
-        || shared.globals.len(Shelf::Band(band)) > 1
+        || shared.globals.len(Shelf::Band(band)) >= TAIL_LEAST
 }
 
 /// Whether a task of a frame waits that a worker of service takes: the service helps the
