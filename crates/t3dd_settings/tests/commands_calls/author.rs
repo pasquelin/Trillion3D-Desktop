@@ -996,9 +996,8 @@ fn a_save_to_a_platform_of_a_wrong_name_says_the_name() -> Outcome {
 
 #[test]
 fn a_save_to_a_platform_says_an_unknown_setting_before_the_platform() -> Outcome {
-    // A setting no module declares, and no platform named: the setting is said first, as
-    // before the platform was checked ahead of the values (`docs/design/reglages.md`,
-    // amendment 19, point 58 (e)).
+    // A setting no module declares, and no platform named: the settings named are said before
+    // the platform name (`docs/design/reglages.md`, amendment 19, point 58 (e)).
     let mut host = two_platforms();
     let refused = host.run(
         "setting.save",
@@ -1010,9 +1009,9 @@ fn a_save_to_a_platform_says_an_unknown_setting_before_the_platform() -> Outcome
 
 #[test]
 fn a_save_to_a_platform_says_a_source_refused_before_the_platform() -> Outcome {
-    // A setting of the session that no platform file takes, and no platform named: the source
-    // refused is said first, as before the lot; only the judgment of the values waits for the
-    // platform (`docs/design/reglages.md`, amendment 19, point 58 (e)).
+    // A setting of the session that no platform file takes, and no platform named: what the
+    // settings named admit, their source, is said before the platform name; only the judgment
+    // of the values comes after it (`docs/design/reglages.md`, amendment 19, point 58 (e)).
     let mut host = two_platforms();
     let set = host.run("setting.set", r#"{"name":"calls.title","value":"saved"}"#);
     assert_eq!(set.status, Status::Done, "{set:?}");

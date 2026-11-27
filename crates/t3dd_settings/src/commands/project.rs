@@ -1076,9 +1076,9 @@ pub(crate) fn save_to_file(
         }
         entries.push((*key, held));
     }
-    // The platform named, for a platform file: a name it cannot be is refused before any
-    // value is judged (`docs/design/reglages.md`, amendment 19, point 58 (e)), after the
-    // settings named and what they admit, as before.
+    // The platform named, for a platform file: the settings named and what they admit are said
+    // before the platform name, and a name it cannot be is refused before any value is judged
+    // (`docs/design/reglages.md`, amendment 19, point 58 (e)).
     let platform = match args.to {
         SaveTarget::Platform => {
             let platform = args.platform.as_deref().ok_or_else(|| {
