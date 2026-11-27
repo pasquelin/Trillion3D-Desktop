@@ -1730,7 +1730,6 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
         begun: false,
         left,
-        starved: false,
     };
     // A retry the last deadline cut goes on first: it takes the first element of the pass.
     pass.retry_due_ones();
@@ -1808,14 +1807,13 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         mut report,
         woke,
         waiting,
-        starved,
         ..
     } = pass;
     if woke {
         registry.wake();
     }
     report.woke = woke;
-    wait_for_room(registry, starved || !waiting.is_empty());
+    wait_for_room(registry, !waiting.is_empty());
     report
 }
 
@@ -1890,8 +1888,6 @@ struct ServicePass<'w> {
     begun: bool,
     /// What it leaves at the head of each list it serves.
     left: [LeftAtHead; LEFT_LISTS],
-    /// Whether it left something for want of a place for its answer: woken when room is made.
-    starved: bool,
 }
 
 impl ServicePass<'_> {
@@ -1908,7 +1904,6 @@ impl ServicePass<'_> {
         if self.waiting.len() >= room {
             flush_waiting(self.registry, self.waiting, &mut self.woke);
             if self.waiting.len() >= room {
-                self.starved = true;
                 return false;
             }
         }
@@ -2714,7 +2709,6 @@ mod tests {
                 taken: 0,
                 left: None,
             }),
-            starved: false,
         };
         // Another track takes the last place out between the look and the deposit.
         let other = filler();
