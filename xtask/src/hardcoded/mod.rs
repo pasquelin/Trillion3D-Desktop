@@ -137,6 +137,34 @@ pub fn constant_path(root: &Path, file: &Path, constant: &SettingConstant) -> St
     parts.join(PATH_SEPARATOR)
 }
 
+/// The root of the repository the check reads when the call names one, `given`: another
+/// working tree, read by the check of this one. Refused unless it is absolute and the root of
+/// its repository, so that the paths read stay relative to a root and never leave it; the
+/// root as git writes it.
+pub fn given_root(given: &Path) -> Result<PathBuf> {
+    if !given.is_absolute() {
+        return Err(Error::Usage(format!(
+            "`root` takes an absolute path, the root of a repository: `{}` is relative",
+            given.display()
+        )));
+    }
+    let top = crate::process::repository_root(given).map_err(|_| {
+        Error::Usage(format!(
+            "`root` takes the root of a repository: `{}` is in none",
+            given.display()
+        ))
+    })?;
+    let same = |path: &Path| fs::canonicalize(path).ok();
+    if same(&top).is_none() || same(&top) != same(given) {
+        return Err(Error::Usage(format!(
+            "`root` takes the root of a repository: `{}` is inside `{}`, its root",
+            given.display(),
+            top.display()
+        )));
+    }
+    Ok(top)
+}
+
 /// Checks the files of the repository at `root` that `options` name.
 pub fn check(root: &Path, options: &Options) -> Result<Report> {
     let files = listed_files(root, &options.paths)?;

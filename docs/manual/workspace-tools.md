@@ -1008,14 +1008,17 @@ pub enum ValueKind {
 
 **Check another working tree.** The check reads the repository that holds the folder it runs
 in, and a path is always relative to its root: an absolute path is refused. To check the files
-of another working tree with the check of this one, run the program this tree built from the
-folder of the other tree:
+of another working tree with the check of this one, give its root, an absolute path, in
+`root`:
 
 ```
-cargo build --package xtask
-cd <the other working tree>
-<this working tree>/target/debug/xtask call dev.hardcoded.check --args '{"paths": ["crates/t3dd_math/src"]}'
+cargo xtask call dev.hardcoded.check --args '{"root": "/work/other-tree", "paths": ["crates/t3dd_math/src"]}'
 ```
+
+The paths stay relative to that root, and the values of the settings are those of its own
+project file (`settings/project.toml` under that root), as its own step would read them. A
+root that is relative, a folder inside a repository but not its root, or a folder in no
+repository is refused (`command.invalid_arguments`, status `2`).
 
 A false alert is lifted by a constant named and justified, or by the list admitted, through the
 project file: each addition is then reviewed. What the check cannot judge stays with the

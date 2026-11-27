@@ -22,6 +22,22 @@ pub struct HardcodedArgs {
     /// `crates/*/src`, when absent.
     #[reflect(path)]
     pub paths: Option<Vec<String>>,
+    /// The root of the repository to read, an absolute path: another working tree, checked by
+    /// the check of this one, with the values of its own project; the repository of the current
+    /// folder, when absent. The paths read stay relative to it.
+    #[reflect(path)]
+    pub root: Option<String>,
+}
+
+impl HardcodedArgs {
+    /// The root of the repository the call reads.
+    fn root(&self) -> Result<std::path::PathBuf, t3dd_command::CommandError> {
+        match &self.root {
+            Some(given) => crate::hardcoded::given_root(std::path::Path::new(given))
+                .map_err(|error| crate::commands::command_error(&error, commands::READ_FAILED)),
+            None => crate::commands::start_root(),
+        }
+    }
 }
 
 impl HardcodedArgs {
@@ -159,7 +175,7 @@ pub mod commands {
     use t3dd_command::{Applied, CommandError, HandlerResult, ObserveCtx, Plan};
 
     use super::{HardcodedArgs, HardcodedReport, options};
-    use crate::commands::{command_error, start_root};
+    use crate::commands::command_error;
     use crate::settings::{self, PROJECT_FILE_INVALID};
 
     t3dd_base::error_code!(
@@ -183,7 +199,8 @@ pub mod commands {
     /// structure (an index, the shift of an operation on bits, the base of a conversion), and a
     /// literal in binary or hexadecimal that is an operand of an operation on bits. Fails with
     /// `dev.hardcoded.literals_refused`, each literal in the result with its file, line, column
-    /// and reason; with `dev.hardcoded.read_failed` when a file does not read as Rust.
+    /// and reason; with `dev.hardcoded.read_failed` when a file does not read as Rust. `root`
+    /// reads another working tree, its root given absolute.
     #[command(name = "dev.hardcoded.check", effect = observe, phase = immediate,
               scope = global, idempotent, errors(LITERALS_REFUSED, READ_FAILED, PROJECT_FILE_INVALID),
               example(args = r#"{"paths": ["crates/t3dd_base/src"]}"#))]
@@ -192,7 +209,7 @@ pub mod commands {
         result: &mut HardcodedReport,
         _ctx: &ObserveCtx<'_>,
     ) -> HandlerResult {
-        let root = start_root()?;
+        let root = args.root()?;
         let resolved = settings::resolve(&root, &args.session())?;
         let report = crate::hardcoded::check(&root, &options(&resolved))
             .map_err(|error| command_error(&error, READ_FAILED))?;
@@ -211,7 +228,7 @@ pub mod commands {
     /// nothing is refused, as the call refuses them.
     #[plan]
     pub fn check_plan(args: &HardcodedArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
-        let root = start_root()?;
+        let root = args.root()?;
         let resolved = settings::resolve(&root, &args.session())?;
         let options = options(&resolved);
         let files = crate::hardcoded::listed_files(&root, &options.paths)

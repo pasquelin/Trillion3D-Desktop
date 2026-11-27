@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use super::reader::{self, REASONS};
-use super::{Options, Report, check, listed_files, matches_part};
+use super::{Options, Report, check, given_root, listed_files, matches_part};
 use crate::error::{Error, Result};
 use crate::test_support::TemporaryDirectory;
 
@@ -249,6 +249,25 @@ fn a_package_given_by_hand_leaves_its_tests_out() -> Result<()> {
     // The folder of tests named itself is what was asked.
     let named = checked(directory.path(), &["crates/t3dd_a/tests"])?;
     assert_eq!(named.files, 2);
+    Ok(())
+}
+
+/// Another working tree is read through its root, given absolute, the paths relative to it; a
+/// relative root, a folder inside a repository and a folder in none are refused.
+#[test]
+fn another_working_tree_is_read_from_its_root() -> Result<()> {
+    let directory = TemporaryDirectory::create("hardcoded-root")?;
+    directory.write("crates/t3dd_a/src/lib.rs", "fn a() -> u32 {\n    5\n}\n")?;
+    crate::test_support::commit(&directory)?;
+    let root = given_root(directory.path())?;
+    let report = checked(&root, &["crates/*/src"])?;
+    assert_eq!(report.files, 1);
+    assert_eq!(report.findings.len(), 1);
+    let usage = |given: &Path| matches!(given_root(given), Err(Error::Usage(_)));
+    assert!(usage(Path::new("crates")));
+    assert!(usage(&directory.path().join("crates")));
+    let outside = TemporaryDirectory::create("hardcoded-root-none")?;
+    assert!(usage(outside.path()));
     Ok(())
 }
 
