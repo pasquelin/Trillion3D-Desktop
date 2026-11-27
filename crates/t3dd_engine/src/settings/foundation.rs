@@ -1,0 +1,503 @@
+//! The settings of the journal, the names, the identities, the modules and the engine
+//! (docs/design/core.md §9, amendments 24 and 25): declared here for `t3dd_journal`,
+//! `t3dd_collections` and `t3dd_base`, which cannot see the registry, each default and each
+//! bound named by the constant of its crate.
+
+use t3dd_base::{HostProfile, NS_PER_SECOND, NS_PER_US, NameKey};
+use t3dd_collections::rules::{INTERN_SHARDS_MAX, INTERN_SHARDS_MIN, intern_shards_rule};
+use t3dd_collections::settings::{NAME_MAX_BYTES_HIGHEST, NAME_MAX_BYTES_LOWEST};
+use t3dd_collections::{DEFAULT_NAME_MAX_BYTES, NameSettingsValues};
+use t3dd_journal::rules::{
+    DEFAULT_RINGS_DERIVED_CAP_BYTES, DEFAULT_RINGS_DERIVED_FLOOR_BYTES,
+    DEFAULT_RINGS_MEMORY_FRACTION, RINGS_MEMORY_FRACTION_HIGHEST, RINGS_MEMORY_FRACTION_LOWEST,
+    journal_budget_rule,
+};
+use t3dd_journal::settings as journal;
+use t3dd_journal::{JournalLevel, JournalSettingsValues};
+use t3dd_reflect::Reflect;
+use t3dd_settings::{
+    CombinationError, FactView, KeyedSetting, SettingChoice, SettingSetDecl, SettingSetValue,
+    SettingType, SettingValue, Settings,
+};
+
+/// The fact of the memory the process may use.
+const ALLOWED_FACT: &str = "memory.allowed_bytes";
+/// The fact of the processing units the process may use.
+const UNITS_FACT: &str = "cpu.available_total";
+
+/// The set of keys of `journal.level.*`: the channels of the journal, known at the freeze.
+pub const JOURNAL_CHANNELS: &str = "journal_channels";
+
+/// Setting bound (id.session_seed): the highest seed, its highest bit at 0 (a drawn identity).
+pub const SESSION_SEED_HIGHEST: u64 = (1 << 63) - 1;
+/// Setting bound (module.install_budget_fraction): a hundredth of the service lot.
+pub const INSTALL_FRACTION_LOWEST: f64 = 0.01;
+/// Setting bound (module.install_budget_fraction): the whole lot.
+pub const INSTALL_FRACTION_HIGHEST: f64 = 1.0;
+/// Setting default (module.install_budget_fraction): a quarter of the service lot; the rest
+/// goes to the nodes after it.
+pub const DEFAULT_INSTALL_FRACTION: f64 = 0.25;
+/// Setting default (module.history_records): a change of state comes at a start, a command or
+/// a scene: 1 024 hold far more than a session.
+pub const DEFAULT_MODULE_HISTORY_RECORDS: u32 = 1024;
+/// Setting bound (module.history_records): 64 records.
+pub const MODULE_HISTORY_LOWEST: u32 = 64;
+/// Setting bound (module.history_records): 2²⁰ records.
+pub const MODULE_HISTORY_HIGHEST: u32 = 1 << 20;
+/// Setting default (engine.module_prepare_warn_ms): a wait longer than what a person takes as
+/// at once deserves to be explained; a threshold of warning, not a budget.
+pub const DEFAULT_PREPARE_WARN_MS: u32 = 100;
+/// Setting bound (engine.module_prepare_warn_ms): a minute.
+pub const PREPARE_WARN_MS_HIGHEST: u32 = 60_000;
+/// Setting bound (engine.service_only.lot_budget_us): a microsecond.
+pub const LOT_BUDGET_US_LOWEST: u64 = 1;
+/// Fixed (math): microseconds in a second.
+pub const US_PER_SECOND: u64 = NS_PER_SECOND / NS_PER_US;
+/// Setting bound (engine.service_only.lot_budget_us): a second; past it an answer would wait
+/// longer than a person bears.
+pub const LOT_BUDGET_US_HIGHEST: u64 = US_PER_SECOND;
+/// Setting default (engine.service_only.lot_budget_us): the period of one step at the rate of
+/// a new game, 120 steps a second (DEC-116), rounded down, taken by the rule while no set
+/// declares `frame.sim.rate_hz`: the rule reads that setting once it is declared.
+pub const LOT_BUDGET_US_UNTIL_RATE: u64 = 8_333;
+
+/// The setting of the rate of the steps the budget of the lot follows.
+const RATE_SETTING: &str = "frame.sim.rate_hz";
+
+// ----- the closed choices -----------------------------------------------------------------
+
+/// The level of a channel of the journal (`journal.level.*`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
+#[reflect(name = "journal.level_choice")]
+pub enum LevelChoice {
+    /// Every record.
+    Trace,
+    /// From debug.
+    Debug,
+    /// From information.
+    #[default]
+    Info,
+    /// The problems.
+    Warning,
+    /// The errors only.
+    Error,
+}
+
+impl LevelChoice {
+    /// The choice of `t3dd_journal`.
+    const fn of(level: JournalLevel) -> Self {
+        match level {
+            JournalLevel::Trace => Self::Trace,
+            JournalLevel::Debug => Self::Debug,
+            JournalLevel::Info => Self::Info,
+            JournalLevel::Warning => Self::Warning,
+            JournalLevel::Error => Self::Error,
+        }
+    }
+
+    /// As `t3dd_journal` takes it.
+    pub const fn level(self) -> JournalLevel {
+        match self {
+            Self::Trace => JournalLevel::Trace,
+            Self::Debug => JournalLevel::Debug,
+            Self::Info => JournalLevel::Info,
+            Self::Warning => JournalLevel::Warning,
+            Self::Error => JournalLevel::Error,
+        }
+    }
+}
+
+/// The role a program of the engine plays (`engine.role`, DEC-136): read when the tracks are
+/// made, by the facade that makes them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, SettingChoice, Reflect)]
+#[reflect(name = "engine.role_choice")]
+pub enum RoleChoice {
+    /// One player, one world.
+    #[default]
+    Solo,
+    /// Two worlds paired in one process.
+    LocalPair,
+    /// A player who hosts the others.
+    Host,
+    /// A player who joins a host.
+    Join,
+    /// A server without a player.
+    Server,
+    /// A player whose actions a script gives.
+    ScriptedPlayer,
+}
+
+// ----- the rules ---------------------------------------------------------------------------
+
+/// `journal.rings_max_bytes`: its share of the allowed memory, between its floor and its cap.
+fn rings_max_bytes(view: &FactView<'_>) -> SettingValue {
+    let allowed = view
+        .unsigned(ALLOWED_FACT)
+        .unwrap_or(DEFAULT_RINGS_DERIVED_FLOOR_BYTES);
+    let fraction = view
+        .setting("journal.rings_memory_fraction")
+        .and_then(SettingValue::as_float)
+        .unwrap_or(DEFAULT_RINGS_MEMORY_FRACTION);
+    let floor = view
+        .setting("journal.rings_derived_floor_bytes")
+        .and_then(SettingValue::as_unsigned)
+        .unwrap_or(DEFAULT_RINGS_DERIVED_FLOOR_BYTES);
+    let cap = view
+        .setting("journal.rings_derived_cap_bytes")
+        .and_then(SettingValue::as_unsigned)
+        .unwrap_or(DEFAULT_RINGS_DERIVED_CAP_BYTES);
+    SettingValue::Unsigned(journal_budget_rule(allowed, fraction, floor, cap))
+}
+
+/// `name.intern_shards`: the power of two at or above the units the process may use.
+fn intern_shards(view: &FactView<'_>) -> SettingValue {
+    let units = view
+        .unsigned(UNITS_FACT)
+        .and_then(|units| u32::try_from(units).ok())
+        .unwrap_or(INTERN_SHARDS_MIN);
+    SettingValue::Unsigned(u64::from(intern_shards_rule(units)))
+}
+
+/// `engine.service_only.lot_budget_us`: the period of one step of `frame.sim.rate_hz`, in
+/// microseconds, rounded down; the step of a new game while no set declares the rate.
+fn lot_budget_us(view: &FactView<'_>) -> SettingValue {
+    let budget = match view.setting(RATE_SETTING) {
+        Some(SettingValue::Rate(rate)) => (u128::from(rate.den()) * u128::from(US_PER_SECOND))
+            .checked_div(u128::from(rate.num()))
+            .and_then(|micros| u64::try_from(micros).ok())
+            .unwrap_or(LOT_BUDGET_US_HIGHEST),
+        _ => LOT_BUDGET_US_UNTIL_RATE,
+    };
+    SettingValue::Unsigned(budget)
+}
+
+/// The working folder of the process at the launch, as text; empty where the system gives
+/// none, which the start refuses with the path to give.
+fn working_folder() -> String {
+    std::env::current_dir()
+        .ok()
+        .and_then(|folder| folder.to_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+// ----- the sets ----------------------------------------------------------------------------
+
+/// The settings `journal.*`: the rings of the threads, their budget, the history, the file and
+/// the level of each channel.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "journal.settings", version = 1, default)]
+#[settings(domain = "journal", group = none, check = journal_valid)]
+pub struct JournalSettings {
+    /// The ring of a worker or of a dedicated thread.
+    #[reflect(range(journal::THREAD_RING_RECORDS_LOWEST..=journal::THREAD_RING_RECORDS_HIGHEST),
+              unit = "count(records)")]
+    #[setting(default = journal::DEFAULT_THREAD_RING_RECORDS, machine = none,
+              origin = "to_measure: bench/journal, no loss on p1-simulation in a steady state",
+              sources = "project, session", writer = author,
+              takes_effect = reload(resource("journal_rings"), reason = "a ring takes its size when its thread first writes"))]
+    pub thread_ring_records: u32,
+
+    /// The ring of a thread outside the scheduler.
+    #[reflect(range(journal::OTHER_THREAD_RING_RECORDS_LOWEST..=journal::OTHER_THREAD_RING_RECORDS_HIGHEST),
+              unit = "count(records)")]
+    #[setting(default = journal::DEFAULT_OTHER_THREAD_RING_RECORDS, machine = none,
+              origin = "reasoning: a thread outside the scheduler writes rarely; a quarter of the ring of a worker",
+              sources = "project, session", writer = author,
+              takes_effect = reload(resource("journal_rings"), reason = "a ring takes its size when its thread first writes"))]
+    pub other_thread_ring_records: u32,
+
+    /// The least a ring is cut down to when the budget is reached.
+    #[reflect(range(journal::MIN_RING_RECORDS_LOWEST..=journal::THREAD_RING_RECORDS_HIGHEST),
+              unit = "count(records)")]
+    #[setting(default = journal::DEFAULT_MIN_RING_RECORDS, machine = none,
+              origin = "reasoning: a ring cut down still holds a burst of writes between two drains",
+              sources = "project, session", writer = author,
+              takes_effect = reload(resource("journal_rings"), reason = "a ring takes its size when its thread first writes"))]
+    pub min_ring_records: u32,
+
+    /// The budget of every ring together: a share of the allowed memory.
+    #[reflect(range(journal::RINGS_MAX_BYTES_LOWEST..=journal::RINGS_MAX_BYTES_HIGHEST),
+              unit = "bytes")]
+    #[setting(default = derived(rings_max_bytes,
+                                reads = ["memory.allowed_bytes", "journal.rings_memory_fraction",
+                                         "journal.rings_derived_floor_bytes",
+                                         "journal.rings_derived_cap_bytes"]),
+              origin = "fact: memory.allowed_bytes: the journal never weighs on the memory of the game",
+              sources = "project, session", writer = author)]
+    pub rings_max_bytes: u64,
+
+    /// The share of the allowed memory of the rule of `rings_max_bytes`.
+    #[reflect(range(RINGS_MEMORY_FRACTION_LOWEST..=RINGS_MEMORY_FRACTION_HIGHEST),
+              unit = "ratio")]
+    #[setting(default = DEFAULT_RINGS_MEMORY_FRACTION, machine = none,
+              origin = "reasoning: a thousandth of the memory the process may use",
+              sources = "project", writer = author)]
+    pub rings_memory_fraction: f64,
+
+    /// The floor of the rule of `rings_max_bytes`.
+    #[reflect(range(journal::RINGS_MAX_BYTES_LOWEST..=journal::RINGS_MAX_BYTES_HIGHEST),
+              unit = "bytes")]
+    #[setting(default = DEFAULT_RINGS_DERIVED_FLOOR_BYTES, machine = none,
+              origin = "reasoning: a small machine still keeps a few hundred records a thread",
+              sources = "project", writer = author)]
+    pub rings_derived_floor_bytes: u64,
+
+    /// The cap of the rule of `rings_max_bytes`; never under its floor.
+    #[reflect(range(journal::RINGS_MAX_BYTES_LOWEST..=journal::RINGS_MAX_BYTES_HIGHEST),
+              unit = "bytes")]
+    #[setting(default = DEFAULT_RINGS_DERIVED_CAP_BYTES, machine = none,
+              origin = "reasoning: a large machine does not hold more journal than a reader reads",
+              sources = "project", writer = author)]
+    pub rings_derived_cap_bytes: u64,
+
+    /// The records of the history a reader reads back.
+    #[reflect(range(journal::HISTORY_RECORDS_LOWEST..=journal::HISTORY_RECORDS_HIGHEST),
+              unit = "count(records)")]
+    #[setting(default = journal::DEFAULT_HISTORY_RECORDS, machine = none,
+              origin = "to_measure: bench/journal, the flow of records in development",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the history takes its size at its first drain"))]
+    pub history_records: u32,
+
+    /// The file the journal is written to; empty: none.
+    #[setting(default = String::new(), machine = none,
+              origin = "reasoning: no file unless asked",
+              sources = "project, user, session", writer = author)]
+    pub file: String,
+
+    /// The level of each channel.
+    #[setting(default = by_host(development = LevelChoice::of(journal::level_for_host(HostProfile::Development)),
+                                shipped = LevelChoice::of(journal::level_for_host(HostProfile::ShippedGame))),
+              machine = none,
+              origin = "reasoning: everything a developer needs in development, the problems only in a shipped game",
+              sources = "project, user, session", writer = author, keys = "journal_channels")]
+    pub level: KeyedSetting<LevelChoice>,
+}
+
+/// The cap of the rule of the rings is at least its floor; the least ring is at most the ring
+/// of a worker.
+fn journal_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
+    let floor = set
+        .read(JournalSettings::RINGS_DERIVED_FLOOR_BYTES.field)
+        .as_unsigned();
+    let cap = set
+        .read(JournalSettings::RINGS_DERIVED_CAP_BYTES.field)
+        .as_unsigned();
+    if let (Some(floor), Some(cap)) = (floor, cap)
+        && cap < floor
+    {
+        return Err(CombinationError {
+            settings: &[
+                "journal.rings_derived_cap_bytes",
+                "journal.rings_derived_floor_bytes",
+            ],
+            reason: "the cap of the budget of the rings is at least its floor",
+        });
+    }
+    let least = set
+        .read(JournalSettings::MIN_RING_RECORDS.field)
+        .as_unsigned();
+    let ring = set
+        .read(JournalSettings::THREAD_RING_RECORDS.field)
+        .as_unsigned();
+    if let (Some(least), Some(ring)) = (least, ring)
+        && least > ring
+    {
+        return Err(CombinationError {
+            settings: &["journal.min_ring_records", "journal.thread_ring_records"],
+            reason: "the least ring is at most the ring of a worker",
+        });
+    }
+    Ok(())
+}
+
+impl JournalSettings {
+    /// The plain values `t3dd_journal` takes.
+    pub fn values(&self) -> JournalSettingsValues {
+        JournalSettingsValues {
+            thread_ring_records: self.thread_ring_records,
+            other_thread_ring_records: self.other_thread_ring_records,
+            min_ring_records: self.min_ring_records,
+            rings_max_bytes: self.rings_max_bytes,
+            history_records: self.history_records,
+            unlisted_level: self.level.default_value().level(),
+        }
+    }
+}
+
+/// The settings `name.*`: the interned names.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "name.settings", version = 1, default)]
+#[settings(domain = "name", group = none)]
+pub struct NameSettings {
+    /// The longest name, in bytes.
+    #[reflect(range(NAME_MAX_BYTES_LOWEST..=NAME_MAX_BYTES_HIGHEST), unit = "bytes")]
+    #[setting(default = DEFAULT_NAME_MAX_BYTES, machine = none,
+              origin = "reasoning: a name is an identifier, never a path; the longest component of a file name the three desktop systems accept",
+              sources = "project, session", writer = author)]
+    pub max_bytes: u32,
+
+    /// The shards of the interning table.
+    #[reflect(range(INTERN_SHARDS_MIN..=INTERN_SHARDS_MAX), unit = "count(shards)")]
+    #[setting(default = derived(intern_shards, reads = ["cpu.available_total"]),
+              origin = "fact: cpu.available_total: a shard per worker makes the loaders meet rarely",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the table takes its shards at the first name"))]
+    pub intern_shards: u32,
+}
+
+impl NameSettings {
+    /// The plain values `t3dd_collections` takes.
+    pub fn values(&self) -> NameSettingsValues {
+        NameSettingsValues {
+            max_bytes: self.max_bytes,
+            intern_shards: self.intern_shards,
+        }
+    }
+}
+
+/// The settings `id.*`: the identities of the session.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "id.settings", version = 1, default)]
+#[settings(domain = "id", group = none)]
+pub struct IdSettings {
+    /// The seed of the identities of the session; empty: drawn from the entropy of the system.
+    #[reflect(range(0..=SESSION_SEED_HIGHEST), unit = "none")]
+    #[setting(default = None, machine = none,
+              origin = "reasoning: drawn at the start, unless a replayed script gives it",
+              sources = "session", writer = author,
+              takes_effect = reload(host, reason = "the seed is drawn when the host starts"))]
+    pub session_seed: Option<u64>,
+}
+
+/// The settings `module.*`: the steps of the modules in the service lot.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "module.settings", version = 1, default)]
+#[settings(domain = "module", group = none)]
+pub struct ModuleSettings {
+    /// The share of the service lot `install`, `settings_changed` and `stop` take.
+    #[reflect(range(INSTALL_FRACTION_LOWEST..=INSTALL_FRACTION_HIGHEST), unit = "ratio")]
+    #[setting(default = DEFAULT_INSTALL_FRACTION, machine = none,
+              origin = "to_measure: bench/demarrage",
+              sources = "project, session", writer = author)]
+    pub install_budget_fraction: f64,
+
+    /// The changes of state of the modules kept.
+    #[reflect(range(MODULE_HISTORY_LOWEST..=MODULE_HISTORY_HIGHEST), unit = "count(records)")]
+    #[setting(default = DEFAULT_MODULE_HISTORY_RECORDS, machine = none,
+              origin = "reasoning: a change of state comes at a start, a command or a scene",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the history of the modules is made when the host starts"))]
+    pub history_records: u32,
+}
+
+/// The settings `engine.*`: the project, the role, the warning of a slow preparation.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "engine.settings", version = 1, default)]
+#[settings(domain = "engine", group = none)]
+pub struct EngineSettings {
+    /// The folder of the project whose files of settings are read.
+    #[setting(default = working_folder(), machine = none,
+              origin = "reasoning: a host launched in its project finds it without an option",
+              sources = "session", writer = author,
+              takes_effect = reload(host, reason = "the files of the project are read when the host starts"))]
+    pub project_dir: String,
+
+    /// The time past which a preparation of a module is said slow in the journal.
+    #[reflect(range(1..=PREPARE_WARN_MS_HIGHEST), unit = "ms")]
+    #[setting(default = DEFAULT_PREPARE_WARN_MS, machine = none,
+              origin = "reasoning: a wait longer than what a person takes as at once deserves to be explained",
+              sources = "project, session", writer = author,
+              takes_effect = reload(host, reason = "the modules are prepared when the host starts"))]
+    pub module_prepare_warn_ms: u32,
+
+    /// The role the program plays.
+    #[setting(default = RoleChoice::Solo, machine = none,
+              origin = "reasoning: a game starts alone, the network opens by a command",
+              sources = "project, platform, session", writer = author,
+              takes_effect = reload(host, reason = "the tracks are made with the role"))]
+    pub role: RoleChoice,
+}
+
+/// The settings `engine.service_only.*`: the loop of a host without a track.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "engine.service_only_settings", version = 1, default)]
+#[settings(domain = "engine.service_only", group = none)]
+pub struct ServiceOnlySettings {
+    /// The budget of one lot of a host without a track, and the step its commands read.
+    #[reflect(range(LOT_BUDGET_US_LOWEST..=LOT_BUDGET_US_HIGHEST), unit = "us")]
+    #[setting(default = derived(lot_budget_us, reads = ["frame.sim.rate_hz"]),
+              origin = "reasoning: a host without a track serves its commands at the rhythm of a host that has one",
+              sources = "project, session", writer = author)]
+    pub lot_budget_us: u64,
+}
+
+/// Every set of the journal, the names, the identities, the modules and the engine.
+pub const FOUNDATION_SETS: &[&SettingSetDecl] = &[
+    JournalSettings::DECL,
+    NameSettings::DECL,
+    IdSettings::DECL,
+    ModuleSettings::DECL,
+    EngineSettings::DECL,
+    ServiceOnlySettings::DECL,
+];
+
+/// The keys of `journal.level.*`: the channels the journal holds at the freeze.
+pub fn journal_channel_keys() -> Vec<NameKey> {
+    t3dd_journal::channels()
+        .iter()
+        .filter_map(|channel| NameKey::new(channel.name()).ok())
+        .collect()
+}
+
+/// Puts the level of each channel in force, by the order of the keys.
+pub fn apply_channel_levels(journal: &JournalSettings) {
+    for (channel, level) in t3dd_journal::channels()
+        .iter()
+        .zip(journal.level.as_slice())
+    {
+        // A channel the table does not hold is not one of the keys: nothing to set.
+        let _known = t3dd_journal::set_channel_level(channel.name(), level.level());
+    }
+}
+
+/// The choice `value` names, as a level; the default of the host where it names none.
+pub fn level_of(value: &SettingValue) -> Option<LevelChoice> {
+    LevelChoice::from_value(value).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn journal_values_are_the_crate_defaults() {
+        let set = JournalSettings::default();
+        let mut expected = JournalSettingsValues::with_rules(0, HostProfile::Development);
+        // The rule with no fact: its floor, as the registry resolves it on a machine that
+        // tells nothing.
+        expected.rings_max_bytes = set.rings_max_bytes;
+        assert_eq!(set.values(), expected);
+    }
+
+    #[test]
+    fn the_cap_of_the_rings_stays_at_least_its_floor() {
+        let mut set = JournalSettings::default();
+        assert!(journal_valid(&set).is_ok());
+        set.rings_derived_cap_bytes = set.rings_derived_floor_bytes - 1;
+        assert!(journal_valid(&set).is_err());
+        let mut set = JournalSettings::default();
+        set.min_ring_records = set.thread_ring_records + 1;
+        assert!(journal_valid(&set).is_err());
+    }
+
+    #[test]
+    fn the_budget_of_a_lot_follows_the_rate() {
+        let facts = t3dd_settings::FactSet::new();
+        let view = FactView::of_facts(&facts, &[]);
+        assert_eq!(
+            lot_budget_us(&view),
+            SettingValue::Unsigned(LOT_BUDGET_US_UNTIL_RATE)
+        );
+    }
+}

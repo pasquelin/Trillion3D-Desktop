@@ -1,0 +1,629 @@
+//! The facade of lot `core-L7a` (docs/design/core.md amendment 25): the start of a host
+//! without a track, the sets it inscribes, the files and the command line, the values of the
+//! foundation put in force, the scheduler, the service loop and the stop. Each test starts a
+//! host on a project of its own, in a folder of the temporary folder of the system, its folders
+//! of the user given as facts, so that nothing of the person running the tests is read or
+//! written. The hosts share the globals of the foundation: the tests run one at a time.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use t3dd_base::{HostKind, HostProfile, NS_PER_US, NanoDuration};
+use t3dd_command::{CallRequest, CallSource, CallTicket, Envelope, Grants, Status};
+use t3dd_engine::settings::boundary::BOUNDARY_READER;
+use t3dd_engine::settings::command::{CommandPlaySettings, CommandSettings};
+use t3dd_engine::settings::foundation::{JournalSettings, LOT_BUDGET_US_UNTIL_RATE};
+use t3dd_engine::settings::{FRAME_SETS, command_core_sets, engine_core_sets, resolved};
+use t3dd_engine::{BootStep, HostLaunch, RunningHost, ServiceOnlyLoop, start};
+use t3dd_reflect::Reflect;
+use t3dd_settings::{FactSet, FactValue, Lookup, SettingSetDecl, Settings, SettingsEntry};
+
+/// The hosts share the globals of the foundation: one test at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// The guard of the test that runs.
+fn alone() -> MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The rounds a test gives a host to settle: past them, something never calms, and the test
+/// fails.
+const SETTLE_LOTS: usize = 4096;
+
+/// Numbers the folders of the tests apart.
+static FOLDERS: AtomicU64 = AtomicU64::new(0);
+
+/// A project of a test, in a folder of its own, removed at the end.
+struct Project {
+    root: PathBuf,
+}
+
+impl Project {
+    /// A project whose file of settings holds `project_toml`, when given.
+    fn new(project_toml: Option<&str>) -> Self {
+        let root = std::env::temp_dir().join(format!(
+            "t3dd-l7a-{}-{}",
+            std::process::id(),
+            FOLDERS.fetch_add(1, Ordering::Relaxed)
+        ));
+        for folder in ["project/settings", "user", "data", "cache"] {
+            if let Err(error) = std::fs::create_dir_all(root.join(folder)) {
+                panic!("the folder of a test is made: {error}");
+            }
+        }
+        if let Some(text) = project_toml
+            && let Err(error) = std::fs::write(root.join("project/settings/project.toml"), text)
+        {
+            panic!("the file of the project is written: {error}");
+        }
+        Self { root }
+    }
+
+    /// The folder of the project.
+    fn folder(&self) -> PathBuf {
+        self.root.join("project")
+    }
+
+    /// The folder of configuration of the user, given as a fact.
+    fn user(&self) -> PathBuf {
+        self.root.join("user")
+    }
+
+    /// The arguments of a launch on this project, then `more`.
+    fn arguments(&self, more: &[&str]) -> Vec<String> {
+        let fact = |name: &str, folder: &Path| format!("--fact={name}={}", text(folder));
+        let mut arguments = vec![
+            String::from("--project"),
+            self.folder().display().to_string(),
+            fact("os.user_config_dir", &self.user()),
+            fact("os.user_data_dir", &self.root.join("data")),
+            fact("os.user_cache_dir", &self.root.join("cache")),
+        ];
+        arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
+        arguments
+    }
+
+    /// A host started on this project with `more`, passing `sets`.
+    fn launch(&self, more: &[&str], sets: &'static [&'static SettingSetDecl]) -> RunningHost {
+        match start(self.launching(more, sets)) {
+            Ok(host) => host,
+            Err(error) => panic!("the host starts: {}", t3dd_engine::error_text(&error)),
+        }
+    }
+
+    /// What launches a host on this project.
+    fn launching(&self, more: &[&str], sets: &'static [&'static SettingSetDecl]) -> HostLaunch {
+        HostLaunch {
+            kind: HostKind::Tool,
+            profile: HostProfile::Headless,
+            arguments: self.arguments(more),
+            sets,
+        }
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _removed = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// A path as text, quoted as JSON: a value of `--fact` read as a text.
+fn text(path: &Path) -> String {
+    format!("{:?}", path.display().to_string())
+}
+
+/// A source of calls of a person at the interface.
+fn person() -> CallSource {
+    let mut source = CallSource::interface(u32::MAX);
+    source.set_grants(Grants::interface().grant_all());
+    source
+}
+
+/// Calls `name` with `args` on `host`, running lots until it is answered.
+fn call(host: &mut RunningHost, source: &mut CallSource, name: &str, args: &str) -> Envelope {
+    let commands = Arc::clone(host.commands());
+    match commands.call(source, CallRequest::json(name, args)) {
+        CallTicket::Ready(envelope) => *envelope,
+        CallTicket::Queued(invocation) => {
+            for _ in 0..SETTLE_LOTS {
+                host.service_loop().lot();
+                while let Some(envelope) = commands.take_outbound() {
+                    if envelope.invocation == invocation && envelope.status != Status::Pending {
+                        return *envelope;
+                    }
+                }
+            }
+            panic!("{name}: no answer within {SETTLE_LOTS} lots");
+        }
+    }
+}
+
+/// The envelope `envelope`, as JSON.
+fn json(host: &RunningHost, envelope: &Envelope) -> serde_json::Value {
+    let mut bytes = Vec::new();
+    if let Err(error) = envelope.write_json(host.commands(), &mut bytes) {
+        panic!("the envelope is written: {error}");
+    }
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => value,
+        Err(error) => panic!("the envelope is JSON: {error}"),
+    }
+}
+
+/// The value of `name` as `setting.get` answers it, and its position.
+fn get(host: &mut RunningHost, name: &str) -> (String, String) {
+    let envelope = call(
+        host,
+        &mut person(),
+        "setting.get",
+        &format!(r#"{{"names":["{name}"]}}"#),
+    );
+    let value = json(host, &envelope);
+    let state = &value["result"]["states"][0];
+    (
+        state["value"].as_str().unwrap_or_default().to_owned(),
+        state["position"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+/// Writes `value` into `name`, in the session, and answers the envelope.
+fn set(host: &mut RunningHost, name: &str, value: &str) -> Envelope {
+    call(
+        host,
+        &mut person(),
+        "setting.set",
+        &format!(r#"{{"name":"{name}","value":{value:?}}}"#),
+    )
+}
+
+/// A set of a host that declares a setting the facade declares already.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "journal.twice_settings", version = 1, default)]
+#[settings(domain = "journal", group = none)]
+pub struct TwiceSettings {
+    /// The file of the journal, again.
+    #[setting(default = String::new(), machine = none, origin = "reasoning: a test",
+              sources = "session", writer = author)]
+    pub file: String,
+}
+
+/// The set a host passes in the tests.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "probe.settings", version = 1, default)]
+#[settings(domain = "probe", group = none)]
+pub struct ProbeSettings {
+    /// A count.
+    #[reflect(range(0..=64), unit = "count(probes)")]
+    #[setting(default = 3, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author)]
+    pub count: u32,
+}
+
+/// The sets of a host of the tests.
+static PROBE_SETS: [&SettingSetDecl; 1] = [ProbeSettings::DECL];
+
+#[test]
+fn boot_order_holds() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    let steps = host.boot_steps();
+    let rank = |step: BootStep| match steps.iter().position(|held| *held == step) {
+        Some(rank) => rank,
+        None => panic!("{step:?} is a step of the start: {steps:?}"),
+    };
+    let order = [
+        BootStep::Clocks,
+        BootStep::HashSeed,
+        BootStep::FactsRead,
+        BootStep::SetsInscribed,
+        BootStep::FilesRead,
+        BootStep::SettingsFrozen,
+        BootStep::SchedulerStarted,
+        BootStep::CommandsFrozen,
+        BootStep::SocleApplied,
+    ];
+    for pair in order.windows(2) {
+        assert!(rank(pair[0]) < rank(pair[1]), "{pair:?} in {steps:?}");
+    }
+    let reads = steps
+        .iter()
+        .filter(|step| **step == BootStep::FactsRead)
+        .count();
+    assert_eq!(reads, 1, "the facts are read once: {steps:?}");
+}
+
+#[test]
+fn every_declared_set_inscribed_once() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &PROBE_SETS);
+    let registry = host.settings();
+    let sets: Vec<&'static SettingSetDecl> = engine_core_sets()
+        .chain(command_core_sets())
+        .chain(FRAME_SETS.iter().copied())
+        .chain(t3dd_ecs::settings::EcsSettings::SETS.iter().copied())
+        .chain(PROBE_SETS)
+        .chain([
+            t3dd_settings::commands::FileSettings::DECL,
+            t3dd_tasks::TaskSettings::DECL,
+        ])
+        .collect();
+    for set in sets {
+        assert!(
+            registry.current(set, None).is_some(),
+            "{} inscribed",
+            set.type_name
+        );
+        for setting in set.settings.iter().filter(|setting| setting.keys.is_none()) {
+            assert!(
+                matches!(
+                    registry.decl_index().lookup(setting.name),
+                    Lookup::Found { renamed: false, .. }
+                ),
+                "{} is found by its name",
+                setting.name
+            );
+        }
+    }
+}
+
+#[test]
+fn key_declared_twice_names_both_sets() {
+    let _alone = alone();
+    static TWICE: [&SettingSetDecl; 1] = [TwiceSettings::DECL];
+    let project = Project::new(None);
+    let refused = match start(project.launching(&[], &TWICE)) {
+        Ok(_) => panic!("a key declared twice stops the start"),
+        Err(error) => t3dd_engine::error_text(&error),
+    };
+    assert!(refused.contains("engine.key_declared_twice"), "{refused}");
+    assert!(refused.contains("journal.file"), "{refused}");
+    assert!(
+        refused.contains(JournalSettings::DECL.type_name),
+        "{refused}"
+    );
+    assert!(refused.contains(TwiceSettings::DECL.type_name), "{refused}");
+}
+
+#[test]
+fn command_line_wins_over_files() {
+    let _alone = alone();
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = 100\n\"probe.count\" = 5\n",
+    ));
+    let mut host = project.launch(&["--set", "name.max_bytes=200"], &PROBE_SETS);
+    assert_eq!(get(&mut host, "name.max_bytes").0, "200");
+    let (value, position) = get(&mut host, "probe.count");
+    assert_eq!(value, "5", "the file gives what the command line does not");
+    assert!(position.contains("project"), "{position}");
+}
+
+#[test]
+fn file_value_out_of_bounds_reported_with_its_range() {
+    let _alone = alone();
+    let project = Project::new(Some(
+        "format = \"t3dd.settings.v1\"\n[values]\n\"name.max_bytes\" = 99999\n",
+    ));
+    let strict = ["--set", "setting.strict_files=true"];
+    let refused = match start(project.launching(&strict, &[])) {
+        Ok(_) => panic!("a value out of its bounds stops a strict start"),
+        Err(error) => t3dd_engine::error_text(&error),
+    };
+    assert!(refused.contains("engine.file_refused"), "{refused}");
+    assert!(refused.contains("settings/project.toml"), "{refused}");
+    assert!(refused.contains("4096"), "the range is said: {refused}");
+    // Without strict files, the host starts on the other values, the default kept.
+    let mut host = project.launch(&[], &[]);
+    assert_eq!(get(&mut host, "name.max_bytes").0, "255");
+}
+
+#[test]
+fn socle_settings_take_effect_at_the_next_lot() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    // Memory: the retention of the arenas in force for the arenas made after.
+    assert_eq!(
+        set(&mut host, "memory.arena.retention", "high_water").status,
+        Status::Done
+    );
+    assert_eq!(
+        t3dd_alloc::settings::arena_policy_in_force().retention,
+        t3dd_alloc::ArenaRetention::HighWater
+    );
+    // Names: the next name interned takes the new bound.
+    assert_eq!(set(&mut host, "name.max_bytes", "8").status, Status::Done);
+    assert!(t3dd_collections::intern("name_longer_than_eight").is_err());
+    assert_eq!(set(&mut host, "name.max_bytes", "255").status, Status::Done);
+    // Journal: its file, at once.
+    let file = project.root.join("journal.log");
+    let path = format!("{:?}", file.display().to_string());
+    assert_eq!(set(&mut host, "journal.file", &path).status, Status::Done);
+    t3dd_journal::journal!(warn, "engine", "a record of the test");
+    let _drained = t3dd_journal::drain();
+    assert!(file.exists(), "the journal writes its file");
+    assert_eq!(set(&mut host, "journal.file", "\"\"").status, Status::Done);
+    // Commands: the page of a list.
+    let written = set(&mut host, "command.list_limit", "1");
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let listed = call(&mut host, &mut person(), "command.list", "{}");
+    let answer = json(&host, &listed);
+    assert_eq!(
+        answer["result"]["commands"].as_array().map(Vec::len),
+        Some(1)
+    );
+    // The scheduler: its workers, an immediate setting of `task.*`.
+    let written = set(&mut host, "task.frame_workers", "1");
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    assert_eq!(host.scheduler().worker_counts().frame, 1);
+}
+
+#[test]
+fn reload_host_setting_waits_for_the_next_launch() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    let before =
+        resolved::<JournalSettings>(host.settings(), JournalSettings::DECL).history_records;
+    let written = set(&mut host, "journal.history_records", "2048");
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let pending = call(&mut host, &mut person(), "setting.pending.list", "{}");
+    let listed = json(&host, &pending).to_string();
+    assert!(listed.contains("journal.history_records"), "{listed}");
+    let running =
+        resolved::<JournalSettings>(host.settings(), JournalSettings::DECL).history_records;
+    assert_eq!(
+        running, before,
+        "the running value waits for the next launch"
+    );
+    // The next launch takes it.
+    let next = project.launch(&["--set", "journal.history_records=2048"], &[]);
+    let taken = resolved::<JournalSettings>(next.settings(), JournalSettings::DECL).history_records;
+    assert_eq!(taken, 2048);
+}
+
+#[test]
+fn kept_settings_resolve_without_their_reader() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(
+        &[
+            "--set",
+            "frame.sim.catchup_span_ms=100",
+            "--set",
+            "ecs.authority.check=remote",
+        ],
+        &[],
+    );
+    for (name, value) in [
+        ("frame.sim.catchup_span_ms", "100"),
+        ("ecs.authority.check", "\"remote\""),
+    ] {
+        let (read, position) = get(&mut host, name);
+        assert_eq!(read, value, "{name}");
+        assert!(position.contains("session"), "{name}: {position}");
+    }
+}
+
+#[test]
+fn build_settings_read_and_refused_on_write() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    let (value, _) = get(&mut host, "math.deterministic");
+    assert_eq!(value, t3dd_math::DETERMINISTIC_BUILT.to_string());
+    let (value, _) = get(&mut host, "reflect.descriptions");
+    assert_eq!(value, t3dd_reflect::DESCRIPTIONS_BUILT.to_string());
+    for (name, value) in [
+        ("math.deterministic", "true"),
+        ("memory.allocator", "system"),
+        ("profiling.instrumentation", "true"),
+    ] {
+        let refused = set(&mut host, name, value);
+        assert_eq!(
+            refused.error_code().map(|code| code.as_str()),
+            Some("setting.build_time"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn topology_reread_only_when_its_settings_differ() {
+    let _alone = alone();
+    let reread = |values: &str| {
+        let project = Project::new(Some(&format!(
+            "format = \"t3dd.settings.v1\"\n[values]\n{values}\n"
+        )));
+        project
+            .launch(&[], &[])
+            .boot_steps()
+            .contains(&BootStep::TopologyReread)
+    };
+    assert!(!reread(""), "the default read once");
+    assert!(reread("\"task.topology.same_level_ratio\" = 0.8"));
+    assert!(!reread("\"task.throttle.calibration_runs\" = 5"));
+}
+
+#[test]
+fn scheduler_has_no_frame_period_without_a_track() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    assert_eq!(
+        host.scheduler().budgets(),
+        (NanoDuration(0), NanoDuration(0))
+    );
+}
+
+#[test]
+fn energy_state_follows_power_facts() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&["--fact", "power.low_power_mode=false"], &[]);
+    assert!(!host.scheduler().status().jobs.paused_for_low_power);
+    // Means withdrawn apply at once: the next lot passes the new state.
+    let facts = FactSet::new().with("power.low_power_mode", FactValue::Bool(true));
+    assert!(
+        host.settings_service()
+            .push(SettingsEntry::Facts(facts))
+            .is_ok()
+    );
+    host.service_loop().lot();
+    assert!(host.scheduler().status().jobs.paused_for_low_power);
+    let started = project.launch(&["--fact", "power.low_power_mode=true"], &[]);
+    assert!(started.scheduler().status().jobs.paused_for_low_power);
+}
+
+#[test]
+fn service_only_loop_sleeps_at_rest() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
+    let state = Arc::clone(host.state());
+    let waker = Arc::clone(host.service_loop_waker());
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = Arc::clone(&done);
+    let serving = std::thread::spawn(move || {
+        let mut host = host;
+        let done = stop;
+        host.service_loop()
+            .run_until(&|_| done.load(Ordering::Acquire));
+    });
+    // Asleep: nothing is due, no wake waits.
+    wait_for(|| state.sleeps() >= 1);
+    let (lots, sleeps) = (state.lots(), state.sleeps());
+    // Each wake gives one lot, then the loop sleeps again: it never spins.
+    for round in 1..=3_u64 {
+        waker.wake();
+        wait_for(|| state.sleeps() >= sleeps + round);
+        assert_eq!(state.lots(), lots + round, "one lot per wake");
+    }
+    done.store(true, Ordering::Release);
+    waker.wake();
+    if serving.join().is_err() {
+        panic!("the loop ends");
+    }
+}
+
+/// Waits for `fact`, the thread yielding between two looks; fails past a bound of looks.
+fn wait_for(fact: impl Fn() -> bool) {
+    for _ in 0..SETTLE_LOTS * SETTLE_LOTS {
+        if fact() {
+            return;
+        }
+        std::thread::yield_now();
+    }
+    panic!("a fact awaited does not come");
+}
+
+#[test]
+fn service_only_lot_allocates_nothing_when_nothing_changes() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&["--set", "memory.pressure.poll_interval_ms=0"], &[]);
+    // The first lots take what they keep.
+    for _ in 0..SETTLE_LOTS / SETTLE_LOTS.ilog2() as usize {
+        host.service_loop().lot();
+    }
+    let lot = host.service_loop();
+    let counted = allocation_counter::measure(|| {
+        lot.lot();
+    });
+    assert_eq!(
+        counted.count_total, 0,
+        "a lot where nothing changes allocates nothing"
+    );
+}
+
+#[test]
+fn service_only_lot_budget_follows_its_setting() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&[], &[]);
+    assert_eq!(
+        host.service_loop().lot_budget(),
+        ServiceOnlyLoop::lot_budget_us(LOT_BUDGET_US_UNTIL_RATE)
+    );
+    let budget_us = 500_u64;
+    let mut host = project.launch(
+        &[
+            "--set",
+            &format!("engine.service_only.lot_budget_us={budget_us}"),
+        ],
+        &[],
+    );
+    let lot = host.service_loop();
+    assert_eq!(lot.lot_budget(), NanoDuration(budget_us * NS_PER_US));
+    assert_eq!(lot.boundary().0.step_ns, budget_us * NS_PER_US);
+}
+
+#[test]
+fn boundary_reader_reads_the_declared_sets() {
+    let rate = t3dd_base::Rate::whole(120);
+    let (budget, play) = (BOUNDARY_READER.read)(
+        &CommandSettings::default(),
+        &CommandPlaySettings::default(),
+        rate,
+    );
+    let defaults = t3dd_command::PlayLimits::with_rules(
+        core::num::NonZeroU32::new(120).unwrap_or(core::num::NonZeroU32::MIN),
+    );
+    assert_eq!(play, defaults);
+    assert_eq!(
+        budget,
+        t3dd_command::BoundaryBudget::with_defaults(t3dd_base::NS_PER_SECOND / 120)
+    );
+    let mut given = CommandPlaySettings {
+        max_per_tick: Some(9),
+        ..CommandPlaySettings::default()
+    };
+    given.pending_capacity = Some(100);
+    let (_, play) = (BOUNDARY_READER.read)(&CommandSettings::default(), &given, rate);
+    assert_eq!((play.max_per_tick, play.pending_capacity), (9, 100));
+    assert!(core::ptr::eq(BOUNDARY_READER.budget, CommandSettings::DECL));
+    assert!(core::ptr::eq(
+        BOUNDARY_READER.play,
+        CommandPlaySettings::DECL
+    ));
+}
+
+#[test]
+fn registry_ends_on_facade_thread() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let host = project.launch(&[], &[]);
+    let (code, report) = host.serve_and_report(Box::new(|served| {
+        drop(served);
+        Ok(())
+    }));
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+    assert!(report.registry_ended_here, "{report:?}");
+    assert_eq!(report.workers_left, Some(0), "{report:?}");
+}
+
+#[test]
+fn pending_user_files_written_at_stop() {
+    let _alone = alone();
+    let project = Project::new(None);
+    let mut host = project.launch(&["--set", "setting.user_save_delay_ms=60000"], &[]);
+    let written = call(
+        &mut host,
+        &mut person(),
+        "setting.user.set",
+        r#"{"name":"setting.list_page_size","value":"42"}"#,
+    );
+    assert_eq!(written.status, Status::Done, "{:?}", written.error);
+    let (_code, report) = host.serve_and_report(Box::new(|_served| Ok(())));
+    assert_eq!(report.user_files_written, 1, "{report:?}");
+    let file = project.user().join("t3dd/projects/project/settings.json");
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(
+        text.contains("setting.list_page_size"),
+        "{}: {text}",
+        file.display()
+    );
+}

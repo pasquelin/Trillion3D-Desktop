@@ -12,6 +12,48 @@ publish.workspace = true
 chantier = "P1"
 couche = 5
 design = "docs/design/core.md"
+# The facade is in every game: the foundation that starts it (docs/design/core.md §3.6).
+kind = "socle"
+# t3dd_base is public: a host is launched with its kind and its profile. t3dd_settings is
+# public: a host passes the declarations of the sets of the crates the facade does not link,
+# and the boundary reader reads sets. t3dd_command is public: a server of the host receives
+# the frozen registry and a source of calls, and the boundary reader gives its budget and its
+# bounds. t3dd_reflect is public: the resolved values of a set are a reflected value.
+public-deps = ["t3dd_base", "t3dd_settings", "t3dd_command", "t3dd_reflect"]
+
+# The texts of the reflection (DEC-234, docs/design/core.md amendment 24 point 16): the
+# descriptions of every command, setting and type, for a development or test output; a
+# shipped game is built without them. The marks of the build read it in the resolved graph.
+[features]
+descriptions = ["t3dd_reflect/descriptions"]
+
+# The registry of settings, its application to the foundation and to the scheduler, and what
+# a host without a track serves MCP with (docs/design/core.md amendment 25, lot core-L7a,
+# DEC-234): the foundation and its maths, its allocator, its tables and its journal; the
+# topology of the cores and the scheduler; the commands and the settings; the reflection of
+# the sets; the profiler, whose build settings are read; the sets of the world and of the
+# conductor, inscribed and kept until their readers come.
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_math = { path = "../t3dd_math" }
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_journal = { path = "../t3dd_journal" }
+t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_topology = { path = "../t3dd_topology" }
+t3dd_tasks = { path = "../t3dd_tasks" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_settings = { path = "../t3dd_settings" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_frame = { path = "../t3dd_frame" }
+
+# For the tests only, never in what the crate ships: the counter of the allocations of one
+# thread, for the test that proves a service lot where nothing changes allocates nothing; the
+# reader of the envelopes the tests call commands through.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true
