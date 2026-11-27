@@ -949,10 +949,7 @@ impl World {
                     let mut store = cells.keyed(key)?.exclusive()?;
                     // A value held, compared before the new one takes its place: a type that
                     // does not record its replacements compares nothing.
-                    let changes = decl.replace_recorded
-                        && store
-                            .value(entity)
-                            .is_some_and(|held| changes_bits(decl, held, &source));
+                    let changes = replaces_held(decl, || store.value(entity), &source);
                     let replaced = store.insert(entity, source)?;
                     change.touch(&[key]);
                     Inserted {
@@ -2112,6 +2109,17 @@ pub(crate) fn changes_bits(
         .is_none_or(|same| !same)
 }
 
+/// Whether `source` replaces by other bits the value `held` reads, for a type
+/// `replace_recorded`: what writes `Replace` for a keyed type, at once and by the writer. One
+/// test of the flag for any other type, nothing read.
+pub(crate) fn replaces_held<'h>(
+    decl: &ComponentDecl,
+    held: impl FnOnce() -> Option<&'h dyn Reflect>,
+    source: &BundleValue<'_>,
+) -> bool {
+    decl.replace_recorded && held().is_some_and(|held| changes_bits(decl, held, source))
+}
+
 /// Gives the dense type `key` to `entity`: replaced in place when it has it, else the entity
 /// moves to the archetype with it. The value is converted and its bounds checked once, into
 /// its store, and the columns of the entity are held, before any row moves; the value is
@@ -2764,8 +2772,7 @@ impl AddValues<'_, '_> {
             let mut store = cells.keyed(key)?.exclusive()?;
             let held = store.value(self.entity);
             let had = held.is_some();
-            let changes =
-                decl.replace_recorded && held.is_some_and(|held| changes_bits(decl, held, &value));
+            let changes = replaces_held(decl, || held, &value);
             store.stage(value)?;
             self.staged.push(key);
             self.inserting.push(Inserting {

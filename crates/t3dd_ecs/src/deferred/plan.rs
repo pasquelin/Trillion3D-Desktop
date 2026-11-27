@@ -32,7 +32,8 @@ use crate::entity::observer::{AppliedFrom, StructureKind, StructureRecord};
 use crate::entity::pairs::Linked;
 use crate::entity::table::{EntityTable, Location};
 use crate::entity::world::{
-    World, WorldCells, changes_bits, link_records, relocate_moved, step_archetype, step_companions,
+    World, WorldCells, changes_bits, link_records, relocate_moved, replaces_held, step_archetype,
+    step_companions,
 };
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
@@ -356,6 +357,13 @@ fn held_entity(value: &dyn Reflect, path: &FieldPath) -> Option<EntityHandle> {
         .ok()
         .and_then(value_as::<EntityHandle>)
         .copied()
+}
+
+/// Where the plan reads the value an entity holds of a type: its row, or its keyed store.
+#[derive(Clone, Copy)]
+enum HeldAt {
+    Row(Location),
+    Keyed(EntityHandle),
 }
 
 /// The entity `handle` stands for: a pending entity of the lane takes its handle.
@@ -1122,12 +1130,13 @@ impl Planner<'_> {
     }
 
     /// Whether the value at `index` of the type `key`, of a type `replace_recorded`, changes the
-    /// bits of the value its entity at `location` holds: read in its store, replayed at once.
-    /// A value that cannot be read counts as changed.
+    /// bits of the value its entity holds where `held` says: its row, in its store replayed at
+    /// once, or its keyed store, which the plan keeps (an entity without a value there adds
+    /// the type). A value given that cannot be read counts as changed.
     fn replaces_bits(
         &mut self,
         cx: &LaneCx<'_>,
-        location: Location,
+        held: HeldAt,
         key: ComponentKey,
         index: u32,
     ) -> Result<bool, EcsError> {
@@ -1136,36 +1145,25 @@ impl Planner<'_> {
         let Some(given) = queue.as_deref().and_then(|queue| queue.value(index)) else {
             return Ok(true);
         };
-        let mut changes = true;
-        self.change
-            .read(key, location.archetype, location.row, &mut |held| {
-                changes = changes_bits(decl, held, &BundleValue::Reflected(given));
-            })?;
-        Ok(changes)
-    }
-
-    /// `replaces_bits`, for a keyed type: the value `entity` holds read in its store, which the
-    /// plan keeps; an entity without one adds the type.
-    fn keyed_replaces_bits(
-        &self,
-        cx: &LaneCx<'_>,
-        entity: EntityHandle,
-        key: ComponentKey,
-        index: u32,
-    ) -> Result<bool, EcsError> {
-        let decl = self.cells.types.decl(key)?;
-        let queue = Self::queue_of(cx, key)?;
-        let Some(given) = queue.as_deref().and_then(|queue| queue.value(index)) else {
-            return Ok(true);
-        };
-        let store = self
-            .cells
-            .keyed(key)?
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?;
-        Ok(store
-            .value(entity)
-            .is_some_and(|held| changes_bits(decl, held, &BundleValue::Reflected(given))))
+        let given = BundleValue::Reflected(given);
+        match held {
+            HeldAt::Row(location) => {
+                let mut changes = true;
+                self.change
+                    .read(key, location.archetype, location.row, &mut |held| {
+                        changes = changes_bits(decl, held, &given);
+                    })?;
+                Ok(changes)
+            }
+            HeldAt::Keyed(entity) => {
+                let store = self
+                    .cells
+                    .keyed(key)?
+                    .try_borrow()
+                    .map_err(|_| EcsError::Busy)?;
+                Ok(replaces_held(decl, || store.value(entity), &given))
+            }
+        }
     }
 
     /// The queue of the values of `key` in the lane of `cx`, borrowed to read.
@@ -1647,8 +1645,8 @@ impl Planner<'_> {
                 self.refused();
                 return Ok(());
             }
-            let replaces =
-                decl.replace_recorded && self.keyed_replaces_bits(cx, target, key, index)?;
+            let replaces = decl.replace_recorded
+                && self.replaces_bits(cx, HeldAt::Keyed(target), key, index)?;
             if self.keyed_insert(cx, target, key, index, copy)? {
                 self.record(target, Some(key), StructureKind::Add);
             } else if replaces {
@@ -1699,7 +1697,7 @@ impl Planner<'_> {
             }
             // A type that records its replacements: its store is replayed at once, so the row
             // holds the value the records before gave; one test of the flag for any other.
-            if decl.replace_recorded && self.replaces_bits(cx, location, key, index)? {
+            if decl.replace_recorded && self.replaces_bits(cx, HeldAt::Row(location), key, index)? {
                 self.record(target, Some(key), StructureKind::Replace);
             }
             if decl.group_key {
