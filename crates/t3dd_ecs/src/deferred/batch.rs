@@ -24,7 +24,9 @@ use crate::deferred::values::replace_references;
 use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, BatchOrigin, StructureKind, StructureRecord};
 use crate::entity::table::Location;
-use crate::entity::world::{World, WorldCells, link_records, stage_companion, step_archetype};
+use crate::entity::world::{
+    World, WorldCells, link_records, stage_companion, step_archetype, step_companions,
+};
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
 use crate::registry::decl::{BundleValue, ComponentDecl, Storage};
@@ -659,27 +661,23 @@ impl World {
             // archetype of its rows, its starting value given to each (amendment 27 point 22
             // (d)). Chosen once per section; nothing walked for a section without such a type.
             let asking: &[ComponentKey] = if asks_companion { &section.keys } else { &[] };
-            for &key in asking {
-                let decl = cells.types.decl(key)?;
-                let Some((companion, _)) = cells.companion_of(key, decl) else {
-                    continue;
-                };
-                if graph.get(archetype)?.has(companion) {
-                    continue;
-                }
-                archetype = step_archetype(
-                    cells,
-                    &self.rules,
-                    &mut change,
-                    &mut graph,
-                    archetype,
-                    companion,
-                    true,
-                )?;
-                if cells.stores.has_store(companion) {
-                    section.companions.push((decl, companion));
-                }
-            }
+            let companions = &mut section.companions;
+            archetype = step_companions(
+                cells,
+                &self.rules,
+                &mut change,
+                &mut graph,
+                archetype,
+                &mut asking
+                    .iter()
+                    .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
+                &mut |change, companion, decl| {
+                    if change.has_store(companion) {
+                        companions.push((decl, companion));
+                    }
+                    Ok(())
+                },
+            )?;
             section.archetype = Some(archetype);
             section.at.clear();
             section.at.extend(0..section.count);

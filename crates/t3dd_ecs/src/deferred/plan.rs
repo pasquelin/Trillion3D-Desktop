@@ -31,7 +31,9 @@ use crate::entity::EntityHandle;
 use crate::entity::observer::{AppliedFrom, StructureKind, StructureRecord};
 use crate::entity::pairs::Linked;
 use crate::entity::table::{EntityTable, Location};
-use crate::entity::world::{World, WorldCells, changes_bits, link_records, step_archetype};
+use crate::entity::world::{
+    World, WorldCells, changes_bits, link_records, step_archetype, step_companions,
+};
 use crate::identity::stable_index::StableIndex;
 use crate::identity::{Authority, Predicted, StableIdentity};
 use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
@@ -1464,25 +1466,21 @@ impl Planner<'_> {
         // without such a type.
         self.st.companions.clear();
         let asking = if asks_companion { items } else { &[] };
-        for item in asking {
-            let decl = cells.types.decl(item.key)?;
-            let Some((companion, _)) = cells.companion_of(item.key, decl) else {
-                continue;
-            };
-            if self.graph.get(archetype)?.has(companion) {
-                continue;
-            }
-            archetype = step_archetype(
-                cells,
-                self.rules,
-                &mut self.change,
-                &mut self.graph,
-                archetype,
-                companion,
-                true,
-            )?;
-            self.st.companions.push((decl, companion));
-        }
+        let companions = &mut self.st.companions;
+        archetype = step_companions(
+            cells,
+            self.rules,
+            &mut self.change,
+            &mut self.graph,
+            archetype,
+            &mut asking
+                .iter()
+                .map(|item| cells.types.decl(item.key).map(|decl| (item.key, decl))),
+            &mut |_, companion, decl| {
+                companions.push((decl, companion));
+                Ok(())
+            },
+        )?;
         let (row, slot) = self.change.place_row(archetype, group, handle)?;
         self.copy_columns(archetype, true)?;
         if let Some(slot) = slot {
@@ -1752,7 +1750,7 @@ impl Planner<'_> {
         // The companion, when the entity has none: in the same move, by the edge kept
         // (amendment 27 point 15). One test of a field for a type without one.
         let companion = match cells.companion_of(key, decl) {
-            Some((companion, _)) if !self.graph.get(to)?.has(companion) => Some(companion),
+            Some(companion) if !self.graph.get(to)?.has(companion) => Some(companion),
             _ => None,
         };
         let mut companion_value = None;

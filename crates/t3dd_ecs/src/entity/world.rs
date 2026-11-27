@@ -226,16 +226,15 @@ impl WorldCells {
         self.stable_index.shared()
     }
 
-    /// The companion `decl` (the declaration of `key`) asks for, and its declaration; `None`
-    /// for a type without one: one test of a field for it.
+    /// The key of the companion `decl` (the declaration of `key`) asks for; `None` for a type
+    /// without one: one test of a field for it.
     pub(crate) fn companion_of(
         &self,
         key: ComponentKey,
         decl: &ComponentDecl,
-    ) -> Option<(ComponentKey, &'static ComponentDecl)> {
-        let companion = decl.companion?;
-        let key = self.companions.get(key.index()).copied().flatten()?;
-        Some((key, companion))
+    ) -> Option<ComponentKey> {
+        decl.companion?;
+        self.companions.get(key.index()).copied().flatten()
     }
 
     /// The keyed store of `key`.
@@ -287,7 +286,7 @@ pub struct World {
     /// The types whose value a creation staged, to push them or to drop them.
     staged: Vec<ComponentKey>,
     /// The types a creation gives that have a companion (amendment 27 point 15).
-    wanting: Vec<ComponentKey>,
+    wanting: Vec<(ComponentKey, &'static ComponentDecl)>,
     /// The types an insertion of several gives (amendment 27 point 20).
     inserting: Vec<Inserting>,
     /// The entities a destruction destroys in cascade, taken out of the world while it runs:
@@ -2186,6 +2185,44 @@ enum Placed {
     Added { companion: Option<ComponentKey> },
 }
 
+/// The types of a walk that ask for a companion, each with its declaration, as a walk reads
+/// them (`step_companions`).
+pub(crate) type Asking<'a> =
+    dyn Iterator<Item = Result<(ComponentKey, &'static ComponentDecl), EcsError>> + 'a;
+
+/// What hears a companion added (`step_companions`): the change, the key of the companion, and
+/// the declaration of the type that asks for it.
+pub(crate) type CompanionAdded<'a, 's> =
+    dyn FnMut(&mut Change<'s>, ComponentKey, &'static ComponentDecl) -> Result<(), EcsError> + 'a;
+
+/// Steps `archetype` by the companion of each type of `asking` that has one, when the
+/// archetype lacks it (given, or added for another type): the one walk of a creation, of an
+/// insertion of several types, of a creation by the writer, of a batch and of a reserve
+/// (docs/design/ecs.md amendment 27 points 15 and 22 (d)). `added` hears each companion added;
+/// the archetype reached is returned.
+pub(crate) fn step_companions<'s>(
+    cells: &WorldCells,
+    rules: &EcsRules,
+    change: &mut Change<'s>,
+    graph: &mut ArchetypeGraph,
+    mut archetype: ArchetypeId,
+    asking: &mut Asking<'_>,
+    added: &mut CompanionAdded<'_, 's>,
+) -> Result<ArchetypeId, EcsError> {
+    for asked in asking {
+        let (key, decl) = asked?;
+        let Some(companion) = cells.companion_of(key, decl) else {
+            continue;
+        };
+        if graph.get(archetype)?.has(companion) {
+            continue;
+        }
+        archetype = step_archetype(cells, rules, change, graph, archetype, companion, true)?;
+        added(change, companion, decl)?;
+    }
+    Ok(archetype)
+}
+
 /// Stages the starting value of the companion `companion` of the type `decl` declares, in its
 /// store held by `change`.
 pub(crate) fn stage_companion(
@@ -2264,7 +2301,7 @@ fn place_dense(
     // The companion, when the entity has none: in the same move, by the edge kept. One test
     // of a field for a type without one.
     let companion = match cells.companion_of(key, decl) {
-        Some((companion, _)) if !graph.get(to)?.has(companion) => Some(companion),
+        Some(companion) if !graph.get(to)?.has(companion) => Some(companion),
         _ => None,
     };
     let mut companion_staged = None;
@@ -2499,8 +2536,9 @@ struct StageValues<'a, 's> {
     graph: &'a mut ArchetypeGraph,
     seen: &'a mut BitSet,
     staged: &'a mut Vec<ComponentKey>,
-    /// The types given that have a companion, to add it when the bundle has none.
-    wanting: &'a mut Vec<ComponentKey>,
+    /// The types given that have a companion, with their declaration, to add it when the
+    /// bundle has none.
+    wanting: &'a mut Vec<(ComponentKey, &'static ComponentDecl)>,
     walked: Walked,
 }
 
@@ -2533,7 +2571,7 @@ impl StageValues<'_, '_> {
             self.walked.identity = Some(identity_of(&value)?);
         }
         if decl.companion.is_some() {
-            self.wanting.push(key);
+            self.wanting.push((key, decl));
         }
         match decl.storage {
             Storage::Dense => {
@@ -2571,42 +2609,26 @@ impl StageValues<'_, '_> {
         if self.walked.error.is_some() {
             return;
         }
-        for at in 0..self.wanting.len() {
-            let Some(&key) = self.wanting.get(at) else {
-                break;
-            };
-            if let Err(error) = self.add_companion(key) {
-                self.walked.error = Some(error);
-                return;
-            }
-        }
-    }
-
-    /// Adds the companion of `key`, when the bundle gives none.
-    fn add_companion(&mut self, key: ComponentKey) -> Result<(), EcsError> {
-        let cells = self.cells;
-        let decl = cells.types.decl(key)?;
-        let Some((companion, _)) = cells.companion_of(key, decl) else {
-            return Ok(());
-        };
-        if self.seen.contains(companion.index()) {
-            return Ok(());
-        }
-        self.seen.insert(companion.index());
-        if self.change.has_store(companion) {
-            stage_companion(self.change, companion, decl)?;
-            self.staged.push(companion);
-        }
-        self.walked.archetype = step_archetype(
-            cells,
+        let staged = &mut *self.staged;
+        let stepped = step_companions(
+            self.cells,
             self.rules,
             self.change,
             self.graph,
             self.walked.archetype,
-            companion,
-            true,
-        )?;
-        Ok(())
+            &mut self.wanting.iter().map(|&asking| Ok(asking)),
+            &mut |change, companion, decl| {
+                if change.has_store(companion) {
+                    stage_companion(change, companion, decl)?;
+                    staged.push(companion);
+                }
+                Ok(())
+            },
+        );
+        match stepped {
+            Ok(archetype) => self.walked.archetype = archetype,
+            Err(error) => self.walked.error = Some(error),
+        }
     }
 }
 
@@ -2703,7 +2725,8 @@ struct AddValues<'a, 's> {
     graph: &'a mut ArchetypeGraph,
     seen: &'a mut BitSet,
     staged: &'a mut Vec<ComponentKey>,
-    wanting: &'a mut Vec<ComponentKey>,
+    /// The types added that have a companion, with their declaration.
+    wanting: &'a mut Vec<(ComponentKey, &'static ComponentDecl)>,
     inserting: &'a mut Vec<Inserting>,
     entity: EntityHandle,
     from: Location,
@@ -2784,7 +2807,7 @@ impl AddValues<'_, '_> {
                 true,
             )?;
             if decl.companion.is_some() {
-                self.wanting.push(key);
+                self.wanting.push((key, decl));
             }
         }
         self.inserting.push(Inserting {
@@ -2804,51 +2827,36 @@ impl AddValues<'_, '_> {
         if self.error.is_some() {
             return;
         }
-        for at in 0..self.wanting.len() {
-            let Some(&key) = self.wanting.get(at) else {
-                break;
-            };
-            if let Err(error) = self.add_companion(key) {
-                self.error = Some(error);
-                return;
-            }
-        }
-    }
-
-    /// Adds the companion of `key`, when neither the entity nor the values have it.
-    fn add_companion(&mut self, key: ComponentKey) -> Result<(), EcsError> {
-        let cells = self.cells;
-        let decl = cells.types.decl(key)?;
-        let Some((companion, _)) = cells.companion_of(key, decl) else {
-            return Ok(());
-        };
-        if self.seen.contains(companion.index()) || self.graph.get(self.to)?.has(companion) {
-            return Ok(());
-        }
-        self.seen.insert(companion.index());
-        let has_store = self.change.has_store(companion);
-        if has_store {
-            stage_companion(self.change, companion, decl)?;
-            self.staged.push(companion);
-        }
-        self.to = step_archetype(
-            cells,
+        let staged = &mut *self.staged;
+        let inserting = &mut *self.inserting;
+        let stepped = step_companions(
+            self.cells,
             self.rules,
             self.change,
             self.graph,
             self.to,
-            companion,
-            true,
-        )?;
-        self.inserting.push(Inserting {
-            key: companion,
-            had: false,
-            staged: has_store,
-            keyed: false,
-            switched: false,
-            kind: Some(StructureKind::Add),
-        });
-        Ok(())
+            &mut self.wanting.iter().map(|&asking| Ok(asking)),
+            &mut |change, companion, decl| {
+                let has_store = change.has_store(companion);
+                if has_store {
+                    stage_companion(change, companion, decl)?;
+                    staged.push(companion);
+                }
+                inserting.push(Inserting {
+                    key: companion,
+                    had: false,
+                    staged: has_store,
+                    keyed: false,
+                    switched: false,
+                    kind: Some(StructureKind::Add),
+                });
+                Ok(())
+            },
+        );
+        match stepped {
+            Ok(archetype) => self.to = archetype,
+            Err(error) => self.error = Some(error),
+        }
     }
 }
 
@@ -3035,22 +3043,17 @@ fn reserve_chunks(
     // The archetype the rows land in: with the companion of each type that has one, as a
     // creation gives it (docs/design/ecs.md amendment 27 point 22 (d)).
     let asking = if asks_companion { keys } else { &[] };
-    for &key in asking {
-        let decl = cells.types.decl(key)?;
-        if let Some((companion, _)) = cells.companion_of(key, decl)
-            && !archetypes.get(archetype)?.has(companion)
-        {
-            archetype = step_archetype(
-                cells,
-                rules,
-                &mut change,
-                &mut archetypes,
-                archetype,
-                companion,
-                true,
-            )?;
-        }
-    }
+    archetype = step_companions(
+        cells,
+        rules,
+        &mut change,
+        &mut archetypes,
+        archetype,
+        &mut asking
+            .iter()
+            .map(|&key| cells.types.decl(key).map(|decl| (key, decl))),
+        &mut |_, _, _| Ok(()),
+    )?;
     let columns = archetypes.get(archetype)?.columns();
     change.reserve(archetype, columns, rows, group)
 }
