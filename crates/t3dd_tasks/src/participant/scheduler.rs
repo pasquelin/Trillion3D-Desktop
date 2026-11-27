@@ -188,10 +188,16 @@ fn resolve(count: Count, auto: u32) -> u32 {
     }
 }
 
-/// `count`, or the places `rule` gives over `places` places.
-fn per_place(count: Count, places: usize, rule: ReserveRule) -> NonZeroUsize {
+/// `count`, or the places `rule` gives over `places` places, within `range`, the range of
+/// the setting it stands for (the function of the registry).
+fn per_place(
+    count: Count,
+    places: usize,
+    rule: ReserveRule,
+    range: core::ops::RangeInclusive<u32>,
+) -> NonZeroUsize {
     let places = u32::try_from(places).unwrap_or(u32::MAX);
-    let wanted = resolve(count, rule.places(places));
+    let wanted = resolve(count, rule.places_within(places, range));
     NonZeroUsize::new(usize::try_from(wanted).unwrap_or(usize::MAX)).unwrap_or(NonZeroUsize::MIN)
 }
 
@@ -238,7 +244,10 @@ fn resolve_all(
         (0, 0)
     } else {
         (
-            resolve(config.frame_workers, plan.frame),
+            resolve(
+                config.frame_workers,
+                crate::commands::frame_workers_within(plan.frame),
+            ),
             resolve(config.service_workers, plan.service),
         )
     };
@@ -370,10 +379,11 @@ fn perf_hint_queue_slots(config: &SchedulerConfig) -> NonZeroUsize {
 }
 
 /// The reports in a queue of `slots` places that wake the owner of the session:
-/// `task.perf_hint.wake_fill_fraction` of them, rounded up.
+/// `task.perf_hint.wake_fill_fraction` of them, rounded up after the tolerance of the
+/// rounding down (`t3dd_base::noise::whole_rounded_up`).
 fn perf_hint_wake_at(slots: NonZeroUsize, fraction: f64) -> usize {
     let places = u64::try_from(slots.get()).unwrap_or(u64::MAX);
-    let fill = t3dd_base::noise::whole_of((t3dd_base::noise::real(places) * fraction).ceil());
+    let fill = t3dd_base::noise::whole_rounded_up(t3dd_base::noise::real(places) * fraction);
     usize::try_from(fill).unwrap_or(usize::MAX)
 }
 
@@ -542,10 +552,18 @@ impl Scheduler {
             provider.max_threads(),
         );
         let counts = resolved.counts;
-        let workers = resolve(config.max_participants, topology.units_max())
-            .max(counts.frame + counts.service)
-            .max(1) as usize;
+        // The participants by the rule of the registry: the units, and the frame workers
+        // resolved and the place of the conductor; the combinations judged once the rules are
+        // resolved, as the registry judges them (amendment 26 point 19 (d)).
+        let participants = resolve(
+            config.max_participants,
+            crate::commands::participants_within(topology.units_max(), counts.frame),
+        );
+        super::check::check_resolved(config, counts.frame, participants, topology, None)?;
+        let workers = participants.max(counts.frame + counts.service).max(1) as usize;
         let places = workers + config.attached_participants_max as usize;
+        // The policy of the arenas, read once for the lock of its writers and for its words.
+        let policy = arena_policy(config);
         let account = declare_account("task.arena").map_err(|_| TaskError::AccountsFull)?;
         let arena_initial_bytes = config.arena_initial_bytes.unwrap_or_else(|| {
             usize::try_from(arena_initial_rule(
@@ -572,10 +590,21 @@ impl Scheduler {
                 config.global_queue_slots,
                 places,
                 config.global_queue_rule,
+                crate::commands::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE,
             )),
             pool: TaskPool::new(
-                per_place(config.fixed_task_slots, places, config.fixed_task_rule),
-                per_place(config.boxed_task_slots, places, config.global_queue_rule),
+                per_place(
+                    config.fixed_task_slots,
+                    places,
+                    config.fixed_task_rule,
+                    crate::commands::TaskSettings::FIXED_TASK_SLOTS_RANGE,
+                ),
+                per_place(
+                    config.boxed_task_slots,
+                    places,
+                    config.global_queue_rule,
+                    crate::commands::TaskSettings::BOXED_TASK_SLOTS_RANGE,
+                ),
             ),
             sleep: Sleep::new(places),
             tunables: Tunables {
@@ -643,8 +672,8 @@ impl Scheduler {
             main_participant: AtomicU64::new(0),
             account,
             arena_initial_bytes,
-            arena_policy: Mutex::new(arena_policy(config)),
-            arena_words: super::arena_words::ArenaPolicyWords::new(arena_policy(config)),
+            arena_policy: Mutex::new(policy),
+            arena_words: super::arena_words::ArenaPolicyWords::new(policy),
             worker_rules: config.worker_rules,
             creation: Mutex::new(creation_rules(config)),
             topology: Mutex::new(topology.clone()),
@@ -860,6 +889,18 @@ impl Scheduler {
             shared.threads.occupying(),
             shared.provider.max_threads(),
         );
+        // The combinations judged once the rules are resolved, before anything is applied.
+        let frame = resolved.counts.frame;
+        super::check::check_resolved(
+            config,
+            frame,
+            resolve(
+                config.max_participants,
+                crate::commands::participants_within(topology.units_max(), frame),
+            ),
+            topology,
+            shared.throttle.ratio_measured(),
+        )?;
         // The topology and its plan written together, under their two locks taken in the
         // order of every reader (the plan, then the topology): a worker that reads the
         // topology at the same moment never loses the new one, and a reader of both never
@@ -1007,7 +1048,8 @@ impl Scheduler {
                 .perf_hint_inbox
                 .push(PerfHintMessage::Target(period.0));
             wake_one_after_write(shared, Family::Service, 0);
-        } else if before == 0 && period.0 != 0 {
+        } else if before == 0 && period.0 != 0 && shared.tunables.perf_hint.load(Ordering::Acquire)
+        {
             // The first period known: the session that waited for it opens, with it as its
             // target, at the next rest of its owner.
             shared.perf_hint_switch.store(true, Ordering::Release);
@@ -1452,6 +1494,9 @@ mod tests {
         }
     }
 
+    /// The period of an image the tests give, at 120 Hz.
+    const IMAGE_PERIOD: NanoDuration = NanoDuration(t3dd_base::NS_PER_SECOND / 120);
+
     /// No worker, no probe.
     fn alone() -> SchedulerConfig {
         let mut config = SchedulerConfig::default();
@@ -1479,7 +1524,7 @@ mod tests {
         for family in Family::ALL {
             assert_eq!(spin(family), 0);
         }
-        scheduler.set_target_frame_period(NanoDuration(8_333_333));
+        scheduler.set_target_frame_period(IMAGE_PERIOD);
         assert!(tunables.batch_budget_ns.load(Ordering::Relaxed) > 0);
         assert!(tunables.step_budget_ns.load(Ordering::Relaxed) > 0);
         assert!(spin(Family::Frame) > 0);
@@ -1605,6 +1650,126 @@ mod tests {
         });
     }
 
+    /// Amendment 26 point 19 (a): the arena of an attached thread takes the policy of the
+    /// scheduler when it attaches, and a new one at the entry of its next wait, not before.
+    #[test]
+    fn the_arena_of_an_attached_thread_follows_the_policy() {
+        let mut config = alone();
+        let scheduler = quiet(&config);
+        let Ok(topology) = given_machine(&[("Performance", 1)]) else {
+            panic!("no topology");
+        };
+        let words = &scheduler.shared.arena_words;
+        std::thread::scope(|scope| {
+            let attached = scope.spawn(|| {
+                let Ok(mut me) = scheduler.attach_current_thread(
+                    crate::participant::AttachedRole::Participant("test"),
+                    crate::threads::CoreOccupancy::Sleeping,
+                ) else {
+                    panic!("not attached");
+                };
+                let first = me.arena_sequence();
+                assert_eq!(first, words.sequence());
+                config.arena_retention = ArenaRetention::HighWater;
+                config.arena_high_water_window = NanoDuration(1_000_000_000);
+                assert!(scheduler.apply(&config, &topology).is_ok());
+                let moved = words.sequence();
+                assert_ne!(moved, first);
+                assert_eq!(me.arena_sequence(), first, "not before its next wait");
+                let _ = me.pump(NanoDuration(0));
+                assert_eq!(me.arena_sequence(), moved);
+            });
+            assert!(attached.join().is_ok());
+        });
+    }
+
+    /// Zone 3 N3: an attached thread spins the turns of its scheduler while attached, and the
+    /// declared default once detached.
+    #[test]
+    fn a_detached_thread_spins_the_default_again() {
+        let default = crate::commands::TaskSettings::SPINS_BEFORE_YIELD_DEFAULT;
+        let config = SchedulerConfig {
+            spins_before_yield: default + 1,
+            ..alone()
+        };
+        let scheduler = quiet(&config);
+        std::thread::scope(|scope| {
+            let attached = scope.spawn(|| {
+                let Ok(me) = scheduler.attach_current_thread(
+                    crate::participant::AttachedRole::Participant("test"),
+                    crate::threads::CoreOccupancy::Sleeping,
+                ) else {
+                    panic!("not attached");
+                };
+                assert_eq!(crate::atomics::spins_taken(), default + 1);
+                drop(me);
+                crate::atomics::spins_taken()
+            });
+            assert_eq!(attached.join().ok(), Some(default));
+        });
+    }
+
+    /// Zone 3 F2: the first period known wakes the owner of the session of the performance
+    /// hint only when the hint is on.
+    #[test]
+    fn a_hint_off_wakes_nobody_at_the_first_period() {
+        for on in [false, true] {
+            let config = SchedulerConfig {
+                perf_hint: on,
+                ..alone()
+            };
+            let scheduler = quiet(&config);
+            scheduler.set_target_frame_period(IMAGE_PERIOD);
+            assert_eq!(
+                scheduler.shared.perf_hint_switch.load(Ordering::Acquire),
+                on,
+                "{on}"
+            );
+        }
+    }
+
+    /// Amendment 26 point 19 (c) and zone 2 T1: the places of each reserve follow its places
+    /// per participant, and stop at the most places its setting admits.
+    #[test]
+    fn the_reserves_follow_their_rules_within_their_ranges() {
+        type T = crate::commands::TaskSettings;
+        let per = |per_participant: u32| SchedulerConfig {
+            global_queue_rule: crate::participant::ReserveRule {
+                per_participant,
+                ..alone().global_queue_rule
+            },
+            jobs: crate::job::JobConfig {
+                job_slots_rule: crate::participant::ReserveRule {
+                    per_participant,
+                    ..alone().jobs.job_slots_rule
+                },
+                ..alone().jobs
+            },
+            boxed_task_slots: Count::Set(*T::BOXED_TASK_SLOTS_RANGE.start()),
+            ..alone()
+        };
+        // A thousand per participant: past the least of each.
+        let status = quiet(&per(1_000)).status();
+        let places = status.participant_places;
+        assert_eq!(status.global_queue_slots, places * 1_000);
+        assert_eq!(
+            usize::try_from(status.jobs.stepped_places).ok(),
+            Some(places * 1_000)
+        );
+        // The most per participant on many places: the most places of each setting.
+        let most = crate::commands::TaskGlobalQueueSlotsSettings::PER_PARTICIPANT_RANGE;
+        let wide = SchedulerConfig {
+            max_participants: Count::Set(*T::MAX_PARTICIPANTS_RANGE.end() / 8),
+            ..per(*most.end())
+        };
+        let status = quiet(&wide).status();
+        assert_eq!(
+            u32::try_from(status.global_queue_slots).ok(),
+            Some(*T::GLOBAL_QUEUE_SLOTS_RANGE.end())
+        );
+        assert_eq!(status.jobs.stepped_places, *T::JOB_SLOTS_RANGE.end());
+    }
+
     /// Core amendment 24 point 11: a new policy of the arenas moves the epoch each worker
     /// reads at its rest; the same policy moves nothing.
     #[test]
@@ -1673,5 +1838,9 @@ mod tests {
         assert_eq!(perf_hint_wake_at(slots, 0.5), 32);
         assert_eq!(perf_hint_wake_at(slots, 0.25), 16);
         assert_eq!(perf_hint_wake_at(slots, 1.0), 64);
+        // A product a hair above a whole number gives that number (amendment 26 point 19
+        // (e)): 50 × 0.14 is 7.000000000000001 in reals.
+        let fifty = NonZeroUsize::new(50).unwrap_or(NonZeroUsize::MIN);
+        assert_eq!(perf_hint_wake_at(fifty, 0.14), 7);
     }
 }

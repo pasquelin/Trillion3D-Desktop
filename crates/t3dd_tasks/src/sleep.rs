@@ -35,7 +35,7 @@ pub const SPIN_CLOCK_READ_EVERY_DEFAULT: u64 = 64;
 /// Setting bound (task.spin.clock_read_every): at least one turn between two reads.
 pub const SPIN_CLOCK_READ_EVERY_LEAST: u64 = 1;
 
-/// Setting bound (task.spin.clock_read_every): at most 65 536 turns between two reads.
+/// Setting bound (task.spin.clock_read_every): the most turns between two reads.
 pub const SPIN_CLOCK_READ_EVERY_MOST: u64 = 65_536;
 
 /// The build setting `task.spin.clock_read_every`, read once, at compile time.
@@ -909,6 +909,9 @@ mod calibration_tests {
         let (short, long) = (lasted(shortest), lasted(default));
         assert!(short >= Duration::from_nanos(shortest.0), "{short:?}");
         assert!(long >= Duration::from_nanos(default.0), "{long:?}");
+        // The shortest bound ends the calibration sooner than the default: the setting
+        // changes what it bounds (a margin of the default less the shortest).
+        assert!(short < Duration::from_nanos(default.0), "{short:?}");
         Ok(())
     }
 

@@ -153,7 +153,9 @@ pub(crate) struct SlotState {
     pub(crate) domain: AtomicU32,
     /// The id given to the performance hint (`OsThreadId`).
     pub(crate) os_id: AtomicU64,
-    /// The sequence of the policy of the arenas its arena took last (`arena_words`).
+    /// The sequence of the policy of the arenas its arena took last (`arena_words`): kept for
+    /// the tests only.
+    #[cfg(test)]
     pub(crate) arena_sequence: AtomicU64,
     /// Its place in the list of threads, plus one; 0 when none.
     pub(crate) thread_place: AtomicU64,
@@ -226,6 +228,7 @@ impl ParticipantSlot {
                 running: AtomicU8::new(0),
                 domain: AtomicU32::new(NO_DOMAIN),
                 os_id: AtomicU64::new(0),
+                #[cfg(test)]
                 arena_sequence: AtomicU64::new(0),
                 thread_place: AtomicU64::new(0),
                 rank: AtomicU32::new(0),
@@ -449,7 +452,9 @@ pub(crate) fn real_of(word: &AtomicU64) -> f64 {
     f64::from_bits(word.load(Ordering::Relaxed))
 }
 
-/// `fraction` of `period`, in nanoseconds, rounded down.
+/// `fraction` of `period`, in nanoseconds, rounded down after the tolerance of `whole_of`:
+/// a part of a duration is rounded down on purpose, a nanosecond at most from the nearest
+/// (amendment 26 point 19 (e)).
 pub(crate) fn fraction_of(period: NanoDuration, fraction: f64) -> u64 {
     t3dd_base::noise::whole_of(t3dd_base::noise::real(period.0) * fraction)
 }

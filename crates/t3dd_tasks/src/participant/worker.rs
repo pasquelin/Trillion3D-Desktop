@@ -321,6 +321,8 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // The policy of the scheduler from its start: the one in force when it applied none.
     let (policy, mut arena_sequence) = shared.arena_words.read_whole();
     let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
+    // What a test reads: the sequence its arena took.
+    #[cfg(test)]
     shared.slots[place]
         .state
         .arena_sequence
@@ -398,6 +400,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         {
             arena_sequence = sequence;
             arena.set_policy(policy);
+            #[cfg(test)]
             shared.slots[place]
                 .state
                 .arena_sequence

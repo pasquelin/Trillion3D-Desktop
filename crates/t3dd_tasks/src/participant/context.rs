@@ -307,7 +307,7 @@ mod tests {
             }
         }
         assert_eq!(RUNS.load(Ordering::Acquire), 0);
-        // The global queue full: run here, at once, marked; from inside it, four in its own
+        // The global queue full: run here, at once, marked; from inside it, `LOCAL` in its own
         // queue of each band filled, then every queue full: run on the spot, marked.
         me.spawn_fixed(&FILL_OWN, TaskPayload::default(), Band::Frame)?;
         assert_eq!(RUNS.load(Ordering::Acquire), 1);

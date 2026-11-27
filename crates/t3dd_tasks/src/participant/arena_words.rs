@@ -31,9 +31,11 @@ impl ArenaPolicyWords {
     }
 
     /// The sequence of the policy in force: what a worker compares at its rest, one read.
+    /// `Relaxed`: it only says whether to read again; `read` makes its own read `Acquire` and
+    /// validates the words.
     #[inline]
     pub(crate) fn sequence(&self) -> u64 {
-        self.sequence.load(Ordering::Acquire)
+        self.sequence.load(Ordering::Relaxed)
     }
 
     /// Writes `policy`. One writer at a time: the caller holds the lock of the writers.
@@ -132,7 +134,8 @@ mod tests {
                     read += 1;
                 }
             }
-            assert!(read > 0 || done.load(Ordering::Acquire));
+            // In a hundred thousand writes, the reader wins one read at least.
+            assert!(read > 0);
         });
         let (last, sequence) = words.read_whole();
         assert_eq!(last, first);

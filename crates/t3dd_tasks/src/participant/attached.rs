@@ -113,6 +113,9 @@ pub struct AttachedThread {
     /// them last: read again at the entry of its waits, `pump` and `wait_for`, one atomic
     /// read, and taken when they moved.
     spins: u32,
+    /// The sequence of the policy of the arenas its arena took (`arena_words`): read again
+    /// at the entry of its waits, with its turns, one atomic read.
+    arena_sequence: u64,
     /// Not `Send`: an attached thread stays on its thread. A marker only, no data.
     _thread_bound: PhantomData<Rc<()>>,
 }
@@ -134,7 +137,6 @@ pub(crate) fn attach(
         .tunables
         .spins_before_yield
         .load(core::sync::atomic::Ordering::Relaxed);
-    crate::atomics::take_spins_before_yield(spins);
     let enlisted = shared.threads.enlist(ThreadRecord {
         name: name.to_owned(),
         kind: ThreadKind::Attached(role),
@@ -149,6 +151,9 @@ pub(crate) fn attach(
         refusal: None,
         fallback: None,
     })?;
+    // Taken once the thread is enlisted: refused, it keeps its own turns; detached, it goes
+    // back to the default (`Drop`).
+    crate::atomics::take_spins_before_yield(spins);
     let read_back = match class {
         Some(class) => take_class(shared, enlisted.at, class),
         None => {
@@ -175,6 +180,7 @@ pub(crate) fn attach(
         class,
         bits_left: false,
         spins,
+        arena_sequence: 0,
         _thread_bound: PhantomData,
     };
     let Some(occupant) = occupant else {
@@ -233,7 +239,15 @@ pub(crate) fn attach(
     // Its panics are captured by the switch of this scheduler (amendment 25 point 13).
     crate::diagnostics::capture_for_this_thread(Some(&shared.graphs.tunables.capture_backtrace));
     attached.place = Some(place);
-    attached.arena = Some(WorkerArena::new(shared.account, shared.arena_initial_bytes));
+    // Its arena follows the policy of the scheduler, as a worker's does (amendment 26 point
+    // 19 (a)).
+    let (policy, sequence) = shared.arena_words.read_whole();
+    attached.arena = Some(WorkerArena::with_policy(
+        shared.account,
+        shared.arena_initial_bytes,
+        policy,
+    ));
+    attached.arena_sequence = sequence;
     attached.seeker = Some(Seeker::new(place, occupant));
     Ok(attached)
 }
@@ -256,6 +270,12 @@ impl AttachedThread {
         self.role
     }
 
+    /// The sequence of the policy of the arenas its arena took: what a test reads.
+    #[cfg(test)]
+    pub(crate) fn arena_sequence(&self) -> u64 {
+        self.arena_sequence
+    }
+
     /// Its place of participant, when it runs tasks.
     pub fn id(&self) -> Option<AttachedId> {
         self.place.map(AttachedId)
@@ -273,6 +293,20 @@ impl AttachedThread {
         if spins != self.spins {
             self.spins = spins;
             crate::atomics::take_spins_before_yield(spins);
+        }
+    }
+
+    /// Takes the policy of the arenas again when its sequence moved since its arena took it
+    /// (amendment 26 point 19 (a)): at the entry of a wait, one atomic read, never on a post;
+    /// read without a lock, a write under way leaves it for the next wait.
+    fn refresh_arena(&mut self) {
+        let words = &self.shared.arena_words;
+        if let Some(arena) = self.arena.as_mut()
+            && words.sequence() != self.arena_sequence
+            && let Some((policy, sequence)) = words.read()
+        {
+            self.arena_sequence = sequence;
+            arena.set_policy(policy);
         }
     }
 
@@ -297,6 +331,7 @@ impl AttachedThread {
     pub fn pump(&mut self, budget: NanoDuration) -> PumpReport {
         self.refresh_class();
         self.refresh_spins();
+        self.refresh_arena();
         let shared = &self.shared;
         let (Some(place), Some(arena), Some(seeker)) =
             (self.place, self.arena.as_mut(), self.seeker.as_mut())
@@ -564,6 +599,7 @@ impl AttachedThread {
     fn wait_for(&mut self, awaited: Awaited) -> Result<WaitReport, TaskError> {
         self.refresh_class();
         self.refresh_spins();
+        self.refresh_arena();
         let may_block = self.shared.provider.caller_may_block();
         // The families it was woken in, counted as searching by who woke it: the count is
         // given back once it found work (and the next is woken), or before it sleeps again.
@@ -700,6 +736,11 @@ impl AttachedThread {
 
 impl Drop for AttachedThread {
     fn drop(&mut self) {
+        // No longer attached: its waits spin the declared default again, as the
+        // documentation of `SPINS_BEFORE_YIELD` promises.
+        crate::atomics::take_spins_before_yield(
+            crate::commands::TaskSettings::SPINS_BEFORE_YIELD_DEFAULT,
+        );
         let shared = &self.shared;
         if let Some(place) = self.place {
             // The thread lives on, no longer for this scheduler: its panics are left alone.
