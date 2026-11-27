@@ -246,7 +246,7 @@ fn reader_reads_the_rules_to_their_end() -> Result<(), Box<dyn std::error::Error
         "EcsRules",
         "with_rules",
         "chunk_target",
-        "bounded",
+        "check",
     ] {
         assert!(named(name), "`{name}` not read");
     }

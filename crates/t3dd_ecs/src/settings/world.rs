@@ -16,11 +16,14 @@
 use t3dd_base::{BuildSetting, build_setting};
 use t3dd_reflect::Reflect;
 use t3dd_settings::{
-    CombinationError, FactView, SettingSetDecl, SettingSetValue, SettingValue, Settings,
+    CombinationError, FactView, FieldIndex, KindMismatch, SettingSetDecl, SettingSetValue,
+    SettingValue, Settings,
 };
 
 use crate::deferred::AuthorityCheck;
-use crate::registry::rules::{ENTITY_MAX_MAX, chunk_target_bytes_rule, log_max_bytes_rule};
+use crate::registry::rules::{
+    ENTITY_MAX_MAX, EcsRules, chunk_target_bytes_rule, log_max_bytes_rule,
+};
 
 // ----- the build setting of the walk for references ----------------------------------------
 
@@ -351,15 +354,25 @@ fn log_settings_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError>
 #[settings(domain = "ecs.archetype", group = none)]
 pub struct EcsArchetypeSettings {
     /// The threshold of the fragmentation of the archetypes: the share of the bytes of the
-    /// chunks that hold rows that the rows left empty in their last chunks may take. Past it, at
-    /// the close of a step, the journal says it once (`ecs.archetype_tail_fragmented`), with
-    /// the archetypes that pass it, their types and the type of the key of their groups: the
+    /// chunks that hold rows that the rows left empty in their last chunks may take. Past it,
+    /// and with at least `ecs.archetype.warn_tail_min_bytes` left empty, at the close of a step,
+    /// the journal says it once (`ecs.archetype_tail_fragmented`), in one line: the
     /// fragmentation then costs as much as that share of memory more to walk.
     #[reflect(range(0.05..=1.0), unit = "ratio")]
     #[setting(default = 0.25, machine = none,
               origin = "reasoning: a ratio of memories, a quarter more to walk",
               sources = "project", writer = author)]
     pub warn_tail_fraction: f64,
+
+    /// The fewest bytes left empty in the last chunks of the archetypes for the fragmentation
+    /// to be said: under it, the world holds in the caches of one core of the machines aimed
+    /// at, and its fragmentation costs neither memory that counts nor misses of the cache. 0:
+    /// the share alone judges.
+    #[reflect(range(0..=1_073_741_824), unit = "bytes")]
+    #[setting(default = 1_048_576, machine = none,
+              origin = "reasoning: under a mebibyte of empty rows the world holds in the caches of one core of the machines aimed at, and the share alone would warn any world of a few entities",
+              sources = "project", writer = author)]
+    pub warn_tail_min_bytes: u64,
 }
 
 /// The settings of the domain `ecs.events`: the queues of the events.
@@ -432,6 +445,87 @@ pub struct EcsSettings {
 }
 
 impl EcsSettings {
+    /// The settings `rules` were made of, as far as they say them: what a world reads for a set
+    /// whose copy it does not hold (`World::apply_delta`). The factors of the rules of the
+    /// registry, which the world never reads, take their defaults.
+    pub(crate) fn of_rules(rules: &EcsRules) -> Self {
+        let defaults = Self::default();
+        Self {
+            chunk: EcsChunkSettings {
+                target_bytes: rules.chunk_target(),
+                l1_fraction: rules.chunk_l1_fraction,
+                min_rows: rules.chunk_min_rows,
+                max_rows: rules.chunk_max_rows,
+                spare_per_column: rules.chunk_spare_per_column,
+                unread_l1d_bytes: rules.chunk_unread_l1d_bytes,
+            },
+            entity: EcsEntitySettings {
+                max: rules.entity_max,
+                block_entries: rules.entity_block_entries,
+            },
+            apply: EcsApplySettings {
+                batch_budget_fraction: rules.apply_batch_budget_fraction,
+                world_batch_rows_per_step: rules.world_batch_rows_per_step,
+                world_batch_bytes_per_step: rules.world_batch_bytes_per_step,
+            },
+            log: EcsLogSettings {
+                max_bytes: rules.log_max_bytes,
+                retained_ticks: rules.log_retained_ticks,
+                retained_backlog_factor: rules.log_retained_backlog_factor,
+                ..defaults.log
+            },
+            archetype: EcsArchetypeSettings {
+                warn_tail_fraction: rules.archetype_warn_tail_fraction,
+                warn_tail_min_bytes: rules.archetype_warn_tail_min_bytes,
+            },
+            events: EcsEventsSettings {
+                retention_steps: rules.events_retention_steps,
+            },
+            authority: EcsAuthoritySettings {
+                check: rules.authority_check,
+            },
+            deferred: defaults.deferred,
+        }
+    }
+
+    /// The set of the world `decl` declares, to write; `None` for a set of another domain.
+    fn set_mut(&mut self, decl: &'static SettingSetDecl) -> Option<&mut dyn SettingSetValue> {
+        let is = |own: &'static SettingSetDecl| core::ptr::eq(decl, own);
+        if is(EcsChunkSettings::DECL) {
+            Some(&mut self.chunk)
+        } else if is(EcsEntitySettings::DECL) {
+            Some(&mut self.entity)
+        } else if is(EcsApplySettings::DECL) {
+            Some(&mut self.apply)
+        } else if is(EcsLogSettings::DECL) {
+            Some(&mut self.log)
+        } else if is(EcsArchetypeSettings::DECL) {
+            Some(&mut self.archetype)
+        } else if is(EcsEventsSettings::DECL) {
+            Some(&mut self.events)
+        } else if is(EcsAuthoritySettings::DECL) {
+            Some(&mut self.authority)
+        } else if is(EcsDeferredSettings::DECL) {
+            Some(&mut self.deferred)
+        } else {
+            None
+        }
+    }
+
+    /// Writes the published copy `copy` of a set into its own set here, field by field,
+    /// without allocating: `false` for the copy of a set of another domain.
+    pub(crate) fn take_copy(&mut self, copy: &dyn SettingSetValue) -> Result<bool, KindMismatch> {
+        let decl = copy.decl();
+        let Some(own) = self.set_mut(decl) else {
+            return Ok(false);
+        };
+        for (at, _) in decl.settings.iter().enumerate() {
+            let field = FieldIndex(u16::try_from(at).map_err(|_| KindMismatch)?);
+            own.write(field, &copy.read(field))?;
+        }
+        Ok(true)
+    }
+
     /// The declarations of the sets, in the order of the fields.
     pub const SETS: &'static [&'static SettingSetDecl] = &[
         EcsChunkSettings::DECL,
@@ -447,6 +541,7 @@ impl EcsSettings {
 
 #[cfg(test)]
 mod tests {
+    use core::sync::atomic::Ordering;
     use t3dd_alloc::{TrimReport, TrimScope};
     use t3dd_base::{GIB, HostKind, HostProfile, KIB, MIB, ModuleName, NameKey};
     use t3dd_collections::ContentHash;
@@ -455,12 +550,15 @@ mod tests {
         FilePosition, Lookup, ParsedSettingsFile, SettingRef, SettingsBuilder, SettingsError,
         SettingsRegistry,
     };
+
+    use t3dd_base::NanoDuration;
     use t3dd_tasks::NodeRank;
 
     use super::*;
     use crate::change::{VersionRange, WorldVersion};
     use crate::deferred::SystemId;
     use crate::registry::rules::rows_per_chunk_rule;
+    use crate::registry::rules::{RuleField, RulesApplied};
     use crate::storage::Tail;
     use crate::{
         Component, ComponentDecl, ComponentSet, EcsError, EcsFacts, EcsRules, GroupKey,
@@ -1020,13 +1118,14 @@ mod tests {
         for (id, _) in world.cells.archetypes()?.iter() {
             let own = world.cells.stores.tail_of(id)?;
             counted.used += own.used;
-            counted.empty += own.empty;
+            counted.live += own.live;
         }
         let status = world.status()?;
         assert_eq!(
             (status.chunk_used_bytes, status.tail_empty_bytes),
-            (counted.used, counted.empty)
+            (counted.used, counted.empty())
         );
+        assert_eq!(world.cells.stores.tail_bytes(), counted);
         Ok(counted)
     }
 
@@ -1040,49 +1139,106 @@ mod tests {
         )
     }
 
+    /// The warnings of a world of sparks, at the close of steps: one spark, three steps more,
+    /// its chunk filled, then a second chunk of one row; at the share `fraction` and the floor
+    /// `least`.
+    fn warnings_of(fraction: f64, least: u64) -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+        let mut settings = EcsSettings::default();
+        settings.archetype.warn_tail_fraction = fraction;
+        settings.archetype.warn_tail_min_bytes = least;
+        let mut world = ring_world(&settings)?;
+        let spark = Spark { heat: 1.0 };
+        let rows = rows_of(&settings, size_of::<Spark>());
+        let mut said = Vec::new();
+        // One spark: its chunk nearly empty.
+        world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
+        close_a_step(&mut world)?;
+        said.push(world.status()?.tail_fragmented);
+        // Still past it, step after step: said once.
+        for _ in 0..3 {
+            close_a_step(&mut world)?;
+        }
+        said.push(world.status()?.tail_fragmented);
+        // The chunk filled: no row left empty.
+        for _ in 1..rows {
+            world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
+        }
+        assert_eq!(kept_tails(&world)?.empty(), 0);
+        close_a_step(&mut world)?;
+        said.push(world.status()?.tail_fragmented);
+        // One more: a second chunk, all its rows but one empty, nearly half the bytes.
+        world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
+        let tail = kept_tails(&world)?;
+        let bytes = u64::try_from(size_of::<Spark>())?;
+        assert_eq!(tail.used, 2 * u64::from(rows) * bytes);
+        assert_eq!(tail.empty(), (u64::from(rows) - 1) * bytes);
+        close_a_step(&mut world)?;
+        said.push(world.status()?.tail_fragmented);
+        Ok(said)
+    }
+
     /// `ecs.archetype.warn_tail_fraction` is read (amendment 25 point 3): past it, at the close
     /// of a step, the world says it once, and again only once it fell under it and passed it
-    /// again; the setting alone moves where.
+    /// again; the setting alone moves where. At a floor of 0, the share alone judges.
     #[test]
     fn fragmented_world_warns_once() -> Outcome {
-        let warnings = |fraction: f64| -> Result<Vec<u64>, Box<dyn std::error::Error>> {
-            let mut settings = EcsSettings::default();
-            settings.archetype.warn_tail_fraction = fraction;
-            let mut world = ring_world(&settings)?;
-            let spark = Spark { heat: 1.0 };
-            let rows = rows_of(&settings, size_of::<Spark>());
-            let mut said = Vec::new();
-            // One spark: its chunk nearly empty.
-            world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
-            close_a_step(&mut world)?;
-            said.push(world.status()?.tail_fragmented);
-            // Still past it, step after step: said once.
-            for _ in 0..3 {
-                close_a_step(&mut world)?;
-            }
-            said.push(world.status()?.tail_fragmented);
-            // The chunk filled: no row left empty.
-            for _ in 1..rows {
-                world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
-            }
-            assert_eq!(kept_tails(&world)?.empty, 0);
-            close_a_step(&mut world)?;
-            said.push(world.status()?.tail_fragmented);
-            // One more: a second chunk, all its rows but one empty, nearly half the bytes.
-            world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?;
-            let tail = kept_tails(&world)?;
-            assert_eq!(tail.used, 2 * u64::from(rows) * 4);
-            assert_eq!(tail.empty, (u64::from(rows) - 1) * 4);
-            close_a_step(&mut world)?;
-            said.push(world.status()?.tail_fragmented);
-            Ok(said)
-        };
-        assert_eq!(
-            warnings(EcsArchetypeSettings::WARN_TAIL_FRACTION_DEFAULT)?,
-            [1, 1, 1, 2]
-        );
+        let fraction = EcsArchetypeSettings::WARN_TAIL_FRACTION_DEFAULT;
+        assert_eq!(warnings_of(fraction, 0)?, [1, 1, 1, 2]);
         // At one half, the second chunk does not pass it.
-        assert_eq!(warnings(0.5)?, [1, 1, 1, 1]);
+        assert_eq!(warnings_of(0.5, 0)?, [1, 1, 1, 1]);
+        Ok(())
+    }
+
+    /// `ecs.archetype.warn_tail_min_bytes` is read (amendment 25 point 31 (g)): a world of a few
+    /// entities, its chunks nearly empty but their empty rows under a mebibyte, says nothing.
+    #[test]
+    fn a_small_world_does_not_warn() -> Outcome {
+        let fraction = EcsArchetypeSettings::WARN_TAIL_FRACTION_DEFAULT;
+        let least = EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_DEFAULT;
+        assert_eq!(warnings_of(fraction, least)?, [0, 0, 0, 0]);
+        Ok(())
+    }
+
+    /// A world whose rows left empty pass the floor and the share, the warning said at the close
+    /// of a step, without allocating: the thread that closes the steps has its ring of the
+    /// journal, as a host gives its threads (amendment 25 point 31 (j)).
+    #[test]
+    fn a_crossing_allocates_nothing() -> Outcome {
+        t3dd_journal::register_current_thread()?;
+        let mut settings = EcsSettings::default();
+        // Out of reach first, so that the steps that warm up say nothing.
+        settings.archetype.warn_tail_min_bytes =
+            *EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_RANGE.end();
+        let mut world = ring_world(&settings)?;
+        let spark = Spark { heat: 1.0 };
+        let row = size_of::<Spark>() + size_of::<Ring>();
+        let left = u64::from(rows_of(&settings, row) - 1) * u64::try_from(row)?;
+        // One row in a chunk of its own per group: enough groups to pass the default floor.
+        let groups = EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_DEFAULT / left + 1;
+        for at in 0..groups {
+            world.create_now(&mut ReflectedValues(&[
+                (Spark::DECL, &spark),
+                (
+                    Ring::DECL,
+                    &Ring {
+                        at: u32::try_from(at)?,
+                    },
+                ),
+            ]))?;
+        }
+        for _ in 0..3 {
+            close_a_step(&mut world)?;
+        }
+        assert_eq!(world.status()?.tail_fragmented, 0);
+        settings.archetype.warn_tail_min_bytes = EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_DEFAULT;
+        world.apply_rules(&EcsRules::from_settings(&settings, facts()))?;
+        assert!(kept_tails(&world)?.empty() >= settings.archetype.warn_tail_min_bytes);
+        let mut closed = Ok(());
+        let allocations =
+            allocation_counter::measure(|| closed = close_a_step(&mut world)).count_total;
+        closed?;
+        assert_eq!(world.status()?.tail_fragmented, 1);
+        assert_eq!(allocations, 0);
         Ok(())
     }
 
@@ -1108,7 +1264,7 @@ mod tests {
             kept_tails(&world)?,
             Tail {
                 used: 3 * rows * bytes,
-                empty: 3 * (rows - 1) * bytes,
+                live: 3 * bytes,
             }
         );
         // A row that moves from an archetype to another, then back.
@@ -1144,7 +1300,7 @@ mod tests {
             kept_tails(&world)?,
             Tail {
                 used: rows * bytes,
-                empty: (rows - 1) * bytes,
+                live: bytes,
             }
         );
         Ok(())
@@ -1196,6 +1352,195 @@ mod tests {
         settings.chunk.spare_per_column = 4;
         let four_kept = bytes_kept_by_trim(&settings)?;
         assert!(four_kept > none_kept, "{four_kept} > {none_kept}");
+        Ok(())
+    }
+
+    /// The bytes a world made of `made` still holds after a trim, its 1 024 sparks made then
+    /// destroyed, once `running` was applied to it while it ran.
+    fn kept_once_applied(made: &EcsSettings, running: &EcsSettings) -> Result<u64, EcsError> {
+        let mut world = world_of(made)?;
+        world.apply_rules(&EcsRules::from_settings(running, facts()))?;
+        let spark = Spark { heat: 1.0 };
+        let mut sparks = Vec::new();
+        for _ in 0..1024 {
+            sparks.push(world.create_now(&mut ReflectedValues(&[(Spark::DECL, &spark)]))?);
+        }
+        for entity in sparks {
+            world.destroy_now(entity)?;
+        }
+        world.trim(TrimScope::All, &mut TrimReport::new())?;
+        Ok(world.status()?.resident_bytes)
+    }
+
+    /// The rows per chunk of the archetype of the sparks of `world`, made if it is not.
+    fn spark_rows(world: &mut World) -> Result<u32, EcsError> {
+        let made =
+            world.create_now(&mut ReflectedValues(&[(Spark::DECL, &Spark { heat: 1.0 })]))?;
+        let archetype = world.place(made)?.archetype;
+        let rows = world.cells.archetypes()?.get(archetype)?.rows_per_chunk();
+        world.destroy_now(made)?;
+        Ok(rows)
+    }
+
+    /// A world that runs takes its rules when they change, each at the moment its declaration
+    /// says (docs/design/ecs.md amendment 25 points 2 and 31): at once, at the next step, for
+    /// the archetypes made from then on, or kept waiting for a new world or for its graph
+    /// released; and a refusal leaves it whole.
+    #[test]
+    fn world_rules_change_while_running() -> Outcome {
+        let made = EcsSettings::default();
+        let mut world = world_of(&made)?;
+        let before = *world.rules();
+        let rows_before = spark_rows(&mut world)?;
+        let mut running = made.clone();
+        running.chunk.target_bytes *= 4;
+        running.chunk.spare_per_column = 4;
+        running.apply.batch_budget_fraction = 0.5;
+        running.apply.world_batch_rows_per_step = 64;
+        running.log.max_bytes *= 2;
+        running.log.retained_ticks = Some(100);
+        running.archetype.warn_tail_fraction = 0.5;
+        running.archetype.warn_tail_min_bytes = 0;
+        running.entity.max = *EcsEntitySettings::MAX_RANGE.start();
+        running.events.retention_steps = 4;
+        running.authority.check = AuthorityCheck::Remote;
+        let applied = world.apply_rules(&EcsRules::from_settings(&running, facts()))?;
+        // At once: the reserve of the columns (read in parallel by the nodes of `trim`), the
+        // budget of a batch of a service, the log and its window, the threshold, the mode (no
+        // graph is bound).
+        let rules = *world.rules();
+        assert_eq!(world.cells.spare_per_column.load(Ordering::Relaxed), 4);
+        assert_eq!(rules.apply_batch_budget_fraction, 0.5);
+        assert_eq!(rules.log_max_bytes, running.log.max_bytes);
+        assert_eq!(world.log_window, 100);
+        assert_eq!(rules.archetype_warn_tail_fraction, 0.5);
+        assert_eq!(rules.archetype_warn_tail_min_bytes, 0);
+        assert_eq!(world.authority_check(), AuthorityCheck::Remote);
+        assert!(applied.now.contains(RuleField::AuthorityCheck));
+        assert!(applied.now.contains(RuleField::ChunkSparePerColumn));
+        // At the next step: the bounds of the batches of the game.
+        assert!(applied.next_step.contains(RuleField::WorldBatchRowsPerStep));
+        assert_eq!(
+            rules.world_batch_rows_per_step,
+            before.world_batch_rows_per_step
+        );
+        assert!(
+            world
+                .status()?
+                .rules_waiting
+                .contains(RuleField::WorldBatchRowsPerStep)
+        );
+        close_a_step(&mut world)?;
+        assert_eq!(world.rules().world_batch_rows_per_step, 64);
+        // For the archetypes made from now on: the sparks keep their chunks; a new archetype
+        // takes the new size.
+        assert!(applied.new_archetypes.contains(RuleField::ChunkTargetBytes));
+        assert_eq!(spark_rows(&mut world)?, rows_before);
+        assert_eq!(
+            world.status()?.chunk_target_bytes,
+            running.chunk.target_bytes
+        );
+        // Kept waiting for a new world, said so.
+        for field in [RuleField::EntityMax, RuleField::EventsRetentionSteps] {
+            assert!(applied.at_reload.contains(field), "{field:?}");
+            assert!(world.status()?.rules_waiting.contains(field), "{field:?}");
+        }
+        assert_eq!(world.rules().entity_max, before.entity_max);
+        assert_eq!(
+            world.rules().events_retention_steps,
+            before.events_retention_steps
+        );
+        // A refusal leaves the world whole.
+        let mut wrong = EcsRules::from_settings(&running, facts());
+        wrong.chunk_min_rows = 0;
+        let whole = *world.rules();
+        assert!(matches!(
+            world.apply_rules(&wrong),
+            Err(EcsError::RulesOutOfRange {
+                setting: "ecs.chunk.min_rows",
+                ..
+            })
+        ));
+        assert_eq!(*world.rules(), whole);
+        // The reserve of the columns, taken while the world ran, moves what a trim keeps.
+        let mut fewer = made.clone();
+        fewer.chunk.target_bytes = 4 * KIB_32;
+        fewer.chunk.spare_per_column = 0;
+        let mut more = fewer.clone();
+        more.chunk.spare_per_column = 4;
+        assert!(kept_once_applied(&fewer, &more)? > kept_once_applied(&fewer, &fewer)?);
+        Ok(())
+    }
+
+    /// A mode of authority given while a graph is bound waits, said so; the other rules are
+    /// taken; the world takes the mode at the next call made when no graph is bound
+    /// (amendment 25 point 31 (c)).
+    #[test]
+    fn a_mode_given_while_bound_waits() -> Outcome {
+        let made = EcsSettings::default();
+        let mut world = world_of(&made)?;
+        let mut running = made.clone();
+        running.authority.check = AuthorityCheck::Remote;
+        running.chunk.spare_per_column = 3;
+        let rules = EcsRules::from_settings(&running, facts());
+        let share = world.storage_binding()?.share();
+        let applied = world.apply_rules(&rules)?;
+        assert!(applied.at_graph_reload.contains(RuleField::AuthorityCheck));
+        assert_eq!(world.authority_check(), AuthorityCheck::Off);
+        assert!(
+            world
+                .status()?
+                .rules_waiting
+                .contains(RuleField::AuthorityCheck)
+        );
+        assert_eq!(world.rules().chunk_spare_per_column, 3);
+        drop(share);
+        let applied = world.apply_rules(&rules)?;
+        assert!(applied.now.contains(RuleField::AuthorityCheck));
+        assert_eq!(world.authority_check(), AuthorityCheck::Remote);
+        assert!(world.status()?.rules_waiting.is_empty());
+        Ok(())
+    }
+
+    /// Applying rules to a world that runs allocates nothing (amendment 25 point 2).
+    #[test]
+    fn rules_applied_allocate_nothing() -> Outcome {
+        let made = EcsSettings::default();
+        let mut world = world_of(&made)?;
+        let mut running = made.clone();
+        running.chunk.spare_per_column = 2;
+        running.log.retained_ticks = Some(64);
+        let rules = EcsRules::from_settings(&running, facts());
+        let mut applied = Ok(RulesApplied::default());
+        let allocations =
+            allocation_counter::measure(|| applied = world.apply_rules(&rules)).count_total;
+        assert!(applied?.now.contains(RuleField::ChunkSparePerColumn));
+        let steps = allocation_counter::measure(|| _ = world.apply_step_facts(NanoDuration(1), 4))
+            .count_total;
+        assert_eq!((allocations, steps), (0, 0));
+        Ok(())
+    }
+
+    /// A new rate of the track moves the budget of the batches of a service and the window
+    /// `auto` of the log (amendment 25 point 2, `frame.md` amendment 11).
+    #[test]
+    fn step_rate_change_moves_service_budget() -> Outcome {
+        let mut world = world_of(&EcsSettings::default())?;
+        let before = *world.rules();
+        assert_eq!(
+            world.log_window,
+            before.facts.max_backlog_ticks * before.log_retained_backlog_factor
+        );
+        let half = before.facts.step_nanos / 2;
+        let backlog = before.facts.max_backlog_ticks * 2;
+        let applied = world.apply_step_facts(NanoDuration(half), backlog);
+        assert!(applied.now.contains(RuleField::Facts));
+        assert_eq!(world.rules().facts.step_nanos, half);
+        assert_eq!(
+            world.log_window,
+            backlog * before.log_retained_backlog_factor
+        );
+        assert_eq!(world.rules().facts.max_backlog_ticks, backlog);
         Ok(())
     }
 }

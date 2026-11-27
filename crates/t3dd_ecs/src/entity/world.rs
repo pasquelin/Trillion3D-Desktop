@@ -15,12 +15,12 @@
 use core::any::Any;
 use core::mem;
 use core::ops::Deref;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
 use t3dd_alloc::{CacheAligned, TrimReport, TrimScope, declare_account};
-use t3dd_base::{HasErrorCode, StableId};
+use t3dd_base::{HasErrorCode, NanoDuration, StableId};
 use t3dd_collections::{BitSet, ContentHash, ContentHasher};
 use t3dd_reflect::{Reflect, Reflected, value_as};
 use t3dd_tasks::BindError;
@@ -48,7 +48,7 @@ use crate::registry::archetype::{Archetype, ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{BundleValue, Component, ComponentDecl, OnTargetDestroyed, Storage};
 use crate::registry::error::{BorrowNow, EcsError, codes};
 use crate::registry::frozen::FrozenTypes;
-use crate::registry::rules::EcsRules;
+use crate::registry::rules::{EcsRules, RuleField, RuleFields, RulesApplied};
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::resource::{NodeResources, ResourceCells, SettingsCopies, first_draw_key};
 use crate::storage::{
@@ -110,7 +110,13 @@ pub(crate) type PairCell = AtomicRefCell<Box<dyn PairColumn>>;
 pub(crate) struct WorldCells {
     pub(crate) id: WorldId,
     pub(crate) types: FrozenTypes,
-    pub(crate) rules: EcsRules,
+    /// `ecs.chunk.spare_per_column`, the one rule a share reads in parallel (the nodes of the
+    /// step `trim`), written at the boundary by `World::apply_rules`, read relaxed once per
+    /// share: the rules themselves live in the world (docs/design/ecs.md amendment 25 point
+    /// 31 (a)).
+    pub(crate) spare_per_column: AtomicU32,
+    /// `memory.returns_to_system`, the one fact a share reads in parallel, as above.
+    pub(crate) returns_to_system: AtomicBool,
     pub(crate) stores: Stores,
     pub(crate) keyed: Box<[Option<KeyedCell>]>,
     pub(crate) pairs: Box<[Option<PairCell>]>,
@@ -220,6 +226,18 @@ impl WorldCells {
 /// worlds of a process share nothing.
 pub struct World {
     pub(crate) cells: Arc<WorldCells>,
+    /// The rules the world runs with: judged, rewritten in place by `apply_rules` at the
+    /// boundary, out of the storage it shares with the nodes bound to it; every reader on the
+    /// side of the world reads them here (the node of plan, the creation batches).
+    pub(crate) rules: EcsRules,
+    /// The rules last given: what waits for the reload of the world, for a graph released or
+    /// for the next step stays in them until it is taken (`World::status`).
+    pub(crate) given: EcsRules,
+    /// The steps the structure log keeps: the window of the rules applied, the value written
+    /// or the rule `auto` on the backlog of the track (`EcsRules::log_window`).
+    pub(crate) log_window: u32,
+    /// Whether the bounds of the batches of the game given wait for the next step.
+    batch_bounds_waiting: bool,
     observers: Vec<Box<dyn StructureObserver>>,
     /// The versions of the step open, if one is: shares are refused inside one.
     pub(crate) step: Option<VersionRange>,
@@ -338,9 +356,13 @@ pub struct WorldStatus {
     /// The bytes of the columns of the chunks that hold rows (`chunk_used_bytes`).
     pub chunk_used_bytes: u64,
     /// The times the rows left empty in the last chunks passed
-    /// `ecs.archetype.warn_tail_fraction` of the chunks that hold rows, upward, at the close of
-    /// a step, each said once in the journal (`ecs.archetype_tail_fragmented`).
+    /// `ecs.archetype.warn_tail_fraction` of the chunks that hold rows and
+    /// `ecs.archetype.warn_tail_min_bytes`, upward, at the close of a step, each said once in
+    /// the journal (`ecs.archetype_tail_fragmented`).
     pub tail_fragmented: u64,
+    /// The fields of the rules given that wait: for a new world, for a graph released (the
+    /// mode of authority), or for the next step.
+    pub rules_waiting: RuleFields,
 }
 
 /// A value of the world read through the reflection, borrowed while it lives. Its store is
@@ -381,8 +403,9 @@ impl World {
     }
 
     /// A world of the identity reserved `id`, consumed: a world whose graphs were compiled
-    /// before it was made, in the mode of authority of `rules` (`ecs.authority.check`). Every
-    /// value of `rules` is held within the bounds of its setting.
+    /// before it was made, in the mode of authority of `rules` (`ecs.authority.check`).
+    /// `ecs.rules_out_of_range` for rules a value of which is out of the range of its setting
+    /// (`EcsRules::check`): nothing is brought back within its bounds.
     pub fn with_reserved_id(
         id: ReservedWorldId,
         types: &FrozenTypes,
@@ -396,12 +419,8 @@ impl World {
         } else {
             "the size ecs.chunk.target_bytes gives"
         };
-        let rules = rules.bounded();
-        // The ring of the journal of this thread, made off the frame: the close of a step run
-        // here (a tool, a host, a system run alone) that says the fragmentation of the
-        // archetypes then allocates nothing; a worker of the scheduler has its own from its
-        // creation. A thread that cannot have one writes no record, as the journal says.
-        let _ = t3dd_journal::register_current_thread();
+        rules.check()?;
+        let rules = *rules;
         if !rules.chunk_rule_read_the_cache() {
             t3dd_journal::journal!(
                 warn,
@@ -455,7 +474,8 @@ impl World {
         let cells = WorldCells {
             id: id.0,
             types: types.clone(),
-            rules,
+            spare_per_column: AtomicU32::new(rules.chunk_spare_per_column),
+            returns_to_system: AtomicBool::new(rules.facts.returns_to_system),
             stores,
             keyed: keyed.into_boxed_slice(),
             pairs: pairs.into_boxed_slice(),
@@ -476,7 +496,7 @@ impl World {
             hasher_slots: AtomicRefCell::new(Vec::new()),
             log: AtomicRefCell::new(StructureLog::new(
                 log_account,
-                rules.log_retained_ticks,
+                rules.log_window(),
                 rules.log_max_bytes,
             )),
             log_gaps: AtomicU64::new(0),
@@ -494,6 +514,10 @@ impl World {
         };
         let mut world = Self {
             cells: Arc::new(cells),
+            rules,
+            given: rules,
+            log_window: rules.log_window(),
+            batch_bounds_waiting: false,
             observers: Vec::new(),
             step: None,
             version: 0,
@@ -533,9 +557,9 @@ impl World {
         &self.cells.types
     }
 
-    /// The values the world was made with, within their bounds.
+    /// The rules the world runs with: those it was made with, then what `apply_rules` took.
     pub fn rules(&self) -> &EcsRules {
-        &self.cells.rules
+        &self.rules
     }
 
     /// The key of the type named `stable_name` (or by a former name); `ModuleAbsent` with the
@@ -554,10 +578,7 @@ impl World {
     pub(crate) fn notify(&mut self, records: &[StructureRecord], from: AppliedFrom) {
         // Out of a step, the bound of the log holds record by record: a world that never steps
         // keeps a bounded log.
-        let bound = self
-            .step
-            .is_none()
-            .then_some(self.cells.rules.log_max_bytes);
+        let bound = self.step.is_none().then_some(self.rules.log_max_bytes);
         match self.cells.log.exclusive() {
             Ok(mut log) => log.append(self.version, records, bound),
             // Read elsewhere: never inside an exclusive node, but said to the readers as a gap
@@ -636,6 +657,7 @@ impl World {
             seen.clear();
             staged.clear();
             let mut stage = StageValues {
+                rules: &self.rules,
                 cells,
                 change: &mut change,
                 graph: &mut archetypes,
@@ -802,9 +824,15 @@ impl World {
                     change.touch(&[key]);
                     !replaced
                 }
-                Storage::Dense => {
-                    insert_dense(cells, &mut change, entity, location, key, decl, source)?
-                }
+                Storage::Dense => insert_dense(
+                    cells,
+                    &self.rules,
+                    &mut change,
+                    entity,
+                    location,
+                    key,
+                    source,
+                )?,
             };
             if let Some(id) = identity {
                 if let Some(previous) = previous_identity {
@@ -852,7 +880,9 @@ impl World {
                     }
                     change.touch(&[key]);
                 }
-                Storage::Dense => remove_dense(cells, &mut change, entity, location, key)?,
+                Storage::Dense => {
+                    remove_dense(cells, &self.rules, &mut change, entity, location, key)?
+                }
             }
             if let Some(previous) = previous_identity {
                 cells.index_mut()?.remove(previous, entity);
@@ -1215,8 +1245,15 @@ impl World {
         // reserves the chunks once. The record each row writes when it is created: one reserve.
         let mut log = cells.log.exclusive()?;
         let promised = log.promised();
-        log.reserve(records, cells.rules.log_max_bytes)?;
-        let chunks = reserve_chunks(cells, self.version, keys, rows, group.unwrap_or(0));
+        log.reserve(records, self.rules.log_max_bytes)?;
+        let chunks = reserve_chunks(
+            cells,
+            &self.rules,
+            self.version,
+            keys,
+            rows,
+            group.unwrap_or(0),
+        );
         // The chunks refused: the promise of the log is given back, so that a loader that tries
         // again never promises the same records twice.
         if chunks.is_err() {
@@ -1232,7 +1269,7 @@ impl World {
     /// reserve is kept and only what passes the memory budget is given back, never the room
     /// kept between two calls: giving more would return nothing.
     pub fn trim(&mut self, scope: TrimScope, report: &mut TrimReport) -> Result<(), EcsError> {
-        let facts = self.cells.rules.facts;
+        let facts = self.rules.facts;
         let resident = self.resident_bytes();
         // What may be given back: everything where memory returns, only the bytes past the
         // budget where it never does.
@@ -1244,8 +1281,12 @@ impl World {
         let mut given_back = 0_u64;
         let mut log_given_back = 0_u64;
         if scope.covers_pools() && limit > 0 {
-            given_back =
-                given_back.saturating_add(trim_stores(&self.cells, self.version, &mut limit)?);
+            given_back = given_back.saturating_add(trim_stores(
+                &self.cells,
+                self.rules.chunk_spare_per_column,
+                self.version,
+                &mut limit,
+            )?);
         }
         // The room kept between two calls goes back only where memory returns: the last
         // thing given, under what is left of the limit (all of it there).
@@ -1332,6 +1373,89 @@ impl World {
             .saturating_add(self.apply.held())
     }
 
+    /// A new version of the world's own settings, at the boundary (step 1c, no node running):
+    /// judged first by the function that judges those of `World::new` (`EcsRules::check`,
+    /// `ecs.rules_out_of_range`), the world left whole on a refusal; then each field taken at
+    /// the moment its declaration says (docs/design/ecs.md amendment 25 points 2 and 31):
+    /// at once (the reserve of the columns, the budget of a batch of a service, the log and
+    /// its window, the threshold of the fragmentation, the facts); at the next step (the bounds
+    /// of the batches of the game); for the archetypes made from now on (the size of their
+    /// chunks); kept and said pending until a new world (the table of the entities, the
+    /// queues of the events); and the mode of authority, taken now when no graph is bound to
+    /// the world, else kept and said pending (`RulesApplied::at_graph_reload`, `world.status`)
+    /// until a call made when none is. Recopied in place: nothing allocated.
+    pub fn apply_rules(&mut self, rules: &EcsRules) -> Result<RulesApplied, EcsError> {
+        rules.check()?;
+        // The mode the world is in: set at once too (`set_authority_check`).
+        self.rules.authority_check = self.hooks.authority;
+        let mut applied = RulesApplied::between(&self.rules, rules);
+        let mut taken = *rules;
+        // Until a new world: the table of the entities and the rings of the events are made
+        // with it.
+        taken.entity_max = self.rules.entity_max;
+        taken.entity_block_entries = self.rules.entity_block_entries;
+        taken.events_retention_steps = self.rules.events_retention_steps;
+        // At the next step: a batch of the game is cut at the same steps everywhere.
+        taken.world_batch_rows_per_step = self.rules.world_batch_rows_per_step;
+        taken.world_batch_bytes_per_step = self.rules.world_batch_bytes_per_step;
+        self.batch_bounds_waiting = !applied.next_step.is_empty();
+        // The mode of authority, while a graph is bound, waits: the graph was built for the
+        // mode it binds with.
+        if self.graph_bound() {
+            taken.authority_check = self.rules.authority_check;
+        } else if applied.at_graph_reload.contains(RuleField::AuthorityCheck) {
+            self.hooks.authority = rules.authority_check;
+            applied.at_graph_reload = applied.at_graph_reload.without(RuleField::AuthorityCheck);
+            applied.now = applied.now.with(RuleField::AuthorityCheck);
+        }
+        self.given = *rules;
+        self.take_rules(taken);
+        Ok(applied)
+    }
+
+    /// The step period and the backlog the track now runs at (its rate changed at the
+    /// service lot): the budget of the batches of a service and the window `auto` of the log
+    /// follow at once. Nothing allocated.
+    pub fn apply_step_facts(&mut self, step: NanoDuration, max_backlog_ticks: u32) -> RulesApplied {
+        let mut rules = self.rules;
+        rules.facts.step_nanos = step.0;
+        rules.facts.max_backlog_ticks = max_backlog_ticks;
+        let applied = RulesApplied::between(&self.rules, &rules);
+        self.given.facts = rules.facts;
+        self.take_rules(rules);
+        applied
+    }
+
+    /// The rules `rules` become the world's: the window of its log, and the two values a
+    /// share reads in parallel, written here, at the boundary.
+    fn take_rules(&mut self, rules: EcsRules) {
+        self.rules = rules;
+        self.log_window = rules.log_window();
+        self.cells
+            .spare_per_column
+            .store(rules.chunk_spare_per_column, Ordering::Relaxed);
+        self.cells
+            .returns_to_system
+            .store(rules.facts.returns_to_system, Ordering::Relaxed);
+    }
+
+    /// The bounds of the batches of the game given while the world ran, taken when a step
+    /// opens.
+    pub(crate) fn take_batch_bounds(&mut self) {
+        if self.batch_bounds_waiting {
+            self.rules.world_batch_rows_per_step = self.given.world_batch_rows_per_step;
+            self.rules.world_batch_bytes_per_step = self.given.world_batch_bytes_per_step;
+            self.batch_bounds_waiting = false;
+        }
+    }
+
+    /// Whether a graph is bound to the world: a node holds a share of its storage, or a
+    /// binding lives.
+    pub(crate) fn graph_bound(&self) -> bool {
+        self.cells.shares.load(Ordering::Acquire) > 0
+            || self.cells.bindings.load(Ordering::Acquire) > 0
+    }
+
     /// What `world.status` shows of the world.
     pub fn status(&self) -> Result<WorldStatus, EcsError> {
         let cells: &WorldCells = &self.cells;
@@ -1360,8 +1484,8 @@ impl World {
             archetypes: u32::try_from(archetypes.len()).unwrap_or(u32::MAX),
             chunks,
             resident_bytes: self.resident_bytes(),
-            chunk_target_bytes: cells.rules.chunk_target(),
-            chunk_rule_read_the_cache: cells.rules.chunk_rule_read_the_cache(),
+            chunk_target_bytes: self.rules.chunk_target(),
+            chunk_rule_read_the_cache: self.rules.chunk_rule_read_the_cache(),
             identities: u64::try_from(cells.index()?.len()).unwrap_or(u64::MAX),
             identities_refused: self
                 .identities_refused
@@ -1380,9 +1504,17 @@ impl World {
             oversized_groups: self.batch_counters.oversized_groups,
             world_batch_over_budget: self.batch_counters.over_budget,
             events_lost: cells.events.lost(),
-            tail_empty_bytes: tail.empty,
+            tail_empty_bytes: tail.empty(),
             chunk_used_bytes: tail.used,
             tail_fragmented: self.tail_fragmented_warnings,
+            rules_waiting: RulesApplied::between(
+                &EcsRules {
+                    authority_check: self.hooks.authority,
+                    ..self.rules
+                },
+                &self.given,
+            )
+            .fields(),
         })
     }
 }
@@ -1594,6 +1726,7 @@ fn identity_in(
 /// storage when it is new.
 pub(crate) fn step_archetype(
     cells: &WorldCells,
+    rules: &EcsRules,
     change: &mut Change<'_>,
     graph: &mut ArchetypeGraph,
     from: ArchetypeId,
@@ -1603,7 +1736,7 @@ pub(crate) fn step_archetype(
     // A new archetype is made only once its columns are held, with the type stepped (a type
     // removed is in the row that moves, not in the new archetype): a refusal leaves neither
     // an archetype in the graph nor a column in a store.
-    let (to, created) = graph.step(from, key, add, &cells.types, &cells.rules, &mut |keys| {
+    let (to, created) = graph.step(from, key, add, &cells.types, rules, &mut |keys| {
         change.hold(keys)?;
         change.hold(&[key])
     })?;
@@ -1649,13 +1782,14 @@ fn group_for(
 /// dropped on a refusal. Returns whether the type was added.
 fn insert_dense(
     cells: &WorldCells,
+    rules: &EcsRules,
     change: &mut Change<'_>,
     entity: EntityHandle,
     location: Location,
     key: ComponentKey,
-    decl: &ComponentDecl,
     source: BundleValue<'_>,
 ) -> Result<bool, EcsError> {
+    let decl = cells.types.decl(key)?;
     let mut graph = cells.archetypes_mut()?;
     let has_store = change.has_store(key);
     let had = graph.get(location.archetype)?.has(key);
@@ -1673,7 +1807,7 @@ fn insert_dense(
         had,
         staged: has_store.then_some(key),
     };
-    let placed = place_dense(cells, change, &mut graph, &insertion);
+    let placed = place_dense(cells, rules, change, &mut graph, &insertion);
     if placed.is_err() && has_store {
         // The value waits no more: dropped with the refusal.
         change.unstage(key)?;
@@ -1696,6 +1830,7 @@ struct Insertion<'a> {
 /// The second half of `insert_dense`, the value staged when the type has a column.
 fn place_dense(
     cells: &WorldCells,
+    rules: &EcsRules,
     change: &mut Change<'_>,
     graph: &mut ArchetypeGraph,
     insertion: &Insertion<'_>,
@@ -1729,7 +1864,7 @@ fn place_dense(
         change.assign_staged(key, location.archetype, location.row)?;
         return Ok(false);
     }
-    let to = step_archetype(cells, change, graph, location.archetype, key, true)?;
+    let to = step_archetype(cells, rules, change, graph, location.archetype, key, true)?;
     let group = group_for(cells, change, graph, to, Some(location), staged)?;
     let target = Target { to, group, staged };
     move_entity(cells, change, graph, entity, location, target)?;
@@ -1760,6 +1895,7 @@ struct Target {
 /// Removes the dense type `key` from `entity`: the entity moves to the archetype without it.
 fn remove_dense(
     cells: &WorldCells,
+    rules: &EcsRules,
     change: &mut Change<'_>,
     entity: EntityHandle,
     location: Location,
@@ -1770,7 +1906,15 @@ fn remove_dense(
         return Err(EcsError::NoComponent);
     }
     change.hold(graph.get(location.archetype)?.columns())?;
-    let to = step_archetype(cells, change, &mut graph, location.archetype, key, false)?;
+    let to = step_archetype(
+        cells,
+        rules,
+        change,
+        &mut graph,
+        location.archetype,
+        key,
+        false,
+    )?;
     let group = group_for(cells, change, &graph, to, Some(location), None)?;
     let target = Target {
         to,
@@ -1852,6 +1996,7 @@ struct Walked {
 /// waits (`staged`); the archetype found, the group value and the stable identity read.
 struct StageValues<'a, 's> {
     cells: &'a WorldCells,
+    rules: &'a EcsRules,
     change: &'a mut Change<'s>,
     graph: &'a mut ArchetypeGraph,
     seen: &'a mut BitSet,
@@ -1893,6 +2038,7 @@ impl StageValues<'_, '_> {
                 }
                 self.walked.archetype = step_archetype(
                     cells,
+                    self.rules,
                     self.change,
                     self.graph,
                     self.walked.archetype,
@@ -1998,6 +2144,7 @@ fn capacity_bytes(capacity: usize, size: usize) -> u64 {
 /// room for `rows` rows in its group `group`, in whole chunks kept in reserve.
 fn reserve_chunks(
     cells: &WorldCells,
+    rules: &EcsRules,
     version: u64,
     keys: &[ComponentKey],
     rows: u32,
@@ -2007,7 +2154,15 @@ fn reserve_chunks(
     let mut archetypes = cells.archetypes_mut()?;
     let mut archetype = EMPTY_ARCHETYPE;
     for &key in keys {
-        archetype = step_archetype(cells, &mut change, &mut archetypes, archetype, key, true)?;
+        archetype = step_archetype(
+            cells,
+            rules,
+            &mut change,
+            &mut archetypes,
+            archetype,
+            key,
+            true,
+        )?;
     }
     let columns = archetypes.get(archetype)?.columns();
     change.reserve(archetype, columns, rows, group)
@@ -2016,10 +2171,15 @@ fn reserve_chunks(
 /// Gives back the spare chunks past the reserve of each column, the empty pages and spare
 /// room of the keyed stores and of the links, and the spare room of the index, until `limit`
 /// bytes are given back (lowered by what is given); returns the bytes given back.
-fn trim_stores(cells: &WorldCells, version: u64, limit: &mut u64) -> Result<u64, EcsError> {
+fn trim_stores(
+    cells: &WorldCells,
+    spare_per_column: u32,
+    version: u64,
+    limit: &mut u64,
+) -> Result<u64, EcsError> {
     let mut change = cells.stores.begin_change(version)?;
     let archetypes = cells.archetypes()?;
-    let mut given_back = change.trim(&archetypes, cells.rules.chunk_spare_per_column, limit)?;
+    let mut given_back = change.trim(&archetypes, spare_per_column, limit)?;
     for keyed in cells.keyed.iter().flatten() {
         if *limit == 0 {
             return Ok(given_back);

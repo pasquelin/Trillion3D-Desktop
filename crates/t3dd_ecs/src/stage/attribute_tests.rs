@@ -112,7 +112,7 @@ fn rules() -> EcsRules {
         max_backlog_ticks: 16,
         step_nanos: 8_333_333,
     });
-    rules.chunk_target_bytes = Some(1024);
+    rules.chunk_target_bytes = Some(rules.facts.page_bytes);
     rules.chunk_min_rows = 1;
     rules
 }

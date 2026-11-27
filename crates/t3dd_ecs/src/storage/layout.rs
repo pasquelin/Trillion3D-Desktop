@@ -39,15 +39,23 @@ pub(super) enum SlotTaken {
     Chunk(u32),
 }
 
-/// The bytes of the chunks of an archetype that hold rows, and those of their rows left empty
-/// (docs/design/ecs.md amendment 25 point 3).
+/// The bytes of the columns of the chunks that hold rows, and those of the rows they hold
+/// (docs/design/ecs.md amendment 25 points 3 and 31 (i)): the rows left empty in the last
+/// chunks are their difference.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) struct Tail {
-    /// The bytes of the columns of the chunks that hold rows.
+    /// The bytes of the columns of the chunks that hold rows, without those kept in reserve.
     pub(crate) used: u64,
-    /// The bytes of the rows of those chunks left empty: the room past the rows of the last
-    /// chunk of each group, the one chunk of a group that is partial.
-    pub(crate) empty: u64,
+    /// The bytes of the columns of the rows living in them.
+    pub(crate) live: u64,
+}
+
+impl Tail {
+    /// The bytes of the rows left empty: the room past the rows of the last chunk of each
+    /// group, the one chunk of a group that is partial.
+    pub(crate) const fn empty(&self) -> u64 {
+        self.used.saturating_sub(self.live)
+    }
 }
 
 /// The layout of the rows of one archetype.
@@ -330,7 +338,12 @@ impl ArchetypeLayout {
 
     /// Frees `row`, `last` (its `last_of_group`, read before the columns did the same) taking
     /// its place: returns that move, if a row moved.
-    pub(super) fn free(&mut self, row: Row, last: Row) -> Result<Option<RowMove>, EcsError> {
+    /// Returns too whether a chunk went to the reserve with it.
+    pub(super) fn free(
+        &mut self,
+        row: Row,
+        last: Row,
+    ) -> Result<(Option<RowMove>, bool), EcsError> {
         let rank = self.group_rank_of(row)?;
         let shift = self.shift;
         let hole = row.place(shift);
@@ -380,7 +393,7 @@ impl ArchetypeLayout {
                 self.chunk_sums.add(rank, false);
             }
         }
-        Ok(moved)
+        Ok((moved, chunk_freed))
     }
 
     /// Makes the partial sums of rows and of chunks again from the groups, when a group comes
@@ -484,16 +497,22 @@ impl ArchetypeLayout {
         self.used_chunks
     }
 
-    /// The bytes of its chunks that hold rows and of their rows left empty, from the counts
-    /// kept up to date (the chunks used and the rows), without a walk: only the last chunk of
-    /// a group is partial, so the rows left empty are those of the chunks used past the rows.
+    /// The bytes of a row in its columns.
+    pub(super) fn row_bytes(&self) -> u64 {
+        self.row_bytes
+    }
+
+    /// The bytes of a chunk in its columns.
+    pub(super) fn chunk_bytes(&self) -> u64 {
+        self.row_bytes << self.shift
+    }
+
+    /// The bytes of its chunks that hold rows and of the rows they hold, from the counts kept
+    /// up to date, without a walk: what a reader of each archetype asks for, at its demand.
     pub(super) fn tail(&self) -> Tail {
-        let rows = u64::from(self.used_chunks) << self.shift;
         Tail {
-            used: rows.saturating_mul(self.row_bytes),
-            empty: rows
-                .saturating_sub(u64::from(self.len))
-                .saturating_mul(self.row_bytes),
+            used: u64::from(self.used_chunks).saturating_mul(self.chunk_bytes()),
+            live: u64::from(self.len).saturating_mul(self.row_bytes),
         }
     }
 

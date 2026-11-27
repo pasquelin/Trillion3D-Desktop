@@ -37,6 +37,7 @@ use crate::identity::{Authority, Predicted, StableIdentity};
 use crate::registry::archetype::{ArchetypeGraph, EMPTY_ARCHETYPE};
 use crate::registry::decl::{BundleValue, OnTargetDestroyed, Storage};
 use crate::registry::error::EcsError;
+use crate::registry::rules::EcsRules;
 use crate::registry::{ArchetypeId, ComponentKey};
 use crate::storage::{Change, ReplaySource, SinkParts, StoreOp, ValueAt};
 
@@ -326,6 +327,8 @@ impl ReplaySource for LaneSource<'_> {
 /// The plan of one application, with everything it holds.
 struct Planner<'a> {
     cells: &'a WorldCells,
+    /// The rules of the world: what the archetypes the plan makes are made with.
+    rules: &'a EcsRules,
     change: Change<'a>,
     graph: AtomicRefMut<'a, ArchetypeGraph>,
     entities: AtomicRefMut<'a, EntityTable>,
@@ -355,6 +358,7 @@ impl World {
         let step_start = self.step.map(|step| step.start.0);
         let World {
             cells,
+            rules,
             apply,
             hooks,
             ..
@@ -386,6 +390,7 @@ impl World {
         let check = hooks.record_check.is_some();
         let mut planner = Planner {
             cells,
+            rules,
             change: cells.stores.begin_change(version)?,
             graph: cells.archetypes_mut()?,
             entities: cells.entities_mut()?,
@@ -1264,6 +1269,7 @@ impl Planner<'_> {
             if decl.in_archetype() {
                 let to = step_archetype(
                     cells,
+                    self.rules,
                     &mut self.change,
                     &mut self.graph,
                     archetype,
@@ -1509,6 +1515,7 @@ impl Planner<'_> {
         }
         let to = step_archetype(
             cells,
+            self.rules,
             &mut self.change,
             &mut self.graph,
             location.archetype,
@@ -1567,6 +1574,7 @@ impl Planner<'_> {
         }
         let to = step_archetype(
             cells,
+            self.rules,
             &mut self.change,
             &mut self.graph,
             location.archetype,
@@ -2264,6 +2272,7 @@ impl Planner<'_> {
         }
         let to = step_archetype(
             self.cells,
+            self.rules,
             &mut self.change,
             &mut self.graph,
             archetype,

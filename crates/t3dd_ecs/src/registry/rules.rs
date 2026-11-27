@@ -8,7 +8,10 @@
 
 use core::ops::RangeInclusive;
 
+use t3dd_settings::SettingRef;
+
 use crate::deferred::AuthorityCheck;
+use crate::registry::error::{BoundValue, EcsError};
 use crate::settings::{
     EcsApplySettings, EcsArchetypeSettings, EcsChunkSettings, EcsEntitySettings, EcsEventsSettings,
     EcsLogSettings, EcsSettings,
@@ -78,16 +81,15 @@ pub struct EcsRules {
     pub world_batch_bytes_per_step: u64,
     /// `ecs.log.max_bytes`.
     pub log_max_bytes: u64,
-    /// `ecs.log.retained_ticks`: the steps the log keeps, the value written or the rule
-    /// `auto` applied on the backlog of the facts.
-    pub log_retained_ticks: u32,
     /// `ecs.log.retained_ticks` as written; `None`: the rule `auto`, which the world applies
-    /// again on the facts of its step.
-    pub log_retained_ticks_written: Option<u32>,
+    /// on the facts of its step (`log_window`). The window applied is a state of the world.
+    pub log_retained_ticks: Option<u32>,
     /// `ecs.log.retained_backlog_factor`: the factor of the rule `auto` of the steps kept.
     pub log_retained_backlog_factor: u32,
     /// `ecs.archetype.warn_tail_fraction`.
     pub archetype_warn_tail_fraction: f64,
+    /// `ecs.archetype.warn_tail_min_bytes`: the fewest bytes left empty that warn.
+    pub archetype_warn_tail_min_bytes: u64,
     /// `ecs.events.retention_steps`.
     pub events_retention_steps: u32,
     /// `ecs.authority.check`: the mode of authority the world is made in.
@@ -100,7 +102,8 @@ impl EcsRules {
     /// The values of `values`, the settings of the world as the registry resolved them, the
     /// value of a rule of the machine like an author's (docs/design/ecs.md amendment 25 point
     /// 20). The facts are kept for the world (its page, its step, its memory) and give the
-    /// rule `auto` of the steps the log keeps when `ecs.log.retained_ticks` is empty.
+    /// rule `auto` of the steps the log keeps when `ecs.log.retained_ticks` is empty
+    /// (`log_window`).
     pub fn from_settings(values: &EcsSettings, facts: EcsFacts) -> Self {
         let EcsSettings {
             chunk,
@@ -125,12 +128,10 @@ impl EcsRules {
             world_batch_rows_per_step: apply.world_batch_rows_per_step,
             world_batch_bytes_per_step: apply.world_batch_bytes_per_step,
             log_max_bytes: log.max_bytes,
-            log_retained_ticks: log.retained_ticks.unwrap_or_else(|| {
-                log_retained_ticks_rule(facts.max_backlog_ticks, log.retained_backlog_factor)
-            }),
-            log_retained_ticks_written: log.retained_ticks,
+            log_retained_ticks: log.retained_ticks,
             log_retained_backlog_factor: log.retained_backlog_factor,
             archetype_warn_tail_fraction: archetype.warn_tail_fraction,
+            archetype_warn_tail_min_bytes: archetype.warn_tail_min_bytes,
             events_retention_steps: events.retention_steps,
             authority_check: authority.check,
             facts,
@@ -163,8 +164,19 @@ impl EcsRules {
         self.facts.l1d_bytes.is_some()
     }
 
+    /// The steps the structure log keeps: the value written, or the rule `auto` on the backlog
+    /// of the facts (`ecs.log.retained_backlog_factor` times `frame.sim.max_backlog_ticks`).
+    pub fn log_window(&self) -> u32 {
+        self.log_retained_ticks.unwrap_or_else(|| {
+            log_retained_ticks_rule(
+                self.facts.max_backlog_ticks,
+                self.log_retained_backlog_factor,
+            )
+        })
+    }
+
     /// The target size of a chunk: the value set, or the rule on `chunk_l1_fraction` and the
-    /// first-level cache read, never under the page read. Within its bounds once `bounded`.
+    /// first-level cache read, never under the page read.
     pub fn chunk_target(&self) -> u32 {
         self.chunk_target_bytes.unwrap_or_else(|| {
             chunk_target_bytes_rule(
@@ -176,84 +188,156 @@ impl EcsRules {
         })
     }
 
-    /// The values held within the bounds of each setting, read from its declaration, the
-    /// target size of a chunk derived when it is not set: what a world is made with, so that a
-    /// value written out of its bounds never reaches the storage. A fraction that is not a
-    /// number takes its default. The page bounds the rule only: a size given under the page
-    /// read, within the bounds of its setting, is taken as it is (a chunk smaller than a page
-    /// costs room only, docs/design/ecs.md amendment 25 point 26 (d)).
-    pub fn bounded(mut self) -> Self {
-        self.chunk_l1_fraction = bounded_real(
+    /// Judges the rules by the declarations of their settings (docs/design/ecs.md amendment
+    /// 25 point 21 (a), `reglages.md` amendment 19 point 14): the first value out of the range
+    /// its setting declares is refused with that range (`ecs.rules_out_of_range`), a real that
+    /// is not a number too, and so is a least count of rows above the most (REG-6). What a
+    /// world is made with and what `World::apply_rules` takes: never brought back within its
+    /// bounds in silence. A target size of a chunk under the page read, within its range, is
+    /// taken as it is.
+    pub fn check(&self) -> Result<(), EcsError> {
+        if let Some(target) = self.chunk_target_bytes {
+            narrow(
+                EcsChunkSettings::TARGET_BYTES,
+                target,
+                &EcsChunkSettings::TARGET_BYTES_RANGE,
+            )?;
+        }
+        real(
+            EcsChunkSettings::L1_FRACTION,
             self.chunk_l1_fraction,
             &EcsChunkSettings::L1_FRACTION_RANGE,
-            EcsChunkSettings::L1_FRACTION_DEFAULT,
-        );
-        self.chunk_unread_l1d_bytes = within(
-            self.chunk_unread_l1d_bytes,
-            &EcsChunkSettings::UNREAD_L1D_BYTES_RANGE,
-        );
-        self.chunk_target_bytes = Some(within(
-            self.chunk_target(),
-            &EcsChunkSettings::TARGET_BYTES_RANGE,
-        ));
-        self.chunk_min_rows = within(self.chunk_min_rows, &EcsChunkSettings::MIN_ROWS_RANGE);
-        self.chunk_max_rows = within(self.chunk_max_rows, &EcsChunkSettings::MAX_ROWS_RANGE);
-        self.chunk_spare_per_column = within(
+        )?;
+        narrow(
+            EcsChunkSettings::MIN_ROWS,
+            self.chunk_min_rows,
+            &EcsChunkSettings::MIN_ROWS_RANGE,
+        )?;
+        narrow(
+            EcsChunkSettings::MAX_ROWS,
+            self.chunk_max_rows,
+            &EcsChunkSettings::MAX_ROWS_RANGE,
+        )?;
+        // The fewest rows stay at or under the most: refused with the range that leaves them.
+        narrow(
+            EcsChunkSettings::MIN_ROWS,
+            self.chunk_min_rows,
+            &(*EcsChunkSettings::MIN_ROWS_RANGE.start()..=self.chunk_max_rows),
+        )?;
+        narrow(
+            EcsChunkSettings::SPARE_PER_COLUMN,
             self.chunk_spare_per_column,
             &EcsChunkSettings::SPARE_PER_COLUMN_RANGE,
-        );
-        self.entity_max = within(self.entity_max, &EcsEntitySettings::MAX_RANGE);
-        self.entity_block_entries = within(
+        )?;
+        narrow(
+            EcsChunkSettings::UNREAD_L1D_BYTES,
+            self.chunk_unread_l1d_bytes,
+            &EcsChunkSettings::UNREAD_L1D_BYTES_RANGE,
+        )?;
+        narrow(
+            EcsEntitySettings::MAX,
+            self.entity_max,
+            &EcsEntitySettings::MAX_RANGE,
+        )?;
+        narrow(
+            EcsEntitySettings::BLOCK_ENTRIES,
             self.entity_block_entries,
             &EcsEntitySettings::BLOCK_ENTRIES_RANGE,
-        );
-        self.apply_batch_budget_fraction = bounded_real(
+        )?;
+        real(
+            EcsApplySettings::BATCH_BUDGET_FRACTION,
             self.apply_batch_budget_fraction,
             &EcsApplySettings::BATCH_BUDGET_FRACTION_RANGE,
-            EcsApplySettings::BATCH_BUDGET_FRACTION_DEFAULT,
-        );
-        self.world_batch_rows_per_step = within(
+        )?;
+        narrow(
+            EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP,
             self.world_batch_rows_per_step,
             &EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP_RANGE,
-        );
-        self.world_batch_bytes_per_step = within(
+        )?;
+        whole(
+            EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP,
             self.world_batch_bytes_per_step,
             &EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP_RANGE,
-        );
-        self.log_max_bytes = within(self.log_max_bytes, &EcsLogSettings::MAX_BYTES_RANGE);
-        self.log_retained_ticks = within(
-            self.log_retained_ticks,
-            &EcsLogSettings::RETAINED_TICKS_RANGE,
-        );
-        self.log_retained_backlog_factor = within(
+        )?;
+        whole(
+            EcsLogSettings::MAX_BYTES,
+            self.log_max_bytes,
+            &EcsLogSettings::MAX_BYTES_RANGE,
+        )?;
+        if let Some(ticks) = self.log_retained_ticks {
+            narrow(
+                EcsLogSettings::RETAINED_TICKS,
+                ticks,
+                &EcsLogSettings::RETAINED_TICKS_RANGE,
+            )?;
+        }
+        narrow(
+            EcsLogSettings::RETAINED_BACKLOG_FACTOR,
             self.log_retained_backlog_factor,
             &EcsLogSettings::RETAINED_BACKLOG_FACTOR_RANGE,
-        );
-        self.archetype_warn_tail_fraction = bounded_real(
+        )?;
+        real(
+            EcsArchetypeSettings::WARN_TAIL_FRACTION,
             self.archetype_warn_tail_fraction,
             &EcsArchetypeSettings::WARN_TAIL_FRACTION_RANGE,
-            EcsArchetypeSettings::WARN_TAIL_FRACTION_DEFAULT,
-        );
-        self.events_retention_steps = within(
+        )?;
+        whole(
+            EcsArchetypeSettings::WARN_TAIL_MIN_BYTES,
+            self.archetype_warn_tail_min_bytes,
+            &EcsArchetypeSettings::WARN_TAIL_MIN_BYTES_RANGE,
+        )?;
+        narrow(
+            EcsEventsSettings::RETENTION_STEPS,
             self.events_retention_steps,
             &EcsEventsSettings::RETENTION_STEPS_RANGE,
-        );
-        self
+        )
     }
 }
 
-/// `value` within the bounds `range` declares.
+/// The name of `setting`, as its declaration gives it.
+fn name_of(setting: SettingRef) -> &'static str {
+    setting.decl().map_or(setting.set.domain, |decl| decl.name)
+}
+
+/// Refuses a whole `value` of `setting` out of `range`, with that range.
+fn whole(setting: SettingRef, value: u64, range: &RangeInclusive<u64>) -> Result<(), EcsError> {
+    if range.contains(&value) {
+        Ok(())
+    } else {
+        Err(EcsError::RulesOutOfRange {
+            setting: name_of(setting),
+            min: BoundValue(t3dd_base::noise::real(*range.start())),
+            max: BoundValue(t3dd_base::noise::real(*range.end())),
+        })
+    }
+}
+
+/// `whole`, for a setting of 32 bits.
+fn narrow(setting: SettingRef, value: u32, range: &RangeInclusive<u32>) -> Result<(), EcsError> {
+    whole(
+        setting,
+        u64::from(value),
+        &(u64::from(*range.start())..=u64::from(*range.end())),
+    )
+}
+
+/// Refuses a real `value` of `setting` out of `range`, or that is not a number, with that range.
+fn real(setting: SettingRef, value: f64, range: &RangeInclusive<f64>) -> Result<(), EcsError> {
+    if range.contains(&value) {
+        Ok(())
+    } else {
+        Err(EcsError::RulesOutOfRange {
+            setting: name_of(setting),
+            min: BoundValue(*range.start()),
+            max: BoundValue(*range.end()),
+        })
+    }
+}
+
+/// `value` within the bounds `range` declares: the rule `auto` of the steps the log keeps is
+/// defined so.
 fn within<T: Ord + Copy>(value: T, range: &RangeInclusive<T>) -> T {
     value.clamp(*range.start(), *range.end())
-}
-
-/// `value` within the bounds `range` declares; `default` when it is not a number.
-fn bounded_real(value: f64, range: &RangeInclusive<f64>, default: f64) -> f64 {
-    if value.is_nan() {
-        default
-    } else {
-        value.clamp(*range.start(), *range.end())
-    }
 }
 
 /// `ecs.chunk.target_bytes`: the greatest power of two at or below `l1_fraction` × the
@@ -367,14 +451,14 @@ pub enum RuleField {
     WorldBatchBytesPerStep,
     /// `ecs.log.max_bytes`.
     LogMaxBytes,
-    /// `ecs.log.retained_ticks`, the steps kept.
-    LogRetainedTicks,
     /// `ecs.log.retained_ticks` as written, or the rule `auto`.
-    LogRetainedTicksWritten,
+    LogRetainedTicks,
     /// `ecs.log.retained_backlog_factor`.
     LogRetainedBacklogFactor,
     /// `ecs.archetype.warn_tail_fraction`.
     ArchetypeWarnTailFraction,
+    /// `ecs.archetype.warn_tail_min_bytes`.
+    ArchetypeWarnTailMinBytes,
     /// `ecs.events.retention_steps`.
     EventsRetentionSteps,
     /// `ecs.authority.check`.
@@ -392,9 +476,11 @@ enum Moment {
     NextStep,
     /// For the archetypes created after it.
     NewArchetypes,
-    /// At the reload of the world, a new world, or of the graph of its steps (`ecs.authority.check`):
-    /// kept and said pending until then.
+    /// At the reload of the world, a new world: kept and said pending until then.
     AtReload,
+    /// At the reload of the graph of its steps (`ecs.authority.check`): kept and said pending
+    /// while a graph is bound, taken as soon as none is.
+    AtGraphReload,
 }
 
 impl RuleField {
@@ -413,9 +499,9 @@ impl RuleField {
         Self::WorldBatchBytesPerStep,
         Self::LogMaxBytes,
         Self::LogRetainedTicks,
-        Self::LogRetainedTicksWritten,
         Self::LogRetainedBacklogFactor,
         Self::ArchetypeWarnTailFraction,
+        Self::ArchetypeWarnTailMinBytes,
         Self::EventsRetentionSteps,
         Self::AuthorityCheck,
         Self::Facts,
@@ -433,9 +519,9 @@ impl RuleField {
             | Self::ApplyBatchBudgetFraction
             | Self::LogMaxBytes
             | Self::LogRetainedTicks
-            | Self::LogRetainedTicksWritten
             | Self::LogRetainedBacklogFactor
             | Self::ArchetypeWarnTailFraction
+            | Self::ArchetypeWarnTailMinBytes
             | Self::Facts => Moment::Now,
             Self::WorldBatchRowsPerStep | Self::WorldBatchBytesPerStep => Moment::NextStep,
             Self::ChunkTargetBytes
@@ -443,12 +529,11 @@ impl RuleField {
             | Self::ChunkMinRows
             | Self::ChunkMaxRows
             | Self::ChunkUnreadL1dBytes => Moment::NewArchetypes,
-            // The mode of authority is taken when the graph of the steps is prepared again: the
-            // systems of the authority leave or enter it.
-            Self::EntityMax
-            | Self::EntityBlockEntries
-            | Self::EventsRetentionSteps
-            | Self::AuthorityCheck => Moment::AtReload,
+            Self::EntityMax | Self::EntityBlockEntries | Self::EventsRetentionSteps => {
+                Moment::AtReload
+            }
+            // Taken when no graph is bound: the systems of the authority leave or enter it.
+            Self::AuthorityCheck => Moment::AtGraphReload,
         }
     }
 
@@ -476,9 +561,6 @@ impl RuleField {
             }
             Self::LogMaxBytes => old.log_max_bytes != new.log_max_bytes,
             Self::LogRetainedTicks => old.log_retained_ticks != new.log_retained_ticks,
-            Self::LogRetainedTicksWritten => {
-                old.log_retained_ticks_written != new.log_retained_ticks_written
-            }
             Self::LogRetainedBacklogFactor => {
                 old.log_retained_backlog_factor != new.log_retained_backlog_factor
             }
@@ -486,6 +568,9 @@ impl RuleField {
                 old.archetype_warn_tail_fraction,
                 new.archetype_warn_tail_fraction,
             ),
+            Self::ArchetypeWarnTailMinBytes => {
+                old.archetype_warn_tail_min_bytes != new.archetype_warn_tail_min_bytes
+            }
             Self::EventsRetentionSteps => old.events_retention_steps != new.events_retention_steps,
             Self::AuthorityCheck => old.authority_check != new.authority_check,
             Self::Facts => old.facts != new.facts,
@@ -505,6 +590,12 @@ impl RuleFields {
     #[must_use]
     pub const fn with(self, field: RuleField) -> Self {
         Self(self.0 | field.bit())
+    }
+
+    /// These fields but `field`.
+    #[must_use]
+    pub const fn without(self, field: RuleField) -> Self {
+        Self(self.0 & !field.bit())
     }
 
     /// Whether `field` is among these.
@@ -531,6 +622,9 @@ pub struct RulesApplied {
     pub new_archetypes: RuleFields,
     /// The fields kept and said pending until the world is reloaded.
     pub at_reload: RuleFields,
+    /// The fields kept and said pending while a graph is bound, taken as soon as none is: the
+    /// mode of authority (docs/design/ecs.md amendment 25 point 31 (c)).
+    pub at_graph_reload: RuleFields,
 }
 
 impl RulesApplied {
@@ -546,6 +640,7 @@ impl RulesApplied {
                 Moment::NextStep => &mut applied.next_step,
                 Moment::NewArchetypes => &mut applied.new_archetypes,
                 Moment::AtReload => &mut applied.at_reload,
+                Moment::AtGraphReload => &mut applied.at_graph_reload,
             };
             *moment = moment.with(field);
         }
@@ -558,6 +653,23 @@ impl RulesApplied {
             && self.next_step.is_empty()
             && self.new_archetypes.is_empty()
             && self.at_reload.is_empty()
+            && self.at_graph_reload.is_empty()
+    }
+
+    /// Every field these say, whatever its moment.
+    pub const fn fields(&self) -> RuleFields {
+        RuleFields(
+            self.now.0
+                | self.next_step.0
+                | self.new_archetypes.0
+                | self.at_reload.0
+                | self.at_graph_reload.0,
+        )
+    }
+
+    /// What waits among these: for the reload of the world, or for a graph released.
+    pub const fn waiting(&self) -> RuleFields {
+        RuleFields(self.at_reload.0 | self.at_graph_reload.0)
     }
 }
 
@@ -565,7 +677,7 @@ impl RulesApplied {
 mod tests {
     use t3dd_base::{GIB, MIB};
 
-    use t3dd_settings::{SettingRef, TakesEffect};
+    use t3dd_settings::{ReloadTarget, TakesEffect};
 
     use super::*;
     use crate::settings::{EcsAuthoritySettings, EcsDeferredSettings};
@@ -673,8 +785,16 @@ mod tests {
         assert_eq!(ENTITY_MAX_MAX, 4_294_901_759);
         assert_eq!(*EcsEntitySettings::MAX_RANGE.end(), ENTITY_MAX_MAX);
         let mut rules = EcsRules::with_rules(unread_cache_facts());
+        rules.entity_max = ENTITY_MAX_MAX;
+        assert_eq!(rules.check(), Ok(()));
         rules.entity_max = u32::MAX;
-        assert_eq!(rules.bounded().entity_max, 4_294_901_759);
+        assert!(matches!(
+            rules.check(),
+            Err(EcsError::RulesOutOfRange {
+                setting: "ecs.entity.max",
+                ..
+            })
+        ));
     }
 
     /// A machine whose cache is not read, of pages of 16 KiB.
@@ -707,9 +827,11 @@ mod tests {
         assert_eq!(rules.world_batch_rows_per_step, 16_384);
         assert_eq!(rules.world_batch_bytes_per_step, 2 * MIB);
         assert_eq!(rules.log_max_bytes, 16 * MIB);
-        assert_eq!(rules.log_retained_ticks, 32);
+        assert_eq!(rules.log_retained_ticks, None);
+        assert_eq!(rules.log_window(), 32);
         assert_eq!(rules.log_retained_backlog_factor, 2);
         assert_eq!(rules.archetype_warn_tail_fraction, 0.25);
+        assert_eq!(rules.archetype_warn_tail_min_bytes, MIB);
         assert_eq!(rules.events_retention_steps, 2);
         assert_eq!(rules.authority_check, AuthorityCheck::Off);
         assert_eq!(EcsChunkSettings::UNREAD_L1D_BYTES_DEFAULT, 32 * KIB);
@@ -747,36 +869,94 @@ mod tests {
         assert_eq!(EcsArchetypeSettings::WARN_TAIL_FRACTION_RANGE, 0.05..=1.0);
     }
 
+    /// Every value out of the range of its setting is refused with that range, never brought
+    /// back within it; a least count of rows above the most too (amendment 25 point 21 (a)).
     #[test]
-    fn bounded_keeps_every_value_in_its_bounds() {
-        let mut rules = EcsRules::with_rules(unread_cache_facts());
-        assert!(!rules.chunk_rule_read_the_cache());
-        rules.chunk_target_bytes = Some(1);
-        rules.entity_max = 3;
-        rules.chunk_min_rows = 0;
-        rules.chunk_l1_fraction = 100.0;
-        rules.apply_batch_budget_fraction = f64::NAN;
-        rules.world_batch_rows_per_step = 0;
-        rules.world_batch_bytes_per_step = u64::MAX;
-        rules.log_max_bytes = 0;
-        rules.log_retained_ticks = 1;
-        rules.archetype_warn_tail_fraction = 0.0;
-        rules.events_retention_steps = 99;
-        let bounded = rules.bounded();
-        assert_eq!(
-            bounded.chunk_target_bytes,
-            Some(*EcsChunkSettings::TARGET_BYTES_RANGE.start())
-        );
-        assert_eq!(bounded.entity_max, 1024);
-        assert_eq!(bounded.chunk_min_rows, 1);
-        assert_eq!(bounded.chunk_l1_fraction, 4.0);
-        assert_eq!(bounded.apply_batch_budget_fraction, 0.125);
-        assert_eq!(bounded.world_batch_rows_per_step, 1);
-        assert_eq!(bounded.world_batch_bytes_per_step, 1 << 30);
-        assert_eq!(bounded.log_max_bytes, 1 << 20);
-        assert_eq!(bounded.log_retained_ticks, 2);
-        assert_eq!(bounded.archetype_warn_tail_fraction, 0.05);
-        assert_eq!(bounded.events_retention_steps, 16);
+    fn rules_out_of_their_range_are_refused() {
+        let base = EcsRules::with_rules(unread_cache_facts());
+        assert!(!base.chunk_rule_read_the_cache());
+        assert_eq!(base.check(), Ok(()));
+        let refused = |change: fn(&mut EcsRules)| {
+            let mut rules = base;
+            change(&mut rules);
+            match rules.check() {
+                Err(EcsError::RulesOutOfRange { setting, min, max }) => {
+                    Some((setting, min.0, max.0))
+                }
+                _ => None,
+            }
+        };
+        let page = f64::from(*EcsChunkSettings::TARGET_BYTES_RANGE.start());
+        /// A change of the rules, and the setting and range of its refusal.
+        type Case = (fn(&mut EcsRules), (&'static str, f64, f64));
+        let cases: [Case; 12] = [
+            (
+                |r| r.chunk_target_bytes = Some(1),
+                ("ecs.chunk.target_bytes", page, f64::from(1024 * KIB)),
+            ),
+            (
+                |r| r.entity_max = 3,
+                ("ecs.entity.max", 1024.0, 4_294_901_759.0),
+            ),
+            (
+                |r| r.chunk_min_rows = 0,
+                ("ecs.chunk.min_rows", 1.0, 65_536.0),
+            ),
+            (
+                |r| r.chunk_l1_fraction = 100.0,
+                ("ecs.chunk.l1_fraction", 0.125, 4.0),
+            ),
+            (
+                |r| r.apply_batch_budget_fraction = f64::NAN,
+                ("ecs.apply.batch_budget_fraction", 0.01, 1.0),
+            ),
+            (
+                |r| r.world_batch_rows_per_step = 0,
+                ("ecs.apply.world_batch_rows_per_step", 1.0, 1_048_576.0),
+            ),
+            (
+                |r| r.world_batch_bytes_per_step = u64::MAX,
+                (
+                    "ecs.apply.world_batch_bytes_per_step",
+                    4096.0,
+                    1_073_741_824.0,
+                ),
+            ),
+            (
+                |r| r.log_max_bytes = 0,
+                ("ecs.log.max_bytes", 1_048_576.0, 4_294_967_296.0),
+            ),
+            (
+                |r| r.log_retained_ticks = Some(1),
+                ("ecs.log.retained_ticks", 2.0, 65_536.0),
+            ),
+            (
+                |r| r.archetype_warn_tail_fraction = 0.0,
+                ("ecs.archetype.warn_tail_fraction", 0.05, 1.0),
+            ),
+            (
+                |r| r.events_retention_steps = 99,
+                ("ecs.events.retention_steps", 1.0, 16.0),
+            ),
+            // The fewest rows above the most: refused with the range the most leaves them.
+            (
+                |r| {
+                    r.chunk_min_rows = 4096;
+                    r.chunk_max_rows = 1024;
+                },
+                ("ecs.chunk.min_rows", 1.0, 1024.0),
+            ),
+        ];
+        for (change, expected) in cases {
+            assert_eq!(refused(change), Some(expected), "{expected:?}");
+        }
+        // The bounds themselves are taken, and a size under the page read within its range.
+        let mut edges = base;
+        edges.chunk_target_bytes = Some(*EcsChunkSettings::TARGET_BYTES_RANGE.start());
+        edges.chunk_min_rows = edges.chunk_max_rows;
+        edges.log_retained_ticks = Some(*EcsLogSettings::RETAINED_TICKS_RANGE.end());
+        edges.archetype_warn_tail_min_bytes = 0;
+        assert_eq!(edges.check(), Ok(()));
     }
 
     #[test]
@@ -789,26 +969,26 @@ mod tests {
         let mut rules = EcsRules::with_rules(facts);
         // The default is not set: derived at one half of the cache.
         assert_eq!(rules.chunk_target_bytes, None);
-        assert_eq!(rules.bounded().chunk_target_bytes, Some(64 * KIB));
+        assert_eq!(rules.chunk_target(), 64 * KIB);
         // A quarter of the cache: a smaller chunk, with no value set.
         rules.chunk_l1_fraction = 0.25;
-        assert_eq!(rules.bounded().chunk_target_bytes, Some(32 * KIB));
+        assert_eq!(rules.chunk_target(), 32 * KIB);
         // A value set wins over the fraction.
         rules.chunk_target_bytes = Some(8 * KIB);
-        assert_eq!(rules.bounded().chunk_target_bytes, Some(8 * KIB));
+        assert_eq!(rules.chunk_target(), 8 * KIB);
         // Under the page read (16 KiB), within its bounds: taken as it is, never raised to the
         // page (amendment 25 point 26 (d)); the rule itself never goes under the page.
         let mut paged = EcsRules::with_rules(EcsFacts {
             l1d_bytes: Some(32 * KIB),
             ..unread_cache_facts()
         });
-        assert_eq!(paged.bounded().chunk_target_bytes, Some(16 * KIB));
+        assert_eq!(paged.chunk_target(), 16 * KIB);
         paged.chunk_target_bytes = Some(8 * KIB);
-        assert_eq!(paged.bounded().chunk_target_bytes, Some(8 * KIB));
+        assert_eq!((paged.check(), paged.chunk_target()), (Ok(()), 8 * KIB));
         // The cache unread: the setting that stands for it moves the target.
         let mut unread = EcsRules::with_rules(unread_cache_facts());
         unread.chunk_unread_l1d_bytes = 128 * KIB;
-        assert_eq!(unread.bounded().chunk_target_bytes, Some(64 * KIB));
+        assert_eq!(unread.chunk_target(), 64 * KIB);
     }
 
     /// Each setting of the world reaches its field of the rules: a value other than its
@@ -818,7 +998,7 @@ mod tests {
         let facts = unread_cache_facts();
         let base = EcsRules::from_settings(&EcsSettings::default(), facts);
         type Change = fn(&mut EcsSettings);
-        let changes: [(Change, &[RuleField]); 17] = [
+        let changes: [(Change, &[RuleField]); 18] = [
             (
                 |s| s.chunk.target_bytes = 8 * KIB,
                 &[RuleField::ChunkTargetBytes],
@@ -854,21 +1034,19 @@ mod tests {
             (|s| s.log.max_bytes = 1 << 30, &[RuleField::LogMaxBytes]),
             (
                 |s| s.log.retained_ticks = Some(100),
-                &[
-                    RuleField::LogRetainedTicks,
-                    RuleField::LogRetainedTicksWritten,
-                ],
+                &[RuleField::LogRetainedTicks],
             ),
             (
                 |s| s.log.retained_backlog_factor = 3,
-                &[
-                    RuleField::LogRetainedTicks,
-                    RuleField::LogRetainedBacklogFactor,
-                ],
+                &[RuleField::LogRetainedBacklogFactor],
             ),
             (
                 |s| s.archetype.warn_tail_fraction = 0.5,
                 &[RuleField::ArchetypeWarnTailFraction],
+            ),
+            (
+                |s| s.archetype.warn_tail_min_bytes = 0,
+                &[RuleField::ArchetypeWarnTailMinBytes],
             ),
             (
                 |s| s.events.retention_steps = 4,
@@ -892,6 +1070,7 @@ mod tests {
                         applied.next_step,
                         applied.new_archetypes,
                         applied.at_reload,
+                        applied.at_graph_reload,
                     ]
                     .iter()
                     .any(|fields| fields.contains(any))
@@ -900,9 +1079,8 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(touched, fields, "{fields:?}");
         }
-        // Every field of the rules but the facts and the window as written has its setting
-        // above.
-        assert_eq!(RuleField::ALL.len(), changes.len() + 2);
+        // Every field of the rules but the facts has its setting above.
+        assert_eq!(RuleField::ALL.len(), changes.len() + 1);
     }
 
     /// `ecs.log.retained_ticks` empty takes the rule `auto` on the backlog of the facts; a value
@@ -913,26 +1091,20 @@ mod tests {
         let mut settings = EcsSettings::default();
         assert_eq!(settings.log.retained_ticks, None);
         let rule = EcsRules::from_settings(&settings, facts);
-        assert_eq!(rule.log_retained_ticks_written, None);
+        assert_eq!(rule.log_retained_ticks, None);
         assert_eq!(
-            rule.log_retained_ticks,
+            rule.log_window(),
             facts.max_backlog_ticks * settings.log.retained_backlog_factor
         );
         settings.log.retained_ticks = Some(100);
         let written = EcsRules::from_settings(&settings, facts);
-        assert_eq!(written.log_retained_ticks, 100);
-        assert_eq!(written.log_retained_ticks_written, Some(100));
+        assert_eq!(written.log_retained_ticks, Some(100));
+        assert_eq!(written.log_window(), 100);
         // The factor of the rule moves the window only while it is empty.
         settings.log.retained_backlog_factor = 5;
-        assert_eq!(
-            EcsRules::from_settings(&settings, facts).log_retained_ticks,
-            100
-        );
+        assert_eq!(EcsRules::from_settings(&settings, facts).log_window(), 100);
         settings.log.retained_ticks = None;
-        assert_eq!(
-            EcsRules::from_settings(&settings, facts).log_retained_ticks,
-            80
-        );
+        assert_eq!(EcsRules::from_settings(&settings, facts).log_window(), 80);
     }
 
     /// The bound of the log, rewritten as « the cap, then the floor » with a named conversion,
@@ -1003,10 +1175,10 @@ mod tests {
             F::WorldBatchRowsPerStep => Some(F::WorldBatchBytesPerStep),
             F::WorldBatchBytesPerStep => Some(F::LogMaxBytes),
             F::LogMaxBytes => Some(F::LogRetainedTicks),
-            F::LogRetainedTicks => Some(F::LogRetainedTicksWritten),
-            F::LogRetainedTicksWritten => Some(F::LogRetainedBacklogFactor),
+            F::LogRetainedTicks => Some(F::LogRetainedBacklogFactor),
             F::LogRetainedBacklogFactor => Some(F::ArchetypeWarnTailFraction),
-            F::ArchetypeWarnTailFraction => Some(F::EventsRetentionSteps),
+            F::ArchetypeWarnTailFraction => Some(F::ArchetypeWarnTailMinBytes),
+            F::ArchetypeWarnTailMinBytes => Some(F::EventsRetentionSteps),
             F::EventsRetentionSteps => Some(F::AuthorityCheck),
             F::AuthorityCheck => Some(F::Facts),
             F::Facts => None,
@@ -1030,9 +1202,10 @@ mod tests {
             F::WorldBatchRowsPerStep => EcsApplySettings::WORLD_BATCH_ROWS_PER_STEP,
             F::WorldBatchBytesPerStep => EcsApplySettings::WORLD_BATCH_BYTES_PER_STEP,
             F::LogMaxBytes => EcsLogSettings::MAX_BYTES,
-            F::LogRetainedTicks | F::LogRetainedTicksWritten => EcsLogSettings::RETAINED_TICKS,
+            F::LogRetainedTicks => EcsLogSettings::RETAINED_TICKS,
             F::LogRetainedBacklogFactor => EcsLogSettings::RETAINED_BACKLOG_FACTOR,
             F::ArchetypeWarnTailFraction => EcsArchetypeSettings::WARN_TAIL_FRACTION,
+            F::ArchetypeWarnTailMinBytes => EcsArchetypeSettings::WARN_TAIL_MIN_BYTES,
             F::EventsRetentionSteps => EcsEventsSettings::RETENTION_STEPS,
             F::AuthorityCheck => EcsAuthoritySettings::CHECK,
             F::Facts => return None,
@@ -1059,9 +1232,9 @@ mod tests {
             world_batch_bytes_per_step: _,
             log_max_bytes: _,
             log_retained_ticks: _,
-            log_retained_ticks_written: _,
             log_retained_backlog_factor: _,
             archetype_warn_tail_fraction: _,
+            archetype_warn_tail_min_bytes: _,
             events_retention_steps: _,
             authority_check: _,
             facts: _,
@@ -1083,7 +1256,8 @@ mod tests {
         assert_eq!(mask.count_ones() as usize, RuleField::ALL.len());
     }
 
-    /// The fields taken « at the reload » are those whose setting is declared `reload`.
+    /// The fields taken « at the reload » are those whose setting is declared `reload`: of
+    /// the world, or of the graph of its steps (the mode of authority).
     #[test]
     fn the_fields_taken_at_the_reload_are_those_declared_so() -> Result<(), &'static str> {
         for field in RuleField::ALL {
@@ -1091,9 +1265,19 @@ mod tests {
                 continue;
             };
             let decl = setting.decl().ok_or("a setting of the rules is declared")?;
+            let reloaded = match decl.takes_effect {
+                TakesEffect::Reload {
+                    target: ReloadTarget::Resource("step_graph"),
+                    ..
+                } => Some(Moment::AtGraphReload),
+                TakesEffect::Reload { .. } => Some(Moment::AtReload),
+                _ => None,
+            };
+            let moment = field.moment();
+            let at_a_reload = matches!(moment, Moment::AtReload | Moment::AtGraphReload);
             assert_eq!(
-                matches!(decl.takes_effect, TakesEffect::Reload { .. }),
-                field.moment() == Moment::AtReload,
+                reloaded,
+                at_a_reload.then_some(moment),
                 "{field:?}, {}",
                 decl.name
             );

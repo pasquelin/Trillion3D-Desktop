@@ -21,7 +21,6 @@ use crate::registry::ComponentKey;
 use crate::registry::error::{BorrowNow, EcsError, codes};
 use crate::stage::GraphSlot;
 use crate::stage::KeptReader;
-use crate::storage::Tail;
 
 /// The nodes of a graph that ran in a step, by rank, and the graph they are of: what the end
 /// of the step gives `written_in`. A world plays several graphs whose ranks overlap (the step,
@@ -390,13 +389,6 @@ impl RunVersions {
     }
 }
 
-/// Whether `tail` leaves more than `fraction` of the bytes of its chunks empty; never without a
-/// chunk that holds rows.
-fn passes(tail: Tail, fraction: f64) -> bool {
-    tail.used > 0
-        && t3dd_base::noise::real(tail.empty) > fraction * t3dd_base::noise::real(tail.used)
-}
-
 /// The version `version` alone: the boundary out of a step, or the step of a run alone.
 pub(crate) fn one_version(version: u64) -> VersionRange {
     VersionRange {
@@ -464,12 +456,12 @@ impl World {
         if step.start.0 <= self.version || step.end.0 <= step.start.0 {
             return Err(EcsError::VersionOutOfStep);
         }
-        let rules = self.cells.rules;
         self.cells.log.exclusive()?.open_step(
             step.start.0,
-            rules.log_retained_ticks,
-            rules.log_max_bytes,
+            self.log_window,
+            self.rules.log_max_bytes,
         );
+        self.take_batch_bounds();
         self.step = Some(step);
         self.version = step.start.0;
         self.cells.run_versions.set(step);
@@ -587,15 +579,16 @@ impl World {
             return;
         }
         self.dropped_in_row = self.dropped_in_row.saturating_add(1);
-        let turn = self.dropped_in_row > self.cells.rules.events_retention_steps;
+        let turn = self.dropped_in_row > self.rules.events_retention_steps;
         self.end_step(turn);
     }
 
     /// The step open ends: the current version is its end, the version of the boundary.
     /// A step that alone passed `ecs.log.max_bytes` is counted here, once (`log_oversized_steps`).
     /// The rows left empty in the last chunks of the archetypes are compared with the chunks
-    /// that hold rows, two sums kept up to date: past `ecs.archetype.warn_tail_fraction`, and
-    /// not past it at the step before, the journal says it (`ecs.archetype_tail_fragmented`).
+    /// that hold rows, from two sums kept up to date: past `ecs.archetype.warn_tail_fraction`
+    /// and at least `ecs.archetype.warn_tail_min_bytes`, and not so at the step before, the
+    /// journal says it (`ecs.archetype_tail_fragmented`).
     fn end_step(&mut self, turn_events: bool) {
         self.apply.point_in_step = None;
         if let Some(step) = self.step.take() {
@@ -603,7 +596,7 @@ impl World {
             self.cells.run_versions.set(one_version(self.version));
             // Read shared: only the world writes the log, and it is here.
             if let Ok(log) = self.cells.log.shared() {
-                log.end_step(self.cells.rules.log_max_bytes);
+                log.end_step(self.rules.log_max_bytes);
             }
             if turn_events {
                 self.cells.events.next_step();
@@ -613,68 +606,31 @@ impl World {
     }
 
     /// Whether the rows left empty in the last chunks pass the share of the chunks that hold
-    /// rows `ecs.archetype.warn_tail_fraction` gives: once per step, two reads and a
-    /// comparison; said in the journal when they pass it and did not at the step before.
+    /// rows `ecs.archetype.warn_tail_fraction` gives, and weigh at least
+    /// `ecs.archetype.warn_tail_min_bytes`: once per step, two reads, a subtraction and the
+    /// comparisons; said in one line of the journal when they pass and did not at the step
+    /// before, never with a walk of the archetypes (`world.archetype.list` gives each).
     fn compare_tails(&mut self) {
-        let fraction = self.cells.rules.archetype_warn_tail_fraction;
         let tail = self.cells.stores.tail_bytes();
-        let fragmented = passes(tail, fraction);
+        let empty = tail.empty();
+        let fraction = self.rules.archetype_warn_tail_fraction;
+        let least = self.rules.archetype_warn_tail_min_bytes;
+        let fragmented = empty >= least
+            && t3dd_base::noise::real(empty) > fraction * t3dd_base::noise::real(tail.used);
         if fragmented && !self.tail_fragmented {
             self.tail_fragmented_warnings = self.tail_fragmented_warnings.saturating_add(1);
-            self.say_tails(tail, fraction);
-        }
-        self.tail_fragmented = fragmented;
-    }
-
-    /// Says the warning: the sums, then each archetype whose own rows left empty pass the
-    /// share, its types and the type of the key of its groups. A walk of the archetypes, only
-    /// when the world passes the share upward.
-    fn say_tails(&self, tail: Tail, fraction: f64) {
-        let code = codes::ARCHETYPE_TAIL_FRAGMENTED.as_str();
-        t3dd_journal::journal!(
-            warn,
-            "ecs",
-            "{}: the last chunks of the archetypes leave {} of their {} bytes empty, past {} of them (ecs.archetype.warn_tail_fraction)",
-            code,
-            tail.empty,
-            tail.used,
-            fraction
-        );
-        let Ok(archetypes) = self.cells.archetypes() else {
-            return;
-        };
-        let types = &self.cells.types;
-        for (id, archetype) in archetypes.iter() {
-            let Ok(own) = self.cells.stores.tail_of(id) else {
-                continue;
-            };
-            if !passes(own, fraction) {
-                continue;
-            }
-            let group_key = archetype
-                .group_key()
-                .map_or("none", |key| types.name_of(key));
             t3dd_journal::journal!(
                 warn,
                 "ecs",
-                "{}: the archetype {} leaves {} of its {} bytes empty in its last chunks; the key of its groups: {}",
-                code,
-                id.raw(),
-                own.empty,
-                own.used,
-                group_key
+                "{}: the last chunks of the archetypes leave {} of their {} bytes empty, past {} of them and at least {} bytes (ecs.archetype.warn_tail_fraction, ecs.archetype.warn_tail_min_bytes); world.archetype.list gives each archetype",
+                codes::ARCHETYPE_TAIL_FRAGMENTED.as_str(),
+                empty,
+                tail.used,
+                fraction,
+                least
             );
-            for &key in archetype.by_name() {
-                t3dd_journal::journal!(
-                    warn,
-                    "ecs",
-                    "{}: the archetype {} holds {}",
-                    code,
-                    id.raw(),
-                    types.name_of(key)
-                );
-            }
         }
+        self.tail_fragmented = fragmented;
     }
 
     /// Declares the types the node of rank `node` of the graph 0 writes, for `written_in`:
@@ -714,12 +670,11 @@ impl World {
     /// `ecs.log.retained_ticks` and of the requests, each request at most the bound of that
     /// rule (65 536 steps), always under `ecs.log.max_bytes`. 0 withdraws the request.
     pub fn require_log_window(&mut self, reader: LogReaderId, ticks: u32) -> Result<(), EcsError> {
-        let rules = self.cells.rules;
         self.cells.log.exclusive()?.require_window(
             reader,
             ticks,
-            rules.log_retained_ticks,
-            rules.log_max_bytes,
+            self.log_window,
+            self.rules.log_max_bytes,
         );
         Ok(())
     }
@@ -730,7 +685,7 @@ impl World {
     /// records `ecs.log.max_bytes` holds; `Full` when the memory is refused.
     pub fn reserve_log(&mut self, records: u32) -> Result<(), EcsError> {
         let records = usize::try_from(records).map_err(|_| EcsError::Full)?;
-        let max_bytes = self.cells.rules.log_max_bytes;
+        let max_bytes = self.rules.log_max_bytes;
         self.cells.log.exclusive()?.reserve(records, max_bytes)
     }
 

@@ -13,8 +13,12 @@ use t3dd_settings::{
     FieldBits, PublishedCopies, SettingSetDecl, SettingSetValue, SettingsPublisher, TrackDelta,
 };
 
+use t3dd_base::HasErrorCode;
+
 use crate::entity::world::World;
 use crate::registry::error::EcsError;
+use crate::registry::rules::{EcsRules, RulesApplied};
+use crate::settings::{EcsChunkSettings, EcsSettings};
 
 /// The copies of the settings of a world, by the rank of their set in the registry, with the
 /// fields the last version applied changed and the version of each copy: changing one set
@@ -43,12 +47,45 @@ fn declaration_address(set: &'static SettingSetDecl) -> usize {
 
 impl SettingsPublisher for World {
     /// Step 1c: each changed field written into its copy, without allocation; the version of
-    /// the copies raised to the version of the node.
+    /// the copies raised to the version of the node. When a set of the world's own changed
+    /// (`ecs.*`), the world takes its rules from the copies (`World::apply_settings_delta`);
+    /// a refusal, never expected of copies the registry judged, is said in the journal, the
+    /// rules left as they were.
     fn apply_delta(&mut self, delta: &mut TrackDelta) {
+        if let Err(refused) = self.apply_settings_delta(delta) {
+            t3dd_journal::journal!(
+                warn,
+                "ecs",
+                "world.settings_refused: the rules of the world were refused: {}",
+                refused.code().as_str()
+            );
+        }
+    }
+}
+
+impl World {
+    /// `apply_delta`, which gives its refusal: each changed field written into its copy, then,
+    /// when a set of the world's own changed, its rules taken from the copies of its sets
+    /// (`World::apply_rules`, judged first, nothing applied by half); a set whose copy the
+    /// world does not hold keeps what its rules say. `Ok(None)` when no set of its own
+    /// changed. Nothing allocated.
+    pub fn apply_settings_delta(
+        &mut self,
+        delta: &mut TrackDelta,
+    ) -> Result<Option<RulesApplied>, EcsError> {
+        let Some(rules) = self.write_delta(delta)? else {
+            return Ok(None);
+        };
+        self.apply_rules(&rules).map(Some)
+    }
+
+    /// Writes the changed fields of `delta` into the copies; the rules of the copies of the
+    /// world's own sets when one of them changed.
+    fn write_delta(&mut self, delta: &mut TrackDelta) -> Result<Option<EcsRules>, EcsError> {
         let Ok(mut copies) = self.cells.settings.try_borrow_mut() else {
             // Read elsewhere: never inside the node of the boundary, an exclusive node; the
             // buffer stays, unapplied, and is applied at the next step.
-            return;
+            return Ok(None);
         };
         let SettingsCopies {
             sets,
@@ -60,6 +97,7 @@ impl SettingsPublisher for World {
             bits.clear();
         }
         let mut applied = false;
+        let mut own_changed = false;
         for run in 0..delta.set_count() {
             let Some(at) = delta.set_rank(run) else {
                 continue;
@@ -70,6 +108,9 @@ impl SettingsPublisher for World {
             match delta.apply_set(run, &mut **copy, bits) {
                 Ok(()) => {
                     applied = true;
+                    own_changed |= EcsSettings::SETS
+                        .iter()
+                        .any(|own| core::ptr::eq(*own, copy.decl()));
                     if let Some(version) = versions.get_mut(at) {
                         *version = self.version;
                     }
@@ -90,6 +131,22 @@ impl SettingsPublisher for World {
                 .settings_version
                 .fetch_max(self.version, Ordering::AcqRel);
         }
+        if !own_changed {
+            return Ok(None);
+        }
+        // The sets of the world as its copies say them; a set without a copy as its rules say.
+        let mut values = EcsSettings::of_rules(&self.given);
+        let mut chunk_held = false;
+        for copy in sets.iter().flatten() {
+            let own = values.take_copy(&**copy).map_err(|_| EcsError::WrongType)?;
+            chunk_held |= own && core::ptr::eq(copy.decl(), EcsChunkSettings::DECL);
+        }
+        let mut rules = EcsRules::from_settings(&values, self.rules.facts);
+        if !chunk_held {
+            // The size of a chunk the world was given, left to its rule or not.
+            rules.chunk_target_bytes = self.given.chunk_target_bytes;
+        }
+        Ok(Some(rules))
     }
 }
 

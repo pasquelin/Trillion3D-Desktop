@@ -162,9 +162,9 @@ pub(crate) struct Stores {
     room: AtomicRefCell<Vec<Held<'static>>>,
     /// The memory account of the lists of entities of the layouts.
     account: MemoryAccount,
-    /// The bytes of the chunks that hold rows and of their rows left empty, summed over the
-    /// archetypes, alone on their cache line: written by the change of structure being made
-    /// (one writer), by the difference each operation makes, read once when a step closes.
+    /// The bytes of the chunks that hold rows and of the rows they hold, summed over the
+    /// archetypes, alone on their cache line: written once by each change of structure (one
+    /// writer) when it ends, read once when a step closes.
     tails: CacheAligned<TailSums>,
     /// The writes of the versions of the types, counted for the tests only: one per node and
     /// per type, the version read before it is written (docs/design/ecs.md amendment 24
@@ -238,6 +238,7 @@ impl Stores {
             layouts,
             held: recycle(room),
             version,
+            tails: TailMoves::default(),
             _flag: flag,
         })
     }
@@ -308,13 +309,15 @@ impl Stores {
             .is_some_and(|slot| slot.0.cell.is_some())
     }
 
-    /// The bytes of the chunks that hold rows and of their rows left empty, over every
-    /// archetype: two reads, no walk (docs/design/ecs.md amendment 25 point 3).
+    /// The bytes of the chunks that hold rows and of the rows they hold, over every
+    /// archetype: two reads, no walk (docs/design/ecs.md amendment 25 points 3 and 31 (i)).
     pub(crate) fn tail_bytes(&self) -> Tail {
         self.tails.0.read()
     }
 
-    /// The same, for `archetype` alone.
+    /// The same, for `archetype` alone, from the counts its layout keeps, at the demand of a
+    /// reader of each archetype.
+    #[cfg(test)]
     pub(crate) fn tail_of(&self, archetype: ArchetypeId) -> Result<Tail, EcsError> {
         self.layouts()?
             .get(archetype.index())
@@ -473,14 +476,13 @@ impl Stores {
     }
 }
 
-/// The bytes of the chunks that hold rows and of their rows left empty, summed over the
-/// archetypes of a world, kept up to date by the difference each change of a layout makes:
-/// an addition per row taken or freed, and its chunk when the count of chunks changes; never
-/// counted again by a walk.
+/// The bytes of the chunks that hold rows and of the rows they hold, summed over the
+/// archetypes of a world, never counted again by a walk: each change of structure adds what
+/// it took and takes off what it gave, once, when it ends.
 #[derive(Default)]
 struct TailSums {
     used: AtomicU64,
-    empty: AtomicU64,
+    live: AtomicU64,
 }
 
 impl TailSums {
@@ -488,36 +490,60 @@ impl TailSums {
     fn read(&self) -> Tail {
         Tail {
             used: self.used.load(Ordering::Relaxed),
-            empty: self.empty.load(Ordering::Relaxed),
+            live: self.live.load(Ordering::Relaxed),
         }
     }
 
-    /// A layout went from `before` to `after`. One writer, the change of structure being made,
-    /// which holds every layout: a load and a store, no read-modify-write.
-    fn moved(&self, before: Tail, after: Tail) {
-        for (sum, old, new) in [
-            (&self.used, before.used, after.used),
-            (&self.empty, before.empty, after.empty),
+    /// What a change of structure moved. One writer, the change of structure being made: a
+    /// load and a store each, no read-modify-write.
+    fn add(&self, moved: &TailMoves) {
+        for (sum, taken, given) in [
+            (&self.used, moved.used_taken, moved.used_given),
+            (&self.live, moved.live_taken, moved.live_given),
         ] {
-            if old != new {
-                let value = sum.load(Ordering::Relaxed).saturating_sub(old);
-                sum.store(value.saturating_add(new), Ordering::Relaxed);
+            if taken != given {
+                let value = sum.load(Ordering::Relaxed).saturating_add(taken);
+                sum.store(value.saturating_sub(given), Ordering::Relaxed);
             }
         }
     }
 }
 
-/// Calls `change` on `layout`, the sums of `tails` kept by the difference it makes, whatever it
-/// returns.
-fn kept_tails<R>(
-    tails: &TailSums,
-    layout: &mut ArchetypeLayout,
-    change: impl FnOnce(&mut ArchetypeLayout) -> R,
-) -> R {
-    let before = layout.tail();
-    let done = change(layout);
-    tails.moved(before, layout.tail());
-    done
+/// What a change of structure took and gave of the two sums, in plain counts it keeps until it
+/// ends: an addition of the bytes of a row per row taken or given, and of those of a chunk
+/// when the count of chunks changes; one write of the sums for a batch of rows.
+#[derive(Clone, Copy, Default)]
+struct TailMoves {
+    used_taken: u64,
+    used_given: u64,
+    live_taken: u64,
+    live_given: u64,
+}
+
+impl TailMoves {
+    /// A row taken in `layout`, with its chunk when it took one.
+    fn took(&mut self, layout: &ArchetypeLayout, chunk: bool) {
+        self.live_taken = self.live_taken.saturating_add(layout.row_bytes());
+        if chunk {
+            self.used_taken = self.used_taken.saturating_add(layout.chunk_bytes());
+        }
+    }
+
+    /// A row given back by `layout`, with its chunk when it went to the reserve.
+    fn gave(&mut self, layout: &ArchetypeLayout, chunk: bool) {
+        self.live_given = self.live_given.saturating_add(layout.row_bytes());
+        if chunk {
+            self.used_given = self.used_given.saturating_add(layout.chunk_bytes());
+        }
+    }
+
+    /// Every row and chunk of `layout` given back at once, or taken (`tail`).
+    fn moved_whole(&mut self, given: Tail, taken: Tail) {
+        self.used_given = self.used_given.saturating_add(given.used);
+        self.live_given = self.live_given.saturating_add(given.live);
+        self.used_taken = self.used_taken.saturating_add(taken.used);
+        self.live_taken = self.live_taken.saturating_add(taken.live);
+    }
 }
 
 /// A store held in exclusive mode by a change, with its type.
@@ -539,6 +565,8 @@ pub(crate) struct Change<'s> {
     held: Vec<Held<'s>>,
     /// The version the change is made at: the rows it pushes or assigns are marked at it.
     version: u64,
+    /// What it took and gave of the sums of the chunks used and of the rows living.
+    tails: TailMoves,
     /// Last: the flag falls once every guard is given back.
     _flag: ChangeGuard<'s>,
 }
@@ -699,14 +727,14 @@ impl Change<'_> {
             stores,
             layouts,
             held,
+            tails,
             ..
         } = self;
         let layout = layouts
             .get_mut(archetype.index())
             .ok_or(EcsError::UnknownArchetype)?;
-        let (row, taken) = kept_tails(&stores.tails.0, layout, |layout| {
-            layout.allocate(group, entity)
-        })?;
+        let (row, taken) = layout.allocate(group, entity)?;
+        tails.took(layout, matches!(taken, SlotTaken::Chunk(_)));
         if let SlotTaken::Chunk(slot) = taken {
             for &key in columns {
                 held_store(held, stores, key)?.ensure_chunk(archetype, slot);
@@ -756,6 +784,7 @@ impl Change<'_> {
             stores,
             layouts,
             held,
+            tails,
             ..
         } = self;
         let layout = layouts
@@ -767,9 +796,9 @@ impl Change<'_> {
             let target = kept.then_some((to.archetype, to.row));
             held_store(held, stores, key)?.take_into(from.archetype, from.row, last, target)?;
         }
-        kept_tails(&stores.tails.0, layout, |layout| {
-            layout.free(from.row, last)
-        })
+        let (moved, chunk) = layout.free(from.row, last)?;
+        tails.gave(layout, chunk);
+        Ok(moved)
     }
 
     /// Removes the row `row` of `archetype`, dropping its values; the last row of its group
@@ -788,6 +817,7 @@ impl Change<'_> {
             stores,
             layouts,
             held,
+            tails,
             ..
         } = self;
         let layout = layouts
@@ -801,7 +831,9 @@ impl Change<'_> {
                 None => store.take_into(archetype, row, last, None)?,
             }
         }
-        kept_tails(&stores.tails.0, layout, |layout| layout.free(row, last))
+        let (moved, chunk) = layout.free(row, last)?;
+        tails.gave(layout, chunk);
+        Ok(moved)
     }
 
     /// The version the change is made at.
@@ -809,18 +841,16 @@ impl Change<'_> {
         self.version
     }
 
-    /// Calls `change` on the layout of `archetype`, to write, the sums of the rows left empty
-    /// kept by the difference it makes.
-    fn change_layout<R>(
+    /// The layout of `archetype`, to write, with what the change took and gave of the sums.
+    fn layout_mut(
         &mut self,
         archetype: ArchetypeId,
-        change: impl FnOnce(&mut ArchetypeLayout) -> R,
-    ) -> Result<R, EcsError> {
+    ) -> Result<(&mut ArchetypeLayout, &mut TailMoves), EcsError> {
         let layout = self
             .layouts
             .get_mut(archetype.index())
             .ok_or(EcsError::UnknownArchetype)?;
-        Ok(kept_tails(&self.stores.tails.0, layout, change))
+        Ok((layout, &mut self.tails))
     }
 
     /// The layout of `archetype`.
@@ -839,8 +869,9 @@ impl Change<'_> {
         group: u128,
         entity: EntityHandle,
     ) -> Result<(Row, Option<u32>), EcsError> {
-        let (row, taken) =
-            self.change_layout(archetype, |layout| layout.allocate(group, entity))??;
+        let (layout, tails) = self.layout_mut(archetype)?;
+        let (row, taken) = layout.allocate(group, entity)?;
+        tails.took(layout, matches!(taken, SlotTaken::Chunk(_)));
         Ok(match taken {
             SlotTaken::Chunk(slot) => (row, Some(slot)),
             SlotTaken::None => (row, None),
@@ -860,7 +891,10 @@ impl Change<'_> {
         row: Row,
         last: Row,
     ) -> Result<Option<RowMove>, EcsError> {
-        self.change_layout(archetype, |layout| layout.free(row, last))?
+        let (layout, tails) = self.layout_mut(archetype)?;
+        let (moved, chunk) = layout.free(row, last)?;
+        tails.gave(layout, chunk);
+        Ok(moved)
     }
 
     /// The value of the group key of the group of `row` of `archetype`; zero without a group
@@ -912,7 +946,10 @@ impl Change<'_> {
     /// Empties the layout of `archetype` at once (the whole archetype destroyed); the columns
     /// replay it later (`StoreOp::Clear`).
     pub(crate) fn clear_layout(&mut self, archetype: ArchetypeId) -> Result<(), EcsError> {
-        self.change_layout(archetype, ArchetypeLayout::clear)
+        let (layout, tails) = self.layout_mut(archetype)?;
+        tails.moved_whole(layout.tail(), Tail::default());
+        layout.clear();
+        Ok(())
     }
 
     /// Swaps the layouts of `a` and `b` (of the same rows per chunk): the rows of one become
@@ -926,14 +963,16 @@ impl Change<'_> {
         if low == high {
             return Ok(());
         }
-        let tails = &self.stores.tails.0;
+        let tails = &mut self.tails;
         let (first, rest) = self.layouts.split_at_mut(high);
         match (first.get_mut(low), rest.first_mut()) {
             (Some(one), Some(other)) if one.shift() == other.shift() => {
-                let (one_before, other_before) = (one.tail(), other.tail());
+                // Each keeps the bytes of its own rows: the sums move only when they differ.
+                tails.moved_whole(one.tail(), Tail::default());
+                tails.moved_whole(other.tail(), Tail::default());
                 one.exchange_rows(other);
-                tails.moved(one_before, one.tail());
-                tails.moved(other_before, other.tail());
+                tails.moved_whole(Tail::default(), one.tail());
+                tails.moved_whole(Tail::default(), other.tail());
                 Ok(())
             }
             (Some(_), Some(_)) => Err(EcsError::WrongType),
@@ -1049,8 +1088,10 @@ impl Change<'_> {
 }
 
 impl Drop for Change<'_> {
-    /// The guards go back, their room kept for the next change; the flag falls last.
+    /// What it took and gave goes into the sums, once; the guards go back, their room kept for
+    /// the next change; the flag falls last.
     fn drop(&mut self) {
+        self.stores.tails.0.add(&self.tails);
         let room = recycle(mem::take(&mut self.held));
         if let Ok(mut kept) = self.stores.room.try_borrow_mut() {
             *kept = room;

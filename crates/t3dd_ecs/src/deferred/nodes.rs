@@ -308,12 +308,12 @@ impl TrimNode {
     /// `World::trim`, after these nodes, gives back what passes the budget of the memory.
     fn has_work(&self) -> bool {
         self.share.as_ref().is_some_and(|share| {
-            let rules = share.cells.rules;
-            rules.facts.returns_to_system
-                && share
-                    .cells
+            // The two values of the rules a share reads, written by the world at the boundary.
+            let cells = &share.cells;
+            cells.returns_to_system.load(Ordering::Relaxed)
+                && cells
                     .stores
-                    .has_spare(self.key, rules.chunk_spare_per_column)
+                    .has_spare(self.key, cells.spare_per_column.load(Ordering::Relaxed))
                     // A store that cannot be read now is planned: its run says why.
                     .unwrap_or(true)
         })
@@ -332,7 +332,7 @@ impl FrameTask for TrimNode {
         let share = self.share.as_ref().ok_or(TaskFault {
             code: codes::NODE_NOT_BOUND,
         })?;
-        let keep = share.cells.rules.chunk_spare_per_column;
+        let keep = share.cells.spare_per_column.load(Ordering::Relaxed);
         let given = share
             .cells
             .stores

@@ -217,7 +217,7 @@ fn world(movers: u32) -> Result<World, EcsError> {
     registry.declare_resources(&UNIT_RESOURCES);
     let types = registry.freeze()?;
     let mut rules = EcsRules::with_rules(facts());
-    rules.chunk_target_bytes = Some(1024);
+    rules.chunk_target_bytes = Some(rules.facts.page_bytes);
     rules.chunk_min_rows = 1;
     let mut world = World::new(&types, &rules)?;
     world.insert_resource(Clock::default())?;
@@ -789,7 +789,7 @@ fn the_world_bounds_the_room_of_its_log() -> Result<(), EcsError> {
     world.require_log_window(LogReaderId("unit.widest"), u32::MAX)?;
     let wide = log_held(&world)?;
     assert!(wide > rule);
-    assert!(wide <= world.cells.rules.log_max_bytes.saturating_add(rule));
+    assert!(wide <= world.rules.log_max_bytes.saturating_add(rule));
     Ok(())
 }
 
@@ -800,10 +800,7 @@ fn the_room_of_the_log_comes_back_with_its_window() -> Result<(), EcsError> {
     let reader = LogReaderId("unit.wide");
     // A reader widens the window, within the bound, then withdraws: the next trim gives the
     // room back to that of the rule.
-    world.require_log_window(
-        reader,
-        world.cells.rules.log_retained_ticks.saturating_mul(8),
-    )?;
+    world.require_log_window(reader, world.log_window.saturating_mul(8))?;
     assert!(log_held(&world)? > rule);
     world.require_log_window(reader, 0)?;
     let mut report = t3dd_alloc::TrimReport::new();
@@ -817,7 +814,7 @@ fn the_first_steps_allocate_nothing() -> Result<(), EcsError> {
     let mut world = world(4)?;
     // Past the window of the change log, and a trim between: opening a step never allocates,
     // even the first ones, nor the boundaries between them.
-    let window = world.cells.rules.log_retained_ticks;
+    let window = world.log_window;
     let rounds = window.saturating_mul(2);
     // A row made at each boundary between two steps, its room and its record made first:
     // the segments of the boundaries are measured with those of the steps.
