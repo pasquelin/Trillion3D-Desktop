@@ -1117,8 +1117,9 @@ pub(crate) mod tests {
     }
 
     /// A copy of `settings` that differs in the setting `name` alone, for a setting that
-    /// changes in a session; `None` for one this test does not know how to change yet.
-    fn changed_in_session(settings: &McpSettings, name: &str) -> Option<McpSettings> {
+    /// changes in a session; an error for one this test does not know how to change yet, or
+    /// a value its bounds refuse.
+    fn changed_in_session(settings: &McpSettings, name: &str) -> Result<McpSettings, String> {
         let named = |setting: t3dd_settings::SettingRef| {
             setting.decl().is_some_and(|decl| decl.name == name)
         };
@@ -1126,16 +1127,16 @@ pub(crate) mod tests {
             return settings
                 .clone()
                 .with_list_ttl_ms(settings.list_ttl_ms() / 2)
-                .ok();
+                .map_err(|refused| format!("{name}: {refused}"));
         }
         if named(McpSettings::TEXT_MIRROR) {
             let other = match settings.text_mirror() {
                 TextMirror::Summary => TextMirror::Json,
                 _ => TextMirror::Summary,
             };
-            return Some(settings.clone().with_text_mirror(other));
+            return Ok(settings.clone().with_text_mirror(other));
         }
-        None
+        Err(format!("{name} changes in a session: tell this test how"))
     }
 
     /// Each setting its declaration says changes in a session (at the next boundary) is taken
@@ -1164,8 +1165,11 @@ pub(crate) mod tests {
         let mut seen = 0;
         for setting in in_session {
             let name = setting.name;
-            let changed = changed_in_session(&settings, name)
-                .ok_or_else(|| format!("{name} changes in a session: tell this test how"))?;
+            let changed = changed_in_session(&settings, name)?;
+            assert_ne!(
+                changed, settings,
+                "{name} unchanged: the test would see nothing"
+            );
             assert_eq!(
                 settings.with_changed_in_session(&changed),
                 changed,
