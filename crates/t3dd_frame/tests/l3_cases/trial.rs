@@ -10,7 +10,7 @@ use t3dd_ecs::{
     system,
 };
 use t3dd_frame::clock::{SimClock, StepMode};
-use t3dd_frame::conductor::{TrackGraphs, TrackLot};
+use t3dd_frame::conductor::TrackGraphs;
 use t3dd_frame::service::ServiceGraph;
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::step::{
@@ -311,14 +311,4 @@ impl TestSettings {
 /// The idle graph of service of the tests, standing for a main one.
 pub fn idle(rig: &Rig) -> ServiceGraph {
     main_graph(idle_service(&rig.scheduler))
-}
-
-impl Rig {
-    /// The lot of `track`, at home: the test fails here when it is out.
-    pub fn home_lot(&mut self, track: TrackId) -> &mut TrackLot {
-        match self.conductor.track_lot(track) {
-            Some(lot) => lot,
-            None => panic!("the track {} is not home", track.to_raw()),
-        }
-    }
 }

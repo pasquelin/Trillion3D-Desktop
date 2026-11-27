@@ -862,6 +862,14 @@ impl Rig {
         }
     }
 
+    /// The lot of `track`, at home: the test fails here when it is out.
+    pub fn home_lot(&mut self, track: TrackId) -> &mut TrackLot {
+        match self.conductor.track_lot(track) {
+            Some(lot) => lot,
+            None => panic!("the track {} is not home", track.to_raw()),
+        }
+    }
+
     /// Asks for the lot of service of `track` at its next cycle at home.
     pub fn ask_service(&mut self, track: TrackId) {
         if let Some(lot) = self.conductor.track_lot(track) {

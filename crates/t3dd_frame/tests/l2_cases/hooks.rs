@@ -267,9 +267,7 @@ fn run_end_hook_called_on_worker_before_deposit() {
             track.resume(later);
         }
         rig.settle(later);
-        let Some(lot) = rig.conductor.track_lot(track) else {
-            panic!("the track came back");
-        };
+        let lot = rig.home_lot(track);
         assert!(
             STEP_OPENED.load(Ordering::Acquire),
             "the failing lot opened its step"
