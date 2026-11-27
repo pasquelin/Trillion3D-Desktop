@@ -348,6 +348,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
     // off the cores since it began, its class lowered on itself — leaves here, having run
     // nothing.
     if family == Family::Service && leaves_rest_into_stop(shared, slot) {
+        rests(shared, slot);
         leave(shared, place, start.thread_place);
         return;
     }
@@ -384,7 +385,7 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
         }
         // Nothing found: it goes to rest. Once per rest, never per task.
         if family == Family::Service {
-            go_to_rest::<Hardware>(&slot.state.resting);
+            rests(shared, slot);
         }
         if shared.counting() {
             slot.counters.add(Counter::EmptySearches, 1);
@@ -519,6 +520,12 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
             arena.end_stage(None);
         }
     }
+    // Leaving, it runs nothing more: a worker of service poses its mark first, so that a stop
+    // waits no longer for it — one that was at work when the stop came is waited for until
+    // its task ends, not until it leaves.
+    if family == Family::Service {
+        rests(shared, slot);
+    }
     // Leaving while counted as searching: by the rule, the wake goes on if work waits. Not
     // counted, a worker of service may have posted again, without a wake, the token of a job
     // it would have taken itself (amendment 23 point 4): counted a moment, it leaves by the
@@ -549,6 +556,16 @@ fn worker_main(shared: &Arc<Shared>, start: WorkerStart) {
 #[inline]
 fn leaves_rest_into_stop(shared: &Shared, slot: &super::ParticipantSlot) -> bool {
     back_from_rest::<Hardware>(&slot.state.resting, &shared.stopping)
+}
+
+/// A worker of service goes to rest, its work ended: its mark posed after all its work wrote,
+/// then the thread that stops woken, which looks at the marks again (amendment 26 point 17).
+/// Nobody stops — from the start to the stop — the wake is a barrier and one read. Once per
+/// rest, never per task.
+#[inline]
+fn rests(shared: &Shared, slot: &super::ParticipantSlot) {
+    go_to_rest::<Hardware>(&slot.state.resting);
+    super::scheduler::wake_waiter(shared);
 }
 
 /// What a rest ended with.

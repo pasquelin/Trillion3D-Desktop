@@ -562,7 +562,7 @@ fn perf_hint_live(shared: &Shared) -> bool {
 }
 
 /// Parks the calling thread until `done` says so, woken by `wake_waiter`.
-fn park_until(done: impl Fn() -> bool) {
+fn park_until(mut done: impl FnMut() -> bool) {
     while !done() {
         std::thread::park();
     }
@@ -1461,13 +1461,16 @@ impl Scheduler {
             shared.gate_open.store(true, Ordering::Release);
             // The stop written, then what the workers show: before the wakes below, which
             // empty the sets of sleepers.
-            let unwaited = unwaited_workers(shared);
+            let mut left = vec![false; shared.worker_places];
+            look_at_workers(shared, &mut left);
             wake_all(shared);
             for place in 0..shared.worker_places {
                 super::unpark_participant(shared, place);
             }
             if shared.provider.caller_may_block() {
-                park_until(|| waited_workers_gone(shared, &unwaited));
+                // Each wake looks again: a worker of service at work is waited for until its
+                // task ends — it then poses its mark and wakes this thread — not until it leaves.
+                park_until(|| look_at_workers(shared, &mut left));
             }
             // Nobody waits any more: a worker of service that leaves later wakes no one.
             shared.waiter_waits.store(false, Ordering::SeqCst);
@@ -1478,29 +1481,22 @@ impl Scheduler {
     }
 }
 
-/// The workers the stop does not wait for, by place (amendment 26 point 17): those of service
-/// at rest — not begun, asleep, woken and not at work yet. Read once the stop is written,
-/// after a barrier: a worker seen at rest takes its mark off, then reads the stop, in the
-/// same total order, before it runs anything, so it sees the stop and leaves without running
-/// a task. Off the frame: one walk of the places.
-fn unwaited_workers(shared: &Shared) -> Vec<bool> {
-    shared
-        .slots
-        .iter()
-        .take(shared.worker_places)
-        .map(|slot| {
-            slot.occupant() == Occupant::ServiceWorker && at_rest::<Hardware>(&slot.state.resting)
-        })
-        .collect()
-}
-
-/// Whether every worker the stop waits for left: its place given back.
-fn waited_workers_gone(shared: &Shared, unwaited: &[bool]) -> bool {
-    shared
-        .slots
-        .iter()
-        .zip(unwaited)
-        .all(|(slot, unwaited)| *unwaited || !holds_worker(slot))
+/// One look of the stop at its workers (amendment 26 point 17): `left` marks, by place, those
+/// it no longer waits for — of service, seen at rest (not begun, asleep, woken and not at work
+/// yet, or back at rest, its task ended) — once and for all. Read after the stop and its
+/// barrier: a worker seen at rest takes its mark off, then reads the stop, in the same total
+/// order, before it runs anything, so it sees the stop and leaves without running a task.
+/// Whether every other worker left, its place given back. Off the frame: one walk of the
+/// places.
+fn look_at_workers(shared: &Shared, left: &mut [bool]) -> bool {
+    let mut all_left = true;
+    for (slot, left) in shared.slots.iter().zip(left.iter_mut()) {
+        *left = *left
+            || (slot.occupant() == Occupant::ServiceWorker
+                && at_rest::<Hardware>(&slot.state.resting));
+        all_left &= *left || !holds_worker(slot);
+    }
+    all_left
 }
 
 /// The workers whose place is not given back yet.
@@ -1572,7 +1568,7 @@ mod tests {
     use t3dd_base::NanoDuration;
     use t3dd_topology::ThreadClass;
 
-    use super::{Scheduler, perf_hint_wake_at, searchers_of, unwaited_workers};
+    use super::{Scheduler, look_at_workers, perf_hint_wake_at, searchers_of};
     use crate::participant::{Count, Family, Occupant, SchedulerConfig, given_machine, lock};
     use crate::threads::{DedicatedRole, NoThreads};
 
@@ -1978,8 +1974,9 @@ mod tests {
         loop {
             let status = scheduler.status();
             if status.asleep.iter().sum::<u32>() == 2 {
-                let unwaited = unwaited_workers(shared);
-                if unwaited.get(service) == Some(&true) && unwaited.get(frame) == Some(&false) {
+                let mut left = vec![false; shared.worker_places];
+                look_at_workers(shared, &mut left);
+                if left.get(service) == Some(&true) && left.get(frame) == Some(&false) {
                     break;
                 }
             }
@@ -1989,6 +1986,35 @@ mod tests {
             );
             std::thread::sleep(core::time::Duration::from_millis(1));
         }
+    }
+
+    /// Amendment 26 point 17 (b): the stop looks at the marks again at each wake: a worker of
+    /// service at work at its first look is left once back at rest, its task ended, and stays
+    /// left whatever its mark does after — it then runs nothing more. A place of worker the
+    /// test fills by hand, on a scheduler without threads.
+    #[test]
+    fn the_stop_leaves_a_worker_of_service_back_at_rest() {
+        let scheduler = quiet(&alone());
+        let shared = &scheduler.shared;
+        let Some(slot) = shared.slots.first().filter(|_| shared.worker_places > 0) else {
+            panic!("no place of worker");
+        };
+        slot.state
+            .occupant
+            .store(Occupant::ServiceWorker as u8, Ordering::Release);
+        let mut left = vec![false; shared.worker_places];
+        // At work: waited for.
+        slot.state.resting.store(false, Ordering::Release);
+        assert!(!look_at_workers(shared, &mut left));
+        // Its task ended, back at rest: left at the next look.
+        slot.state.resting.store(true, Ordering::Release);
+        assert!(look_at_workers(shared, &mut left));
+        // Its mark taken off on its way out: still left.
+        slot.state.resting.store(false, Ordering::Release);
+        assert!(look_at_workers(shared, &mut left));
+        slot.state
+            .occupant
+            .store(Occupant::Free as u8, Ordering::Release);
     }
 
     /// Amendment 26 point 22 (a): on a machine past the most workers of service and blocking
