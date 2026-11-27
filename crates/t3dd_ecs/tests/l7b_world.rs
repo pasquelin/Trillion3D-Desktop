@@ -100,8 +100,34 @@ impl Default for Leash {
     }
 }
 
-static HOLD: ComponentSet =
-    component_set!(hold: Anchor, KeyedAnchor, Plain, Band, Spot, Mark, Lamp, Flag, Leash);
+/// The same, kept by entity outside the archetypes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect, Component)]
+#[reflect(name = "hold.keyed_leash", default)]
+#[component(replace_recorded, storage = "keyed")]
+struct KeyedLeash {
+    to: EntityHandle,
+}
+
+impl Default for KeyedLeash {
+    fn default() -> Self {
+        Self {
+            to: EntityHandle::DANGLING,
+        }
+    }
+}
+
+static HOLD: ComponentSet = component_set!(
+    hold: Anchor,
+    KeyedAnchor,
+    Plain,
+    Band,
+    Spot,
+    Mark,
+    Lamp,
+    Flag,
+    Leash,
+    KeyedLeash
+);
 
 /// The types of the trial.
 fn types() -> Result<FrozenTypes, EcsError> {
@@ -970,22 +996,25 @@ fn the_setting_of_passes_is_judged_in_the_index() -> Outcome {
 #[test]
 fn a_reference_written_by_key_records_replace() -> Outcome {
     let (mut world, seen, writer) = world()?;
-    let leashed = world.create_now(&mut ReflectedValues(&[(
-        Leash::DECL,
-        &Leash {
-            to: EntityHandle::DANGLING,
-        },
-    )]))?;
+    let leashed = world.create_now(&mut ReflectedValues(&[
+        (Leash::DECL, &Leash::default()),
+        (KeyedLeash::DECL, &KeyedLeash::default()),
+    ]))?;
     let leash = world.types().key_of::<Leash>().ok_or("leash")?;
+    let keyed_leash = world.types().key_of::<KeyedLeash>().ok_or("keyed leash")?;
     let mut to = t3dd_base::FieldPath::EMPTY;
     to.push(0)?;
     taken(&seen);
-    // An entity made in the block, and a reference to it written by key into the leash: an
-    // application that replaces the value, recorded, the write made.
+    // An entity made in the block, and a reference to it written by key into each leash: an
+    // application that replaces the value, recorded, the write made. The same reference
+    // written again in the block changes nothing: no second replacement.
     world.begin_writes(writer, 1)?;
     world.write_deferred(writer, 0, 0, &mut |deferred| {
         let made = deferred.create(&mut ReflectedValues(&[(Plain::DECL, &Plain(1))]));
-        deferred.set_ref(leashed, leash, to, made);
+        for _ in 0..2 {
+            deferred.set_ref(leashed, leash, to, made);
+            deferred.set_ref(leashed, keyed_leash, to, made);
+        }
     })?;
     world.write_queued_now()?;
     let records = taken(&seen);
@@ -996,8 +1025,19 @@ fn a_reference_written_by_key_records_replace() -> Outcome {
         .ok_or("made")?;
     assert_eq!(read::<Leash>(&world, leashed)?, Leash { to: made });
     assert_eq!(
-        records.last(),
-        Some(&(StructureKind::Replace, Some("hold.leash"), leashed))
+        read::<KeyedLeash>(&world, leashed)?,
+        KeyedLeash { to: made }
+    );
+    let replaced: Vec<Seen> = records
+        .into_iter()
+        .filter(|(kind, _, _)| *kind == StructureKind::Replace)
+        .collect();
+    assert_eq!(
+        replaced,
+        [
+            (StructureKind::Replace, Some("hold.leash"), leashed),
+            (StructureKind::Replace, Some("hold.keyed_leash"), leashed),
+        ]
     );
     Ok(())
 }

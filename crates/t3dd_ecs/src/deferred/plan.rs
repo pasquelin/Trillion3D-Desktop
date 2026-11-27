@@ -17,7 +17,7 @@ use core::sync::atomic::Ordering;
 use atomic_refcell::{AtomicRef, AtomicRefMut};
 use t3dd_base::FieldPath;
 use t3dd_collections::BitSet;
-use t3dd_reflect::value_as;
+use t3dd_reflect::{Reflect, resolve, value_as};
 
 use crate::deferred::hooks::{
     AuthorityCheck, DeferredRecord, Hooks, IndexFate, RecordKind, RecordVerdict, SystemId,
@@ -347,6 +347,15 @@ struct LaneCx<'l> {
     items: &'l [Item],
     paths: &'l [FieldPath],
     pending: &'l [EntityHandle],
+}
+
+/// The reference held in the field at `path` of `value`; `None` when the value does not have
+/// that field now (the replay then writes nothing).
+fn held_entity(value: &dyn Reflect, path: &FieldPath) -> Option<EntityHandle> {
+    resolve(value, path)
+        .ok()
+        .and_then(value_as::<EntityHandle>)
+        .copied()
 }
 
 /// The entity `handle` stands for: a pending entity of the lane takes its handle.
@@ -1978,13 +1987,18 @@ impl Planner<'_> {
                     .keyed(key)?
                     .try_borrow_mut()
                     .map_err(|_| EcsError::Busy)?;
-                let written = store
-                    .value_mut(entity)
-                    .is_some_and(|value| crate::storage::set_entity(value, &field, handle));
+                // The reference held, compared before it is written: only for a type that
+                // records its replacements (amendment 27 point 11 (b)).
+                let mut replaced = false;
+                let written = store.value_mut(entity).is_some_and(|value| {
+                    replaced = decl.replace_recorded
+                        && held_entity(value, &field).is_some_and(|held| held != handle);
+                    crate::storage::set_entity(value, &field, handle)
+                });
                 drop(store);
                 if written {
                     self.change.touch(&[key]);
-                    if decl.replace_recorded {
+                    if replaced {
                         self.record(entity, Some(key), StructureKind::Replace);
                     }
                 } else {
@@ -1997,6 +2011,16 @@ impl Planner<'_> {
                 {
                     self.refused();
                     return Ok(());
+                }
+                // A type that changes only through an application has its store replayed at
+                // once: the reference it holds is read before the write, and a replacement is
+                // recorded only when it changes (amendment 27 points 11 (b) and 22 (c)).
+                let mut replaced = false;
+                if decl.replace_recorded {
+                    self.change
+                        .read(key, location.archetype, location.row, &mut |held| {
+                            replaced = held_entity(held, &field).is_some_and(|held| held != handle);
+                        })?;
                 }
                 let at = ValueAt {
                     writer: cx.writer,
@@ -2015,10 +2039,7 @@ impl Planner<'_> {
                         handle,
                     },
                 )?;
-                // A reference written by key into a type that changes only through an
-                // application is a replacement of its value, applied here: recorded (amendment
-                // 27 point 22 (c)); its store is replayed at once, so the write is made.
-                if decl.replace_recorded {
+                if replaced {
                     self.record(entity, Some(key), StructureKind::Replace);
                 }
             }
