@@ -305,19 +305,23 @@ pub static LANE_SET: SettingSetDecl = SettingSetDecl {
     ..*LaneSettings::DECL
 };
 
+/// The key of the lane `text`.
+pub fn lane_key(text: &str) -> t3dd_base::NameKey {
+    match t3dd_base::NameKey::new(text) {
+        Ok(key) => key,
+        Err(error) => panic!("{text} is a key: {error:?}"),
+    }
+}
+
 /// The keys of the lanes: `fast`, whose default the module `swift` gives, then `slow`, which
 /// takes the default of the declaration.
 pub fn lane_keys() -> [DeclaredKey; 2] {
-    let key = |text: &str| match t3dd_base::NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    };
     [
         DeclaredKey::with_default(
-            key("fast"),
+            lane_key("fast"),
             t3dd_settings::key_default!(SWIFT_MODULE, crate::host::FAST_LANE_WEIGHT),
         ),
-        DeclaredKey::plain(key("slow")),
+        DeclaredKey::plain(lane_key("slow")),
     ]
 }
 

@@ -4,7 +4,7 @@
 //! for the check of the constants, and free after the freeze.
 
 use serde_json::json;
-use t3dd_base::{HostKind, HostProfile, NameKey};
+use t3dd_base::{HostKind, HostProfile};
 use t3dd_command::Status;
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::SettingsSearch;
@@ -18,7 +18,7 @@ use t3dd_settings::{
 
 use crate::host::{
     FAST_LANE_WEIGHT, Host, LANE_KINDS, LANE_MODULE, LANE_SET, LaneSettings, Outcome, SWIFT_MODULE,
-    Start, lane_keys, value,
+    Start, lane_key, lane_keys, value,
 };
 
 /// The name of the fast lane, whose default the module `swift` gives.
@@ -33,14 +33,6 @@ fn keyed_host() -> Host {
         keyed: true,
         ..Start::default()
     })
-}
-
-/// The key `text`.
-fn key(text: &str) -> NameKey {
-    match NameKey::new(text) {
-        Ok(key) => key,
-        Err(error) => panic!("{text} is a key: {error:?}"),
-    }
 }
 
 /// The default `value` the module `swift` gives a key.
@@ -202,7 +194,10 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
         (SettingValue::Bool(true), codes::WRONG_TYPE),
     ];
     for (given, code) in refusals {
-        let keys = [DeclaredKey::with_default(key("fast"), swift(given.clone()))];
+        let keys = [DeclaredKey::with_default(
+            lane_key("fast"),
+            swift(given.clone()),
+        )];
         let Err(error) = freeze_lanes(&[&keys], &[&LANE_SET]) else {
             panic!("{given:?} is refused");
         };
@@ -210,7 +205,7 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
             matches!(
                 &error,
                 SettingsError::KeyDefaultRefused { setting: "lane.*.weight", key: refused, module, .. }
-                    if *refused == key("fast") && *module == SWIFT_MODULE
+                    if *refused == lane_key("fast") && *module == SWIFT_MODULE
             ),
             "{error:?}"
         );
@@ -234,8 +229,8 @@ fn key_given_twice_is_refused() {
         // Two modules, two defaults.
         (
             [
-                DeclaredKey::with_default(key("fast"), given.clone()),
-                DeclaredKey::with_default(key("fast"), other),
+                DeclaredKey::with_default(lane_key("fast"), given.clone()),
+                DeclaredKey::with_default(lane_key("fast"), other),
             ],
             (Some(SWIFT_MODULE), Some(LANE_MODULE)),
             "the set of keys `lane_kinds`: the key `fast` is given twice, with a default of \
@@ -244,8 +239,8 @@ fn key_given_twice_is_refused() {
         // Once with a default, once without.
         (
             [
-                DeclaredKey::with_default(key("fast"), given),
-                DeclaredKey::plain(key("fast")),
+                DeclaredKey::with_default(lane_key("fast"), given),
+                DeclaredKey::plain(lane_key("fast")),
             ],
             (Some(SWIFT_MODULE), None),
             "the set of keys `lane_kinds`: the key `fast` is given twice, first with a default \
@@ -259,7 +254,7 @@ fn key_given_twice_is_refused() {
             Some(SettingsError::BadKeySet {
                 keys: LANE_KINDS,
                 fault: KeySetFault::KeyTwice {
-                    key: key("fast"),
+                    key: lane_key("fast"),
                     first,
                     second,
                 },
@@ -281,8 +276,8 @@ fn key_set_declared_again_differently_is_refused() -> Outcome {
     );
     // Another default the second time: refused.
     let other = [
-        DeclaredKey::plain(key("fast")),
-        DeclaredKey::plain(key("slow")),
+        DeclaredKey::plain(lane_key("fast")),
+        DeclaredKey::plain(lane_key("slow")),
     ];
     assert_eq!(
         freeze_lanes(&[&keys, &other], &[&LANE_SET]).err(),
@@ -323,7 +318,7 @@ fn keyed_default_on_a_rule_is_refused() {
             keys: LANE_KINDS,
             fault: KeySetFault::DefaultOnRule {
                 setting: "lane.*.weight",
-                key: key("fast"),
+                key: lane_key("fast"),
             },
         })
     );
@@ -400,7 +395,7 @@ fn keyed_default_constant_is_named() -> Outcome {
     // own: a default of the declaration out of its bounds is still said.
     let own = swift(SettingValue::Unsigned(u64::from(FAST_LANE_WEIGHT)));
     let registry = freeze_lanes(
-        &[&[DeclaredKey::with_default(key("fast"), own)]],
+        &[&[DeclaredKey::with_default(lane_key("fast"), own)]],
         &[WideSettings::DECL],
     )?;
     let coverage = SettingsSearch::coverage_of(&registry);
