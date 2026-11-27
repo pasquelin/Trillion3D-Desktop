@@ -3463,6 +3463,12 @@ Réglages ajoutés au §9 par les points 19 et 22 :
 | `setting.schema_path` | chemin | `.t3dd/schema/settings.schema.json`, `machine = none` ; `reasoning:` un seul schéma pour tous les fichiers de l'auteur, rangé dans le dossier que le moteur tient dans le projet, à part des fichiers de l'auteur | 1 octet à la longueur d'un chemin du moteur ; chemin relatif du projet, sans caractère de contrôle (amendement 19 point 41) | octets | `global` ; projet, session ; auteur | immédiat (prochaine écriture d'un fichier d'auteur, prochain `schema.generate`) |
 
 
+**Amendement 20 (2026-11-27, validé par DEC-233)** : ce que `frame.md` amendement 13 point 75 demande à ce design : le budget d'une famille de systèmes est un réglage à clé dont chaque module donne le défaut. Le statut et le bloc « Validation » ne changent pas.
+
+| # | Ce qui change | Où |
+|:--:|---------------|----|
+| 1 | (`frame.md` amendement 13 point 75) **un réglage à clé peut avoir un défaut par clé** : `SettingsBuilder::declare_keys` reçoit avec chaque clé un défaut facultatif ; sans lui, la clé prend le défaut du réglage. Le gel vérifie chaque défaut contre la plage du réglage (`setting.out_of_range`, avec la clé et le module qui l'a donné) ; `setting.describe` et `setting.explain` disent ce défaut et sa provenance (le module). Toujours une valeur scalaire par clé, aucune allocation après le gel (amendement 17 point 1) ; rien de plus sur une lecture ni sur une passe où rien ne change. Les signatures se fixent par amendement au départ du lot. Test `keyed_default_per_key_is_explained`. Lot : `reglages-defaut-par-cle` (neuf), après `reglages-ecriture-directe` | §3.3, §4 |
+
 ## 16. Validation
 
 > Réservé au mainteneur. Un agent ne remplit jamais ce bloc.
