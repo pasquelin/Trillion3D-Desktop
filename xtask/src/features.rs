@@ -259,8 +259,8 @@ fn target_check(
 
 /// The Cargo command of the analysis for the web of the crates of `selection` (`--package`
 /// and a name, in turn), run at `root` for `target`: the web configuration, the lints it
-/// feeds refused, the condition of compilation of this analysis set, and an expectation
-/// stated under it that is not met refused.
+/// feeds refused, any expectation not met in the crates analysed refused, and the condition
+/// of compilation of this analysis set.
 fn web_analysis(root: &Path, target: &str, selection: &[&str]) -> process::Command {
     let mut analysis = cargo_for_target(root, TargetStep::Analysis, target);
     analysis
@@ -271,12 +271,10 @@ fn web_analysis(root: &Path, target: &str, selection: &[&str]) -> process::Comma
         .arg("--no-deps")
         .args(selection)
         .arg("--");
-    for lint in WEB_ANALYSIS_LINTS
-        .into_iter()
-        .chain([UNMET_EXPECTATION_LINT])
-    {
+    for lint in WEB_ANALYSIS_LINTS {
         analysis.args(["--deny", lint]);
     }
+    analysis.args(["--deny", UNMET_EXPECTATION_LINT]);
     analysis.args([CONDITION_OPTION, WEB_ANALYSIS_CONDITION]);
     analysis
 }
@@ -600,9 +598,11 @@ mod tests {
     }
 
     /// Nothing else sets the condition of the analysis for the web: the compilation of the
-    /// `check` step does not, and the sources of the tool write its text once, in
-    /// [`WEB_ANALYSIS_CONDITION`], which only this module can name; the analysis is the one
-    /// other command it builds.
+    /// `check` step does not; the name of the condition is written once in the sources of the
+    /// tool (`xtask/src`), in [`WEB_ANALYSIS_CONDITION`], which only this module can name, the
+    /// analysis being the one other command it builds; and neither the configuration of Cargo
+    /// (`.cargo/config.toml`, when there is one) nor `tools/check.sh` writes it. Read from the
+    /// root of the workspace, wherever the test runs from.
     #[test]
     fn nothing_else_sets_the_web_analysis_condition() -> Result<()> {
         let check = cargo_for_target(Path::new("root"), TargetStep::Check, WEB_TARGET);
@@ -613,23 +613,32 @@ mod tests {
             ),
             "{arguments:?}"
         );
-        let written = format!("\"{WEB_ANALYSIS_CONDITION}\"");
-        let mut found = Vec::new();
-        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let tool = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let root = tool.join("..");
+        let mut read = vec![root.join("tools/check.sh")];
+        let cargo_configuration = root.join(".cargo/config.toml");
+        if cargo_configuration.is_file() {
+            read.push(cargo_configuration);
+        }
+        let mut folders = vec![tool.join("src")];
         while let Some(folder) = folders.pop() {
             for entry in std::fs::read_dir(&folder).map_err(Error::io("read", &folder))? {
                 let path = entry.map_err(Error::io("read", &folder))?.path();
                 if path.is_dir() {
                     folders.push(path);
                 } else if path.extension().is_some_and(|extension| extension == "rs") {
-                    let text = std::fs::read_to_string(&path).map_err(Error::io("read", &path))?;
-                    found.extend(text.matches(written.as_str()).map(|_| path.clone()));
+                    read.push(path);
                 }
             }
         }
+        let mut found = Vec::new();
+        for path in read {
+            let text = std::fs::read_to_string(&path).map_err(Error::io("read", &path))?;
+            found.extend(text.matches(WEB_ANALYSIS_CONDITION).map(|_| path.clone()));
+        }
         assert!(
-            matches!(found.as_slice(), [only] if only.ends_with("src/features.rs")),
-            "{written} written in {found:?}"
+            matches!(found.as_slice(), [only] if only.ends_with("xtask/src/features.rs")),
+            "{WEB_ANALYSIS_CONDITION} written in {found:?}"
         );
         Ok(())
     }
