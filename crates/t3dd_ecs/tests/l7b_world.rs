@@ -530,12 +530,14 @@ fn moving_world() -> Result<(World, SeenLog, MovedLog, WriterId), EcsError> {
     Ok((world, seen, moved, writer))
 }
 
+/// The times `entity` comes in `given`.
+fn times_in(given: &[EntityHandle], entity: EntityHandle) -> usize {
+    given.iter().filter(|&&other| other == entity).count()
+}
+
 /// The times `entity` was given as moved since the last call; the list emptied.
 fn moves_of(moved: &MovedLog, entity: EntityHandle) -> usize {
-    taken(moved)
-        .iter()
-        .filter(|&&other| other == entity)
-        .count()
+    times_in(&taken(moved), entity)
 }
 
 /// Whether `entity` has the type `T`.
@@ -729,7 +731,7 @@ fn several_types_now_in_one_move() -> Outcome {
     // The entity moved, and the one that took the row it left.
     let given = taken(&moved);
     for mover in [entity, other] {
-        assert_eq!(given.iter().filter(|&&one| one == mover).count(), 1);
+        assert_eq!(times_in(&given, mover), 1);
     }
     assert_eq!(read::<Plain>(&world, entity)?, Plain(7));
     assert_eq!(read::<Anchor>(&world, entity)?, Anchor(3));
