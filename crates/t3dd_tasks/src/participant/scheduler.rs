@@ -1459,8 +1459,8 @@ impl Scheduler {
             begin_waiting(shared);
             write_stop::<Hardware>(&shared.stopping);
             shared.gate_open.store(true, Ordering::Release);
-            // The stop written, then what the workers show: before the wakes below, which
-            // empty the sets of sleepers.
+            // The first look, before the wakes below: a worker of service woken first would
+            // take its mark off, and be waited for until it leaves.
             let mut left = vec![false; shared.worker_places];
             look_at_workers(shared, &mut left);
             wake_all(shared);
