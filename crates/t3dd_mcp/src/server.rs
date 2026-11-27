@@ -873,8 +873,8 @@ fn elicitation(call: &PreparedCall, token: &str, plan: &str) -> Value {
 }
 
 /// The scale of the progress of a job: thousandths of the whole (`progress_permille` of
-/// `job.status`), the unit of the foundation in the 32 bits MCP's progress is read in. It fits
-/// 32 bits: the assertion makes the cast exact, at compile time.
+/// `job.status`), the unit of the foundation, held in the 32 bits this server carries a
+/// progress in. It fits 32 bits: the assertion makes the cast exact, at compile time.
 const PROGRESS_SCALE: u32 = {
     assert!(PERMILLE <= u32::MAX as u64);
     PERMILLE as u32

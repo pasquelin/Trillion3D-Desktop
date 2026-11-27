@@ -99,7 +99,8 @@ impl Catalogue {
 
 /// Whether `name` is a tool of the list under `settings`. The list keeps the order of the
 /// catalogue: a meta-tool the pinned list does not name is listed once, like any other tool.
-/// The pinned list is read only in the modes that use it, after the three meta-tools.
+/// The pinned list is read only in the modes that use it, and in `search` after the three
+/// meta-tools.
 fn exposed(name: &str, settings: &McpSettings) -> bool {
     let pinned = || settings.pinned().any(|pin| pin == name);
     match settings.exposure() {
