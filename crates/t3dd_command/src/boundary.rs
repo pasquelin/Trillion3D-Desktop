@@ -359,21 +359,29 @@ impl TrackCommands {
         rank
     }
 
-    /// The change of players `envelope` asks, when its command is one.
-    fn player_change(&self, envelope: &Envelope, decl: &CommandDecl) -> Option<PlayerChange> {
-        let command = envelope.command?;
+    /// The change of players `envelope` asks, when its command is one. A removal whose
+    /// player cannot be read is refused: applied nowhere, never past the hook.
+    fn player_change(
+        &self,
+        envelope: &Envelope,
+        decl: &CommandDecl,
+    ) -> Result<Option<PlayerChange>, CommandError> {
+        let Some(command) = envelope.command else {
+            return Ok(None);
+        };
         if Some(command) == self.player_add {
-            return Some(PlayerChange::Add);
+            return Ok(Some(PlayerChange::Add));
         }
         if Some(command) != self.player_remove {
-            return None;
+            return Ok(None);
         }
-        let field = envelope
+        envelope
             .args
-            .as_deref()?
-            .field(decl.args.field_rank(PLAYER_FIELD)?)?;
-        let player = *t3dd_reflect::value_as::<u32>(field)?;
-        Some(PlayerChange::Remove(PlayerId::from_raw(player)))
+            .as_deref()
+            .and_then(|args| args.field(decl.args.field_rank(PLAYER_FIELD)?))
+            .and_then(t3dd_reflect::value_as::<u32>)
+            .map(|player| Some(PlayerChange::Remove(PlayerId::from_raw(*player))))
+            .ok_or_else(crate::gate::internal)
     }
 }
 
@@ -774,16 +782,26 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             continue;
         }
         // A change of players goes where the hook says: dated for the group, this world is
-        // left as it is. Without a hook, one read of an `Option`.
-        if let Some(hook) = lend(&mut hook)
-            && let Some(change) = commands.player_change(&envelope, decl)
-            && hook.player_change(&change) == ChangeRoute::DatedForGroup
-        {
-            finish(&mut envelope, Ok(crate::decl::Applied::Done));
-            report.applied += 1;
-            record_call(registry, commands, &envelope, tick);
-            put_out(registry, &mut commands.waiting, envelope, &mut woke);
-            continue;
+        // left as it is and the call answered `pending`, its end to come under its
+        // invocation. Without a hook, one read of an `Option`.
+        if let Some(hook) = lend(&mut hook) {
+            let route = match commands.player_change(&envelope, decl) {
+                Ok(Some(change)) => hook.player_change(envelope.invocation, &change),
+                Ok(None) => ChangeRoute::Here,
+                Err(error) => {
+                    envelope.fail(error);
+                    record_call(registry, commands, &envelope, tick);
+                    put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                    continue;
+                }
+            };
+            if route == ChangeRoute::DatedForGroup {
+                // Not counted in `applied`: nothing is applied to this world at this step.
+                finish(&mut envelope, Ok(crate::decl::Applied::Pending));
+                record_call(registry, commands, &envelope, tick);
+                put_out(registry, &mut commands.waiting, envelope, &mut woke);
+                continue;
+            }
         }
         let began = registry.clock.now().0;
         let ran = apply_one(
@@ -1665,8 +1683,10 @@ impl GlobalCommands {
         }
     }
 
-    /// The number of envelopes waiting for a place in the outbound queue.
-    pub fn waiting(&self) -> usize {
+    /// The number of envelopes waiting for a place in the outbound queue: what the tests of
+    /// the crate read.
+    #[cfg(test)]
+    pub(crate) fn waiting(&self) -> usize {
         self.waiting.len()
     }
 }
@@ -1724,6 +1744,7 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         number: registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1,
         begun: false,
         left,
+        starved: false,
     };
     // A retry the last deadline cut goes on first: it takes the first element of the pass.
     pass.retry_due_ones();
@@ -1801,13 +1822,14 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
         mut report,
         woke,
         waiting,
+        starved,
         ..
     } = pass;
     if woke {
         registry.wake();
     }
     report.woke = woke;
-    wait_for_room(registry, !waiting.is_empty());
+    wait_for_room(registry, starved || !waiting.is_empty());
     report
 }
 
@@ -1882,12 +1904,24 @@ struct ServicePass<'w> {
     begun: bool,
     /// What it leaves at the head of each list it serves.
     left: [LeftAtHead; LEFT_LISTS],
+    /// Whether it left something for want of a place for its answer: woken when room is made.
+    starved: bool,
 }
 
 impl ServicePass<'_> {
-    /// Whether one more element may begin: the first of the pass always, as at the boundary
-    /// of a track, so that each pass moves on; the others while the budget of the lot lasts.
+    /// Whether one more element may begin: never while its answer could find no place, the
+    /// outbound queue full and the waiting table holding as many envelopes as the global
+    /// queue holds calls (`command.inbound_capacity`, what `Registry::open_global` reserves:
+    /// the table never grows past it, and what is left stays in its list, in its order);
+    /// otherwise the first of the pass always, as at the boundary of a track, so that each
+    /// pass moves on, and the others while the budget of the lot lasts.
     fn may_begin(&mut self) -> bool {
+        if self.waiting.len() >= self.registry.global_queue.capacity()
+            && self.registry.outbound.is_full()
+        {
+            self.starved = true;
+            return false;
+        }
         if self.begun && self.registry.clock.now() >= self.deadline {
             return false;
         }
@@ -2449,28 +2483,9 @@ impl SentCommandSink for SentCalls<'_> {
             seq: rank,
         };
         if let Some(record) = self.commands.record.as_mut() {
-            record.push(CallRecordEntry {
-                source: invocation.source.to_word(),
-                seq: invocation.seq,
-                command: command.0,
-                track: self.track.to_raw(),
-                tick: self.tick.0,
-                rank,
-                status: status as u8,
-                origin: CallOrigin::System as u8,
-                code: NO_CODE,
-                args_at: 0,
-                args_len: 0,
-                player: if stamped { PlayerId::WORLD.to_raw() } else { 0 },
-                stamp_source: if stamped {
-                    invocation.source.to_word()
-                } else {
-                    0
-                },
-                stamp_seq: if stamped { rank } else { 0 },
-                stamped,
-                pass: 0,
-            });
+            record.push(CallRecordEntry::sent(
+                self.track, self.tick, command, status, rank, stamped,
+            ));
         }
         self.registry.emit_core(
             CoreTopic::Applied,
@@ -2486,9 +2501,6 @@ impl SentCommandSink for SentCalls<'_> {
         );
     }
 }
-
-/// The rank of the error code of a record that has none.
-const NO_CODE: u32 = u32::MAX;
 
 /// Runs a command sent by a system, on `&mut World`, without serialization: the drain
 /// function monomorphized for `C`, which `World::drain_sent_commands` calls in the order of

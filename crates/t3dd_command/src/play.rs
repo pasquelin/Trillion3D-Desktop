@@ -13,7 +13,7 @@ use t3dd_base::{
 
 use crate::decl::{CommandId, PlayArgs};
 use crate::error::CommandError;
-use crate::ids::{CallOrigin, SourceId};
+use crate::ids::{CallOrigin, InvocationId, SourceId};
 use crate::settings::defaults;
 
 /// The name a time base registered under: an audio clock, a source of time codes, a
@@ -673,7 +673,8 @@ pub enum ChangeRoute {
     /// At this boundary, in this world.
     Here,
     /// Not here: the hook dates the change for every world of its group, at the same step in
-    /// each, and the call that asked for it is answered `done` without touching this world.
+    /// each, under the invocation of the call that asked for it; that call is answered
+    /// `pending` without touching this world, and ends when the dated change applies.
     DatedForGroup,
 }
 
@@ -688,8 +689,9 @@ pub trait BoundaryHook: Send {
     /// After the action is applied, its handler having succeeded: not called for an action
     /// refused or failed.
     fn after_input(&mut self, stamp: &PlayStamp, command: CommandId, args: &dyn PlayArgs);
-    /// Before `play.player.add` or `play.player.remove` is applied: where it applies.
-    fn player_change(&mut self, change: &PlayerChange) -> ChangeRoute;
+    /// Before `play.player.add` or `play.player.remove` is applied, for the call `call`:
+    /// where it applies.
+    fn player_change(&mut self, call: InvocationId, change: &PlayerChange) -> ChangeRoute;
 }
 
 /// The players a track publishes for the first sorting of a binding, read without a lock:
