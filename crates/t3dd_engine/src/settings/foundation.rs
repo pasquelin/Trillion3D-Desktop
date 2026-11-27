@@ -492,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn the_budget_of_a_lot_follows_the_rate() {
+    fn the_budget_of_a_lot_is_a_step_of_a_new_game_until_the_rate_is_declared() {
         let facts = t3dd_settings::FactSet::new();
         let view = FactView::of_facts(&facts, &[]);
         assert_eq!(
