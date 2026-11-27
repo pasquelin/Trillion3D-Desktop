@@ -1,7 +1,8 @@
 //! Node 1 of the step, the boundary and the clock (`docs/design/frame.md` §3.7, amendment 7
 //! point 2): exclusive, the root of the graph. At the version of the boundary, out of a step:
-//! the buffers of settings the mailbox received go to the dated queue, dated at the step of
-//! this boundary at the earliest; the actions of a source the variant provides are applied;
+//! the buffers of settings the mailbox received go to the dated queue, as many as it holds
+//! without growing, dated at the step of this boundary at the earliest; in a lot that opens the
+//! step, the actions of a source the variant provides are applied;
 //! the version of settings due at this step is applied to the world (step 1c) and its buffer
 //! goes to the list of returns. Then, unless the lot has no step left — a pause, or a lot that
 //! only applies settings — it opens the step one version past the boundary (step (f)) and
@@ -53,10 +54,9 @@ impl ExclusiveTask for BoundaryNode {
         // The buffers delivered while the track was home, at this step at the earliest: the
         // first step of the lot, since nothing fills the mailbox while the lot is out. As many
         // as the dated queue holds without growing; the rest wait in the mailbox for the next
-        // lot, dated at its first step (amendment 13 point 79). An empty mailbox costs the read
-        // of its length.
-        while !lot.mailbox.is_empty()
-            && lot.queue.free() > 0
+        // lot, dated at its first step (amendment 13 point 79). An empty mailbox costs the room
+        // of the queue and the read of its own length.
+        while lot.queue.free() > 0
             && let Some((delta, at)) = lot.mailbox.pop()
         {
             lot.queue.push_settings(delta, at.max(tick));
@@ -100,9 +100,9 @@ impl ExclusiveTask for BoundaryNode {
             end: WorldVersion(version.saturating_add(u64::from(self.nodes))),
         };
         lot.world.open_step(step).map_err(fault)?;
-        // A step of this lot after its first: the slot closed the steps before it in this
-        // lot, so the clock in the world is the previous step's, and only its end is computed
-        // (one division per step, `LotPlan::clock_after`).
+        // A step after another closed in the slot (of this lot, or of the lot before whose slot
+        // this one continues): when the clock in the world is the previous step's, only its end
+        // is computed (one division per step, `LotPlan::clock_after`).
         let later = lot
             .slot
             .as_ref()

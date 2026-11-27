@@ -82,8 +82,12 @@ impl CompletionPort for Keep {
 /// What a test gives back.
 pub(crate) type Outcome<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+/// A test scheduler on the test's thread: the scheduler, the thread attached, the port and
+/// what the port keeps.
+pub(crate) type TestScheduler = (Scheduler, AttachedThread, PortId, Arc<Keep>);
+
 /// A scheduler whose test thread does all the work of frame.
-pub(crate) fn scheduler() -> Outcome<(Scheduler, AttachedThread, PortId, Arc<Keep>)> {
+pub(crate) fn scheduler() -> Outcome<TestScheduler> {
     let mut config = SchedulerConfig::default();
     config.throttle.probe = false;
     config.frame_workers = Count::Set(0);
@@ -147,10 +151,22 @@ pub(crate) fn play(
     }
 }
 
-/// Gives `lot` the dated queue the conductor gives a lot of steps: the queue of the track,
-/// reserved at its birth to the room of its list of returns.
-fn track_queue(lot: &mut TrackLot) {
+/// The lot of steps of the track of the tests in `world`, at 120 steps a second, with a slot,
+/// and the dated queue the conductor gives a lot of steps: the queue of the track, reserved at
+/// its birth to the room of its list of returns.
+fn step_lot(world: World) -> TrackLot {
+    let rate = Rate::whole(120);
+    let track = TrackId::from_raw(0);
+    let mut lot = TrackLot::new(
+        track,
+        world,
+        RateAnchor::at_birth(rate),
+        SimStep::of_rate(rate),
+        8,
+    );
     lot.queue = DatedQueue::with_capacity(lot.returns.free());
+    lot.slot = Some(FrameSlot::new(track, 64));
+    lot
 }
 
 /// Arms `lot` for `ticks` steps from `first`, as the conductor does at a launch.
@@ -174,12 +190,6 @@ pub(crate) fn lot_in(input: &mut dyn RunInput) -> Outcome<&mut TrackLot> {
 /// What runs around a lot of a test, off the count: the versions of the settings its node 1
 /// applies, made before it, given back after it.
 pub(crate) type AroundLot<'a> = dyn FnMut(&mut TrackLot, u32) -> Outcome + 'a;
-
-/// Plays lots of `ticks` steps of `systems` in `world`, with `template`, and asserts that the
-/// lots after the first two allocate nothing; `before` runs before each lot, `after` after
-/// A test scheduler on the test's thread: the scheduler, the thread attached, the port and
-/// what the port keeps.
-pub(crate) type TestScheduler = (Scheduler, AttachedThread, PortId, Arc<Keep>);
 
 /// Plays `rounds` lots of `graph` on `input`, the test thread taking part, and asserts that the
 /// lots after the first two allocate nothing; `before` runs before each lot and `after` after
@@ -239,18 +249,7 @@ fn counted_lots(
     let bound = compiled
         .bind(&mut world)
         .map_err(|refused| refused.error.to_string())?;
-    let rate = Rate::whole(120);
-    let track = TrackId::from_raw(0);
     let ticks = 8;
-    let mut lot = TrackLot::new(
-        track,
-        world,
-        RateAnchor::at_birth(rate),
-        SimStep::of_rate(rate),
-        8,
-    );
-    track_queue(&mut lot);
-    lot.slot = Some(FrameSlot::new(track, 64));
     let first_of = |round: u32| TickIndex(u64::from(round) * u64::from(ticks));
     let mut armed = |lot: &mut TrackLot, round: u32| -> Outcome {
         arm(lot, first_of(round), ticks);
@@ -266,7 +265,7 @@ fn counted_lots(
     let mut input = counted_rounds(
         &mut test,
         bound,
-        Box::new(lot),
+        Box::new(step_lot(world)),
         rounds,
         &mut armed,
         &mut played,
@@ -556,32 +555,12 @@ fn written_set_holds_only_system_ranks() -> Outcome {
 fn full_returns_fail_the_boundary() -> Outcome {
     let (scheduler, mut me, port, keep) = scheduler()?;
     let track = TrackId::from_raw(0);
-    let mut world = world(1)?;
     let mut versions = Versions::new()?;
-    versions.born(&mut world, track)?;
-    let systems = [StepSystem {
-        decl: &LOOK,
-        presence: None,
-    }];
-    let bound = StepTemplate::ordinary()
-        .assemble(&StepTarget::of(&world), &systems)?
-        .compile(&scheduler, None)?
-        .bind(&mut world)
-        .map_err(|refused| refused.error.to_string())?;
+    let (bound, mut lot) = reader_lot(&scheduler, &mut versions)?;
     let slot = scheduler.reserve_graph_slot()?;
     if scheduler.install_graph(slot, bound).is_err() {
         return Err("the graph was not installed".into());
     }
-    let rate = Rate::whole(120);
-    let mut lot = TrackLot::new(
-        track,
-        world,
-        RateAnchor::at_birth(rate),
-        SimStep::of_rate(rate),
-        8,
-    );
-    track_queue(&mut lot);
-    lot.slot = Some(FrameSlot::new(track, 64));
     arm(&mut lot, TickIndex(0), 1);
     // The list of returns full, and a version due at the step.
     while lot.returns.free() > 0 {
@@ -609,75 +588,30 @@ fn full_returns_fail_the_boundary() -> Outcome {
     Ok(())
 }
 
-/// Plays `lots` lots of one step of `bound` on `input` from step `first`, the test thread
-/// taking part; the allocations of the last lot, and the input back.
-fn play_lots(
-    test: &mut TestScheduler,
-    slot: t3dd_tasks::GraphSlot,
-    mut input: Box<dyn RunInput>,
-    first: u64,
-    lots: u64,
-    before_last: &mut dyn FnMut(&mut TrackLot) -> Outcome,
-) -> Outcome<(Box<dyn RunInput>, u64)> {
-    let (_, me, port, keep) = test;
-    let mut base = VersionBase(0);
-    let mut last = 0;
-    for lot in 0..lots {
-        let at = lot_in(&mut *input)?;
-        arm(at, TickIndex(first + lot), 1);
-        if lot + 1 == lots {
-            before_last(at)?;
-        }
-        let mut back = None;
-        let counted = allocation_counter::measure(|| {
-            back = Some(play(me, *port, keep, slot, base, input));
-        });
-        let back = back.ok_or("the lot came back")??;
-        assert!(
-            matches!(back.outcome, RunOutcome::Done),
-            "{:?}",
-            back.outcome
-        );
-        base = back.report.version_base_end;
-        input = back.input;
-        last = counted.count_total;
-    }
-    Ok((input, last))
-}
-
-/// A lot of steps of the reader of the marks in a world born in `versions`, its graph installed
-/// in a slot of `test`.
+/// The graph of a step of the reader of the marks, bound to a world born in `versions`, and the
+/// lot of steps of that world.
 fn reader_lot(
-    test: &TestScheduler,
+    scheduler: &Scheduler,
     versions: &mut Versions,
-) -> Outcome<(t3dd_tasks::GraphSlot, Box<dyn RunInput>)> {
-    let track = TrackId::from_raw(0);
+) -> Outcome<(t3dd_tasks::BoundGraph, TrackLot)> {
     let mut world = world(1)?;
-    versions.born(&mut world, track)?;
+    versions.born(&mut world, TrackId::from_raw(0))?;
     let systems = [StepSystem {
         decl: &LOOK,
         presence: None,
     }];
     let bound = StepTemplate::ordinary()
         .assemble(&StepTarget::of(&world), &systems)?
-        .compile(&test.0, None)?
+        .compile(scheduler, None)?
         .bind(&mut world)
         .map_err(|refused| refused.error.to_string())?;
-    let slot = test.0.reserve_graph_slot()?;
-    if test.0.install_graph(slot, bound).is_err() {
-        return Err("the graph was not installed".into());
-    }
-    let rate = Rate::whole(120);
-    let mut lot = TrackLot::new(
-        track,
-        world,
-        RateAnchor::at_birth(rate),
-        SimStep::of_rate(rate),
-        8,
-    );
-    track_queue(&mut lot);
-    lot.slot = Some(FrameSlot::new(track, 64));
-    Ok((slot, Box::new(lot)))
+    Ok((bound, step_lot(world)))
+}
+
+/// Arms a lot of the one step `round`, as the conductor does at a launch.
+fn arm_one(lot: &mut TrackLot, round: u32) -> Outcome {
+    arm(lot, TickIndex(u64::from(round)), 1);
+    Ok(())
 }
 
 #[test]
@@ -685,23 +619,31 @@ fn first_version_of_a_track_allocates_nothing() -> Outcome {
     let mut test = scheduler()?;
     let mut versions = Versions::new()?;
     let track = TrackId::from_raw(0);
-    let (slot, input) = reader_lot(&test, &mut versions)?;
-    // Two lots warm the scheduler; the third meets the first version the track receives, in
-    // its mailbox, which node 1 moves to the dated queue and applies: nothing allocated.
-    let delta = std::cell::RefCell::new(Some(versions.next(track)?));
-    let mut deposit = |lot: &mut TrackLot| -> Outcome {
-        let delta = delta.borrow_mut().take().ok_or("one version")?;
-        let first = lot.plan.first;
-        if lot.mailbox.push(delta, first).is_err() {
-            return Err("the mailbox took the buffer".into());
+    let (bound, lot) = reader_lot(&test.0, &mut versions)?;
+    // Two lots warm the scheduler; the third, counted, meets the first version the track
+    // receives, in its mailbox, which node 1 moves to the dated queue and applies.
+    let mut delta = Some(versions.next(track)?);
+    let mut before = |lot: &mut TrackLot, round: u32| -> Outcome {
+        arm_one(lot, round)?;
+        if round == 2 {
+            let delta = delta.take().ok_or("one version")?;
+            let first = lot.plan.first;
+            if lot.mailbox.push(delta, first).is_err() {
+                return Err("the mailbox took the buffer".into());
+            }
         }
         Ok(())
     };
-    let (mut input, counted) = play_lots(&mut test, slot, input, 0, 3, &mut deposit)?;
-    assert_eq!(counted, 0, "the first version of a track");
+    let mut input = counted_rounds(
+        &mut test,
+        bound,
+        Box::new(lot),
+        3,
+        &mut before,
+        &mut nothing,
+    )?;
     let lot = lot_in(&mut *input)?;
     assert_eq!(lot.returns.len(), 1, "the version was applied");
-    test.0.release_graph_slot(slot)?;
     Ok(())
 }
 
@@ -710,11 +652,10 @@ fn full_dated_queue_leaves_the_rest_in_the_mailbox() -> Outcome {
     let mut test = scheduler()?;
     let mut versions = Versions::new()?;
     let track = TrackId::from_raw(0);
-    let (slot, mut input) = reader_lot(&test, &mut versions)?;
+    let (bound, mut lot) = reader_lot(&test.0, &mut versions)?;
     // The dated queue full of versions for a later step, and one more version, due now, in
     // the mailbox.
     let later = TickIndex(1_000);
-    let lot = lot_in(&mut *input)?;
     while lot.queue.free() > 0 {
         lot.queue.push_settings(versions.next(track)?, later);
     }
@@ -723,13 +664,19 @@ fn full_dated_queue_leaves_the_rest_in_the_mailbox() -> Outcome {
     if lot.mailbox.push(due, TickIndex(0)).is_err() {
         return Err("the mailbox took the buffer".into());
     }
-    let (mut input, _) = play_lots(&mut test, slot, input, 0, 1, &mut |_| Ok(()))?;
+    let mut input = counted_rounds(
+        &mut test,
+        bound,
+        Box::new(lot),
+        1,
+        &mut arm_one,
+        &mut nothing,
+    )?;
     // The queue never grew: the version waits in the mailbox for the next lot, nothing applied.
     let lot = lot_in(&mut *input)?;
     assert_eq!(lot.queue.len(), held);
     assert_eq!(lot.queue.free(), 0);
     assert_eq!(lot.mailbox.len(), 1);
     assert_eq!(lot.returns.len(), 0);
-    test.0.release_graph_slot(slot)?;
     Ok(())
 }

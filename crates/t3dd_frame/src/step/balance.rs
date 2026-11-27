@@ -1,8 +1,8 @@
 //! Node 10 of the step, the closing node (`docs/design/frame.md` §3.7), and the hook of end
-//! of the lots of steps. Node 10, exclusive and final: closes the step in the world (its write
-//! summary over the nodes of the graph, `World::written_in`), closes the step in the slot of
-//! the lot, counts the step down in the plan of the lot, then re-arms the graph for the next
-//! step of the lot or gives the input back to the port. The hook: a run that failed leaves the
+//! of the lots of steps. Node 10, exclusive and final: closes the step in the slot of the lot,
+//! then in the world (its write summary over the systems of the graph, `World::written_in`),
+//! counts the step down in the plan of the lot, then re-arms the graph for the next step of the
+//! lot or gives the input back to the port. The hook: a run that failed or ended leaves the
 //! step its world is still in (`World::abandon_step`), on the worker that ends the run, before
 //! the lot is deposited: the world always comes back to the conductor out of a step.
 
@@ -16,8 +16,8 @@ use super::codes;
 use super::on_world::lot_of;
 use crate::conductor::{FrameConductor, LotKind, TrackLot};
 
-/// Node 10 of the graph of a step, which closes it: the nodes of the graph that may write,
-/// which the write summary reads.
+/// Node 10 of the graph of a step, which closes it: the nodes of the systems whose writes the
+/// write summary reads.
 pub(crate) struct ClosingNode {
     pub(crate) executed: NodeSet,
 }

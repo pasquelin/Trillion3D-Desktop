@@ -119,8 +119,10 @@ impl StepTemplate {
     /// # Errors
     ///
     /// A system declared in a phase the template does not have (`frame.unknown_phase`), in a
-    /// family no module declared (`frame.family_unknown`), constraints of order that make a
-    /// cycle or that cannot hold across the phases (`frame.order_cycle`), a graph past the
+    /// family no module declared (`frame.family_unknown`), a family of several passes over two
+    /// phases (`frame.family_across_phases`), constraints of order that make a cycle, that
+    /// cannot hold across the phases or that split a family of several passes
+    /// (`frame.order_cycle`), a graph past the
     /// ranks of a graph (`task.graph_too_large`), a system that cannot be built for the target
     /// or a graph that breaks the rules of the classes (the code of the world).
     pub fn assemble(
@@ -213,14 +215,13 @@ impl StepTemplate {
             CLOSING_NODE,
             Box::new(ClosingNode { executed }),
         ));
-        let has_members = layout.iter().any(|nodes| nodes.members > 0);
         if let Some(first) = spec.nodes.first_mut() {
             *first = template_node(
                 BOUNDARY_NODE,
                 Box::new(BoundaryNode {
                     world: id,
                     actions,
-                    families: has_members.then(|| FamilyReads::of(&families)),
+                    families: has_members(&layout).then(|| FamilyReads::of(&families)),
                     nodes: count,
                 }),
             );
@@ -230,7 +231,6 @@ impl StepTemplate {
             systems: gathered,
             families,
             layout,
-            has_members,
             #[cfg(test)]
             written,
         })
@@ -252,6 +252,11 @@ fn rank_of(place: usize) -> Result<u32, FrameError> {
             "the count of the nodes",
         )
     })
+}
+
+/// Whether the graph holds a system of a family, by where the nodes of the families are.
+fn has_members(layout: &[FamilyNodes]) -> bool {
+    layout.iter().any(|nodes| nodes.members > 0)
 }
 
 /// The passes `system` is placed for: the bound of its family of sub-steps, one otherwise.
@@ -605,14 +610,13 @@ fn topological(before: &[Vec<usize>]) -> Result<Vec<usize>, usize> {
     Ok(order)
 }
 
-/// The graph of a step, assembled: its spec, the systems it holds, their families, where the
-/// nodes of each family are, and whether the graph holds a system of a family.
+/// The graph of a step, assembled: its spec, the systems it holds, their families and where
+/// the nodes of each family are.
 pub struct StepGraph {
     spec: GraphSpec,
     systems: GraphSystems,
     families: Families,
     layout: Vec<FamilyNodes>,
-    has_members: bool,
     #[cfg(test)]
     written: NodeSet,
 }
@@ -658,7 +662,6 @@ impl StepGraph {
             systems: self.systems,
             families: self.families,
             layout: self.layout,
-            has_members: self.has_members,
             clock: scheduler.clock(),
         })
     }
@@ -671,7 +674,6 @@ pub struct CompiledStep {
     systems: GraphSystems,
     families: Families,
     layout: Vec<FamilyNodes>,
-    has_members: bool,
     clock: MonotonicClock,
 }
 
@@ -705,7 +707,9 @@ impl CompiledStep {
         }
         // The state of the families, made again when the graph holds a system of a family: the
         // graph may hold others than before. Its settings are read once here.
-        if self.has_members && world.types().resources().key_of::<FamilySteps>().is_some() {
+        if has_members(&self.layout)
+            && world.types().resources().key_of::<FamilySteps>().is_some()
+        {
             let steps = FamilySteps::new(&self.families, &self.layout, self.clock, world);
             if let Err(error) = world.insert_resource(steps) {
                 return Err(self.refused_by_world(error.code()));
@@ -720,7 +724,6 @@ impl CompiledStep {
             systems,
             families,
             layout,
-            has_members,
             clock,
         } = self;
         match graph.bind(&mut binding) {
@@ -736,7 +739,6 @@ impl CompiledStep {
                     systems,
                     families,
                     layout,
-                    has_members,
                     clock,
                 },
             })),

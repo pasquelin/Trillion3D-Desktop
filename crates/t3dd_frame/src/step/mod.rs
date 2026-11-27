@@ -20,11 +20,12 @@
 //! - **Out of a step between two steps.** Node 1 does its work at the version of the boundary,
 //!   then opens the step one version later (`World::open_step`); node 10 closes it
 //!   (`World::written_in`). A pause is decided before the step opens: a lot with no step left
-//!   ends at node 1, the world out of a step. A run that fails leaves the step through the
-//!   hook of end of the lots of steps (`World::abandon_step`), on the worker, before the lot
-//!   comes back.
+//!   ends at node 1, the world out of a step. A run that fails, or ends inside a step, leaves
+//!   the step through the hook of end of the lots of steps (`World::abandon_step`), on the
+//!   worker, before the lot comes back.
 //! - **Compiled once.** A variant is chosen when the graph is compiled, never per step; the
-//!   set of the nodes node 10 gives `written_in` is made there too.
+//!   set of the nodes node 10 gives `written_in` (the systems placed, but the later passes of
+//!   a family of sub-steps) is made there too.
 
 mod balance;
 mod boundary;
