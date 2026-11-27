@@ -816,3 +816,58 @@ fn a_build_without_author_files_refuses_one_before_any_job() {
     // Refused at its preparation: no job ran for it.
     assert_eq!(host.spawned("setting.file.migrate"), 0);
 }
+
+#[test]
+fn a_listed_fact_reads_back() -> Outcome {
+    // Each fact the list gives, replayed by `--fact name=value`, gives the same fact back
+    // (`docs/design/reglages.md`, amendment 19, points 55 (b) and 56 (d)): two levels of cores
+    // with all their keys, a text that looks like a number, a real, a boolean, a count. A fact
+    // absent is not held by the registry, so not listed; its text is tested by its writer.
+    let mut host = Host::new(Start::default());
+    let simulate = host.run(
+        "setting.fact.simulate",
+        r#"{"facts":[
+            {"name":"cpu.levels","value":"[{\"name\": \"big\", \"available\": 3, \"max\": 4, \"l1d_bytes\": 65536, \"l2_bytes\": 4194304, \"cores_per_l2\": 2}, {\"name\": \"little\", \"available\": 4, \"max\": 6, \"l1d_bytes\": 32768, \"l2_bytes\": 2097152, \"cores_per_l2\": 3}]"},
+            {"name":"os","value":"\"8\""},
+            {"name":"cpu.quota","value":"1.0"},
+            {"name":"power.low_power_mode","value":"true"},
+            {"name":"cpu.allowed_units","value":"6"}
+        ]}"#,
+    );
+    assert_eq!(simulate.status, Status::Done, "{simulate:?}");
+    let list = host.run("setting.fact.list", "{}");
+    let list = list.result_as::<FactList>().ok_or("the facts")?;
+    let arguments: Vec<String> = list
+        .facts
+        .iter()
+        .map(|row| format!("--fact={}={}", row.name, row.value))
+        .collect();
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let registry = host.lent.service().registry();
+    let read = t3dd_settings::file::read_command_line(
+        &arguments,
+        registry.decl_index(),
+        registry.registry_settings(),
+    );
+    assert!(read.errors.is_empty(), "{:?}", read.errors);
+    let held: Vec<(&str, &FactValue)> = registry.facts().iter().collect();
+    for name in [
+        "cpu.levels",
+        "os",
+        "cpu.quota",
+        "power.low_power_mode",
+        "cpu.allowed_units",
+    ] {
+        assert!(
+            held.iter().any(|(held, _)| *held == name),
+            "{name}: {held:?}"
+        );
+    }
+    let read_back: Vec<(&str, &FactValue)> = read
+        .facts
+        .iter()
+        .map(|(name, value)| (&**name, value))
+        .collect();
+    assert_eq!(read_back, held);
+    Ok(())
+}
