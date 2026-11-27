@@ -292,14 +292,21 @@ A `cosmetic` system reads predicted types freely: the cloth follows the body.
 
 A family groups systems that do not run in full at every step: the decisions of the
 characters one step in four, a search cut by a budget, the physics in several passes per step.
-The family, its cadence and its budget will be declared to the template of the step, which will
-give its systems a quota parameter (`StepQuota`, written by the frame). A system joins a family with
+The module declares the family, its cadence and its budget to the template of the step
+(`SystemFamily` in `Families`, a name taken twice refused with `frame.family_duplicate`), which
+gives its systems a quota parameter (`StepQuota`, of the frame): a system of a family takes it.
+The cadence is every step, one step in n (each system of the family at its own step of the n, so
+that they do not all run together), a rate of its own, or n passes per step. The quota of a
+step is the budget of the family, a fraction of the step, divided by the mean time of a unit of
+work over the steps before: the system serves `StepQuota::units()` units and says how many it
+served with `StepQuota::served`. A family named by a system but declared by no module is refused
+when the step is assembled (`frame.family_unknown`). A system joins a family with
 `#[system(family = "npc_decide")]`; an exclusive system cannot (`ecs.family_on_exclusive`,
 refused when your code compiles, and when a declaration written by hand is built): it is a
 barrier, never cut by a quota.
 
-Every parameter may shut its system's door at a step (`SystemNeed::gate`): the quota will,
-off its cadence or when it gives nothing. The door is read first, before anything else, so a
+Every parameter may shut its system's door at a step (`SystemNeed::gate`): the quota does,
+off its cadence, past the passes of the step, or when it gives nothing. The door is read first, before anything else, so a
 system off its cadence costs one read and runs no block. A step it asked for with `WakeAt` that
 passes while its door is shut does not wake the graph at each step: the system keeps it, and
 runs when its door opens again. What a quota does not serve waits for the next step: serve the
@@ -311,12 +318,14 @@ everywhere.
 A family of several passes per step has one node per pass, each built for its pass
 (`SystemSetup::pass`, which a parameter reads with `NeedBuild::pass`), the passes one after the
 other. A pass sees what the one before wrote. The entities created and destroyed in the passes
-are changed once, at the end of the last pass, in the order of the passes. A pass the step
-does not make (fewer passes than compiled) will run nothing, its door shut by the quota. Each pass reads its inboxes and the
+are changed once, at the end of the last pass, in the order of the passes: the template of the
+step places every pass inside its phase, and the point where the phase's changes are applied
+after the last. A pass the step
+does not make (fewer passes than compiled) runs nothing, its door shut by the quota. Each pass reads its inboxes and the
 rows added as a system of its own: a system that reads events in each of four passes sees
 them four times. To handle them once, read them at the pass 0 only: a parameter of your own
 reads its pass when it is built (`NeedBuild::pass`) and its family (`NeedBuild::family`), as
-the quota will.
+the quota does.
 
 ### When a system runs
 
