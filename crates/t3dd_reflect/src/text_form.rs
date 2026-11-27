@@ -11,9 +11,9 @@ pub const fn is_text_key(text: &str) -> bool {
     dotted_segments(text) >= 1
 }
 
-/// The one grammar of the names joined by dots, keys of text and stable names alike: the
-/// count of segments `[a-z][a-z0-9_]*` of `text` joined by single dots; zero when one
-/// segment is outside the grammar, or empty.
+/// The grammar of a key of text: the count of segments `[a-z][a-z0-9_]*` of `text` joined by
+/// single dots; zero when one segment is outside the grammar, or empty. A stable name, two
+/// segments at least, is a name of the engine of `t3dd_base` (`is_dotted_name`).
 pub(crate) const fn dotted_segments(text: &str) -> usize {
     let bytes = text.as_bytes();
     let mut start = 0;
@@ -60,7 +60,7 @@ mod tests {
             assert!(!is_text_key(literal), "{literal}");
             assert_eq!(dotted_segments(literal), 0, "{literal}");
         }
-        // The one grammar counts the segments: a stable name needs two.
+        // The grammar counts the segments: a key of text needs one.
         assert_eq!(dotted_segments("menu"), 1);
         assert_eq!(dotted_segments("physics.rigid_body"), 2);
         assert_eq!(dotted_segments("a.b.c2"), 3);
