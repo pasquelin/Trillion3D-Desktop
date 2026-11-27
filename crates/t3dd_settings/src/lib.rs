@@ -12,10 +12,10 @@
 //!   imposed on a world that does not decide (DEC-136); the provenance of each value.
 //! - **The facts** of the machine (`FactSet`), never written by an author; the derived
 //!   defaults follow them when they change; the synthetic machines prove it.
-//! - **The admitted types** (`SettingType`): scalars, rates, color spaces, texts, the small
-//!   vectors of the maths, optional values, lists (`SettingList`, held in the form a version
-//!   moves) and settings per key (`KeyedSetting`, one setting per key of a set known at the
-//!   freeze).
+//! - **The admitted types** (`SettingType`): scalars, rates, color spaces, name keys, texts,
+//!   the small vectors of the maths, optional values, lists (`SettingList`, held in the form
+//!   a version moves) and settings per key (`KeyedSetting`, one setting per key of a set
+//!   known at the freeze).
 //! - **One writer**: the settings task (`SettingsRegistry::apply_batch`) applies a batch of
 //!   writes, clears, swapped sources, facts and reloads, and gives back a version: one buffer
 //!   per world, output or user profile, applied at step 1c through `SettingsPublisher`,

@@ -345,6 +345,7 @@ pub(crate) fn kind_text(kind: SettingKind) -> String {
         ScalarKind::ColorSpace => String::from("color space"),
         ScalarKind::Rate => String::from("rate"),
         ScalarKind::Name => String::from("profile name"),
+        ScalarKind::NameKey => String::from("name key"),
         ScalarKind::Vector { lanes } => format!("vector of {lanes}"),
         ScalarKind::Text => String::from("text"),
     };

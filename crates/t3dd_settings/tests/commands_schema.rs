@@ -129,7 +129,18 @@ pub struct ProbeSettings {
     #[setting(default = String::from("tools"), machine = none, origin = "reasoning: a test",
               sources = "project, session", writer = author, only_in = development)]
     pub note: String,
+
+    /// The stage that leads, a name key.
+    #[setting(default = LEAD_STAGE, machine = none, origin = "reasoning: a test",
+              sources = "project, user, session", writer = player)]
+    pub stage: NameKey,
 }
+
+/// The stage that leads when nothing chooses.
+const LEAD_STAGE: NameKey = match NameKey::new("main") {
+    Ok(key) => key,
+    Err(_) => panic!("main is a key"),
+};
 
 /// The keys of `probe_kinds`.
 fn probe_kinds() -> [NameKey; 2] {
@@ -1216,6 +1227,126 @@ fn key_refused_keeps_the_keys_after_it() {
             &t3dd_settings::EntryValue::Value(SettingValue::Unsigned(3))
         )]
     );
+}
+
+#[test]
+fn a_name_key_goes_round_and_refuses_what_is_no_key() {
+    // Its default is a constant, read as the constant of the declaration.
+    assert_eq!(ProbeSettings::STAGE_DEFAULT, LEAD_STAGE);
+    let registry = registry(HostProfile::Development, true);
+    let index = registry.decl_index();
+    let origin = |layer| FileOrigin {
+        layer,
+        path: Box::from("probe"),
+        content: ContentHash::of(b""),
+    };
+    let side = match NameKey::new("side_b") {
+        Ok(key) => key,
+        Err(error) => panic!("side_b is a key: {error:?}"),
+    };
+    // By a file of the player, in JSON: a text, read back as the key, kept in place.
+    let text = file_of("probe.stage", &json!("side_b"), false, Place::Values).to_string();
+    let (parsed, _) = parse_player_file(
+        &text,
+        origin(FileLayer::User),
+        index,
+        registry.registry_settings(),
+        &FileLimits::default(),
+    );
+    assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+    let [entry] = parsed.values.as_slice() else {
+        panic!("one value: {:?}", parsed.values);
+    };
+    assert_eq!(
+        entry.value,
+        t3dd_settings::EntryValue::Value(t3dd_settings::SettingType::to_value(&side))
+    );
+    // By a file of the author, in TOML, the same.
+    let text = format!("format = \"{FORMAT}\"\n\n[values]\n\"probe.stage\" = \"side_b\"\n");
+    if let Some(parsed) = project_file(&text, origin(FileLayer::Project), &registry) {
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        assert_eq!(parsed.values.len(), 1);
+        assert_eq!(parsed.values[0].value, entry.value);
+    }
+    // A text too long for a key, or not of its form: refused as of a wrong type, the answer
+    // saying the form of a key.
+    let long = "a".repeat(t3dd_base::NAME_KEY_MAX_BYTES + 1);
+    for wrong in [long.as_str(), "Side", "side-b", "2side", ""] {
+        let text = file_of("probe.stage", &json!(wrong), false, Place::Values).to_string();
+        let (parsed, _) = parse_player_file(
+            &text,
+            origin(FileLayer::User),
+            index,
+            registry.registry_settings(),
+            &FileLimits::default(),
+        );
+        let [error] = parsed.errors.as_slice() else {
+            panic!("{wrong:?}: one refusal: {:?}", parsed.errors);
+        };
+        assert_eq!(error.code, t3dd_settings::codes::WRONG_TYPE, "{wrong:?}");
+        assert!(
+            error.message.contains("a name key"),
+            "{wrong:?}: {}",
+            error.message
+        );
+    }
+    // Written as on the command line, as a command writes it: the same refusal.
+    let read = t3dd_settings::file::read_command_line(
+        &["--set=probe.stage=Side"],
+        index,
+        registry.registry_settings(),
+    );
+    let [error] = read.errors.as_slice() else {
+        panic!("one refusal: {:?}", read.errors);
+    };
+    assert_eq!(error.code, t3dd_settings::codes::WRONG_TYPE);
+    assert!(error.message.contains("a name key"), "{}", error.message);
+    // The schema and the manual know it as a key.
+    let catalog = SettingsCatalog::freeze(&registry);
+    let page = t3dd_settings::commands::settings_manual(&catalog);
+    assert!(page.contains("| `probe.stage` | name key |"), "{page}");
+}
+
+#[test]
+fn auto_refused_for_an_optional_setting_says_the_empty_value() {
+    // `probe.rate` is optional, its default no rule: `auto` is refused, and the refusal says
+    // how its empty value is written, in a file of the author and in JSON.
+    let registry = registry(HostProfile::Development, true);
+    let origin = |layer| FileOrigin {
+        layer,
+        path: Box::from("probe"),
+        content: ContentHash::of(b""),
+    };
+    let hint = "its empty value is written `{}` in a file of the author, `null` in JSON";
+    let text = file_of("probe.rate", &json!("auto"), false, Place::Values).to_string();
+    let (parsed, _) = parse_player_file(
+        &text,
+        origin(FileLayer::Session),
+        registry.decl_index(),
+        registry.registry_settings(),
+        &FileLimits::default(),
+    );
+    let [error] = parsed.errors.as_slice() else {
+        panic!("one refusal: {:?}", parsed.errors);
+    };
+    assert!(error.message.contains(hint), "{}", error.message);
+    let text = format!("format = \"{FORMAT}\"\n\n[values]\n\"probe.rate\" = \"auto\"\n");
+    if let Some(parsed) = project_file(&text, origin(FileLayer::Project), &registry) {
+        let [error] = parsed.errors.as_slice() else {
+            panic!("one refusal: {:?}", parsed.errors);
+        };
+        assert!(error.message.contains(hint), "{}", error.message);
+    }
+    // A setting that is not optional says nothing of an empty value.
+    let read = t3dd_settings::file::read_command_line(
+        &["--set=probe.pace=auto"],
+        registry.decl_index(),
+        registry.registry_settings(),
+    );
+    let [error] = read.errors.as_slice() else {
+        panic!("one refusal: {:?}", read.errors);
+    };
+    assert!(!error.message.contains(hint), "{}", error.message);
 }
 
 /// The page of the manual names no document of work: a default taken from the web engine, or

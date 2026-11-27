@@ -37,6 +37,9 @@ pub enum SettingValue {
     /// A name key kept in place, without heap: a color space a project names
     /// (`named:<key>`). Its text is made only when a command reads it.
     Key(PackedKey),
+    /// A name key of the foundation (`NameKey`), kept in place the same way: what names a
+    /// stage or an output (`docs/design/reglages.md`, amendment 19, point 45 (b)).
+    NameKey(PackedKey),
     /// A text.
     Text(Box<str>),
     /// A list of values of one kind.
@@ -67,7 +70,7 @@ impl PartialEq for SettingValue {
             (Self::Choice(a), Self::Choice(b)) => a == b,
             (Self::Rate(a), Self::Rate(b)) => a == b,
             (Self::Name(a), Self::Name(b)) => a == b,
-            (Self::Key(a), Self::Key(b)) => a == b,
+            (Self::Key(a), Self::Key(b)) | (Self::NameKey(a), Self::NameKey(b)) => a == b,
             (Self::Vector(a), Self::Vector(b)) => {
                 a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
             }
@@ -191,6 +194,10 @@ impl fmt::Display for SettingValue {
             Self::Key(key) => match key.unpack() {
                 Some(key) => write!(f, "named:{key}"),
                 None => f.write_str("named:?"),
+            },
+            Self::NameKey(key) => match key.unpack() {
+                Some(key) => f.write_str(key.as_str()),
+                None => f.write_str("?"),
             },
             Self::Vector([x, y, z, w]) => write!(f, "[{x:?}, {y:?}, {z:?}, {w:?}]"),
             Self::Text(text) => write!(f, "{text:?}"),
@@ -358,6 +365,19 @@ impl SettingType for NameId {
     fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
         match *value {
             SettingValue::Name(name) => Ok(name),
+            _ => Err(KindMismatch),
+        }
+    }
+}
+
+impl SettingType for NameKey {
+    /// Kept in place, packed: never a text, never a heap.
+    fn to_value(&self) -> SettingValue {
+        SettingValue::NameKey(PackedKey::pack(*self))
+    }
+    fn from_value(value: &SettingValue) -> Result<Self, KindMismatch> {
+        match value {
+            SettingValue::NameKey(key) => key.unpack().ok_or(KindMismatch),
             _ => Err(KindMismatch),
         }
     }
@@ -764,6 +784,11 @@ mod tests {
         let Ok(key) = NameKey::new("studio_log") else {
             panic!("a valid key");
         };
+        // A name key is kept in place, its own kind: never taken for a named space.
+        assert_eq!(NameKey::from_value(&key.to_value()), Ok(key));
+        assert_eq!(key.to_value().to_string(), "studio_log");
+        assert!(ColorSpace::from_value(&key.to_value()).is_err());
+        assert!(NameKey::from_value(&SettingValue::Text("studio_log".into())).is_err());
         let named = ColorSpace::Named(key);
         assert_eq!(ColorSpace::from_value(&named.to_value()), Ok(named));
         assert!(named.to_value().is_scalar());

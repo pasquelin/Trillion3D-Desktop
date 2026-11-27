@@ -1,7 +1,7 @@
 //! The kind of a setting, read once from the descriptor of its field: what a value must be
 //! to be written, without conversion (`docs/design/reglages.md` §3.8, step 4).
 
-use t3dd_base::ColorSpace;
+use t3dd_base::{ColorSpace, NameKey};
 use t3dd_math::{Vec3, Vec4};
 use t3dd_reflect::{FieldDesc, NumericRange, Reflected, TypeDesc, TypeKind, ValueKind};
 
@@ -54,6 +54,8 @@ pub enum ScalarKind {
     Rate,
     /// The name of a profile.
     Name,
+    /// A name key of the foundation (`NameKey`), written as a text.
+    NameKey,
     /// A small vector of the maths, of `lanes` lanes.
     Vector {
         /// The count of lanes used.
@@ -132,6 +134,10 @@ fn scalar_of(desc: &TypeDesc) -> Option<ScalarKind> {
     if desc.same_type(<ColorSpace as Reflected>::TYPE_DESC) {
         return Some(ScalarKind::ColorSpace);
     }
+    // A text by its kind of value: told apart by its type.
+    if desc.same_type(<NameKey as Reflected>::TYPE_DESC) {
+        return Some(ScalarKind::NameKey);
+    }
     if desc.same_type(<Vec3 as Reflected>::TYPE_DESC) {
         return Some(ScalarKind::Vector { lanes: VEC3_LANES });
     }
@@ -167,7 +173,8 @@ fn check_scalar(kind: ScalarKind, value: &SettingValue) -> Result<(), KindRefusa
         | (ScalarKind::Rate, SettingValue::Rate(_))
         | (ScalarKind::Name, SettingValue::Name(_))
         | (ScalarKind::Text, SettingValue::Text(_))
-        | (ScalarKind::ColorSpace, SettingValue::Key(_)) => true,
+        | (ScalarKind::ColorSpace, SettingValue::Key(_))
+        | (ScalarKind::NameKey, SettingValue::NameKey(_)) => true,
         (ScalarKind::Int { bits, signed }, SettingValue::Signed(_) | SettingValue::Unsigned(_)) => {
             let width = NumericRange::of_int(bits, signed);
             let inside = match *value {
@@ -243,6 +250,7 @@ mod tests {
         assert_eq!(kind_of::<f32>(), one(ScalarKind::Float { bits: 32 }));
         assert_eq!(kind_of::<Rate>(), one(ScalarKind::Rate));
         assert_eq!(kind_of::<ColorSpace>(), one(ScalarKind::ColorSpace));
+        assert_eq!(kind_of::<NameKey>(), one(ScalarKind::NameKey));
         assert_eq!(kind_of::<String>(), one(ScalarKind::Text));
         assert_eq!(
             kind_of::<Option<Rate>>(),

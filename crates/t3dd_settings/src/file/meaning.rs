@@ -270,6 +270,17 @@ impl<'i> ValueReader<'i> {
             errors.push(error);
         }
         if errors.len() > before {
+            // `auto` refused for an optional setting: what it may have meant, the empty value,
+            // and how it is written (amendment 19, point 45 (c)).
+            if syntax.is_auto
+                && kind.is_some_and(|kind| kind.shape == Shape::Optional)
+                && let Some(error) = errors.get_mut(before)
+            {
+                error.message.push_str(
+                    "; `auto` is the rule of a derived default, which this setting has not: its \
+                     empty value is written `{}` in a file of the author, `null` in JSON",
+                );
+            }
             return None;
         }
         // The bounds of a setting per key lie on its list of keys, never on the item read
@@ -380,6 +391,15 @@ fn value_error(
         // Writing into a `String` cannot fail; the plain form stays.
         message.clear();
         let _ = write!(message, "{error}");
+    }
+    // A text that is no key says the form of a key (amendment 19, point 45 (b)).
+    if code == codes::WRONG_TYPE && kind.is_some_and(|kind| kind.scalar == ScalarKind::NameKey) {
+        let _ = write!(
+            message,
+            "; a name key is a lowercase letter, then lowercase letters, digits and `_`, \
+             {} bytes at most",
+            t3dd_base::NAME_KEY_MAX_BYTES
+        );
     }
     ValueError {
         code,
