@@ -22,20 +22,31 @@ use crate::{
 };
 
 /// Two bounds that must stay ordered, the low one under the high one: the refusal names both
-/// by their full names, `names`.
-fn ordered(
-    set: &dyn SettingSetValue,
-    names: &'static [&'static str],
+/// by their full names, `settings`.
+fn under<T: PartialOrd>(
+    low: Option<T>,
+    high: Option<T>,
+    settings: &'static [&'static str],
 ) -> Result<(), CombinationError> {
-    let low = set.read(FieldIndex(0)).as_float();
-    let high = set.read(FieldIndex(1)).as_float();
     match (low, high) {
         (Some(low), Some(high)) if low >= high => Err(CombinationError {
-            settings: names,
+            settings,
             reason: "the low bound must stay under the high bound",
         }),
         _ => Ok(()),
     }
+}
+
+/// The two float bounds of a pair, its first two fields, ordered.
+fn ordered(
+    set: &dyn SettingSetValue,
+    names: &'static [&'static str],
+) -> Result<(), CombinationError> {
+    under(
+        set.read(FieldIndex(0)).as_float(),
+        set.read(FieldIndex(1)).as_float(),
+        names,
+    )
 }
 
 /// The check of the pair of the levels of rendering.
@@ -243,26 +254,24 @@ fn a_combination_a_removed_line_leaves_false_is_refused() {
     // The former version held the slowdown at 5; the new one poses only a release of 4: the
     // slowdown goes back to its default, under 4, and the release is refused at its line.
     let mut registry = freeze(judged_builder());
-    let index = registry.decl_index().clone();
     // Each version compared to the one before, as the reader of the files prepares it.
     let mut held = SourceSnapshot::default();
-    let mut swap = |registry: &mut SettingsRegistry, lines: &[(&str, SettingValue)]| {
-        let parsed = file(&index, FileLayer::Project, "settings/project.toml", lines);
-        let prepared = prepare_source(&held, parsed);
-        held.clone_from(&prepared.snapshot);
-        let (replies, _, _) = run(
-            registry,
-            vec![SettingsEntry::SwapSource(Box::new(prepared))],
-            0,
-        );
-        swap_errors(&replies)
-    };
     assert_eq!(
-        swap(&mut registry, &[(SLOWDOWN, SettingValue::Float(5.0))]),
+        swap_after(
+            &mut registry,
+            &mut held,
+            PROJECT,
+            &[(SLOWDOWN, SettingValue::Float(5.0))]
+        ),
         []
     );
     assert_eq!(
-        swap(&mut registry, &[(RELEASE, SettingValue::Float(4.0))]),
+        swap_after(
+            &mut registry,
+            &mut held,
+            PROJECT,
+            &[(RELEASE, SettingValue::Float(4.0))]
+        ),
         [(codes::INVALID_COMBINATION, 1)]
     );
     assert_eq!(value(&registry, SLOWDOWN), SettingValue::Float(1.25));
@@ -432,14 +441,7 @@ fn trio_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
         read(TrioSettings::MID),
         read(TrioSettings::HIGH),
     );
-    if let (Some(low), Some(high)) = (low, high)
-        && low >= high
-    {
-        return Err(CombinationError {
-            settings: &["trio.low", "trio.high"],
-            reason: "the low bound must stay under the high bound",
-        });
-    }
+    under(low, high, &["trio.low", "trio.high"])?;
     match mid {
         Some(mid) if !mid.is_power_of_two() => Err(CombinationError {
             settings: &["trio.mid"],
@@ -473,15 +475,11 @@ pub struct FlawedSettings {
 
 /// The check of the flawed set.
 fn flawed_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let low = set.read(FlawedSettings::LOW.field).as_unsigned();
-    let high = set.read(FlawedSettings::HIGH.field).as_unsigned();
-    match (low, high) {
-        (Some(low), Some(high)) if low >= high => Err(CombinationError {
-            settings: &["flawed.low", "flawed.high"],
-            reason: "the low bound must stay under the high bound",
-        }),
-        _ => Ok(()),
-    }
+    under(
+        set.read(FlawedSettings::LOW.field).as_unsigned(),
+        set.read(FlawedSettings::HIGH.field).as_unsigned(),
+        &["flawed.low", "flawed.high"],
+    )
 }
 
 /// A pair per user profile.
@@ -503,15 +501,11 @@ pub struct SeatSettings {
 
 /// The check of the pair per user profile.
 fn seat_valid(set: &dyn SettingSetValue) -> Result<(), CombinationError> {
-    let low = set.read(SeatSettings::LOW.field).as_unsigned();
-    let high = set.read(SeatSettings::HIGH.field).as_unsigned();
-    match (low, high) {
-        (Some(low), Some(high)) if low >= high => Err(CombinationError {
-            settings: &["seat.low", "seat.high"],
-            reason: "the low bound must stay under the high bound",
-        }),
-        _ => Ok(()),
-    }
+    under(
+        set.read(SeatSettings::LOW.field).as_unsigned(),
+        set.read(SeatSettings::HIGH.field).as_unsigned(),
+        &["seat.low", "seat.high"],
+    )
 }
 
 /// The kinds of the gates, a setting per key.
@@ -845,56 +839,59 @@ const FAST_LINES: [(&str, SettingValue); 2] = [
     (RELEASE, SettingValue::Float(3.0)),
 ];
 
-/// The bytes of memory under the threshold of `fast`, and above it.
+/// The bytes of memory from which `fast` applies, and the bytes under it and above it.
+const THRESHOLD: f64 = 1_073_741_824.0;
 const LITTLE: u64 = 1 << 29;
 const PLENTY: u64 = 1 << 31;
 
+/// Swaps in `parsed` compared to nothing, its profiles compiled off the frame as the reader of
+/// the files does; the errors of its swap.
+fn swap_compiled(
+    registry: &mut SettingsRegistry,
+    parsed: ParsedSettingsFile,
+) -> Vec<(t3dd_base::ErrorCode, u32)> {
+    let mut fresh = prepare_source(&SourceSnapshot::default(), parsed);
+    registry
+        .profile_compiler()
+        .compile(&mut fresh, registry.registry_settings());
+    let (replies, _, _) = run(
+        registry,
+        vec![SettingsEntry::SwapSource(Box::new(fresh))],
+        0,
+    );
+    swap_errors(&replies)
+}
+
 #[test]
 fn a_platform_that_starts_or_stops_applying_is_judged() {
-    let threshold = 1_073_741_824.0;
     // (a) A file of a platform new while the registry runs, compiled off the frame.
     let mut start = rule_builder();
     start.add_source_file(ordered_project(&["fast"], &[]));
     let mut registry = freeze(start);
-    let mut fresh = prepare_source(
-        &SourceSnapshot::default(),
-        platform("fast", Vec::new(), &FAST_LINES),
+    assert_eq!(
+        swap_compiled(&mut registry, platform("fast", Vec::new(), &FAST_LINES)),
+        [(codes::INVALID_COMBINATION, 2)]
     );
-    registry
-        .profile_compiler()
-        .compile(&mut fresh, registry.registry_settings());
-    let (replies, _, _) = run(
-        &mut registry,
-        vec![SettingsEntry::SwapSource(Box::new(fresh))],
-        0,
-    );
-    assert_eq!(swap_errors(&replies), [(codes::INVALID_COMBINATION, 2)]);
     assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
     // (b) Its conditions become true with a new version of its file.
     let mut start = rule_builder();
     start.add_source_file(ordered_project(&["fast"], &[]));
-    start.add_source_file(platform("fast", memory_at_least(threshold), &FAST_LINES));
+    start.add_source_file(platform("fast", memory_at_least(THRESHOLD), &FAST_LINES));
     start.add_facts(memory(LITTLE));
     let mut registry = freeze(start);
     assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
-    let mut fresh = prepare_source(
-        &SourceSnapshot::default(),
-        platform("fast", memory_at_least(threshold / 4.0), &FAST_LINES),
+    assert_eq!(
+        swap_compiled(
+            &mut registry,
+            platform("fast", memory_at_least(THRESHOLD / 4.0), &FAST_LINES)
+        ),
+        [(codes::INVALID_COMBINATION, 2)]
     );
-    registry
-        .profile_compiler()
-        .compile(&mut fresh, registry.registry_settings());
-    let (replies, _, _) = run(
-        &mut registry,
-        vec![SettingsEntry::SwapSource(Box::new(fresh))],
-        0,
-    );
-    assert_eq!(swap_errors(&replies), [(codes::INVALID_COMBINATION, 2)]);
     assert_eq!(value(&registry, RELEASE), SettingValue::Float(1.1));
     // (c) A fact that changes while the registry runs: more memory, which waits its delay.
     let mut start = rule_builder();
     start.add_source_file(ordered_project(&["fast"], &[]));
-    start.add_source_file(platform("fast", memory_at_least(threshold), &FAST_LINES));
+    start.add_source_file(platform("fast", memory_at_least(THRESHOLD), &FAST_LINES));
     start.add_facts(memory(LITTLE));
     let mut registry = freeze(start);
     run(&mut registry, vec![SettingsEntry::Facts(memory(PLENTY))], 0);
@@ -914,7 +911,7 @@ fn a_platform_that_starts_or_stops_applying_is_judged() {
     ));
     start.add_source_file(platform(
         "fast",
-        memory_at_least(threshold),
+        memory_at_least(THRESHOLD),
         &[(SLOWDOWN, SettingValue::Float(4.0))],
     ));
     start.add_facts(memory(PLENTY));
@@ -1029,6 +1026,15 @@ fn a_selector_posed_in_the_same_source() {
     assert_eq!(value(&registry, "pair.high"), SettingValue::Float(6.0));
 }
 
+/// The lines a birth refused: code and line.
+fn refused_lines(copies: &t3dd_settings::PublishedCopies) -> Vec<(t3dd_base::ErrorCode, u32)> {
+    copies
+        .refused()
+        .iter()
+        .map(|error| (error.code, error.at.line))
+        .collect()
+}
+
 #[test]
 fn a_birth_gives_its_refusal() {
     // A world born with a scene whose low bound passes the common high bound: the birth
@@ -1041,12 +1047,7 @@ fn a_birth_gives_its_refusal() {
         &[("lane.low", SettingValue::Float(6.0))],
     );
     let copies = registry.track_born(second, Some(name_key("second")), Some(*prepared(born)));
-    let refused: Vec<(t3dd_base::ErrorCode, u32)> = copies
-        .refused()
-        .iter()
-        .map(|error| (error.code, error.at.line))
-        .collect();
-    assert_eq!(refused, [(codes::INVALID_COMBINATION, 1)]);
+    assert_eq!(refused_lines(&copies), [(codes::INVALID_COMBINATION, 1)]);
     assert_eq!(
         in_world(&registry, "lane.low", "second"),
         SettingValue::Float(1.0)
@@ -1060,12 +1061,7 @@ fn a_birth_gives_its_refusal() {
         &[("seat.low", SettingValue::Unsigned(9))],
     );
     let copies = registry.user_born(person, Some(*prepared(own)));
-    let refused: Vec<(t3dd_base::ErrorCode, u32)> = copies
-        .refused()
-        .iter()
-        .map(|error| (error.code, error.at.line))
-        .collect();
-    assert_eq!(refused, [(codes::INVALID_COMBINATION, 1)]);
+    assert_eq!(refused_lines(&copies), [(codes::INVALID_COMBINATION, 1)]);
     // A birth that refuses nothing has nothing to say.
     let third = TrackId::from_raw(2);
     assert!(

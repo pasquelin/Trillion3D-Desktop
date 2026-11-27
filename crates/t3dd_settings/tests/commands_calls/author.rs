@@ -516,7 +516,8 @@ fn profile_diff_lists_all_values() -> Outcome {
     Ok(())
 }
 
-/// The profiles of the engine of a level over a group: `ultra` chooses the budget `fine`.
+/// The profiles of the engine of a level over a group: `ultra` chooses the budget `fine`,
+/// `plain` chooses nothing, `ruled` leaves the free choice `turbo` to its rule.
 const LEVELS: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.ultra]\n\"calls.budget\" = \"fine\"\n\n[profiles.calls_tier.plain]\n\n[profiles.calls_tier.ruled]\n\"calls.turbo\" = \"auto\"\n\n[profiles.calls_budget.fine]\n\n[profiles.calls_budget.coarse]\n";
 
 #[test]
@@ -561,7 +562,10 @@ fn selector_deviations_listed() -> Outcome {
     // A level whose profile leaves the budget chooses nothing for it: nothing departs, the
     // budget chosen in the session as it is. A level whose profile gives the free choice
     // `turbo` as `auto` chooses what its rule gives on this machine, the value it runs.
-    for (tier, selector) in [("plain", "calls.budget"), ("ruled", "calls.turbo")] {
+    for (tier, selector, ruled) in [
+        ("plain", "calls.budget", false),
+        ("ruled", "calls.turbo", true),
+    ] {
         let set = host.run(
             "setting.set",
             &format!(r#"{{"name":"calls.tier","value":"{tier}"}}"#),
@@ -574,13 +578,12 @@ fn selector_deviations_listed() -> Outcome {
             .iter()
             .find(|row| row.name == selector)
             .ok_or("the selector")?;
-        let chooses = if tier == "plain" {
-            String::new()
+        if ruled {
+            assert!(!row.chosen.is_empty(), "{row:?}");
+            assert_eq!(row.level_chooses, row.chosen, "{tier}: {row:?}");
         } else {
-            row.chosen.clone()
-        };
-        assert!(tier == "plain" || !chooses.is_empty(), "{row:?}");
-        assert_eq!(row.level_chooses, chooses, "{tier}: {row:?}");
+            assert_eq!(row.level_chooses, "", "{tier}: {row:?}");
+        }
         assert!(list.departing_groups.is_empty(), "{tier}: {list:?}");
     }
     Ok(())
