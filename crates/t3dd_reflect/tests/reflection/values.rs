@@ -84,12 +84,12 @@ fn items_of_containers() -> Outcome {
 
 /// The numbers `1, 2, 3…`, one per item of a list of `N`: each item holds its rank plus one,
 /// never zero, so that its negation is another number.
-fn ranks<const N: usize>() -> Result<[f32; N], std::num::TryFromIntError> {
-    let mut ranks = [0.0; N];
-    for (rank, item) in ranks.iter_mut().enumerate() {
-        *item = f32::from(u16::try_from(rank + 1)?);
-    }
-    Ok(ranks)
+fn ranks<const N: usize>() -> [f32; N] {
+    let mut next = 0.0;
+    [(); N].map(|()| {
+        next += 1.0;
+        next
+    })
 }
 
 /// Each item of `value`, built from `ranks`, holds the number of its rank; each one written
@@ -113,22 +113,22 @@ fn items_at_their_ranks(value: &mut dyn Reflect, ranks: &[f32]) -> Outcome {
 #[test]
 fn vectors_and_matrices_are_lists_of_floats() -> Outcome {
     let negated = |ranks: &[f32]| ranks.iter().map(|rank| -rank).collect::<Vec<_>>();
-    let three = ranks()?;
+    let three = ranks();
     let mut vector = Vec3::from_array(three);
     items_at_their_ranks(&mut vector, &three)?;
     assert_eq!(vector.to_array().to_vec(), negated(&three));
-    let four = ranks()?;
+    let four = ranks();
     let mut vector = Vec4::from_array(four);
     items_at_their_ranks(&mut vector, &four)?;
     assert_eq!(vector.to_array().to_vec(), negated(&four));
     let mut rotation = Quat::from_array(four);
     items_at_their_ranks(&mut rotation, &four)?;
     assert_eq!(rotation.to_array().to_vec(), negated(&four));
-    let nine = ranks()?;
+    let nine = ranks();
     let mut matrix = Mat3::from_cols_array(nine);
     items_at_their_ranks(&mut matrix, &nine)?;
     assert_eq!(matrix.to_cols_array().to_vec(), negated(&nine));
-    let sixteen = ranks()?;
+    let sixteen = ranks();
     let mut matrix = Mat4::from_cols_array(sixteen);
     items_at_their_ranks(&mut matrix, &sixteen)?;
     assert_eq!(matrix.to_cols_array().to_vec(), negated(&sixteen));
