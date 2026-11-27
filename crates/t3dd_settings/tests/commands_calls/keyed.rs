@@ -431,12 +431,31 @@ fn key_given_twice_is_refused() {
         // Once with a default, once without.
         (
             [
-                DeclaredKey::with_default(lane_key("fast"), given),
+                DeclaredKey::with_default(lane_key("fast"), given.clone()),
                 DeclaredKey::plain(lane_key("fast")),
             ],
             (Some(SWIFT_MODULE), None),
             "the set of keys `lane_kinds`: the key `fast` is given twice, first with a default \
              of the module `swift`, then without",
+        ),
+        // Once without a default, once with.
+        (
+            [
+                DeclaredKey::plain(lane_key("fast")),
+                DeclaredKey::with_default(lane_key("fast"), given),
+            ],
+            (None, Some(SWIFT_MODULE)),
+            "the set of keys `lane_kinds`: the key `fast` is given twice, first without a \
+             default, then with one of the module `swift`",
+        ),
+        // Twice without a default.
+        (
+            [
+                DeclaredKey::plain(lane_key("fast")),
+                DeclaredKey::plain(lane_key("fast")),
+            ],
+            (None, None),
+            "the set of keys `lane_kinds`: the key `fast` is given twice",
         ),
     ];
     for (keys, (first, second), said) in cases {
