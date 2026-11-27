@@ -25,8 +25,9 @@ pub struct DatedEntry {
 
 /// The dated queue of a track: entries ordered by their step, and, for one step, by the
 /// order they were dated in. It moves into the lot of steps with the world; node 1 of
-/// step k takes the entries of steps up to k, in that order. Its capacity is kept when it
-/// empties, so that a steady state allocates nothing.
+/// step k takes the entries of steps up to k, in that order. The queue of a track is reserved at
+/// its birth and never grows: when it is full, the versions wait in the mailbox for the next
+/// lot (amendment 13 point 79).
 #[derive(Debug, Default)]
 pub struct DatedQueue {
     entries: VecDeque<DatedEntry>,
@@ -38,6 +39,21 @@ impl DatedQueue {
         Self {
             entries: VecDeque::new(),
         }
+    }
+
+    /// An empty queue reserved for `capacity` entries: the queue of a track, reserved at its
+    /// birth, which node 1 fills no further than this room, so that a step never makes it grow
+    /// (`docs/design/frame.md` amendment 13 point 79).
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            entries: VecDeque::with_capacity(capacity),
+        }
+    }
+
+    /// The entries it takes before it would grow.
+    #[inline]
+    pub fn free(&self) -> usize {
+        self.entries.capacity().saturating_sub(self.entries.len())
     }
 
     /// A version of the settings for this track (entry « version v »): dated at the first
