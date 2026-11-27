@@ -38,6 +38,10 @@ pub trait Event: Reflected {
 pub struct EventDecl {
     /// The reflection of the type: stable name `module.event`.
     pub desc: &'static TypeDesc,
+    /// Whether it is an event of presentation (`#[event(presentation)]`, docs/design/ecs.md
+    /// §3.22.5): a fact a system `predicted` may emit (the birth of an effect, a sound), which
+    /// its consumer plays once.
+    pub presentation: bool,
     ops: EventOps,
 }
 
@@ -54,11 +58,20 @@ impl EventDecl {
     pub const fn of<E: Reflected>() -> Self {
         Self {
             desc: E::TYPE_DESC,
+            presentation: false,
             ops: EventOps {
                 type_id: TypeId::of::<E>,
                 size: size_of::<E>(),
                 ring: Ring::<E>::boxed,
             },
+        }
+    }
+
+    /// An event of presentation.
+    pub const fn presentation(self) -> Self {
+        Self {
+            presentation: true,
+            ..self
         }
     }
 
@@ -77,6 +90,7 @@ impl core::fmt::Debug for EventDecl {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("EventDecl")
             .field("type", &self.desc.stable_name)
+            .field("presentation", &self.presentation)
             .finish()
     }
 }

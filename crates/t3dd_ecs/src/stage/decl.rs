@@ -4,10 +4,13 @@
 use t3dd_base::ModuleName;
 use t3dd_tasks::{NodeKind, NodeOrigin, NodeRank, NodeSpec};
 
+use crate::deferred::AuthorityCheck;
 use crate::entity::world::WorldId;
+use crate::query::AccessMode;
+use crate::registry::decl::{ComponentDecl, Role};
 use crate::registry::error::EcsError;
 use crate::registry::frozen::FrozenTypes;
-use crate::stage::access::AccessList;
+use crate::stage::access::{AccessKey, AccessList};
 use crate::stage::node::{EventReaders, StageNode, WriterCell};
 
 /// A constraint of order, by the stable name of a system or the name of a set of systems: the
@@ -40,6 +43,69 @@ pub enum Activation {
     Always,
 }
 
+/// What a system is to the prediction and to the classes of state (docs/design/ecs.md
+/// §3.17.1, §3.20): declared by `#[system(predicted)]`, `#[system(cosmetic)]`,
+/// `#[system(derived)]`, and checked when the system is built, never at a step.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct SystemClasses {
+    /// In the graph of resimulation of a track in the scope `marked`, and in the step of a
+    /// world whose authority is elsewhere: its queries that write keep the entities predicted
+    /// there (unless it is `derived`), those that only read see every entity; it reads no type
+    /// `cosmetic`, filters on none, and reads no event nor resource a system `cosmetic` emits
+    /// or writes (`ecs.cosmetic_read_by_predicted`); its body calls only the maths of
+    /// `t3dd_math`.
+    pub predicted: bool,
+    /// Local to each machine (the class B of the animation): it writes only types `cosmetic`,
+    /// and no resource `predicted`; with the deferred writer, it says `touches(…)` and
+    /// `destroys_with(…)` of types `cosmetic` (`ecs.cosmetic_write_refused`).
+    pub cosmetic: bool,
+    /// It writes only types of the role `derived`, deduced from others, and gives the same
+    /// result when it runs twice; with the deferred writer, it says `touches(…)` and
+    /// `destroys_with(…)` of types `derived` (`ecs.derived_write_refused`): never filtered by
+    /// entity.
+    pub derived: bool,
+}
+
+/// What a system of a class may not write, create, add, remove or destroy (docs/design/ecs.md
+/// amendment 24 points 35 (a) and 39 (a), (b)): one rule, read when the system is built and by
+/// the code the derivation writes for each type of its `touches(…)` and `destroys_with(…)`, so
+/// that the two give the same verdict.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ReachRule {
+    /// A system `cosmetic` reaches a type that is not `cosmetic`.
+    NotCosmetic,
+    /// A system `derived` reaches a type that is not of the role `derived`.
+    NotDerived,
+}
+
+impl ReachRule {
+    /// What the refusal at compile time says: the rule, and what to write instead.
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::NotCosmetic => {
+                "a system `cosmetic` writes, touches and destroys only types `cosmetic` (`ecs.cosmetic_write_refused`): declare the type `cosmetic`, or take it out of `touches` and `destroys_with`"
+            }
+            Self::NotDerived => {
+                "a system `derived` writes, touches and destroys only types of the role `derived` (`ecs.derived_write_refused`): declare the type `derived`, or take it out of `touches` and `destroys_with`"
+            }
+        }
+    }
+}
+
+impl SystemClasses {
+    /// The rule a type of `decl` breaks when a system of these classes writes it, says it
+    /// touches it, or says the entities it destroys carry it; `None` when it may.
+    pub const fn reach_refusal(self, decl: &ComponentDecl) -> Option<ReachRule> {
+        if self.cosmetic && !decl.cosmetic {
+            Some(ReachRule::NotCosmetic)
+        } else if self.derived && !matches!(decl.role, Role::Derived) {
+            Some(ReachRule::NotDerived)
+        } else {
+            None
+        }
+    }
+}
+
 /// The declaration of a system, written by `#[system]`.
 #[derive(Clone, Copy, Debug)]
 pub struct SystemDecl {
@@ -58,6 +124,29 @@ pub struct SystemDecl {
     pub order: &'static [SystemOrder],
     /// The phase it runs in; `None`: the one the template gives the systems by default.
     pub phase: Option<PhaseName>,
+    /// What it is to the prediction and to the classes of state.
+    pub classes: SystemClasses,
+    /// The family of systems of a cadence and a budget it is a member of
+    /// (`#[system(family = "npc_decide")]`), a `NameKey` of one segment; the family, its
+    /// cadence and its budget are the template's (`frame.md`). An exclusive system is never
+    /// one (`ecs.family_on_exclusive`).
+    pub family: Option<&'static str>,
+    /// The types it creates, adds or removes by deferred changes (`touches(A, B)`; `touches()`:
+    /// none); `None`: every type. A system that declares it sends its events by `EventOutbox`,
+    /// never by its deferred writer. Read when it is built: by the rules of its classes (a
+    /// system `cosmetic` or `derived` that takes the deferred writer names types of its class),
+    /// and to say whether it is of the authority (`BuiltSystem::authority_only`), which decides
+    /// whether a world whose authority is elsewhere runs it. The check of the records, in the
+    /// scope `all` and in such a world, compares each record with it (`ecs-L10`, amendment 24
+    /// point 36); until then the declaration is trusted.
+    pub touches: Option<&'static [&'static ComponentDecl]>,
+    /// The types an entity it destroys carries (`destroys_with(C)`; `destroys_with()`: it
+    /// destroys none); `None`: any entity. Read when it is built by the rules of its classes: a
+    /// system `cosmetic` or `derived` that takes the deferred writer declares it, of types of
+    /// its class (amendment 24 point 39 (a)). That an entity it destroys carries only those is
+    /// checked by the check of the records (`ecs-L10`, amendment 24 points 36 and 39 (a)); until
+    /// then the declaration is trusted.
+    pub destroys_with: Option<&'static [&'static ComponentDecl]>,
 }
 
 impl SystemDecl {
@@ -68,8 +157,9 @@ impl SystemDecl {
 }
 
 /// What the building of a system is told: the world its graph is compiled for, the types of
-/// that world, and the place the node will take in the graph — its rank, which the compiler of
-/// the graph knows before it pushes the node (docs/design/ecs.md amendment 24 point 3).
+/// that world, the place the node will take in the graph — its rank, which the compiler of
+/// the graph knows before it pushes the node (docs/design/ecs.md amendment 24 point 3) —, the
+/// pass of the step it is built for, and the graph it is in.
 #[derive(Clone, Copy, Debug)]
 pub struct SystemSetup<'a> {
     /// The world the graph is compiled for.
@@ -79,13 +169,60 @@ pub struct SystemSetup<'a> {
     /// The rank of the node in its graph: the writer of a system that records deferred changes
     /// is the one of (graph, rank), its records in the order of `SystemId(rank)`.
     pub rank: NodeRank,
+    /// The rank of the pass in the step, for a family of `n` passes per step: one node per
+    /// pass, built with `pass` from 0 to n − 1, each at its own rank (amendment 24 point 4);
+    /// 0 out of such a family.
+    pub pass: u32,
+    /// Whether the graph is the resimulation of a track in the scope `marked` (a client, which
+    /// replays the entities it marks `Predicted`): the queries of a system `predicted`, not
+    /// `derived`, keep the rows of `Predicted`. False for every other graph, the resimulation
+    /// of a track in the scope `all` among them (it replays every entity that has a type
+    /// `predicted`: no filter).
+    pub resim: bool,
+    /// The mode of authority of the world of the graph: `Remote` leaves out the systems of the
+    /// authority (`BuiltSystem::authority_only`), and keeps the queries of a system
+    /// `predicted`, not `derived`, to the rows of `Predicted`.
+    pub authority: AuthorityCheck,
 }
 
 impl<'a> SystemSetup<'a> {
-    /// The setup of a node of rank `rank` of a graph of `world`, of types `types`.
+    /// The setup of a node of rank `rank` of a graph of `world`, of types `types`: the pass 0
+    /// of the step, not a resimulation, a world that is its own authority.
     pub const fn new(world: WorldId, types: &'a FrozenTypes, rank: NodeRank) -> Self {
-        Self { world, types, rank }
+        Self {
+            world,
+            types,
+            rank,
+            pass: 0,
+            resim: false,
+            authority: AuthorityCheck::Off,
+        }
     }
+
+    /// The same setup, for the pass `pass` of the step.
+    pub const fn with_pass(self, pass: u32) -> Self {
+        Self { pass, ..self }
+    }
+
+    /// The same setup, for the graph of a resimulation in the scope `marked` (`true`), or any
+    /// other graph (`false`, a resimulation in the scope `all` among them).
+    pub const fn with_resim(self, resim: bool) -> Self {
+        Self { resim, ..self }
+    }
+
+    /// The same setup, for a world of this mode of authority.
+    pub const fn with_authority(self, authority: AuthorityCheck) -> Self {
+        Self { authority, ..self }
+    }
+}
+
+/// A type of event a system reads or emits, or a resource it reads or writes, by its stable
+/// name: what the check of a graph reads (`GraphSystems::check`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct SharedUse {
+    pub(crate) key: AccessKey,
+    pub(crate) mode: AccessMode,
+    pub(crate) name: &'static str,
 }
 
 /// A system built for one place of one graph: its accesses, its activation, and its node.
@@ -100,6 +237,21 @@ pub struct BuiltSystem {
     pub accesses: AccessList,
     /// How it is woken.
     pub activation: Activation,
+    /// What it is to the prediction and to the classes of state, as declared.
+    pub classes: SystemClasses,
+    /// Whether it is a system of the authority: not `predicted`, it writes a type
+    /// `replicated` by a query, or changes the structure without `touches(…)` or with a
+    /// `touches(…)` that names a type `replicated`, or is exclusive. A world whose authority is
+    /// elsewhere does not run it: what it would write comes from the network.
+    pub authority_only: bool,
+    /// Whether it is left out of its graph: of the authority, built for a world whose
+    /// authority is elsewhere (`SystemSetup::authority`). Its graph places no node for it.
+    pub(crate) left_out: bool,
+    /// The mode of authority it was built for: its graph keeps it, and a world of another
+    /// mode refuses the graph (amendment 24 point 37 (a)).
+    pub(crate) authority: AuthorityCheck,
+    /// The types of events it reads and emits and the resources it reads and writes, by name.
+    pub(crate) shared: Vec<SharedUse>,
     pub(crate) node: StageNode,
     pub(crate) readers: EventReaders,
     /// The world and the stamp of the types it was built for: a graph of another refuses it.
@@ -113,6 +265,13 @@ impl BuiltSystem {
     /// Whether it is an exclusive node.
     pub fn is_exclusive(&self) -> bool {
         matches!(self.node, StageNode::Exclusive(_))
+    }
+
+    /// Whether its graph leaves it out: a system of the authority (`authority_only`) built for
+    /// a world whose authority is elsewhere. The compiler of the graph places no node for it,
+    /// and `GraphSystems::add` lists it (`GraphSystems::left_out`).
+    pub fn left_out(&self) -> bool {
+        self.left_out
     }
 
     /// The step it asked to be called back at, if it has `WakeAt` and asked: the least of
@@ -148,6 +307,9 @@ impl core::fmt::Debug for BuiltSystem {
             .field("name", &self.name)
             .field("rank", &self.rank)
             .field("activation", &self.activation)
+            .field("classes", &self.classes)
+            .field("authority_only", &self.authority_only)
+            .field("left_out", &self.left_out)
             .field("accesses", &self.accesses)
             .finish()
     }

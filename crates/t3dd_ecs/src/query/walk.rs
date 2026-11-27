@@ -26,7 +26,7 @@ use crate::query::access::RowAccess;
 use crate::query::fetch::{ChunkAt, MetaView, Source, TypedStore};
 use crate::query::filter::{RowFilter, TermKind};
 use crate::query::state::{
-    DATA_TYPES_MAX, FILTER_STORES_MAX, MetaSource, QueryState, Test, TestGroup,
+    DATA_TYPES_MAX, MetaSource, OWN_STORES_MAX, QueryState, Test, TestGroup,
 };
 use crate::registry::ArchetypeId;
 use crate::registry::error::EcsError;
@@ -62,7 +62,7 @@ pub struct Query<'w, D: RowAccess, F: RowFilter = ()> {
     /// The stores of the data, one per type in order: erased guards, so that the query is
     /// covariant in what it reads.
     stores: InlineVec<TypedStore<'w>, DATA_TYPES_MAX>,
-    own: [Option<TypedStore<'w>>; FILTER_STORES_MAX],
+    own: [Option<TypedStore<'w>>; OWN_STORES_MAX],
     version: u64,
     since: u64,
     blocks: Range<u32>,
@@ -168,7 +168,7 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 .push(TypedStore::borrow_data(source, wanted)?)
                 .map_err(|_| EcsError::Full)?;
         }
-        let mut own: [Option<TypedStore<'w>>; FILTER_STORES_MAX] = Default::default();
+        let mut own: [Option<TypedStore<'w>>; OWN_STORES_MAX] = Default::default();
         for (slot, &key) in own.iter_mut().zip(&state.own) {
             *slot = Some(TypedStore::borrow(source, key)?);
         }
@@ -272,9 +272,8 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         })
     }
 
-    /// Where the row of `entity` is, when its archetype matches the query: the table of the
-    /// entities (borrowed at the first call, then kept) and the layouts the query holds.
-    fn place_of(&self, entity: EntityHandle) -> Result<(ChunkAt, usize), EcsError> {
+    /// The table of the entities: borrowed at the first call, then kept.
+    fn entity_table(&self) -> Result<&EntityTable, EcsError> {
         let entities = match self.entities.get() {
             Some(entities) => entities,
             None => {
@@ -282,7 +281,13 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
                 self.entities.get_or_init(|| borrowed)
             }
         };
-        let location = entities.locate(entity)?;
+        Ok(entities)
+    }
+
+    /// Where the row of `entity` is, when its archetype matches the query: the table of the
+    /// entities (`entity_table`) and the layouts the query holds.
+    fn place_of(&self, entity: EntityHandle) -> Result<(ChunkAt, usize), EcsError> {
+        let location = self.entity_table()?.locate(entity)?;
         let matched = self
             .state
             .matched
@@ -319,13 +324,33 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
     /// them). What `f` writes is marked as by a walk row by row (only a row taken to write),
     /// and the version of each type changed is raised once at the end of the call. A query
     /// that writes declares the write of its type: an access not declared is refused when the
-    /// system is built.
+    /// system is built. A query of a system `predicted` that writes, in a resimulation or in a
+    /// world whose authority is elsewhere, keeps the rows of the entities predicted only: it
+    /// refuses an entity without the switch `Predicted`, or whose switch is off
+    /// (`ecs.query_refused`), read in the store the query holds already, without a second
+    /// borrow. A predicted system writes no entity that is not, by its handle either.
     pub fn get_mut<R>(
         &mut self,
         entity: EntityHandle,
         f: impl FnOnce(D::Item<'_>) -> R,
     ) -> Result<R, EcsError> {
-        let (at, row) = self.place_of(entity)?;
+        let placed = self.place_of(entity);
+        if let Some((switch, source)) = self.state.predicted_switch {
+            // Out of the predicted entities: without `Predicted` (on the way of a refusal
+            // only), or with its switch off.
+            let refused = match placed {
+                Ok((at, row)) => !self.switched_on(source, at, row)?,
+                Err(EcsError::NoComponent) => self.set_aside(entity)?,
+                Err(_) => false,
+            };
+            if refused {
+                return Err(EcsError::QueryRefused {
+                    ty: self.cells.types.name_of(switch),
+                    reason: "a query of a system `predicted` that writes keeps the entities predicted here: write the others from a system that is not `predicted`, or switch `Predicted` on for the entity",
+                });
+            }
+        }
+        let (at, row) = placed?;
         let version = self.version;
         // Its own path: a keyed type read as `&T` is found by the entity there.
         let mut chunks = D::row_chunks(&self.stores, at, entity)?;
@@ -334,6 +359,34 @@ impl<'w, D: RowAccess, F: RowFilter> Query<'w, D, F> {
         drop(chunks);
         self.raise_changed();
         Ok(result)
+    }
+
+    /// Whether the switch of the row `row` of the chunk `at` is on, in the store of the test of
+    /// `source`, held by the query already: one borrow of the chunk, none of the store. An
+    /// archetype without the type has no row switched on.
+    fn switched_on(&self, source: MetaSource, at: ChunkAt, row: usize) -> Result<bool, EcsError> {
+        let store = match source {
+            MetaSource::Data(rank) => self.stores.get(rank),
+            MetaSource::Own(rank) => self.own.get(rank).and_then(Option::as_ref),
+        }
+        .ok_or(EcsError::NoComponent)?;
+        let offset = u32::try_from(row).map_err(|_| EcsError::NoSuchRow)?;
+        match store.meta(at) {
+            Ok(meta) => Ok(meta.switch(offset)),
+            Err(EcsError::NoComponent) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether the archetype of `entity`, living, is set aside by the filter of the engine
+    /// alone (`QueryState::set_aside_by_engine`). The table of the entities is the one
+    /// `place_of` kept.
+    fn set_aside(&self, entity: EntityHandle) -> Result<bool, EcsError> {
+        let location = self.entity_table()?.locate(entity)?;
+        let archetypes = self.cells.archetypes()?;
+        Ok(self
+            .state
+            .set_aside_by_engine(archetypes.get(location.archetype)?))
     }
 
     /// The groups of the archetypes the query walks that group their rows by a key, each key
@@ -504,7 +557,7 @@ impl<D: RowAccess, F: RowFilter> Drop for Query<'_, D, F> {
 struct Walker<'a, 'w, D: RowAccess, F: RowFilter> {
     state: &'a QueryState<D, F>,
     stores: &'a [TypedStore<'w>],
-    own: &'a [Option<TypedStore<'w>>; FILTER_STORES_MAX],
+    own: &'a [Option<TypedStore<'w>>; OWN_STORES_MAX],
     version: u64,
     since: u64,
     walk: Walk,
@@ -553,7 +606,7 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
         let len = usize::try_from(rows)
             .unwrap_or(usize::MAX)
             .min(entities.len());
-        let mut metas: [Option<MetaShared<'_>>; FILTER_STORES_MAX] = Default::default();
+        let mut metas: [Option<MetaShared<'_>>; OWN_STORES_MAX] = Default::default();
         let mut chunks = D::chunks(self.stores, at)?;
         let mut kept = self.kept(&chunks, &metas, len, Pass::Data);
         // A group reads a store of the filter exactly when the filter has one of its own.
@@ -602,7 +655,7 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
     fn meta<'g>(
         source: MetaSource,
         chunks: &'g D::Chunks<'_>,
-        metas: &'g [Option<MetaShared<'_>>; FILTER_STORES_MAX],
+        metas: &'g [Option<MetaShared<'_>>; OWN_STORES_MAX],
     ) -> Option<MetaView<'g>> {
         match source {
             MetaSource::Data(at) => D::meta(chunks, at),
@@ -627,7 +680,7 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
     fn kept(
         &self,
         chunks: &D::Chunks<'_>,
-        metas: &[Option<MetaShared<'_>>; FILTER_STORES_MAX],
+        metas: &[Option<MetaShared<'_>>; OWN_STORES_MAX],
         len: usize,
         pass: Pass,
     ) -> Kept {
@@ -670,7 +723,7 @@ impl<D: RowAccess, F: RowFilter> Walker<'_, '_, D, F> {
     fn word(
         &self,
         chunks: &D::Chunks<'_>,
-        metas: &[Option<MetaShared<'_>>; FILTER_STORES_MAX],
+        metas: &[Option<MetaShared<'_>>; OWN_STORES_MAX],
         word: usize,
         len: usize,
     ) -> u64 {

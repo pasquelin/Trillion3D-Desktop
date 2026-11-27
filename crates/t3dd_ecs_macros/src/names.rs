@@ -49,8 +49,26 @@ pub(crate) fn refuse_twice<T>(slot: &Option<T>, meta: &ParseNestedMeta) -> syn::
     }
 }
 
-/// Reads a key without value, refused twice.
+/// Refuses a value after a key that takes none (`predicted = true`, `group_key("yes")`), saying
+/// the key and its form, rather than the bare words of the parser.
+fn refuse_value(meta: &ParseNestedMeta) -> syn::Result<()> {
+    if meta.input.peek(syn::Token![=]) || meta.input.peek(syn::token::Paren) {
+        let key = meta.path.require_ident()?;
+        return Err(meta.error(format!("`{key}` takes no value: write `{key}` alone")));
+    }
+    Ok(())
+}
+
+/// One refusal that holds to two keys, underlined at both, with one message.
+pub(crate) fn both(first: Span, second: Span, message: &str) -> syn::Error {
+    let mut refused = syn::Error::new(first, message);
+    refused.combine(syn::Error::new(second, message));
+    refused
+}
+
+/// Reads a key without value, refused twice or with a value.
 pub(crate) fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
+    refuse_value(meta)?;
     if *slot {
         return Err(meta.error("this key is given twice"));
     }
@@ -58,20 +76,32 @@ pub(crate) fn flag(slot: &mut bool, meta: &ParseNestedMeta) -> syn::Result<()> {
     Ok(())
 }
 
-/// Fixed (format): the segments a stable name has at least: its module, then its name. The
-/// engine reads its names by the same rule, which the expansion asserts (`engine_check`).
-const MODULE_AND_NAME: usize = 2;
+/// Reads a key without value, refused twice or with a value, keeping where it is written.
+pub(crate) fn flag_at(slot: &mut Option<Span>, meta: &ParseNestedMeta) -> syn::Result<()> {
+    refuse_value(meta)?;
+    refuse_twice(slot, meta)?;
+    *slot = Some(meta.path.require_ident()?.span());
+    Ok(())
+}
 
-/// Whether `text` is a stable name: segments joined by dots, `MODULE_AND_NAME` at least.
-pub(crate) fn is_stable_name(text: &str) -> bool {
-    let mut segments = 0_usize;
-    for segment in text.split('.') {
-        if !is_segment(segment) {
-            return false;
+/// Reads `= "…"` after the key, saying the key and its form when another follows it.
+pub(crate) fn text_of(meta: &ParseNestedMeta) -> syn::Result<syn::LitStr> {
+    if meta.input.peek(syn::Token![=]) {
+        let value = meta.value()?;
+        if value.peek(syn::LitStr) {
+            return value.parse();
         }
-        segments += 1;
     }
-    segments >= MODULE_AND_NAME
+    let key = meta.path.require_ident()?;
+    Err(meta.error(format!("`{key}` takes a text: write `{key} = \"…\"`")))
+}
+
+/// Whether every segment of `text`, the parts between its dots, follows the grammar of a
+/// segment. How many segments a stable name has at least is not counted here: the engine's own
+/// rule does, which the expansion asserts (`engine_check` with `__support::is_stable_name`),
+/// and a name of a system is refused unless it starts with its module and a dot.
+pub(crate) fn segments_follow_grammar(text: &str) -> bool {
+    text.split('.').all(is_segment)
 }
 
 /// Refuses a type with parameters: its declaration is one static value.
@@ -172,10 +202,10 @@ mod tests {
         assert!(!is_segment("Npc"));
         assert!(!is_segment("1a"));
         assert!(!is_segment(""));
-        assert!(is_stable_name("physics.integrate"));
-        assert!(!is_stable_name("physics"));
-        assert!(!is_stable_name("physics..integrate"));
-        assert!(!is_stable_name("Physics.integrate"));
+        assert!(segments_follow_grammar("physics.integrate"));
+        assert!(segments_follow_grammar("physics"));
+        assert!(!segments_follow_grammar("physics..integrate"));
+        assert!(!segments_follow_grammar("Physics.integrate"));
     }
 
     #[test]
