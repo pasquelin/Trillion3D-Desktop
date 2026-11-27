@@ -5,10 +5,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::rule::WorkerRules;
-
-/// The values of the tests, written once (`values.rs`).
-pub(crate) mod values;
+/// The values of the tests, written once (the folder `values`): the files the unit tests read.
+pub(crate) mod values {
+    pub(crate) mod levels;
+    pub(crate) mod workers;
+}
 
 /// The trees made by this process, to keep their names apart.
 static TREES: AtomicU64 = AtomicU64::new(0);

@@ -7,10 +7,16 @@
 /// `l5_common`.
 #[path = "l5_common/bound.rs"]
 mod bound;
-/// The values of the tests of the topology, which the crate under the scheduler writes once
-/// and this program keeps equal to the declarations.
-#[path = "../../t3dd_topology/src/fixture/values.rs"]
-mod topology_values;
+/// The ratio of one level.
+#[path = "../../t3dd_topology/src/fixture/values/levels.rs"]
+mod topology_levels;
+/// The probe and the measure of the ratio of the levels.
+#[path = "../../t3dd_topology/src/fixture/values/probe.rs"]
+mod topology_probe;
+/// The values of the tests of the topology, which the crate under the scheduler writes once,
+/// in one folder, and this program keeps equal to the declarations: the rule of the workers.
+#[path = "../../t3dd_topology/src/fixture/values/workers.rs"]
+mod topology_workers;
 
 use t3dd_base::{HostKind, HostProfile, NameKey, NanoDuration};
 use t3dd_collections::ContentHash;
@@ -657,15 +663,15 @@ fn the_combinations_of_the_new_settings_are_checked() {
 #[test]
 fn the_values_of_the_tests_of_the_topology_are_the_defaults() {
     assert_eq!(
-        topology_values::DESIGN_RULES,
+        topology_workers::DESIGN_RULES,
         TaskRuleSettings::default().rules()
     );
     assert_eq!(
-        topology_values::SAME_LEVEL_RATIO,
+        topology_levels::SAME_LEVEL_RATIO,
         TaskTopologySettings::SAME_LEVEL_RATIO_DEFAULT
     );
     assert_eq!(
-        topology_values::CALIBRATION_RUNS,
+        topology_probe::CALIBRATION_RUNS,
         TaskThrottleSettings::CALIBRATION_RUNS_DEFAULT
     );
 }

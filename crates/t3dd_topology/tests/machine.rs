@@ -6,13 +6,19 @@
 
 use std::process::Command;
 
-mod common;
+/// The ratio of one level of the tests, the one table of the crate.
+#[path = "../src/fixture/values/levels.rs"]
+mod levels_values;
+/// The values of the rule of the workers of the tests, the one table of the crate.
+#[path = "../src/fixture/values/workers.rs"]
+mod workers_values;
 
-use common::values::{DESIGN_RULES as RULES, SAME_LEVEL_RATIO as SAME_LEVEL};
+use levels_values::SAME_LEVEL_RATIO as SAME_LEVEL;
 use t3dd_topology::{
     AbsentFact, CpuTopology, LevelDescription, TopologyDescription, TopologyFact, TopologyReader,
-    TopologySource, plan_workers, read_energy_state, read_topology,
+    TopologySource, WorkerRules, plan_workers, read_energy_state, read_topology,
 };
+use workers_values::DESIGN_RULES as RULES;
 
 /// A line and a page as the memory of the engine would give them; the rule reads neither.
 const LINE: u32 = 128;

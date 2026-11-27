@@ -5,14 +5,16 @@
 //! past one; each worker in a domain, no domain with permitted units without a worker; the
 //! cores of the sound kept free of frame workers.
 
-mod common;
+/// The values of the rule of the workers of the tests, the one table of the crate.
+#[path = "../src/fixture/values/workers.rs"]
+mod workers_values;
 
-use common::values::DESIGN_RULES as RULES;
 use t3dd_topology::{
     AbsentFact, CpuQuota, CpuTopology, DomainDescription, LevelDescription, Placement, SystemKind,
     TopologyDescription, TopologyFact, UnitSet, WorkerPlan, WorkerRules, placement_rule,
     plan_workers,
 };
+use workers_values::DESIGN_RULES as RULES;
 
 /// The cache line and the page of every described machine: the rule reads neither.
 const LINE: u32 = 64;

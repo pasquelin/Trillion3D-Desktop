@@ -214,7 +214,7 @@ mod tests {
         let Some(topology) = linux_machine() else {
             panic!("the test machine is a machine");
         };
-        let plan = plan_workers(&topology, 0, &crate::fixture::values::DESIGN_RULES);
+        let plan = plan_workers(&topology, 0, &crate::fixture::values::workers::DESIGN_RULES);
         // Under Linux, with capacities known, the rule places on the fast level.
         assert_eq!(
             placement_rule(SystemKind::Linux, &topology),
