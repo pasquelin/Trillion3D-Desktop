@@ -15,6 +15,11 @@ use crate::registry::error::EcsError;
 /// one: a position in `f64` (a child may be far from its parent without a loss), a rotation and
 /// a scale on each axis. What an author edits. 56 bytes.
 ///
+/// A node of a tree without one has the neutral placement (`Placement::default()`): a group
+/// is at the place of its parent, a root without one at the origin of the world
+/// (docs/design/ecs.md amendment 29 point 4). An entity without a parent nor a child and
+/// without one is not computed.
+///
 /// Its switch is the bit of the jump, reversed: off, the entity jumped since the last
 /// publication (a respawn, a load) and is not slid from its former place; on otherwise, as at
 /// the birth of an entity: a birth is no jump, its appearance is a flag of the publication
@@ -43,8 +48,9 @@ impl Default for Placement {
 
 /// The placement of an entity in the world, deduced from the placements of its ancestors: a
 /// position in `f64` and a linear part in `f32` that carries the rotation, the scale and the
-/// shear a child turned under a parent scaled unevenly takes. Written by the propagation only.
-/// 64 bytes.
+/// shear a child turned under a parent scaled unevenly takes. Written by the propagation and by
+/// the keeper of the hierarchy (an entity that leaves every tree, a node given one again), never
+/// by a game; an entity without `Placement` and without a tree is written by no one. 64 bytes.
 #[derive(Clone, Copy, PartialEq, Debug, Reflect)]
 #[reflect(name = "spatial.global_placement", version = 1, default)]
 pub struct GlobalPlacement {
@@ -83,13 +89,19 @@ impl GlobalPlacement {
     /// computation all call it, so that they agree to the bit.
     #[inline]
     pub fn then_local(&self, local: &Placement) -> Self {
-        let parent =
-            WorldAffine::from_parts(self.linear.to_cols_array().map(f64::from), self.position);
-        Self {
-            position: parent.transform_point(local.position),
-            linear: self
-                .linear
-                .mul_mat3(Mat3::from_scale_rotation(local.scale, local.rotation)),
+        self.as_parent().place(local)
+    }
+
+    /// This placement made ready to place children under it: its matrix widened to `f64` once,
+    /// for all of them (docs/design/ecs.md amendment 29 point 9).
+    #[inline]
+    pub(crate) fn as_parent(&self) -> ParentFrame {
+        ParentFrame {
+            linear: self.linear,
+            affine: WorldAffine::from_parts(
+                self.linear.to_cols_array().map(f64::from),
+                self.position,
+            ),
         }
     }
 
@@ -108,6 +120,28 @@ impl GlobalPlacement {
         };
         let [x, y, z] = columns;
         passes(x, y) | passes(y, z) | passes(z, x)
+    }
+}
+
+/// A global placement made ready to place children under it: its linear part, and the same
+/// widened to `f64` with its position, once for all its children. `GlobalPlacement::then_local`
+/// goes through it: the one composition of the engine, to the bit.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ParentFrame {
+    linear: Mat3,
+    affine: WorldAffine,
+}
+
+impl ParentFrame {
+    /// The global placement of a child placed `local` under this parent.
+    #[inline]
+    pub(crate) fn place(&self, local: &Placement) -> GlobalPlacement {
+        GlobalPlacement {
+            position: self.affine.transform_point(local.position),
+            linear: self
+                .linear
+                .mul_mat3(Mat3::from_scale_rotation(local.scale, local.rotation)),
+        }
     }
 }
 
@@ -276,6 +310,7 @@ impl Component for HierarchyLinks {
 impl Component for HierarchyDepth {
     const DECL: &'static ComponentDecl = &ComponentDecl::of_cloneable::<HierarchyDepth>()
         .with_role(Role::Derived)
+        .with_tracking(Tracking::Rows)
         .with_group_key::<HierarchyDepth>();
 }
 

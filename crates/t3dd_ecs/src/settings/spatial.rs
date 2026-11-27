@@ -87,6 +87,34 @@ pub struct EcsSpatialSettings {
               sources = "project", writer = author,
               takes_effect = reload(resource("step_graph"), reason = "the passes are nodes of the compiled step graph"))]
     pub depth_passes: u32,
+
+    /// The ticks of the clock each timed run of the calibration covers: the calibration reads
+    /// the tick of the clock first, then repeats a run until it covers this many ticks, so that
+    /// its time is read within one part in this many whatever the fineness of the clock.
+    #[reflect(range(1..=100_000), unit = "count(ticks)")]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: a run that covers 100 ticks reads its time within 1 %, for at most 100 ticks of measure per run (about 0.1 s on a clock of a tick of 1 ms, nothing on a fine clock, which one run covers already); a count of ticks, the clock is measured",
+              sources = "project", writer = author,
+              takes_effect = reload(resource("propagation_costs"), reason = "the calibration reads it when it runs: at start and when the topology of the machine changes"))]
+    pub calibration_min_ticks: u32,
+
+    /// The emptied pages the table of the hierarchy keeps in reserve past what it gives back
+    /// at a trim: a forest that oscillates around the edge of a page allocates nothing.
+    #[reflect(range(0..=64), unit = "count(pages)")]
+    #[setting(default = 1, machine = none,
+              origin = "reasoning: the mechanism of ecs.chunk.spare_per_column (measure: prep-ecs A4 and A5, giving back every emptied chunk at once allocated at every pass), applied to the pages of the table",
+              sources = "project", writer = author)]
+    pub spare_pages: u32,
+
+    /// The fill, as a fraction of the room of a page, under which a page of the table of the
+    /// hierarchy gives its cases to a neighbour that has the room: a trade between memory and
+    /// cases moved, amortised for every value of the bounds. 0 never merges: the memory comes
+    /// back at a trim only.
+    #[reflect(range(0.0..=0.45), unit = "ratio")]
+    #[setting(default = 0.25, machine = none,
+              origin = "reasoning: a page cut in two halves (1/2) merges again only once it lost a quarter of its room, so that cuts and merges never follow each other closely and the cases moved stay amortised constant; to_measure: bench/ecs-hierarchie (a load of edits)",
+              sources = "project", writer = author)]
+    pub page_merge_fill: f64,
 }
 
 /// What the placement and the hierarchy read of the settings: the values of `ecs.spatial.*` a
@@ -105,6 +133,12 @@ pub struct SpatialRules {
     pub calibration_rounds: u32,
     /// `ecs.spatial.depth_passes`.
     pub depth_passes: u32,
+    /// `ecs.spatial.calibration_min_ticks`.
+    pub calibration_min_ticks: u32,
+    /// `ecs.spatial.spare_pages`.
+    pub spare_pages: u32,
+    /// `ecs.spatial.page_merge_fill`.
+    pub page_merge_fill: f64,
 }
 
 impl SpatialRules {
@@ -117,6 +151,9 @@ impl SpatialRules {
             calibration_children: values.calibration_children,
             calibration_rounds: values.calibration_rounds,
             depth_passes: values.depth_passes,
+            calibration_min_ticks: values.calibration_min_ticks,
+            spare_pages: values.spare_pages,
+            page_merge_fill: values.page_merge_fill,
         }
     }
 }

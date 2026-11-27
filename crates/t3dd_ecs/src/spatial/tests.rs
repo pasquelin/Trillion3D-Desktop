@@ -1,50 +1,42 @@
 //! What only the crate sees of the module `spatial`: the plan and the tasks of the propagation
-//! called one by one, so that their allocations are read exactly; the calibration and what its
-//! tree and its runs were; the blocks of the table.
+//! called one by one, so that their allocations and their faults are read exactly; the
+//! calibration and what its tree and its runs were; the blocks of the table. The helpers both
+//! sides of the tests share are written once, in `tests/l7_spatial/shared.rs`; the machine of
+//! the tests, in `tests/common/machine.rs`.
 
-use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_tasks::NodeRank;
 
 use crate::change::step::one_version;
 use crate::change::{NodeSet, VersionRange, WorldVersion};
+use crate::entity::EntityHandle;
+use crate::entity::ReflectedValues;
 use crate::entity::world::{StorageShare, World};
-use crate::entity::{EntityHandle, ReflectedValues};
 use crate::registry::decl::Component;
 use crate::registry::error::EcsError;
 use crate::registry::frozen::TypeRegistry;
-use crate::registry::rules::{EcsFacts, EcsRules};
+use crate::registry::rules::EcsRules;
 use crate::settings::SpatialRules;
-use crate::spatial::calibrate::calibrate;
+use crate::spatial::calibrate::{Calibration, calibrate};
 use crate::spatial::keeper::SpatialKeys;
-use crate::spatial::placement::{
-    GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, Placement,
-};
+use crate::spatial::placement::{GlobalPlacement, HierarchyDepth, Placement};
 use crate::spatial::propagate::{Propagation, PropagationState};
-use crate::spatial::rows::{read_row, write_row};
+use crate::spatial::rows::write_row;
 use crate::spatial::table::{HierarchyTable, PropagationCosts, TreeNode};
 use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use crate::stage::{NeedPlan, SystemNeed};
 
-/// The facts of a machine of the tests.
-fn facts() -> EcsFacts {
-    EcsFacts {
-        l1d_bytes: Some(32 * 1024),
-        page_bytes: 4 * 1024,
-        allowed_bytes: 1 << 30,
-        returns_to_system: true,
-        memory_budget_bytes: 1 << 29,
-        max_backlog_ticks: 16,
-        step_nanos: 8_333_333,
-    }
-}
+#[path = "../../tests/common/machine.rs"]
+mod machine;
+
+#[path = "../../tests/l7_spatial/shared.rs"]
+mod shared;
+
+use shared::{DIRTY_TREES, LEVELS, is_exact, placement, spawn};
 
 /// The rules of the worlds of the tests: chunks of a page, the least a world takes, so that a
 /// forest fills several.
 fn rules() -> EcsRules {
-    let mut rules = EcsRules::with_rules(facts());
-    rules.chunk_target_bytes = Some(rules.facts.page_bytes);
-    rules.chunk_min_rows = 1;
-    rules
+    machine::rules_with_chunk(0, 1)
 }
 
 /// A world of the module `spatial` keeping its hierarchy, of the rules `rules()`.
@@ -60,64 +52,14 @@ fn world() -> Result<World, EcsError> {
 
 /// A placement turned by `turn` at `x`.
 fn local(x: f64, turn: f32) -> Placement {
-    Placement {
-        position: WorldPosition::from_array([x, 1.0, -2.0]),
-        rotation: Quat::from_axis_angle(Vec3::Y, turn),
-        scale: Vec3::new(1.0, 2.0, 0.5),
-    }
+    placement([x, 1.0, -2.0], turn, [1.0, 2.0, 0.5])
 }
 
-/// An entity at `placement`, under `parent` if any.
-fn spawn(
-    world: &mut World,
-    placement: Placement,
-    parent: Option<EntityHandle>,
-) -> Result<EntityHandle, EcsError> {
-    let global = GlobalPlacement::default();
-    match parent {
-        Some(parent) => world.create_now(&mut ReflectedValues(&[
-            (Placement::DECL, &placement),
-            (GlobalPlacement::DECL, &global),
-            (ParentLink::DECL, &ParentLink { parent }),
-        ])),
-        None => world.create_now(&mut ReflectedValues(&[
-            (Placement::DECL, &placement),
-            (GlobalPlacement::DECL, &global),
-        ])),
-    }
-}
-
-/// A forest of 600 entities, one root in twenty, the others under an entity made before; and
-/// 300 entities alone.
+/// A forest of 900 entities drawn from one seed: twenty roots and the nodes under them, one in
+/// eight of them alone.
 fn forest(world: &mut World) -> Result<Vec<EntityHandle>, EcsError> {
-    let mut made: Vec<EntityHandle> = Vec::new();
-    for at in 0..600_u32 {
-        let parent = if at % 20 == 0 {
-            None
-        } else {
-            made.get(usize::try_from(at / 3).unwrap_or(0)).copied()
-        };
-        made.push(spawn(world, local(f64::from(at), 0.1), parent)?);
-    }
-    for at in 0..300_u32 {
-        made.push(spawn(world, local(f64::from(at), 0.2), None)?);
-    }
-    Ok(made)
+    shared::forest(world, 5, 20, 880)
 }
-
-/// The costs that send the trees in series, or by depths.
-const IN_SERIES: PropagationCosts = PropagationCosts {
-    dirty_trees_ns: 1.0,
-    levels_ns: 1.0e12,
-    workers: 1,
-    wake_ns: 0.0,
-};
-const BY_DEPTHS: PropagationCosts = PropagationCosts {
-    dirty_trees_ns: 1.0e12,
-    levels_ns: 1.0,
-    workers: 1,
-    wake_ns: 0.0,
-};
 
 /// Steps after steps on a forest and entities alone, entities moved in each step out of the
 /// measure, by each form in turn: the plan of the propagation and each of its tasks, one block
@@ -138,16 +80,16 @@ fn propagation_allocates_nothing() -> Result<(), EcsError> {
         measured_step(world, &share, &mut state, &moved, turn)
     };
     for _ in 0..3 {
-        frame(&mut world, IN_SERIES)?;
-        frame(&mut world, BY_DEPTHS)?;
+        frame(&mut world, DIRTY_TREES)?;
+        frame(&mut world, LEVELS)?;
     }
     let before = world.hierarchy_status()?;
     for _ in 0..5 {
-        let (in_series, blocks) = frame(&mut world, IN_SERIES)?;
+        let (in_series, blocks) = frame(&mut world, DIRTY_TREES)?;
         assert_eq!(in_series, 0);
         // Chunks of entities alone, and the trees: several tasks.
         assert!(blocks > 2, "{blocks}");
-        assert_eq!(frame(&mut world, BY_DEPTHS)?.0, 0);
+        assert_eq!(frame(&mut world, LEVELS)?.0, 0);
     }
     let after = world.hierarchy_status()?;
     // Both forms ran, and computed, and the entities alone: an allocation-free run that
@@ -282,32 +224,46 @@ fn the_table_grows_by_blocks() -> Result<(), EcsError> {
     Ok(())
 }
 
-/// `HierarchyLinks` holds three optional handles and two ranks in 32 bytes.
-#[test]
-fn hierarchy_links_size_is_32() {
-    assert_eq!(size_of::<HierarchyLinks>(), 32);
-    assert_eq!(size_of::<Placement>(), 56);
-    assert_eq!(size_of::<GlobalPlacement>(), 64);
-    assert_eq!(size_of::<ParentLink>(), 8);
-}
-
-/// The rules of a calibration of `nodes` nodes, `children` children per parent.
-fn shape(nodes: u32, children: u32, rounds: u32) -> SpatialRules {
+/// The rules of a calibration of `nodes` nodes, `children` children per parent, `rounds`
+/// rounds and runs that cover `ticks` ticks of the clock.
+fn shape(nodes: u32, children: u32, rounds: u32, ticks: u32) -> SpatialRules {
     SpatialRules {
         calibration_nodes: nodes,
         calibration_children: children,
         calibration_rounds: rounds,
+        calibration_min_ticks: ticks,
         ..SpatialRules::default()
     }
 }
 
+/// The calibration of `world` of the shape `rules` on the clock of the machine, for the
+/// scheduler `scheduler` (workers, wake).
+fn calibrated(
+    world: &World,
+    rules: &SpatialRules,
+    scheduler: (u32, f64),
+) -> Result<Calibration, EcsError> {
+    let clock = t3dd_base::MonotonicClock::start();
+    calibrate(world.types(), world.rules(), rules, scheduler, &|| {
+        clock.now().0
+    })
+}
+
+/// The tick of the clock of trial: a millisecond, in nanoseconds.
+const COARSE_TICK_NS: u64 = 1_000_000;
+
+/// A clock of a tick of a millisecond: the clock of the machine, rounded down.
+fn coarse_clock(clock: &t3dd_base::MonotonicClock) -> u64 {
+    clock.now().0 / COARSE_TICK_NS * COARSE_TICK_NS
+}
+
 /// The calibration makes its tree in one application of changes of structure, whatever its
-/// size: a cost linear in its nodes.
+/// size.
 #[test]
-fn the_calibration_is_linear_in_its_nodes() -> Result<(), EcsError> {
+fn the_calibration_makes_its_tree_in_one_application() -> Result<(), EcsError> {
     let world = world()?;
     for nodes in [64_u32, 1024] {
-        let found = calibrate(world.types(), world.rules(), &shape(nodes, 4, 1), 1, 0.0)?;
+        let found = calibrated(&world, &shape(nodes, 4, 1, 1), (1, 0.0))?;
         assert_eq!(found.applications, 1);
         assert_eq!(found.nodes, nodes);
     }
@@ -319,7 +275,7 @@ fn the_calibration_is_linear_in_its_nodes() -> Result<(), EcsError> {
 #[test]
 fn the_calibration_times_rows_written() -> Result<(), EcsError> {
     let world = world()?;
-    let found = calibrate(world.types(), world.rules(), &shape(256, 4, 2), 4, 100.0)?;
+    let found = calibrated(&world, &shape(256, 4, 2, 1), (4, 100.0))?;
     for ran in [found.in_series, found.by_depths] {
         assert_eq!(ran.nodes, 256);
         assert_eq!(ran.written, 256);
@@ -328,51 +284,48 @@ fn the_calibration_times_rows_written() -> Result<(), EcsError> {
 }
 
 /// The shape of the tree of the calibration follows its settings: its nodes, its children per
-/// parent (a depth of 2 for 21 nodes of 4 children, of 20 for a chain), and its rounds.
+/// parent (a depth of 2 for 21 nodes of 4 children, of 20 for a chain), its rounds, and the
+/// ticks each run covers (more repetitions on a coarse clock for more ticks).
 #[test]
 fn calibration_settings_shape_the_tree() -> Result<(), EcsError> {
     let world = world()?;
-    let bushy = calibrate(world.types(), world.rules(), &shape(21, 4, 1), 1, 0.0)?;
+    let bushy = calibrated(&world, &shape(21, 4, 1, 1), (1, 0.0))?;
     assert_eq!((bushy.nodes, bushy.depth), (21, 2));
-    let chain = calibrate(world.types(), world.rules(), &shape(21, 1, 1), 1, 0.0)?;
+    let chain = calibrated(&world, &shape(21, 1, 1, 1), (1, 0.0))?;
     assert_eq!((chain.nodes, chain.depth), (21, 20));
-    let one = calibrate(world.types(), world.rules(), &shape(21, 4, 1), 1, 0.0)?;
-    let three = calibrate(world.types(), world.rules(), &shape(21, 4, 3), 1, 0.0)?;
-    // One untimed run, then the rounds: the runs of each form.
-    assert_eq!(one.runs, 2 * 2);
-    assert_eq!(three.runs, 2 * 4);
+    let three = calibrated(&world, &shape(21, 4, 3, 1), (1, 0.0))?;
+    assert_eq!(bushy.rounds, 2);
+    assert_eq!(three.rounds, 2 * 3);
+    let machine = t3dd_base::MonotonicClock::start();
+    let clock = || coarse_clock(&machine);
+    let (types, rules) = (world.types(), world.rules());
+    let few = calibrate(types, rules, &shape(21, 4, 1, 1), (1, 0.0), &clock)?;
+    let many = calibrate(types, rules, &shape(21, 4, 1, 50), (1, 0.0), &clock)?;
+    assert!(
+        many.repetitions > few.repetitions,
+        "{} {}",
+        many.repetitions,
+        few.repetitions
+    );
     Ok(())
 }
 
-/// The global placement of `entity` computed from its root, by the one composition.
-fn recursive(
-    world: &World,
-    keys: SpatialKeys,
-    entity: EntityHandle,
-) -> Result<GlobalPlacement, EcsError> {
-    let own = read_row::<Placement>(&world.cells, keys.placement, entity)?
-        .ok_or(EcsError::NoComponent)?;
-    match world.parent_of(entity)? {
-        None => Ok(GlobalPlacement::of_root(&own)),
-        Some(parent) => Ok(recursive(world, keys, parent)?.then_local(&own)),
+/// On a clock of a tick of a millisecond, far coarser than a run over a tree of 64 nodes, the
+/// calibration reads the tick and repeats its runs: two costs finite and strictly positive,
+/// which the world takes.
+#[test]
+fn a_coarse_clock_never_gives_a_zero_cost() -> Result<(), EcsError> {
+    let mut world = world()?;
+    let machine = t3dd_base::MonotonicClock::start();
+    let clock = || coarse_clock(&machine);
+    let (types, rules) = (world.types(), world.rules());
+    let found = calibrate(types, rules, &shape(64, 4, 1, 2), (1, 0.0), &clock)?;
+    assert_eq!(found.tick_ns, COARSE_TICK_NS);
+    for cost in [found.costs.dirty_trees_ns, found.costs.levels_ns] {
+        assert!(cost.is_finite() && cost > 0.0, "{cost}");
     }
-}
-
-/// Whether every entity of `entities` holds the global placement of the recursive
-/// computation, to the bit.
-fn all_exact(
-    world: &World,
-    keys: SpatialKeys,
-    entities: &[EntityHandle],
-) -> Result<bool, EcsError> {
-    for &entity in entities {
-        let held = read_row::<GlobalPlacement>(&world.cells, keys.global, entity)?
-            .ok_or(EcsError::NoComponent)?;
-        if !crate::query::SameBits::same_bits(&held, &recursive(world, keys, entity)?) {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    world.set_propagation_costs(found.costs)?;
+    Ok(())
 }
 
 /// Opens the step after the version of `world`, and places `moved` anew in it at `turn`, each
@@ -438,7 +391,7 @@ fn close_step(world: &mut World, step: VersionRange) {
 
 /// One step: `moved` placed anew, then the plans of the passes `passes` one after the other,
 /// each followed by its tasks, one block each, when `tasks`; the step closed when its tasks
-/// ran, abandoned otherwise. The blocks of each pass.
+/// ran, abandoned otherwise or on an error. The blocks of each pass.
 fn play(
     world: &mut World,
     share: &StorageShare,
@@ -448,22 +401,24 @@ fn play(
     tasks: bool,
 ) -> Result<Vec<u32>, EcsError> {
     let step = open_moved_step(world, moved, turn)?;
-    let table = if tasks {
-        Some(share.resource_read::<HierarchyTable>()?)
-    } else {
-        None
-    };
-    let mut blocks_of_passes = Vec::new();
-    for state in passes.iter_mut() {
-        blocks_of_passes.push(plan_and_run(state, share, step.start, table.as_deref())?);
-    }
-    drop(table);
-    if tasks {
+    let played = (|| {
+        let table = if tasks {
+            Some(share.resource_read::<HierarchyTable>()?)
+        } else {
+            None
+        };
+        let mut blocks_of_passes = Vec::new();
+        for state in passes.iter_mut() {
+            blocks_of_passes.push(plan_and_run(state, share, step.start, table.as_deref())?);
+        }
+        Ok(blocks_of_passes)
+    })();
+    if tasks && played.is_ok() {
         close_step(world, step);
     } else {
         world.abandon_step();
     }
-    Ok(blocks_of_passes)
+    played
 }
 
 /// The share of the storage of `world`.
@@ -477,7 +432,7 @@ fn share_of(world: &World) -> Result<StorageShare, EcsError> {
 /// form.
 #[test]
 fn an_abandoned_step_loses_no_row() -> Result<(), EcsError> {
-    for costs in [IN_SERIES, BY_DEPTHS] {
+    for costs in [DIRTY_TREES, LEVELS] {
         let mut world = world()?;
         world.set_propagation_costs(costs)?;
         let made = forest(&mut world)?;
@@ -485,12 +440,12 @@ fn an_abandoned_step_loses_no_row() -> Result<(), EcsError> {
         let share = share_of(&world)?;
         let mut passes = [PropagationState::for_keys(keys)];
         play(&mut world, &share, &mut passes, &[], 0, true)?;
-        assert!(all_exact(&world, keys, &made)?);
+        assert!(is_exact(&mut world, &made)?);
         let moved: Vec<EntityHandle> = made.iter().step_by(7).copied().collect();
         play(&mut world, &share, &mut passes, &moved, 1, false)?;
-        assert!(!all_exact(&world, keys, &made)?);
+        assert!(!is_exact(&mut world, &made)?);
         play(&mut world, &share, &mut passes, &[], 2, true)?;
-        assert!(all_exact(&world, keys, &made)?);
+        assert!(is_exact(&mut world, &made)?);
     }
     Ok(())
 }
@@ -503,9 +458,9 @@ fn an_abandoned_step_loses_no_row() -> Result<(), EcsError> {
 #[test]
 fn the_plans_of_the_passes_share_one_decision() -> Result<(), EcsError> {
     let mut in_passes = world()?;
-    in_passes.set_propagation_costs(BY_DEPTHS)?;
+    in_passes.set_propagation_costs(LEVELS)?;
     let mut in_series = world()?;
-    in_series.set_propagation_costs(IN_SERIES)?;
+    in_series.set_propagation_costs(DIRTY_TREES)?;
     let made = forest(&mut in_passes)?;
     let twins = forest(&mut in_series)?;
     let keys = SpatialKeys::of(in_passes.types()).ok_or(EcsError::UnknownType)?;
@@ -540,14 +495,14 @@ fn the_plans_of_the_passes_share_one_decision() -> Result<(), EcsError> {
         );
         assert_eq!(blocks.get(3), Some(&1), "{blocks:?}");
         for (&entity, &twin) in made.iter().zip(&twins) {
-            let held = read_row::<GlobalPlacement>(&in_passes.cells, keys.global, entity)?;
-            let twin_held = read_row::<GlobalPlacement>(&in_series.cells, keys.global, twin)?;
+            let held = shared::read::<GlobalPlacement>(&mut in_passes, entity)?;
+            let twin_held = shared::read::<GlobalPlacement>(&mut in_series, twin)?;
             let (Some(held), Some(twin_held)) = (held, twin_held) else {
                 return Err(EcsError::NoComponent);
             };
             assert!(crate::query::SameBits::same_bits(&held, &twin_held));
         }
-        assert!(all_exact(&in_passes, keys, &made)?);
+        assert!(is_exact(&mut in_passes, &made)?);
     }
     let after = in_passes.hierarchy_status()?;
     // One decision per step, by depths, in four passes each.
@@ -579,20 +534,25 @@ fn measured_step(
 }
 
 /// A world that grows between two steps: entities alone made by hundreds, some of them in an
-/// archetype the plan never saw, then all moved. The keeper made the room of the lists of the
-/// plan at the application that made them: the plan and the tasks allocate nothing.
+/// archetype the plan never saw, and trees, each a depth deeper than the last; then all
+/// moved, in series and by depths in turn. The keeper made the room of the lists of the plan
+/// at the application that made them: the plan and the tasks allocate nothing.
 #[test]
 fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
     let mut world = world()?;
-    world.set_propagation_costs(IN_SERIES)?;
     let mut made = forest(&mut world)?;
     let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
     let share = share_of(&world)?;
     let mut state = PropagationState::for_keys(keys);
-    for turn in 0..3 {
-        measured_step(&mut world, &share, &mut state, &made, turn)?;
+    for costs in [DIRTY_TREES, LEVELS] {
+        world.set_propagation_costs(costs)?;
+        for turn in 0..3 {
+            measured_step(&mut world, &share, &mut state, &made, turn)?;
+        }
     }
-    for round in 0..3_u16 {
+    for round in 0..4_u16 {
+        let costs = if round % 2 == 0 { DIRTY_TREES } else { LEVELS };
+        world.set_propagation_costs(costs)?;
         let before = world.hierarchy_status()?;
         for at in 0..400_u32 {
             made.push(spawn(&mut world, local(f64::from(at), 0.5), None)?);
@@ -606,6 +566,15 @@ fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
                 (HierarchyDepth::DECL, &depth),
             ]))?);
         }
+        // Trees of new chunks, a chain deeper than the trees before it.
+        for tree in 0..40_u32 {
+            let mut parent = spawn(&mut world, local(f64::from(tree), 0.3), None)?;
+            made.push(parent);
+            for depth in 0..u32::from(round).saturating_add(8) {
+                parent = spawn(&mut world, local(f64::from(depth), 0.4), Some(parent))?;
+                made.push(parent);
+            }
+        }
         let (allocations, blocks) = measured_step(
             &mut world,
             &share,
@@ -617,8 +586,9 @@ fn a_growing_world_allocates_nothing_at_the_plan() -> Result<(), EcsError> {
         // Every chunk of entities alone moved, and the trees.
         assert!(blocks > 10, "{blocks}");
         let after = world.hierarchy_status()?;
-        assert!(after.lone_computed - before.lone_computed >= 750);
-        assert!(all_exact(&world, keys, &made)?);
+        assert!(after.lone_computed - before.lone_computed >= 450);
+        assert!(after.nodes_computed - before.nodes_computed >= 360);
+        assert!(is_exact(&mut world, &made)?);
     }
     Ok(())
 }
@@ -648,19 +618,100 @@ fn the_dirty_set_touches_only_its_words() {
     assert_eq!(dirty.iter().collect::<Vec<_>>(), [70, 200]);
 }
 
-/// Costs for no worker are refused: the form by depths runs on one at least.
+/// Costs refused, the costs before kept: for no worker, a cost of a node that is not finite
+/// and strictly positive, a wake that is not finite or below zero.
 #[test]
-fn costs_for_no_worker_are_refused() -> Result<(), EcsError> {
+fn costs_not_finite_or_not_positive_are_refused() -> Result<(), EcsError> {
     let mut world = world()?;
-    let none = PropagationCosts {
-        workers: 0,
-        ..IN_SERIES
+    let refused = Err(EcsError::Reflect(t3dd_reflect::ReflectError::OutOfRange));
+    let with = |change: &dyn Fn(&mut PropagationCosts)| {
+        let mut costs = DIRTY_TREES;
+        change(&mut costs);
+        costs
     };
+    let wrong = [
+        with(&|costs| costs.workers = 0),
+        with(&|costs| costs.dirty_trees_ns = 0.0),
+        with(&|costs| costs.levels_ns = -1.0),
+        with(&|costs| costs.levels_ns = f64::INFINITY),
+        with(&|costs| costs.dirty_trees_ns = f64::NAN),
+        with(&|costs| costs.wake_ns = -1.0),
+        with(&|costs| costs.wake_ns = f64::NAN),
+    ];
+    for costs in wrong {
+        assert_eq!(world.set_propagation_costs(costs), refused, "{costs:?}");
+        assert_eq!(world.resource::<HierarchyTable>()?.costs, None);
+    }
+    world.set_propagation_costs(DIRTY_TREES)?;
     assert_eq!(
-        world.set_propagation_costs(none),
-        Err(EcsError::Reflect(t3dd_reflect::ReflectError::OutOfRange))
+        world.set_propagation_costs(with(&|costs| costs.levels_ns = 0.0)),
+        refused
     );
-    assert_eq!(world.resource::<HierarchyTable>()?.costs, None);
-    world.set_propagation_costs(IN_SERIES)?;
+    assert_eq!(world.resource::<HierarchyTable>()?.costs, Some(DIRTY_TREES));
+    Ok(())
+}
+
+/// A plan forced to fail at its end, at the first step, then a step where nothing moves: no
+/// decision is left to move the comparison on, the second plan still computes every row, and
+/// all is exact, in each form.
+#[test]
+fn a_failed_plan_loses_no_row() -> Result<(), EcsError> {
+    for costs in [DIRTY_TREES, LEVELS] {
+        let mut world = world()?;
+        world.set_propagation_costs(costs)?;
+        let made = forest(&mut world)?;
+        let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+        let share = share_of(&world)?;
+        let mut passes = [PropagationState::for_keys(keys)];
+        world
+            .resource::<HierarchyTable>()?
+            .step
+            .try_borrow_mut()
+            .map_err(|_| EcsError::Busy)?
+            .fail_plan = true;
+        assert_eq!(
+            play(&mut world, &share, &mut passes, &[], 0, true),
+            Err(EcsError::Busy)
+        );
+        assert!(!is_exact(&mut world, &made)?);
+        play(&mut world, &share, &mut passes, &[], 1, true)?;
+        assert!(is_exact(&mut world, &made)?);
+    }
+    Ok(())
+}
+
+/// A task forced to fail after its blocks wrote: the version of `GlobalPlacement` is raised and
+/// its counters added before the error; its blocks do not count as finished, so the next step
+/// computes them again.
+#[test]
+fn a_failed_task_raises_the_type_version() -> Result<(), EcsError> {
+    let mut world = world()?;
+    world.set_propagation_costs(DIRTY_TREES)?;
+    let made = forest(&mut world)?;
+    let keys = SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)?;
+    let share = share_of(&world)?;
+    let mut passes = [PropagationState::for_keys(keys)];
+    play(&mut world, &share, &mut passes, &[], 0, true)?;
+    let before = world.hierarchy_status()?;
+    world
+        .resource::<HierarchyTable>()?
+        .step
+        .try_borrow()
+        .map_err(|_| EcsError::Busy)?
+        .fail_task
+        .store(true, core::sync::atomic::Ordering::Relaxed);
+    let moved: Vec<EntityHandle> = made.iter().step_by(5).copied().collect();
+    let step_version = world.version().0.saturating_add(1);
+    let failed = play(&mut world, &share, &mut passes, &moved, 1, true);
+    assert_eq!(failed, Err(EcsError::Busy));
+    assert_eq!(world.cells.stores.type_version(keys.global)?, step_version);
+    let after = world.hierarchy_status()?;
+    assert!(after.rows_written > before.rows_written);
+    play(&mut world, &share, &mut passes, &[], 2, true)?;
+    assert!(is_exact(&mut world, &made)?);
+    let again = world.hierarchy_status()?;
+    assert!(
+        again.lone_computed > after.lone_computed || again.nodes_computed > after.nodes_computed
+    );
     Ok(())
 }

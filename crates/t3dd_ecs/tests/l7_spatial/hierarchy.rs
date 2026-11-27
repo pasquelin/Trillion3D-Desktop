@@ -1,30 +1,20 @@
 //! The table of the hierarchy and its keeper: the links of a tree written in the order of the
-//! attachment, a link taken off, a parent destroyed, a cycle and a stale parent refused, a
-//! parent changed; the hierarchy read as the link `spatial.parent`.
+//! attachment, a link taken off, a parent destroyed, a parent refused before anything changes,
+//! a link to a stale parent refused by the keeper, a parent changed; the hierarchy read as the
+//! link `spatial.parent`.
 
-use t3dd_ecs::change::WorldVersion;
-use t3dd_ecs::query::QueryState;
-use t3dd_ecs::spatial::{ChildPlace, HierarchyDepth, PARENT_LINK_NAME, PROPAGATE, ParentLink};
+use t3dd_ecs::spatial::{
+    ChildPlace, HierarchyDepth, PARENT_LINK_NAME, PROPAGATE, ParentLink, ParentRefusal,
+};
 use t3dd_ecs::{EcsError, EntityHandle, World};
 
-use crate::support::{DIRTY_TREES, Outcome, exact, global, links, place, placement, spawn, world};
+use crate::support::{
+    DIRTY_TREES, Outcome, exact, global, links, place, placement, read, spawn, world,
+};
 
 /// The depth of `entity` in its tree, if it is in one.
 fn depth(world: &mut World, entity: EntityHandle) -> Result<Option<u16>, EcsError> {
-    let key = world
-        .types()
-        .key_of::<HierarchyDepth>()
-        .ok_or(EcsError::UnknownType)?;
-    if !world.has(entity, key)? {
-        return Ok(None);
-    }
-    let mut state = QueryState::<&HierarchyDepth>::new(world.types())?;
-    Ok(Some(
-        world
-            .query(&mut state, WorldVersion(0))?
-            .get(entity)?
-            .value(),
-    ))
+    Ok(read::<HierarchyDepth>(world, entity)?.map(|depth| depth.value()))
 }
 
 /// The children of `parent`, in order.
@@ -129,29 +119,97 @@ fn a_parent_destroyed_detaches_its_children() -> Outcome {
     Ok(())
 }
 
-/// A link that would close a cycle, one to the entity itself and one to a stale parent are
-/// refused: taken off and counted; the hierarchy stays as it was.
+/// A tree `root → a → grand` and the hierarchy it keeps, the parent and the children of `root`.
+fn three_of_a_line(world: &mut World) -> Result<[EntityHandle; 3], EcsError> {
+    let here = placement([0.0; 3], 0.0, [1.0; 3]);
+    let root = spawn(world, here, None)?;
+    let a = spawn(world, here, Some(root))?;
+    let grand = spawn(world, here, Some(a))?;
+    Ok([root, a, grand])
+}
+
+/// `a` of `three_of_a_line` keeps its parent and its place, and no link was refused.
+fn kept_as_it_was(world: &mut World, line: [EntityHandle; 3]) -> Outcome {
+    let [root, a, grand] = line;
+    assert_eq!(world.parent_of(a)?, Some(root));
+    assert_eq!(children(world, root)?, [a]);
+    assert_eq!(children(world, a)?, [grand]);
+    assert_eq!(world.hierarchy_status()?.links_refused, 0);
+    Ok(())
+}
+
+/// A parent refused because it is the entity itself: the call says so, and the entity keeps
+/// its old parent; nothing changed, nothing was counted.
 #[test]
-fn a_cycle_and_a_stale_parent_are_refused() -> Outcome {
+fn a_refused_parent_keeps_the_old_one() -> Outcome {
+    let mut world = world()?;
+    let line = three_of_a_line(&mut world)?;
+    let a = line[1];
+    assert_eq!(
+        world.set_parent_now(a, Some(a), ChildPlace::Last),
+        Err(EcsError::ParentRefused(ParentRefusal::Itself))
+    );
+    kept_as_it_was(&mut world, line)
+}
+
+/// A parent among the descendants of the entity, a cycle: refused, the old parent kept.
+#[test]
+fn set_parent_to_a_descendant_is_refused_and_keeps_the_old_parent() -> Outcome {
+    let mut world = world()?;
+    let line = three_of_a_line(&mut world)?;
+    let [root, a, grand] = line;
+    assert_eq!(
+        world.set_parent_now(a, Some(grand), ChildPlace::Last),
+        Err(EcsError::ParentRefused(ParentRefusal::Descendant))
+    );
+    assert_eq!(
+        world.set_parent_now(root, Some(grand), ChildPlace::First),
+        Err(EcsError::ParentRefused(ParentRefusal::Descendant))
+    );
+    kept_as_it_was(&mut world, line)
+}
+
+/// A parent that is not live: refused, the old parent kept.
+#[test]
+fn set_parent_to_a_dead_parent_is_refused() -> Outcome {
+    let mut world = world()?;
+    let line = three_of_a_line(&mut world)?;
+    let gone = spawn(&mut world, placement([0.0; 3], 0.0, [1.0; 3]), None)?;
+    world.destroy_now(gone)?;
+    assert_eq!(
+        world.set_parent_now(line[1], Some(gone), ChildPlace::Last),
+        Err(EcsError::ParentRefused(ParentRefusal::NotLive))
+    );
+    kept_as_it_was(&mut world, line)
+}
+
+/// A place beside a sibling that is no longer live: `NoSuchRow`, nothing changed.
+#[test]
+fn set_parent_beside_a_dead_sibling_is_no_such_row() -> Outcome {
+    let mut world = world()?;
+    let line = three_of_a_line(&mut world)?;
+    let [root, a, _] = line;
+    let here = placement([0.0; 3], 0.0, [1.0; 3]);
+    let sibling = spawn(&mut world, here, Some(root))?;
+    world.destroy_now(sibling)?;
+    assert_eq!(
+        world.set_parent_now(a, Some(root), ChildPlace::After(sibling)),
+        Err(EcsError::NoSuchRow)
+    );
+    kept_as_it_was(&mut world, line)
+}
+
+/// A link to a parent destroyed before it was given, written as a component: the keeper takes
+/// it off, counts it and says it in the journal.
+#[test]
+fn a_link_to_a_stale_parent_is_refused_by_the_keeper() -> Outcome {
     let mut world = world()?;
     let here = placement([0.0; 3], 0.0, [1.0; 3]);
-    let root = spawn(&mut world, here, None)?;
-    let a = spawn(&mut world, here, Some(root))?;
-    let grand = spawn(&mut world, here, Some(a))?;
-    world.set_parent_now(root, Some(grand), ChildPlace::Last)?;
-    assert_eq!(world.parent_of(root)?, None);
-    assert_eq!(world.hierarchy_status()?.links_refused, 1);
-    world.set_parent_now(a, Some(a), ChildPlace::Last)?;
-    assert_eq!(world.parent_of(a)?, None);
     let gone = spawn(&mut world, here, None)?;
     world.destroy_now(gone)?;
     let orphan = spawn(&mut world, here, Some(gone))?;
     assert_eq!(world.parent_of(orphan)?, None);
-    let status = world.hierarchy_status()?;
-    assert_eq!(status.links_refused, 3);
-    // The self link detached `a`: two trees of two, `root` alone now.
-    assert_eq!(children(&world, a)?, [grand]);
-    assert_eq!(children(&world, root)?, []);
+    assert_eq!(world.hierarchy_status()?.links_refused, 1);
     Ok(())
 }
 
@@ -226,27 +284,24 @@ fn a_child_set_at_a_place_among_its_siblings() -> Outcome {
     Ok(())
 }
 
-/// A node whose row moves without its tree being built again (a component given to it, the
-/// last row of its archetype taken into the place of a row destroyed): the propagation finds it
-/// all the same, and stays exact.
+/// A node whose row moves without its tree being built again: the last row of its archetype
+/// and of its depth, taken into the place of a row of another tree destroyed. Only the other
+/// tree is built again; the propagation finds the row moved all the same, and stays exact.
 #[test]
 fn a_moved_row_of_a_tree_is_found() -> Outcome {
     let mut world = world()?;
     world.set_propagation_costs(DIRTY_TREES)?;
-    let root = spawn(&mut world, placement([1.0; 3], 0.0, [1.0; 3]), None)?;
-    let doomed = spawn(&mut world, placement([2.0; 3], 0.0, [1.0; 3]), Some(root))?;
-    let kept = spawn(&mut world, placement([3.0; 3], 0.0, [1.0; 3]), Some(root))?;
-    let other = spawn(&mut world, placement([4.0; 3], 0.0, [1.0; 3]), None)?;
+    let here = placement([1.0; 3], 0.0, [1.0; 3]);
+    let first = spawn(&mut world, here, None)?;
+    let second = spawn(&mut world, here, None)?;
+    // `doomed` before `kept`: `kept` is the last row of their archetype and depth.
+    let doomed = spawn(&mut world, placement([2.0; 3], 0.0, [1.0; 3]), Some(second))?;
+    let kept = spawn(&mut world, placement([3.0; 3], 0.0, [1.0; 3]), Some(first))?;
     world.run(&PROPAGATE)?;
     let built = world.hierarchy_status()?.applications;
-    // A row of another entity of the archetype of `kept` leaves: `kept` takes its place.
-    world.set_parent_now(doomed, None, ChildPlace::Last)?;
     world.destroy_now(doomed)?;
-    // An unrelated component moves `other`, no tree is built for it.
-    world.insert_now(other, t3dd_ecs::ReplicationGroup(1))?;
-    world.insert_now(kept, t3dd_ecs::ReplicationGroup(2))?;
     assert_eq!(world.hierarchy_status()?.applications, built + 1);
-    place(&mut world, root, placement([5.0; 3], 0.1, [1.0; 3]))?;
+    place(&mut world, first, placement([5.0; 3], 0.1, [1.0; 3]))?;
     world.run(&PROPAGATE)?;
     exact(&mut world, kept)?;
     Ok(())

@@ -26,7 +26,7 @@ use crate::entity::EntityHandle;
 use crate::registry::ArchetypeId;
 use crate::resource::{Resource, ResourceDecl};
 use crate::settings::SpatialRules;
-use crate::spatial::placement::GlobalPlacement;
+use crate::spatial::placement::ParentFrame;
 use crate::spatial::propagate::{DirtyNodes, HeldRoom, StepWork};
 use crate::storage::Row;
 
@@ -131,10 +131,14 @@ pub struct HierarchyStatus {
     pub lone_computed: u64,
     /// The rows of `GlobalPlacement` written: those whose value changed.
     pub rows_written: u64,
-    /// The rows the plans read to mark the dirty subtrees.
+    /// The rows the plans found changed while they marked the dirty subtrees.
     pub rows_marked: u64,
-    /// The passes by depths played.
+    /// The passes by depths planned: those the form is written for, which one block plays one
+    /// after the other in a system of one pass.
     pub depth_passes: u64,
+    /// The parents the form by depths found in the table of the entities: one per run of
+    /// siblings, never one per sibling.
+    pub parents_located: u64,
     /// The links to a parent refused: a cycle, an entity that is not live, or itself.
     pub links_refused: u64,
 }
@@ -156,10 +160,12 @@ pub(crate) struct PropagationCounters {
     pub(crate) lone_computed: AtomicU64,
     /// The rows of `GlobalPlacement` written.
     pub(crate) rows_written: AtomicU64,
-    /// The rows the plans read to mark the dirty subtrees.
+    /// The rows the plans found changed.
     pub(crate) rows_marked: AtomicU64,
-    /// The passes by depths played.
+    /// The passes by depths planned.
     pub(crate) depth_passes: AtomicU64,
+    /// The parents the form by depths found in the table of the entities.
+    pub(crate) parents_located: AtomicU64,
 }
 
 impl PropagationCounters {
@@ -215,7 +221,7 @@ pub struct HierarchyTable {
     /// The decision of the step: written by the plan of the propagation, read by its tasks.
     pub(crate) step: AtomicRefCell<StepWork>,
     /// The global placements of the subtree the task in series computes, with their depths.
-    pub(crate) segment: AtomicRefCell<Vec<(GlobalPlacement, u16)>>,
+    pub(crate) segment: AtomicRefCell<Vec<(Option<ParentFrame>, u16)>>,
     /// The room of the chunks the task in series keeps, one per depth.
     pub(crate) held: HeldRoom,
     /// The depths of the nodes of a segment, while a tree is retired.
@@ -509,7 +515,7 @@ impl HierarchyTable {
         if let Ok(segment) = self.segment.try_borrow() {
             room = room.saturating_add(bytes(
                 segment.capacity(),
-                size_of::<(GlobalPlacement, u16)>(),
+                size_of::<(Option<ParentFrame>, u16)>(),
             ));
         }
         room = room.saturating_add(self.held.room_bytes());
@@ -613,6 +619,7 @@ impl HierarchyTable {
             rows_written: read(&counters.rows_written),
             rows_marked: read(&counters.rows_marked),
             depth_passes: read(&counters.depth_passes),
+            parents_located: read(&counters.parents_located),
             links_refused: self.links_refused,
         }
     }

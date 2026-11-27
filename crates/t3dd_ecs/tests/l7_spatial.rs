@@ -9,9 +9,12 @@ mod machine;
 #[path = "common/runner.rs"]
 #[expect(
     dead_code,
-    reason = "the bench of a step is shared by the tests of the lots L6a, L6b and L7; these use only its graph with a phase that reacts"
+    reason = "the bench of a step is shared by the tests of the lots L6a, L6b and L7; these use only `Runner`, `Machine` and `Shape`"
 )]
 mod runner;
+
+#[path = "l7_spatial/shared.rs"]
+mod shared;
 
 #[path = "l7_spatial/support.rs"]
 mod support;

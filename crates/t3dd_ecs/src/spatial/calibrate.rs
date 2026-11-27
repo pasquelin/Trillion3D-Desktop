@@ -1,14 +1,20 @@
-//! The calibration of the propagation (docs/design/ecs.md §3.12, amendment 27 point 9): on
-//! the machine where the world runs, out of a frame, the cost of one node by each form, timed
-//! on a tree of trial, so that the choice between them at each step follows this machine and no
-//! threshold written for another. The tree is made in one creation batch (its keeper builds it
-//! once: a cost linear in its nodes), and each timed run moves its root first, so that every
-//! row is computed and written. A pure function of the types, the rules and the settings of a
-//! world: a task of the frame workers runs it (`core-L7b`), before the first batch and again
-//! when the topology of the machine changes, and the world receives the costs
-//! (`World::set_propagation_costs`, by `frame-L3b`).
+//! The calibration of the propagation (docs/design/ecs.md §3.12, amendment 27 point 9,
+//! amendment 29 point 13): on the machine where the world runs, out of a frame, the cost of one
+//! node by each form, timed on a tree of trial, so that the choice between them at each step
+//! follows this machine and no threshold written for another. The tree is made in one creation
+//! batch (its keeper builds it once: a cost linear in its nodes), and each timed run moves its
+//! root first, so that every row is computed and written.
+//!
+//! It supposes no fineness of the clock: it reads the tick of the clock first (the gap between
+//! two successive changes of its reading), then repeats each timed run until it covers
+//! `ecs.spatial.calibration_min_ticks` ticks, and divides by the repetitions; the cost of a form
+//! is the fastest of `ecs.spatial.calibration_rounds` rounds, none of them a warm-up. A task of
+//! the frame workers runs it (`core-L7b`), before the first batch and again when the topology
+//! of the machine changes, and the world receives the costs (`World::set_propagation_costs`,
+//! by `frame-L3b`), which refuses a cost that is not finite and strictly positive.
 
 use t3dd_base::MonotonicClock;
+use t3dd_base::noise::real;
 use t3dd_math::{AXES, Quat, Vec3, WorldPosition};
 use t3dd_tasks::NodeRank;
 
@@ -38,8 +44,12 @@ pub(crate) struct Calibration {
     /// The nodes and the depth of its tree.
     pub(crate) nodes: u32,
     pub(crate) depth: u16,
-    /// The runs of both forms, timed or not.
-    pub(crate) runs: u32,
+    /// The rounds of both forms.
+    pub(crate) rounds: u32,
+    /// The timed runs of both forms, their repetitions all counted.
+    pub(crate) repetitions: u32,
+    /// The tick of the clock it read, in nanoseconds.
+    pub(crate) tick_ns: u64,
     /// What the last timed run of each form did.
     pub(crate) in_series: Ran,
     pub(crate) by_depths: Ran,
@@ -53,8 +63,9 @@ pub(crate) struct Calibration {
 ///
 /// # Errors
 ///
-/// The types do not hold the module `spatial` (`UnknownType`), or the world could not be
-/// made.
+/// The types do not hold the module `spatial` (`UnknownType`); the world, its tree of trial or
+/// one of its steps could not be made (the error of the world, of the creation batch, `Busy`,
+/// `NoSuchRow`).
 pub fn calibrate_propagation(
     types: &FrozenTypes,
     rules: &EcsRules,
@@ -62,30 +73,43 @@ pub fn calibrate_propagation(
     workers: u32,
     wake_ns: f64,
 ) -> Result<PropagationCosts, EcsError> {
-    calibrate(types, rules, spatial, workers, wake_ns).map(|found| found.costs)
+    let clock = MonotonicClock::start();
+    calibrate(types, rules, spatial, (workers, wake_ns), &|| clock.now().0).map(|found| found.costs)
 }
 
-/// `calibrate_propagation`, with what its tree and its runs were.
+/// `calibrate_propagation` on the clock `clock`, read in nanoseconds: with what its tree and
+/// its runs were.
 pub(crate) fn calibrate(
     types: &FrozenTypes,
     rules: &EcsRules,
     spatial: &SpatialRules,
-    workers: u32,
-    wake_ns: f64,
+    scheduler: (u32, f64),
+    clock: &dyn Fn() -> u64,
 ) -> Result<Calibration, EcsError> {
+    let (workers, wake_ns) = scheduler;
     let keys = SpatialKeys::of(types).ok_or(EcsError::UnknownType)?;
     let nodes = spatial.calibration_nodes;
     let mut world = World::new(types, rules)?;
     world.keep_hierarchy()?;
     make_tree(&mut world, types, keys, nodes, spatial.calibration_children)?;
-    let clock = MonotonicClock::start();
+    let tick_ns = tick_of(clock);
+    let span = tick_ns.saturating_mul(u64::from(spatial.calibration_min_ticks));
     let mut moves = 0_u32;
-    let mut timed = |world: &mut World, form| time(world, keys, form, spatial, &clock, &mut moves);
+    let mut repetitions = 0_u32;
+    let mut timed = |world: &mut World, form| {
+        time(
+            world,
+            keys,
+            form,
+            spatial.calibration_rounds,
+            (clock, span),
+            (&mut moves, &mut repetitions),
+        )
+    };
     let (in_series_ns, in_series) = timed(&mut world, PropagationForm::DirtyTrees)?;
     let (by_depths_ns, by_depths) = timed(&mut world, PropagationForm::Levels)?;
     let status = world.hierarchy_status()?;
-    let per_node =
-        |nanos: u64| f64::from(u32::try_from(nanos).unwrap_or(u32::MAX)) / f64::from(nodes);
+    let per_node = |nanos: f64| nanos / f64::from(nodes);
     Ok(Calibration {
         costs: PropagationCosts {
             dirty_trees_ns: per_node(in_series_ns),
@@ -96,10 +120,26 @@ pub(crate) fn calibrate(
         applications: status.applications,
         nodes: status.nodes,
         depth: status.depth,
-        runs: moves,
+        rounds: spatial.calibration_rounds.saturating_mul(2),
+        repetitions,
+        tick_ns,
         in_series,
         by_depths,
     })
+}
+
+/// The tick of `clock`: the gap between two successive changes of its reading, read after a
+/// first change, so that the gap is a whole tick.
+fn tick_of(clock: &dyn Fn() -> u64) -> u64 {
+    let changed_from = |before: u64| loop {
+        let now = clock();
+        if now != before {
+            return now;
+        }
+    };
+    let first = changed_from(clock());
+    let second = changed_from(first);
+    second.saturating_sub(first)
 }
 
 /// The tree of trial: `nodes` nodes, each parent with `children` children, in one creation
@@ -153,18 +193,20 @@ fn make_tree(
     }
 }
 
-/// The fastest of `ecs.spatial.calibration_rounds` runs of the trees in `form`, after one run
-/// untimed; each run moves the root first, so that every row is computed and written. The
-/// time, and what the last run did.
+/// The fastest of `rounds` rounds of the trees in `form`, each in a step of its own: the run
+/// repeated until the clock covers `span` nanoseconds, each repetition moving the root first
+/// so that every row is computed and written; the time of one run, and what the last did.
 fn time(
     world: &mut World,
     keys: SpatialKeys,
     form: PropagationForm,
-    spatial: &SpatialRules,
-    clock: &MonotonicClock,
-    moves: &mut u32,
-) -> Result<(u64, Ran), EcsError> {
-    let mut best = u64::MAX;
+    rounds: u32,
+    clock: (&dyn Fn() -> u64, u64),
+    counts: (&mut u32, &mut u32),
+) -> Result<(f64, Ran), EcsError> {
+    let (moves, total) = counts;
+    let (clock, span) = clock;
+    let mut best = f64::INFINITY;
     let mut last = Ran::default();
     let root = {
         let table = world.resource::<HierarchyTable>()?;
@@ -175,20 +217,10 @@ fn time(
             .map(|node| node.entity)
     }
     .ok_or(EcsError::NoSuchRow)?;
-    for round in 0..=spatial.calibration_rounds {
-        *moves = moves.wrapping_add(1);
+    for _ in 0..rounds {
         let step = one_version(world.version().0.saturating_add(1));
         world.open_step(step)?;
-        let moved = Placement {
-            position: WorldPosition::from_array([f64::from(*moves); AXES]),
-            ..Placement::default()
-        };
-        write_row(&world.cells, keys.placement, root, moved, step.start.0)?;
-        world
-            .cells
-            .stores
-            .raise_type_version(keys.placement, step.start.0);
-        let ran = {
+        let outcome = (|| {
             let table = world.resource::<HierarchyTable>()?;
             let mut work = table.step.try_borrow_mut().map_err(|_| EcsError::Busy)?;
             let run = Run {
@@ -197,29 +229,47 @@ fn time(
                 version: step.start.0,
                 table: &table,
             };
-            plan_trees(&run, &mut work, form, step.start.0.saturating_sub(1))?;
-            let start = clock.now();
-            let ran = run_blocks(&run, &work, 0..1)?;
-            let took = clock.now().saturating_since(start).0;
-            if round > 0 {
-                best = best.min(took);
+            let start = clock();
+            let mut repetitions = 0_u32;
+            loop {
+                *moves = moves.wrapping_add(1);
+                let moved = Placement {
+                    position: WorldPosition::from_array([f64::from(*moves); AXES]),
+                    ..Placement::default()
+                };
+                write_row(&world.cells, keys.placement, root, moved, step.start.0)?;
+                plan_trees(&run, &mut work, form, step.start.0.saturating_sub(1))?;
+                last = Ran::default();
+                run_blocks(&run, &work, 0..1, &mut last)?;
+                repetitions = repetitions.saturating_add(1);
+                *total = total.saturating_add(1);
+                let took = clock().saturating_sub(start);
+                if took >= span {
+                    return Ok::<f64, EcsError>(real(took) / f64::from(repetitions));
+                }
             }
-            ran
-        };
+        })();
         let mut executed = NodeSet::with_capacity(1);
         executed.insert(NodeRank(0));
         world.written_in(step, &executed);
-        last = ran;
+        best = best.min(outcome?);
     }
     Ok((best, last))
 }
 
 impl World {
     /// Gives the world the costs of the propagation calibrated on this machine
-    /// (`calibrate_propagation`): the choice of its form reads them from its next run. Costs
-    /// for no worker are refused (`OutOfRange`): the form by depths runs on one at least.
+    /// (`calibrate_propagation`): the choice of its form reads them from its next run. Refused
+    /// (`OutOfRange`), the costs before stay: costs for no worker, a cost of a node that is
+    /// not finite and strictly positive, a wake that is not finite or below zero (docs/design/
+    /// ecs.md amendment 29 point 13); without costs the propagation goes in series.
     pub fn set_propagation_costs(&mut self, costs: PropagationCosts) -> Result<(), EcsError> {
-        if costs.workers == 0 {
+        let positive = |cost: f64| cost.is_finite() && cost > 0.0;
+        if costs.workers == 0
+            || !positive(costs.dirty_trees_ns)
+            || !positive(costs.levels_ns)
+            || !(costs.wake_ns.is_finite() && costs.wake_ns >= 0.0)
+        {
             return Err(EcsError::Reflect(t3dd_reflect::ReflectError::OutOfRange));
         }
         self.resource_mut::<HierarchyTable>()?.costs = Some(costs);

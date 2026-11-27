@@ -5,14 +5,15 @@
 use t3dd_ecs::spatial::{
     ChildPlace, GlobalPlacement, PROPAGATE, Placement, PropagationCosts, PropagationForm,
 };
-use t3dd_ecs::{AuthorityCheck, SameBits, SystemSetup, World};
+use t3dd_ecs::{AuthorityCheck, EcsError, SameBits, SystemSetup, World};
 use t3dd_math::{Mat3, Quat, Vec3, WorldPosition};
 use t3dd_tasks::NodeRank;
 
-use crate::runner::{Machine, Runner, Shape};
+use crate::runner::{Machine, Runner};
 use crate::support::{
-    CHEAPER_BY_LEVELS, DIRTY_TREES, LEVELS, Outcome, all_exact, exact, fan, forest, global, local,
-    place, placement, recursive, spawn, world,
+    CHEAPER_BY_LEVELS, DIRTY_TREES, LEVELS, Outcome, all_exact, chain, exact, fan, forest, global,
+    move_leaves, place, placement, reacting, read, recursive, same_everywhere, spawn, spawn_group,
+    world,
 };
 
 /// Builds the same forest in two worlds, one propagated by dirty trees, the other by levels;
@@ -46,13 +47,17 @@ fn propagation_forms_agree() -> Outcome {
             assert!(a.same_bits(&r), "{entity:?}: {a:?} against {r:?}");
         }
         // The structure changes the same way in both worlds: one entity detached, one attached
-        // under an entity made before it (a cycle is refused in both alike), one destroyed.
+        // under another entity (a cycle is refused in both alike, and changes nothing), one
+        // destroyed.
         let at = usize::try_from(step).unwrap_or(0).saturating_mul(37) % entities.len();
         for world in [&mut by_dirty, &mut by_levels] {
             world.set_parent_now(entities[at], None, ChildPlace::Last)?;
             let child = entities[(at + 101) % entities.len()];
             let parent = entities[(at + 17) % entities.len()];
-            world.set_parent_now(child, Some(parent), ChildPlace::First)?;
+            match world.set_parent_now(child, Some(parent), ChildPlace::First) {
+                Ok(()) | Err(EcsError::ParentRefused(_)) => {}
+                Err(error) => return Err(error.into()),
+            }
             world.destroy_now(entities[(at + 53) % entities.len()])?;
         }
         entities.remove((at + 53) % entities.len());
@@ -118,6 +123,7 @@ fn a_step_computes_only_what_moved() -> Outcome {
     assert_eq!(one.lone_computed - start.lone_computed, 1);
     assert_eq!(one.nodes_computed, start.nodes_computed);
     assert_eq!(one.rows_written - start.rows_written, 1);
+    // From here on, no entity alone moves: none is computed again.
 
     place(
         &mut world,
@@ -128,6 +134,7 @@ fn a_step_computes_only_what_moved() -> Outcome {
     let leaf = world.hierarchy_status()?;
     assert_eq!(leaf.nodes_computed - one.nodes_computed, 1);
     assert_eq!(leaf.rows_written - one.rows_written, 1);
+    assert_eq!(leaf.lone_computed, one.lone_computed);
 
     place(
         &mut world,
@@ -138,8 +145,9 @@ fn a_step_computes_only_what_moved() -> Outcome {
     let tree = world.hierarchy_status()?;
     assert_eq!(tree.nodes_computed - leaf.nodes_computed, 10);
     assert_eq!(tree.rows_written - leaf.rows_written, 10);
+    assert_eq!(tree.lone_computed, one.lone_computed);
 
-    let same = local(&mut world, root)?;
+    let same = read::<Placement>(&mut world, root)?.ok_or(EcsError::NoComponent)?;
     place(&mut world, root, same)?;
     world.run(&PROPAGATE)?;
     let unchanged = world.hierarchy_status()?;
@@ -318,26 +326,24 @@ fn the_calibration_gives_two_costs() -> Outcome {
 }
 
 /// The same forest moved the same way, played in steps of a graph by a scheduler of 1 and of
-/// 8 workers, the propagation in the phase `react`: the same global placements, to the bit,
-/// as alone. It proves the propagation in a step; it proves the cutting of the work among
-/// the workers only once the passes are on (`ecs-L7c`): until then the trees are one task.
+/// 8 workers, in series and by depths, the propagation in the phase `react`: the same global
+/// placements, to the bit, as alone. It proves the propagation in a step; it proves the
+/// cutting of the work among the workers only once the passes are on (`ecs-L7c`): until then
+/// the trees are one task.
 #[test]
 fn propagation_same_on_any_count_of_workers() -> Outcome {
     let mut seen: Vec<Vec<GlobalPlacement>> = Vec::new();
-    for workers in [1_u32, 8] {
+    for (costs, workers) in [
+        (DIRTY_TREES, 1_u32),
+        (LEVELS, 1),
+        (DIRTY_TREES, 8),
+        (LEVELS, 8),
+    ] {
         let mut runner = Runner::start(workers)?;
         let mut world: World = world()?.into_world();
+        world.set_propagation_costs(costs)?;
         let entities = forest(&mut world, 5, 10, 300)?;
-        let mut machine = Machine::with_shape(
-            &mut runner,
-            world,
-            Shape {
-                simulate: &[],
-                passes: 1,
-                react: &[&PROPAGATE],
-                resim: false,
-            },
-        )?;
+        let mut machine = Machine::with_shape(&mut runner, world, reacting(&[]))?;
         machine.play(2)?;
         for (at, &entity) in entities.iter().enumerate().step_by(7) {
             let moved = placement([at as f64, 0.5, 0.25], 0.3, [1.0, 1.5, 2.0]);
@@ -352,9 +358,7 @@ fn propagation_same_on_any_count_of_workers() -> Outcome {
         seen.push(globals);
         machine.release()?;
     }
-    for (a, b) in seen[0].iter().zip(&seen[1]) {
-        assert!(a.same_bits(b));
-    }
+    same_everywhere(&seen);
     Ok(())
 }
 
@@ -434,13 +438,8 @@ fn a_tree_deeper_than_the_passes_is_exact() -> Outcome {
     let mut world = world()?;
     world.set_propagation_costs(LEVELS)?;
     let passes = world.spatial_rules()?.depth_passes;
-    let root = spawn(&mut world, placement([1.0; 3], 0.1, [1.0; 3]), None)?;
-    let mut chain = vec![root];
-    for at in 0..19 {
-        let parent = chain.last().copied();
-        let link = placement([f64::from(at), 1.0, 0.0], 0.2, [1.0, 1.5, 1.0]);
-        chain.push(spawn(&mut world, link, parent)?);
-    }
+    let chain = chain(&mut world, 20)?;
+    let root = chain[0];
     assert!(chain.len() > passes as usize);
     world.run(&PROPAGATE)?;
     let before = world.hierarchy_status()?;
@@ -456,8 +455,8 @@ fn a_tree_deeper_than_the_passes_is_exact() -> Outcome {
 
 /// The plan stops marking the dirty nodes once the series cannot win: a tree of a root and a
 /// hundred leaves, sixty leaves moved, a node four times cheaper by depths. The series loses
-/// past 101 / 4 nodes: the plan reads 26 rows, then goes by depths; with the costs that keep
-/// the series, it reads the sixty.
+/// past 101 / 4 nodes: the plan finds 26 rows changed, then goes by depths; with the costs that
+/// keep the series, it finds the sixty.
 #[test]
 fn the_plan_stops_marking_past_the_threshold() -> Outcome {
     for (costs, read, by_depths) in [(CHEAPER_BY_LEVELS, 26, true), (DIRTY_TREES, 60, false)] {
@@ -466,13 +465,7 @@ fn the_plan_stops_marking_past_the_threshold() -> Outcome {
         let tree = fan(&mut world, 100)?;
         world.run(&PROPAGATE)?;
         let before = world.hierarchy_status()?;
-        for (at, &leaf) in tree.iter().skip(1).take(60).enumerate() {
-            place(
-                &mut world,
-                leaf,
-                placement([at as f64, 5.0, 0.0], 0.3, [1.0; 3]),
-            )?;
-        }
+        move_leaves(&mut world, &tree, 60, 5.0)?;
         world.run(&PROPAGATE)?;
         let after = world.hierarchy_status()?;
         assert_eq!(after.rows_marked - before.rows_marked, read);
@@ -484,8 +477,8 @@ fn the_plan_stops_marking_past_the_threshold() -> Outcome {
 }
 
 /// A leaf attached to a tree of ten: its tree is built again, but only the rows whose inputs
-/// changed are computed: the new leaf, and the sibling before it, whose links changed; never
-/// the whole tree, in both forms.
+/// changed are computed: the new leaf alone, never the sibling before it, whose links changed
+/// (links are no input of a row), nor the whole tree, in both forms.
 #[test]
 fn a_leaf_attached_computes_no_whole_tree() -> Outcome {
     for costs in [DIRTY_TREES, LEVELS] {
@@ -499,7 +492,7 @@ fn a_leaf_attached_computes_no_whole_tree() -> Outcome {
         tree.push(spawn(&mut world, leaf, Some(root))?);
         world.run(&PROPAGATE)?;
         let after = world.hierarchy_status()?;
-        assert_eq!(after.nodes_computed - before.nodes_computed, 2);
+        assert_eq!(after.nodes_computed - before.nodes_computed, 1);
         all_exact(&mut world, &tree)?;
     }
     Ok(())
@@ -521,17 +514,140 @@ fn the_form_counts_one_worker_until_the_passes() -> Outcome {
     let tree = fan(&mut world, 199)?;
     world.run(&PROPAGATE)?;
     let before = world.hierarchy_status()?;
-    for (at, &leaf) in tree.iter().skip(1).take(10).enumerate() {
-        place(
-            &mut world,
-            leaf,
-            placement([at as f64, 3.0, 0.0], 0.3, [1.0; 3]),
-        )?;
-    }
+    move_leaves(&mut world, &tree, 10, 3.0)?;
     world.run(&PROPAGATE)?;
     let after = world.hierarchy_status()?;
     assert_eq!(after.dirty_tree_runs - before.dirty_tree_runs, 1);
     assert_eq!(after.level_runs, before.level_runs);
+    all_exact(&mut world, &tree)?;
+    Ok(())
+}
+
+/// A parent without `Placement` (a group) under a root: the origin of its children, by the same
+/// composition. Two steps, then its child and an entity alone moved at the third: every step
+/// plans and computes, in both forms.
+#[test]
+fn a_parent_without_placement_is_the_origin_of_its_children() -> Outcome {
+    for costs in [DIRTY_TREES, LEVELS] {
+        let mut world = world()?;
+        world.set_propagation_costs(costs)?;
+        let root = spawn(&mut world, placement([10.0, 0.0, 0.0], 0.3, [2.0; 3]), None)?;
+        let group = spawn_group(&mut world, Some(root))?;
+        let child = spawn(
+            &mut world,
+            placement([1.0, 2.0, 3.0], 0.2, [1.0; 3]),
+            Some(group),
+        )?;
+        let alone = spawn(&mut world, placement([5.0; 3], 0.1, [1.0; 3]), None)?;
+        world.run(&PROPAGATE)?;
+        world.run(&PROPAGATE)?;
+        let before = world.hierarchy_status()?;
+        place(&mut world, child, placement([4.0, 0.0, 0.0], 0.5, [1.0; 3]))?;
+        place(&mut world, alone, placement([6.0; 3], 0.1, [1.0; 3]))?;
+        world.run(&PROPAGATE)?;
+        let after = world.hierarchy_status()?;
+        assert_eq!(after.lone_computed - before.lone_computed, 1);
+        assert_eq!(after.nodes_computed - before.nodes_computed, 1);
+        all_exact(&mut world, &[root, group, child, alone])?;
+        // The group is at the place of its parent.
+        assert!(global(&mut world, group)?.same_bits(&global(&mut world, root)?));
+    }
+    Ok(())
+}
+
+/// A child without `Placement` under a parent that moves: it takes the place of its parent, in
+/// both forms.
+#[test]
+fn a_child_without_placement_takes_its_parent_place() -> Outcome {
+    for costs in [DIRTY_TREES, LEVELS] {
+        let mut world = world()?;
+        world.set_propagation_costs(costs)?;
+        let root = spawn(&mut world, placement([1.0; 3], 0.3, [1.0, 2.0, 1.0]), None)?;
+        let child = spawn_group(&mut world, Some(root))?;
+        world.run(&PROPAGATE)?;
+        place(&mut world, root, placement([3.0; 3], 0.7, [1.0; 3]))?;
+        world.run(&PROPAGATE)?;
+        all_exact(&mut world, &[root, child])?;
+        assert!(global(&mut world, child)?.same_bits(&global(&mut world, root)?));
+    }
+    Ok(())
+}
+
+/// A node without `Placement` that leaves its tree, by its link taken off or by its parent
+/// destroyed: at the origin of the world at once, without a step.
+#[test]
+fn a_node_without_placement_leaving_its_tree_goes_to_the_origin() -> Outcome {
+    let origin = GlobalPlacement::of_root(&Placement::default());
+    for destroyed in [false, true] {
+        let mut world = world()?;
+        let root = spawn(&mut world, placement([10.0, 0.0, 0.0], 0.3, [1.0; 3]), None)?;
+        let group = spawn_group(&mut world, Some(root))?;
+        world.run(&PROPAGATE)?;
+        assert!(!global(&mut world, group)?.same_bits(&origin));
+        if destroyed {
+            world.destroy_now(root)?;
+        } else {
+            world.set_parent_now(group, None, ChildPlace::Last)?;
+        }
+        assert!(global(&mut world, group)?.same_bits(&origin));
+    }
+    Ok(())
+}
+
+/// A node born without `GlobalPlacement`, under a parent: the keeper gives it one, and the
+/// propagation computes it.
+#[test]
+fn a_node_born_without_global_placement_is_computed() -> Outcome {
+    let mut world = world()?;
+    let root = spawn(&mut world, placement([10.0, 0.0, 0.0], 0.3, [1.0; 3]), None)?;
+    world.run(&PROPAGATE)?;
+    let local = placement([1.0, 2.0, 3.0], 0.2, [1.0; 3]);
+    let child = world.create_now(&mut t3dd_ecs::ReflectedValues(&[
+        (<Placement as t3dd_ecs::Component>::DECL, &local),
+        (
+            <t3dd_ecs::spatial::ParentLink as t3dd_ecs::Component>::DECL,
+            &t3dd_ecs::spatial::ParentLink { parent: root },
+        ),
+    ]))?;
+    world.run(&PROPAGATE)?;
+    exact(&mut world, child)?;
+    Ok(())
+}
+
+/// A `GlobalPlacement` taken from a node by a game comes back with its value: its parent
+/// composed with its own placement, exact at once and after a step.
+#[test]
+fn a_removed_global_placement_comes_back_exact() -> Outcome {
+    let mut world = world()?;
+    let tree = fan(&mut world, 3)?;
+    world.run(&PROPAGATE)?;
+    let key = world
+        .types()
+        .key_of::<GlobalPlacement>()
+        .ok_or(EcsError::UnknownType)?;
+    world.remove_now(tree[2], key)?;
+    exact(&mut world, tree[2])?;
+    world.run(&PROPAGATE)?;
+    all_exact(&mut world, &tree)?;
+    Ok(())
+}
+
+/// By depths, a run of siblings reads its parent once: a tree of a root and fifty leaves, over
+/// several chunks, moved at its root finds the root in the table of the entities once, and
+/// every leaf is exact.
+#[test]
+fn siblings_read_their_parent_once() -> Outcome {
+    let mut world = world()?;
+    world.set_propagation_costs(LEVELS)?;
+    let tree = fan(&mut world, 50)?;
+    world.run(&PROPAGATE)?;
+    let before = world.hierarchy_status()?;
+    place(&mut world, tree[0], placement([2.0; 3], 0.4, [1.0; 3]))?;
+    world.run(&PROPAGATE)?;
+    let after = world.hierarchy_status()?;
+    assert_eq!(after.nodes_computed - before.nodes_computed, 51);
+    // The leaves lie in several chunks of their depth: the parent is kept from one to the next.
+    assert_eq!(after.parents_located - before.parents_located, 1);
     all_exact(&mut world, &tree)?;
     Ok(())
 }

@@ -13,7 +13,7 @@ use t3dd_settings::{
 };
 
 use crate::support::{
-    CHEAPER_BY_LEVELS, LEVELS, Outcome, all_exact, place, placement, spawn, world,
+    CHEAPER_BY_LEVELS, LEVELS, Outcome, all_exact, chain, place, placement, spawn, world,
 };
 
 /// Gives `world` the copy of `ecs.spatial.*` where the setting `name` is `value`, written in
@@ -120,16 +120,8 @@ fn the_passes_by_depths_follow_their_setting() -> Outcome {
             SettingValue::Unsigned(u64::from(passes)),
         )?;
         assert_eq!(world.spatial_rules()?.depth_passes, passes);
-        let root = spawn(&mut world, placement([1.0; 3], 0.1, [1.0; 3]), None)?;
-        let mut chain = vec![root];
-        for at in 0..5 {
-            let parent = chain.last().copied();
-            chain.push(spawn(
-                &mut world,
-                placement([f64::from(at); 3], 0.2, [1.0, 2.0, 1.0]),
-                parent,
-            )?);
-        }
+        let chain = chain(&mut world, 6)?;
+        let root = chain[0];
         world.run(&PROPAGATE)?;
         let before = world.hierarchy_status()?;
         place(&mut world, root, placement([3.0; 3], 0.3, [1.0; 3]))?;

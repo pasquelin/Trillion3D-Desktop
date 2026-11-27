@@ -7,14 +7,15 @@ use std::sync::OnceLock;
 
 use t3dd_ecs::spatial::{GlobalPlacement, PROPAGATE, ParentLink, PropagationCosts, SPATIAL_TYPES};
 use t3dd_ecs::{
-    Component, ComponentKey, ComponentSet, DeferredWriter, EcsError, EntityHandle, Query, SameBits,
+    Component, ComponentKey, ComponentSet, DeferredWriter, EcsError, EntityHandle, Query,
     TestWorld, World, component_set, system,
 };
 use t3dd_reflect::Reflect;
 
-use crate::runner::{Machine, Runner, Shape};
+use crate::runner::{Machine, Runner};
 use crate::support::{
-    DIRTY_TREES, LEVELS, Outcome, exact, forest, links, place, placement, spawn, world_of,
+    DIRTY_TREES, LEVELS, Outcome, exact, forest, links, place, placement, reacting,
+    same_everywhere, spawn, world_of,
 };
 
 /// An order to the system `rearrange`: what to do to its entity at the next step.
@@ -39,6 +40,9 @@ impl Default for Order {
 
 /// The types of the orders.
 pub static ORDERS: ComponentSet = component_set!(rearrange: Order);
+
+/// The systems of the phase that simulates in the graphs of these tests.
+static SIMULATE: [&t3dd_ecs::SystemDecl; 1] = [&REARRANGE];
 
 /// The keys of `ParentLink` and of `Order`, read once by the test before the steps.
 static KEYS: OnceLock<(ComponentKey, ComponentKey)> = OnceLock::new();
@@ -125,16 +129,7 @@ fn deferred_changes_in_a_step_keep_the_hierarchy() -> Outcome {
         let mut runner = Runner::start(workers)?;
         let mut world = world(costs)?;
         let entities = forest(&mut world, 11, 6, 200)?;
-        let mut machine = Machine::with_shape(
-            &mut runner,
-            world,
-            Shape {
-                simulate: &[&REARRANGE],
-                passes: 1,
-                react: &[&PROPAGATE],
-                resim: false,
-            },
-        )?;
+        let mut machine = Machine::with_shape(&mut runner, world, reacting(&SIMULATE))?;
         machine.play(1)?;
         let before = machine.world()?.hierarchy_status()?;
         // Attach some roots under others made before them, detach some, destroy some. A link
@@ -183,19 +178,17 @@ fn deferred_changes_in_a_step_keep_the_hierarchy() -> Outcome {
         seen.push(globals);
         machine.release()?;
     }
-    for other in &seen[1..] {
-        assert_eq!(other.len(), seen[0].len());
-        for (a, b) in seen[0].iter().zip(other) {
-            assert!(a.same_bits(b));
-        }
-    }
+    same_everywhere(&seen);
     Ok(())
 }
 
 /// X, the only child of P1, moved under P2, an entity alone, by a link taken off and given
 /// again in one application: its links are the same bits (the same tree number taken again,
 /// the same rank, no sibling nor child), its placement did not move, nor did the global
-/// placement of P2; its link to its parent did, and it is computed again, in both forms.
+/// placement of P2; its link to its parent did, and it is computed again. The form by depths
+/// proves it; in series, P2 gains links of its own and its subtree is computed whatever the
+/// link, so that round proves only that the result is exact. Then P2 destroyed: X becomes a
+/// root and keeps its own child; its depth changes, and it is computed again.
 #[test]
 fn a_child_moved_under_another_parent_is_recomputed() -> Outcome {
     for costs in [DIRTY_TREES, LEVELS] {
@@ -215,6 +208,17 @@ fn a_child_moved_under_another_parent_is_recomputed() -> Outcome {
         assert_eq!(links(&mut world, child)?, Some(before));
         world.run(&PROPAGATE)?;
         exact(&mut world, child)?;
+        let grandchild = spawn(
+            &mut world,
+            placement([0.0, 1.0, 0.0], 0.1, [1.0; 3]),
+            Some(child),
+        )?;
+        world.run(&PROPAGATE)?;
+        world.destroy_now(second)?;
+        assert_eq!(world.parent_of(child)?, None);
+        world.run(&PROPAGATE)?;
+        exact(&mut world, child)?;
+        exact(&mut world, grandchild)?;
     }
     Ok(())
 }

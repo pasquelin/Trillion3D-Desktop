@@ -740,19 +740,20 @@ impl HierarchyKeeper {
             if world.has(entity, keys.depth)? {
                 world.remove_now(entity, keys.depth)?;
             }
-            // Alone now, its global placement is its own: written here, by the one
-            // composition, since its placement did not change and the propagation would not
+            // Alone now, its global placement is its own, or the neutral one for an entity
+            // without a placement (amendment 29 point 4): written here, by the one
+            // composition, since nothing of its inputs changed and the propagation would not
             // look at it.
-            if let Some(local) = read_row::<Placement>(&world.cells, keys.placement, entity)? {
-                let version = world.version;
-                write_row(
-                    &world.cells,
-                    keys.global,
-                    entity,
-                    GlobalPlacement::of_root(&local),
-                    version,
-                )?;
-            }
+            let local =
+                read_row::<Placement>(&world.cells, keys.placement, entity)?.unwrap_or_default();
+            let version = world.version;
+            write_row(
+                &world.cells,
+                keys.global,
+                entity,
+                GlobalPlacement::of_root(&local),
+                version,
+            )?;
         }
         let mut start = 0_usize;
         for (tree_at, &end) in self.trees.iter().enumerate() {
@@ -765,7 +766,25 @@ impl HierarchyKeeper {
                     continue;
                 }
                 if !world.has(built.entity, keys.global)? {
-                    world.insert_now(built.entity, GlobalPlacement::default())?;
+                    // Given with its value: its parent, written before it in the walk, composed
+                    // with its own placement (amendment 29 point 4), since none of its inputs
+                    // need have changed for the propagation to compute it.
+                    let local = read_row::<Placement>(&world.cells, keys.placement, built.entity)?
+                        .unwrap_or_default();
+                    let parent = self
+                        .built
+                        .get(start.saturating_add(index(built.parent)))
+                        .filter(|_| built.parent != NO_PARENT)
+                        .map(|parent| {
+                            read_row::<GlobalPlacement>(&world.cells, keys.global, parent.entity)
+                        })
+                        .transpose()?
+                        .flatten();
+                    let global = match parent {
+                        Some(parent) => parent.then_local(&local),
+                        None => GlobalPlacement::of_root(&local),
+                    };
+                    world.insert_now(built.entity, global)?;
                 }
                 let rank = u32::try_from(at_built.saturating_sub(start)).unwrap_or(NONE);
                 let links = HierarchyLinks::new(built.first_child, built.siblings, number, rank);
