@@ -47,33 +47,21 @@ pub fn declare_sets(builder: &mut SettingsBuilder) -> Result<(), SettingsError> 
 /// as their greatest bound.
 pub(crate) const PAGE_SIZE_MAX: u32 = 10_000;
 
-/// A kibibyte, in the width of the bounds of the bytes of a file: the unit of the base, its
-/// width checked at compile time.
-const KIB: u32 = {
-    assert!(
-        t3dd_base::KIB <= u32::MAX as u64,
-        "a kibibyte holds in 32 bits"
-    );
-    t3dd_base::KIB as u32
-};
+/// A unit of bytes of the base, in the width of the bounds of the bytes of a file: its width
+/// checked at compile time, each constant below being evaluated there.
+const fn in_32_bits(unit: u64) -> u32 {
+    assert!(unit <= u32::MAX as u64, "a unit of bytes holds in 32 bits");
+    unit as u32
+}
+
+/// A kibibyte, in 32 bits.
+const KIB: u32 = in_32_bits(t3dd_base::KIB);
 
 /// A mebibyte, likewise.
-const MIB: u32 = {
-    assert!(
-        t3dd_base::MIB <= u32::MAX as u64,
-        "a mebibyte holds in 32 bits"
-    );
-    t3dd_base::MIB as u32
-};
+const MIB: u32 = in_32_bits(t3dd_base::MIB);
 
 /// A gibibyte, likewise.
-const GIB: u32 = {
-    assert!(
-        t3dd_base::GIB <= u32::MAX as u64,
-        "a gibibyte holds in 32 bits"
-    );
-    t3dd_base::GIB as u32
-};
+const GIB: u32 = in_32_bits(t3dd_base::GIB);
 
 /// Setting bound (setting.file_max_bytes): the smallest file a project may set as the largest,
 /// 64 KiB: a file of the player of some hundreds of settings fits.

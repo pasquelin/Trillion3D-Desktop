@@ -172,9 +172,10 @@ impl SettingsSearch {
 /// bound, which only the join of `dev.settings_coverage.check` to the listing of the code
 /// verifies (`docs/design/reglages.md`, amendment 19, points 16, 18 and 41 (c)); the checks of
 /// a set that named a setting it does not hold (point 43 (b)). One line per declaration: the
-/// settings per key of one field share theirs, read at the first key. Computed when asked,
-/// never at the freeze of a shipped game (point 41 (b)): the test `settings_coverage` calls it
-/// on a registry per profile of host and per synthetic machine.
+/// settings per key of one field share theirs, read at the first key. Computed at the freeze
+/// of a host that is no shipped game, never at that of a shipped game (point 41 (b)), and by
+/// `SettingsSearch::coverage_of`, which the test `settings_coverage` calls on a registry per
+/// profile of host and per synthetic machine.
 fn coverage(registry: &SettingsRegistry) -> CoverageResult {
     let index = registry.decl_index();
     let mut result = CoverageResult {

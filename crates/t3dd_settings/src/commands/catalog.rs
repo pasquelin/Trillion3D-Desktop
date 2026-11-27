@@ -848,8 +848,10 @@ fn type_text(schema: &Value) -> String {
                 .map_or_else(|| String::from("values"), type_text)
         ),
         "string"
-            if schema.get("pattern").and_then(Value::as_str)
-                == Some(name_key_pattern().as_str()) =>
+            if schema
+                .get("pattern")
+                .and_then(Value::as_str)
+                .is_some_and(|pattern| pattern == name_key_pattern()) =>
         {
             String::from("name key")
         }
