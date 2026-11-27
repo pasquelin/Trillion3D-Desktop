@@ -33,10 +33,13 @@ impl ResidencyKeeper {
     /// The residency set of `device`, empty.
     pub(crate) fn new(device: &ProtocolObject<dyn MTLDevice>) -> Result<Self, BridgeError> {
         let descriptor = MTLResidencySetDescriptor::new();
-        device
-            .newResidencySetWithDescriptor_error(&descriptor)
-            .map(Self)
-            .map_err(|_| BridgeError::NativeRefused)
+        // The error Metal gives on a refusal is to be released later: its own pool.
+        objc2::rc::autoreleasepool(|_| {
+            device
+                .newResidencySetWithDescriptor_error(&descriptor)
+                .map(Self)
+                .map_err(|_| BridgeError::NativeRefused)
+        })
     }
 }
 

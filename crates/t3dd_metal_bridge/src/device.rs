@@ -28,7 +28,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::{NSOperatingSystemVersion, NSProcessInfo};
 use objc2_metal::{MTLCopyAllDevices, MTLDevice, MTLGPUFamily, MTLResidencySet};
@@ -137,13 +137,16 @@ pub struct AdapterInfo {
 }
 
 /// Lists the adapters of the system and reads their capabilities (F1, P135: the list is held
-/// for the reading). Off the image: it allocates.
+/// for the reading). Off the image: it allocates. What the system gives to be released later
+/// (the process's information, the names) goes in the call's own pool.
 pub fn adapters() -> Vec<AdapterInfo> {
-    let system = system_meets_floor();
-    MTLCopyAllDevices()
-        .iter()
-        .map(|device| adapter_info(&device, system))
-        .collect()
+    autoreleasepool(|_| {
+        let system = system_meets_floor();
+        MTLCopyAllDevices()
+            .iter()
+            .map(|device| adapter_info(&device, system))
+            .collect()
+    })
 }
 
 fn system_meets_floor() -> bool {
@@ -214,8 +217,13 @@ pub struct OpenedDevice {
 }
 
 /// Opens the adapter `adapter` (F2): refused if it is not found (P1), below the floor, or if the
-/// path asked is not taken by it (`gpu.path_blocked`); refused past 2³² openings (P3).
+/// path asked is not taken by it (`gpu.path_blocked`); refused past 2³² openings (P3). What the
+/// system gives to be released later goes in the call's own pool.
 pub fn open(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeError> {
+    autoreleasepool(|_| open_in_pool(adapter, options))
+}
+
+fn open_in_pool(adapter: u64, options: &OpenOptions) -> Result<OpenedDevice, BridgeError> {
     let device = MTLCopyAllDevices()
         .iter()
         .find(|device| device.registryID() == adapter)
@@ -1163,6 +1171,73 @@ mod tests {
                     .open_batch(&mut pool_a, BatchKind::Frame, &[])
                     .is_ok()
             );
+        }
+    }
+
+    /// `released_later_never_piles_up`: many batches (opened, cleared, copied, read back,
+    /// submitted, done, their pool destroyed) inside one pool of the test thread, never drained
+    /// meanwhile; every command buffer and allocator is gone once its pool is: no object Metal gives
+    /// to be released later waits in the thread's pool, which would hold them (an encoder holds
+    /// its command buffer). On each path of the machine.
+    #[test]
+    fn released_later_never_piles_up() {
+        const BATCHES: usize = 256;
+        for api in paths() {
+            let mut opened = open_on(api);
+            let device = &opened.device;
+            let texture = target(
+                device,
+                TextureUsage::RENDER_TARGET.with(TextureUsage::COPY_SOURCE),
+            );
+            let usage = BufferUsage::COPY_SOURCE.with(BufferUsage::COPY_DESTINATION);
+            let (from, to) = (
+                buffer(device, MemoryKind::Device, usage),
+                buffer(device, MemoryKind::Device, usage),
+            );
+            opened.service.service(&opened.device).must();
+            objc2::rc::autoreleasepool(|_| {
+                let device = &opened.device;
+                let queue = device.queue(0).must();
+                let slot = device.readback_slot(0).must();
+                let mut watched = Vec::new();
+                for _ in 0..BATCHES {
+                    let mut pool = device.create_pool(queue, 1, 1).must();
+                    let mut batch = device.open_batch(&mut pool, BatchKind::Frame, &[]).must();
+                    batch.clear(device, texture, [0.0, 0.0, 1.0, 1.0]).must();
+                    batch
+                        .copy_buffer(
+                            device,
+                            &BufferCopy {
+                                source: from,
+                                source_offset: 0,
+                                destination: to,
+                                destination_offset: 0,
+                                bytes: 256,
+                            },
+                        )
+                        .must();
+                    batch
+                        .read_back(device, ReadSource::Texture { texture }, slot)
+                        .must();
+                    let submitted = device.submit(batch).must();
+                    wait_done(&opened, queue, submitted.value);
+                    watched.extend(submitted.spent.watch());
+                    pool.recycle(submitted.spent).must();
+                    drop(pool);
+                    let ReadOutcome::Ready(read) = device.try_take(slot).must() else {
+                        panic!("the slot is written and its writer done");
+                    };
+                    drop(read);
+                }
+                // Metal lets go of a command buffer once it has seen it complete, a little after
+                // its event: each object is awaited until it goes; the delay only bounds the
+                // failure, where the thread's pool would hold them for good.
+                let start = std::time::Instant::now();
+                while watched.iter().any(|object| object.load().is_some()) {
+                    assert!(start.elapsed() < FAULT_DELAY, "{api:?}: objects held");
+                    std::thread::yield_now();
+                }
+            });
         }
     }
 

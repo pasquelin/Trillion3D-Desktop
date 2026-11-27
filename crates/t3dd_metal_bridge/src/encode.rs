@@ -23,7 +23,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTL4CommandAllocator, MTL4CommandBuffer, MTL4CommandEncoder, MTL4CommandQueue,
@@ -179,8 +179,9 @@ impl BatchParts {
                 buffer.beginCommandBufferWithAllocator(allocator);
             }
             Parts::Metal3 { queue, buffer, .. } => {
-                let made = queue
-                    .commandBufferWithUnretainedReferences()
+                // Metal gives the command buffer to be released later: its own pool, so that it
+                // never waits in the thread's.
+                let made = autoreleasepool(|_| queue.commandBufferWithUnretainedReferences())
                     .ok_or(BridgeError::NativeRefused)?;
                 for wait in waits {
                     // Each wait was checked against this device's queues (P74).
@@ -340,6 +341,29 @@ pub struct SpentBatch {
     parts: Box<BatchParts>,
 }
 
+#[cfg(test)]
+impl SpentBatch {
+    /// Weak references to the command buffer and, under Metal 4, the allocator of the batch, for
+    /// the tests that watch their life.
+    pub(crate) fn watch(&self) -> Vec<objc2::rc::Weak<objc2::runtime::AnyObject>> {
+        use objc2::rc::Weak;
+        use objc2::runtime::AnyObject;
+        match &self.parts.native.parts {
+            Parts::Metal4 {
+                allocator, buffer, ..
+            } => {
+                let allocator: &AnyObject = (**allocator).as_ref();
+                let buffer: &AnyObject = (**buffer).as_ref();
+                vec![Weak::new(allocator), Weak::new(buffer)]
+            }
+            Parts::Metal3 { buffer, .. } => {
+                let buffer: &AnyObject = (**buffer).as_ref();
+                vec![Weak::new(buffer)]
+            }
+        }
+    }
+}
+
 /// A submission refused before any native call: the batch is given back, untouched.
 #[derive(Debug)]
 pub struct SubmitRefused {
@@ -459,19 +483,19 @@ impl BatchNative {
         }
     }
 
-    /// The open copy encoder, opened unless one is: copies follow each other in it.
+    /// The open copy encoder, opened unless one is: copies follow each other in it. Metal gives
+    /// the encoder to be released later: it is made in its own pool, so that it never waits in
+    /// the thread's.
     fn copy_encoder(&mut self) -> Result<&CopyEncoder, BridgeError> {
         let encoder = match self.encoder.take() {
             Some(open) => open,
             None => match &self.parts {
                 Parts::Metal4 { buffer, .. } => CopyEncoder::Metal4(
-                    buffer
-                        .computeCommandEncoder()
+                    autoreleasepool(|_| buffer.computeCommandEncoder())
                         .ok_or(BridgeError::NativeRefused)?,
                 ),
                 Parts::Metal3 { buffer, .. } => CopyEncoder::Metal3(
-                    buffer
-                        .blitCommandEncoder()
+                    autoreleasepool(|_| buffer.blitCommandEncoder())
                         .ok_or(BridgeError::NativeRefused)?,
                 ),
             },
@@ -612,14 +636,15 @@ impl BatchNative {
             blue,
             alpha,
         });
-        let encoder = match &self.parts {
+        // Metal gives the encoder to be released later: its own pool, which it leaves ended.
+        let encoder = autoreleasepool(|_| match &self.parts {
             Parts::Metal4 { buffer, pass, .. } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| encoder.endEncoding()),
             Parts::Metal3 { buffer, pass, .. } => buffer
                 .renderCommandEncoderWithDescriptor(pass)
                 .map(|encoder| encoder.endEncoding()),
-        };
+        });
         // The descriptor keeps no texture past the pass.
         attachment.setTexture(None);
         encoder.ok_or(BridgeError::NativeRefused)
@@ -957,9 +982,29 @@ impl BridgeDevice {
     }
 
     /// The parts of the batches of `pool`, made at its first opening, or again once a batch took
-    /// them away for good (thrown away, or never given back). Off the image: it allocates.
+    /// them away for good (thrown away, or never given back). Off the image: it allocates. What
+    /// Metal gives to be released later (the array of the attachments, the attachment, the
+    /// command buffer of Metal 3) is made in its own pool.
     fn new_batch_parts(&self, pool: &CommandPool) -> Result<Box<BatchParts>, BridgeError> {
-        let parts = match self.queue_object(pool.queue)? {
+        let parts = autoreleasepool(|_| self.new_parts(pool.queue))?;
+        Ok(Box::new(BatchParts {
+            queue: pool.queue,
+            native: BatchNative {
+                parts,
+                encoder: None,
+            },
+            marks: Marks::new(Arc::clone(self.readback_slots()), pool.marks_capacity),
+            waits: Vec::with_capacity(pool.waits_capacity),
+            lease: Arc::clone(&pool.shared),
+            epochs: Some(Arc::clone(self.epochs())),
+            open: false,
+            value: NOTHING_SUBMITTED,
+        }))
+    }
+
+    /// The native parts of a batch of `queue`.
+    fn new_parts(&self, queue: NativeQueue) -> Result<Parts, BridgeError> {
+        Ok(match self.queue_object(queue)? {
             QueueObject::Metal4(queue) => {
                 let pass = MTL4RenderPassDescriptor::new();
                 // SAFETY: P40 — the first colour attachment exists on every device: the index is
@@ -998,20 +1043,7 @@ impl BridgeDevice {
                     pass,
                 }
             }
-        };
-        Ok(Box::new(BatchParts {
-            queue: pool.queue,
-            native: BatchNative {
-                parts,
-                encoder: None,
-            },
-            marks: Marks::new(Arc::clone(self.readback_slots()), pool.marks_capacity),
-            waits: Vec::with_capacity(pool.waits_capacity),
-            lease: Arc::clone(&pool.shared),
-            epochs: Some(Arc::clone(self.epochs())),
-            open: false,
-            value: NOTHING_SUBMITTED,
-        }))
+        })
     }
 
     /// Submits `batch` on its queue (F18; P72 to P75): takes the queue's token, refused while

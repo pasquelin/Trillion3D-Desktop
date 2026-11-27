@@ -39,6 +39,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use arc_swap::{ArcSwapOption, Guard};
+use objc2::rc::Retained;
+use objc2::runtime::NSObject;
 
 use crate::BridgeError;
 use crate::device::{DeviceId, DeviceTag};
@@ -50,13 +52,19 @@ use crate::epoch::{EpochGuard, Epochs};
 /// `encode_never_touches_the_shared_count` checks the value at every change of version.
 pub const ARC_SWAP_FAST_SLOTS: usize = 8;
 
-/// Makes, on the calling thread, the node `arc-swap` gives each thread at its first read, by one
-/// allocation (`LocalNode::with`, `src/debt/list.rs` of `arc-swap` 1.9.5). Called once on every
-/// worker of frame and of service, off the image, before the thread encodes (invariant 5 (a));
-/// a thread that ends gives its node to the next one.
+/// Makes, on the calling thread, what its first use would make on the path of an image: the
+/// node `arc-swap` gives each thread at its first read, by one allocation (`LocalNode::with`,
+/// `src/debt/list.rs` of `arc-swap` 1.9.5); and the first page of the thread's pool of objects
+/// to release later, which the system allocates at the first object put in it (the boundary
+/// opens a pool around each call that gives such an object). Called once on every worker of
+/// frame and of service, off the image, before the thread encodes (invariant 5 (a)); a thread
+/// that ends gives its node to the next one.
 pub fn prime_this_thread() {
     static PRIMER: ArcSwapOption<()> = ArcSwapOption::const_empty();
     drop(PRIMER.load());
+    objc2::rc::autoreleasepool(|_| {
+        let _first_page: *mut NSObject = Retained::autorelease_ptr(NSObject::new());
+    });
 }
 
 /// Fixed (format): the bits of the slot word under the generation: the status, then the mark of
