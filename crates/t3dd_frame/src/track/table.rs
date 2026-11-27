@@ -13,6 +13,12 @@ use crate::clock::{ClockSettings, LotPlan, TrackClock};
 /// bound of `frame.tracks.limit`, which its declaration reads from the same width.
 const TRACK_IDS: usize = u16::MAX as usize;
 
+// The upper bound the declaration of `frame.tracks.limit` reads is this one: a width of an
+// identifier that changed, or an identifier kept aside, stops the compilation. A `u16`
+// always fits a `usize`.
+const _: () =
+    assert!(TRACK_IDS == *crate::settings::FrameTracksSettings::LIMIT_RANGE.end() as usize);
+
 /// A simulation track, as the frame loop keeps it between two lots: its name and role, its
 /// state, its clock, its dated queue, and its group. Its world, its slots and its graphs
 /// are kept beside it by the parts of the loop that own them.

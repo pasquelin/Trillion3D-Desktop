@@ -105,7 +105,7 @@ pub struct FrameSettings {
     /// `frame.clock.external_timeout_periods`.
     pub external_timeout_periods: u32,
     /// `frame.output.phase_master`: the name key of the master stage; one that no living
-    /// stage has gives the main stage, said by the status.
+    /// stage has gives the main stage, or the first stage when there is no main one.
     pub phase_master: NameKey,
     /// `frame.pacing.markers`.
     pub pacing_markers: bool,

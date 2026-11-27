@@ -244,7 +244,8 @@ pub struct FrameClockSourceSettings {
 pub struct FrameOutputSettings {
     /// The output stage that locks the phase of the simulation, by the name key of the stage:
     /// the main stage by default. A text that is no name key is refused when it is written; a
-    /// key that no living stage has gives the main stage, and the status says so.
+    /// key that no living stage has gives the main stage, or the first stage when there is no
+    /// main one.
     #[setting(default = MAIN_OUTPUT, machine = none,
               origin = "reasoning: one stage locks the phase of the simulation, the main one unless named",
               sources = "project, session", writer = author,
