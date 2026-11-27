@@ -2990,7 +2990,7 @@ impl World {
     /// Ordered by stable type name, never by ComponentKey (local to a build).
     pub fn fingerprint_components(&self, filter: &ComponentFilter, keys: IdentityKeys,
                                   out: &mut [(&'static str, ContentHash)]) -> usize;  // NaN canonical
-    pub fn require_log_window(&mut self, reader: LogReaderId, ticks: u32);   // generic: replication, rollback
+    pub fn require_log_window(&mut self, reader: LogReaderId, ticks: u32) -> Result<(), EcsError>; // generic: replication, rollback; past the bound of ecs.log.retained_ticks: refused (amendment 25 point 33 (c))
     pub fn set_removed_row_sink(&mut self, store: ComponentKey, sink: Box<dyn RemovedRowSink>);  // service batch
     pub fn release_index(&mut self, index: u32);                             // an index the sink held
     pub fn set_record_check(&mut self, check: Option<Box<dyn RecordCheck>>);  // read once per application
@@ -5564,9 +5564,10 @@ Esquisse de l'ajout au §4 (point 2) :
 ```rust
 impl World {
     /// A new version of the world's own settings, at the boundary (step 1c, no node running).
-    pub fn apply_rules(&mut self, rules: &EcsRules) -> RulesApplied;
+    pub fn apply_rules(&mut self, rules: &EcsRules) -> Result<RulesApplied, EcsError>; // amendment 25 point 31 (b)
     /// The step period and backlog the track now runs at (its rate changed at the service lot).
-    pub fn apply_step_facts(&mut self, step: NanoDuration, max_backlog_ticks: u32) -> RulesApplied;
+    pub fn apply_step_facts(&mut self, step: NanoDuration, max_backlog_ticks: u32)
+        -> Result<RulesApplied, EcsError>; // point 33 (a): the room of the log, grown at the boundary, may be refused
 }
 pub struct RulesApplied { pub now: RuleFields, pub next_step: RuleFields,
                           pub new_archetypes: RuleFields, pub at_reload: RuleFields,
