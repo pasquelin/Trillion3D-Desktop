@@ -1129,9 +1129,22 @@ impl HierarchyTable {
         let before = self.counted.load(Ordering::Relaxed);
         let keep = usize::try_from(self.rules.spare_pages).unwrap_or(usize::MAX);
         if self.live_nodes == 0 {
-            // No slot: every page is empty, in the reserve; the first pages kept with their
-            // room, the others dropped, the order empty.
-            self.pages.truncate(keep);
+            // No slot: every page is empty, in the reserve; `keep` pages that hold their room
+            // kept, wherever an older trim left them (docs/design/ecs.md amendment 31 point 8),
+            // the others dropped, the order empty.
+            let mut kept = 0_usize;
+            for at in 0..self.pages.len() {
+                if kept < keep
+                    && self
+                        .pages
+                        .get(at)
+                        .is_some_and(|page| page.slots.capacity() > 0)
+                {
+                    self.pages.swap(at, kept);
+                    kept = kept.saturating_add(1);
+                }
+            }
+            self.pages.truncate(kept);
             for page in &mut self.pages {
                 page.slots.clear();
                 page.previous = NONE;
@@ -1146,10 +1159,18 @@ impl HierarchyTable {
             self.by_rank.clear();
             self.order_changed = false;
         } else {
-            // The pages of the reserve the next splits take first are kept with their room.
-            for &page in self.spare.iter().rev().skip(keep) {
-                if let Some(found) = self.pages.get_mut(index(page)) {
-                    found.slots = Vec::new();
+            // Of the pages of the reserve that hold their room, the `keep` the next splits take
+            // first keep it; a page an older trim left without room is not counted.
+            let mut kept = 0_usize;
+            for &page in self.spare.iter().rev() {
+                if let Some(found) = self.pages.get_mut(index(page))
+                    && found.slots.capacity() > 0
+                {
+                    if kept < keep {
+                        kept = kept.saturating_add(1);
+                    } else {
+                        found.slots = Vec::new();
+                    }
                 }
             }
         }

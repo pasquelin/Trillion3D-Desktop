@@ -466,6 +466,35 @@ fn trim_gives_back_the_empty_pages() -> Outcome {
     checked(&world)
 }
 
+/// For two values of `ecs.spatial.spare_pages`, a trim in two steps: a small fan kept and a
+/// tree of five pages destroyed, a trim; then the root of the fan destroyed, its leaves alone,
+/// the table empty, a second trim. Each keeps that many pages of the reserve that hold their
+/// room, wherever the first trim left them, and no more pages than that once the table is
+/// empty.
+#[test]
+fn spare_pages_rules_what_a_trim_keeps() -> Outcome {
+    for keep in [1_u32, 3] {
+        let mut world = world()?;
+        world.resource_mut::<HierarchyTable>()?.rules.spare_pages = keep;
+        let small = tree(&mut world, 10, 9)?;
+        let children = 5 * u32::try_from(room(&world)?)?;
+        let large = tree(&mut world, children + 1, children)?;
+        let keep = usize::try_from(keep)?;
+        world.destroy_now(large)?;
+        world.trim(TrimScope::All, &mut TrimReport::new())?;
+        assert_eq!(world.resource::<HierarchyTable>()?.spare_with_room(), keep);
+        checked(&world)?;
+        world.destroy_now(small)?;
+        world.trim(TrimScope::All, &mut TrimReport::new())?;
+        let table = world.resource::<HierarchyTable>()?;
+        assert_eq!(table.spare_with_room(), keep);
+        assert_eq!(table.pages.len(), keep);
+        drop(table);
+        checked(&world)?;
+    }
+    Ok(())
+}
+
 /// An application that made a tree of ten thousand nodes: the account of the hierarchy holds
 /// the lists of the keeper; at the trim they are given back, and the account goes down by them.
 #[test]
