@@ -46,6 +46,7 @@
 //! Never filtered by entity (a system `derived`): a client recomputes the global placement of
 //! the entities it receives as of those it predicts.
 
+use core::convert::Infallible;
 use core::ops::Range;
 use core::sync::atomic::{AtomicU32, Ordering};
 
@@ -958,11 +959,26 @@ fn inputs_moved(
     depth.is_some_and(moved) || placed.is_some_and(moved) || linked.is_some_and(moved)
 }
 
-/// The nodes of the union of the subtrees of the dirty nodes: the bits in order, the subtree of
-/// each read in the table (the slots that follow it while they are deeper), the subtrees nested
-/// in one already counted skipped; stops once past `limit`.
+/// The nodes of the union of the subtrees of the dirty nodes (`walk_dirty`); stops once past
+/// `limit`.
 fn union_count(table: &HierarchyTable, dirty: &DirtyNodes, limit: f64) -> u32 {
     let mut count = 0_u32;
+    let Ok(()) = walk_dirty(table, dirty, |_, _| -> Result<bool, Infallible> {
+        count = count.saturating_add(1);
+        Ok(f64::from(count) <= limit)
+    });
+    count
+}
+
+/// The one walk of the subtrees of the dirty nodes, for their union and for the series: the
+/// bits in order, the subtree of each read in the table (its slot, then the slots that follow
+/// it while they are deeper), the subtrees nested in one already walked skipped. `visit` gets
+/// each slot, and whether it is the root of its subtree, and says whether to go on.
+fn walk_dirty<E>(
+    table: &HierarchyTable,
+    dirty: &DirtyNodes,
+    mut visit: impl FnMut(&Slot, bool) -> Result<bool, E>,
+) -> Result<(), E> {
     let mut skip_until = 0_usize;
     for bit in dirty.iter() {
         if bit < skip_until {
@@ -973,23 +989,21 @@ fn union_count(table: &HierarchyTable, dirty: &DirtyNodes, limit: f64) -> u32 {
             continue;
         };
         let top = root.depth;
-        count = count.saturating_add(1);
+        if !visit(root, true)? {
+            return Ok(());
+        }
         skip_until = usize::MAX;
         for (next, slot) in walk {
             if slot.depth <= top {
                 skip_until = next;
                 break;
             }
-            count = count.saturating_add(1);
-            if f64::from(count) > limit {
-                return count;
+            if !visit(slot, false)? {
+                return Ok(());
             }
         }
-        if f64::from(count) > limit {
-            return count;
-        }
     }
-    count
+    Ok(())
 }
 
 /// Sets the bit of every root of the table, in the order of the walk.
@@ -1184,50 +1198,39 @@ fn walk_dirty_subtrees<'s>(
 ) -> Result<(), EcsError> {
     let (run, step, stores, trees) = task;
     let table = run.table;
-    let mut skip_until = 0_usize;
     // The parent whose frame is on the stack, and its depth: the next dirty root under it reads
     // it no more (docs/design/ecs.md amendment 31 point 4). The children of a parent all lie in
     // its run, before any slot at its depth or above: once the walk is past them the parent
     // never comes back, so its number alone says the frame is still its own.
     let mut known: Option<(u32, u16)> = None;
-    for bit in step.dirty.iter() {
-        if bit < skip_until {
-            continue;
-        }
-        let mut walk = table.slots_from(bit);
-        let Some((_, root)) = walk.next() else {
-            continue;
-        };
-        let top = root.depth;
-        if let Some(above) = top.checked_sub(1) {
-            let parent = table.parent_slot(root.node).ok_or(EcsError::NoSuchRow)?;
-            if known != Some((parent.node, above)) {
-                let place = place_of(trees, parent)?;
-                let frame = read_global(stores, place, held.get(usize::from(above)))?.as_parent();
-                if let Some(slot) = frames.get_mut(usize::from(above)) {
-                    *slot = Some(frame);
+    // The depth and the global placement of the slot computed last.
+    let mut last: Option<(u16, GlobalPlacement)> = None;
+    walk_dirty(table, &step.dirty, |slot, root| {
+        let depth = slot.depth;
+        if root {
+            if let Some(above) = depth.checked_sub(1) {
+                let parent = table.parent_slot(slot.node).ok_or(EcsError::NoSuchRow)?;
+                if known != Some((parent.node, above)) {
+                    let place = place_of(trees, parent)?;
+                    let frame =
+                        read_global(stores, place, held.get(usize::from(above)))?.as_parent();
+                    if let Some(at) = frames.get_mut(usize::from(above)) {
+                        *at = Some(frame);
+                    }
+                    ran.parents_located = ran.parents_located.saturating_add(1);
+                    known = Some((parent.node, above));
                 }
-                ran.parents_located = ran.parents_located.saturating_add(1);
-                known = Some((parent.node, above));
             }
+        } else if let Some((computed, global)) = last
+            && depth.checked_sub(1) == Some(computed)
+            && let Some(frame) = frames.get_mut(usize::from(computed))
+        {
+            // The first child of the slot just computed: its parent widened once, for all.
+            *frame = Some(global.as_parent());
         }
-        let mut last = compute_slot(task, root, frames, held, ran)?;
-        skip_until = usize::MAX;
-        for (next, slot) in walk {
-            if slot.depth <= top {
-                skip_until = next;
-                break;
-            }
-            if let Some(above) = usize::from(slot.depth).checked_sub(1)
-                && usize::from(last.0) == above
-                && let Some(frame) = frames.get_mut(above)
-            {
-                *frame = Some(last.1.as_parent());
-            }
-            last = compute_slot(task, slot, frames, held, ran)?;
-        }
-    }
-    Ok(())
+        last = Some(compute_slot(task, slot, frames, held, ran)?);
+        Ok(true)
+    })
 }
 
 /// Computes the node of `slot` under the parent widened for its depth, its chunks kept in

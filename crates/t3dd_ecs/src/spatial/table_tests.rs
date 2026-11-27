@@ -18,22 +18,13 @@ use crate::registry::decl::ComponentSet;
 use crate::registry::error::EcsError;
 use crate::spatial::ChildPlace;
 use crate::spatial::calibrate::make_tree;
-use crate::spatial::keeper::SpatialKeys;
 use crate::spatial::placement::{GlobalPlacement, Placement};
 use crate::spatial::propagate::PropagationState;
 use crate::spatial::table::HierarchyTable;
-use crate::spatial::tests::shared::{DIRTY_TREES, LEVELS, is_exact, read, rules, spawn};
-use crate::spatial::tests::{forest, local, play, share_of, world};
+use crate::spatial::tests::shared::{DIRTY_TREES, LEVELS, Outcome, is_exact, read, rules, spawn};
+use crate::spatial::tests::{forest, keys, local, play, share_of, world};
 use crate::spatial::{SPATIAL_RESOURCES, SPATIAL_TYPES};
 use crate::{DeferredWriter, TestWorld};
-
-/// The outcome of a test.
-type Outcome = Result<(), Box<dyn std::error::Error>>;
-
-/// The keys of the module `spatial` in `world`.
-fn keys(world: &World) -> Result<SpatialKeys, EcsError> {
-    SpatialKeys::of(world.types()).ok_or(EcsError::UnknownType)
-}
 
 /// One step of the propagation of `world`, nothing moved in it.
 fn propagate(world: &mut World) -> Outcome {
@@ -656,21 +647,19 @@ fn a_new_chunk_makes_the_plan_room_once() -> Outcome {
     Ok(())
 }
 
-/// A leaf attached under a root of ten children: the keeper finds its two entities, writes the
-/// leaf and the sibling before it, and nothing else: three rows.
+/// A leaf attached under a root of ten children: the keeper looks up its two entities and
+/// little more, and walks no archetype (the rows it writes are counted by the tests of
+/// integration, `edits_rewrite_only_the_touched_links`).
 #[test]
-fn an_attachment_writes_only_the_touched_nodes() -> Outcome {
+fn an_attachment_looks_up_only_its_entities() -> Outcome {
     let mut world = world()?;
     let root = spawn(&mut world, local(5.0, 0.3), None)?;
     for at in 0..10_u32 {
         spawn(&mut world, local(f64::from(at), 0.2), Some(root))?;
     }
-    let before = world.hierarchy_status()?;
     let (lookups, walks) = probes(&world)?;
     spawn(&mut world, local(9.0, 0.7), Some(root))?;
-    let after = world.hierarchy_status()?;
     let (now, walked) = probes(&world)?;
-    assert_eq!(after.keeper_rows_written - before.keeper_rows_written, 3);
     // The leaf and its parent read once each, the leaf written and found again past its new
     // components, its sibling written.
     assert!(now - lookups <= 5, "{}", now - lookups);

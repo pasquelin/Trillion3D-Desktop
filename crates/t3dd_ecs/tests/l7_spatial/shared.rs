@@ -16,6 +16,9 @@ pub fn rules() -> EcsRules {
     super::machine::rules_with_chunk(0, 1)
 }
 
+/// The outcome of a test.
+pub type Outcome = Result<(), Box<dyn std::error::Error>>;
+
 /// The costs that make the propagation go in series whatever moves.
 pub const DIRTY_TREES: PropagationCosts = PropagationCosts {
     dirty_trees_ns: 1.0,

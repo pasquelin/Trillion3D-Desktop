@@ -12,13 +12,10 @@ use t3dd_ecs::{
 };
 
 pub use crate::shared::{
-    DIRTY_TREES, LEVELS, forest, is_exact, placement, read, recursive, rules, spawn,
+    DIRTY_TREES, LEVELS, Outcome, forest, is_exact, placement, read, recursive, rules, spawn,
 };
 
 use crate::runner::Shape;
-
-/// The outcome of a test.
-pub type Outcome = Result<(), Box<dyn std::error::Error>>;
 
 /// A test world of the types of `components` (those of the module `spatial` among them) and of
 /// the resources of `spatial`, that keeps its hierarchy; small chunks put a tree across many.
