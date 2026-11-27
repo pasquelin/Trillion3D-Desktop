@@ -570,6 +570,17 @@ impl McpSettings {
             .saturating_add(FIXED_BLOCKING_THREADS)
     }
 
+    /// The threads that call the host at once (amendment 33 points 5 and 8): one per call served
+    /// at once (`mcp.concurrent_calls`), and one for what holds no place (a call whose waits
+    /// were made waits of 0, a cancellation), so that it never waits behind a long wait. Named
+    /// once: the most threads of the group of calls of the plan B, and the places of the table
+    /// of the answers of `GateHost`.
+    pub fn call_threads(&self) -> usize {
+        usize::try_from(self.concurrent_calls)
+            .unwrap_or(usize::MAX)
+            .saturating_add(1)
+    }
+
     /// `mcp.max_message_bytes`, refused out of the bounds of its declaration.
     pub fn with_max_message_bytes(mut self, bytes: u64) -> Result<Self, OutOfBounds> {
         self.max_message_bytes = within(Self::MAX_MESSAGE_BYTES, bytes)?;

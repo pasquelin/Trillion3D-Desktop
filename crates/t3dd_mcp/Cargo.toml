@@ -12,7 +12,8 @@ publish.workspace = true
 chantier = "P1"
 couche = 5
 design = "docs/design/commandes.md"
-# A crate of the `t3dd` tool, never in a program a host runs (docs/design/commandes.md §3.2).
+# A crate of the `t3dd` tool and of a host that is never a game, never in a game
+# (docs/design/commandes.md §3.2, amendment 33 point 1).
 kind = "tool"
 # t3dd_command is public: the scopes of a connection are its `Grants` and `Effect`.
 # t3dd_settings is public: `McpSettings` is a set of settings, its declaration a
@@ -36,8 +37,16 @@ t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings", default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
-rmcp = { workspace = true }
-tokio = { workspace = true }
+rmcp = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+# The server on `rmcp` (`serve_rmcp`) and the asynchronous wait for a place, on by default: the
+# tool and the tests keep it without writing anything. A host that serves MCP itself takes the
+# crate without it (`default-features = false`), and links neither `rmcp` nor `tokio`
+# (docs/design/commandes.md, amendment 33 point 3).
+[features]
+default = ["rmcp"]
+rmcp = ["dep:rmcp", "dep:tokio"]
 
 # For the tests only, never in what the crate ships: real registries behind a host of test,
 # the schemas validated by an independent validator, the third composition of modules drawn

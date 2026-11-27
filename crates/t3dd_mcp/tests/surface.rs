@@ -28,7 +28,12 @@ use t3dd_mcp::{
 };
 use t3dd_reflect::{NumericRange, Reflected};
 
+/// The servers a test drives: both, with the option `rmcp`; the plan B alone without it.
+#[cfg(feature = "rmcp")]
 const BOTH: [Served; 2] = [Served::PlanB, Served::Rmcp];
+/// The servers a test drives: both, with the option `rmcp`; the plan B alone without it.
+#[cfg(not(feature = "rmcp"))]
+const BOTH: [Served; 1] = [Served::PlanB];
 
 /// A server over a registry of the foundation and of `present`, under `settings`; and the
 /// handle on its host.
@@ -167,6 +172,8 @@ fn stdio_session_on_both_servers() -> Outcome {
         );
         seen.push((listed.clone(), info["structuredContent"]["result"].clone()));
     }
+    // Both servers, with the option `rmcp`.
+    #[cfg(feature = "rmcp")]
     assert_eq!(
         seen[0], seen[1],
         "both servers give the same list and results"
@@ -177,13 +184,13 @@ fn stdio_session_on_both_servers() -> Outcome {
 #[test]
 fn plan_b_refuses_what_is_not_a_request() -> Outcome {
     let (mut server, _host) = mcp_over(&[], McpSettings::default())?;
-    let mut input: &[u8] = b"{not json\n{\"jsonrpc\":\"2.0\",\"id\":1}\n\
+    let input: &[u8] = b"{not json\n{\"jsonrpc\":\"2.0\",\"id\":1}\n\
         {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"prompts/list\"}\n\
         {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/list\",\"params\":{\"cursor\":\"0-9\"}}\n\
         {\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/list\",\"params\":{\"_meta\":\
         {\"io.modelcontextprotocol/protocolVersion\":\"2099-01-01\"}}}\n";
     let mut output = Vec::new();
-    serve_lines(&mut server, &mut input, &mut output)?;
+    serve_lines(&mut server, Box::new(input), &mut output)?;
     let codes: Vec<Value> = lines_of(&output)?
         .iter()
         .map(|line| line["error"]["code"].clone())
@@ -867,6 +874,8 @@ fn parity_mcp_schemas() -> Outcome {
             }
             lists.push(tools);
         }
+        // Both servers, with the option `rmcp`.
+        #[cfg(feature = "rmcp")]
         assert_eq!(lists[0], lists[1], "both servers list the same tools");
     }
     Ok(())
@@ -1216,7 +1225,11 @@ fn followed_jobs_are_bounded() -> Outcome {
     }
     let input = input_of(&[cancel(1), cancel(3)]);
     let mut output = Vec::new();
-    serve_lines(&mut server, &mut input.as_slice(), &mut output)?;
+    serve_lines(
+        &mut server,
+        Box::new(std::io::Cursor::new(input)),
+        &mut output,
+    )?;
     assert_eq!(server.forgotten_jobs(), 1);
     // The first job was forgotten for the third, never cancelled: only the third is.
     assert_eq!(host.seen().cancels, [r#"{"id":"3v1"}"#]);
@@ -1455,6 +1468,7 @@ fn a_wait_written_just_before_the_end_is_answered() -> Outcome {
         // Under `rmcp`, longer than its drain after the end of its input (5 s in `rmcp`
         // 3.11.0); the plan B has no drain, any wait shows it.
         let wait_ms: u64 = match served {
+            #[cfg(feature = "rmcp")]
             Served::Rmcp => 6_000,
             Served::PlanB => 300,
         };
@@ -1931,6 +1945,8 @@ fn what_is_not_a_request_is_refused_alike_before_the_session() -> Outcome {
         );
         seen.push(codes);
     }
+    // Both servers, with the option `rmcp`.
+    #[cfg(feature = "rmcp")]
     assert_eq!(seen[0], seen[1]);
     Ok(())
 }

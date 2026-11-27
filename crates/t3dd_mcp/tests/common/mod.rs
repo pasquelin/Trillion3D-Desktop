@@ -11,7 +11,9 @@ use t3dd_command::{
     command_result, command_set,
 };
 use t3dd_mcp::{HostCall, McpHost, McpServer, McpSettings, TraceContext};
+#[cfg(feature = "rmcp")]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, Lines};
+#[cfg(feature = "rmcp")]
 use tokio::task::JoinHandle;
 
 pub type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -326,7 +328,8 @@ pub fn meta_latest() -> Value {
 pub enum Served {
     /// Our minimal server.
     PlanB,
-    /// The server on `rmcp`.
+    /// The server on `rmcp`, under the option of the same name.
+    #[cfg(feature = "rmcp")]
     Rmcp,
 }
 
@@ -351,9 +354,9 @@ pub fn lines_of(written: &[u8]) -> Result<Vec<Value>, serde_json::Error> {
 
 /// The bytes the plan B writes for `input`, read to its end, as written; `server` is kept for
 /// the next one.
-fn plan_b_written(server: &mut McpServer, input: &[u8]) -> std::io::Result<Vec<u8>> {
+fn plan_b_written(server: &mut McpServer, input: Vec<u8>) -> std::io::Result<Vec<u8>> {
     let mut written = Vec::new();
-    t3dd_mcp::serve_lines(server, &mut &*input, &mut written)?;
+    t3dd_mcp::serve_lines(server, Box::new(std::io::Cursor::new(input)), &mut written)?;
     Ok(written)
 }
 
@@ -363,10 +366,11 @@ pub fn plan_b_exchange(
     server: &mut McpServer,
     message: &Value,
 ) -> Result<Vec<Value>, Box<dyn std::error::Error>> {
-    Ok(lines_of(&plan_b_written(server, &line_of(message))?)?)
+    Ok(lines_of(&plan_b_written(server, line_of(message))?)?)
 }
 
 /// The bytes a pipe of the tests holds.
+#[cfg(feature = "rmcp")]
 const PIPE: usize = 1 << 20;
 
 /// How long a client of the tests waits for a message before it fails: wide, it only counts
@@ -374,12 +378,14 @@ const PIPE: usize = 1 << 20;
 pub const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A client of the server on `rmcp`, over two pipes of the tests.
+#[cfg(feature = "rmcp")]
 struct RmcpClient {
     to_server: DuplexStream,
     from_server: Lines<BufReader<DuplexStream>>,
     serving: JoinHandle<std::io::Result<()>>,
 }
 
+#[cfg(feature = "rmcp")]
 impl RmcpClient {
     /// Serves `server` on `rmcp`; called within the runtime of [`on_rmcp`].
     fn open(server: McpServer) -> Self {
@@ -480,6 +486,7 @@ impl RmcpClient {
 /// Runs `client` on a runtime of its own, built as the tool builds it (docs/design/
 /// commandes.md §10, amendment 30, point 10): `current_thread`, with the threads of blocking
 /// the settings of the server give (`blocking`, [`McpSettings::blocking_threads`]).
+#[cfg(feature = "rmcp")]
 fn on_rmcp<T>(
     blocking: usize,
     client: impl Future<Output = Result<T, Box<dyn std::error::Error>>>,
@@ -584,6 +591,7 @@ pub fn every_tool(
             }
             Err("more pages than the catalogue holds".into())
         }
+        #[cfg(feature = "rmcp")]
         Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let mut client = RmcpClient::open(server);
             for id in 1..=max_pages {
@@ -625,6 +633,7 @@ pub fn steps(
 ) -> Result<Vec<Vec<Value>>, Box<dyn std::error::Error>> {
     match served {
         Served::PlanB => plan_b_steps(server, script),
+        #[cfg(feature = "rmcp")]
         Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let mut client = RmcpClient::open(server);
             let mut out = Vec::new();
@@ -719,7 +728,7 @@ fn plan_b_steps(
     let (lines, written) = std::sync::mpsc::channel::<Vec<u8>>();
     let serving = std::thread::spawn(move || {
         let mut server = server;
-        let mut input = ChannelInput {
+        let input = ChannelInput {
             messages,
             buffer: Vec::new(),
             read: 0,
@@ -728,7 +737,7 @@ fn plan_b_steps(
             lines,
             line: Vec::new(),
         };
-        t3dd_mcp::serve_lines(&mut server, &mut input, &mut output).map_err(|e| e.to_string())
+        t3dd_mcp::serve_lines(&mut server, Box::new(input), &mut output).map_err(|e| e.to_string())
     });
     let mut out = Vec::new();
     for step in script {
@@ -804,12 +813,13 @@ pub fn written_bytes(
             let mut bytes = 0;
             let mut out = Vec::new();
             for message in messages {
-                let written = plan_b_written(&mut server, &line_of(message))?;
+                let written = plan_b_written(&mut server, line_of(message))?;
                 bytes += written.len();
                 out.push(lines_of(&written)?);
             }
             Ok(Written { bytes, lines: out })
         }
+        #[cfg(feature = "rmcp")]
         Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let mut client = RmcpClient::open(server);
             let mut bytes = 0;
@@ -858,13 +868,14 @@ pub fn bytes_then_closed(
             std::thread::spawn(move || {
                 let mut server = server;
                 let _gone =
-                    done.send(plan_b_written(&mut server, &input).map_err(|e| e.to_string()));
+                    done.send(plan_b_written(&mut server, input).map_err(|e| e.to_string()));
             });
             let written = finished
                 .recv_timeout(ANSWER_WAIT)
                 .map_err(|_| "the server did not end in time")??;
             Ok(lines_of(&written)?)
         }
+        #[cfg(feature = "rmcp")]
         Served::Rmcp => on_rmcp(server.settings().blocking_threads(), async move {
             let RmcpClient {
                 mut to_server,
@@ -900,9 +911,14 @@ pub fn session_unwaited(
         Served::PlanB => {
             let mut server = server;
             let mut written = Vec::new();
-            t3dd_mcp::serve_lines(&mut server, &mut input.as_slice(), &mut written)?;
+            t3dd_mcp::serve_lines(
+                &mut server,
+                Box::new(std::io::Cursor::new(input)),
+                &mut written,
+            )?;
             Ok(lines_of(&written)?.into_iter().filter(is_answer).collect())
         }
+        #[cfg(feature = "rmcp")]
         Served::Rmcp => {
             let requests = messages
                 .iter()

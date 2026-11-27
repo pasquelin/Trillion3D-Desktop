@@ -255,6 +255,7 @@ fn no_method(id: &Value) -> Line {
 
 /// The answer of this server to `message` when it is neither a request nor a notification:
 /// not JSON, or no method; `None` otherwise. The server on `rmcp` gives the same.
+#[cfg(feature = "rmcp")]
 pub(crate) fn refusal(message: &[u8]) -> Option<Line> {
     match serde_json::from_slice::<Value>(message) {
         Err(error) => Some(not_json(&error)),
@@ -336,7 +337,34 @@ enum Task {
     Cancel(String),
 }
 
-/// What reaches the loop of [`serve_lines`].
+/// How the server gets the threads it serves on: the tool's own ([`StdThreads`]), or the
+/// dedicated threads of a host, declared to its scheduler, counted and listed
+/// (docs/design/commandes.md, amendment 33 point 4).
+pub trait ServeThreads: Send + Sync {
+    /// Runs `body` on a thread of its own named `name`, and returns once it is started. An
+    /// error says the thread did not start: `body` is then dropped without having run.
+    fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()>;
+}
+
+/// The threads of the tool: `std::thread::Builder`, each named.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StdThreads;
+
+impl ServeThreads for StdThreads {
+    fn spawn(&self, name: &'static str, body: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        std::thread::Builder::new()
+            .name(name.to_owned())
+            .spawn(body)
+            .map(drop)
+    }
+}
+
+/// The name of the thread that reads the input of [`serve_lines_on`].
+const READER_THREAD: &str = "t3dd-mcp-input";
+/// The name of a thread of the group of calls of [`serve_lines_on`].
+const CALL_THREAD: &str = "t3dd-mcp-call";
+
+/// What reaches the loop of [`serve_lines_on`].
 enum Event {
     /// A message read.
     Message(Vec<u8>),
@@ -349,13 +377,45 @@ enum Event {
     /// The envelope of a call served out of the loop, or `None` when its call failed or did not
     /// happen.
     Called(Box<PreparedCall>, Option<Vec<u8>>),
+    /// A thread the server started has ended: the last thing it sends.
+    Gone,
+}
+
+/// Sends [`Event::Gone`] when dropped: the last act of a thread of the server, whether its body
+/// returns or unwinds, once everything else it held is dropped.
+struct Leaving(mpsc::Sender<Event>);
+
+impl Drop for Leaving {
+    fn drop(&mut self) {
+        // The loop waits for this event as long as the server runs: nothing else to tell.
+        let _unheard = self.0.send(Event::Gone);
+    }
+}
+
+/// The thread that reads `input`, a message at a time, at most `max` bytes each, until its end
+/// or its failure; `input` is dropped when it returns.
+fn read_lines(mut input: Box<dyn BufRead + Send>, max: usize, events: &mpsc::Sender<Event>) {
+    let mut line = Vec::new();
+    loop {
+        let event = match read_bounded(input.as_mut(), &mut line, max) {
+            Ok(Read::Message) => Event::Message(std::mem::take(&mut line)),
+            Ok(Read::TooLong) => Event::TooLong,
+            Ok(Read::End) => Event::End,
+            Err(error) => Event::Unreadable(error),
+        };
+        let last = matches!(event, Event::End | Event::Unreadable(_));
+        if events.send(event).is_err() || last {
+            return;
+        }
+    }
 }
 
 /// One thread of the group: serves calls and cancellations until the loop stops. A failure
-/// of the host on one call becomes the answer of that call, and the thread goes on.
+/// of the host on one call becomes the answer of that call, and the thread goes on. `host` and
+/// `tasks` are dropped when it returns.
 fn serve_tasks(
-    host: &dyn McpHost,
-    tasks: &Mutex<mpsc::Receiver<Task>>,
+    host: Arc<dyn McpHost>,
+    tasks: Arc<Mutex<mpsc::Receiver<Task>>>,
     events: &mpsc::Sender<Event>,
     busy: &AtomicUsize,
 ) {
@@ -363,13 +423,13 @@ fn serve_tasks(
         let task = tasks.lock().unwrap_or_else(PoisonError::into_inner).recv();
         match task {
             Ok(Task::Call(call, place)) => {
-                let answered = served(host, &call, place);
+                let answered = served(host.as_ref(), &call, place);
                 busy.fetch_sub(1, Ordering::AcqRel);
                 // The loop is gone only when the server stops: nothing to tell.
                 let _unheard = events.send(Event::Called(call, answered));
             }
             Ok(Task::Cancel(job)) => {
-                cancel_job(host, &job);
+                cancel_job(host.as_ref(), &job);
                 busy.fetch_sub(1, Ordering::AcqRel);
             }
             Err(_) => return,
@@ -379,10 +439,11 @@ fn serve_tasks(
 
 /// The group of threads of the plan B: at most `mcp.concurrent_calls` calls with a place, and
 /// one thread more for what holds none (a call whose waits were made waits of 0, a
-/// cancellation), so that it never waits behind a long wait. Its threads start as the tasks
-/// come: a connection that calls nothing starts none.
-struct Group<'scope, 'env> {
-    scope: &'scope std::thread::Scope<'scope, 'env>,
+/// cancellation), so that it never waits behind a long wait (`McpSettings::call_threads`). Its
+/// threads start as the tasks come, on the threads the caller gives: a connection that calls
+/// nothing starts none.
+struct Group<'a> {
+    threads: &'a dyn ServeThreads,
     host: Arc<dyn McpHost>,
     tasks: mpsc::Sender<Task>,
     queue: Arc<Mutex<mpsc::Receiver<Task>>>,
@@ -393,21 +454,34 @@ struct Group<'scope, 'env> {
     most: usize,
 }
 
-impl Group<'_, '_> {
+impl Group<'_> {
     /// Gives `task` to the group, which grows by one thread when all of its threads are taken.
-    fn give(&mut self, task: Task) {
-        let busy = self.busy.fetch_add(1, Ordering::AcqRel) + 1;
+    /// A thread that does not start is the error of the server: the task is dropped, never
+    /// queued for a thread that is not there.
+    fn give(&mut self, task: Task) -> io::Result<()> {
+        let busy = self.busy.load(Ordering::Acquire) + 1;
         if busy > self.started && self.started < self.most {
-            self.started += 1;
             let host = Arc::clone(&self.host);
             let queue = Arc::clone(&self.queue);
-            let events = self.events.clone();
             let counted = Arc::clone(&self.busy);
-            self.scope
-                .spawn(move || serve_tasks(host.as_ref(), &queue, &events, &counted));
+            let events = self.events.clone();
+            self.threads.spawn(
+                CALL_THREAD,
+                Box::new(move || {
+                    // Made on the thread: a thread that never started says nothing.
+                    let leaving = Leaving(events);
+                    serve_tasks(host, queue, &leaving.0, &counted);
+                    // Everything it held goes before it says it is gone.
+                    drop(counted);
+                    drop(leaving);
+                }),
+            )?;
+            self.started += 1;
         }
+        self.busy.fetch_add(1, Ordering::AcqRel);
         // The group holds the other end of its queue as long as it lives: a task is never lost.
         let _queued = self.tasks.send(task);
+        Ok(())
     }
 }
 
@@ -419,8 +493,8 @@ fn dispatch(
     server: &mut McpServer,
     places: &Arc<Places>,
     waiting: &mut VecDeque<Box<PreparedCall>>,
-    group: &mut Group<'_, '_>,
-) {
+    group: &mut Group<'_>,
+) -> io::Result<()> {
     waiting.retain(|call| {
         if call.is_cancelled() {
             // Ended without an answer, never called: it launched nothing to cancel.
@@ -433,7 +507,7 @@ fn dispatch(
         && let Some(place) = places.try_take()
         && let Some(call) = waiting.pop_front()
     {
-        group.give(Task::Call(call, Some(place)));
+        group.give(Task::Call(call, Some(place)))?;
     }
     let mut rank = 0;
     while rank < waiting.len() {
@@ -441,16 +515,28 @@ fn dispatch(
             && let Some(mut call) = waiting.remove(rank)
         {
             zero_waits(&mut call);
-            group.give(Task::Call(call, None));
+            group.give(Task::Call(call, None))?;
         } else {
             rank += 1;
         }
     }
+    Ok(())
 }
 
 /// Serves MCP over a stream of lines (`t3dd mcp`: the standard input and output of the
 /// tool), one message per line, until `input` ends and every request read is answered, or
-/// cancelled by its client.
+/// cancelled by its client: [`serve_lines_on`] on the threads of the tool ([`StdThreads`]).
+pub fn serve_lines(
+    server: &mut McpServer,
+    input: Box<dyn BufRead + Send>,
+    output: &mut dyn Write,
+) -> io::Result<()> {
+    serve_lines_on(server, input, output, &StdThreads)
+}
+
+/// Serves MCP over a stream of lines on the threads `threads` gives (the tool's, or a host's
+/// dedicated ones: docs/design/commandes.md, amendment 33 point 4), one message per line,
+/// until `input` ends and every request read is answered, or cancelled by its client.
 ///
 /// The input is read on a thread of its own, at most `mcp.max_message_bytes` a message. Every
 /// `tools/call` is served out of the reading loop, by a group of threads started as the calls
@@ -458,86 +544,109 @@ fn dispatch(
 /// requests that follow are answered meanwhile, in the order their calls end. Past
 /// `mcp.concurrent_calls` calls in flight, a call that waits goes with no wait, any other waits
 /// for its place. A cancelled call is not answered, and the job it launched is cancelled; a
-/// call cancelled before its place never reaches the host. When the output fails, the server
-/// stops at the end of the input (the reading thread is not interrupted without `unsafe`).
-pub fn serve_lines(
+/// call cancelled before its place never reaches the host. Only answers and the notifications
+/// of a request in flight are written, never a request of the server.
+///
+/// It returns once every thread it started has ended, each counted by the last event it sends:
+/// none is left running. A thread that does not start is an error of input and output: nothing
+/// more is served, and it is returned once the threads already started have ended. When the
+/// output fails, the server stops at the end of the input (the reading thread is not
+/// interrupted without `unsafe`).
+pub fn serve_lines_on(
     server: &mut McpServer,
-    input: &mut (dyn BufRead + Send),
+    input: Box<dyn BufRead + Send>,
     output: &mut dyn Write,
+    threads: &dyn ServeThreads,
 ) -> io::Result<()> {
     let max = usize::try_from(server.settings().max_message_bytes()).unwrap_or(usize::MAX);
-    let most = usize::try_from(server.settings().concurrent_calls()).unwrap_or(usize::MAX);
+    let most = server.settings().call_threads();
     let places = server.places();
-    std::thread::scope(|scope| {
-        let (events, received) = mpsc::channel();
-        let reading = events.clone();
-        scope.spawn(move || {
-            let mut line = Vec::new();
-            loop {
-                let event = match read_bounded(input, &mut line, max) {
-                    Ok(Read::Message) => Event::Message(std::mem::take(&mut line)),
-                    Ok(Read::TooLong) => Event::TooLong,
-                    Ok(Read::End) => Event::End,
-                    Err(error) => Event::Unreadable(error),
-                };
-                let last = matches!(event, Event::End | Event::Unreadable(_));
-                if reading.send(event).is_err() || last {
-                    return;
-                }
-            }
-        });
-        let (tasks, queue) = mpsc::channel();
-        let mut group = Group {
-            scope,
-            host: server.host(),
-            tasks,
-            queue: Arc::new(Mutex::new(queue)),
-            events,
-            busy: Arc::default(),
-            started: 0,
-            most: most.saturating_add(1),
+    let (events, received) = mpsc::channel();
+    let reading = events.clone();
+    threads.spawn(
+        READER_THREAD,
+        Box::new(move || {
+            // Made on the thread: a thread that never started says nothing.
+            let leaving = Leaving(reading);
+            // The input goes with the reading, before the thread says it is gone.
+            read_lines(input, max, &leaving.0);
+            drop(leaving);
+        }),
+    )?;
+    let (tasks, queue) = mpsc::channel();
+    let mut group = Group {
+        threads,
+        host: server.host(),
+        tasks,
+        queue: Arc::new(Mutex::new(queue)),
+        events,
+        busy: Arc::default(),
+        started: 0,
+        most,
+    };
+    let mut gone = 0;
+    let looped = serve_loop(server, &received, output, &places, &mut group, &mut gone);
+    // The group stops when its queue closes; then every thread started, the reader and the
+    // group, is waited for, each by the last event it sends.
+    let started = group.started + 1;
+    drop(group);
+    while gone < started {
+        match received.recv() {
+            Ok(Event::Gone) => gone += 1,
+            Ok(_) => {}
+            // Each thread holds a sender until it is gone: none is left.
+            Err(_) => break,
+        }
+    }
+    looped
+}
+
+/// The reading loop of [`serve_lines_on`]: until the input ended and no call is in flight, or an
+/// error of input or output. `gone` counts the threads that ended meanwhile.
+fn serve_loop(
+    server: &mut McpServer,
+    received: &mpsc::Receiver<Event>,
+    output: &mut dyn Write,
+    places: &Arc<Places>,
+    group: &mut Group<'_>,
+    gone: &mut usize,
+) -> io::Result<()> {
+    let mut waiting = VecDeque::new();
+    let mut lines = Vec::new();
+    let mut ended_input = false;
+    while !(ended_input && server.calls_in_flight() == 0) {
+        let Ok(event) = received.recv() else {
+            break;
         };
-        let mut waiting = VecDeque::new();
-        let mut lines = Vec::new();
-        let mut ended_input = false;
-        let looped = (|| {
-            while !(ended_input && server.calls_in_flight() == 0) {
-                let Ok(event) = received.recv() else {
-                    break;
-                };
-                match event {
-                    Event::Message(message) if message.iter().all(u8::is_ascii_whitespace) => {}
-                    Event::Message(message) => match handle(server, &message, &mut lines) {
-                        Some(Work::Call(call)) => waiting.push_back(call),
-                        Some(Work::Cancelled(id)) => {
-                            if let Some(job) = server.cancel(&id) {
-                                group.give(Task::Cancel(job));
-                            }
-                        }
-                        None => {}
-                    },
-                    Event::Called(call, answered) => {
-                        if let Some(job) = ended(server, &call, answered, &mut lines) {
-                            group.give(Task::Cancel(job));
-                        }
+        match event {
+            Event::Message(message) if message.iter().all(u8::is_ascii_whitespace) => {}
+            Event::Message(message) => match handle(server, &message, &mut lines) {
+                Some(Work::Call(call)) => waiting.push_back(call),
+                Some(Work::Cancelled(id)) => {
+                    if let Some(job) = server.cancel(&id) {
+                        group.give(Task::Cancel(job))?;
                     }
-                    Event::TooLong => lines.push(too_long()),
-                    Event::End => ended_input = true,
-                    Event::Unreadable(error) => return Err(error),
                 }
-                dispatch(server, &places, &mut waiting, &mut group);
-                for line in lines.drain(..) {
-                    line.write_to(output)?;
-                    output.write_all(b"\n")?;
+                None => {}
+            },
+            Event::Called(call, answered) => {
+                if let Some(job) = ended(server, &call, answered, &mut lines) {
+                    group.give(Task::Cancel(job))?;
                 }
-                output.flush()?;
             }
-            Ok(())
-        })();
-        // The group stops when its queue closes.
-        drop(group);
-        looped
-    })
+            Event::TooLong => lines.push(too_long()),
+            Event::End => ended_input = true,
+            Event::Unreadable(error) => return Err(error),
+            Event::Gone => *gone += 1,
+        }
+        dispatch(server, places, &mut waiting, group)?;
+        for line in lines.drain(..) {
+            line.write_to(output)?;
+            output.write_all(b"\n")?;
+        }
+        output.flush()?;
+    }
+    Ok(())
 }
 
 /// One exchange of MCP over HTTP (`POST /mcp`), as the server of HTTP of the tool hands it.
