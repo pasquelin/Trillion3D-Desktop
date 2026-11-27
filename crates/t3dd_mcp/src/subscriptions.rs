@@ -346,12 +346,8 @@ impl Subscriptions {
     /// Whether `uri` is one of the subscriptions of `resources/subscribe`: a second
     /// subscription to it changes nothing.
     pub(crate) fn has_subscribed(&self, uri: &str) -> bool {
-        self.subscribed_rank().is_some_and(|rank| {
-            self.open[rank]
-                .watches
-                .iter()
-                .any(|watch| watch.uri == uri)
-        })
+        self.subscribed_rank()
+            .is_some_and(|rank| self.open[rank].watches.iter().any(|watch| watch.uri == uri))
     }
 
     /// Opens what `opening` asks, by the call `number`, the first read of its topics having
@@ -390,7 +386,8 @@ impl Subscriptions {
                     .iter()
                     .map(|(uri, topic, level)| watch(uri, topic, *level, number))
                     .collect();
-                self.open.push(Subscription::opened(opening, watches, number));
+                self.open
+                    .push(Subscription::opened(opening, watches, number));
                 Ok(Some(acknowledged(id, opening, &accepted)))
             }
             Stream::Subscribed => {
@@ -412,7 +409,8 @@ impl Subscriptions {
                         if beyond(self.open.len() + 1, open_bound) {
                             return Err(past_bound(McpSettings::OPEN_SUBSCRIPTIONS, open_bound));
                         }
-                        self.open.push(Subscription::opened(opening, vec![watch], number));
+                        self.open
+                            .push(Subscription::opened(opening, vec![watch], number));
                     }
                 }
                 Ok(None)
@@ -437,13 +435,9 @@ impl Subscriptions {
     /// Ends the stream of the request `id`, the most recent of that identifier, when one is
     /// open: nothing of it is kept, and no answer is written (its client cancelled it).
     pub(crate) fn end(&mut self, id: &Value) -> bool {
-        match self
-            .open
-            .iter()
-            .rposition(|subscription| {
-                matches!(&subscription.stream, Stream::Listen(open) if open == id)
-            })
-        {
+        match self.open.iter().rposition(
+            |subscription| matches!(&subscription.stream, Stream::Listen(open) if open == id),
+        ) {
             Some(rank) => {
                 self.open.remove(rank);
                 true

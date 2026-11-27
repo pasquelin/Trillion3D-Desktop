@@ -369,7 +369,11 @@ fn a_changed_list_is_told_even_when_the_call_fails() -> Outcome {
         assert_eq!(answer_of(&lines[4])?["error"]["code"], -32602, "{served:?}");
         let told = notices(&lines, "notifications/tools/list_changed");
         assert_eq!(told.len(), 1, "{served:?}: {told:?}");
-        assert_eq!(stream_of(told[0]), 5, "{served:?}: never out of a stream: {told:?}");
+        assert_eq!(
+            stream_of(told[0]),
+            5,
+            "{served:?}: never out of a stream: {told:?}"
+        );
     }
     Ok(())
 }
@@ -2647,7 +2651,11 @@ fn on_resource(id: u64, method: &str, uri: &str) -> Value {
 
 /// The request `resources/read` of `uri`, of the revision `2026-07-28` when `latest`.
 fn read_resource(id: u64, uri: &str, latest: bool) -> Value {
-    request(id, "resources/read", at_revision(json!({"uri": uri}), latest))
+    request(
+        id,
+        "resources/read",
+        at_revision(json!({"uri": uri}), latest),
+    )
 }
 
 /// The key of `_meta` that names the stream of a message.
