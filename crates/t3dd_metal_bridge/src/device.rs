@@ -1040,12 +1040,20 @@ mod tests {
             Some(BridgeError::InvalidDescription)
         );
         let placed = opened.device.place_buffer(&mut creator, &desc, 0).must();
+        // The first try retires the heap's anchor; once its epoch is reached, the placed buffer
+        // alone holds it.
+        let (_, creator) = opened
+            .service
+            .release_heap(&opened.device, creator)
+            .err()
+            .must();
+        settle(&mut opened);
         let (refusal, creator) = opened
             .service
             .release_heap(&opened.device, creator)
             .err()
             .must();
-        assert!(matches!(refusal, ReleaseRefusal::NotYet(_)));
+        assert_eq!(refusal, ReleaseRefusal::NotYet(NotYet::Dependants));
         opened.device.retire(placed).must();
         settle(&mut opened);
         opened.service.release(&opened.device, placed).must();
