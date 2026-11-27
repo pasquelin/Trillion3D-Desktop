@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use t3dd_command::grammar::domain_of;
 use t3dd_command::{Effect, Grants, envelope_schema};
 
-use crate::settings::{Exposure, McpSettings};
+use crate::settings::{Exposure, META_TOOLS, McpSettings};
 
 /// One command of the catalogue, as the surface needs it after the list: its name, and the
 /// schema of its result (where the texts that come from data are marked).
@@ -45,12 +45,13 @@ impl Catalogue {
         // docs/design/commandes.md): the initial call stays under 8 KiB; `command.describe`
         // gives the schema of a tool found by the search.
         let output = settings.exposure() != Exposure::Search;
+        let grants = settings.grants();
         let mut tools = Vec::new();
         let mut views = Vec::with_capacity(commands.len());
         for mut command in commands {
             let name = command["name"].as_str().unwrap_or_default().to_owned();
             if exposed(&name, settings) {
-                tools.push(tool_of(&command, settings.grants(), output));
+                tools.push(tool_of(&command, grants, output));
             }
             views.push(CommandView {
                 name,
@@ -96,19 +97,16 @@ impl Catalogue {
     }
 }
 
-/// Whether `name` is a tool of the list under `settings`.
+/// Whether `name` is a tool of the list under `settings`. The list keeps the order of the
+/// catalogue: a meta-tool the pinned list does not name is listed once, like any other tool.
+/// The pinned list is read only in the modes that use it, and in `search` after the three
+/// meta-tools.
 fn exposed(name: &str, settings: &McpSettings) -> bool {
-    let pinned = settings.pinned().iter().any(|pin| pin == name);
+    let pinned = || settings.pinned().any(|pin| pin == name);
     match settings.exposure() {
         Exposure::All => true,
-        Exposure::Search => pinned,
-        Exposure::Domains => {
-            pinned
-                || settings
-                    .domains()
-                    .iter()
-                    .any(|domain| domain == domain_of(name))
-        }
+        Exposure::Search => META_TOOLS.contains(&name) || pinned(),
+        Exposure::Domains => pinned() || settings.domains().any(|domain| domain == domain_of(name)),
     }
 }
 
@@ -184,4 +182,67 @@ fn pages_of(
         pages.push(Arc::from(serde_json::to_vec(&Value::Object(page))?));
     }
     Ok(pages)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_mode_lists_its_tools() {
+        let pinned = ["job.wait".to_owned()];
+        let domains = ["garden".to_owned()];
+        let settings = |exposure: Exposure| {
+            McpSettings::default()
+                .with_exposure(exposure)
+                .with_pinned(&pinned)
+                .and_then(|settings| settings.with_domains(&domains))
+                .unwrap_or_else(|error| panic!("{error}"))
+        };
+        let names = [
+            "job.wait",
+            "command.call",
+            "garden.plant.list",
+            "weather.cloud.list",
+        ];
+        for (exposure, listed) in [
+            (Exposure::All, [true, true, true, true]),
+            (Exposure::Search, [true, true, false, false]),
+            (Exposure::Domains, [true, false, true, false]),
+        ] {
+            let settings = settings(exposure);
+            for (name, listed) in names.iter().zip(listed) {
+                assert_eq!(exposed(name, &settings), listed, "{exposure:?}: {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_confirm_classes_alone_sets_what_waits_for_a_person() {
+        let tool = |effect: Effect, grants: Grants| {
+            let command = json!({"name": "demo.thing.set", "title": "demo.thing.set",
+                                 "effect": effect.as_str(), "undo": "none"});
+            tool_of(&command, grants, false)["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let confirms = "applied once a person confirms it";
+        // One class to confirm: that one, and no other.
+        let one = McpSettings::default()
+            .with_grants(&[Effect::Observe], false, &[Effect::Destroy])
+            .grants();
+        assert!(one.confirms(Effect::Destroy));
+        assert!(!one.confirms(Effect::Control));
+        assert!(tool(Effect::Destroy, one).contains(confirms));
+        assert!(!tool(Effect::Control, one).contains(confirms));
+        // No class to confirm: nothing waits for a person.
+        let none = McpSettings::default()
+            .with_grants(&[Effect::Observe], false, &[])
+            .grants();
+        for effect in Effect::ALL {
+            assert!(!none.confirms(effect), "{effect:?}");
+            assert!(!tool(effect, none).contains(confirms), "{effect:?}");
+        }
+    }
 }
